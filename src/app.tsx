@@ -250,8 +250,11 @@ export function App() {
       // `src/debug/engine-smoke.ts`, `src/debug/engine-recovery.ts`, `src/debug/engine-loopback.ts`,
       // `src/debug/tone-recall.ts`, `src/debug/export-master.ts`, `src/debug/midi-switch.ts`,
       // `src/debug/bench-load.ts`, `src/debug/editor-premise.ts`, `src/debug/tuner-smoke.ts`,
-      // `src/debug/storage-kill.ts`.
-      if (import.meta.env.VITE_LF_PROBE === 'restart-survey') {
+      // `src/debug/storage-kill.ts`, `src/debug/rig-recall.ts`.
+      if (import.meta.env.VITE_LF_PROBE_RIG) {
+        // Beside `VITE_LF_PROBE=tone-recall` (the probe's header says why).
+        void import('./debug/rig-recall').then((m) => m.runRigRecall());
+      } else if (import.meta.env.VITE_LF_PROBE === 'restart-survey') {
         void import('./debug/restart-survey').then((m) => m.runRestartSurvey());
       } else if (import.meta.env.VITE_LF_PROBE === 'editor-premise') {
         void import('./debug/editor-premise').then((m) => m.runEditorPremise());

@@ -11,6 +11,8 @@
 //     (src/debug/engine-loopback.ts): needs an output cabled into input 2 (`--channel=` is 0-based)
 //   pnpm native:tone-recall  a plugin's tone across a restart, a session export and import, and a kill
 //     (src/debug/tone-recall.ts): one launch per phase, on WASAPI
+//   pnpm native:rig-recall  chain mode's rig record across a restart, a kill and a crash mid-restore
+//     (src/debug/rig-recall.ts): one launch per phase, on ASIO 128, the master muted
 //   pnpm native:export-master  the export's wet master rendered by the engine, beside its stem
 //     (src/debug/export-master.ts): one launch, on WASAPI
 //   pnpm native:midi  the UI's note sources through native MIDI's router, a WebView reload included
@@ -33,7 +35,7 @@
 // full log lands in logs/native-<probe>.log. Windows node only: the app windows open on the PC desktop.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { createWriteStream, mkdirSync, readFileSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appRunning, assertWindows, closeAppWindow, killNative, nativeRunning } from './native-kill.mjs';
@@ -99,6 +101,26 @@ const PROBES = {
       { name: 'save', end: /^(saved: .*|FAIL.*)$/, pass: /^saved: /, exit: 'close' },
       { name: 'check', end: /^(set: .*|FAIL.*)$/, pass: /^set: /, exit: 'crash' },
       { name: 'after', end: /^(restored: .*|FAIL.*)$/, pass: /^restored: /, exit: 'close' },
+    ],
+  },
+  // A profile of its own (its own rig record and tone store). `env`: `rig-recall.ts` opens a rig for the
+  // probes it names only, so this one runs as tone-recall with `VITE_LF_PROBE_RIG` beside it. `marker`: what
+  // the crash marker on disk must say once the phase's app is gone; what it names goes to the next phases
+  // (`VITE_LF_PROBE_MARKER`). `known`: the console.error line of the phase that is the app's own notice.
+  'rig-recall': {
+    tag: 'rig-probe',
+    config: 'scripts/rig-probe.tauri.json',
+    env: { VITE_LF_PROBE: 'tone-recall', VITE_LF_PROBE_RIG: '1' },
+    cleanLog: true,
+    rustErrors: true,
+    rig: true,
+    phases: [
+      { name: 'save', end: /^(saved: .*|FAIL.*)$/, pass: /^saved: /, exit: 'os-close', marker: 'none', recallLines: 0 },
+      { name: 'check', end: /^(set: .*|FAIL.*)$/, pass: /^set: /, exit: 'crash', marker: 'none', recallLines: 0 },
+      { name: 'after-kill', end: /^(restored: .*|FAIL.*)$/, pass: /^restored: /, exit: 'os-close', marker: 'none', recallLines: 0 },
+      { name: 'crash', end: /^(in flight: .*|FAIL.*)$/, pass: /^in flight: /, exit: 'abort', marker: 'names', recallLines: 0 },
+      { name: 'skip', end: /^(skipped: .*|FAIL.*)$/, pass: /^skipped: /, exit: 'os-close', marker: 'none', recallLines: 1, known: /\[rig-recall\] the last launch stopped while restoring / },
+      { name: 'after', end: /^(clean: .*|FAIL.*)$/, pass: /^clean: /, exit: 'os-close', marker: 'none', recallLines: 0 },
     ],
   },
   // A profile of its own (its output moves to the virtual cable); one launch, closed through its window.
@@ -167,7 +189,7 @@ if (!spec) {
 }
 assertWindows(`native probe ${name}`);
 
-const env = { ...process.env, VITE_LF_PROBE: name };
+const env = { ...process.env, VITE_LF_PROBE: name, ...spec.env };
 let stallMin = 3;
 for (const arg of args) {
   const m = arg.match(/^--([\w-]+)=(.*)$/);
@@ -211,6 +233,39 @@ function stopRun(child) {
     // already gone
   }
   return killNative({ cargo: false });
+}
+
+// The probe profile's rig files (`spec.rig`): a run starts with none, so a failed run's record cannot stand
+// in for this one's.
+const rigDir = join(process.env.LOCALAPPDATA ?? '', identifier);
+const rigMarker = join(rigDir, 'rig-inflight.dev.json');
+if (spec.rig) {
+  if (!process.env.LOCALAPPDATA) {
+    console.error(`native probe ${name}: no LOCALAPPDATA`);
+    process.exit(1);
+  }
+  console.log(`  rig files: ${rigDir}`);
+  if (existsSync(join(rigDir, 'rig.dev.json'))) console.log("  removed an earlier run's rig record");
+  for (const file of ['rig.dev.json', 'rig-inflight.dev.json', 'tones']) rmSync(join(rigDir, file), { recursive: true, force: true });
+}
+
+/** Why the rig files are not as `phase` must leave them, or null; a marker's ids are kept in `markerIds`. */
+let markerIds = [];
+function rigProblem(phase, line) {
+  const ids = existsSync(rigMarker) ? JSON.parse(readFileSync(rigMarker, 'utf8')).units : [];
+  console.log(`  ${phase.name}: the crash marker on disk names ${JSON.stringify(ids)}`);
+  if (phase.marker === 'none' && ids.length) return `${phase.name}: the crash marker names ${JSON.stringify(ids)}`;
+  if (phase.marker === 'names') {
+    const { loading } = JSON.parse(line.replace(/^in flight: /, ''));
+    if (!ids.includes(loading)) return `${phase.name}: the crash marker names ${JSON.stringify(ids)}, not the unit ${loading} that was loading`;
+    markerIds = ids;
+  }
+  if (!existsSync(join(rigDir, 'rig.dev.json'))) return `${phase.name}: no rig record in ${rigDir}`;
+  if (phase.name === 'skip') {
+    const left = markerIds.flatMap((id) => [`unit-${id}.tone`, `unit-${id}.pin`]).filter((f) => existsSync(join(rigDir, 'tones', f)));
+    if (left.length) return `skip: the forgotten units' tone files stay: ${left.join(', ')}`;
+  }
+  return null;
 }
 
 /** How many msedgewebview2.exe processes run on this profile's user data folder (its command line names
@@ -314,7 +369,7 @@ function launch(phase, phaseEnv) {
         const clean = raw.replace(/\x1b\[[0-9;]*m/g, '');
         if (clean.includes('[rig-recall]')) recallLines++;
         if (spec.requireLine?.test(clean)) requiredSeen = true;
-        if (spec.cleanLog && clean.includes('[webview][ERROR]') && !clean.includes(`[${spec.tag}]`)) webviewErrors.push(clean);
+        if (spec.cleanLog && clean.includes('[webview][ERROR]') && !clean.includes(`[${spec.tag}]`) && !phase.known?.test(clean)) webviewErrors.push(clean);
         if (spec.rustErrors && /\]\[ERROR\]/.test(clean) && !clean.includes('[webview]')) rustErrors.push(clean);
         const msg = clean.match(tagged)?.[1]?.trimEnd();
         if (msg === undefined) continue;
@@ -350,6 +405,7 @@ const ran = [];
 for (const phase of phases) {
   const phaseEnv = { ...env, ...(phase.name ? { VITE_LF_PROBE_PHASE: phase.name } : {}) };
   if (handover) phaseEnv.VITE_LF_PROBE_EXPECT = handover;
+  if (markerIds.length) phaseEnv.VITE_LF_PROBE_MARKER = JSON.stringify(markerIds);
   result = await launch(phase, phaseEnv);
   ran.push({ phase, result });
   if (result.stopped.length) console.log(`  stopped ${result.stopped.join(', ')}`);
@@ -382,6 +438,14 @@ for (const phase of phases) {
     ok = false;
     result.reason = `${phase.name}: ${result.recallLines} [rig-recall] line(s), expected ${phase.recallLines}`;
     result.line = null;
+  }
+  if (ok && spec.rig) {
+    const problem = rigProblem(phase, result.line);
+    if (problem) {
+      ok = false;
+      result.reason = problem;
+      result.line = null;
+    }
   }
   if (ok && /^(saved|set|armed): /.test(result.line)) handover = result.line.replace(/^\w+: /, '');
   if (!ok) {
