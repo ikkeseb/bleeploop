@@ -442,4 +442,29 @@ await probe(async ({ open }) => {
   assert.match(out.tooBig.error ?? '', /tone/, `an oversized tone entry is refused: ${out.tooBig.error}`);
   assert.deepEqual(out.tooBig.calls, [], 'before anything reaches the host');
   assert.equal(out.loadedSessions, 6, 'the six imports that passed reached the engine');
+  const { page: linux } = await open({
+    init: (p) => p.addInitScript(() => { window.__LF_JACK__ = true; }),
+  });
+  const notices = await linux.evaluate(async () => {
+    const { platform } = await import('/src/platform/index.ts');
+    const { restoreSessionTones } = await import('/src/ui/state/slot-tones.ts');
+    const { dismissToast, toasts } = await import('/src/notify.ts');
+    platform.pluginHost.importTone = async (_slot, _bytes, plugin) => ({ ...plugin, reloadToken: null });
+    const messages = [];
+    for (const [format, path] of [
+      ['clap', 'C:\\Plugins\\Amp.clap'],
+      ['clap', '\\\\server\\share\\Amp.clap'],
+      ['clap', '/usr/lib/clap/Amp.clap'],
+      ['vst2', 'C:\\Plugins\\Amp.dll'],
+    ]) {
+      for (const notice of toasts()) dismissToast(notice.id);
+      await restoreSessionTones([{ slot: 0, plugin: { name: 'Amp', format, id: 'amp', path }, bytes: Uint8Array.of(1) }]);
+      messages.push(toasts().at(-1)?.message);
+    }
+    return messages;
+  });
+  assert.match(notices[0], /settings for Amp are tied to its Windows installation/);
+  assert.equal(notices[1], notices[0], 'a Windows network share has the same limitation');
+  assert.match(notices[2], /Load it there to hear the session's tone/, 'a local path still works on the next load');
+  assert.equal(notices[3], 'Slot A: Amp uses VST2. BleepLoop on Linux supports CLAP and VST3.');
 });

@@ -545,6 +545,14 @@ button.plate__lamp:active {
   .slot .slot__vdb {
     min-width: 64px;
   }
+  /* With the knob already hidden, tighten the gaps around the meter on the legacy FX line. Both
+     slots' live input, source, meter and full dB readout fit the default window. */
+  .src:has(.plate--fx) .slot__out {
+    padding-left: 8px;
+  }
+  .src:has(.plate--fx) .slot__vol {
+    margin-left: 6px;
+  }
   .slot .slot__meter {
     width: 48px;
   }

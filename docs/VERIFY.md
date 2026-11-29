@@ -232,8 +232,9 @@ writes a synthetic dry phrase and three level-matched takes for the ear.
 `sh scripts/linux-appimage.sh` builds `src-tauri/target/release/bundle/appimage/BleepLoop-x86_64.AppImage`
 (the script's header says what it changes in Tauri's bundle step and why). It runs on the Omarchy PC
 without FUSE 2 and prints its version (`--version`, before Tauri starts). The smoke test starts it as a
-click would, on the same private graph, display and HOME, and passes when it logs its start and its
-plugin scan and still runs; then it closes it:
+click would, on a private graph and display with a temporary HOME. The first launch must log its
+startup and plugin scan. A second launch sharing its profile must exit successfully before startup,
+leaving the first launch running. The test then closes the first app.
 
 ```sh
 XVFB=/path/to/Xvfb sh verify/linux-app/appimage-smoke.sh \

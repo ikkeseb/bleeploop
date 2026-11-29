@@ -1184,7 +1184,7 @@ mod tests {
     type Events = Arc<Mutex<Vec<EngineSlotEvent>>>;
 
     /// One drag from `from` to `to`: the parameter it moved, when it moved one. It must move exactly
-    /// one (the control under it), reach the host as that parameter's `performEdit` (VST3), and the
+    /// one (the control under it), tell the drawer that parameter's final value, and the
     /// plugin must redraw the drag's own area of the window.
     fn drag_one(rig: &mut Rig, screen: &Screen, window: u32, handle: &EngineSlotHandle, events: &Events, format: PluginFormat, from: (i16, i16), to: (i16, i16)) -> Option<u32> {
         let (_, _, w, h) = screen.geometry(window);
@@ -1204,10 +1204,13 @@ mod tests {
             return None;
         };
         eprintln!("drag {from:?} → {to:?} moved {:?} (id {}): {} → {}", b.name, b.id, b.value, a.value);
-        if format == PluginFormat::Vst3 {
-            let edited = events.lock().unwrap().iter().any(|e| matches!(e, EngineSlotEvent::ParamChanged { id, .. } if *id == b.id));
-            assert!(edited, "performEdit of the dragged parameter {:?} reached the host", b.name);
-        }
+        let reached = rig.run_until(Duration::from_secs(2), |_| {
+            events.lock().unwrap().iter().rev().find_map(|event| match event {
+                EngineSlotEvent::ParamChanged { id, value } if *id == a.id => Some(*value),
+                _ => None,
+            }).is_some_and(|value| (value - a.value).abs() <= 1e-6)
+        });
+        assert!(reached, "{format:?} did not report the final value {} of {:?}", a.value, a.name);
         assert!(rig.run_until(Duration::from_secs(2), |_| screen.area_pixels(window, area) != drawn), "the plugin redrew the dragged control {:?}", b.name);
         Some(b.id)
     }

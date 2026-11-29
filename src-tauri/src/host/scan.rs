@@ -267,9 +267,9 @@ struct CacheEntry {
     outcome: Result<ScanOutcome, String>,
 }
 
-/// Bump when the entry shape or the descriptor fields change: an old file is discarded whole. 3: an
-/// entry from before the scan read `kClassesDiscardable` may hold a factory's stale classes.
-const SCAN_CACHE_VERSION: u32 = 3;
+/// v3 ignores entries from before the scan read `kClassesDiscardable`. Linux v4 also retries
+/// v3's unreadable reports, which may have contained plugin diagnostics written to stdout.
+const SCAN_CACHE_VERSION: u32 = if cfg!(target_os = "linux") { 4 } else { 3 };
 
 /// The on-disk scan memory, keyed by the bundle's outer path (what the descriptor carries). Only
 /// bundles present in the current walk are written back, so removed plugins prune themselves.
@@ -280,8 +280,8 @@ struct ScanCache {
 }
 
 impl ScanCache {
-    /// A missing, unreadable, unparsable or older-version file is an empty cache (logged, not an
-    /// error): the scan then simply runs in full, as it did before the cache existed.
+    /// A missing, unreadable, unparsable or incompatible-version file is an empty cache.
+    /// Linux can reuse v3 entries except for failed parses of the child's report.
     fn load(path: &Path) -> Self {
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
@@ -293,6 +293,14 @@ impl ScanCache {
         };
         match serde_json::from_slice::<ScanCache>(&bytes) {
             Ok(c) if c.version == SCAN_CACHE_VERSION => c,
+            #[cfg(target_os = "linux")]
+            Ok(mut c) if c.version == 3 => {
+                c.version = SCAN_CACHE_VERSION;
+                c.bundles.retain(|_, entry| {
+                    !matches!(&entry.outcome, Err(reason) if reason.starts_with("parse failed:"))
+                });
+                c
+            }
             Ok(c) => {
                 log::info!("[scan] cache version {} ≠ {SCAN_CACHE_VERSION}; scanning everything", c.version);
                 Self::default()
@@ -488,6 +496,38 @@ fn scan_paths_with(
     merged.version = SCAN_CACHE_VERSION;
     merged.bundles.extend(next.bundles);
     (found, merged, stats)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+
+    #[test]
+    fn v3_cache_retries_only_unreadable_child_reports() {
+        let scratch = std::env::temp_dir().join(format!("lf-scan-v3-{}", std::process::id()));
+        std::fs::create_dir(&scratch).unwrap();
+        let path = scratch.join("plugin-scan.json");
+        let fingerprint = Fingerprint { len: 1, modified_unix_ns: 1 };
+        let bundles = [
+            ("healthy", Ok(ScanOutcome::default())),
+            ("child-exit", Err("exit=Some(2) stderr=".to_string())),
+            ("timeout", Err("timed out after 20s; killed process tree".to_string())),
+            ("mixed-stdout", Err("parse failed: expected value at line 1 column 1".to_string())),
+            ("capped-stdout", Err("parse failed: EOF while parsing a value at line 1 column 1048576".to_string())),
+        ]
+        .map(|(name, outcome)| (name.to_string(), CacheEntry { fingerprint, outcome }))
+        .into_iter()
+        .collect();
+        ScanCache { version: 3, bundles }.save(&path).unwrap();
+
+        let loaded = ScanCache::load(&path);
+        std::fs::remove_dir_all(scratch).unwrap();
+        assert_eq!(loaded.version, 4);
+        assert_eq!(
+            loaded.bundles.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["child-exit", "healthy", "timeout"]
+        );
+    }
 }
 
 // The scan's tests drive PE fixtures, junctions and the Job Object: Windows-only.

@@ -180,7 +180,7 @@ export interface PluginHost {
   /**
    * Subscribe to param changes ORIGINATED BY THE PLUGIN'S OWN EDITOR — a knob drag in the
    * hosted GUI. Fires `{slot, id, value}` where `id` is the same stable param id `setParameter`/
-   * `listParams` use and `value` is the new normalised 0..1 value. Returns an unsubscribe fn. No-op
+   * `listParams` use and `value` is the new value in the parameter's listed range. Returns an unsubscribe fn. No-op
    * (returns a no-op unsubscribe) in the web build.
    */
   onParamChanged(cb: (e: { slot: PluginSlot; id: number; value: number }) => void): () => void;

@@ -1,5 +1,9 @@
 # src-tauri/: open threads (no gate)
 
+- Linux, Surge XT VST3: a preset picked inside the plugin's own window saves and recalls its tone, but the
+  slot's parameter drawer shows no new values (0 edit events; after a user-preset recall the probe read the
+  edited value, 0.796, not the saved 1). Not understood: whether Surge raises `kParamValuesChanged` or the host
+  drops it. Next check: log the flags in `RestartFlags::raise` (`host/vst3.rs`) during a Surge patch change.
 - Six timing tests failed once each in a loaded local `pnpm rust:check` (2026-10-16), green alone and on rerun:
   the CLAP `a_request_from_another_thread_never_waits_for_the_owner`, the `engine_slot` give-up-during-a-restart
   test, the feed thread's hold test, and three `engine_io` tests that record a first loop. The cause was read

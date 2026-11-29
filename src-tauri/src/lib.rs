@@ -35,6 +35,8 @@ mod share_probe;
 #[cfg(windows)]
 #[cfg_attr(debug_assertions, allow(dead_code))]
 mod single_instance;
+#[cfg(all(target_os = "linux", not(debug_assertions)))]
+mod single_instance_linux;
 // The app updater's check and install (`update.rs`).
 mod update;
 
@@ -309,6 +311,18 @@ pub fn run() {
     if let single_instance::Claim::Exit = single_instance::first_launch(&context.config().identifier) {
         std::process::exit(0);
     }
+    #[cfg(all(target_os = "linux", not(debug_assertions)))]
+    let _instance_lock = match single_instance_linux::try_claim(&context.config().identifier) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            eprintln!("BleepLoop is already running for this profile.");
+            return;
+        }
+        Err(error) => {
+            eprintln!("BleepLoop could not lock its local data directory: {error}");
+            std::process::exit(1);
+        }
+    };
     let builder = tauri::Builder::default();
     #[cfg(target_os = "linux")]
     let builder = builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_JACK__', {value:true});");

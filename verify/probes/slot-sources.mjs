@@ -30,10 +30,10 @@
  * - a source pick whose plugin unload fails is not saved for the next launch; one that unloads is;
  * - a plugin's level is kept per slot and plugin: loaded again, and loaded by the rig recall's load after
  *   a reload, it comes back at that level (not its type default);
- * - the slot row at 1280×800 and 1000×700 (slot A Off and live on In 2, slot B the amp-sim): no control
- *   leaves its slot or the window, each slot reads as one line, both lines show at 1280, and at 1000
+ * - the slot row at 1920×1080, 1280×800 and 1000×700 (slot A Off and live on In 2, slot B the amp-sim): no control
+ *   leaves its slot or the visible row, each slot reads as one line, both lines show at 1920 and 1280, and at 1000
  *   slot B folds to one plate whose press shows its line.
- *   `--shots=<dir>` saves those two screenshots there (else `logs/slot-sources/`).
+ *   `--shots=<dir>` saves the screenshots there (else `logs/slot-sources/`).
  *
  * Cannot see the native engine, the Rust device side (a channel the device lacks) or anything audible:
  * the fake answers nothing by itself. Run: pnpm probe slot-sources [--shots=<dir>]
@@ -128,7 +128,7 @@ await probe(async ({ browser, open }) => {
   await page.evaluate(() => window.__lf.ui.closeSettings());
 
   // The picker: Off, then the built-in synths, then the plugins.
-  const listing = await picker(1).evaluate((select) => [...select.children].filter((c) => !c.hidden).map((c) =>
+  const listing = await picker(1).evaluate((select) => [...select.children].map((c) =>
     c.tagName === 'OPTGROUP' ? { group: c.label, options: [...c.children].map((o) => o.textContent) } : c.textContent));
   console.log('picker', JSON.stringify(listing));
   assert.deepEqual(listing, [
@@ -440,9 +440,9 @@ await probe(async ({ browser, open }) => {
     await context.close();
   }
 
-  // ── The header at two window sizes: A Off and live on In 2, B the amp-sim ──────────────────────────
+  // ── The header at three window sizes: A Off and live on In 2, B the amp-sim ──────────────────────────
   await mkdir(shotsDir, { recursive: true });
-  for (const [width, height] of [[1280, 800], [1000, 700]]) {
+  for (const [width, height] of [[1920, 1080], [1280, 800], [1000, 700]]) {
     const context = await browser.newContext();
     const { page: p } = await open({ context, viewport: { width, height }, init: (pg) => engineInit(pg) });
     await boot(p);
@@ -466,6 +466,9 @@ await probe(async ({ browser, open }) => {
     await p.waitForTimeout(200);
     const layout = await p.evaluate(() => [...document.querySelectorAll('.slot')].map((card) => {
       const box = card.getBoundingClientRect();
+      const row = card.closest('.src').getBoundingClientRect();
+      const left = Math.max(box.left, row.left) - 0.5;
+      const right = Math.min(box.right + 0.5, row.right + 0.5, innerWidth);
       const line = card.querySelector('.slot__line').getBoundingClientRect();
       const els = [...card.querySelectorAll('.slot__line :is(button, select, input)')];
       const controls = els.map((el) => el.getBoundingClientRect());
@@ -473,7 +476,7 @@ await probe(async ({ browser, open }) => {
       const centres = controls.map((r) => r.top + r.height / 2).sort((a, b) => a - b);
       return {
         folded: card.classList.contains('slot--fold'),
-        outside: els.filter((_, i) => controls[i].left < box.left - 0.5 || controls[i].right > box.right + 0.5 || controls[i].right > innerWidth).map((el) => el.getAttribute('aria-label') ?? el.className),
+        outside: els.filter((_, i) => controls[i].left < left || controls[i].right > right).map((el) => el.getAttribute('aria-label') ?? el.className),
         lines: centres.filter((c, i) => i === 0 || c - centres[i - 1] > 6).length,
         centres: els.map((el, i) => `${el.getAttribute('aria-label') ?? el.className} ${Math.round(controls[i].top + controls[i].height / 2)}`),
         height: Math.round(line.height),
@@ -482,7 +485,7 @@ await probe(async ({ browser, open }) => {
     console.log(`${width}x${height} slot row`, JSON.stringify(layout));
     assert.equal(layout.length, 2, `${width}: both slots measured`);
     for (const [i, slot] of layout.entries()) {
-      assert.deepEqual(slot.outside, [], `${width}: slot ${i + 1}'s controls stay inside its slot and the window`);
+      assert.deepEqual(slot.outside, [], `${width}: slot ${i + 1}'s controls stay inside its slot, the visible row and the window`);
       assert.equal(slot.lines, 1, `${width}: slot ${i + 1} reads as one line`);
     }
     // Wide enough, both lines show whole; narrow, one shows and the other is one plate.

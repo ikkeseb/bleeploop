@@ -101,6 +101,7 @@ await probe(async ({ open }) => {
   await release(0);
   await page.locator('input[aria-label="Alpha"]').waitFor();
   await settle();
+  assert.equal(await page.locator('.pc__lastedit').count(), 1, 'an individual edit shows its readout');
   check('(1) an editor turn newer than the first listing wins [Alpha, Beta]',
     [await shown('Alpha'), await shown('Beta')], [0.6, 0.5]);
 
@@ -111,6 +112,7 @@ await probe(async ({ open }) => {
   await run(() => window.__listProbe.presetLoad(
     [{ id: 1, name: 'Alpha' }, { id: 2, name: 'Beta' }, { id: 3, name: 'Gamma' }], { 1: 0.1, 2: 0.9, 3: 0.4 }));
   await page.waitForFunction(() => window.__listProbe.pending.length === 2);
+  assert.equal(await page.locator('.pc__lastedit').count(), 0, 'a wholesale change clears the obsolete readout immediately');
   await release(1);
   await page.locator('input[aria-label="Gamma"]').waitFor();
   await settle();
