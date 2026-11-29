@@ -16,7 +16,7 @@ rust-version = "1.89"
 # chain mode's rig record rules (briefing: crates/lf-rig/src/lib.rs).
 # Profiles below apply to every member. scripts/engine-deny.mjs keeps the host crates out of its tree.
 [workspace]
-members = [".", "crates/lf-engine", "crates/lf-rig"]
+members = [".", "crates/lf-engine", "crates/lf-rig", "crates/lf-amp-clap"]
 
 [lib]
 name = "app_lib"

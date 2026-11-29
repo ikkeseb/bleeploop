@@ -2132,6 +2132,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lf-amp-clap"
+version = "0.1.0"
+dependencies = [
+ "assert_no_alloc",
+ "clap-sys",
+ "lf-engine",
+]
+
+[[package]]
 name = "lf-engine"
 version = "0.1.0"
 dependencies = [
