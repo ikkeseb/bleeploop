@@ -852,11 +852,11 @@ fn a_malformed_param_count_is_an_error_not_an_abort() {
     let s = unsafe { state(instance.raw_instance() as *const clap_plugin) };
     for bogus in [u32::MAX, 1 << 20] {
         s.param_count.store(bogus, Relaxed);
-        let err = clap_param_descs(&mut instance).expect_err("a malformed count must be refused");
+        let err = clap_param_descs(&mut instance, |_, _| {}).expect_err("a malformed count must be refused");
         assert!(err.contains("parameter count"), "{bogus}: {err}");
     }
     s.param_count.store(3, Relaxed);
-    let params = clap_param_descs(&mut instance).expect("a sane count lists");
+    let params = clap_param_descs(&mut instance, |_, _| {}).expect("a sane count lists");
     assert_eq!(params.iter().map(|p| p.id).collect::<Vec<_>>(), vec![100, 101, 102]);
     assert!(params.iter().all(|p| p.default_value == 0.5 && p.value == 0.25));
 }
@@ -1263,7 +1263,8 @@ mod engine {
         let dir = TempDir::new("clap-engine");
         store_tone(&dir, b"state v");
         let obs = Arc::new(Observed::default());
-        let (handle, _) = load_with_tone(&device, 0, &obs, Some(dir.binding(0, identity())));
+        obs.param_count.store(1, Relaxed);
+        let (handle, seen) = load_with_tone(&device, 0, &obs, Some(dir.binding(0, identity())));
         assert_eq!(handle.tone(), Some(ToneRestore::Restored));
         assert_eq!(*obs.saved.lock().unwrap(), b"state v", "the plugin read the whole state");
         assert!(!obs.loaded_while_active.load(Relaxed), "the tone went in before activate");
@@ -1279,6 +1280,7 @@ mod engine {
         // it has been quiet for SAVE_QUIET.
         *obs.saved.lock().unwrap() = b"state x".to_vec();
         obs.emit_edit.store(true, Relaxed);
+        assert!(wait_for(|| seen.lock().unwrap().contains(&EngineSlotEvent::ParamChanged { id: 100, value: 0.9 })), "the editor value reaches the drawer");
         assert!(wait_for(|| stored(&dir).as_deref() == Some(&b"state x"[..])), "debounced save after an edit");
 
         // `mark_dirty` from the plugin's main thread; an unload saves it at once.
@@ -1505,7 +1507,7 @@ mod engine {
 #[cfg(debug_assertions)]
 #[test]
 fn a_unit_slices_a_long_call_places_each_event_and_allocates_nothing() {
-    use super::clap_engine::{ClapUnit, Terms};
+    use super::clap_engine::{ClapUnit, ParamEdits, Terms};
     #[allow(unused_imports)]
     use crate::host::clap::ProcessMono;
     use lf_engine::{SlotEvent, SlotEventKind, UnitProcessor};
@@ -1522,7 +1524,7 @@ fn a_unit_slices_a_long_call_places_each_event_and_allocates_nothing() {
     let (mut params, ring) = RingBuffer::<ParamEvent>::new(8);
     let faults = Arc::new(AtomicU32::new(0));
     let terms = Terms { rate: 48_000, max_frames: 64, inputs: vec![], outputs: vec![2], latency: 0 };
-    let unit = ClapUnit::new(stopped, &terms, ring, faults.clone(), Arc::new(AtomicBool::new(false)));
+    let unit = ClapUnit::new(stopped, &terms, ring, faults.clone(), Arc::new(AtomicBool::new(false)), ParamEdits::default());
     let (mut unit, runs) = std::thread::spawn(move || {
         let mut unit = unit;
         let (input, mut out) = ([0.0f32; 200], [0.0f32; 200]);
@@ -1561,7 +1563,7 @@ fn a_unit_slices_a_long_call_places_each_event_and_allocates_nothing() {
 /// The fixture as a unit on its own at 48 kHz and 64 max frames, its ports read by the production
 /// query (`query_ports`), as a load reads them.
 fn bare_unit(instance: &mut PluginInstance<LfHost>, faults: &Arc<AtomicU32>) -> Box<super::clap_engine::ClapUnit> {
-    use super::clap_engine::{ClapUnit, Terms};
+    use super::clap_engine::{ClapUnit, ParamEdits, Terms};
     #[allow(unused_imports)]
     use crate::host::clap::ProcessMono;
     let (inputs, outputs) = (query_ports(instance, true).unwrap(), query_ports(instance, false).unwrap());
@@ -1570,7 +1572,7 @@ fn bare_unit(instance: &mut PluginInstance<LfHost>, faults: &Arc<AtomicU32>) -> 
     let terms = Terms { rate: 48_000, max_frames: 64, inputs, outputs, latency: 0 };
     // No params in these tests: the ring's producer is dropped at once.
     let (_, ring) = RingBuffer::<ParamEvent>::new(8);
-    ClapUnit::new(stopped, &terms, ring, faults.clone(), Arc::new(AtomicBool::new(false)))
+    ClapUnit::new(stopped, &terms, ring, faults.clone(), Arc::new(AtomicBool::new(false)), ParamEdits::default())
 }
 
 /// A plugin with a sidechain input and an aux output gets every port it declares: the sidechain

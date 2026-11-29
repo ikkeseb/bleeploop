@@ -209,8 +209,8 @@ export function PluginPlate(props: {
 
 /**
  * The parameters drawer's body: a preview grid of the plugin's first params (its output level is the
- * slot's volume). The `onParamChanged` subscription proves "editor → web UI updates" — a knob
- * dragged in the plugin's own GUI repositions the matching slider and shows a last-edited readout. A
+ * slot's volume). Individual editor changes update the matching slider and last-edited
+ * readout. Wholesale changes refresh the preview from the plugin. A
  * plugin like Surge exposes thousands of params, so we render only the first PARAM_PREVIEW_COUNT — the
  * editor is the full UI.
  */
@@ -284,13 +284,15 @@ export function PluginParams(props: { slot: 0 | 1 }) {
   }
   onMount(() => void refresh());
   const offParams = platform.pluginHost.onParamsChanged((s) => {
-    if (s === props.slot) void refresh();
+    if (s !== props.slot) return;
+    setLastEdit(null);
+    void refresh();
   });
   onCleanup(offParams);
 
   // Editor-originated param changes (a knob drag in the plugin's own GUI): reposition the matching
-  // slider, and always surface a last-edited readout so the link is visible even when the changed param
-  // isn't in the preview slice. Every change is recorded, even before the first listing lands or for a
+  // slider and show the reported edit, even outside the preview slice. A host may coalesce edits
+  // or request a wholesale refresh. An individual event can arrive before the first listing or for a
   // param not shown yet: a listing in flight predates it, so `refresh` keeps it (`setValues(init)` merges).
   const offParam = platform.pluginHost.onParamChanged((e) => {
     if (e.slot !== props.slot) return;

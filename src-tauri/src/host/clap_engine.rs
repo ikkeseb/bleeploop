@@ -7,7 +7,7 @@
 //! thread, its hop-1 ring and the device.
 
 use super::engine_slot::{
-    own, restore_tone, serve, slot_terms, Editor, EventSink, Loaded, OwnedPlugin, OwnerCtx, Reported, Restore, Setup,
+    own, restore_tone, serve, slot_terms, Editor, EngineSlotEvent, EventSink, Loaded, OwnedPlugin, OwnerCtx, Reported, Restore, Setup,
     FAULT_PARAM, FAULT_PROCESS, FAULT_START,
 };
 #[cfg(windows)]
@@ -58,20 +58,173 @@ pub(super) struct ClapUnit {
     edited: Arc<AtomicBool>,
 }
 
-/// The unit's output events: the plugin reports its editor's parameter changes here (CLAP has the
-/// plugin send them from `process`). None is kept; the unit only notes that one came, so the owner
-/// saves the tone. No allocation, no lock.
+// CLAP reports editor changes from process(). Keep only a bounded batch for the drawer's owner.
+// A gesture end (or a chain unit without a drawer) still dirties the tone.
+const EDIT_CAP: usize = 32;
+const MAX_EDITS_PER_TURN: usize = 8;
+const OVERFLOW_INTERVAL: Duration = Duration::from_millis(250);
+
+type EditorValue = (u32, Option<f64>); // None: ask for the global value, never send a voice's value.
+
 #[derive(Default)]
-struct ParamEdits {
+pub(super) struct ParamEdits {
+    output: Option<(rtrb::Producer<EditorValue>, Arc<AtomicBool>)>,
     seen: bool,
+}
+
+struct EditorFeedback {
+    rx: Consumer<EditorValue>,
+    overflow: Arc<AtomicBool>,
+    last_overflow_refresh: Option<std::time::Instant>,
+    per_voice: std::collections::HashMap<u32, bool>,
+}
+
+impl ParamEdits {
+    fn pair() -> (Self, EditorFeedback) {
+        let (tx, rx) = rtrb::RingBuffer::new(EDIT_CAP);
+        let overflow = Arc::new(AtomicBool::new(false));
+        (
+            Self { output: Some((tx, overflow.clone())), seen: false },
+            EditorFeedback { rx, overflow, last_overflow_refresh: None, per_voice: Default::default() },
+        )
+    }
 }
 
 impl OutputEventBuffer for ParamEdits {
     fn try_push(&mut self, event: &UnknownEvent) -> Result<(), TryPushError> {
-        if matches!(event.as_core_event(), Some(CoreEventSpace::ParamValue(_) | CoreEventSpace::ParamGestureEnd(_))) {
-            self.seen = true;
+        match event.as_core_event() {
+            Some(CoreEventSpace::ParamValue(e)) => {
+                self.seen = true;
+                if let (Some((tx, overflow)), Some(id)) = (&mut self.output, e.param_id()) {
+                    let value = if e.pckn() == Pckn::match_all() && e.value().is_finite() {
+                        Some(e.value())
+                    } else if e.pckn() == Pckn::from_raw(0, 0, 0, 0) {
+                        // Surge XT also uses this valid voice address for its global knobs. Only the
+                        // owner's global get_value can distinguish a knob change from a voice edit.
+                        None
+                    } else {
+                        return Ok(());
+                    };
+                    if tx.push((id.get(), value)).is_err() {
+                        overflow.store(true, Release);
+                    }
+                }
+            }
+            Some(CoreEventSpace::ParamGestureEnd(_)) => self.seen = true,
+            _ => {}
         }
         Ok(())
+    }
+}
+
+impl EditorFeedback {
+    fn discard_queued(&mut self) {
+        self.rx.read_chunk(self.rx.slots()).expect("the sole consumer owns this prefix").commit_all();
+    }
+
+    fn drain(&mut self, now: std::time::Instant, mut global: impl FnMut(u32) -> Option<f64>, mut emit: impl FnMut(u32, f64)) -> bool {
+        let count = self.rx.slots();
+        if self.overflow.load(Acquire) {
+            return self.refresh_if_due(now);
+        }
+        if count == 0 { return false; }
+        let batch = self.rx.read_chunk(count).expect("the sole consumer owns these events");
+        let (first, second) = batch.as_slices();
+        // Coalesce only eligible edits, keeping last-edit order for the drawer's readout.
+        let mut changes = [(0, None); MAX_EDITS_PER_TURN];
+        let mut used = 0;
+        for &(id, raw) in first.iter().chain(second) {
+            let Some(&per_voice) = self.per_voice.get(&id) else { continue };
+            if raw.is_none() && per_voice { continue; }
+            if let Some(i) = changes[..used].iter().position(|e| e.0 == id) {
+                changes.copy_within(i + 1..used, i);
+                used -= 1;
+            } else if used == changes.len() {
+                self.overflow.store(true, Release);
+                break;
+            }
+            changes[used] = (id, raw);
+            used += 1;
+        }
+        batch.commit_all();
+        if !self.overflow.load(Acquire) {
+            for &(id, raw) in &changes[..used] {
+                if let Some(value) = raw.or_else(|| global(id)).filter(|v| v.is_finite()) {
+                    emit(id, value);
+                }
+            }
+        }
+        self.refresh_if_due(now)
+    }
+
+    fn refresh_if_due(&mut self, now: std::time::Instant) -> bool {
+        // No per-id IPC for an already overflowed batch. Keep the flag during the cooldown, and
+        // discard the prefix accumulated during delivery: the upcoming global refresh supersedes it.
+        if self.last_overflow_refresh.is_none_or(|last| now.duration_since(last) >= OVERFLOW_INTERVAL)
+            && self.overflow.swap(false, Acquire)
+        {
+            self.discard_queued();
+            self.last_overflow_refresh = Some(now);
+            return true;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+    use clack_host::events::Event;
+
+    fn push(edits: &mut ParamEdits, id: u32, value: f64, target: Pckn) {
+        let e = ParamValueEvent::new(0, ClapId::from_raw(id).unwrap(), target, value, Cookie::empty());
+        edits.try_push(e.as_unknown()).unwrap();
+    }
+
+    #[test]
+    fn editor_output_reports_global_knobs_in_order_and_keeps_voice_values_out() {
+        let (mut edits, mut feedback) = ParamEdits::pair();
+        feedback.per_voice.extend([(12, false), (23, true)]);
+        let now = std::time::Instant::now();
+        let global = Pckn::match_all();
+        push(&mut edits, 12, 7.0, global);
+        push(&mut edits, 23, -12.25, global);
+        push(&mut edits, 12, 8.0, global);
+        push(&mut edits, 23, 100.0, Pckn::from_raw(0, 0, 0, 0));
+        push(&mut edits, 12, 3.0, Pckn::new(0u16, 0u16, 60u16, Match::All));
+        push(&mut edits, 12, f64::NAN, global);
+        push(&mut edits, 99, 9.0, global);
+        let mut seen = Vec::new();
+        assert!(!feedback.drain(now, |_| panic!("ordinary values need no getter"), |id, v| seen.push((id, v))));
+        assert_eq!(seen, [(23, -12.25), (12, 8.0)]);
+        // Surge XT's zero-addressed output is ambiguous. Trust only a changed global value.
+        let zero = Pckn::from_raw(0, 0, 0, 0);
+        push(&mut edits, 23, 0.125, zero);
+        assert!(!feedback.drain(now, |_| panic!("voice-only update"), |_, _| panic!("voice value reached the drawer")));
+        push(&mut edits, 12, 0.25, zero);
+        assert!(!feedback.drain(now, |_| Some(9.0), |id, v| seen.push((id, v))));
+        assert_eq!(seen.last(), Some(&(12, 9.0)));
+    }
+
+    #[test]
+    fn flooding_is_bounded_and_no_stale_suffix_follows_a_deferred_refresh() {
+        let (mut edits, mut feedback) = ParamEdits::pair();
+        let now = std::time::Instant::now();
+        let global = Pckn::match_all();
+        for id in 0..=MAX_EDITS_PER_TURN as u32 {
+            feedback.per_voice.insert(id, false);
+            push(&mut edits, id, 1.0, global);
+        }
+        assert!(feedback.drain(now, |_| None, |_, _| panic!("fanout past the limit")));
+        for _ in 0..=EDIT_CAP { push(&mut edits, 0, 1.0, global); }
+        assert!(!feedback.drain(now, |_| None, |_, _| panic!("overflow batch sent IPC")));
+        assert!(feedback.drain(now + OVERFLOW_INTERVAL, |_| None, |_, _| panic!("no new events")), "trailing refresh");
+        push(&mut edits, 0, 2.0, global);
+        let due = now + OVERFLOW_INTERVAL * 2;
+        assert!(feedback.drain(due, |_| None, |_, _| {
+            for i in 0..=EDIT_CAP { push(&mut edits, 0, i as f64, global); }
+        }), "overflow during delivery");
+        assert!(!feedback.drain(due, |_| None, |_, _| panic!("stale value after the refresh")));
     }
 }
 
@@ -93,6 +246,7 @@ impl ClapUnit {
         params: Consumer<ParamEvent>,
         faults: Arc<AtomicU32>,
         edited: Arc<AtomicBool>,
+        edits: ParamEdits,
     ) -> Box<ClapUnit> {
         let mut unit = Box::new(ClapUnit {
             processor: None,
@@ -110,7 +264,7 @@ impl ClapUnit {
             out_ports: AudioPorts::with_capacity(1, 1),
             steady: 0,
             faults,
-            edits: ParamEdits::default(),
+            edits,
             edited,
         });
         unit.rearm(stopped, terms);
@@ -421,7 +575,7 @@ pub(super) fn run(
     id: &str,
     open: impl FnOnce() -> Result<PluginEntry, String>,
 ) -> Result<(), String> {
-    serve(ctx, |setup| load(id, open, setup))
+    serve(ctx, |setup| load(id, open, setup, true))
 }
 
 /// The chain-unit CLAP owner (`unit_owner::serve_unit`): clack's main thread for one chain unit.
@@ -431,7 +585,7 @@ pub(super) fn run_unit(
     id: &str,
     open: impl FnOnce() -> Result<PluginEntry, String>,
 ) -> Result<(), String> {
-    serve_unit(ctx, |setup| load(id, open, setup))
+    serve_unit(ctx, |setup| load(id, open, setup, false))
 }
 
 /// Instantiate the plugin, restore the stored tone, activate it and build its unit.
@@ -439,6 +593,7 @@ fn load(
     id: &str,
     open: impl FnOnce() -> Result<PluginEntry, String>,
     Setup { slot, params, editor_parent, faults, tone, .. }: Setup<'_>,
+    slot_drawer: bool,
 ) -> Result<Loaded<Clap>, String> {
     let editor_closed = Arc::new(EditorClosed::default());
     let hosted_hwnd = Arc::new(AtomicIsize::new(0));
@@ -463,8 +618,14 @@ fn load(
     let _ = take_params_rescan(&mut instance);
     instance.access_handler_mut(|m| m.state_dirty = false);
     let (stopped, terms) = activate(&mut instance, slot.rate().unwrap_or(0), slot.max_block())?;
-    let unit = ClapUnit::new(stopped, &terms, params, faults, tone.edited());
-    let plugin = Clap { instance, entry, editor: EditorSlot::Closed, editor_closed, hosted_hwnd, editor_parent };
+    let (edits, feedback) = if slot_drawer {
+        let (edits, feedback) = ParamEdits::pair();
+        (edits, Some(feedback))
+    } else {
+        (ParamEdits::default(), None)
+    };
+    let unit = ClapUnit::new(stopped, &terms, params, faults, tone.edited(), edits);
+    let plugin = Clap { instance, entry, feedback, editor: EditorSlot::Closed, editor_closed, hosted_hwnd, editor_parent };
     Ok(Loaded { plugin, unit, name, rate: terms.rate, tone: restored.report() })
 }
 
@@ -473,6 +634,7 @@ pub(super) struct Clap {
     /// Before `entry`: the instance is destroyed before its entry unloads.
     instance: PluginInstance<LfHost>,
     entry: PluginEntry,
+    feedback: Option<EditorFeedback>,
     editor: EditorSlot,
     /// Raised by a floating editor's own window thread when the player closes it.
     editor_closed: Arc<EditorClosed>,
@@ -488,6 +650,7 @@ impl Clap {
         Clap {
             instance,
             entry,
+            feedback: None,
             editor: EditorSlot::Closed,
             editor_closed: Arc::new(EditorClosed::default()),
             hosted_hwnd: Arc::new(AtomicIsize::new(0)),
@@ -547,9 +710,19 @@ impl OwnedPlugin for Clap {
         self.reactivate_with(unit, || terms).map(|(unit, _)| unit)
     }
 
-    fn turn(&mut self, _sink: &EventSink) -> Reported {
+    fn turn(&mut self, sink: &EventSink) -> Reported {
         deliver_plugin_callback(&mut self.instance);
-        let relist = take_params_rescan(&mut self.instance);
+        let mut relist = take_params_rescan(&mut self.instance);
+        if let Some(feedback) = &mut self.feedback {
+            if relist {
+                feedback.discard_queued();
+            } else {
+                relist = feedback.drain(std::time::Instant::now(), |id| {
+                    let mut handle = self.instance.plugin_handle();
+                    handle.get_extension::<PluginParams>()?.get_value(&mut handle, ClapId::from_raw(id)?)
+                }, |id, value| sink(EngineSlotEvent::ParamChanged { id, value }));
+            }
+        }
         let changed = self.instance.access_handler_mut(|m| std::mem::take(&mut m.state_dirty));
         Reported { relist, changed }
     }
@@ -577,7 +750,16 @@ impl OwnedPlugin for Clap {
     }
 
     fn params(&mut self) -> Result<Vec<ParamDesc>, String> {
-        clap_param_descs(&mut self.instance)
+        if let Some(feedback) = &mut self.feedback { feedback.per_voice.clear(); }
+        clap_param_descs(&mut self.instance, |id, flags| {
+            if let Some(feedback) = &mut self.feedback {
+                // ParamValue automation and ParamMod modulation have separate capabilities.
+                let per_voice = flags.intersects(ParamInfoFlags::IS_AUTOMATABLE_PER_NOTE_ID
+                    | ParamInfoFlags::IS_AUTOMATABLE_PER_PORT | ParamInfoFlags::IS_AUTOMATABLE_PER_KEY
+                    | ParamInfoFlags::IS_AUTOMATABLE_PER_CHANNEL);
+                feedback.per_voice.insert(id, per_voice);
+            }
+        })
     }
 
     fn state(&mut self) -> Result<Option<Vec<u8>>, String> {

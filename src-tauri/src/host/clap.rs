@@ -180,7 +180,10 @@ fn owner_request_5s(
 /// ranges and the live value. Also what refreshes the slot's known-id set (`ParamIds`), so a
 /// parameter left out here is one the host never sets: read-only ones (the plugin's own output, a
 /// meter) and hidden ones (CLAP `params.h`: the host must not show them).
-fn clap_param_descs(instance: &mut PluginInstance<LfHost>) -> Result<Vec<ParamDesc>, String> {
+fn clap_param_descs(
+    instance: &mut PluginInstance<LfHost>,
+    mut listed: impl FnMut(u32, ParamInfoFlags),
+) -> Result<Vec<ParamDesc>, String> {
     let mut handle = instance.plugin_handle();
     let params = handle
         .get_extension::<PluginParams>()
@@ -194,6 +197,7 @@ fn clap_param_descs(instance: &mut PluginInstance<LfHost>) -> Result<Vec<ParamDe
                 continue;
             }
             let id = info.id;
+            listed(id.get(), info.flags);
             let (min_value, max_value, default_value) =
                 (info.min_value, info.max_value, info.default_value);
             let name = String::from_utf8_lossy(info.name).into_owned();
