@@ -61,15 +61,22 @@ export function fitRow(el: HTMLElement): void {
     fitting = false;
   };
   const ro = new ResizeObserver(refit);
-  // a plate or a control coming or going (a plugin loaded, a swap of the shown line). Text nodes are not:
-  // a value's text, and the empty marker a popover's portal leaves in its place as it opens (a refit then
-  // would remount the plate under it and close it).
+  // A plate, a control or its displayed source name can change the line's width. Ignore other text
+  // changes, including the empty marker a popover's portal leaves when it opens: refitting then can
+  // remount the plate under the open popover.
   const element = (n: Node): boolean => n.nodeType === Node.ELEMENT_NODE;
+  const changesLine = (record: MutationRecord): boolean => {
+    // The native select's options live in its popup; the plate draws the selected name separately.
+    const target = record.target instanceof Element ? record.target : record.target.parentElement;
+    if (target?.matches('.plate__pick > .plate__name')) return true;
+    if (target?.closest('select')) return false;
+    return [...record.addedNodes].some(element) || [...record.removedNodes].some(element);
+  };
   const mo = new MutationObserver((records) => {
-    if (records.some((r) => [...r.addedNodes].some(element) || [...r.removedNodes].some(element))) refit();
+    if (records.some(changesLine)) refit();
   });
   ro.observe(el);
-  mo.observe(el, { childList: true, subtree: true });
+  mo.observe(el, { childList: true, characterData: true, subtree: true });
   queueMicrotask(refit);
   onCleanup(() => {
     ro.disconnect();
