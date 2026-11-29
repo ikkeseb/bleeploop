@@ -95,8 +95,7 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
   const rowFolded = () => slotsFolded() && !folded() && !otherFirstRun() && shownSlot() !== slotIdx;
   const live = () => inputArmed()[slotIdx];
   const synth = () => (slotOff()[slotIdx] ? undefined : SYNTHS.find((s) => s.id === slotIds()[slotIdx]));
-  // The picker's value: '' (its hidden "Updating…" entry) while a source change is queued, 'unset' (its
-  // hidden ask) while `unset`.
+  // The current status has a value of its own while the picker is pending or waiting for its first pick.
   const source = () =>
     pending()
       ? ''
@@ -161,12 +160,12 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
           pick(e.currentTarget.value);
         }}
       >
-        <option value="" hidden selected={source() === ''}>
-          Updating…
-        </option>
-        <option value="unset" hidden selected={source() === 'unset'}>
-          {ask}
-        </option>
+        {/* WebKitGTK's native popup includes hidden options. Mount only the current status. */}
+        <Show when={pending() || unset()}>
+          <option value={source()} hidden disabled selected>
+            {sourceName()}
+          </option>
+        </Show>
         <option value="off" selected={source() === 'off'}>
           Off
         </option>

@@ -128,7 +128,7 @@ await probe(async ({ browser, open }) => {
   await page.evaluate(() => window.__lf.ui.closeSettings());
 
   // The picker: Off, then the built-in synths, then the plugins.
-  const listing = await picker(1).evaluate((select) => [...select.children].filter((c) => !c.hidden).map((c) =>
+  const listing = await picker(1).evaluate((select) => [...select.children].map((c) =>
     c.tagName === 'OPTGROUP' ? { group: c.label, options: [...c.children].map((o) => o.textContent) } : c.textContent));
   console.log('picker', JSON.stringify(listing));
   assert.deepEqual(listing, [
