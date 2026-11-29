@@ -1,0 +1,16 @@
+[package]
+name = "lf-amp-clap"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+clap-sys = "=0.5.0"
+lf-engine = { path = "../lf-engine" }
+
+[dev-dependencies]
+assert_no_alloc = { version = "1.1", features = ["warn_debug"] }

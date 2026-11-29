@@ -724,22 +724,27 @@ mod tests {
         /// last one.
         fn render(&mut self, blocks: usize) -> f32 {
             let input = [DRY; BLOCK];
-            let silent = [0.0; BLOCK];
             let mut mean = 0.0;
             for _ in 0..blocks {
-                let (mut l, mut r) = ([0.0; BLOCK], [0.0; BLOCK]);
-                {
-                    let mut run = lock(&self.host.core.run);
-                    let engine = run.idle.as_mut().expect("an idle engine");
-                    let cx = ProcessContext { frame: self.frame, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
-                    engine.process_inputs(&cx, [[&input, &input], [&silent, &silent]], &mut l, &mut r);
-                }
-                self.frame += BLOCK as i64;
+                let [l, _] = self.render_block(&input);
                 mean = l.iter().sum::<f32>() / BLOCK as f32;
-                // The owner thread services its slot between blocks, as it would beside a device.
-                std::thread::yield_now();
             }
             mean
+        }
+
+        fn render_block(&mut self, input: &[f32; BLOCK]) -> [[f32; BLOCK]; 2] {
+            let silent = [0.0; BLOCK];
+            let (mut l, mut r) = ([0.0; BLOCK], [0.0; BLOCK]);
+            {
+                let mut run = lock(&self.host.core.run);
+                let engine = run.idle.as_mut().expect("an idle engine");
+                let cx = ProcessContext { frame: self.frame, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
+                engine.process_inputs(&cx, [[input, input], [&silent, &silent]], &mut l, &mut r);
+            }
+            self.frame += BLOCK as i64;
+            // The owner thread services its slot between blocks, as it would beside a device.
+            std::thread::yield_now();
+            [l, r]
         }
 
         fn load(&self, format: PluginFormat, path: &str, id: &str, tone: Option<ToneBinding>) -> EngineSlotHandle {
@@ -861,6 +866,91 @@ mod tests {
         }
         unloading.join().unwrap().expect("the second unload");
         let _ = std::fs::remove_dir_all(&tones);
+    }
+
+    /// Run the production scan entry in a child of this test binary, then use its descriptor
+    /// to load the release bundle through the same slot owner as the Linux app.
+    #[test]
+    #[ignore = "build BleepLoop Amp.clap and point LF_AMP_CLAP at it"]
+    fn amp_clap_round_trip() {
+        if let Ok(path) = std::env::var("LF_AMP_CLAP_SCAN_CHILD") {
+            std::process::exit(crate::host::scan_one_main(&path));
+        }
+        let path = std::fs::canonicalize(std::env::var("LF_AMP_CLAP").expect("LF_AMP_CLAP names the built plugin"))
+            .expect("the built plugin exists");
+        let scan = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "linux_audio::plugins::tests::amp_clap_round_trip", "--ignored", "--nocapture"])
+            .env("LF_AMP_CLAP_SCAN_CHILD", &path)
+            .output()
+            .expect("start the scan child");
+        assert!(scan.status.success(), "plugin scan failed: {}", String::from_utf8_lossy(&scan.stderr));
+        let stdout = String::from_utf8(scan.stdout).unwrap();
+        let json = stdout.lines().find_map(|line| line.get(line.find('{')?..)).expect("scan result JSON");
+        #[derive(serde::Deserialize)]
+        struct Scan {
+            plugins: Vec<PluginDescriptor>,
+        }
+        let Scan { plugins } = serde_json::from_str(json).expect("decode the scan result");
+        let [desc] = plugins.as_slice() else { panic!("scan found {plugins:?}") };
+        assert_eq!((&*desc.id, &*desc.name, &*desc.format, desc.is_effect),
+            ("dev.bleeploop.amp", "BleepLoop Amp", "clap", Some(true)));
+
+        let mut rig = Rig::new(RATE);
+        let tones = crate::host::tone::TempDir::new("amp-clap");
+        let load = |rig: &Rig| {
+            let tone = tones.binding(0, ToneIdentity {
+                format: desc.format.clone(),
+                path: desc.path.clone(),
+                id: desc.id.clone(),
+            });
+            rig.load(PluginFormat::Clap, &desc.path, &desc.id, Some(tone))
+        };
+        // Exactly two periods per block, so every settled capture has the same phase.
+        let input = std::array::from_fn(|i| DRY * (std::f32::consts::TAU * 2.0 * i as f32 / BLOCK as f32).sin());
+        let settled = |rig: &mut Rig| {
+            for _ in 0..127 {
+                rig.render_block(&input);
+            }
+            let [l, r] = rig.render_block(&input);
+            assert!(l.iter().chain(&r).all(|s| s.is_finite()));
+            l
+        };
+        let rms = |block: &[f32; BLOCK]| (block.iter().map(|s| s * s).sum::<f32>() / BLOCK as f32).sqrt();
+        let delta = |a: &[f32; BLOCK], b: &[f32; BLOCK]| rms(&std::array::from_fn(|i| a[i] - b[i]));
+
+        let dry = settled(&mut rig);
+        assert!(delta(&dry, &input) < 0.001, "the empty slot passes the sine dry");
+        let handle = load(&rig);
+        let params = handle.list_params().expect("list BleepLoop Amp parameters");
+        assert_eq!(params.len(), 6);
+        let gain = params.iter().find(|p| p.name == "Gain").expect("Gain is exposed");
+        assert_eq!((gain.id, gain.value), (1, 5.0));
+        let wet = settled(&mut rig);
+        assert!(rms(&wet) > 0.001 && delta(&dry, &wet) > 0.001, "the amp shapes the input");
+
+        handle.set_param(gain.id, 10.0).expect("set Gain through the slot");
+        let driven = settled(&mut rig);
+        assert!(rms(&driven) > 0.001 && delta(&wet, &driven) > 0.001, "Gain changes the render");
+        let values = |handle: &EngineSlotHandle| {
+            handle.list_params().unwrap().into_iter().map(|p| (p.id, p.value)).collect::<Vec<_>>()
+        };
+        let saved = values(&handle);
+        assert_eq!(saved, [(1, 10.0), (2, 5.0), (3, 5.0), (4, 5.0), (5, 0.0), (6, 1.0)]);
+        let tone = handle.take_tone().expect("save the slot tone");
+        assert!(!tone.is_empty());
+        handle.unload().expect("unload the first amp");
+
+        let handle = load(&rig);
+        assert!(handle.tone().is_some(), "the load found the saved tone");
+        assert_eq!(values(&handle), saved, "reload recovers all six plain values");
+        let recalled = settled(&mut rig);
+        let reload_delta = delta(&driven, &recalled);
+        assert!(reload_delta < 0.00001, "the restored tone renders like the saved one: {reload_delta}");
+        handle.unload().expect("unload the recalled amp");
+        eprintln!(
+            "Amp slot at {RATE} Hz: dry RMS {:.6}, Gain 5 RMS {:.6}, Gain 10 RMS {:.6}, dry-to-wet RMS delta {:.6}, Gain RMS delta {:.6}, recall RMS delta {:.8}, tone {} bytes, restored {saved:?}",
+            rms(&dry), rms(&wet), rms(&driven), delta(&dry, &wet), delta(&wet, &driven), reload_delta, tone.len(),
+        );
     }
 
     /// A stand-in unit: passes its input on, with a latency of its own choosing.
