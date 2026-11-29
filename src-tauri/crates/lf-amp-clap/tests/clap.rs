@@ -425,6 +425,46 @@ fn gain_automation_starts_at_the_event_frame() {
 }
 
 #[test]
+fn events_at_or_after_block_end_apply_at_block_end() {
+    let frames = 1024;
+    let [l, r] = sine(RATE, frames);
+    let input = [&l[..], &r[..]];
+    let unautomated = render(&Plugin::running(RATE), input, &[]);
+    for time in [frames as u32, u32::MAX] {
+        let plugin = Plugin::running(RATE);
+        let output = render(&plugin, input, &[event(time, 1, 10.0)]);
+        assert_eq!(plugin.value(1), 10.0, "event at frame {time}");
+        assert_eq!(output, unautomated, "event at frame {time}");
+    }
+}
+
+#[test]
+fn unsorted_events_apply_in_host_order_at_the_rendered_frame() {
+    let [l, r] = sine(RATE, 1024);
+    let input = [&l[..], &r[..]];
+    let plugin = Plugin::running(RATE);
+    let unsorted = render(&plugin, input, &[event(511, 1, 10.0), event(127, 5, -12.0)]);
+    assert_eq!(plugin.value(1), 10.0);
+    assert_eq!(plugin.value(5), -12.0);
+
+    let clamped = render(
+        &Plugin::running(RATE),
+        input,
+        &[event(511, 1, 10.0), event(511, 5, -12.0)],
+    );
+    assert_eq!(unsorted, clamped);
+}
+
+#[test]
+fn fractional_cab_value_rounds_to_the_nearest_switch_position() {
+    let plugin = Plugin::new();
+    for (plain, expected) in [(0.9999, 1.0), (0.4999, 0.0), (0.5, 1.0)] {
+        plugin.flush(&[event(0, 6, plain)]);
+        assert_eq!(plugin.value(6), expected, "Cab at {plain}");
+    }
+}
+
+#[test]
 fn stereo_in_place_and_mono_paths_match_separate_buffers() {
     let plugin = Plugin::running(RATE);
     let [l, r] = sine(RATE, 1024);
@@ -452,13 +492,55 @@ fn stereo_in_place_and_mono_paths_match_separate_buffers() {
 }
 
 #[test]
+fn missing_input_port_renders_the_same_tail_as_silent_input() {
+    const FRAMES: usize = 256;
+    let plugin = Plugin::running(RATE);
+    let [mut l, mut r] = sine(RATE, FRAMES);
+    render(&plugin, [&l, &r], &[]);
+    let silence = [0.0; FRAMES];
+    let want = render(&plugin, [&silence; 2], &[]);
+    assert!(want[0].iter().any(|sample| sample.abs() > 0.001));
+
+    plugin.reset();
+    // Prime the input scratch with nonzero samples via the in-place path.
+    let in_place = [l.as_mut_ptr(), r.as_mut_ptr()];
+    plugin.render_raw(FRAMES, in_place, in_place, &[]);
+    let [mut left, mut right] = [vec![42.0; FRAMES], vec![42.0; FRAMES]];
+    let mut output_channels = [left.as_mut_ptr(), right.as_mut_ptr()];
+    let mut output = port(&mut output_channels);
+    let absent_input = clap_process {
+        audio_inputs_count: 0,
+        ..block(ptr::null(), &mut output, FRAMES, ptr::null())
+    };
+    assert_eq!(plugin.call_process(&absent_input), CLAP_PROCESS_CONTINUE);
+    assert_eq!([left, right], want);
+}
+
+#[test]
+fn activation_refuses_blocks_above_the_limit() {
+    let plugin = Plugin::new();
+    let limit = 1 << 20;
+    for (max, expected) in [(limit + 1, false), (limit, true)] {
+        unsafe {
+            let raw = &*plugin.raw;
+            let activated = raw.activate.unwrap()(plugin.raw, RATE.into(), 1, max);
+            if activated {
+                raw.deactivate.unwrap()(plugin.raw);
+            }
+            assert_eq!(activated, expected, "activation with max_frames = {max}");
+        }
+    }
+}
+
+#[test]
 fn rejects_missing_buffers_before_mutating_output_or_params() {
     let plugin = Plugin::running(RATE);
-    let mut input = [0.0; 4];
-    let mut output = [42.0; 4];
+    // Back the oversized call with full buffers and separate stereo output.
+    let mut input = [0.0; MAX_BLOCK + 1];
+    let mut output = [[42.0; MAX_BLOCK + 1]; 2];
     let mut input_channels = [input.as_mut_ptr()];
     let input_port = port(&mut input_channels);
-    let mut output_channels = [output.as_mut_ptr()];
+    let mut output_channels = output.each_mut().map(|ch| ch.as_mut_ptr());
     let mut output_port = port(&mut output_channels);
     let changes = [event(0, 1, 9.0)];
     let change_slice = changes.as_slice();
@@ -473,10 +555,6 @@ fn rejects_missing_buffers_before_mutating_output_or_params() {
     let mut missing_output_channels = [ptr::null_mut()];
     let mut missing_output = port(&mut missing_output_channels);
     for malformed in [
-        clap_process {
-            audio_inputs_count: 0,
-            ..valid
-        },
         clap_process {
             audio_outputs_count: 0,
             ..valid
@@ -508,8 +586,11 @@ fn rejects_missing_buffers_before_mutating_output_or_params() {
     ] {
         assert_eq!(plugin.call_process(&malformed), CLAP_PROCESS_ERROR);
     }
-    assert_eq!(output, [42.0; 4]);
+    assert_eq!(output, [[42.0; MAX_BLOCK + 1]; 2]);
     assert_eq!(plugin.values(), DEFAULTS);
+    assert_eq!(plugin.call_process(&valid), CLAP_PROCESS_CONTINUE);
+    assert!(output.iter().all(|ch| ch[..4] != [42.0; 4]));
+    assert_eq!(plugin.value(1), 9.0);
 }
 
 unsafe extern "C" fn write_state(

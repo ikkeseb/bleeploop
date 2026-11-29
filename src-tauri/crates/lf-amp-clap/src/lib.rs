@@ -37,6 +37,7 @@ use clap_sys::version::{clap_version_is_compatible, CLAP_VERSION};
 use lf_engine::dsp::amp::{Amp, AmpParams};
 
 const PLUGIN_ID: &CStr = c"dev.bleeploop.amp";
+const MAX_FRAMES: u32 = 1 << 20;
 
 struct Features([*const c_char; 4]);
 // SAFETY: all non-null pointers refer to static, immutable strings.
@@ -116,7 +117,7 @@ impl Param {
         }
         let value = value.clamp(self.min, self.max);
         Some(match self.unit {
-            Unit::Switch => value.trunc(),
+            Unit::Switch => value.round(),
             _ => value,
         })
     }
@@ -267,13 +268,9 @@ impl Audio {
 
     unsafe fn render(&mut self, instance: &Instance, block: &clap_process) -> Option<()> {
         let frames = block.frames_count as usize;
-        if frames > self.mono_output.len()
-            || block.audio_inputs_count != 1
-            || block.audio_outputs_count != 1
-        {
+        if frames > self.mono_output.len() || block.audio_outputs_count != 1 {
             return None;
         }
-        let mut input = unsafe { channels(block.audio_inputs)? };
         let [left, right] = unsafe { channels(block.audio_outputs)? };
         let bytes = frames * size_of::<f32>();
         let overlaps = |a: *mut f32, b: *mut f32| a.addr().abs_diff(b.addr()) < bytes;
@@ -281,14 +278,25 @@ impl Audio {
             return None;
         }
 
-        // Copy whole aliased inputs before any output write, including cross-channel aliases.
-        for (src, scratch) in input.iter_mut().zip(&mut self.input_copy) {
-            if overlaps(*src, left) || overlaps(*src, right) {
-                unsafe { ptr::copy_nonoverlapping(*src, scratch.as_mut_ptr(), frames) };
-                *src = scratch.as_mut_ptr();
+        let input = match block.audio_inputs_count {
+            0 => {
+                let silence = &mut self.input_copy[0][..frames];
+                silence.fill(0.0);
+                [&silence[..]; 2]
             }
-        }
-        let input = input.map(|src| unsafe { slice::from_raw_parts(src, frames) });
+            1 => {
+                let mut input = unsafe { channels(block.audio_inputs)? };
+                // Copy whole aliased inputs before any output write, including cross-channel aliases.
+                for (src, scratch) in input.iter_mut().zip(&mut self.input_copy) {
+                    if overlaps(*src, left) || overlaps(*src, right) {
+                        unsafe { ptr::copy_nonoverlapping(*src, scratch.as_mut_ptr(), frames) };
+                        *src = scratch.as_mut_ptr();
+                    }
+                }
+                input.map(|src| unsafe { slice::from_raw_parts(src, frames) })
+            }
+            _ => return None,
+        };
         let mono = left == right;
         let left = unsafe { output_slice(left, frames) };
         let right = if mono {
@@ -310,9 +318,8 @@ impl Audio {
         self.amp.set_params(&amp_params(values));
         unsafe {
             param_events(block.in_events, |at, index, plain| {
-                if at < start || at > frames {
-                    return;
-                }
+                // Keep host order even when a timestamp falls outside the unrendered range.
+                let at = at.clamp(start, frames);
                 if at > start {
                     render(&mut self.amp, start, at);
                     start = at;
@@ -369,7 +376,8 @@ unsafe extern "C" fn activate(plugin: *const clap_plugin, rate: f64, min: u32, m
         let Some(instance) = (unsafe { Instance::get(plugin) }) else {
             return false;
         };
-        if !(1.0..=f64::from(u32::MAX)).contains(&rate) || min == 0 || min > max {
+        if !(1.0..=f64::from(u32::MAX)).contains(&rate) || min == 0 || min > max || max > MAX_FRAMES
+        {
             return false;
         }
         let slot = unsafe { &mut *instance.audio.get() };
