@@ -1,4 +1,5 @@
 //! Bounce a deterministic electric-guitar DI and three latency-aligned amp settings for listening.
+//! All takes are intentionally RMS level-matched for tone comparison.
 //! From src-tauri: cargo run --release -p lf-engine --example amp_render -- target/amp-render
 
 use lf_engine::dsp::amp::{Amp, AmpParams};
@@ -238,6 +239,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             db(levels[0].0 / target)
         );
     }
+    println!("Takes are intentionally RMS level-matched for tone comparison.");
     for ((name, gain, mut signal), (r, tp)) in tracks.into_iter().zip(levels) {
         let trim = target / r;
         for x in &mut signal {

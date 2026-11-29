@@ -1,4 +1,4 @@
-//! Amp measurements at its plugin seam. All spectral ratios use coherent records at 48 kHz.
+//! Amp measurements at its plugin seam. Distortion and alias measurements use coherent records at 48 kHz.
 mod common;
 
 use assert_no_alloc::assert_no_alloc;
@@ -17,7 +17,11 @@ fn panel(gain: f32, cab: bool) -> AmpParams {
 }
 
 fn amp(p: AmpParams) -> Amp {
-    let mut amp = Amp::new(RATE as u32);
+    amp_at(p, RATE)
+}
+
+fn amp_at(p: AmpParams, rate: usize) -> Amp {
+    let mut amp = Amp::new(rate as u32);
     amp.set_params(&p);
     amp.reset();
     amp
@@ -100,7 +104,7 @@ fn arbitrary_blocks_are_finite_and_allocation_free() {
 }
 
 #[test]
-fn reset_mono_mean_latency_and_uneven_blocks() {
+fn reset_mono_mean_and_uneven_blocks() {
     let input: Vec<_> = (0..10000).map(|i| sine(i, 113.0) * 0.2).collect();
     let mut a = Amp::new(RATE as u32);
     let mut b = Amp::new(RATE as u32);
@@ -131,19 +135,64 @@ fn reset_mono_mean_latency_and_uneven_blocks() {
     b.process([&input, &opposite], [&mut l, &mut r]);
     assert!(l.iter().chain(&r).all(|&v| v == 0.0));
     assert_eq!(render(&mut b, &input), render(&mut amp(p), &input));
+}
 
-    let mut a = amp(panel(0.0, false));
-    let mut impulse = [0.0; 128];
-    impulse[0] = 0.0001;
-    let output = render(&mut a, &impulse);
-    let peak = output
-        .iter()
-        .enumerate()
-        .max_by(|(_, x), (_, y)| x.abs().total_cmp(&y.abs()))
-        .unwrap()
-        .0;
-    assert_eq!(peak, a.latency() as usize);
-    assert_eq!(peak, 39);
+#[test]
+fn impulse_peak_matches_reported_latency() {
+    for rate in [44100, RATE, 96000] {
+        let mut a = amp_at(panel(0.0, false), rate);
+        let mut impulse = [0.0; 128];
+        impulse[0] = 0.0001;
+        let output = render(&mut a, &impulse);
+        let peak = output
+            .iter()
+            .enumerate()
+            .max_by(|(_, x), (_, y)| x.abs().total_cmp(&y.abs()))
+            .unwrap()
+            .0;
+        assert_eq!(peak, a.latency() as usize);
+        assert_eq!(peak, 39);
+    }
+}
+
+#[test]
+fn decay_to_silence_has_no_subnormal_samples() {
+    for cab in [false, true] {
+        let mut a = amp(panel(10.0, cab));
+        let pick: Vec<_> = (0..RATE / 10).map(|i| 0.5 * sine(i, 110.0)).collect();
+        render(&mut a, &pick);
+        let tail = render(&mut a, &vec![0.0; RATE * 3]);
+        assert!(rms(&tail[..128]) > 0.001);
+        assert!(tail
+            .iter()
+            .all(|&x| x == 0.0 || x.abs() >= f32::MIN_POSITIVE));
+        assert!(tail[tail.len() - 128..].iter().all(|&x| x == 0.0));
+    }
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn mismatched_buffers_process_the_common_prefix_and_clear_both_tails() {
+    let input: Vec<_> = (0..137).map(|i| 0.5 * sine(i, 440.0)).collect();
+    for lengths in [
+        [73, 137, 128, 99],
+        [137, 0, 72, 137],
+        [137, 121, 69, 137],
+        [137, 128, 137, 68],
+    ] {
+        let [il, ir, ol, or] = lengths;
+        let n = *lengths.iter().min().unwrap();
+        let mut a = amp(panel(5.0, true));
+        let mut reference = amp(panel(5.0, true));
+        let expected = render(&mut reference, &input[..n]);
+        let (mut left, mut right) = (vec![f32::NAN; ol], vec![f32::NAN; or]);
+        a.process([&input[..il], &input[..ir]], [&mut left, &mut right]);
+        for channel in [left, right] {
+            assert_eq!(channel[..n], expected);
+            assert!(channel[n..].iter().all(|&x| x == 0.0));
+        }
+        assert_eq!(render(&mut a, &input), render(&mut reference, &input));
+    }
 }
 
 #[test]
@@ -192,11 +241,11 @@ fn driven_alias_spurs_and_clean_harmonics() {
     }
 }
 
-fn response(p: AmpParams) -> Vec<f64> {
+fn response(p: AmpParams, rate: usize) -> Vec<f64> {
     // A one-second small-signal impulse gives 1 Hz bins and includes the entire LF decay.
-    let mut impulse = vec![0.0; RATE];
+    let mut impulse = vec![0.0; rate];
     impulse[0] = 0.0001;
-    spectrum(&render(&mut amp(p), &impulse))
+    spectrum(&render(&mut amp_at(p, rate), &impulse))
         .into_iter()
         .map(|x| db(x / 0.0001))
         .collect()
@@ -204,7 +253,7 @@ fn response(p: AmpParams) -> Vec<f64> {
 
 #[test]
 fn neutral_response_and_panel_ranges() {
-    let base = response(panel(0.0, false));
+    let base = response(panel(0.0, false), RATE);
     let reference = base[1000];
     let flat = base[50..=10000]
         .iter()
@@ -220,7 +269,7 @@ fn neutral_response_and_panel_ranges() {
                 "mid" => p.mid = knob,
                 _ => p.treble = knob,
             }
-            let delta = response(p)[hz] - base[hz];
+            let delta = response(p, RATE)[hz] - base[hz];
             println!("{name} {knob} at {hz} Hz {delta:+.2} dB");
             assert!((delta - expected).abs() < 1.2);
         }
@@ -229,20 +278,29 @@ fn neutral_response_and_panel_ranges() {
 
 #[test]
 fn cabinet_response() {
-    let dry = response(panel(0.0, false));
-    let cab = response(panel(0.0, true));
-    // dB relative to the same head with the cabinet bypassed, tolerance 1 dB per point.
-    for (hz, expected) in [
-        (75, 0.0),
-        (110, 4.0),
-        (400, -3.0),
-        (2500, 3.0),
-        (5000, -3.0),
-        (8000, -19.0),
-    ] {
-        let delta = cab[hz] - dry[hz];
-        println!("cab {hz} Hz {delta:+.2} dB");
-        assert!((delta - expected).abs() < 1.0);
+    for rate in [44100, RATE, 96000] {
+        let dry = response(panel(0.0, false), rate);
+        let cab = response(panel(0.0, true), rate);
+        // dB relative to the same head with the cabinet bypassed, tolerance 1 dB per point.
+        // The 4.9 kHz fourth-order Butterworth has a rate-dependent digital stopband.
+        let warped = |hz: f64| (0.5 * TAU * hz / rate as f64).tan();
+        let ratio = warped(8000.0) / warped(4900.0);
+        let stopband_db = -10.0 * (1.0 + ratio.powi(8)).log10();
+        for (hz, expected) in [
+            (75, 0.0),
+            (110, 4.0),
+            (400, -3.0),
+            (2500, 3.0),
+            (5000, -3.0),
+            (8000, stopband_db),
+        ] {
+            let delta = cab[hz] - dry[hz];
+            println!("cab {rate} Hz, {hz} Hz {delta:+.2} dB");
+            assert!(
+                (delta - expected).abs() < 1.0,
+                "{rate} Hz, {hz} Hz: {delta:+.2} dB"
+            );
+        }
     }
 }
 
@@ -251,38 +309,74 @@ fn drive_makeup_tracks_a_fixed_di() {
     let input: Vec<_> = (0..RATE / 2)
         .map(|i| 0.16 * sine(i, 110.0) + 0.075 * sine(i, 220.0) + 0.045 * sine(i, 330.0))
         .collect();
-    let mut levels = Vec::new();
-    for gain in 0..=10 {
-        let out = render(&mut amp(panel(gain as f32, true)), &input);
-        levels.push(db(rms(&out[RATE / 4..])));
+    for (input_db, limit) in [(0.0, 6.0), (-12.0, 12.0)] {
+        let scale = 10f32.powf(input_db / 20.0);
+        let input: Vec<_> = input.iter().map(|x| x * scale).collect();
+        let mut levels = Vec::new();
+        for gain in 0..=10 {
+            let out = render(&mut amp(panel(gain as f32, true)), &input);
+            levels.push(db(rms(&out[RATE / 4..])));
+        }
+        let span = levels.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+            - levels.iter().copied().fold(f64::INFINITY, f64::min);
+        println!("DI {input_db:+} dB gain 0..10 levels {levels:.1?} spread {span:.2} dB");
+        assert!(span <= limit);
     }
-    let span = levels.iter().copied().fold(f64::NEG_INFINITY, f64::max)
-        - levels.iter().copied().fold(f64::INFINITY, f64::min);
-    println!("gain 0..10 levels {levels:.1?} spread {span:.2} dB");
-    assert!(span <= 6.0);
 }
 
 #[test]
-fn knob_sweep_and_cab_reversal_follow_the_waveform() {
-    let n = 4800;
-    let hz = 200.0;
-    let input: Vec<_> = (0..n * 2).map(|i| 0.18 * sine(i, hz)).collect();
-    let max_step = |x: &[f32]| x.windows(2).map(|v| (v[1] - v[0]).abs()).fold(0.0, f32::max);
-    let mut reference = 0.0f32;
-    for g in 0..=10 {
-        let y = render(&mut amp(panel(g as f32, true)), &input);
-        reference = reference.max(max_step(&y[n..]));
+fn gain_and_level_jumps_follow_the_waveform() {
+    let n = RATE / 5;
+    // An integer number of cycles per section keeps the DI continuous at both recalls.
+    let input: Vec<_> = (0..n).map(|i| 0.18 * sine(i, 200.0)).collect();
+    let max_step = |x: &[f32]| {
+        x.windows(2)
+            .map(|v| (v[1] - v[0]).abs())
+            .fold(0.0, f32::max)
+    };
+    let window = RATE / 50;
+    for (low_trim, high_trim) in [(-24.0, 12.0), (0.0, 0.0)] {
+        let low = AmpParams {
+            level_db: low_trim,
+            ..panel(0.0, true)
+        };
+        let high = AmpParams {
+            level_db: high_trim,
+            ..panel(10.0, true)
+        };
+        let mut a = amp(low);
+        let mut before = render(&mut a, &input);
+        let high_reference = render(&mut amp(high), &input);
+        let settled = |x: &[f32]| rms(&x[n - window..]);
+        let loudest = settled(&before).max(settled(&high_reference));
+        let natural_step = max_step(&before[n - window..]).max(max_step(&high_reference[n - window..]));
+        for (target, target_rms) in [(high, settled(&high_reference)), (low, settled(&before))] {
+            a.set_params(&target);
+            let after = render(&mut a, &input);
+            assert!(db(settled(&after) / target_rms).abs() < 0.01);
+            let step = max_step(&after).max((after[0] - before[n - 1]).abs());
+            // On the way down the glide starts at the louder settled level. Compare every
+            // 20 ms window starting in the first 20 ms to the louder of the two endpoints.
+            let peak_rms = after[..2 * window]
+                .windows(window)
+                .map(rms)
+                .fold(0.0, f64::max);
+            let swell = db(peak_rms / loudest);
+            println!("jump to gain {} trim {} dB: step {step:.5} (settled {natural_step:.5}), swell {swell:+.2} dB", target.gain, target.level_db);
+            assert!(swell <= 3.0, "swell {swell:+.2} dB");
+            assert!(
+                step <= 1.10 * natural_step,
+                "step {step:.5} vs {natural_step:.5}"
+            );
+            before = after;
+        }
     }
-    let mut a = amp(panel(0.0, true));
-    let mut swept = vec![*render(&mut a, &input[..n]).last().unwrap()];
-    for (i, x) in input[n..].chunks(24).enumerate() {
-        a.set_params(&panel((i * 24) as f32 * 10.0 / (n - 24) as f32, true));
-        swept.extend(render(&mut a, x));
-    }
-    let jump = max_step(&swept);
-    println!("gain sweep max step {jump:.5}, fixed gain max {reference:.5}");
-    assert!(jump <= reference * 1.05);
+}
 
+#[test]
+fn cab_reversal_follows_the_waveform() {
+    let n = 4800;
+    let input: Vec<_> = (0..n * 2).map(|i| 0.18 * sine(i, 200.0)).collect();
     // On/off reference signals bound the natural slope at each frame. A 5 ms one-pole
     // crossfade can add at most 1/240 of the instantaneous separation per frame at 48 kHz.
     let dry = render(&mut amp(panel(7.0, false)), &input);

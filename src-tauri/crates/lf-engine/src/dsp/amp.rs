@@ -6,7 +6,8 @@
 //! sinc filters contribute 319 high-rate ticks together. Taking phase seven on return gives
 //! exactly 39 host frames of transport delay. The analog-style filters add frequency-dependent phase.
 //! The cabinet stays warm through the bypass fade. Static drive compensation follows the two
-//! stages' compression at a reference DI level, preserving the player's dynamics.
+//! stages' compression at a reference DI level, preserving the player's dynamics. Filter tuning
+//! and control glide times use a minimum host sample rate of 16 kHz.
 
 use std::f64::consts::{PI, TAU};
 
@@ -28,6 +29,7 @@ pub struct AmpParams {
     pub treble: f32,
     /// Output trim in dB, −24 to +12.
     pub level_db: f32,
+    /// Enable the closed-back 4×12 cabinet.
     pub cab: bool,
 }
 
@@ -112,57 +114,76 @@ impl Resonator {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Controls {
-    drive: f64,
+#[derive(Clone, Copy)]
+struct Gain {
     tight: f64,
+    drive: f64,
     cut: f64,
+    makeup: f64,
+}
+
+impl Gain {
+    fn new(tight: f64, rate: f64) -> Self {
+        let drive = 10f64.powf(22.5 * tight / 20.0);
+        let total = drive * drive;
+        let reference = 0.15;
+        Self {
+            tight,
+            drive,
+            cut: pole((PI * (32000.0 - 24000.0 * tight) / (rate * OS as f64)).tan()),
+            makeup: (1.0 + reference * reference * (total + total * total)).sqrt() / total,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Controls {
+    gain: Gain,
     bass: f64,
     bass_pole: f64,
     mid: f64,
     treble: f64,
     treble_pole: f64,
-    output: f64,
+    trim: f64,
     cab: f64,
 }
 
 impl Controls {
     fn new(p: AmpParams, rate: f64) -> Self {
         let high_rate = rate * OS as f64;
-        let tight = f64::from(p.gain) / 10.0;
-        let drive = 10f64.powf(22.5 * tight / 20.0);
         let tone = |knob: f32| 10f64.powf(2.4 * (f64::from(knob) - 5.0) / 20.0);
         let bass = tone(p.bass);
         let treble = tone(p.treble);
-        let reference = 0.15;
-        let total = drive * drive;
-        let makeup = (1.0 + reference * reference * (drive * drive + total * total)).sqrt() / total;
         Self {
-            drive,
-            tight,
-            cut: pole((PI * (32000.0 - 24000.0 * tight) / high_rate).tan()),
+            gain: Gain::new(f64::from(p.gain) / 10.0, rate),
             bass: bass - 1.0,
             bass_pole: pole((PI * 100.0 / high_rate).tan() / bass.sqrt()),
             mid: tone(p.mid) - 1.0,
             treble: treble - 1.0,
             treble_pole: pole((PI * 3000.0 / high_rate).tan() * treble.sqrt()),
-            output: makeup * 10f64.powf(f64::from(p.level_db) / 20.0),
+            trim: 10f64.powf(f64::from(p.level_db) / 20.0),
             cab: u8::from(p.cab) as f64,
         }
     }
 
     #[inline]
-    fn glide(&mut self, target: &Self, k: f64) {
+    fn glide(&mut self, target: &Self, k: f64, rate: f64) {
         let glide = |value: &mut f64, goal| *value = flush(*value + k * (goal - *value));
-        glide(&mut self.drive, target.drive);
-        glide(&mut self.tight, target.tight);
-        glide(&mut self.cut, target.cut);
+        // One gliding knob drives all four curves. Reuse the settled coefficients between moves.
+        if self.gain.tight != target.gain.tight {
+            let tight = self.gain.tight + k * (target.gain.tight - self.gain.tight);
+            self.gain = if (tight - target.gain.tight).abs() < 1e-12 {
+                target.gain
+            } else {
+                Gain::new(tight, rate)
+            };
+        }
         glide(&mut self.bass, target.bass);
         glide(&mut self.bass_pole, target.bass_pole);
         glide(&mut self.mid, target.mid);
         glide(&mut self.treble, target.treble);
         glide(&mut self.treble_pole, target.treble_pole);
-        glide(&mut self.output, target.output);
+        glide(&mut self.trim, target.trim);
         glide(&mut self.cab, target.cab);
     }
 }
@@ -225,7 +246,8 @@ impl Amp {
             let t = i as f64 - last * 0.5;
             let w = TAU * i as f64 / last;
             let window = 0.42 - 0.5 * w.cos() + 0.08 * (2.0 * w).cos();
-            *h = (window * (TAU * 0.427 * t / OS as f64).sin() / (PI * t)) as f32;
+            let tap = window * (TAU * 0.427 * t / OS as f64).sin() / (PI * t);
+            *h = if tap.abs() < 1e-12 { 0.0 } else { tap as f32 };
         }
         Self {
             rate,
@@ -291,9 +313,17 @@ impl Amp {
     }
 
     /// Processes the mean of the two input channels and writes it to both outputs.
-    /// All four slices have the same length, including zero.
+    /// All four slices should have equal length. Release builds process their common prefix
+    /// and silence any remaining output frames.
     pub fn process(&mut self, input: [&[f32]; 2], out: [&mut [f32]; 2]) {
         let [left, right] = out;
+        let lengths = [input[0].len(), input[1].len(), left.len(), right.len()];
+        let n = lengths.into_iter().min().unwrap();
+        debug_assert_eq!(lengths, [n; 4]);
+        let (left, left_tail) = left.split_at_mut(n);
+        let (right, right_tail) = right.split_at_mut(n);
+        left_tail.fill(0.0);
+        right_tail.fill(0.0);
         for (block, (l, r)) in left.chunks_mut(BLOCK).zip(right.chunks_mut(BLOCK)).enumerate() {
             for i in 0..l.len() {
                 let at = block * BLOCK + i;
@@ -305,13 +335,14 @@ impl Amp {
                     }
                 };
                 let x = flush((read(input[0][at]) + read(input[1][at])) * 0.5);
-                self.control.glide(&self.target, self.glide);
+                self.control.glide(&self.target, self.glide, self.rate);
                 let c = self.control;
                 let m = &mut self.mem;
                 let clean = x - m.input.low(x, self.clean_hp);
                 let tight = clean - m.tight.low(clean, self.tight_hp);
                 let hump = m.hump.bands(tight, self.hump).0;
-                self.input[HISTORY + i] = flush(clean + c.tight * (tight - clean + 0.55 * hump)) as f32;
+                self.input[HISTORY + i] =
+                    flush(clean + c.gain.tight * (tight - clean + 0.55 * hump)) as f32;
 
                 let mut phases = [0.0; OS];
                 for (&sample, row) in self.input[i..i + TAPS].iter().zip(self.kernel.iter().rev()) {
@@ -320,9 +351,9 @@ impl Amp {
                     }
                 }
                 for phase in &mut phases {
-                    let x = triode(f64::from(*phase) * OS as f64 * c.drive, 0.11);
+                    let x = triode(f64::from(*phase) * OS as f64 * c.gain.drive, 0.11);
                     let ac = x - m.coupling.low(x, self.coupling_hp);
-                    let x = triode(m.rolloff.low(ac, c.cut) * c.drive, -0.065);
+                    let x = triode(m.rolloff.low(ac, c.gain.cut) * c.gain.drive, -0.065);
                     let x = x - m.dc.low(x, self.dc_hp);
                     let x = x + c.bass * m.bass.low(x, c.bass_pole);
                     let x = x + c.mid * m.mid.bands(x, self.mid).0;
@@ -345,7 +376,7 @@ impl Amp {
                 let x = x - 0.32 * dip.bands(x, self.cabinet[2]).0;
                 let x = x + 0.45 * presence.bands(x, self.cabinet[3]).0;
                 let x = lp2.bands(lp1.bands(x, self.cabinet[4]).1, self.cabinet[5]).1;
-                let x = (dry + c.cab * (x - dry)) * c.output;
+                let x = (dry + c.cab * (x - dry)) * (c.gain.makeup * c.trim);
                 l[i] = flush(x - m.output_dc.low(x, self.output_hp)) as f32;
                 r[i] = l[i];
             }
