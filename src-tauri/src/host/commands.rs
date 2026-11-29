@@ -716,8 +716,7 @@ pub fn plugin_asio_device_info() -> Option<AsioDriverInfo> {
 /// prints its outcome as one JSON object on stdout (`scan::ScanOutcome`: `plugins`, its
 /// descriptors, and `unsupported`, null or why this build cannot host it), and exits 0. A handled
 /// error → stderr + non-zero exit; a hard crash in the bundle's foreign code dies here (the child),
-/// never the host. Windows-only — `lib.rs::run()` dispatches `--scan-one` to this before Tauri ever
-/// starts.
+/// never the host. `lib.rs::run()` dispatches `--scan-one` to this before Tauri starts.
 #[cfg(any(windows, target_os = "linux"))]
 pub fn scan_one_main(path: &str) -> i32 {
     // Wait until the parent has this process in its kill-on-close Job (no gate when run by hand).
@@ -725,10 +724,27 @@ pub fn scan_one_main(path: &str) -> i32 {
         eprintln!("scan_one error: {e}");
         return 3;
     }
+    #[cfg(target_os = "linux")]
+    let mut report = match linux_scan_report() {
+        Ok(report) => report,
+        Err(e) => {
+            eprintln!("scan_one output setup error: {e}");
+            return 1;
+        }
+    };
     match super::scan::scan_one(path) {
         Ok(outcome) => match serde_json::to_string(&outcome) {
             Ok(j) => {
+                #[cfg(windows)]
                 println!("{j}");
+                #[cfg(target_os = "linux")]
+                {
+                    use std::io::Write;
+                    if let Err(e) = writeln!(report, "{j}") {
+                        eprintln!("scan_one output error: {e}");
+                        return 1;
+                    }
+                }
                 0
             }
             Err(e) => {
@@ -740,6 +756,63 @@ pub fn scan_one_main(path: &str) -> i32 {
             eprintln!("scan_one error: {e}");
             2
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_scan_report() -> std::io::Result<std::fs::File> {
+    use std::os::fd::AsFd;
+
+    let report = std::io::stdout().as_fd().try_clone_to_owned()?;
+    // Keep the report pipe close-on-exec and send writes to fd 1, including C stdio, to the
+    // diagnostic pipe. This runs in the scan child before any foreign code loads.
+    // SAFETY: dup2 replaces one standard descriptor with another without accessing Rust memory.
+    if unsafe { libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(report.into())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_scan_tests {
+    use std::io::Write;
+    use std::process::Command;
+
+    const CHILD: &str = "LF_SCAN_STDOUT_TEST_CHILD";
+    const DIAGNOSTIC: &[u8] = b"scan fixture diagnostic\n";
+    const REPORT: &[u8] = b"{\"plugins\":[],\"unsupported\":null}\n";
+
+    #[test]
+    fn report_pipe_is_separate_from_plugin_stdout() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "host::commands::linux_scan_tests::scan_output_fixture_child",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+
+        assert!(output.status.success());
+        assert!(output.stdout.ends_with(REPORT));
+        assert!(!output.stdout.windows(DIAGNOSTIC.len()).any(|bytes| bytes == DIAGNOSTIC));
+        assert!(output.stderr.ends_with(DIAGNOSTIC));
+    }
+
+    #[test]
+    #[ignore = "child half of the scan output test"]
+    fn scan_output_fixture_child() {
+        if std::env::var_os(CHILD).is_none() {
+            return;
+        }
+        let mut report = super::linux_scan_report().unwrap();
+        let mut stdout = std::io::stdout();
+        stdout.write_all(DIAGNOSTIC).unwrap();
+        stdout.flush().unwrap();
+        report.write_all(REPORT).unwrap();
+        std::process::exit(0);
     }
 }
 
