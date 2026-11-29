@@ -382,6 +382,15 @@ await probe(async ({ browser, open }) => {
   await foldB.click();
   assert.deepEqual(await effects(), before, 'showing the folded slot sends and loads nothing');
   assert.equal(await source(1).inputValue(), 'missing');
+  // Off picked again over the Off it plays ends the notice and is no source change: a live input plays on.
+  await page.getByRole('button', { name: 'Live input for slot B', exact: true }).click();
+  await page.waitForTimeout(60);
+  before = await effects();
+  await source(1).selectOption('off');
+  await page.waitForTimeout(150);
+  assert.deepEqual(await effects(), before, 'Off picked over Off cuts no live input and routes nothing');
+  assert.deepEqual(await lines(1), [], 'and ends the notice');
+  assert.deepEqual(await savedIds(), ['one', null]);
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.evaluate((was) => was.forEach(([k, v]) => (v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v))), kept);
 

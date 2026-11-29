@@ -19,7 +19,7 @@ import {
   pluginPickerLabel,
   samePluginDescriptor,
 } from '../state/plugin-descriptor';
-import { missingPlugins } from '../state/rig-recall';
+import { forgetSlotPlugin, missingPlugins } from '../state/rig-recall';
 import { SYNTHS } from '../state/instruments';
 import { platform } from '../../platform';
 import { engineDevice, engineOpenFailure } from '../state/engine-store';
@@ -146,6 +146,8 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
   const pick = (value: string) => {
     if (value === 'off' || SYNTHS.some((s) => s.id === value)) {
       freshPickKey = null;
+      // Off over the Off a missing plugin left: the notice goes with the record, and the input plays on.
+      if (value === 'off' && missing() && slotOff()[slotIdx]) return forgetSlotPlugin(slotIdx);
       // A built-in synth plays from keys: a keyboard still waiting on a guitar-first install shows.
       if (value !== 'off') revealKeyboardForSynth();
       // selectSynth activates the slot itself once its queued work lands (not when a failed unload
