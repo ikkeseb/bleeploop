@@ -601,6 +601,13 @@ button.plate__lamp:active {
 .slot--active .slot__fold-id {
   color: var(--engaged);
 }
+/* folded, a missing plugin's long name gives way to its state line */
+.slot__fold > .plate__lines {
+  text-align: left;
+}
+.slot__fold > .plate__lines > .plate__name {
+  max-width: calc(var(--name-max) * 0.64);
+}
 .slot__fold > .slot-icon {
   color: var(--dim);
 }

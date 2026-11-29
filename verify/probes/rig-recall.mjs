@@ -378,6 +378,9 @@ await probe(async ({ browser, open }) => {
   assert.deepEqual(await lines(0), ['Probe one with a long plugin name MISSING · OFF']);
   assert.deepEqual(await lines(1), ['Probe two with a long plugin name MISSING · OFF']);
   await page.screenshot({ path: 'logs/rig-recall/missing-folded.png' });
+  const spill = await page.evaluate(() => ({ row: (() => { const r = document.querySelector('.src'); return r.scrollWidth - r.clientWidth; })(), fold: Math.round(document.querySelector('.slot--b .slot__fold').getBoundingClientRect().right - document.querySelector('.src').getBoundingClientRect().right) }));
+  console.log('folded', JSON.stringify(spill));
+  assert.ok(spill.row <= 1 && spill.fold <= 0, `the folded row holds the notices: ${JSON.stringify(spill)}`);
   before = await effects();
   await foldB.click();
   assert.deepEqual(await effects(), before, 'showing the folded slot sends and loads nothing');
