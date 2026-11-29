@@ -18,7 +18,8 @@
 // (rateChoice): the picks the device runs, the saved one shown only where it runs and, while a device
 // runs, only at the rate it runs at. And the guitar-first install's default picks: with nothing stored,
 // slot A on input 1 (kept by the first unrelated write); an older install, or any stored settings, as before;
-// and the default a reset of the picks goes to (defaultSlotInputChannels), whatever is stored.
+// and the default a reset of the picks goes to (defaultSlotInputChannels), whatever is stored. And JACK's
+// default request (a low buffer) and an explicit Server default pick kept apart from the old default.
 
 import assert from 'node:assert';
 import '../harness/hooks.ts';
@@ -425,6 +426,28 @@ check('the replacement default route is saved once it opens', () => {
   assert.equal(reload.readAudioDeviceSettings().outputDeviceId, '');
   assert.equal(reload.readAudioDeviceSettings().bufferFrames, 128);
 });
+// JACK's default request is a low buffer (PipeWire releases it with the client); an explicit "Server
+// default" pick is stored apart from the old default's null, and survives unrelated writes.
+reset();
+const jack = await import('../../src/ui/state/audio-settings.ts?g=3');
+check('JACK: nothing stored -> the low default request', () =>
+  assert.equal(jack.readAudioDeviceSettings().bufferFrames, jack.DEFAULT_JACK_BUFFER_FRAMES));
+store.set(KEY, JSON.stringify({ bufferFrames: null }));
+check('JACK: the old default (a stored null) -> the low default request', () =>
+  assert.equal(jack.readAudioDeviceSettings().bufferFrames, jack.DEFAULT_JACK_BUFFER_FRAMES));
+jack.writeAudioDeviceSettings({ bufferFrames: null });
+check('JACK: an explicit Server default reads back as null', () => {
+  assert.equal(JSON.parse(store.get(KEY)).bufferFrames, 0);
+  assert.equal(jack.readAudioDeviceSettings().bufferFrames, null);
+});
+jack.writeAudioDeviceSettings({ inputDeviceId: 'In 1' });
+check('JACK: an unrelated write keeps the explicit Server default', () =>
+  assert.equal(jack.readAudioDeviceSettings().bufferFrames, null));
+jack.writeAudioDeviceSettings({ bufferFrames: 512 });
+check('JACK: a frame count replaces it', () => assert.equal(jack.readAudioDeviceSettings().bufferFrames, 512));
+store.set(KEY, JSON.stringify({ bufferFrames: 0 }));
+check('not JACK: a stored 0 is no pick (the default)', () =>
+  assert.strictEqual(readAudioDeviceSettings().bufferFrames, DEFAULT_BUFFER_FRAMES));
 delete globalThis.__LF_JACK__;
 
 console.log(`\n=== RESULT: ${passed}/${passed + failed} checks passed, ${failed} failed ===`);

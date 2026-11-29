@@ -20,6 +20,13 @@ const STORAGE_KEY = 'lf.audioDevices';
 export const BUFFER_FRAMES_OPTIONS = [64, 128, 256, 512, 1024] as const;
 export type BufferFrames = (typeof BUFFER_FRAMES_OPTIONS)[number];
 export const DEFAULT_BUFFER_FRAMES: BufferFrames = 256;
+/** JACK's default request: 2.7 ms at 48 kHz, low enough to play through. PipeWire pins the graph to it
+ * only while BleepLoop's client runs (`node.force-quantum` on its own node) and drops the pin when the
+ * client closes or dies. The server's own quantum (1024 by default) is 19 ms more per period. */
+export const DEFAULT_JACK_BUFFER_FRAMES: BufferFrames = 128;
+/** How an explicit "Server default" pick is stored on JACK: a stored null is the old default, which now
+ * reads as `DEFAULT_JACK_BUFFER_FRAMES`. */
+const JACK_SERVER_DEFAULT = 0;
 
 /** The engine rates a player can pick (Hz); Rust `engine_io::SAMPLE_RATES`. */
 export const SAMPLE_RATE_OPTIONS = [44100, 48000] as const;
@@ -39,7 +46,8 @@ export interface AudioDeviceSettings {
   slotInputChannels: [InputPick, InputPick];
   /** Native output device id; '' = default output. */
   outputDeviceId: string;
-  /** RT block size in frames; null on JACK follows the server without changing its quantum. */
+  /** RT block size in frames; null on JACK follows the server without changing its quantum (an
+   * explicit pick only: JACK's default is `DEFAULT_JACK_BUFFER_FRAMES`). */
   bufferFrames: BufferFrames | null;
   /** The engine's rate pick, one of SAMPLE_RATE_OPTIONS; null = the device's own. */
   sampleRate: SampleRate | null;
@@ -73,7 +81,7 @@ const DEFAULTS: AudioDeviceSettings = {
   inputChannel: '',
   slotInputChannels: [null, null],
   outputDeviceId: '',
-  bufferFrames: jackHost ? null : DEFAULT_BUFFER_FRAMES,
+  bufferFrames: jackHost ? DEFAULT_JACK_BUFFER_FRAMES : DEFAULT_BUFFER_FRAMES,
   sampleRate: null,
   asioEnabled: true,
   asioDriver: '',
@@ -103,9 +111,11 @@ export function readAudioDeviceSettings(): AudioDeviceSettings {
       inputChannel,
       slotInputChannels: slots.length === 2 && slots[0] !== undefined && slots[1] !== undefined ? [slots[0], slots[1]] : [seed, seed],
       outputDeviceId: typeof p.outputDeviceId === 'string' ? p.outputDeviceId : '',
-      bufferFrames: (BUFFER_FRAMES_OPTIONS as readonly number[]).includes(p.bufferFrames as number)
-        ? (p.bufferFrames as BufferFrames)
-        : DEFAULTS.bufferFrames,
+      bufferFrames: jackHost && (p.bufferFrames as unknown) === JACK_SERVER_DEFAULT
+        ? null
+        : (BUFFER_FRAMES_OPTIONS as readonly number[]).includes(p.bufferFrames as number)
+          ? (p.bufferFrames as BufferFrames)
+          : DEFAULTS.bufferFrames,
       sampleRate: (SAMPLE_RATE_OPTIONS as readonly number[]).includes(p.sampleRate as number) ? (p.sampleRate as SampleRate) : null,
       asioEnabled: typeof p.asioEnabled === 'boolean' ? p.asioEnabled : true,
       asioDriver: typeof p.asioDriver === 'string' ? p.asioDriver : '',
@@ -120,7 +130,8 @@ export function readAudioDeviceSettings(): AudioDeviceSettings {
 export function writeAudioDeviceSettings(patch: Partial<AudioDeviceSettings>): void {
   try {
     const next = { ...readAudioDeviceSettings(), ...patch };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    const stored = jackHost && next.bufferFrames === null ? { ...next, bufferFrames: JACK_SERVER_DEFAULT } : next;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
   } catch {
     /* persistence is best-effort */
   }
