@@ -68,7 +68,7 @@ export function fitRow(el: HTMLElement): void {
   const changesLine = (record: MutationRecord): boolean => {
     // The native select's options live in its popup; the plate draws the selected name separately.
     const target = record.target instanceof Element ? record.target : record.target.parentElement;
-    if (target?.matches('.plate__pick > .plate__name')) return true;
+    if (target?.matches('.plate__pick .plate__name, .plate__pick .plate__state')) return true;
     if (target?.closest('select')) return false;
     return [...record.addedNodes].some(element) || [...record.removedNodes].some(element);
   };

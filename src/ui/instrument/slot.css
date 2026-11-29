@@ -342,6 +342,28 @@ button.plate__lamp:active {
   font: 650 calc(16px * var(--ui)) / 1.2 var(--font-name);
   color: var(--text);
 }
+/* a missing plugin's plate: its name over its state, in tone (colour is sound) */
+.plate__lines {
+  display: flex;
+  flex-direction: column;
+  gap: calc(3px * var(--ui));
+  min-width: 0;
+}
+.plate .plate__lines > .plate__name {
+  line-height: 1.1;
+  color: var(--text);
+}
+.plate__state {
+  font: 600 calc(11px * var(--ui)) / 1 var(--font-legend);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--dim);
+}
+.plate__state > b {
+  font-weight: inherit;
+  color: var(--text);
+}
 .plate__name--fx {
   font: 600 calc(14px * var(--ui)) / 1 var(--font-legend);
   letter-spacing: 0.06em;

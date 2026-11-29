@@ -11,13 +11,15 @@
  *   record follows the slot: `instrument.ts` remembers a plugin when its load succeeds and forgets it when
  *   the slot's plugin unloads, a load into the slot fails or a synth or Off is picked for it. A WebView
  *   reload keeps the record (`resyncNativeSlots` unloads the stranded plugins without forgetting them), so
- *   the recall brings them back.
+ *   the recall brings them back. A remembered plugin the recall's scan lacks is the slot's missing plugin
+ *   (`missingPlugins`, drawn by `InstrumentSlot.tsx`) until the record forgets or replaces it.
  * - **Chain** (DEV only until activation, `docs/unit-contract.md` §1, §6): the rig record, its writer, the
  *   restore and the crash marker are the native host's (`engine_io/rig/`, its rules `src-tauri/crates/lf-rig`).
  *   The page hands over the legacy keys' upgrade once (`openRig`, `importRig`; the record's shape and the
  *   upgrade: `rig-record.ts`) and never reads or writes a chain record itself. With no native record
  *   (`platform.rig.available` off: only the browser fake without `__lfRigFake`), a chain-mode page keeps no rig.
  */
+import { createSignal } from 'solid-js';
 import { NATIVE_WAIT_MS, platform, TimedOut, within, type PluginDescriptor, type RigAnswer, type UnitId } from '../../platform';
 import { notifyError } from '../../notify';
 import { samePluginDescriptor } from './plugin-descriptor';
@@ -90,16 +92,26 @@ export function savedRigPaths(): string[] {
 /** The legacy record as stored (the chain upgrade reads it). */
 export const savedRig = (): SavedRig => readRig();
 
+/** Per slot, the remembered plugin this launch's recall did not find, for as long as the record keeps it:
+ * a failed load that keeps the record keeps this too. The slot plays its source without a plugin meanwhile. */
+const [missingPlugins, setMissingPlugins] = createSignal<SavedRig>([null, null]);
+export { missingPlugins };
+function setMissing(slot: 0 | 1, saved: SavedPlugin | null): void {
+  if (missingPlugins()[slot] !== saved) setMissingPlugins((prev) => withAt(prev, slot, saved));
+}
+
 /** Remember `desc` as slot `slot`'s plugin (its load succeeded). */
 export function rememberSlotPlugin(slot: 0 | 1, desc: PluginDescriptor): void {
   const { format, path, id, name } = desc;
   writeRig(withAt(readRig(), slot, { format, path, id, name }));
+  setMissing(slot, null);
 }
 
 /** Forget slot `slot`'s plugin (it unloaded, a load into the slot failed, or a synth or Off was picked for it). */
 export function forgetSlotPlugin(slot: 0 | 1): void {
   const rig = readRig();
   if (rig[slot]) writeRig(withAt(rig, slot, null));
+  setMissing(slot, null);
 }
 
 /** Whether a recall's marker is stored right now (the DEV restart probe watches for it). */
@@ -155,7 +167,7 @@ export function rigRecallOnClose(): void {
  * chain, the load token and the routing rules all apply, and a slot the player has already chosen a
  * source for keeps that choice), from this launch's scan `available`. Boot runs it once, on the scan of
  * the saved plugins' own paths (`savedRigPaths`), beside the full scan. A slot whose plugin is missing from the scan (file gone, plugin changed) is skipped with one
- * log line and keeps its record for a launch where the plugin is back. A failed load reports through
+ * log line, names it (`missingPlugins`) and keeps its record for a launch where the plugin is back. A failed load reports through
  * the load path's own toast.
  *
  * The marker is stored before the first load and removed SETTLE_MS after the last, or at a close
@@ -191,6 +203,7 @@ export async function recallRig(
       const desc = available.find((d) => samePluginDescriptor(d, saved));
       if (desc) plan.push([slot, desc]);
       else {
+        setMissing(slot, saved);
         console.error(
           `[rig-recall] slot ${slot + 1}: ${label(saved)} at ${saved.path} is not in this launch's plugin scan (file missing or plugin changed); left empty`,
         );

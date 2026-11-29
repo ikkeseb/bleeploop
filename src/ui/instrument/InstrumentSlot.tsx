@@ -19,6 +19,7 @@ import {
   pluginPickerLabel,
   samePluginDescriptor,
 } from '../state/plugin-descriptor';
+import { missingPlugins } from '../state/rig-recall';
 import { SYNTHS } from '../state/instruments';
 import { platform } from '../../platform';
 import { engineDevice, engineOpenFailure } from '../state/engine-store';
@@ -48,6 +49,8 @@ import { ChainLine } from '../units/ChainLine';
  * On a guitar-first install a slot that has never held a source (`slotUnset`) asks for one: slot A's
  * picker reads `Pick your amp-sim` over its Off (whose input pick, LIVE and meter the guitar needs
  * next), and slot B folds to its letter and a picker reading `Add a second sound`, so A takes the row.
+ * A slot whose plugin was not found at launch (`missingPlugins`) names it, with what it plays meanwhile on
+ * a second line; every entry of its picker is a fresh pick, the one it plays included.
  * Where the row cannot hold both lines (`row-fit.ts`), the slot not shown folds to one plate at the
  * row's end; a press on it shows its line instead.
  * THE SEAM: while the platform's chain host answers (`chainShown`: the DEV browser fake now, the native
@@ -84,14 +87,17 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
   let freshPickKey: string | null = null;
   // The source picker, opened by a plate menu's Change sound.
   let sourceSelect: HTMLSelectElement | undefined;
-  // Never held a source on a guitar-first install, and nothing is on its way: the picker asks for one.
   const chained = chainShown();
-  const unset = () => !chained && slotUnset()[slotIdx] && slotOff()[slotIdx] && !plugin() && !pending();
+  // The plugin the last session left here, not found at this launch: the plate names it over what the slot
+  // plays without it, until a source is picked.
+  const missing = () => (plugin() || pending() ? null : missingPlugins()[slotIdx]);
+  // Never held a source on a guitar-first install, and nothing is on its way: the picker asks for one.
+  const unset = () => !chained && slotUnset()[slotIdx] && slotOff()[slotIdx] && !plugin() && !pending() && !missing();
   // Slot B folds while unset, unless it went live meanwhile (a pedal's GO LIVE on it while active).
   const folded = () => slotIdx === 1 && unset() && !inputArmed()[1];
   // The row too narrow for both lines: this one shows as a plate at the row's end (never slot B's
   // first-run fold, which is already one plate, nor while it is the other's only company).
-  const otherFirstRun = () => !chained && slotIdx === 0 && slotUnset()[1] && slotOff()[1] && !slotPlugins()[1] && !inputArmed()[1];
+  const otherFirstRun = () => !chained && slotIdx === 0 && slotUnset()[1] && slotOff()[1] && !slotPlugins()[1] && !missingPlugins()[1] && !inputArmed()[1];
   const rowFolded = () => slotsFolded() && !folded() && !otherFirstRun() && shownSlot() !== slotIdx;
   const live = () => inputArmed()[slotIdx];
   const synth = () => (slotOff()[slotIdx] ? undefined : SYNTHS.find((s) => s.id === slotIds()[slotIdx]));
@@ -101,15 +107,33 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
       ? ''
       : plugin()
         ? pluginDescriptorKey(plugin()!)
-        : unset()
-          ? 'unset'
-          : slotOff()[slotIdx]
-            ? 'off'
-            : slotIds()[slotIdx];
+        : missing()
+          ? 'missing'
+          : unset()
+            ? 'unset'
+            : slotOff()[slotIdx]
+              ? 'off'
+              : slotIds()[slotIdx];
   const ask = slotIdx === 1 ? 'Add a second sound' : 'Pick your amp-sim';
   // What the plate's name reads: the plugin's or synth's name, else the picker's own words.
   const sourceName = () =>
-    pending() ? 'Updating…' : plugin() ? plugin()!.name : unset() ? ask : (synth()?.name ?? 'Off');
+    pending() ? 'Updating…' : plugin() ? plugin()!.name : (missing()?.name ?? (unset() ? ask : (synth()?.name ?? 'Off')));
+  // Under a missing plugin's name: that it is missing (or, a later scan having found it, there to pick
+  // again) and what the slot plays meanwhile.
+  const missingFound = () => availablePlugins().some((p) => samePluginDescriptor(p, missing()));
+  const missingState = () => (missingFound() ? 'Found' : 'Missing');
+  const missingPlays = () => (synth() ? `plays ${synth()!.name}` : 'Off');
+  const missingText = () => (missing() ? `${missing()!.name}: ${missingState().toLowerCase()}, ${missingPlays()}` : '');
+  const nameLines = () => (
+    <Show when={!chained && missing()} fallback={<span class="plate__name">{sourceName()}</span>}>
+      <span class="plate__lines">
+        <span class="plate__name">{sourceName()}</span>
+        <span class="plate__state">
+          <b>{missingState()}</b> · {missingPlays()}
+        </span>
+      </span>
+    </Show>
+  );
   // The folded slot's plate with the chain shown: its head unit and how many follow.
   const foldName = () => {
     if (!chained) return sourceName();
@@ -142,7 +166,7 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
   // then the native plugins (Tauri only; ONE list scales to any count). Laid over the plate's name.
   const picker = (chevron: boolean) => (
     <span class="plate__pick" onClick={(e) => e.stopPropagation()}>
-      <span class="plate__name">{sourceName()}</span>
+      {nameLines()}
       <Show when={chevron}>
         <Icon name="drop" size={14} />
       </Show>
@@ -154,16 +178,20 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
         aria-busy={pending()}
         disabled={pending()}
         value={source()}
-        title={plugin()?.path}
+        title={
+          missing()
+            ? `${missing()!.path} ${missingFound() ? 'is here again. Pick it to load it' : 'was not found at start. Pick it again, or another source'}`
+            : plugin()?.path
+        }
         onChange={(e) => {
           e.stopPropagation();
           pick(e.currentTarget.value);
         }}
       >
         {/* WebKitGTK's native popup includes hidden options. Mount only the current status. */}
-        <Show when={pending() || unset()}>
+        <Show when={pending() || missing() || unset()}>
           <option value={source()} hidden disabled selected>
-            {sourceName()}
+            {missing() ? missingText() : sourceName()}
           </option>
         </Show>
         <option value="off" selected={source() === 'off'}>
@@ -212,8 +240,8 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
               type="button"
               class="plate slot__fold"
               classList={{ 'plate--idle': !live() }}
-              aria-label={`Show slot ${letter}: ${foldName()}`}
-              title={`Slot ${letter}: ${foldName()}. Press to show its line`}
+              aria-label={`Show slot ${letter}: ${(!chained && missingText()) || foldName()}`}
+              title={`Slot ${letter}: ${(!chained && missingText()) || foldName()}. Press to show its line`}
               onClick={(e) => {
                 e.stopPropagation();
                 setShownSlot(slotIdx);
@@ -221,7 +249,9 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
             >
               <span class="plate__lamp" classList={{ 'is-on': live() || (chained ? appliedHead(slotIdx)?.source === true : !!synth()) }} aria-hidden="true" />
               <span class="slot__fold-id">{letter}</span>
-              <span class="plate__name">{foldName()}</span>
+              <Show when={!chained && missing()} fallback={<span class="plate__name">{foldName()}</span>}>
+                {nameLines()}
+              </Show>
               {/* its meter stays in sight folded: a hot or clipping input reads from either slot */}
               <Show when={liveShown(slotIdx)}>
                 <SlotMeter slot={slotIdx} />
@@ -272,9 +302,11 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
                   <div class="plate plate--idle plate--synth">
                     <span class="plate__lamp is-on" aria-hidden="true" />
                     {picker(false)}
-                    <span class="plate__what" title="A built-in instrument: it plays from the keys and MIDI">
-                      <Icon name="keys" size={18} />
-                    </span>
+                    <Show when={!missing()}>
+                      <span class="plate__what" title="A built-in instrument: it plays from the keys and MIDI">
+                        <Icon name="keys" size={18} />
+                      </span>
+                    </Show>
                     <PlateMenu
                       id={`slot-${slotIdx}-menu`}
                       label={`Menu for slot ${letter}`}
