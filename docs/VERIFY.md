@@ -121,6 +121,14 @@ To test buffer negotiation without changing the desktop graph, run
 refused route leaves the old one running, then closes and reopens the selected route.
 The standalone probe below isolates the device and engine if the desktop flow fails.
 
+The quantum the app's client gets (PipeWire 1.6.9, a private graph, 2026-11-29): with no request
+("Server default") it runs at the graph's own quantum (1024 by default, nothing pinned); a frame count
+is `jack_set_buffer_size`, which pipewire-jack turns into `node.force-quantum` on the client's own node
+(not the global `clock.force-quantum`, which stayed 0), so the driver follows it while the client lives
+and returns to its own quantum after a close and after a SIGKILL. A fresh profile requests 128
+(`DEFAULT_JACK_BUFFER_FRAMES`, `src/ui/state/audio-settings.ts`). Read it on a running app with
+`pw-dump` (the `BleepLoop` node's `node.force-quantum`) and `pw-top` (the driver's QUANT).
+
 ## Linux plugin hosting
 
 The Linux app hosts CLAP and VST3 plugins in its slots with the Windows host's owners
@@ -206,6 +214,18 @@ close by the control and after the unload, that window must be gone (`xprop -id`
 ```sh
 XVFB=/usr/bin/Xvfb node verify/linux-app/plugin-probe.mjs src-tauri/target/debug/app /tmp/lf-plugins /tmp/probe.png [SURGE_DIR]
 ```
+
+BleepLoop Amp, the built-in guitar amp as a CLAP effect (`src-tauri/crates/lf-amp-clap` over
+`lf-engine`'s `dsp::amp`): `sh scripts/build-amp-clap.sh <dir>` writes `<dir>/BleepLoop Amp.clap`
+(copy it to `~/.clap` for the app to scan it). Its own tests run in-process
+(`cargo test -p lf-amp-clap`); the real-host test scans, loads, drives and recalls it through a Linux slot:
+
+```sh
+LF_AMP_CLAP="<dir>/BleepLoop Amp.clap" cargo test --lib --no-default-features linux_audio::plugins::tests::amp_clap_round_trip -- --ignored --nocapture --test-threads=1
+```
+
+The DSP's tests are `lf-engine`'s `tests/amp.rs`; `cargo run --release -p lf-engine --example amp_render -- <dir>`
+writes a synthetic dry phrase and three level-matched takes for the ear.
 
 ## Linux AppImage
 
