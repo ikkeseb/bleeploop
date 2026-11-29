@@ -167,6 +167,12 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+#[cfg(debug_assertions)]
+fn is_recall_probe_after_kill() -> bool {
+    std::env::var("VITE_LF_PROBE").as_deref() == Ok("rig-recall")
+        && std::env::var("VITE_LF_PROBE_PHASE").as_deref() == Ok("after-kill")
+}
+
 impl Rig {
     /// A rig with no restore: the app's only when the engine did not start (`mode.rs`).
     pub(crate) fn new(dir: Option<PathBuf>, files: Files) -> Rig {

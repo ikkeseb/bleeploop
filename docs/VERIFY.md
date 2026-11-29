@@ -269,7 +269,7 @@ These commands run on Windows node, and from WSL through the `pnpm` wrapper:
 | `pnpm native:tuner` | The tuner on the native engine (`src/debug/tuner-smoke.ts`), ASIO, in engine-smoke's profile, one launch: `--buffer=` and `--rate=` as engine-smoke's, master volume 0.05, slot 1 Off and live on input `--channel=` (0-based, default 0 = input 1), the scope taps on, and a FIXED 1-bar loop on lane 1 with the click under it all. With the tuner off the monitor's scope columns must not be all exactly zero, or the mute cannot be shown: the feed sends a column to 3 decimals, so under the master's 0.05 only an input above about -40 dBFS shows, and an unplugged input's noise (about -86 dBFS peak on input 1) reads 0; such a run checks everything else and ends `mute: not measured` (the engine's tests hold the mute; under `--signal=1` it fails instead). The N key and Escape, then the command bar's key and the overlay's close, each open and close it: `Tuner` on and off on the feed, the overlay shown and gone, readings arriving, the monitor's columns exactly zero from 28 ms after the on frame until the off, lane 1 PLAYING, every beat clicked and the master not silent meanwhile, the monitor back after. On a quiet input no reading has a pitch and the overlay says no signal after about a second; `--signal=1`, with a guitar played into the input from launch to verdict (it also makes the mute measurable), wants a pitched reading instead (logged with the note shown). REC on lane 2 closes it no later than the take's first frame and the take is one bar long (its length, not its sound); N while it records is refused (`TunerCapturing`) with the lane's cue; a device reopen at another buffer closes it. It hears nothing, and without a guitar it proves no pitch. |
 | `pnpm native:engine-recovery` | Engine mode's session paths (`src/debug/engine-recovery.ts`), ASIO, in engine-smoke's profile, two launches: two lanes recorded from the input with the click on (the loopback cable gives them audio; a silent lane fails) are exported to a zip, cleared and imported back with the same PCM and mix, and once autosave holds the jam app.exe is killed with the loops playing; the relaunch restores the same lanes from recovery, then clears them (which deletes the recovery) and closes through its window. |
 | `pnpm native:tone-recall` | Tone recall on the engine (`src/debug/tone-recall.ts`), WASAPI, in its own profile (`scripts/tone-probe.tauri.json`), master muted, three launches. Save: loads two plugins (default `Pro-Q 3:vst3,Surge XT Effects:clap`, `--plugins=`), moves their first parameters through the host's set_param, unloads and loads both, keeps per slot the first parameter that came back exactly and away from its default, moves it once more and closes, so the exit path saves. Check: rig recall restores both at that value; an export carries a tone per slot; moving the values and importing restores them and keeps slot A's GO LIVE; an import with slot B emptied toasts and loads nothing there, and the plugin's next load restores the session's value; the runner kills app.exe 3.5 s after the last change. After: that change is back (the debounced save alone). Hears nothing and cannot reach a plugin's own editor (`performEdit`, CLAP output events and `mark_dirty` are the Rust fixtures'). |
-| `pnpm native:rig-recall` | Chain mode's native rig record (`src/debug/rig-recall.ts`), ASIO 128, in its own profile (`scripts/rig-probe.tauri.json`), master muted and at 0, six launches. The probe is a reading of `docs/unit-contract.md` and `lf-rig`. Save: turns `lf.chainNative` on, the record must be absent; builds slot A (an input-fed plugin, a changed ECHO, a bypassed REVERB) and slot B (an instrument plugin, a changed OTT) with both volumes changed (`--plugins=`, default `Surge XT Effects:clap,Surge XT:vst3`). Check: ids, order, kinds, plugins, bypass, params, volumes and plugin parameters are back, nothing is live, and a note through native MIDI's router raises the instrument's `unitMeters` out and lets it fall; every value moves, and the runner kills app.exe with the rig settled. After-kill: the new values and the sound are back, no notice. Crash: app.exe aborts itself while slot A's plugin loads. Skip: the units the crash marker on disk names are forgotten (tone files too), the rest is back, one notice. After: the same rig, no notice. Chain mode's flag and commands are DEV only; input audio through the restored effect is not heard. |
+| `pnpm native:rig-recall` | Upgrades a legacy rig and exercises restart, WebView reload, close and crash recovery on ASIO 128. See the [Windows rig-recall run sheet](#rig-recall-across-app-restarts-on-windows) for the two complete runs and the missing-tone control. |
 | `pnpm native:export-master` | The export's wet master on the engine (`src/debug/export-master.ts`), WASAPI, in its own profile (`scripts/export-probe.tauri.json`), one launch: the output moves to the endpoint named like "CABLE Input" (VB-Audio Virtual Cable) when there is one, else the master volume goes to 0.1; one Lead note (velocity 100) through native MIDI's router (`input`) into a FIXED 1-bar take at 120 BPM, click off; `buildExportBundle`'s session.json says `master.kind` 'wet-engine', the master WAV is stereo, one loop long and not silent, and its onset lies within 2 frames of the stem's. Clears the looper and closes through its window. Hears nothing: how the master sounds is the owner's ear. |
 | `pnpm native:midi` | The UI's note sources through native MIDI's router (`src/debug/midi-switch.ts`), WASAPI, in its own profile (`scripts/midi-probe.tauri.json`), one launch with one WebView reload inside it, the master muted and at volume 0 (read back from the feed's reset frame before any note), the click off, no plugin, no take. Native MIDI's resync reaches a new listener (ports, bindings, learning null, held); the page's Web MIDI request is refused; PC keys through the keyboard's own handler: a keydown lights its key from native MIDI's held set, its keyup clears it, two keys on one note (an octave shift between them) hold it until the last lets go, a window blur and a slot switch to the other built-in synth each release a held key and its later keyup sends nothing, a key held across a reload (the old document silenced) is released at the new document's subscribe (a newer epoch; its first resync already holds no note) and the new document's keys land under its epoch, and a learn listening across that reload is cancelled (the new resync says learning null). It reads the document's own events and epoch from `devMidi` (`src/ui/state/midi.ts`, DEV). Fails on any other frontend `console.error` or a Rust ERROR line. Needs no MIDI port and drives no MIDI-side traffic; it cannot hear the instrument (the feed has no instrument level). |
 | `pnpm native:storage-kill` | Whether a `localStorage.setItem` survives app.exe dying soon after it (`src/debug/storage-kill.ts`; the rig restore's crash marker is written so), WASAPI, in its own profile (`scripts/storage-probe.tauri.json`), ten launches, nothing played: app.exe aborts itself (the DEV `debug_abort`, as a plugin crash would) 0, 50, 500 and 2000 ms after the write, then the runner kills it on the page's line after a write; a launch after each reads the key back. After each launch it counts the profile's msedgewebview2.exe processes and waits for them to go. Prints a table (way, write-to-death lag, WebView2 processes and how long they lived on, survived yes/no); it measures and passes on any outcome once every phase ran. |
@@ -384,6 +384,71 @@ blocks until the verdict, so an agent harness should run it in the background.
     100–180 ms after the marker's line, and the next launch still found the marker. A run that fails
     midway can leave the probe's record behind: the next run's save phase unloads it and fails once
     ("run again").
+
+### Rig recall across app restarts on Windows
+
+Use a clean worktree at the commit being judged. Use an idle Windows desktop with the ASIO SDK,
+the EVO 4 at 128 frames, Archetype Petrucci X (VST3) and Surge XT Effects (CLAP) installed and licensed.
+Let the person using BleepLoop close their jam before starting. Run on Windows Node from PowerShell
+in the worktree root. The test opens real plugin instances, mutes the master and drives its own
+window. The first plugin must be an input-fed amp sim. To use a different installed pair, pass
+`"--plugins=Exact amp name:vst3,Exact effect name:clap"` on all three runs and record the pair. Each invocation reseeds the disposable `com.bleeploop.rig-probe` profile.
+
+Install the locked dependencies and run the native build gate first. A nonzero exit stops the
+sequence. Retain the SHA and use the same build, driver and plugins for all three runs.
+
+```powershell
+git rev-parse HEAD
+if (git status --porcelain) { throw 'Use a clean worktree for this run' }
+$priorSkip = $env:SKIP_INSTALL_SIMPLE_GIT_HOOKS
+$env:SKIP_INSTALL_SIMPLE_GIT_HOOKS = '1'
+try { pnpm install --frozen-lockfile } finally { $env:SKIP_INSTALL_SIMPLE_GIT_HOOKS = $priorSkip }
+if ($LASTEXITCODE -ne 0) { throw 'Dependency install failed' }
+pnpm rust:check
+if ($LASTEXITCODE -ne 0) { throw 'Native build or tests failed' }
+```
+
+Run the two complete passes separately, then the missing-tone control. Each invocation overwrites
+the native log. Preserve both the console verdict and the native log before starting the next one.
+
+```powershell
+$evidence = Join-Path $PWD ("logs/rig-recall-" + (Get-Date -Format yyyyMMdd-HHmmss))
+New-Item -ItemType Directory -Path $evidence -ErrorAction Stop | Out-Null
+foreach ($run in 'first', 'second', 'missing-tone') {
+    $probeArgs = @()
+    if ($run -eq 'missing-tone') { $probeArgs += '--red-proof' }
+    pnpm native:rig-recall @probeArgs 2>&1 | Tee-Object "$evidence/$run.out"
+    $code = $LASTEXITCODE
+    if (Test-Path logs/native-rig-recall.log) {
+        Copy-Item logs/native-rig-recall.log "$evidence/$run.native.log"
+    }
+    if ($run -ne 'missing-tone') {
+        $passed = Select-String -Quiet -Path "$evidence/$run.out" -Pattern '^=== rig-recall: PASS: 6 phases, last: clean:'
+        if ($code -ne 0 -or !$passed) { throw "Stopped at $run ($code)" }
+    }
+    if ($run -eq 'missing-tone') {
+        $matched = Select-String -Quiet -Path "$evidence/$run.out" -Pattern 'red-proof confirmed: deleted unit-\d+\.tone; restart detected the measured parameter mismatch'
+        if ($code -ne 1 -or !$matched) { throw "Missing-tone control failed (exit $code). Inspect the saved output." }
+    }
+}
+```
+
+| Expected evidence | What it settles |
+|---|---|
+| Two exit-0 summaries beginning `=== rig-recall: PASS: 6 phases, last: clean:`. Each run names the intended ASIO driver at 128 frames. | Independent full runs on the card. |
+| `save` upgrades a legacy amp sim, pad, sends and learned binding. `check` restores the same IDs, levels and watched tone values, then the runner kills the settled app. | Upgrade and ordinary restart. |
+| `after-kill` reloads the WebView while the marker still names the last plugin. Each original ID has one native add across both pages. The marker clears while the app is running. The probe then removes ECHO. The runner observes the removal with the previous fader value on disk. The page moves the fader and immediately requests a window close. The native close reports the old and new values and the runner reads the final file. | Page reload and close persistence. |
+| `crash` holds slot A's restore load after its marker commit. The runner sees exactly that ID on disk, kills that process, then checks the surviving marker. `skip` reports one notice and the remaining rig. `after` restores it silently. The release profile's rig filenames and metadata match the pre-run inventory. | Recovery from a controlled hard kill and the next clean launch. |
+| The missing-tone run deletes slot A's saved unit tone after `save` and exits 1 in `check`, identifying the changed parameter for that unit. | The restart check detects a lost tone. |
+
+On an unexpected red, save both logs and a copy of `%LOCALAPPDATA%\com.bleeploop.rig-probe`
+before retrying. The next run resets the probe profile.
+For a busy desktop, wait for the existing session to finish. For a missing plugin or wrong driver,
+check the scan name, format, licence and device line. A marker mismatch, duplicate import, missed
+reload window, stale close record or different tone needs its own diagnosis. A timeout, an unrelated
+error or a full PASS in the missing-tone run gives no red-proof. After a fix, repeat all three runs.
+The note meter and parameter readbacks are machine evidence. The learned pedal's physical toggle
+and how the restored guitar sounds remain checks for a jam.
 
 ### The owner's loopback run (`release:smoke` with the cable, EVO 4)
 

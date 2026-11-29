@@ -31,6 +31,7 @@ import { installMidiActions } from './app/midi-actions';
 import { runAction } from './app/actions';
 import { installTransportKeys, type TransportKeys } from './app/transport-keys';
 import { installLfDebug } from './debug/lf';
+import { observeRigRecallBoot, runRigRecall } from './debug/rig-recall';
 
 export function App() {
   const [settingsOpen, setSettingsOpen] = createSignal(false);
@@ -232,6 +233,7 @@ export function App() {
     // engine has none (`adoptSettings`, `src/ui/state/engine-store.ts`).
     // The engine's boot chain — its device, local recovery of the jam, the plugin host (a no-op in the
     // browser build, which has no engine): `src/app/boot.ts`.
+    if (import.meta.env.DEV && import.meta.env.VITE_LF_PROBE === 'rig-recall') observeRigRecallBoot();
     onCleanup(bootEngine());
     // A release build asks once whether a newer version is out (`src/app/update.ts`).
     void checkForUpdate();
@@ -251,9 +253,8 @@ export function App() {
       // `src/debug/tone-recall.ts`, `src/debug/export-master.ts`, `src/debug/midi-switch.ts`,
       // `src/debug/bench-load.ts`, `src/debug/editor-premise.ts`, `src/debug/tuner-smoke.ts`,
       // `src/debug/storage-kill.ts`, `src/debug/rig-recall.ts`.
-      if (import.meta.env.VITE_LF_PROBE_RIG) {
-        // Beside `VITE_LF_PROBE=tone-recall` (the probe's header says why).
-        void import('./debug/rig-recall').then((m) => m.runRigRecall());
+      if (import.meta.env.VITE_LF_PROBE === 'rig-recall') {
+        void runRigRecall();
       } else if (import.meta.env.VITE_LF_PROBE === 'restart-survey') {
         void import('./debug/restart-survey').then((m) => m.runRestartSurvey());
       } else if (import.meta.env.VITE_LF_PROBE === 'editor-premise') {

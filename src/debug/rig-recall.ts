@@ -1,48 +1,20 @@
 /**
- * DEV probe: chain mode's native rig record in the real app (`src-tauri/crates/lf-rig`): the rig comes
- * back after a restart and after a hard crash, with its plugins and their sound, and a launch that dies
- * inside a plugin's load forgets that load alone. Its checks are a reading of `docs/unit-contract.md` and
- * `lf-rig`; nothing more is agreed about them. `pnpm native:rig-recall` launches the ASIO dev app in a
- * profile of its own once per phase, in this order:
- *   save   turns chain mode on (`lf.chainNative`, one reload); the native record must be absent (the
- *          runner removed an earlier run's). Opens ASIO at 128 as Audio Settings does, empties what the
- *          upgrade brought and builds a rig through the chain host: slot A an input-fed plugin, an ECHO
- *          with two changed params and a bypassed REVERB; slot B an instrument plugin (it need not be
- *          a source: Surge XT has an audio input, and notes reach a plugin effect too) and a changed OTT;
- *          both slot volumes changed. Each plugin holds one parameter away from its default, set
- *          last, just before the runner's window close
- *   check  the same unit ids, order, kinds, plugins, bypass, params, volumes and plugin parameters, nothing
- *          live, no editor opened, no toast; a note through native MIDI's router makes the restored
- *          instrument's `unitMeters` out rise to about what it was when saved, and fall back. Then every
- *          value moves again and the probe waits past the debounces and the crash marker's settle: the
- *          runner kills app.exe, the rig settled
- *   after-kill  everything back at the new values, sound again, no notice
- *   crash  app.exe aborts itself (`debug_abort`) while the feed shows slot A's plugin loading: its crash
- *          marker is on disk, as after a plugin that takes the host down
- *   skip   what the marker named (the runner reads it from disk after the abort) is forgotten, its tone
- *          files with it, the rest is back at its values, and one toast names the forgotten
- *   after  a clean launch: the same remaining rig, no toast
- * The master is muted and at volume 0 before any note (nothing is live, so nothing sounds before). The runner checks the marker file after
- * every phase, the forgotten units' tone files, that one `[rig-recall]` line came in skip and none elsewhere.
- * `[rig-probe]` lines go through `console.error`; the runner fails the run on any other, and on a Rust ERROR.
- *
- * Trigger: `VITE_LF_PROBE_RIG` at Vite start (DEV only; the runner sets it). `VITE_LF_PROBE` is
- * `tone-recall` beside it: `rig-recall.ts` opens no rig for a probe it does not name, and this profile's
- * storage is its own, so no key is shared. Knobs:
- *   `VITE_LF_PROBE_PHASE`    the phase (set by the runner)
- *   `VITE_LF_PROBE_PLUGINS`  `<name>:<format>,<name>:<format>`: slot A's effect and slot B's instrument
- *                            (default `Surge XT Effects:clap,Surge XT:vst3`)
- *   `VITE_LF_PROBE_EXPECT`   what the previous phase set, handed over by the runner (JSON)
- *   `VITE_LF_PROBE_MARKER`   the unit ids the crash marker named, handed over by the runner (JSON)
+ * WebView half of native:rig-recall, in its own DEV profile. Save first runs legacy mode to create
+ * v0.8.9 keys and a real legacy amp tone. The next page imports the old rig, checks its IDs and
+ * send placement, and adds a second hosted effect beside the pad. Subsequent launches test a
+ * restart, a settled kill, a WebView reload in the settle, immediate normal close, and recovery
+ * after the runner kills a held restore. The runner independently reads the files between stages.
+ * VITE_LF_PROBE_PLUGINS selects the amp and the extra effect (<name>:<format>,<name>:<format>).
  */
 import {
-  confirmNativeClose,
-  debugAbortHost,
+  onNativeCloseRequested,
   input,
   platform,
   type EngineCommand,
   type FeedFrame,
+  type PluginDescriptor,
   type PluginRef,
+  type RigAnswer,
   type UnitId,
   type UnitParamId,
   type UnitState,
@@ -53,11 +25,15 @@ import { master, clock } from '../ui/state/audio';
 import { usingAsio } from '../ui/state/audio-devices';
 import { addUnit, chainRefusal, removeUnit, setUnitParam, slotChain, toggleUnit } from '../ui/state/chain';
 import { engineDevice, engineInputSends, startEngineStore } from '../ui/state/engine-store';
-import { availablePlugins, nativeHostReady, setActiveSlot, setSlotLevel, slotLevel } from '../ui/state/instrument';
-import { heldNotes } from '../ui/state/midi';
+import { availablePlugins, clearPlugin, nativeHostReady, selectPlugin, setActiveSlot, setSlotLevel, slotLevel } from '../ui/state/instrument';
+import { bindings, heldNotes } from '../ui/state/midi';
 import { inputArmed } from '../ui/state/native-io';
-import { rigRecallFinished } from '../ui/state/rig-recall';
+import { rememberSlotPlugin, rigRecallFinished, savedRig } from '../ui/state/rig-recall';
 import { OUT_HISTORY, unitMeters } from '../ui/units/unit-meters';
+
+import { pluginDescriptorKey } from '../ui/state/plugin-descriptor';
+import type { RigRecord } from '../ui/state/rig-record';
+import { chooseRigParamValue } from './rig-param-value';
 
 const FLAG = 'lf.chainNative';
 const BUFFER = 128;
@@ -88,6 +64,21 @@ function check(ok: boolean, what: string): asserts ok {
   if (!ok) throw Error(what);
 }
 
+// The runner replies only after reading the tagged line and sampling the profile on disk.
+// In particular a delayed log pipe must never move the first marker read past location.reload().
+async function checkpoint(stage: string): Promise<void> {
+  const endpoint = import.meta.env.VITE_LF_PROBE_ACK as string | undefined;
+  check(endpoint !== undefined, 'no disk checkpoint endpoint from the runner');
+  const signal = AbortSignal.timeout(10_000);
+  while (!signal.aborted) {
+    const response = await fetch(`${endpoint}/${stage}.txt`, { signal, cache: 'no-store' });
+    check(response.ok, `runner checkpoint ${stage} returned HTTP ${response.status}`);
+    if (await response.text() === '1') return;
+    await sleep(20);
+  }
+  throw Error(`runner did not verify ${stage} within 10 s`);
+}
+
 const near = (a: number, b: number, range = 1) => Math.abs(a - b) <= 1e-4 * Math.max(range, 1e-9);
 
 /** A plugin's probed parameter: its id, minimum, range and default, and the value it holds. */
@@ -105,6 +96,7 @@ interface Unit {
   name: string;
   plugin?: PluginRef;
   bypass: boolean;
+  source: boolean;
   params?: Partial<Record<UnitParamId, number>>;
   probed?: Probed;
 }
@@ -121,7 +113,32 @@ interface Expect {
 // ── What happened without being asked: GO LIVE, editors, toasts ────────────────────────────────────
 const calls: string[] = [];
 const shown = new Map<string, string>();
-function spy(): void {
+let firstOpen: Promise<RigAnswer> | undefined;
+const imports: RigRecord[] = [];
+let adds = 0;
+let editStarted: number | undefined;
+
+/** Installed before bootEngine so a fast open/import, editor or add cannot escape the observer. */
+export function observeRigRecallBoot(): void {
+  const open = platform.rig.open.bind(platform.rig);
+  platform.rig.open = () => {
+    const answer = open();
+    firstOpen ??= answer;
+    return answer;
+  };
+  const importRecord = platform.rig.import.bind(platform.rig);
+  platform.rig.import = (record) => {
+    imports.push(JSON.parse(record) as RigRecord);
+    return importRecord(record);
+  };
+  const addUnit = platform.chain.add.bind(platform.chain);
+  platform.chain.add = (...args) => {
+    adds++;
+    return addUnit(...args);
+  };
+  onNativeCloseRequested(() => {
+    if (editStarted !== undefined) log(`close delay: ${Math.round(performance.now() - editStarted)} ms`);
+  });
   const openEditor = platform.chain.openEditor.bind(platform.chain);
   platform.chain.openEditor = (unit) => (calls.push(`openEditor ${unit}`), openEditor(unit));
   const send = platform.input.send.bind(platform.input);
@@ -165,15 +182,17 @@ async function read(unit: UnitId, param: number): Promise<number> {
   return p.value;
 }
 
-/** Move the first eight listed parameters that have a range to 0.37 of it (0.71 where the default is near). */
-async function moveCandidates(unit: UnitId): Promise<Probed[]> {
+/** Move the first 32 listed parameters that have a range to 0.37 of it (0.71 where the default is near). */
+async function moveCandidates(unit: UnitId, legacy = false): Promise<Probed[]> {
   const moved: Probed[] = [];
-  for (const p of (await platform.chain.listParams(unit)).slice(0, 8)) {
+  const listed = legacy ? await platform.pluginHost.listParams(0) : await platform.chain.listParams(unit);
+  for (const p of listed.slice(0, 32)) {
     const range = p.maxValue - p.minValue;
     if (!(range > 0)) continue;
     const fraction = Math.abs((p.defaultValue - p.minValue) / range - 0.37) > 0.1 ? 0.37 : 0.71;
     const value = p.minValue + fraction * range;
-    await platform.chain.setParameter(unit, p.id, value);
+    if (legacy) await platform.pluginHost.setParameter(0, p.id, value);
+    else await platform.chain.setParameter(unit, p.id, value);
     moved.push({ id: p.id, name: p.name, min: p.minValue, range, default: p.defaultValue, value });
   }
   await sleep(300);
@@ -217,6 +236,7 @@ function snapshot(probed: ReadonlyMap<UnitId, Probed>, volumes: [number, number]
       kind: u.kind,
       name: u.name,
       bypass: u.bypass ?? false,
+      source: u.source,
       ...(u.kind === 'plugin' ? { plugin: u.plugin, probed: probed.get(u.id) } : { params: paramsOf(u) }),
     })),
     volume: volumes[s],
@@ -255,8 +275,7 @@ async function moveParam(unit: UnitId, param: UnitParamId): Promise<void> {
   const def = engineInputSends.params.find((d) => d.key === param);
   check(def !== undefined, `no built-in parameter ${param}`);
   const value = () => paramsOf(allUnits().find((u) => u.id === unit))[param];
-  const avoid = [value() ?? def.default, def.default];
-  const want = [0.35, 0.6, 0.8].map((f) => def.min + def.step * Math.round((f * (def.max - def.min)) / def.step)).find((w) => avoid.every((a) => Math.abs(a - w) > 0.05 * (def.max - def.min)))!;
+  const want = chooseRigParamValue(def, value() ?? def.default);
   setUnitParam(unit, param, want);
   await until(`${param} at ${want} on the feed`, () => near(value() ?? NaN, want, def.max - def.min), 5);
 }
@@ -338,6 +357,7 @@ async function verify(expect: Expect, what: string): Promise<void> {
   await sleep(SETTLED_MS); // the restore's settle: a late add or loss shows
   const settings = await silent();
   const problems: string[] = [];
+  const toneProblems: string[] = [];
   const opened = await platform.rig.open();
   if (opened.status !== 'present') problems.push(`the rig open answers ${opened.status}`);
   if (opened.notice !== null) problems.push(`a notice stands: ${JSON.stringify(opened.notice)}`);
@@ -351,12 +371,13 @@ async function verify(expect: Expect, what: string): Promise<void> {
       if (!u) continue;
       const is = `${at} ${w.name}`;
       if (u.state !== 'seated' || u.kind !== w.kind || u.name !== w.name) problems.push(`${is} is ${u.name} (${u.kind}, ${u.state})`);
+      if (u.source !== w.source) problems.push(`${is} source ${u.source}, want ${w.source}`);
       if ((u.bypass ?? false) !== w.bypass) problems.push(`${is} bypass ${u.bypass}, want ${w.bypass}`);
       if (u.kind === 'plugin') {
         if (JSON.stringify([u.plugin.format, u.plugin.path, u.plugin.id]) !== JSON.stringify([w.plugin?.format, w.plugin?.path, w.plugin?.id])) problems.push(`${is} holds ${JSON.stringify(u.plugin)}`);
         const p = w.probed!;
         const v = await read(u.id, p.id);
-        if (!near(v, p.value, p.range)) problems.push(`${is} ${p.name} reads ${v}, want ${p.value} (default ${p.default})`);
+        if (!near(v, p.value, p.range)) toneProblems.push(`tone mismatch unit ${u.id} param ${p.id}: reads ${v}, want ${p.value}`);
       } else {
         const got = paramsOf(u);
         const keys = new Set([...Object.keys(got), ...Object.keys(w.params ?? {})]) as Set<UnitParamId>;
@@ -372,25 +393,27 @@ async function verify(expect: Expect, what: string): Promise<void> {
   }
   if (inputArmed().some(Boolean) || settings.some((c) => typeof c === 'object' && 'SetSlotLive' in c && c.SetSlotLive[1])) problems.push(`live: ${JSON.stringify(inputArmed())}`);
   if (calls.length > 0) problems.push(`unasked calls: ${calls.join(', ')}`);
+  requireHandover('present', 0);
   check(problems.length === 0, `${what}: ${problems.join('; ')}`);
+  check(toneProblems.length === 0, `${what}: ${toneProblems.join('; ')}`);
   const held = want.flatMap((u) => (u.probed ? [`${u.name} ${u.probed.name} ${u.probed.value.toFixed(4)}`] : []));
   log(`${what}: ids, order, kinds, plugins, bypass, params and volumes ${expect.slots.map((s) => s.volume).join('/')} as saved (${held.join(', ')}); nothing live, no editor opened`);
 }
 
 /** The instrument sounds again, about as loud as when saved. */
 async function soundAgain(expect: Expect): Promise<void> {
-  const head = expect.slots[1].units.find((u) => u.kind === 'plugin')!;
+  const head = expect.slots[1].units.find((u) => u.kind === 'synth')!;
   const peak = await sound(head.id);
   check(peak > expect.peak / 2 && peak < expect.peak * 2, `the instrument peaks at ${peak}, saved at ${expect.peak}`);
 }
 
-function pickPlugins(): [PluginRef, PluginRef] {
-  const spec = (import.meta.env.VITE_LF_PROBE_PLUGINS as string | undefined) ?? 'Surge XT Effects:clap,Surge XT:vst3';
+function pickPlugins(): [PluginDescriptor, PluginDescriptor] {
+  const spec = (import.meta.env.VITE_LF_PROBE_PLUGINS as string | undefined) ?? 'Archetype Petrucci X:vst3,Surge XT Effects:clap';
   const picks = spec.split(',').map((entry) => {
     const [name, format] = entry.split(':').map((s) => s.trim());
     const d = availablePlugins().find((x) => x.name === name && x.format === format);
     check(d !== undefined, `no scanned plugin "${name}" (${format})`);
-    return { format: d.format, path: d.path, id: d.id };
+    return d;
   });
   check(picks.length === 2, `need two plugins, got "${spec}"`);
   return [picks[0], picks[1]];
@@ -402,7 +425,7 @@ async function moveRig(probed: Map<UnitId, Probed>, volumes: [number, number]): 
     for (const u of units(s)) {
       if (u.kind === 'echo') await moveParam(u.id, 'echoTime').then(() => moveParam(u.id, 'echoLevel'));
       else if (u.kind === 'reverb') await moveParam(u.id, 'reverbLevel').then(() => bypass(u.id));
-      else if (u.kind === 'ott') await moveParam(u.id, 'ottDepth');
+      else if (u.kind === 'ring') await moveParam(u.id, 'ringLevel');
     }
     await volume(s, volumes[s]);
   }
@@ -410,42 +433,89 @@ async function moveRig(probed: Map<UnitId, Probed>, volumes: [number, number]): 
   return snapshot(probed, volumes, 0);
 }
 
-/** The instrument's plugin unit in slot B. */
-const instrument = () => units(1).find((u) => u.kind === 'plugin')!.id;
+/** The pad that the legacy profile put at the head of slot B. */
+const instrument = () => units(1).find((u) => u.kind === 'synth')!.id;
 
-async function save(opened: ReturnType<typeof platform.rig.open>): Promise<Expect> {
-  const answer = await opened;
-  check(answer.status === 'absent', `the rig open answers ${answer.status}, not absent: run again`);
+async function seedLegacy(): Promise<void> {
   await device();
   await pickDevice(BUFFER, null);
   deviceLine();
   clock.setMetronome(false);
+  await until('legacy boot and real plugin scan', () => rigRecallFinished() && availablePlugins().length > 0, 600);
+  check(savedRig().every((p) => p === null), 'legacy profile already has a saved rig');
+  const [amp] = pickPlugins();
+  check(amp.isEffect === true, 'slot A requires an input-fed amp-sim');
+  await selectPlugin(0, amp);
+  check(savedRig()[0]?.id === amp.id, 'legacy slot A did not load the selected plugin');
+  setSlotLevel(0, 0.8);
+  // A real legacy unload saves the slot tone. Put back just the old saved identity so the
+  // chain-mode page can start without a stranded legacy instance in the native model.
+  const candidates = await moveCandidates(0, true);
+  await clearPlugin(0);
+  rememberSlotPlugin(0, amp);
+  const oldKeys: Record<string, string> = {
+    'lf.slotSource.1': 'pad', 'lf.synthGain.pad': '0.6',
+    'lf.inputSend.ring': '1', 'lf.inputSend.ringFreq': '220', 'lf.inputSend.ringLevel': '0.3',
+    'lf.inputSend.echo': '1', 'lf.inputSend.echoTime': '2', 'lf.inputSend.echoFeedback': '0.55', 'lf.inputSend.echoLevel': '0.35',
+  };
+  for (const [key, value] of Object.entries(oldKeys)) localStorage.setItem(key, value);
+  check(localStorage.getItem(`lf.pluginGain.0.${pluginDescriptorKey(amp)}`) === '0.8', 'legacy plugin gain was not stored');
+  sessionStorage.setItem('rig-probe.legacyTone', JSON.stringify(candidates));
+  localStorage.setItem(FLAG, '1');
+  location.reload();
+}
+
+function requireHandover(status: RigAnswer['status'], importCount: number): void {
+  check(rigRecallFinished(), `boot has not finished the ${status} handover`);
+  check(imports.length === importCount, `boot sent ${imports.length} imports, want ${importCount} (${status})`);
+  check(adds === 0, `the page sent ${adds} extra chain add(s) during ${status} boot`);
+}
+
+async function upgraded(): Promise<Expect> {
+  check((await firstOpen)?.status === 'absent', 'upgrade did not open an absent native record');
+  await device();
+  deviceLine();
   await until('the import', () => rigRecallFinished(), 180);
-  await until('the plugin scan', () => nativeHostReady() && availablePlugins().length > 0, 600);
-  await sleep(SETTLED_MS); // what the upgrade brought is seated
-  for (const u of allUnits()) await remove(u.id);
-  const [effect, synth] = pickPlugins();
-  const a = await addProbed(0, effect);
-  await add(0, { kind: 'echo' });
-  await add(0, { kind: 'reverb' });
-  const b = await addProbed(1, synth);
-  await add(1, { kind: 'ott' });
-  check(units(0).map((u) => u.kind).join() === 'plugin,echo,reverb' && units(1).map((u) => u.kind).join() === 'plugin,ott', `the chains hold ${shape()}`);
-  check(!units(0)[0].source, `slot A's plugin takes no input: ${shape()}`);
-  const probed = new Map([a, b]);
+  requireHandover('absent', 1);
+  check(bindings().some(({ binding }) => binding.portId === 'rig-probe:pedal' && binding.number === 64 && binding.action === 'inFxReverb'),
+    'native MIDI did not report the seeded IN FX pedal');
+  await until('the full plugin scan', () => availablePlugins().length > 0, 600);
+  const [amp, second] = pickPlugins();
+  const [a, b] = imports[0].slots;
+  const pending = a.pending ?? [];
+  check(a.units.length === 1 && a.units[0].kind === 'plugin' && pluginDescriptorKey(a.units[0].plugin) === pluginDescriptorKey(amp),
+    'the import did not carry the legacy amp');
+  check(pending.map((u) => u.kind).join() === 'ring,echo,reverb' && !b.pending?.length && b.units.length === 1 && b.units[0].kind === 'synth',
+    'the imported send order or pad slot is wrong');
+  const wanted = [[...a.units, ...pending], b.units];
+  const ids = wanted.flat().map((u) => u.id);
+  check(ids.every((id) => Number.isSafeInteger(id) && id > 0) && new Set(ids).size === ids.length, 'import did not assign unique unit IDs');
+  await until('imported units seated under their original IDs', () => ([0, 1] as const).every((s) =>
+    units(s).map((u) => u.id).join() === wanted[s].map((u) => u.id).join() && units(s).every((u) => u.state === 'seated')), 120);
+  const [head, ring, echo, reverb] = units(0);
+  const pad = units(1)[0];
+  check(head.kind === 'plugin' && !head.source && pluginDescriptorKey(head.plugin) === pluginDescriptorKey(amp) &&
+    pad.kind === 'synth' && pad.source && paramsOf(pad).instrument === 2 && near(paramsOf(pad).gainPad ?? NaN, 0.6), 'amp identity or pad source/level was lost');
+  check(ring.kind === 'ring' && !ring.bypass && near(paramsOf(ring).ringFreq ?? NaN, 220) && near(paramsOf(ring).ringLevel ?? NaN, 0.3) &&
+    echo.kind === 'echo' && !echo.bypass && paramsOf(echo).echoTime === 2 && near(paramsOf(echo).echoFeedback ?? NaN, 0.55) && near(paramsOf(echo).echoLevel ?? NaN, 0.35) &&
+    reverb.kind === 'reverb' && reverb.bypass === true && near(paramsOf(reverb).reverbLevel ?? NaN, 0.5), 'migrated sends lost placement, parameters or pedal-only bypass');
+  check(near(a.volume, 0.8) && b.volume === 1 && near(slotLevel(0) ?? NaN, 0.8) && slotLevel(1) === 1, 'legacy levels did not reach both faders');
+  const candidates = JSON.parse(sessionStorage.getItem('rig-probe.legacyTone') ?? '[]') as Probed[];
+  const ampParam = await surviving(head.id, candidates);
+  for (const p of candidates) if (p.id !== ampParam.id) await platform.chain.setParameter(head.id, p.id, p.default);
+  check(calls.length === 0 && shown.size === 0, `upgrade: unexpected calls or toasts: ${calls.join(', ')} ${toastText()}`);
+  await sleep(SETTLED_MS); // the native writer has placed pending sends and cleared the load marker
+  const upgraded = snapshot(new Map([[head.id, ampParam]]), [a.volume, b.volume], 0);
+  log(`upgraded: ${JSON.stringify(upgraded)}`);
+  await checkpoint('upgraded');
+  // Keep every imported unit. A second real plugin lets the kill prove that one plugin's loss
+  // leaves the other's identity and tone intact. Its head remains the native pad.
+  const bPlugin = await addProbed(1, second);
+  const probed = new Map<UnitId, Probed>([[head.id, ampParam], bPlugin]);
   await silent();
-  // The instrument's parameter moves before the sound is measured, so the saved peak is this tone's; the
-  // effect's last, inside the save debounce of the close that follows.
-  probed.set(b[0], await moveAway(b[0], b[1]));
+  const moved = await moveRig(probed, [0.62, 0.41]);
   const peak = await sound(instrument());
-  const bValue = probed.get(b[0])!;
-  const rest = new Map([[a[0], a[1]]]);
-  const moved = await moveRig(rest, [0.62, 0.41]);
-  probed.set(a[0], rest.get(a[0])!);
-  check(units(0)[2].bypass === true, 'the REVERB is not bypassed');
-  // Set again to the same value, so a save is owed at the close for both.
-  await platform.chain.setParameter(b[0], bValue.id, bValue.value);
-  return { ...snapshot(probed, [moved.slots[0].volume, moved.slots[1].volume], peak) };
+  return { ...moved, peak };
 }
 
 async function checkPhase(expect: Expect): Promise<Expect> {
@@ -459,20 +529,40 @@ async function checkPhase(expect: Expect): Promise<Expect> {
   return { ...moved, peak };
 }
 
-/** The feed shows slot A's plugin loading: the marker that names it was written before its add. */
-async function crash(expect: Expect): Promise<void> {
-  const target = expect.slots[0].units.find((u) => u.kind === 'plugin')!.id;
-  const t0 = performance.now();
-  const plate = () => allUnits().find((u) => u.id === target);
-  while (plate()?.state !== 'loading') {
-    const now = plate();
-    check(now === undefined, `slot A's plugin reads ${now?.state} before the probe saw it load`);
-    check(performance.now() - t0 < 120_000, 'slot A\'s plugin never began to load');
-    await sleep(4);
+/** Reload once at the first feed where all expected units are seated, within the native settle.
+ * The runner samples the real marker at the two log lines and again after the settle. */
+async function afterKill(expect: Expect): Promise<void> {
+  const reloadKey = 'rig-probe.reloaded';
+  const target = expect.slots.flatMap((s) => s.units);
+  const plugins = target.filter((u) => u.plugin).map((u) => u.id);
+  if (!sessionStorage.getItem(reloadKey)) {
+    await until('the restored units before page reload', () => target.every((w) => allUnits().some((u) => u.id === w.id && u.state === 'seated')) && rigRecallFinished(), 120);
+    requireHandover('present', 0);
+    check((await firstOpen)?.status === 'present', 'before reload the rig was not present');
+    sessionStorage.setItem(reloadKey, '1');
+    log(`before reload: ${JSON.stringify(plugins)}`);
+    await checkpoint('before-reload');
+    location.reload();
+    return;
   }
-  log(`in flight: ${JSON.stringify({ loading: target, others: allUnits().filter((u) => u.id !== target).map((u) => u.state), ms: Math.round(performance.now() - t0) })}`);
-  // Both calls run on the main thread in order, so the line is out before the abort.
-  await debugAbortHost(Date.now());
+  check((await firstOpen)?.status === 'present', 'reloaded page did not find the existing process rig');
+  log(`after reload: ${JSON.stringify(plugins)}`);
+  await checkpoint('after-reload');
+  await verify(expect, 'after reload');
+  log('settled: marker due clear');
+  await checkpoint('settled');
+  await soundAgain(expect);
+  check(shown.size === 0, `toasts ${toastText()}`);
+  const removed = expect.slots[0].units.find((u) => u.kind === 'echo')!;
+  const afterRemoval: Expect = { ...expect, slots: [{ ...expect.slots[0], units: expect.slots[0].units.filter((u) => u.id !== removed.id) }, expect.slots[1]] };
+  await remove(removed.id);
+  log(`removed: ${JSON.stringify(afterRemoval)}`);
+  await checkpoint('removed'); // disk holds the structural edit with the old fader
+  const next: Expect = { ...afterRemoval, slots: [{ ...afterRemoval.slots[0], volume: 0.37 }, afterRemoval.slots[1]] };
+  editStarted = performance.now();
+  setSlotLevel(0, next.slots[0].volume);
+  // Ask for OS close immediately. Its first receipt is timed from this fader gesture.
+  log(`set: ${JSON.stringify(next)}`);
 }
 
 /** The rig as the rules leave it: without the units the crash marker named. */
@@ -482,43 +572,33 @@ function without(expect: Expect, marker: UnitId[]): { left: Expect; forgotten: s
   return { left: { ...expect, slots: [keep(expect.slots[0]), keep(expect.slots[1])] }, forgotten };
 }
 
-async function back(expect: Expect, what: string): Promise<void> {
-  await verify(expect, what);
-  if (expect.slots[1].units.some((u) => u.kind === 'plugin')) await soundAgain(expect);
-  else log(`${what}: the instrument was forgotten too, no note played`);
-}
-
 export async function runRigRecall(): Promise<void> {
   const phase = import.meta.env.VITE_LF_PROBE_PHASE as string | undefined;
   try {
     if (localStorage.getItem(FLAG) !== '1') {
       check(phase === 'save', `the profile lost ${FLAG} before phase ${phase}`);
-      await until('the engine device before the reload', () => engineDevice() !== null, 90);
-      localStorage.setItem(FLAG, '1');
-      location.reload();
+      await seedLegacy();
       return;
     }
     check(platform.chain.available && platform.rig.available, 'chain mode is off in this page');
-    spy();
     if (phase === 'save') {
-      const opened = platform.rig.open(); // before the device, so before the import
-      log(`saved: ${JSON.stringify(await save(opened))}`);
+      log(`saved: ${JSON.stringify(await upgraded())}`);
       return;
     }
     const raw = import.meta.env.VITE_LF_PROBE_EXPECT as string | undefined;
     check(raw !== undefined, 'no VITE_LF_PROBE_EXPECT handed over from the phase before');
     const expect = JSON.parse(raw) as Expect;
+    if (phase === 'crash') return; // The native hold log and the exact on-disk marker authorize the runner's kill.
+    check((await firstOpen)?.status === 'present', `${phase}: native could not open the existing rig (including its lock)`);
     if (phase === 'check') log(`set: ${JSON.stringify(await checkPhase(expect))}`);
-    else if (phase === 'after-kill') {
-      await back(expect, 'after the kill');
-      check(shown.size === 0, `toasts ${toastText()}`);
-      log('restored: the rig came back after the hard kill at its last values, with its sound and no notice');
-    } else if (phase === 'crash') await crash(expect);
+    else if (phase === 'after-kill') await afterKill(expect);
     else if (phase === 'skip' || phase === 'after') {
       const marker = JSON.parse((import.meta.env.VITE_LF_PROBE_MARKER as string | undefined) ?? '[]') as UnitId[];
+      const amp = expect.slots[0].units.find((u) => u.kind === 'plugin');
+      check(amp !== undefined && marker.length === 1 && marker[0] === amp.id, `marker ${JSON.stringify(marker)} must name the amp alone`);
       const { left, forgotten } = without(expect, marker);
-      check(forgotten.length > 0 && forgotten.length === marker.length, `the marker names ${JSON.stringify(marker)}, not units of this rig`);
-      await back(left, phase);
+      await verify(left, phase);
+      await soundAgain(left);
       const want = phase === 'skip' ? [`Could not restore the plugins. Add a plugin again to load it. x1 (The last launch stopped while restoring ${forgotten.join(', ')}.)`] : [];
       check(JSON.stringify([...shown.values()]) === JSON.stringify(want), `toasts ${toastText()}, want ${JSON.stringify(want)}`);
       if (phase === 'skip') log(`skipped: forgot ${forgotten.join(', ')} alone, the rest restored, one notice`);
@@ -527,6 +607,5 @@ export async function runRigRecall(): Promise<void> {
   } catch (e) {
     input.allNotesOff();
     log(`FAIL ${String(e instanceof Error ? e.message : e)}`);
-    if (phase === 'crash') await confirmNativeClose(); // the runner waits for this phase's app to go
   }
 }
