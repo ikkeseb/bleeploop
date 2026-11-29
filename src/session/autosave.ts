@@ -5,6 +5,7 @@
  * - A save holds the committed loops only, and lands while the player keeps capturing: a take in flight
  *   has no loop yet, and a lane mid-overdub is saved as its loop before the layer (the source's
  *   snapshot). It waits for `QUIET_MS` without a committed change, so a long dub costs one save.
+ *   A failure retries a still-dirty jam with capped backoff.
  * - Only the player's clear that emptied the looper empties the recovery (`SessionSource.clearToken`,
  *   spent by the deletion). A looper that went empty because it was replaced (another sample rate, a
  *   fault) keeps its last jam for the next launch.
@@ -32,6 +33,8 @@ const LATEST = 'latest';
 const keptKey = (rate: number) => `kept-${rate}`;
 const POLL_MS = 500;
 const QUIET_MS = 2000;
+const RETRY_MS = 2000;
+const MAX_RETRY_MS = 60_000;
 
 interface RecoveryRecord {
   key: string;
@@ -440,7 +443,8 @@ function start(from: SessionSource): () => void {
   let saved = '';
   let quietSince = performance.now();
   let saving = false;
-  let failedFingerprint = '';
+  let retryDelay = 0;
+  let retryAt = 0;
   let saveInitial = false;
 
   readyPromise = serialized(restoreLatestImpl)
@@ -468,24 +472,31 @@ function start(from: SessionSource): () => void {
       timer = setInterval(() => {
         if (saving) return;
         const current = inspectJam();
+        const now = performance.now();
         if (current.value !== observed) {
           observed = current.value;
-          quietSince = performance.now();
+          quietSince = now;
+          // A new edit gets its usual quiet window. Returning to the saved jam ends the failure streak.
+          retryAt = 0;
+          if (observed === saved) retryDelay = 0;
           return;
         }
-        if (current.value === saved || current.value === failedFingerprint || performance.now() - quietSince < QUIET_MS) return;
+        if (current.value === saved || now < retryAt || now - quietSince < QUIET_MS) return;
 
         saving = true;
-        const fingerprint = current.value;
         void serialized(() => persistCurrent(current))
           .then((persisted) => {
             saved = persisted;
-            failedFingerprint = '';
+            retryDelay = 0;
+            retryAt = 0;
           })
           .catch((error) => {
-            // Do not toast/retry every 500 ms. A later state change gets one fresh attempt.
-            failedFingerprint = fingerprint;
-            reportFailure('Jam autosave failed', 'Could not save the loops for recovery. Export them to keep them.', error);
+            // Retry a fresh snapshot after backoff. Report the first failure of the streak once.
+            if (retryDelay === 0) {
+              reportFailure('Jam autosave failed', 'Could not save the loops for recovery. Export them to keep them.', error);
+            }
+            retryDelay = retryDelay === 0 ? RETRY_MS : Math.min(retryDelay * 2, MAX_RETRY_MS);
+            retryAt = performance.now() + retryDelay;
           })
           .finally(() => {
             saving = false;

@@ -4,6 +4,8 @@
  * the engine would answer through `__lf.native`), with the real autosave, recovery archive and import
  * executing (`src/session/autosave.ts`, `import.ts`):
  *
+ * - two failed IndexedDB transactions of the first autosave retry with no further edits, with spaced
+ *   writes and one failure notice;
  * - a state-only change (a PLAYING lane the engine reports STOPPED, no PCM or mix edit) advances the
  *   recovery on the next normal autosave (no forced flush), where an unchanged jam saves nothing more;
  * - a reloaded page (a fresh engine) loads that jam back with both lanes STOPPED, the lane that played
@@ -38,7 +40,7 @@ const laneEvent = (i, info) => ({ Lane: { frame: 0, lane: i, info } });
 await probe(async ({ browser, open }) => {
   const context = await browser.newContext();
   const init = (p) => p.addInitScript(() => void (window.__lfEngineFake = true));
-  const { page } = await open({ context, init });
+  const { page, consumeConsoleErrors } = await open({ context, init });
   await page.waitForFunction(() => window.__lf.native.opened.length === 1, undefined, { timeout: 10000 });
   await page.evaluate(async () => {
     await window.__lf.autosave.ready();
@@ -76,6 +78,22 @@ await probe(async ({ browser, open }) => {
       index, pcm: [new Float32Array(frames).fill((index + 1) * 0.1)], volume: 1, muted: false, reversed: false,
       state: index === 0 ? 'PLAYING' : 'STOPPED', fx: defaultFxStates() })) });
   }, FRAMES);
+  // Fail the first two writes at the storage boundary, after the real snapshot and encode.
+  await page.evaluate(async () => {
+    const { setAutoDismissMsForProbe } = await import('/src/notify.ts');
+    setAutoDismissMsForProbe(15_000);
+    const writes = window.__recoveryWrites = [];
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (record, ...keys) {
+      const request = put.call(this, record, ...keys);
+      if (this.name === 'recovery' && this.transaction.db.name === 'bleeploop' && record?.key === 'latest') {
+        if (writes.push(performance.now()) <= 2) {
+          request.addEventListener('success', () => this.transaction.abort(), { once: true });
+        }
+      }
+      return request;
+    };
+  });
   await engineHolds(['Playing', 'Stopped']);
   const savedAt = () => page.evaluate(() => new Promise((resolve, reject) => {
     const request = indexedDB.open('bleeploop', 1);
@@ -88,10 +106,21 @@ await probe(async ({ browser, open }) => {
       tx.onabort = () => { db.close(); reject(tx.error); };
     };
   }));
-  // The normal autosave saves the jam once it holds still, and then holds still itself.
+  // Keep the jam untouched through both failures and let the normal poll save it.
   let firstSavedAt = 0;
-  for (const t0 = Date.now(); firstSavedAt === 0 && Date.now() - t0 < 7000; await page.waitForTimeout(100)) firstSavedAt = await savedAt();
-  assert.ok(firstSavedAt > 0, 'autosave saved the jam');
+  for (const t0 = Date.now(); firstSavedAt === 0 && Date.now() - t0 < 15_000; await page.waitForTimeout(100)) firstSavedAt = await savedAt();
+  const { writes, notices } = await page.evaluate(() => ({
+    writes: window.__recoveryWrites,
+    notices: window.__lf.notify.toasts()
+      .filter((t) => t.message === 'Could not save the loops for recovery. Export them to keep them.')
+      .map((t) => t.count),
+  }));
+  console.log(JSON.stringify({ firstSavedAt, writes, notices }));
+  assert.ok(firstSavedAt > 0, 'normal autosave retries an unchanged jam after storage failures');
+  assert.equal(writes.length, 3, 'two failed writes and one successful retry');
+  assert.ok(writes[1] - writes[0] >= 1500 && writes[2] - writes[1] >= 3500, 'retry delays grow between failures');
+  assert.deepEqual(notices, [1], 'one notification for consecutive failures');
+  assert.equal(consumeConsoleErrors('[autosave] Jam autosave failed').length, 1, 'the failure streak is logged once');
   await page.waitForTimeout(3500);
   assert.equal(await savedAt(), firstSavedAt, 'with nothing changed, no further save');
 
