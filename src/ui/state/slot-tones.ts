@@ -10,11 +10,11 @@
  *   a tone file of another plugin). A slot that holds that plugin now is reloaded in place so the load applies it,
  *   keeping its level and GO LIVE, unless the player picked another plugin for it, or loaded it again,
  *   while the import ran;
- *   a slot that holds another plugin or none is left alone, and one toast says which plugin to load
- *   (its next load in that slot restores the session's tone). The player's rig is never swapped
+ *   a slot that holds another plugin or none is left alone. A toast names the plugin to load or
+ *   explains why the Linux host cannot restore its tone. The player's rig is never swapped
  *   (`restoreSessionTones`).
  */
-import { platform, type PluginFormat, type ToneImport } from '../../platform';
+import { jackHost, platform, type PluginFormat, type ToneImport } from '../../platform';
 import { notifyError, notifyNote } from '../../notify';
 import { slotPlugins } from './instrument-slots';
 import { reloadPlugin, slotSourceGeneration } from './instrument';
@@ -65,7 +65,7 @@ export async function takeSlotTones(): Promise<SlotTone[]> {
  * the plugin session.json names; a slot holding that plugin reloads to apply it, if it still holds the
  * same instance once the host answered (`reloadPlugin`), passing the reload token the host parked the
  * tone under; a reload that does not happen hands the parked tone back. Any other slot is left alone
- * with a toast naming the plugin to load. A tone the host refuses (corrupt, not a tone, another
+ * with a toast about restoring the tone. A tone the host refuses (corrupt, not a tone, another
  * plugin's) is logged and toasted; the loops stay imported.
  */
 export async function restoreSessionTones(tones: readonly SlotTone[]): Promise<void> {
@@ -83,7 +83,14 @@ export async function restoreSessionTones(tones: readonly SlotTone[]): Promise<v
     }
     const token = stored.reloadToken;
     if (token === null) {
-      notifyNote(`This session used ${stored.name} in slot ${letter}. Load it there to hear the session's tone.`);
+      // A native Linux installation has a different store key from the Windows export.
+      if (jackHost && stored.format === 'vst2') {
+        notifyNote(`Slot ${letter}: ${stored.name} uses VST2. BleepLoop on Linux supports CLAP and VST3.`);
+      } else if (jackHost && /^(?:[a-z]:[\\/]|\\\\)/i.test(stored.path)) {
+        notifyNote(`Slot ${letter}: the settings for ${stored.name} are tied to its Windows installation. Set up its tone again on Linux.`);
+      } else {
+        notifyNote(`This session used ${stored.name} in slot ${letter}. Load it there to hear the session's tone.`);
+      }
       continue;
     }
     const reload = await reloadPlugin(tone.slot, tone.plugin, since, token);
