@@ -8,7 +8,10 @@
  * (the effect's automatic GO LIVE included) come back at the next launch through the load path, slot 0
  * then slot 1, without GO LIVE or an editor call and with GO LIVE unpressed, the restored instrument
  * taking the MIDI slot; an unloaded slot stays empty; a slot whose plugin is missing from the scan is
- * skipped with one `[rig-recall]` log line and no toast, and returns once the plugin is back; a load
+ * skipped with one `[rig-recall]` log line and no toast, its plate naming the plugin over what the slot plays
+ * (both slots at once, folded too, no added load, live or route) until the record forgets or replaces it: the
+ * source it plays picked again ends it, a replacement the host failed keeps it, the full scan finding the
+ * plugin turns MISSING into FOUND and loads nothing; and it returns once the plugin is back; a load
  * that fails at recall shows one toast and is not retried, unless the host failed it, not the plugin
  * (the slot still clearing, the setup timed out, no owner thread, the command's task failed): then the
  * next launch retries it; a pick made while slot 0 restores wins slot 1; a launch stopped during a hanging load (a close through the close button included), or after the
@@ -50,7 +53,7 @@
  * Run: pnpm probe rig-recall
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { probe } from '../harness/probe.ts';
 
 const FX = { id: 'probe.fx', name: 'Probe Amp', format: 'clap', path: 'C:\\probe\\amp.clap', isEffect: true };
@@ -68,10 +71,10 @@ const keyOf = (d) => JSON.stringify([d.format, d.path, d.id]);
  * `release()`);
  * `holdScan` keeps the full scan running until `releaseScan()`, `holdPaths` the scan of the rig's
  * paths until `releasePaths()`; `failPaths` fails the latter. The scan of paths answers the descriptors
- * of `scan` at those paths.
+ * of `scan` at those paths; `full` is the full scan's answer where it differs.
  */
 function installFakeHost() {
-  const { scan = [], loads = {}, holdScan = false, holdPaths = false, failPaths = false } = JSON.parse(sessionStorage.getItem('recallProbe') ?? '{}');
+  const { scan = [], full = scan, loads = {}, holdScan = false, holdPaths = false, failPaths = false } = JSON.parse(sessionStorage.getItem('recallProbe') ?? '{}');
   const calls = { load: [], editor: [], paths: [] };
   const pending = [];
   const hostErrors = {
@@ -82,7 +85,7 @@ function installFakeHost() {
   };
   let releaseScan = () => {};
   let releasePaths = () => {};
-  const scanned = holdScan ? new Promise((resolve) => (releaseScan = () => resolve(scan))) : Promise.resolve(scan);
+  const scanned = holdScan ? new Promise((resolve) => (releaseScan = () => resolve(full))) : Promise.resolve(full);
   window.__recallProbe = { calls, release: () => pending.shift()?.(), releaseScan: () => releaseScan(), releasePaths: () => releasePaths() };
   window.__recallHost = {
     available: true,
@@ -95,7 +98,7 @@ function installFakeHost() {
     },
     loadPlugin: (slot, path, id) => {
       calls.load.push({ slot, path, id });
-      const reply = { slot, descriptor: scan.find((d) => d.path === path && d.id === id) };
+      const reply = { slot, descriptor: full.find((d) => d.path === path && d.id === id) };
       const how = loads[slot] ?? 'resolve';
       if (how === 'reject') return Promise.reject(new Error('injected load failure'));
       if (how in hostErrors) return Promise.reject(hostErrors[how](slot));
@@ -153,6 +156,7 @@ function installChainProbe() {
 }
 
 await probe(async ({ browser, open }) => {
+  mkdirSync('logs/rig-recall', { recursive: true });
   const app = await open({
     // 1920: both slots holding a live plugin show both lines whole (narrower, the slot row folds one
     // slot to a plate, `src/ui/instrument/row-fit.ts`), so both slots' EDITOR stay on screen
@@ -284,6 +288,114 @@ await probe(async ({ browser, open }) => {
   assert.deepEqual(s.loads, [], 'a plugin missing from the scan is not loaded');
   assert.deepEqual(s.toasts, [], 'a missing plugin raises no toast');
   expectIdle(s, 'missing plugin');
+
+  // 4b. Its plate names it over what the slot plays; nothing else of the slot changed.
+  const ALT_MISSING = /^\[rig-recall\] slot 1: Probe Drive/;
+  const lines = (slot) => page.locator(`.slot--${'ab'[slot]} .plate__lines`).allInnerTexts().then((all) => all.map((t) => t.replace(/\s+/g, ' ').trim()));
+  const source = (slot) => page.getByRole('combobox', { name: `Source for slot ${'AB'[slot]}`, exact: true });
+  const savedIds = () => page.evaluate(() => JSON.parse(localStorage.getItem('lf.rigRecall')).map((x) => x?.id ?? null));
+  const effects = () => page.evaluate(() => [window.__recallProbe.calls.load.length, window.__lf.native.inputSent.length, window.__lf.native.sent.length]);
+  assert.deepEqual(await lines(0), ['Probe Drive MISSING · PLAYS LEAD']);
+  assert.deepEqual(await lines(1), [], 'the other slot says nothing');
+  assert.equal(await source(0).inputValue(), 'missing');
+  assert.equal(await source(0).locator('option:checked').textContent(), 'Probe Drive: missing, plays Lead');
+  assert.deepEqual(s.synths, ['lead', 'bass'], 'the sources without a plugin are unchanged');
+  assert.deepEqual(await savedIds(), [ALT.id, null], 'the record is kept');
+  // Opening the picker and leaving it is no pick: nothing is sent, nothing loads, the notice stays.
+  let before = await effects();
+  await source(0).focus();
+  await page.keyboard.press('Escape');
+  await source(0).blur();
+  assert.deepEqual(await effects(), before, 'leaving the picker sends and loads nothing');
+  assert.deepEqual(await lines(0), ['Probe Drive MISSING · PLAYS LEAD']);
+
+  // 4c. A replacement the host failed keeps the record, and so the notice.
+  await launch({ scan: [FX, SYN], loads: { 0: 'busy' } });
+  await page.waitForFunction(() => window.__recallProbe.recall.rigRecallFinished());
+  await pick(0, FX);
+  await settle({ recall: [ALT_MISSING], loadFailed: 1 });
+  assert.deepEqual(await savedIds(), [ALT.id, null]);
+  assert.deepEqual(await lines(0), ['Probe Drive MISSING · PLAYS LEAD'], 'a replacement the host failed keeps the notice');
+
+  // 4d. The full scan has what the scan of its path did not: FOUND, nothing loaded, until picked.
+  await launch({ scan: [FX, SYN], full: ALL });
+  s = await settle({ recall: [ALT_MISSING] });
+  await page.waitForFunction(() => !window.__recallProbe.instrument.scanning());
+  assert.deepEqual(s.loads, [], 'a plugin found again is not loaded by itself');
+  assert.deepEqual(await lines(0), ['Probe Drive FOUND · PLAYS LEAD']);
+  await pick(0, ALT);
+  assert.deepEqual(await page.evaluate(() => window.__recallProbe.calls.load), [loadOf(0, ALT)], 'the pick loads it once');
+  assert.deepEqual(await lines(0), []);
+
+  // 4e. Both slots missing, at three widths; the source a slot plays, picked, ends its own notice.
+  await pick(1, SYN);
+  await launch({ scan: [FX] });
+  s = await settle({ recall: [ALT_MISSING, /^\[rig-recall\] slot 2: Probe Synth/] });
+  expectIdle(s, 'both missing');
+  before = await effects();
+  for (const [width, height] of [[1920, 1080], [1280, 800], [1000, 700]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(150);
+    assert.deepEqual(await lines(0), ['Probe Drive MISSING · PLAYS LEAD'], `slot A at ${width}`);
+    assert.deepEqual(await lines(1), ['Probe Synth MISSING · PLAYS BASS'], `slot B at ${width}`);
+    const over = await page.evaluate(() => {
+      const row = document.querySelector('.src');
+      const clipped = [...document.querySelectorAll('.plate__lines')].filter((el) => {
+        const plate = el.closest('.plate').getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        return box.top < plate.top || box.bottom > plate.bottom || box.right > plate.right;
+      });
+      return { row: row.scrollWidth - row.clientWidth > 1, clipped: clipped.length };
+    });
+    assert.deepEqual(over, { row: false, clipped: 0 }, `the row and the plates hold the notices at ${width}`);
+    await page.screenshot({ path: `logs/rig-recall/missing-${width}.png` });
+  }
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.waitForTimeout(150);
+  assert.deepEqual(await effects(), before, 'showing and folding the notices sends and loads nothing');
+  await pick(1, null); // Bass, what slot B already plays
+  assert.deepEqual(await lines(1), [], 'the source it plays, picked, ends the notice');
+  assert.deepEqual(await lines(0), ['Probe Drive MISSING · PLAYS LEAD'], "the other slot's stays");
+  assert.deepEqual(await savedIds(), [ALT.id, null]);
+
+  // 4f. Both missing over Off (each line with its input pick, LIVE and meter), long names, at 1000: one slot
+  // folds, its plate says the same, and its press shows its line.
+  const kept = await page.evaluate(() => {
+    const keys = ['lf.rigRecall', 'lf.slotSource.0', 'lf.slotSource.1'];
+    const was = keys.map((k) => [k, localStorage.getItem(k)]);
+    const long = (id) => ({ format: 'vst3', path: `C:\\gone\\${id}.vst3`, id, name: `Probe ${id} with a long plugin name` });
+    localStorage.setItem('lf.rigRecall', JSON.stringify([long('one'), long('two')]));
+    localStorage.setItem('lf.slotSource.0', 'off');
+    localStorage.setItem('lf.slotSource.1', 'off');
+    return was;
+  });
+  await launch({ scan: [FX] });
+  await settle({ recall: [/^\[rig-recall\] slot 1: Probe one/, /^\[rig-recall\] slot 2: Probe two/] });
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await page.waitForTimeout(150);
+  const foldB = page.locator('.slot--b .slot__fold');
+  assert.equal(await foldB.getAttribute('aria-label'), 'Show slot B: Probe two with a long plugin name: missing, Off');
+  assert.deepEqual(await lines(0), ['Probe one with a long plugin name MISSING · OFF']);
+  assert.deepEqual(await lines(1), ['Probe two with a long plugin name MISSING · OFF']);
+  await page.screenshot({ path: 'logs/rig-recall/missing-folded.png' });
+  const spill = await page.evaluate(() => ({ row: (() => { const r = document.querySelector('.src'); return r.scrollWidth - r.clientWidth; })(), fold: Math.round(document.querySelector('.slot--b .slot__fold').getBoundingClientRect().right - document.querySelector('.src').getBoundingClientRect().right) }));
+  console.log('folded', JSON.stringify(spill));
+  assert.ok(spill.row <= 1 && spill.fold <= 0, `the folded row holds the notices: ${JSON.stringify(spill)}`);
+  before = await effects();
+  await foldB.click();
+  assert.deepEqual(await effects(), before, 'showing the folded slot sends and loads nothing');
+  assert.equal(await source(1).inputValue(), 'missing');
+  // Off picked again over the Off it plays ends the notice and is no source change: a live input plays on.
+  await page.getByRole('button', { name: 'Live input for slot B', exact: true }).click();
+  await page.waitForTimeout(60);
+  before = await effects();
+  await source(1).selectOption('off');
+  await page.waitForTimeout(150);
+  assert.deepEqual(await effects(), before, 'Off picked over Off cuts no live input and routes nothing');
+  assert.deepEqual(await lines(1), [], 'and ends the notice');
+  assert.deepEqual(await savedIds(), ['one', null]);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.evaluate((was) => was.forEach(([k, v]) => (v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v))), kept);
 
   // 5. The plugin is back, but its load fails: one toast, and the next launch does not retry it.
   await launch({ scan: ALL, loads: { 0: 'reject' } });
