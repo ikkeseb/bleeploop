@@ -41,6 +41,7 @@
 //!
 //! The crate briefing (`lib.rs`) lists what is not built yet.
 
+pub mod amp;
 pub mod biquad;
 pub mod buffer_source;
 pub mod compressor;
