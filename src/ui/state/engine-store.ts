@@ -1837,17 +1837,25 @@ function serialize<T>(op: () => Promise<T>): Promise<T> {
   return run;
 }
 
+function openWithRecovery(request: DeviceRequest, force = false): Promise<DeviceStatus> {
+  return autosave.withDeviceOpen(async () => {
+    const status = await platform.engine.open(request, force);
+    setDevice(status);
+    setEngineRate(status.sampleRate);
+    return status;
+  }, loadSession);
+}
+
 /** `openEngineDevice`'s open, inside the queue. `declined`: the player kept the device that runs.
  * `restore` (a driver switch's) puts the driver that ran back when a recovery save fails. */
 async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit): Promise<{ status: DeviceStatus | null; declined: boolean }> {
-  const previousRate = engineSampleRate(); // The new device's feed can arrive before open answers.
   const wanted = picked(edit);
   // Legacy callers already stored their picks. A pending edit has touched no preference.
   const rollback = () => { if (edit === undefined) putBackPicks(wanted); };
   try {
     let runs: Running;
     try {
-      runs = { ...wanted, status: await platform.engine.open(wanted.request) };
+      runs = { ...wanted, status: await openWithRecovery(wanted.request) };
     } catch (err) {
       const refused = decodeOpenError(err);
       if (refused.type !== 'RateChange') throw err;
@@ -1863,12 +1871,7 @@ async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit): Pro
     }
     if (edit && runs.request === wanted.request) commitDeviceEdit(edit);
     setOpenFailure(null);
-    setDevice(runs.status);
-    setEngineRate(runs.status.sampleRate);
     opened = { request: runs.request, picks: runs.picks };
-    if (runs.status.sampleRate !== previousRate) {
-      await autosave.restoreAfterRateChange(runs.status.sampleRate, loadSession);
-    }
     return { status: runs.status, declined: false };
   } catch (err) {
     console.error('[engine] device open failed', err);
@@ -1956,9 +1959,9 @@ async function switchDroppingLoops(wanted: DeviceChoice, rollback: () => void, r
     const ran = opened;
     rollback();
     await restore?.();
-    return { ...ran, status: await platform.engine.open(ran.request) };
+    return { ...ran, status: await openWithRecovery(ran.request) };
   }
-  return { ...wanted, status: await platform.engine.open(wanted.request, true) };
+  return { ...wanted, status: await openWithRecovery(wanted.request, true) };
 }
 
 // Share output: the master mirrored to a Windows render device while the engine runs on ASIO. The pick

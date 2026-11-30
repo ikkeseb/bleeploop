@@ -422,16 +422,31 @@ async function restoreLatestImpl(rebuilt?: SessionSource): Promise<Restore> {
   }
 }
 
-async function restoreAfterRateChange(rate: number, loadSession: SessionSource['loadSession']): Promise<void> {
-  if (!started) return; // Boot starts recovery once its first device is open.
-  await serialized(async () => {
-    try {
-      await restoreLatestImpl({ ...jam(), sampleRate: () => rate, loadSession });
-      unrestoredRates.delete(rate);
-    } catch (error) {
-      unrestoredRates.add(rate);
-      reportFailure('Jam recovery failed after a rate change', 'Could not restore the saved loops. Export any new loops before closing.', error);
+/**
+ * Keep a device open and any restore it needs on the save queue together. A close or autosave
+ * during the open must not save the returning engine before its archive has been offered to it.
+ * `open` publishes the device that runs before resolving. The native load checks its own lanes.
+ */
+function withDeviceOpen<T extends { sampleRate: number }>(
+  open: () => Promise<T>,
+  loadSession: SessionSource['loadSession'],
+): Promise<T> {
+  return serialized(async () => {
+    if (!started) return open(); // Boot starts recovery after the first successful open.
+    const from = jam();
+    const previousRate = from.sampleRate();
+    const device = await open();
+    const rate = device.sampleRate;
+    if (rate !== previousRate) {
+      try {
+        await restoreLatestImpl({ ...from, sampleRate: () => rate, loadSession });
+        unrestoredRates.delete(rate);
+      } catch (error) {
+        unrestoredRates.add(rate);
+        reportFailure('Jam recovery failed after a rate change', 'Could not restore the saved loops. Export any new loops before closing.', error);
+      }
     }
+    return device;
   });
 }
 
@@ -595,7 +610,7 @@ export const autosave = {
   flush,
   quitSave,
   saveNow,
-  restoreAfterRateChange,
+  withDeviceOpen,
   restoreLatest: () => serialized(async () => (await restoreLatestImpl()).restored),
   /** Delete every saved jam, the kept ones too. */
   clearSaved: () => serialized(async () => {

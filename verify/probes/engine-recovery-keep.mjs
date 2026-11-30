@@ -285,11 +285,28 @@ async function returnToRate({ browser, open }, recordAtOtherRate, refuseLoad = f
   const otherJam = recordAtOtherRate ? await commitJam(page, 44100, 26) : null;
   if (refuseLoad) {
     await page.evaluate(() => {
-      window.__lf.native.loadSession = async () => { throw new Error('The returning engine already holds a take'); };
+      const native = window.__lf.native;
+      const open = native.open;
+      native.open = async (...args) => {
+        const status = await open.call(native, ...args);
+        // A pedal take and a quit reach the new engine before the device open answers the UI.
+        native.snapshotBytes = (await window.__probe.snapshot(48000, 25, [2])).bytes;
+        window.__quitDuringOpen = window.__lf.autosave.quitSave().then(() => 'saved', (error) => error.message);
+        return status;
+      };
+      native.loadSession = async () => { throw new Error('The returning engine already holds a take'); };
     });
   }
   await switchRate(page, 44100, 48000, recordAtOtherRate);
   await emptyEngine(page, 48000);
+
+  if (refuseLoad) {
+    assert.deepEqual((await slot(page, 'latest'))?.stems, original, 'a failed load leaves the original audio recoverable');
+    assert.match(await page.evaluate(() => window.__quitDuringOpen), /could not be restored/);
+    assert.equal(consumeConsoleErrors('Jam recovery failed after a rate change').length, 1);
+    await context.close();
+    return;
+  }
 
   // The new take joins whatever PCM the app actually loaded into the returning engine.
   const newStem = await page.evaluate(async () => {
@@ -306,15 +323,9 @@ async function returnToRate({ browser, open }, recordAtOtherRate, refuseLoad = f
     return take.sigs[0];
   });
   await emit(page, { events: [laneEvent(2, lane('Playing', bar(48000)))], peaks: [wave(2, 25)] });
-  if (refuseLoad) {
-    await assert.rejects(page.evaluate(() => window.__lf.autosave.quitSave()), /could not be restored/);
-    assert.deepEqual((await slot(page, 'latest'))?.stems, original, 'a failed load leaves the original audio recoverable');
-    assert.equal(consumeConsoleErrors('Jam recovery failed after a rate change').length, 1);
-  } else {
-    await page.evaluate(() => window.__lf.autosave.flush());
-    assert.deepEqual((await slot(page, 'latest'))?.stems, [...original, newStem], 'the next save keeps both original stems and the new take');
-    if (otherJam) assert.deepEqual((await slot(page, 'kept-44100'))?.stems, otherJam);
-  }
+  await page.evaluate(() => window.__lf.autosave.flush());
+  assert.deepEqual((await slot(page, 'latest'))?.stems, [...original, newStem], 'the next save keeps both original stems and the new take');
+  if (otherJam) assert.deepEqual((await slot(page, 'kept-44100'))?.stems, otherJam);
   await context.close();
 }
 
