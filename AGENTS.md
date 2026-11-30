@@ -31,7 +31,10 @@ Harness auto-load of nested files is not reliable: open the briefing yourself.
   guitar-through-ASIO-into-a-loop.
 - **`STATUS.md` holds what the owner's ear still owes:** at most five checks for the next jam (the
   docs guard counts), one line per built feature no jam has heard yet, and the decisions that block
-  work. The owner's jam answers them; agents note what it tried and refill the list. A finding lands
+  work. A not-heard line lives two weeks from when its feature was built or last changed; after that,
+  whoever edits § Not heard yet deletes it without asking and moves the date in the section's one
+  summary line forward to cover it, so old checks do not pile up and get built from. The owner's jam
+  answers what is listed; agents note what it tried and refill the next jam. A finding lands
   as a machine-verified commit, as an open thread in its area's briefing (or the file it names) with
   its next diagnostic check (a defect not yet understood), as one line in `docs/backlog-taste.md`
   (taste, not a gate), or as a not-heard line when only the owner's ear can settle it. A

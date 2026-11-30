@@ -162,10 +162,9 @@
   counted arm.
 - The no-device removal path (a 1-frame process and `stop` on the plugin owner's thread) has no test
   with a real unit, and the CLAP restart fixture's thread check would flag it.
-- Native MIDI (rules: `docs/ARCHITECTURE.md` § Decided: native MIDI; the by-ear checks: `STATUS.md`
-  § Not heard yet). Residuals, each needing an IPC call stalled past its 2 s bound or a clock moved
-  back: a note-on whose batch timed out can land after its release and stick until a blur, a slot
-  switch or a panic; a blur owed after a failure, answered late, can release a hold made after it; a
+- Native MIDI (rules: `docs/ARCHITECTURE.md` § Decided: native MIDI). Residuals, each needing an
+  IPC call stalled past its 2 s bound or a clock moved back: a note-on whose batch timed out can land
+  after its release and stick until a blur, a slot switch or a panic; a blur owed after a failure, answered late, can release a hold made after it; a
   page whose `performance.timeOrigin` reads older than its predecessor's (the wall clock moved back
   and the WebView restarted) is refused until the app restarts. Next check: log `input_send` round
   trips over a jam: does a 2 s stall ever happen? Only a hardware controller can settle
@@ -191,7 +190,7 @@
   (`callback::LATE_FINISH_PERIODS`) counts near misses too and missed one break at 256; `over_budget=N`
   marks every long callback. The cable returns through the same driver, so a break's side (input or
   output) is unknown. Open, with the next check: by ear, whether keeping builds off the audio core
-  keeps a jam at ASIO 64 clean, and whether the call's crackle is gone (`STATUS.md` § Not heard yet);
+  keeps a jam at ASIO 64 clean, and whether the call's crackle is gone;
   whether a below-normal build (the rig's tmux session starts them so) stalls it too, and which of
   the core's SMT sibling and caches matters (`--load-affinity=AAAA`); one-frame steps in the tone (no
   late callback near; side unknown); something added near the tone's frequency (a beat fading over
