@@ -36,11 +36,12 @@ export const Z_FAR = 8.5;
 export const WAKE = 0.06;
 
 /** Per lane, four floats each: `tint` r g b brightness, `wake` r g b hit light, `state` head mode
- * armed cue. */
+ * armed cue, `close` the wave of a take just closed: where (loops ahead of now) and how strong. */
 export interface HorizonUniforms {
   tint: Float32Array;
   wake: Float32Array;
   state: Float32Array;
+  close: Float32Array;
   /** phase, selected lane, beat envelope, dim. */
   frame: Float32Array;
   /** input level, clip, core, beats in the loop. */
@@ -54,6 +55,7 @@ export function createUniforms(): HorizonUniforms {
     tint: new Float32Array(LANES * 4),
     wake: new Float32Array(LANES * 4),
     state: new Float32Array(LANES * 4),
+    close: new Float32Array(LANES * 4),
     frame: new Float32Array(4),
     input: new Float32Array(4),
     grid: new Float32Array(4),
@@ -98,6 +100,7 @@ const BACK = `${HEAD}
 uniform vec4 uInput; // level, clip, core, beats in the loop
 uniform vec4 uTint[${LANES}];
 uniform vec4 uState[${LANES}];
+uniform vec4 uClose[${LANES}];
 uniform vec3 uBg;
 uniform vec3 uCyan;
 uniform vec3 uRec;
@@ -143,6 +146,9 @@ void main() {
     // On an empty looper the resting sun is a faint disc, near the floor; with a loop it rests brighter.
     float rest = mix(0.08, 0.34, uGrid.z);
     c = mix(c, face, disc * cut * uInput.z * mix(rest, 1.0, level) * uFrame.w);
+    // Its rim holds the shape while there is no loop and nothing is played.
+    float rim = line(dist - R, 0.9 * unit) * (1.0 - low) * (1.0 - uGrid.z) * (1.0 - smoothstep(0.0, 0.35, level));
+    c = mix(c, sun, rim * 0.5 * uInput.z * uFrame.w);
     // Its light on the air.
     float halo = exp(-max(dist - R, 0.0) / (uCam.y * (0.035 + 0.1 * level)));
     c += sun * halo * (1.0 - disc) * (0.035 + 0.3 * level) * uInput.z * uFrame.w;
@@ -167,18 +173,23 @@ void main() {
     float sel = line((X - (-1.0 + uFrame.y * ${LANE_PITCH.toFixed(4)})) * scale, 1.6 * unit)
       + line((X - (-1.0 + (uFrame.y + 1.0) * ${LANE_PITCH.toFixed(4)})) * scale, 1.6 * unit);
     c += vec3(0.55, 0.65, 0.85) * line(edge, 0.7 * unit) * road * 0.13 * fog;
-    c = mix(c, uWarm, clamp(sel, 0.0, 1.0) * (1.0 - smoothstep(2.2, 5.5, z)));
+    // Strongest where the lane is heard, and quieter before there is a loop.
+    c = mix(c, uWarm, clamp(sel, 0.0, 1.0) * (1.0 - smoothstep(1.2, 4.2, z)) * mix(0.42, 0.68, uGrid.z));
     // The lane under its own light, strongest at the now line.
     float near = exp(-abs(z - 1.0) * 1.7);
     float inside = 1.0 - smoothstep(-3.0 * unit, 0.0, edge);
     c += tint.rgb * tint.a * inside * road * (0.014 + 0.055 * near);
+    // A take just closed: its wave of light, running down the lane.
+    vec4 shut = uClose[lane];
+    float ahead = (z - 1.0) / (uCam2.y - 1.0) * (1.0 - uCam2.z); // loops ahead of now
+    float band = (ahead - shut.x) * (ahead > shut.x ? 60.0 : 14.0); // a sharp front, a soft tail
+    c += (tint.rgb * 0.8 + 0.2) * exp(-abs(band)) * shut.y * inside * road * 0.5;
     // Beats of the loop travel the road toward the now line; a bar's first is brighter. With no loop
     // yet the road is quiet.
     if (uGrid.z > 0.5 && uInput.w > 0.5) {
-      float d = (z - 1.0) / (uCam2.y - 1.0) * (1.0 - uCam2.z); // loops ahead of now
-      float beat = (d + uFrame.x) * uInput.w;
+      float beat = (ahead + uFrame.x) * uInput.w;
       float k = floor(beat + 0.5);
-      float dz = (k / uInput.w - uFrame.x - d) * (uCam2.y - 1.0) / (1.0 - uCam2.z);
+      float dz = (k / uInput.w - uFrame.x - ahead) * (uCam2.y - 1.0) / (1.0 - uCam2.z);
       float dpx = dz * uCam.w / (z * z);
       bool bar = mod(k + 0.5, uGrid.x) < 1.0;
       float soft = 1.0 - smoothstep(2.0, uCam2.y, z);
@@ -200,6 +211,7 @@ uniform sampler2D uPeaks;
 uniform vec4 uTint[${LANES}];
 uniform vec4 uWake[${LANES}];
 uniform vec4 uState[${LANES}];
+uniform vec4 uClose[${LANES}];
 uniform float uMirror;
 out vec3 vColor;
 out vec4 vFace; // across -1..1, up 0..1, fog, hit
@@ -226,7 +238,7 @@ void main() {
   float d; // loops ahead of the now line
   float shown = 1.0;
   if (st.y > 0.5) {
-    // A first take: no loop yet. What is written runs from the now line away down the road.
+    // A take in flight: what is written runs from the now line away down the road.
     float age = st.x - pos;
     d = age * (1.0 - wake);
     shown = step(0.0, age) * (copy == 0 ? 1.0 : 0.0);
@@ -239,7 +251,9 @@ void main() {
   bool past = d < 0.0 && st.y < 0.5;
   // The ridge being heard stands up and lights.
   float near = st.y > 0.5 ? 1.0 - smoothstep(0.0, 0.02, st.x - pos) : exp(-abs(d) * 130.0);
-  float hit = near * uWake[lane].a;
+  // The wave of a take just closed lifts and lights the ridges it passes.
+  float shut = exp(-abs(d - uClose[lane].x) * 22.0) * uClose[lane].y;
+  float hit = max(near * uWake[lane].a, shut);
   float halfW = ${LANE_HALF.toFixed(4)} * (0.5 + 0.5 * pow(level, 0.5));
   // The crest: the envelope across the slice, drawn down to the road at both ends.
   float u2 = u * u;
@@ -520,8 +534,8 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
     blur = program('blur', QUAD, BLUR);
     final = program('final', QUAD, FINAL);
     const names: [string, Program, string[]][] = [
-      ['back', back, ['uCam', 'uCam2', 'uFrame', 'uGrid', 'uInput', 'uTint', 'uState', 'uBg', 'uCyan', 'uRec', 'uWarm']],
-      ['blade', blade, ['uCam', 'uCam2', 'uFrame', 'uPeaks', 'uTint', 'uWake', 'uState', 'uMirror', 'uBg']],
+      ['back', back, ['uCam', 'uCam2', 'uFrame', 'uGrid', 'uInput', 'uTint', 'uState', 'uClose', 'uBg', 'uCyan', 'uRec', 'uWarm']],
+      ['blade', blade, ['uCam', 'uCam2', 'uFrame', 'uPeaks', 'uTint', 'uWake', 'uState', 'uClose', 'uMirror', 'uBg']],
       ['blur', blur, ['uTex', 'uStep', 'uSize']],
       ['final', final, ['uTex', 'uNear', 'uWide', 'uSize', 'uCam', 'uCam2', 'uFrame', 'uGrid', 'uState', 'uTint', 'uWarm']],
     ];
@@ -638,6 +652,7 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
       gl.uniform4fv(U['back.uInput'], u.input);
       gl.uniform4fv(U['back.uTint'], u.tint);
       gl.uniform4fv(U['back.uState'], u.state);
+      gl.uniform4fv(U['back.uClose'], u.close);
       gl.uniform3fv(U['back.uBg'], bg);
       gl.uniform3fv(U['back.uCyan'], cyan);
       gl.uniform3fv(U['back.uRec'], rec);
@@ -654,6 +669,7 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
       gl.uniform4fv(U['blade.uTint'], u.tint);
       gl.uniform4fv(U['blade.uWake'], u.wake);
       gl.uniform4fv(U['blade.uState'], u.state);
+      gl.uniform4fv(U['blade.uClose'], u.close);
       gl.uniform3fv(U['blade.uBg'], bg);
       // The reflections, blended on the road, then the blades themselves under a depth test.
       if (!soft) {

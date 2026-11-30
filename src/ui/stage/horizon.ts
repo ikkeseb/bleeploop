@@ -1,6 +1,6 @@
 import { PEAK_FRAMES, looper } from '../state/audio';
 import { LANES, feed } from './stage-feed';
-import { COLUMNS, LANE_HALF, LANE_PITCH, createHorizonGL, createUniforms, rgbInto, type HorizonGL } from './horizon-gl';
+import { COLUMNS, LANE_HALF, LANE_PITCH, WAKE, Z_FAR, createHorizonGL, createUniforms, rgbInto, type HorizonGL } from './horizon-gl';
 import {
   ALPHAS,
   clamp,
@@ -31,8 +31,10 @@ import {
  *
  * `horizon-gl.ts` draws the picture on a canvas of its own; this module blits it onto the stage canvas
  * (on software GL through a small copy, taken every few frames) and draws the lane pads over it (the
- * numbers, lit in their lane's colour by what it sounds, the selected one warm white). A first take, with
- * no loop to roll on, writes its blades from the now line away down the road.
+ * numbers, lit in their lane's colour by what it sounds, the selected one warm white). A take in flight
+ * writes its blades from the now line away down the road, over a loop or before one: placed where the
+ * loop will play them, most of a later take would stand at the horizon. When it closes, a wave of light
+ * runs down its lane and leaves the loop rolling.
  */
 
 const DIGITS = ['1', '2', '3', '4', '5'];
@@ -46,6 +48,8 @@ const SOFT_FRAMES = 8;
  * counts, so one busy frame or a shader compile decides nothing. */
 const JUDGED = 6;
 const SLOW_MS = 6;
+/** The wave of light down a lane whose take just closed. */
+const CLOSE_MS = 900;
 /** The timing under way: frames left, the fastest so far. `slow` is for the page, once found. */
 let judged = JUDGED;
 let fastest = Infinity;
@@ -56,6 +60,9 @@ function createHorizon(): ViewDraw {
   const stamp = createStamp();
   const u = createUniforms();
   const row = new Uint8Array(COLUMNS * 2);
+  /** Which lanes recorded last frame, and when each take closed into its loop. */
+  const taking = new Uint8Array(LANES);
+  const closedAt = new Float64Array(LANES).fill(-CLOSE_MS);
   let gl: HorizonGL | null = null;
   let tried = false;
   // Software GL only: the last picture, and the frames it has stood.
@@ -187,11 +194,19 @@ function createHorizon(): ViewDraw {
       // What has just passed: amber while the lane overdubs, else the loop's own colour.
       put(u.wake, i, kind === 'dub' ? DUB : from);
       u.wake[4 * i + 3] = calm ? 0 : light.lit[i] * (0.3 + 0.7 * light.amp[i]);
-      // A take in flight with no loop under it runs on its own head.
-      const first = kind === 'rec' && master <= 0;
-      const head = first ? looper.recHeadFrac(i, stamp.span[i]) : 0;
+      // A take in flight runs on its own head.
+      const writing = kind === 'rec';
+      const head = writing ? looper.recHeadFrac(i, stamp.span[i]) : 0;
       u.state[4 * i] = head < 0 ? 0 : head;
-      u.state[4 * i + 1] = first ? 1 : 0;
+      u.state[4 * i + 1] = writing ? 1 : 0;
+      if (taking[i] && (kind === 'play' || kind === 'dub')) closedAt[i] = now;
+      taking[i] = writing ? 1 : 0;
+      const t = (now - closedAt[i]) / CLOSE_MS;
+      const running = !calm && t >= 0 && t < 1;
+      // It climbs the screen at one pace: its place is the road's `1 / z`, given as loops ahead of now.
+      const z = running ? 1 / (1 - 0.86 * t) : 1;
+      u.close[4 * i] = ((z - 1) / (Z_FAR - 1)) * (1 - WAKE);
+      u.close[4 * i + 1] = running ? 1 - t * t : 0;
       u.state[4 * i + 2] = waiting ? (calm ? 0.6 : kind === 'armed' ? 0.45 + 0.55 * decay(now, light.beatAt, 420) : 0.65 + 0.25 * Math.sin(now / 190)) : 0;
       u.state[4 * i + 3] = decay(now, feed.cueAt[i], 160);
     }

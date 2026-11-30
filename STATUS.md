@@ -239,7 +239,8 @@ anything else that needs the interface or a real plugin.
   no EMBER scene yet)
 - HORIZON, a fifth stage look (V steps to it after EMBER), the first drawn in WebGL: the five loops as
   lanes of road rolling toward you, the input as the sun. Do the lane states read from where you stand,
-  does the now line sit with what you hear, and does the app stay tight on ASIO 128 with it open?
+  does a take read while it writes away down its lane (and the wave of light when it closes into the
+  loop), does the now line sit with what you hear, and does the app stay tight on ASIO 128 with it open?
   (machine: the stage-view probe's per-look groups; on a real GPU 0.13 ms script and 0.27 ms GPU a frame
   at 1920x1080, no WebView2 run yet)
 - The tuner (N, the fork key in the command bar, or a learned pedal; one press on, one off): the
