@@ -398,6 +398,11 @@ const plain = {
   counting: false,
   /** The master boundary a later take started on (its record head counts from here). */
   takeStart: Array.from({ length: ENGINE_LANES }, () => 0),
+  /** When the take that closed into the lane's playing loop was heard to close (`Date.now()`'s clock); 0
+   * when none did, or the lane has stopped, emptied or been reset since. */
+  closedAt: Array.from({ length: ENGINE_LANES }, () => 0),
+  /** The frame the lane's overdub began on. */
+  dubStart: Array.from({ length: ENGINE_LANES }, () => 0),
   /** The frames the lane's record head sweeps: the loop, or a multiply window past it; 0 for a free
    * take, which sweeps the loops it has reached (`laterTakeFrames`). */
   takeFrames: Array.from({ length: ENGINE_LANES }, () => 0),
@@ -629,6 +634,10 @@ function applyLane(lane: number, frame: number, info: LaneInfo): void {
     plain.span[lane] = 0;
   }
   if (capturing(prev) && !capturing(next)) plain.revision[lane]++;
+  // By the event's own frame, so a close that reaches the page late (a catch-up) is as old as it is.
+  if (prev === 'RECORDING' && !plain.waiting[lane] && next === 'PLAYING') plain.closedAt[lane] = plain.clock.rate > 0 ? heardAtMs(frame) : 0;
+  else if (next !== 'PLAYING' && next !== 'OVERDUBBING') plain.closedAt[lane] = 0;
+  if (next === 'OVERDUBBING' && prev !== 'OVERDUBBING') plain.dubStart[lane] = frame;
   // The press's count beat precedes the lane's own event on the feed, so a lane that starts waiting
   // while a count runs is behind it; one that was waiting already is marked by the beat (`applyEvent`).
   if (plain.waiting[lane] && !waiting) endCount(lane);
@@ -921,6 +930,7 @@ function applyFrameNow(f: FeedFrame): void {
       applyEvent({ type: 'Transport', frame: 0, master: 0, bpm: bpm(), meter: FOUR_FOUR, locked: false });
     }
     if (!f.events.some((ev) => ev.type === 'Selected')) setSelectedTrack(0);
+    plain.closedAt.fill(0); // a replayed state is no close
     meterAsked = false;
   }
   noteClear();
@@ -1442,6 +1452,10 @@ export const engineLooper = {
   countingValue: (): boolean => plain.counting,
   recHeadFrac,
   recSpanFrames,
+  /** When lane `i`'s take closed into the loop it plays (`Date.now()`'s clock), or 0; and the frame its
+   * overdub began on. For the stage's Solid side: plain reads, current by the time the lane's state is. */
+  closedAtMs: (i: number): number => plain.closedAt[i] ?? 0,
+  dubStartFrame: (i: number): number => plain.dubStart[i] ?? 0,
   masterFramesValue: (): number => plain.master,
   /** The master grid's anchor (`lf_engine::Overview::grid`): loop position 0 plays at
    * `gridValue() + k * masterFramesValue()`. The draw loop places a frame-stamped scope column on the
