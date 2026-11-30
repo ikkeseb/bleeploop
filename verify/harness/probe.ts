@@ -91,7 +91,7 @@ const DEFAULT_LAUNCH: LaunchOptions = { args: ['--autoplay-policy=no-user-gestur
 
 /** Added to every launch: Chromium renders on the CPU, never the real GPU (parallel real-GPU Chromium
  * under WSL is the one lead on a host hard reboot), and plays no sound. `--disable-gpu`, not the
- * SwiftShader GL flags WebGL repos use: the app draws no WebGL, and Windows Chromium rasterising Canvas
+ * SwiftShader GL flags WebGL repos use: only the stage view's HORIZON draws WebGL (here in SwiftShader), and Windows Chromium rasterising Canvas
  * and SVG through ANGLE SwiftShader moved the pixel probes off what CI's Linux renders (the gear's
  * symmetry, the overdub's amber). Measured over CDP `SystemInfo.getInfo` on Windows Chromium: every
  * feature reads software or off, and the one GPU device is SwiftShader. */

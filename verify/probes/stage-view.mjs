@@ -20,7 +20,8 @@
  * - pixels (per look): the canvas follows the feed: a PLAYING lane draws in the play colour, MUTED in
  *   grey with no play colour, EMPTY near nothing, REC in rec-red, an overdub adds amber (on STRATA over
  *   a span of columns far wider than its amber playhead: the layer it has written); the warm-white
- *   selection mark moves when a digit selects another lane; at rest the loop is cued at its start (no
+ *   selection mark moves when a digit selects another lane (down, inward on the ring looks, to the right
+ *   on HORIZON); at rest the loop is cued at its start (no
  *   playhead moves) while the engine's phase runs on.
  * - scope: the engine's live scope columns, which only the SCOPE look draws and no other group emits.
  *   Opening the view on SCOPE sends `{SetScope: true}` and nothing else; stepping to a look that does
@@ -82,6 +83,10 @@
  *   loop phases, a later take recording, an armed wait, a first take, LISTENING, the count-in and the
  *   rest state, in logs/stage-view/, plus tiled sheets (sheet-<look>-<a|b>.png). The run first empties
  *   the folder's PNGs.
+ *
+ * HORIZON draws in WebGL, which is software GL here (`verify/harness/probe.ts`), so what these groups hold
+ * is its software path (`horizon.ts`: a small picture, taken every few frames, without reflections): the
+ * GPU's full-size picture and its frame cost are not seen.
  *
  * Cannot see the native engine (the looper state machine, count-in, takes, overdubs and refusals are
  * lf-engine's tests), Tauri IPC, WebView2, the GPU the owner's machine draws with, or the distance the

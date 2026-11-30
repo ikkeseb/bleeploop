@@ -11,7 +11,7 @@ import { LANES } from './stage-feed';
  *
  * Where the browser draws WebGL in software, the stage canvas reads every picture back and waits for it:
  * over 100 ms a frame at 1920x1080. There the picture is `soft`: the same passes at a fraction of the size
- * and without the reflections, and the look draws it only every few frames. `horizon.ts` decides it by
+ * without the reflections and the loop's far repeat, and the look draws it only every few frames. `horizon.ts` decides it by
  * time, since no browser says it: SwiftShader passes `failIfMajorPerformanceCaveat`, and a Firefox that
  * resists fingerprinting names no renderer.
  *
@@ -332,6 +332,7 @@ uniform vec4 uFrame;
 uniform vec4 uState[${LANES}];
 uniform vec4 uTint[${LANES}];
 uniform vec3 uWarm;
+uniform vec4 uGrid;
 out vec4 color;
 void main() {
   vec2 uv = gl_FragCoord.xy / uSize;
@@ -348,11 +349,13 @@ void main() {
     float wait = uState[lane].z;
     float inLane = smoothstep(0.0, 0.02, ${(LANE_PITCH / 2).toFixed(4)} - abs(X - (-1.0 + (float(lane) + 0.5) * ${LANE_PITCH.toFixed(4)})));
     float flare = uFrame.z;
+    // With no loop yet the line is quiet, as the road is; a beat or a wait lights it as ever.
+    float lit = mix(0.14, 0.5, uGrid.z);
     vec3 now = mix(uWarm, uTint[lane].rgb, clamp(wait * 2.0, 0.0, 1.0) * inLane);
     float w = (0.8 + 0.9 * flare + 1.4 * wait * inLane) * unit;
     float core = 1.0 - smoothstep(w - 0.7, w + 0.7, abs(nl));
     float ends = 1.0 - smoothstep(0.93, 1.0, abs(X));
-    c = mix(c, now, core * ends * (0.5 + 0.45 * max(flare, wait * inLane)));
+    c = mix(c, now, core * ends * (lit + (0.95 - lit) * max(flare, wait * inLane)));
     c += now * exp(-abs(nl) / (11.0 * unit)) * ends * (0.03 + 0.09 * flare + 0.22 * wait * inLane);
   }
   vec2 q = uv - 0.5;
@@ -520,7 +523,7 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
       ['back', back, ['uCam', 'uCam2', 'uFrame', 'uGrid', 'uInput', 'uTint', 'uState', 'uBg', 'uCyan', 'uRec', 'uWarm']],
       ['blade', blade, ['uCam', 'uCam2', 'uFrame', 'uPeaks', 'uTint', 'uWake', 'uState', 'uMirror', 'uBg']],
       ['blur', blur, ['uTex', 'uStep', 'uSize']],
-      ['final', final, ['uTex', 'uNear', 'uWide', 'uSize', 'uCam', 'uCam2', 'uFrame', 'uState', 'uTint', 'uWarm']],
+      ['final', final, ['uTex', 'uNear', 'uWide', 'uSize', 'uCam', 'uCam2', 'uFrame', 'uGrid', 'uState', 'uTint', 'uWarm']],
     ];
     for (const [name, p, list] of names) for (const u of list) U[`${name}.${u}`] = p.at(u);
     vao = gl.createVertexArray() as WebGLVertexArrayObject;
@@ -663,7 +666,7 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
       gl.enable(gl.DEPTH_TEST);
       gl.clear(gl.DEPTH_BUFFER_BIT);
       gl.uniform1f(U['blade.uMirror'], 1);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (SUB + 1) * 2, LANES * SLATS * COPIES);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (SUB + 1) * 2, LANES * SLATS * (soft ? 1 : COPIES));
       gl.disable(gl.DEPTH_TEST);
 
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, msaa);
@@ -695,6 +698,7 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
       gl.uniform4fv(U['final.uCam'], cam1);
       gl.uniform4fv(U['final.uCam2'], cam2);
       gl.uniform4fv(U['final.uFrame'], u.frame);
+      gl.uniform4fv(U['final.uGrid'], u.grid);
       gl.uniform4fv(U['final.uState'], u.state);
       gl.uniform4fv(U['final.uTint'], u.tint);
       gl.uniform3fv(U['final.uWarm'], warm);

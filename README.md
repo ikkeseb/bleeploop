@@ -99,12 +99,13 @@ input, without the faces.*
   Each one bypasses without a click.
 - IN FX: a tempo-synced echo, a reverb, a ring modulator and a three-band OTT compressor on the live
   input, heard and recorded, while the dry signal and a take's timing stay untouched.
-- Stage view (B, or a learned pedal): a full-window visualizer of the loops in four looks,
+- Stage view (B, or a learned pedal): a full-window visualizer of the loops in five looks,
   switched with V. Scope, the first, draws what the engine plays: the whole output with the guitar
   over it and each track after its FX. Orbit wraps each track's loop into a ring around the live
   input; Strata scrolls five ribbons past a now line; Ember draws the loops as five rings of light,
-  with the guitar streaming into the one it writes. The selected track, the bar, the beat and the count-in stay readable from where you
-  stand with the guitar.
+  with the guitar streaming into the one it writes; Horizon rolls the loops toward you as five lanes
+  of road, with the input as the sun over it. The selected track, the bar, the beat and the count-in
+  stay readable from where you stand with the guitar.
 - Tuner (N, or a learned pedal): a full-window chromatic tuner (A4 = 440 Hz) that mutes the guitar
   while the loops and the click play on; starting a take closes it.
 - Six built-in synths, one of them a 16-voice GM drum kit.

@@ -40,7 +40,7 @@ const DIGITS = ['1', '2', '3', '4', '5'];
 const HORIZON = 0.31;
 const NOW = 0.76;
 /** Software GL: frames a picture stands. Its GL draw is many frames' script time, so it is spread over them. */
-const SOFT_FRAMES = 6;
+const SOFT_FRAMES = 8;
 /** Frames timed before the verdict, and what the fastest of them must beat (ms of script). On a GPU a
  * frame is well under 1 ms, on software GL tens to hundreds; the first frames carry the shader compile. */
 const JUDGED = 6;
