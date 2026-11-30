@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createResource, createSignal, on, onCleanup, onMount } from 'solid-js';
-import { platform, type PluginParamDesc, type UnitParamId, type UnitState } from '../../platform';
+import { jackHost, platform, type PluginParamDesc, type UnitParamId, type UnitState } from '../../platform';
 import {
   addUnit,
   appliedHead,
@@ -746,6 +746,7 @@ function AddBay(props: {
   const pop = createRowPopover(props.returnFocus);
   const letter = slotLetter(props.slot);
   const id = `unit-add-${props.slot}`;
+  const showAllKinds = !jackHost || platform.pluginHost.available;
   const add = (spec: Parameters<typeof addUnit>[1]) => () => void addUnit(props.slot, spec);
   const item = (label: string, onSelect: () => void, extra?: string) => (
     <button
@@ -774,7 +775,7 @@ function AddBay(props: {
         aria-haspopup="menu"
         aria-expanded={pop.open()}
         aria-controls={id}
-        title="Add an effect, an instrument or a plugin"
+        title={showAllKinds ? 'Add an effect, an instrument or a plugin' : 'Add an effect'}
         onFocusIn={props.onFocusIn}
         onFocusOut={props.onFocusOut}
         onClick={(e) => {
@@ -787,18 +788,20 @@ function AddBay(props: {
       <RowPopoverPanel pop={pop} id={id} label={`Add to slot ${letter}`} role="menu" class="slot-menu unit-add-menu">
         <p class="unit-add-menu__head">Effects</p>
         {item('ECHO', add({ kind: 'echo' }))}
-        {item('REVERB', add({ kind: 'reverb' }))}
+        <Show when={showAllKinds}>{item('REVERB', add({ kind: 'reverb' }))}</Show>
         {item('RING MOD', add({ kind: 'ring' }))}
-        {item('OTT', add({ kind: 'ott' }))}
-        <div class="slot-menu__sep" role="separator" />
-        <p class="unit-add-menu__head">Instruments</p>
-        <For each={SYNTHS}>{(s, i) => item(s.name, () => chooseSynth(props.slot, i()))}</For>
-        <Show when={pickerPlugins().length > 0}>
+        <Show when={showAllKinds}>
+          {item('OTT', add({ kind: 'ott' }))}
           <div class="slot-menu__sep" role="separator" />
-          <p class="unit-add-menu__head">Plugins</p>
-          <For each={pickerPlugins()}>
-            {(p) => item(pluginPickerLabel(p, pickerPlugins()), add({ kind: 'plugin', plugin: { format: p.format, path: p.path, id: p.id } }), p.path)}
-          </For>
+          <p class="unit-add-menu__head">Instruments</p>
+          <For each={SYNTHS}>{(s, i) => item(s.name, () => chooseSynth(props.slot, i()))}</For>
+          <Show when={pickerPlugins().length > 0}>
+            <div class="slot-menu__sep" role="separator" />
+            <p class="unit-add-menu__head">Plugins</p>
+            <For each={pickerPlugins()}>
+              {(p) => item(pluginPickerLabel(p, pickerPlugins()), add({ kind: 'plugin', plugin: { format: p.format, path: p.path, id: p.id } }), p.path)}
+            </For>
+          </Show>
         </Show>
       </RowPopoverPanel>
     </>

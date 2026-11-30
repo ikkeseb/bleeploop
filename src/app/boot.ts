@@ -36,8 +36,8 @@ import { autosave } from '../session/autosave';
  * last run (`rig-recall.ts`) from a scan of those plugins' own paths, and meanwhile scans every
  * installed CLAP/VST3/VST2 plugin for the slot picker, whose new or updated bundles may each take a scan
  * child up to 20 s that the saved amp-sim no longer waits for. In chain mode (`platform.chain.available`)
- * the rig record, its restore and its crash marker are the native host's (`platform.rig.available`, every
- * native chain-mode page): the page opens the record first, and no device opens before that open settled
+ * the rig record, its restore and its crash marker are the native host's when `platform.rig.available`:
+ * the page opens the record first, and no device opens before that open settled
  * (`openRig`, `holdDeviceOpens`; a failure never stops the audio boot), and only when native has none, once
  * the device and the plugin host run (if there is one), scans the legacy recall's plugins, upgrades the old
  * keys and imports the result once while the device still runs (`importRig`). So a launch whose device does
@@ -64,6 +64,9 @@ export function bootEngine(): () => void {
   if (rigNative) holdDeviceOpens(opening);
   void (async () => {
     try {
+      // The JACK chain profile uses the host's document epoch for built-in edits. Begin it on
+      // every page so a reload retires the previous page's requests, even if no edit follows.
+      if (jackHost && platform.chain.available) await platform.pluginHost.init();
       if (hasDeviceSettings()) {
         await initAudioDeviceSettings();
         await refreshAndPruneDevices();

@@ -17,7 +17,8 @@
  *   restore and the crash marker are the native host's (`engine_io/rig/`, its rules `src-tauri/crates/lf-rig`).
  *   The page hands over the legacy keys' upgrade once (`openRig`, `importRig`; the record's shape and the
  *   upgrade: `rig-record.ts`) and never reads or writes a chain record itself. With no native record
- *   (`platform.rig.available` off: only the browser fake without `__lfRigFake`), a chain-mode page keeps no rig.
+ *   (`platform.rig.available` off), the JACK test mode (`BLEEPLOOP_TEST_CHAIN=1`) and the browser fake
+ *   without `__lfRigFake` keep no rig.
  */
 import { createSignal } from 'solid-js';
 import { NATIVE_WAIT_MS, platform, TimedOut, within, type PluginDescriptor, type RigAnswer, type UnitId } from '../../platform';

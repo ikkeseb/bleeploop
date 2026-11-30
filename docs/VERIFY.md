@@ -129,6 +129,32 @@ and returns to its own quantum after a close and after a SIGKILL. A fresh profil
 (`DEFAULT_JACK_BUFFER_FRAMES`, `src/ui/state/audio-settings.ts`). Read it on a running app with
 `pw-dump` (the `BleepLoop` node's `node.force-quantum`) and `pw-top` (the driver's QUANT).
 
+### Two built-in effects on private JACK
+
+From the repository root, use the Linux debug binary built with the probe URL above:
+
+```sh
+node verify/linux-app/chain-probe.mjs src-tauri/target/debug/app
+```
+
+The probe starts a fresh app profile, a private PipeWire graph and an Xvfb display.
+It sets `BLEEPLOOP_TEST_CHAIN=1` for the debug process serving the development frontend.
+This mode appends `.chain-test` to the app identifier, so native data, WebView storage and
+autosave have their own directory even on a manual launch. A build with the frontend
+bundled keeps its ordinary profile and plugin slots, including `tauri build --debug`.
+The slot picker in the test mode offers ECHO
+and RING MOD. The probe changes their parameters, drags ECHO across RING MOD and
+bypasses each effect. It checks the reported order against the visible plates and
+records both channels of the sink monitor. At 120 BPM, a sixteenth-note echo arrives
+125 ms later, half a 1500 Hz carrier cycle out of phase after 187 full cycles.
+Moving RING MOD across ECHO therefore reverses the modulation on the repeat. The
+probe compares each capture with both predictions and keeps the raw stereo samples
+in the temporary directory it prints.
+
+The profile keeps its chain when the same engine reopens at the same rate. A new
+engine starts with empty slots. Rig persistence and external plugin chains follow
+separately in the [rollout](effect-chain-rollout.md).
+
 ## Linux plugin hosting
 
 The Linux app hosts CLAP and VST3 plugins in its slots with the Windows host's owners

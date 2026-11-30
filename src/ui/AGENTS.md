@@ -90,8 +90,10 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   the feed's `Toggled`, never their own flip (`state/engine-store.ts` `toggleSetting`); GO LIVE's press
   sends the engine's toggle too, and what means a value (an unload's live-off, a reload's resume, an
   effect pick's auto-start) `SetSlotLive`; the cap shows the feed's `live` (`state/native-io.ts`).
-- **The chain seam:** while `platform.chain.available` (the DEV fake with `__lfChainFake`; natively, DEV only,
-  the DEV flag `localStorage['lf.chainNative'] = '1'`, read once per page: `src/platform/host.tauri.ts`) each slot's line draws its chain from the feed's `chains` (`units/ChainLine.tsx`,
+- **The chain seam:** DEV opts in with `__lfChainFake` in the browser, `lf.chainNative` (localStorage,
+  read once per page: `src/platform/host.tauri.ts`) on Windows or `BLEEPLOOP_TEST_CHAIN=1` on JACK;
+  release never does.
+  When `platform.chain.available`, each slot draws the feed's `chains` (`units/ChainLine.tsx`,
   `state/chain.ts`): one plate anatomy, the `+`, moves by menu and drag, the OTT's, the ECHO's, the REVERB's and the RING MOD's faces (one
   frame, `units/UnitFace.tsx`: home just under the plate, nothing drawn between them, moved and scaled by
   the player, kept per kind in `lf.unitFaces`; free-standing, drawn by `units/FaceHost.tsx` apart from the
@@ -122,9 +124,8 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
 
 ## Open threads (non-gate)
 
-- **Chain mode's activation.** The gate is `platform.chain.available` (`state/chain.ts` `chainShown`): with
-  the DEV flag `lf.chainNative` off (always in release) `tauriChainHost` rejects every chain call before any
-  IPC, so chain mode is the DEV fake's and that flag's alone. Built for it: contract §6's durable migration
+- **Chain mode's activation.** Without its platform's DEV opt-in, `tauriChainHost` rejects chain calls before IPC.
+  The JACK test switch enables ECHO and RING MOD. Windows DEV also supports contract §6's durable migration
   (the record, its restore and its crash marker native, `engine_io/rig/` with its rules in
   `src-tauri/crates/lf-rig`; the page's one-time handover of the legacy keys' upgrade, `state/rig-recall.ts`
   `openRig` and `importRig`, the upgrade in `state/rig-record.ts`), the named pedal actions on

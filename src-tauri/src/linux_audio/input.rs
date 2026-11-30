@@ -101,6 +101,16 @@ impl Input {
                 InputItem::Engine(WireCommand(c))
                     if c.unit().is_some() || c.kind_toggle().is_some() =>
                 {
+                    #[cfg(debug_assertions)]
+                    if super::test_chain_enabled() && matches!(
+                        c,
+                        Command::SetUnitBypass(..)
+                            | Command::SetUnitParam(_, lf_engine::UnitParam::Send(_), _)
+                            | Command::Action(lf_engine::Action::ToggleUnit(_))
+                            | Command::ActionOn(_, lf_engine::Action::ToggleUnit(_))
+                    ) {
+                        continue;
+                    }
                     return Err("plug-in chains are unavailable on JACK".into())
                 }
                 #[cfg(debug_assertions)]

@@ -104,10 +104,11 @@ Who runs where and what each thread owns. The rules are in bold below the table.
   `app_update_check` / `app_update_download` / `app_update_install` (`update.rs`; the release channel
   is `plugins.updater` in `tauri.conf.json`) ship in release and take nothing from the WebView; so do tone recall's
   `plugin_tone_take` / `plugin_tone_import` (raw bytes both ways) and `plugin_tone_forget`.
-  The `chain_*` commands (`engine_io/chain_cmds.rs`) are registered under `debug_assertions` only, in
-  lockstep with the frontend's DEV flag `lf.chainNative`; they reach release together with chains. So do
+  The `chain_*` commands are debug-only until chains reach players: on Windows `engine_io/chain_cmds.rs`
+  behind the DEV flag `lf.chainNative`, on JACK DEV add, remove and move only (`linux_audio/test_chain.rs`)
+  behind `BLEEPLOOP_TEST_CHAIN=1`. Windows DEV also registers
   the rig record's `rig_open`, `rig_import` (the page's upgrade text and its `frontendEpoch`) and `rig_seen`
-  (a notice id) in `engine_io/rig/`. So is
+  (a notice id) in `engine_io/rig/`, and
   native MIDI's `midi_subscribe_chain` (`engine_io/midi_mode.rs`): `midi_subscribe`'s arguments, for a
   page in chain mode (its IN FX pedals switch the units of their kind).
   `export_save_part` (`export_save.rs`) takes a session export's bytes, a file name, an offset and a
@@ -176,7 +177,7 @@ A dev start that names a build path from an old checkout location (a moved or re
 
 All in `src-tauri/src/host/`. The known-fragile area: read this whole section before any plugin or
 plugin-GUI work.
-- **The Linux app builds this host's CLAP and VST3 half** (no VST2, no chains). Its slots and their
+- **The Linux plugin host supports CLAP and VST3, one plugin per slot.** Its slots and their
   engine handshake are `src/linux_audio/plugins.rs`; the shared owners reach it as `crate::engine_io::SlotHost`
   through a seam in `lib.rs`. A `#[cfg(windows)]` edit here must keep the Linux build green (`cargo check`
   on Linux; the Windows half cross-checks from Linux too: `docs/VERIFY.md` § Linux plugin hosting).

@@ -2,6 +2,14 @@
 //! between devices of the same sample rate, so closing or changing a route preserves the loops.
 //! Session bytes, feed frames, note ownership and persisted engine settings share the Windows code.
 
+#[cfg(debug_assertions)]
+#[path = "../engine_io/builtins.rs"]
+mod builtins;
+#[cfg(debug_assertions)]
+#[path = "../engine_io/chain_wire.rs"]
+mod chain_wire;
+#[cfg(debug_assertions)]
+pub(crate) mod test_chain;
 mod device;
 pub(crate) use device::{in_rt_callback, list_inputs, list_outputs};
 #[path = "../engine_io/ends.rs"]
@@ -162,9 +170,24 @@ impl From<String> for OpenError {
     }
 }
 
-// Linux uses the legacy built-in synths and input FX. Both chain racks in the shared feed are empty.
+/// The release profile and ordinary debug runs keep the legacy plugin seats.
+pub(crate) fn test_chain_enabled() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        tauri::is_dev() && *ENABLED.get_or_init(|| {
+            std::env::var_os("BLEEPLOOP_TEST_CHAIN").as_deref() == Some(std::ffi::OsStr::new("1"))
+        })
+    }
+    #[cfg(not(debug_assertions))]
+    { false }
+}
+
 mod chain {
     use super::*;
+    #[cfg(debug_assertions)]
+    pub use super::chain_wire::ChainState;
+    #[cfg(not(debug_assertions))]
     #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
     pub struct ChainState {
         units: [(); 0],
@@ -369,6 +392,7 @@ impl EngineHost {
         if faulted {
             let mut run = lock(&self.core.run);
             run.events.push(DeviceEvent::EngineFaulted);
+            let mut ports = plugins::ports(&self.core);
             let mut ends = lock(&self.core.ends);
             self.core.engine_gen.fetch_add(1, Release);
             *ends = None;
@@ -376,7 +400,7 @@ impl EngineHost {
             run.idle = None;
             run.frame = 0;
             // Never drop a plugin unit with the engine: it goes back to its owner (or leaks).
-            plugins::replace_ports(&self.core, Some(engine), None);
+            ports.replace(Some(engine), None);
             return;
         }
         engine.punch_out();
@@ -447,6 +471,10 @@ impl EngineHost {
         let mut run = lock(&self.core.run);
         run.input.drain(self);
         if let Some(engine) = run.idle.as_mut() {
+            #[cfg(debug_assertions)]
+            if test_chain_enabled() {
+                engine.service_slots_idle();
+            }
             engine.publish_idle();
         }
     }
@@ -503,6 +531,8 @@ impl EngineHost {
         meters: Option<&mut Vec<UnitMeter>>,
     ) -> FeedDrain {
         let mut settings = lock(&self.core.settings);
+        #[cfg(debug_assertions)]
+        let mut ports = test_chain_enabled().then(|| plugins::ports(&self.core));
         let mut ends = lock(&self.core.ends);
         let gen = self.core.engine_gen.load(Acquire);
         let mut batch = FeedDrain {
@@ -532,7 +562,13 @@ impl EngineHost {
                         settings.toggled(gen, toggle, on);
                     }
                     Event::Refused { reason, .. } => settings.refused(gen, reason),
-                    Event::Seat { .. } | Event::Chain { .. } | Event::UnitParam { .. } => continue,
+                    Event::Seat { .. } | Event::Chain { .. } | Event::UnitParam { .. } => {
+                        #[cfg(debug_assertions)]
+                        if let Some(rack) = ports.as_mut().and_then(|p| p.rack.as_mut()) {
+                            rack.observe(event);
+                        }
+                        continue;
+                    }
                     _ => {}
                 }
                 out.push(event);
@@ -553,6 +589,13 @@ impl EngineHost {
                 while let Ok(meter) = e.unit_meters.pop() {
                     meters.push(meter);
                 }
+            }
+        }
+        #[cfg(debug_assertions)]
+        if let Some(ports) = ports.as_mut() {
+            ports.reap();
+            if let Some(rack) = &ports.rack {
+                batch.chains = rack.snapshot();
             }
         }
         batch

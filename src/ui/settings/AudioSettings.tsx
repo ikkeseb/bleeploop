@@ -88,8 +88,15 @@ import './audio-settings.css';
  * Buffer and Sample rate selects offer only the sizes and rates that driver takes.
  */
 
+/** Which pages this platform exposes, including through links from outside the panel. */
+export function settingsPageAvailable(id: SettingsPage): boolean {
+  if (id === 'midi') return !jackHost;
+  if (id === 'plugins') return !jackHost || platform.pluginHost.available;
+  return true;
+}
+
 /** The panel's pages, in the rail's order. */
-const PAGES = (['device', 'midi', 'plugins', 'diagnostics'] as const).filter((id) => !jackHost || id !== 'midi').map((id) => ({ id, label: SETTINGS_PAGE_LABELS[id] }));
+const PAGES = (['device', 'midi', 'plugins', 'diagnostics'] as const).filter(settingsPageAvailable).map((id) => ({ id, label: SETTINGS_PAGE_LABELS[id] }));
 
 /** A rail lamp, the lane LED's vocabulary (the FX pill's socket): unlit, lit warm-white while the page's
  * thing works, amber (the command bar lamp's warning) while it needs the player. */
@@ -99,7 +106,7 @@ type Lamp = 'off' | 'lit' | 'warn';
  * DIAGNOSTICS) is a Tab stop itself, as Help's panels are, so Tab from its rail tab lands on it instead
  * of leaving the panel; a click on it is blurred again (`src/app/transport-keys.ts`). */
 function Page(props: { id: SettingsPage; shown: SettingsPage; readOnly?: boolean; children: JSX.Element }) {
-  if (jackHost && props.id === 'midi') return null;
+  if (!settingsPageAvailable(props.id)) return null;
   return (
     <div
       class="audio-settings__page"

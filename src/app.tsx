@@ -7,7 +7,7 @@ import { Transport } from './ui/transport/Transport';
 import { SessionTools } from './ui/transport/SessionTools';
 import { InstrumentSlot } from './ui/instrument/InstrumentSlot';
 import { fitRow } from './ui/instrument/row-fit';
-import { AudioSettings } from './ui/settings/AudioSettings';
+import { AudioSettings, settingsPageAvailable } from './ui/settings/AudioSettings';
 import { registerSettingsOpener, settingsPath, type SettingsPage } from './settings-opener';
 import { Help } from './ui/settings/Help';
 import { UpdatePanel } from './ui/settings/UpdatePanel';
@@ -19,7 +19,7 @@ import { StageView } from './ui/stage/StageView';
 import { currentStageView, setStageOpen, stageOpen, toggleStage } from './ui/stage/stage-store';
 import { TunerView } from './ui/tuner/TunerView';
 import * as layoutStore from './ui/layout/layout-store';
-import { installFrontendLogPipe, jackHost, platform } from './platform';
+import { installFrontendLogPipe, platform } from './platform';
 import { looper } from './ui/state/audio';
 import { hasDeviceSettings } from './ui/state/audio-devices';
 import { engineDevice, engineOpenFailure, engineResets } from './ui/state/engine-store';
@@ -53,7 +53,7 @@ export function App() {
   const showSettings = (page: SettingsPage) => {
     setHelpOpen(false);
     setUpdateOpen(false);
-    setSettingsPage(jackHost && page === 'midi' ? 'device' : page);
+    setSettingsPage(settingsPageAvailable(page) ? page : 'device');
     if (settingsOpen()) queueMicrotask(() => settingsEl?.focus());
     else setSettingsOpen(true);
   };

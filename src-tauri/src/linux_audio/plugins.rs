@@ -3,7 +3,7 @@
 //! CLAP and VST3 owners the Windows app runs (`host/clap_engine.rs`, `host/vst3_engine.rs`).
 //!
 //! The rules are the Windows app's (`engine_io/plugins.rs`, `engine_io/slot_host.rs`), trimmed to what
-//! the Linux app has: no chain units, no VST2. A slot seats one plugin unit at a time, under an id
+//! the Linux app has. The isolated test chain uses the ports exclusively (`test_chain.rs`). A slot seats one plugin unit at a time, under an id
 //! minted per install. The engine never drops a unit: one it hands back (a removal, a refusal, or a new
 //! engine at another sample rate evicting it) waits in its owner's mailbox, and an owner that gave up on
 //! its unit (`abandon`) leaks what comes back rather than unload code it may still run. While JACK runs
@@ -57,7 +57,9 @@ struct Mail {
 /// The engine's slot ports and who holds what in them.
 #[derive(Default)]
 pub(super) struct SlotPorts {
-    ports: Option<[SlotPort; SLOT_COUNT]>,
+    pub(super) ports: Option<[SlotPort; SLOT_COUNT]>,
+    #[cfg(debug_assertions)]
+    pub(super) rack: Option<super::test_chain::Rack>,
     /// Per slot, the owner (its token) and the unit id it has in the engine. An abandoned owner's
     /// stays until its unit comes back, so no other load takes the slot while the engine holds it.
     seated: [Option<(u64, UnitId)>; SLOT_COUNT],
@@ -71,10 +73,16 @@ pub(super) struct SlotPorts {
 
 impl SlotPorts {
     /// Move everything the engine handed back into the owners' mailbox.
-    fn reap(&mut self) {
+    pub(super) fn reap(&mut self) {
         let Some(ports) = self.ports.as_mut() else { return };
         for (slot, port) in ports.iter_mut().enumerate() {
             while let Some(back) = port.returned_unit() {
+                #[cfg(debug_assertions)]
+                if self.rack.is_some() {
+                    // The isolated process only seats Rust built-ins; their boxes drop here, off RT.
+                    drop(back);
+                    continue;
+                }
                 let owner = self.seated[slot].filter(|&(_, id)| id == back.id).map(|(token, _)| token);
                 if owner.is_some() {
                     self.seated[slot] = None;
@@ -117,6 +125,12 @@ impl SlotPorts {
             self.reap();
         }
         self.seated = Default::default();
+        #[cfg(debug_assertions)]
+        {
+            // A same-rate stop keeps this engine and its rack. A new engine or a fault retires
+            // every test seat and disconnects its in-flight commands before publishing fresh ports.
+            self.rack = (super::test_chain_enabled() && new.is_some()).then(Default::default);
+        }
         self.ports = new;
     }
 }
@@ -129,6 +143,7 @@ pub(super) fn ports(core: &Core) -> MutexGuard<'_, SlotPorts> {
 
 /// A new engine replaces `old` (another sample rate, or a fault): its units go back to their owners,
 /// who re-activate them at the new engine's rate once it exists. Called with `Core::run` held.
+#[cfg(test)]
 pub(super) fn replace_ports(core: &Core, old: Option<Box<Engine>>, new: Option<[SlotPort; SLOT_COUNT]>) {
     ports(core).replace(old, new);
 }
@@ -346,6 +361,9 @@ impl Slots {
     }
 
     fn reserve(&self, state: &PluginHostState, slot: u8, epoch: u32) -> Result<(), String> {
+        if super::test_chain_enabled() {
+            return Err("legacy plugin slots are disabled in the JACK built-in chain test".into());
+        }
         let deadline = Instant::now() + VACATE_WAIT;
         loop {
             {
@@ -575,7 +593,7 @@ impl Slots {
     }
 }
 
-fn current_document(state: &PluginHostState, epoch: u32) -> Result<(), String> {
+pub(super) fn current_document(state: &PluginHostState, epoch: u32) -> Result<(), String> {
     let current = state.frontend_epoch.load(Relaxed);
     if epoch == current { Ok(()) } else { Err(format!("stale frontend epoch {epoch} (current {current})")) }
 }
@@ -665,6 +683,19 @@ mod tests {
     const RATE: u32 = 48_000;
     const BLOCK: usize = 256;
     const DRY: f32 = 0.125;
+
+    #[test]
+    fn legacy_slot_reservation_matches_the_webview_mode() {
+        let slots = Slots::new(EngineHost::default(), None);
+        let state = PluginHostState::default();
+        let result = slots.reserve(&state, 0, state.begin_frontend_session());
+        let requested = std::env::var("BLEEPLOOP_TEST_CHAIN").as_deref() == Ok("1");
+        if cfg!(debug_assertions) && tauri::is_dev() && requested {
+            assert!(result.unwrap_err().contains("built-in chain test"));
+        } else {
+            result.expect("the legacy WebView must be able to recall its plugin");
+        }
+    }
 
     /// The host's own log lines on stderr (`--nocapture` shows them), from the first rig on.
     struct StderrLog;

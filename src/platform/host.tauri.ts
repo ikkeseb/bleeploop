@@ -76,8 +76,22 @@ function requireEpoch(): number {
 /** Present before the app loads in the Linux JACK shell. A browser on Linux still uses its own platform. */
 export const jackHost = '__LF_JACK__' in globalThis;
 
+/** Windows DEV opt-in, read once per page. JACK uses the marker its debug host injects. */
+function readWindowsChain(): boolean {
+  if (jackHost || !import.meta.env.DEV) return false;
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem('lf.chainNative') === '1';
+  } catch {
+    return false;
+  }
+}
+
+const windowsChain = readWindowsChain();
+const jackChainTest = import.meta.env.DEV && jackHost && '__LF_TEST_CHAIN__' in globalThis;
+const chainNative = windowsChain || jackChainTest;
+
 const tauriPluginHost: PluginHost = {
-  available: true,
+  available: !jackChainTest,
   async init() {
     frontendEpoch = await invoke<number>('host_init');
   },
@@ -306,11 +320,11 @@ const tauriMidi: MidiHost = {
       }
     };
     // The page's age: a newer page's subscribe wins over an older page's late one, whatever the order
-    // the two calls reach native code in. Under the DEV flag `lf.chainNative` the page subscribes through
+    // the two calls reach native code in. On Windows under the DEV flag `lf.chainNative` the page subscribes through
     // `midi_subscribe_chain` (DEV builds only, beside the `chain_*` commands), which turns native MIDI's
     // chain mode on for this epoch in the same step, so a learned IN FX pedal switches its built-in units
     // (`Toggle.Units`) from the first event on; a plain subscribe (always so in a release build) turns it off.
-    const command = chainNative ? 'midi_subscribe_chain' : 'midi_subscribe';
+    const command = windowsChain ? 'midi_subscribe_chain' : 'midi_subscribe';
     const epoch = invoke<unknown>(command, { channel, origin: performance.timeOrigin }).then(decodeEpoch);
     epoch.catch((err: unknown) => {
       console.error('[host.tauri] MIDI subscribe failed', err);
@@ -351,8 +365,8 @@ const tauriMidi: MidiHost = {
 /** The outbox's batches over Tauri IPC (`input_send`, synchronous on the main thread natively). */
 const tauriInput: InputHost = {
   async send(epoch, items) {
-    // Unit contract §2: with `lf.chainNative` off (always so in a release build), no unit command reaches
-    // `input_send` (`src/platform/index.ts` `enqueueEngine` drops them first); with it on, all go through.
+    // Unit contract §2: unit commands reach `input_send` only with the chain host on. The outbox also
+    // drops them when the chain host is off (`src/platform/index.ts` `enqueueEngine`).
     if (!chainNative && items.some((item) => 'engine' in item && isUnitCommand(item.engine))) throw new Error(NO_CHAIN);
     return decodeDropped(await invoke<unknown>('input_send', { epoch, items }));
   },
@@ -406,21 +420,9 @@ const tauriUpdates: AppUpdates = {
   },
 };
 
-/** DEV opt-in for the native chain host (`localStorage['lf.chainNative'] === '1'`), read once per page. */
-function readChainNative(): boolean {
-  if (jackHost || !import.meta.env.DEV) return false;
-  try {
-    return typeof localStorage !== 'undefined' && localStorage.getItem('lf.chainNative') === '1';
-  } catch {
-    return false;
-  }
-}
-
-const chainNative = readChainNative();
-
 const NO_CHAIN = 'The native chain host is off (enable lf.chainNative in DEV).';
 const noChain = async (): Promise<never> => {
-  throw new Error(NO_CHAIN);
+  throw new Error(jackChainTest ? 'Plugin units are unavailable in the Linux chain test.' : NO_CHAIN);
 };
 
 // Tauri does not guarantee two async commands start in the order sent, so structural calls on one
@@ -437,16 +439,26 @@ function onChainUnit<T>(unit: UnitId, op: () => Promise<T>): Promise<T> {
   return slot === undefined ? op() : onChainSlot(slot, op);
 }
 
-/**
- * The chain per slot over Tauri IPC (`src-tauri/src/engine_io/chain_cmds.rs`, unit contract §2).
- * Enabled only in DEV when `localStorage['lf.chainNative'] === '1'` (read once per page); otherwise
- * `available` is false and every call rejects before any IPC without logging (the caller reads the
- * rejection).
- */
+const noChainPlugins = {
+  reload: noChain,
+  openEditor: noChain,
+  closeEditor: noChain,
+  onEditorClosed: () => () => {},
+  listParams: noChain,
+  setParameter: noChain,
+  takeTone: noChain,
+  importTone: noChain,
+  forgetTone: noChain,
+};
+
+/** The chain per slot over Tauri IPC (unit contract §2). Only the Windows DEV host offers plugin units. */
 const tauriChainHost: ChainHost = chainNative
   ? {
       available: true,
       async add(slot, unit, spec, at, toneToken) {
+        if (jackChainTest && spec.kind !== 'echo' && spec.kind !== 'ring') {
+          throw new Error('The Linux chain test supports Echo and Ring Mod.');
+        }
         const frontendEpoch = requireEpoch();
         return onChainSlot(slot, async () => {
           const res = await invoke<'seated' | 'waiting'>('chain_add', {
@@ -518,32 +530,23 @@ const tauriChainHost: ChainHost = chainNative
       async forgetTone(token) {
         await invoke('chain_tone_forget', { token, frontendEpoch: requireEpoch() });
       },
+      ...(jackChainTest ? noChainPlugins : {}),
     }
   : {
       available: false,
       add: noChain,
       remove: noChain,
-      reload: noChain,
       move: noChain,
-      openEditor: noChain,
-      closeEditor: noChain,
-      onEditorClosed: () => () => {},
-      listParams: noChain,
-      setParameter: noChain,
-      takeTone: noChain,
-      importTone: noChain,
-      forgetTone: noChain,
+      ...noChainPlugins,
     };
 
 const NO_RIG = 'The native rig record is off (enable lf.chainNative in DEV).';
 
 /**
- * Chain mode's rig record over Tauri IPC (`rig_open`, `rig_import`, `rig_seen`; `src-tauri/crates/lf-rig`
- * holds their shapes), in lockstep with the chain host: only in DEV with `lf.chainNative`, the commands
- * registered in a DEV build alone; otherwise every call rejects before any IPC. The import carries this
- * document's epoch (`host_init`), so a replaced page's import is refused (`'stale'`).
+ * Windows chain mode's rig record over Tauri IPC (`rig_open`, `rig_import`, `rig_seen`). The import
+ * carries this document's epoch (`host_init`), so a replaced page's import is refused (`'stale'`).
  */
-const tauriRig: RigHost = chainNative
+const tauriRig: RigHost = windowsChain
   ? {
       available: true,
       async open() {

@@ -326,6 +326,16 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "linux")]
     let builder = builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_JACK__', {value:true});");
+    #[cfg(all(target_os = "linux", debug_assertions))]
+    let (builder, context) = if linux_audio::test_chain_enabled() {
+        // The identifier selects both WebKit storage (including autosave) and native app data.
+        let mut context = context;
+        context.config_mut().identifier.push_str(".chain-test");
+        let builder = builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_TEST_CHAIN__', {value:true});");
+        (builder, context)
+    } else {
+        (builder, context)
+    };
     builder
         // Shared host state: the WebView document epoch (`host_init`).
         .manage(host::PluginHostState::default())
@@ -465,8 +475,13 @@ pub fn run() {
             engine_io::mode::engine_snapshot,
             #[cfg(windows)]
             engine_io::mode::engine_load_session,
-            // A slot's chain of units (`engine_io/chain_cmds.rs`): the UI's `ChainHost`. DEV builds only, in
-            // lockstep with the frontend's DEV flag `lf.chainNative`, until chains reach players.
+            // The DEV ChainHost uses lf.chainNative on Windows and BLEEPLOOP_TEST_CHAIN=1 on JACK.
+            #[cfg(all(target_os = "linux", debug_assertions))]
+            linux_audio::test_chain::chain_add,
+            #[cfg(all(target_os = "linux", debug_assertions))]
+            linux_audio::test_chain::chain_remove,
+            #[cfg(all(target_os = "linux", debug_assertions))]
+            linux_audio::test_chain::chain_move,
             #[cfg(all(windows, debug_assertions))]
             engine_io::chain_cmds::chain_add,
             #[cfg(all(windows, debug_assertions))]
