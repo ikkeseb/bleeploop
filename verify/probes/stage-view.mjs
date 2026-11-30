@@ -832,7 +832,14 @@ await probe(async ({ browser, open }) => {
       const play = await census();
       await page.evaluate(() => window.__lf.looper.setMute(0, true));
       await settle(300);
-      const muted = await census();
+      // A beat's flash (HORIZON's now line, 260 ms of a 500 ms beat) counts as bright grey on top of the muted
+      // loop: of four censuses 170 ms apart the one with the least is the loop itself.
+      let muted = await census();
+      for (let k = 0; k < 3; k++) {
+        await settle(170);
+        const again = await census();
+        if (again.bright < muted.bright) muted = again;
+      }
       await page.evaluate(() => window.__lf.looper.setMute(0, false));
       await loops(1, 'Stopped');
       await settle(900);
