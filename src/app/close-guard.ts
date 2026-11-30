@@ -31,13 +31,14 @@ let quitting = false;
 export async function quitWithSave(kind: 'close' | 'update', quit: () => Promise<void>): Promise<boolean> {
   if (quitting) return false;
   quitting = true;
+  const timeout = new Error(`recovery save did not finish in ${FLUSH_DEADLINE_MS} ms`);
   try {
     try {
       // A save that never settles would trap the window just like a failed one, so it gets a deadline
       // and lands in the same branch.
       let deadline: ReturnType<typeof setTimeout> | undefined;
       const timedOut = new Promise<never>((_, reject) => {
-        deadline = setTimeout(() => reject(new Error(`recovery save did not finish in ${FLUSH_DEADLINE_MS} ms`)), FLUSH_DEADLINE_MS);
+        deadline = setTimeout(() => reject(timeout), FLUSH_DEADLINE_MS);
       });
       await Promise.race([autosave.quitSave(), timedOut]).finally(() => clearTimeout(deadline));
     } catch (error) {
@@ -48,7 +49,10 @@ export async function quitWithSave(kind: 'close' | 'update', quit: () => Promise
       }
       console.error('[app] autosave flush before close failed', error);
       notifyError('Could not save the loops for recovery before closing. Export them to keep them.', error);
-      if (!window.confirm('BleepLoop could not confirm the latest loops were saved. Close anyway?')) return false;
+      const prompt = error === timeout
+        ? 'BleepLoop could not confirm the latest loops were saved. Close anyway?'
+        : 'Saving the loops failed. Closing now will lose any changes since the last save. Close anyway?';
+      if (!window.confirm(prompt)) return false;
     }
     // A clean quit: a rig restored this launch comes back at the next one (`rig-recall.ts`).
     rigRecallOnClose();
