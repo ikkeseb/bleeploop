@@ -643,6 +643,9 @@ const cases = {
     const second = await boot(browser, open, context);
     await second.page.evaluate(() => window.__lf.autosave.ready());
     await second.page.getByText('Loops kept in recovery').waitFor({ timeout: 5000 });
+    const detail = await second.page.locator('.toast', { hasText: 'Loops kept in recovery' }).locator('.toast__detail').innerText();
+    assert.ok(detail.length <= 140 && !detail.endsWith('…'), `the whole instruction is visible: ${detail}`);
+    assert.match(detail, /Audio Settings/);
     // Kept loops are a note to act on, not a finished action: no ✓ and no "Done" for a screen reader.
     const keptToast = await second.page.locator('.toast', { hasText: 'Loops kept in recovery' }).evaluate((el) => ({
       note: el.classList.contains('toast--note'), spoken: el.querySelector('.lf-visually-hidden')?.textContent }));

@@ -555,8 +555,8 @@ function reportKept(rate: number): void {
   console.info(`[autosave] the recovery holds loops recorded at ${rate} Hz and the device runs at ${running} Hz: kept`);
   notifyNote(
     'Loops kept in recovery',
-    `They were recorded at ${kHz(rate)}, and this audio device runs at ${kHz(running)}. ` +
-      `Select a ${kHz(rate)} device in Audio Settings or restart BleepLoop at that rate to restore the saved loops.`,
+    `This device runs at ${kHz(running)}. To restore your loops, ` +
+      `select a ${kHz(rate)} device in Audio Settings or restart at that rate.`,
   );
 }
 
