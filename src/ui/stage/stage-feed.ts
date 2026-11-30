@@ -21,6 +21,11 @@ export const feed = {
   volume: each(1),
   /** When the lane's refusal cue began, on `performance.now()`'s clock; 0 before the first. */
   cueAt: each(0),
+  /** When the lane's take closed into the loop it plays, on the same clock; long past while none did. A
+   * take that closed STOPPED, a resume, a clear and an engine reset are no close. */
+  closedAt: new Float64Array(LANES).fill(-1e9),
+  /** The device frame the lane's overdub began on (`looper.heardFrameValue`'s count). */
+  dubFrom: new Float64Array(LANES),
   selected: 0,
   /** The beat the engine last made heard (0 .. beatsPerBar - 1), and a count that steps with every one
    * of them. */

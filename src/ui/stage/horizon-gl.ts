@@ -11,8 +11,8 @@ import { LANES } from './stage-feed';
  *
  * Where the browser draws WebGL in software, the stage canvas reads every picture back and waits for it:
  * over 100 ms a frame at 1920x1080. There the picture is `soft`: the same passes at a fraction of the size
- * without the reflections and the loop's far repeat, and the look draws it only every few frames. `horizon.ts` decides it by
- * time, since no browser says it: SwiftShader passes `failIfMajorPerformanceCaveat`, and a Firefox that
+ * without the reflections and the loop's far repeat (as reduced motion leaves them out everywhere), and the
+ * look draws it only every few frames. `horizon.ts` decides it by time, since no browser says it: SwiftShader passes `failIfMajorPerformanceCaveat`, and a Firefox that
  * resists fingerprinting names no renderer.
  *
  * It holds to what a browser that resists fingerprinting grants (224 fragment uniform vectors, 8
@@ -35,8 +35,9 @@ export const Z_FAR = 8.5;
 /** The share of the loop that has passed the now line and still shows, between it and the camera. */
 export const WAKE = 0.06;
 
-/** Per lane, four floats each: `tint` r g b brightness, `wake` r g b hit light, `state` head mode
- * armed cue, `close` the wave of a take just closed: where (loops ahead of now) and how strong. */
+/** Per lane, four floats each: `tint` r g b brightness, `wake` r g b hit light, `state` head (a take's, of
+ * its span; an overdub's, the loops it has written), span (a take in flight's, in loops; else 0), armed, cue,
+ * `close` the wave of a take just closed: where (loops ahead of now) and how strong. */
 export interface HorizonUniforms {
   tint: Float32Array;
   wake: Float32Array;
@@ -186,10 +187,13 @@ void main() {
     c += (tint.rgb * 0.8 + 0.2) * exp(-abs(band)) * shut.y * inside * road * 0.5;
     // Beats of the loop travel the road toward the now line; a bar's first is brighter. With no loop
     // yet the road is quiet.
+    // A lane with a take in flight has the take's own span on it, as its ridges do.
     if (uGrid.z > 0.5 && uInput.w > 0.5) {
-      float beat = (ahead + uFrame.x) * uInput.w;
+      float beats = uInput.w * max(st.y, 1.0);
+      float at = st.y > 0.5 ? st.x : uFrame.x;
+      float beat = (ahead + at) * beats;
       float k = floor(beat + 0.5);
-      float dz = (k / uInput.w - uFrame.x - ahead) * (uCam2.y - 1.0) / (1.0 - uCam2.z);
+      float dz = (k / beats - at - ahead) * (uCam2.y - 1.0) / (1.0 - uCam2.z);
       float dpx = dz * uCam.w / (z * z);
       bool bar = mod(k + 0.5, uGrid.x) < 1.0;
       float soft = 1.0 - smoothstep(2.0, uCam2.y, z);
@@ -238,9 +242,9 @@ void main() {
   float d; // loops ahead of the now line
   float shown = 1.0;
   if (st.y > 0.5) {
-    // A take in flight: what is written runs from the now line away down the road.
+    // A take in flight: what is written runs from the now line away down the road, on the grid's scale.
     float age = st.x - pos;
-    d = age * (1.0 - wake);
+    d = age;
     shown = step(0.0, age) * (copy == 0 ? 1.0 : 0.0);
   } else {
     d = fract(pos - uFrame.x + wake) - wake + float(copy);
@@ -272,8 +276,10 @@ void main() {
   float depth = clamp(Z / (uCam2.y * 2.4), 0.0, 1.0) * 2.0 - 1.0;
   gl_Position = live > 0.5 ? vec4(ndc * cw, depth * cw, cw) : vec4(2.0, 2.0, 2.0, 1.0);
   vec3 base = uTint[lane].rgb * uTint[lane].a;
-  // What has just passed carries the capture's colour: amber while a lane overdubs.
+  // What has just passed carries the capture's colour: amber while a lane overdubs, over the stretch it
+  // has written (st.x loops back from the now line).
   float fresh = past ? 1.0 : smoothstep(0.9, 0.99, d - float(copy)) * (copy == 0 ? 1.0 : 0.0);
+  fresh *= step(past ? -d : 1.0 - d, st.x);
   base = mix(base, uWake[lane].rgb * uTint[lane].a, st.y > 0.5 ? 0.0 : fresh);
   if (past) base *= 0.78;
   vColor = base * (1.0 + 0.25 * max(here.r - here.g, 0.0)) + vec3(st.w * 0.25);
@@ -401,7 +407,11 @@ export interface HorizonGL {
   scaleFor(dw: number, dh: number): number;
   /** One lane's ridges: `COLUMNS` pairs of peak and body level, as bytes. */
   upload(lane: number, row: Uint8Array): void;
-  draw(u: HorizonUniforms): void;
+  /** Is there a picture to be had? Not while the context is lost (it draws again once the browser restores
+   * it) and not after a restore whose shaders did not build. */
+  ready(): boolean;
+  /** `calm`: reduced motion, without the reflections and the far repeat. */
+  draw(u: HorizonUniforms, calm: boolean): void;
   dispose(): void;
 }
 
@@ -421,7 +431,7 @@ export function rgbInto(hex: string, to: Float32Array, at: number): void {
   to[at + 2] = (n & 255) / 255;
 }
 
-/** Null where WebGL2 is not to be had; the look then draws its flat parts alone. */
+/** Null where WebGL2 is not to be had or the shaders do not build; the look then draws its flat parts alone. */
 export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
   const canvas = document.createElement('canvas');
   const found = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance' });
@@ -447,8 +457,8 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
   let blade: Program;
   let blur: Program;
   let final: Program;
-  let vao: WebGLVertexArrayObject;
-  let peaksTex: WebGLTexture;
+  let vao: WebGLVertexArrayObject | null = null;
+  let peaksTex: WebGLTexture | null = null;
   let msaa: WebGLFramebuffer;
   let msaaColor: WebGLRenderbuffer;
   let msaaDepth: WebGLRenderbuffer;
@@ -529,10 +539,13 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
   function build(): void {
     where.clear();
     broken = false;
+    sized = false;
+    vao = peaksTex = null;
     back = program('back', QUAD, BACK);
     blade = program('blade', BLADE_V, BLADE_F);
     blur = program('blur', QUAD, BLUR);
     final = program('final', QUAD, FINAL);
+    if (broken) return;
     const names: [string, Program, string[]][] = [
       ['back', back, ['uCam', 'uCam2', 'uFrame', 'uGrid', 'uInput', 'uTint', 'uState', 'uClose', 'uBg', 'uCyan', 'uRec', 'uWarm']],
       ['blade', blade, ['uCam', 'uCam2', 'uFrame', 'uPeaks', 'uTint', 'uWake', 'uState', 'uClose', 'uMirror', 'uBg']],
@@ -544,7 +557,6 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
     peaksTex = texture(COLUMNS, LANES, gl.RG8, gl.NEAREST);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, COLUMNS, LANES, gl.RG, gl.UNSIGNED_BYTE, peakRows);
-    sized = false;
   }
 
   function free(): void {
@@ -604,11 +616,29 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
   const onRestored = (): void => {
     lost = false;
     build();
+    if (broken) release();
   };
+  /** Everything this made, and the context itself: a browser keeps some sixteen, and drops its own copy late. */
+  function release(): void {
+    canvas.removeEventListener('webglcontextlost', onLost);
+    canvas.removeEventListener('webglcontextrestored', onRestored);
+    free();
+    for (const { p } of [back, blade, blur, final]) gl.deleteProgram(p);
+    gl.deleteVertexArray(vao);
+    gl.deleteTexture(peaksTex);
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    canvas.width = canvas.height = 0;
+  }
+
   canvas.addEventListener('webglcontextlost', onLost);
   canvas.addEventListener('webglcontextrestored', onRestored);
   build();
-  if (broken) return null;
+  if (broken) {
+    release();
+    return null;
+  }
+  // The context is lost a moment before its event says so.
+  const ready = (): boolean => !lost && !broken && !gl.isContextLost();
 
   return {
     canvas,
@@ -627,17 +657,18 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
       cam2[1] = Z_FAR;
       cam2[2] = WAKE;
       cam2[3] = TALL;
-      if (!lost) allocate();
+      if (ready()) allocate();
     },
     upload(lane, row) {
       peakRows.set(row, lane * COLUMNS * 2);
-      if (lost) return;
+      if (!ready()) return;
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, peaksTex);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, lane, COLUMNS, 1, gl.RG, gl.UNSIGNED_BYTE, row);
     },
-    draw(u) {
-      if (lost || broken) return;
+    ready,
+    draw(u, calm) {
+      if (!ready()) return;
       if (!sized) allocate();
       gl.bindVertexArray(vao);
       gl.bindFramebuffer(gl.FRAMEBUFFER, msaa);
@@ -672,7 +703,8 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
       gl.uniform4fv(U['blade.uClose'], u.close);
       gl.uniform3fv(U['blade.uBg'], bg);
       // The reflections, blended on the road, then the blades themselves under a depth test.
-      if (!soft) {
+      const plain = soft || calm;
+      if (!plain) {
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
         gl.uniform1f(U['blade.uMirror'], -1);
@@ -682,7 +714,7 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
       gl.enable(gl.DEPTH_TEST);
       gl.clear(gl.DEPTH_BUFFER_BIT);
       gl.uniform1f(U['blade.uMirror'], 1);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (SUB + 1) * 2, LANES * SLATS * (soft ? 1 : COPIES));
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (SUB + 1) * 2, LANES * SLATS * (plain ? 1 : COPIES));
       gl.disable(gl.DEPTH_TEST);
 
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, msaa);
@@ -720,12 +752,6 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
       gl.uniform3fv(U['final.uWarm'], warm);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     },
-    dispose() {
-      canvas.removeEventListener('webglcontextlost', onLost);
-      canvas.removeEventListener('webglcontextrestored', onRestored);
-      // A context is a scarce thing (a browser keeps some sixteen): hand this one back now.
-      gl.getExtension('WEBGL_lose_context')?.loseContext();
-      canvas.width = canvas.height = 0;
-    },
+    dispose: release,
   };
 }

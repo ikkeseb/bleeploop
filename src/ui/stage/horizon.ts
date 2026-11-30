@@ -1,5 +1,5 @@
 import { PEAK_FRAMES, looper } from '../state/audio';
-import { LANES, feed } from './stage-feed';
+import { LANES, feed, type LaneKind } from './stage-feed';
 import { COLUMNS, LANE_HALF, LANE_PITCH, WAKE, Z_FAR, createHorizonGL, createUniforms, rgbInto, type HorizonGL } from './horizon-gl';
 import {
   ALPHAS,
@@ -33,21 +33,26 @@ import {
  * (on software GL through a small copy, taken every few frames) and draws the lane pads over it (the
  * numbers, lit in their lane's colour by what it sounds, the selected one warm white). A take in flight
  * writes its blades from the now line away down the road, over a loop or before one: placed where the
- * loop will play them, most of a later take would stand at the horizon. When it closes, a wave of light
- * runs down its lane and leaves the loop rolling.
+ * loop will play them, most of a later take would stand at the horizon. When it closes into playing, a
+ * wave of light runs down its lane and leaves the loop rolling; a take closed with PLAY/STOP lands
+ * STOPPED, and its lane turns to the stopped look with no wave. With no GL to be had (none in the browser,
+ * a lost context, shaders that do not build) the pads, true to the looper, stand on the plain ground.
  */
 
 const DIGITS = ['1', '2', '3', '4', '5'];
 /** Where the horizon and the now line stand, of the stage's height. */
 const HORIZON = 0.31;
 const NOW = 0.76;
-/** Software GL: frames a picture stands. Its GL draw is many frames' script time, so it is spread over them. */
+/** Software GL: frames a picture stands while only its motion moves on. Its GL draw is many frames' script
+ * time, so it is spread over them; what the road says of the looper is drawn on the next frame (`turned`). */
 const SOFT_FRAMES = 8;
 /** Frames timed after each layout, and what the fastest of them must beat (ms of script). On a GPU a frame
  * is well under 1 ms at any size; on software GL it grows with the picture, tens of ms and up. The fastest
  * counts, so one busy frame or a shader compile decides nothing. */
 const JUDGED = 6;
 const SLOW_MS = 6;
+/** A frame this long after the last one (ms): the window was away, and the picture is old. */
+const RESUMED_MS = 500;
 /** The wave of light down a lane whose take just closed. */
 const CLOSE_MS = 900;
 /** The timing under way: frames left, the fastest so far. `slow` is for the page, once found. */
@@ -60,14 +65,25 @@ function createHorizon(): ViewDraw {
   const stamp = createStamp();
   const u = createUniforms();
   const row = new Uint8Array(COLUMNS * 2);
-  /** Which lanes recorded last frame, and when each take closed into its loop. */
-  const taking = new Uint8Array(LANES);
-  const closedAt = new Float64Array(LANES).fill(-CLOSE_MS);
   let gl: HorizonGL | null = null;
   let tried = false;
-  // Software GL only: the last picture, and the frames it has stood.
+  /** The context was lost and has not drawn since. */
+  let gone = false;
+  // Software GL only: the last picture, the frames it has stood, and what it says of the looper.
   let still: CanvasRenderingContext2D | null = null;
   let stood = 0;
+  const said = {
+    kind: Array.from({ length: LANES }, (): LaneKind | '' => ''),
+    muted: new Uint8Array(LANES),
+    fading: new Uint8Array(LANES),
+    version: new Int32Array(LANES),
+    span: new Float64Array(LANES),
+    head: new Float64Array(LANES),
+    cueAt: new Float64Array(LANES),
+    /** The selected lane, the flags, beats in the loop, beats a bar, the loop's frames; and when it was read. */
+    all: new Int32Array(5),
+    at: new Float64Array(1),
+  };
   /** The palette the tints were read from, as floats: play, dub, rec, dim, faint, cyan, engaged. */
   const rgb = new Float32Array(7 * 3);
   const PLAY = 0;
@@ -127,8 +143,7 @@ function createHorizon(): ViewDraw {
       still = copy.getContext('2d', { alpha: false });
     }
     stood = 0;
-    judged = JUDGED;
-    fastest = Infinity;
+    rejudge();
 
     // The pads sit just under the now line, over the message line, each as wide as its lane there.
     const top = now + clamp(0.045 * s.h, 24, 56);
@@ -156,6 +171,11 @@ function createHorizon(): ViewDraw {
     s.countY = (hudBand(s.h) + hy) / 2;
     s.countSize = clamp(Math.min(0.9 * (hy - hudBand(s.h)), 0.3 * s.h), 96, 420);
     stamp.version.fill(-2);
+  }
+
+  function rejudge(): void {
+    judged = JUDGED;
+    fastest = Infinity;
   }
 
   /** Lane `i`'s ridges from the peaks `laneChanged` left: per column the peak and the body level. */
@@ -194,14 +214,13 @@ function createHorizon(): ViewDraw {
       // What has just passed: amber while the lane overdubs, else the loop's own colour.
       put(u.wake, i, kind === 'dub' ? DUB : from);
       u.wake[4 * i + 3] = calm ? 0 : light.lit[i] * (0.3 + 0.7 * light.amp[i]);
-      // A take in flight runs on its own head.
+      // A take in flight runs on its own head, over its own span; an overdub has written this far back.
       const writing = kind === 'rec';
       const head = writing ? looper.recHeadFrac(i, stamp.span[i]) : 0;
-      u.state[4 * i] = head < 0 ? 0 : head;
-      u.state[4 * i + 1] = writing ? 1 : 0;
-      if (taking[i] && (kind === 'play' || kind === 'dub')) closedAt[i] = now;
-      taking[i] = writing ? 1 : 0;
-      const t = (now - closedAt[i]) / CLOSE_MS;
+      const written = kind === 'dub' && master > 0 ? (looper.heardFrameValue() - feed.dubFrom[i]) / master : 0;
+      u.state[4 * i] = writing ? (head < 0 ? 0 : head) : clamp(written, 0, 1);
+      u.state[4 * i + 1] = writing ? (master > 0 && stamp.span[i] > master ? stamp.span[i] / master : 1) : 0;
+      const t = (now - feed.closedAt[i]) / CLOSE_MS;
       const running = !calm && t >= 0 && t < 1;
       // It climbs the screen at one pace: its place is the road's `1 / z`, given as loops ahead of now.
       const z = running ? 1 / (1 - 0.86 * t) : 1;
@@ -293,25 +312,79 @@ function createHorizon(): ViewDraw {
     layout(s);
   }
 
+  /** Does what the road says of the looper differ from its last picture: a lane's state, mute, fade, form,
+   * take or cue, the selection, the loop's grid, the transport, a clip, the motion setting? A take's and an
+   * overdub's own peaks stream in and are motion, as the head is; a head that fell back is a new pass. */
+  function turned(now: number): boolean {
+    let moved = now - said.at[0] > RESUMED_MS;
+    said.at[0] = now;
+    for (let i = 0; i < LANES; i++) {
+      const kind = feed.kind[i];
+      const muted = feed.muted[i] ? 1 : 0;
+      const fading = feed.fading[i] ? 1 : 0;
+      const settled = kind !== 'rec' && kind !== 'dub';
+      const head = kind === 'rec' ? u.state[4 * i] : 0;
+      if (kind !== said.kind[i] || muted !== said.muted[i] || fading !== said.fading[i] || stamp.span[i] !== said.span[i]) moved = true;
+      if (settled && stamp.version[i] !== said.version[i]) moved = true;
+      if (feed.cueAt[i] !== said.cueAt[i] || head < said.head[i] - 0.05) moved = true;
+      said.kind[i] = kind;
+      said.muted[i] = muted;
+      said.fading[i] = fading;
+      said.version[i] = stamp.version[i];
+      said.span[i] = stamp.span[i];
+      said.head[i] = head;
+      said.cueAt[i] = feed.cueAt[i];
+    }
+    const flags = (feed.reduced ? 1 : 0) | (feed.counting ? 2 : 0) | (feed.moving ? 4 : 0) | (feed.running ? 8 : 0) | (light.clip ? 16 : 0);
+    const all = said.all;
+    if (all[0] !== feed.selected || all[1] !== flags || all[2] !== feed.beatsPerLoop || all[3] !== feed.beatsPerBar || all[4] !== looper.masterFramesValue()) moved = true;
+    all[0] = feed.selected;
+    all[1] = flags;
+    all[2] = feed.beatsPerLoop;
+    all[3] = feed.beatsPerBar;
+    all[4] = looper.masterFramesValue();
+    return moved;
+  }
+
+  /** The road onto the stage; false where there is no picture to be had. */
+  function road(s: Surface, now: number): boolean {
+    if (!gl) return false;
+    if (!gl.ready()) {
+      gone = true;
+      return false;
+    }
+    if (gone) {
+      // A restored context may draw in software where it did not before.
+      gone = false;
+      stood = 0;
+      rejudge();
+    }
+    if (still) {
+      if (turned(now) || stood === 0) {
+        gl.draw(u, feed.reduced);
+        if (!gl.ready()) return false;
+        still.drawImage(gl.canvas, 0, 0);
+        stood = 0;
+      }
+      stood = (stood + 1) % SOFT_FRAMES;
+      s.ctx.drawImage(still.canvas, 0, 0, s.dw, s.dh);
+      return true;
+    }
+    const t0 = judged > 0 ? performance.now() : 0;
+    gl.draw(u, feed.reduced);
+    if (!gl.ready()) return false;
+    s.ctx.drawImage(gl.canvas, 0, 0, s.dw, s.dh);
+    if (judged > 0) judge(s, performance.now() - t0);
+    return true;
+  }
+
   function draw(s: Surface, now: number): void {
     const c = s.ctx;
     const pal = s.pal;
     for (let i = 0; i < LANES; i++) if (laneChanged(stamp, i)) sample(i);
     read(now);
     c.globalAlpha = 1;
-    if (gl && still) {
-      if (stood === 0) {
-        gl.draw(u);
-        still.drawImage(gl.canvas, 0, 0);
-      }
-      stood = (stood + 1) % SOFT_FRAMES;
-      c.drawImage(still.canvas, 0, 0, s.dw, s.dh);
-    } else if (gl) {
-      const t0 = judged > 0 ? performance.now() : 0;
-      gl.draw(u);
-      c.drawImage(gl.canvas, 0, 0, s.dw, s.dh);
-      if (judged > 0) judge(s, performance.now() - t0);
-    } else {
+    if (!road(s, now)) {
       c.fillStyle = pal.bg;
       c.fillRect(0, 0, s.dw, s.dh);
     }

@@ -144,6 +144,13 @@ export function StageView(props: { onExit: () => void }) {
     createEffect(() => {
       if (l.cue()) feed.cueAt[l.i] = performance.now();
     });
+    createEffect(
+      on(l.displayState, () => {
+        const closed = looper.closedAtMs(l.i);
+        feed.closedAt[l.i] = closed > 0 ? performance.now() - (Date.now() - closed) : -1e9;
+        feed.dubFrom[l.i] = looper.dubStartFrame(l.i);
+      }),
+    );
   }
   createEffect(() => void (feed.selected = looper.selectedTrack()));
   createEffect(() => {

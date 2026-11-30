@@ -84,9 +84,20 @@
  *   rest state, in logs/stage-view/, plus tiled sheets (sheet-<look>-<a|b>.png). The run first empties
  *   the folder's PNGs.
  *
- * HORIZON draws in WebGL, which is software GL here (`verify/harness/probe.ts`), so what these groups hold
- * is its software path (`horizon.ts`: a small picture, taken every few frames, without reflections): the
- * GPU's full-size picture and its frame cost are not seen.
+ * - horizon-pace, -context, -close, -take, -reduced: HORIZON's road against the looper, its frame run by hand
+ *   and read where it goes to the GPU. On the software tier a picture stands 8 frames in plain playback and
+ *   under a take's streaming peaks, and is drawn on the next frame after a selection, mute, stop, play, fade, arm,
+ *   take start, RETAKE pass, take close, clear, refused press or reduced-motion change. A lost GL context (both tiers), before
+ *   and after its event, shows the plain ground with the lane pads following the looper, and the road returns
+ *   with the restore; a first build and a restore whose shaders fail leave the same and no GL object. The
+ *   close wave runs for a take closed into playing and for nothing else (STOPPED, a resume, a late catch-up,
+ *   a window away while it closed, a reset, a stop or clear mid-wave, reduced motion). A take 1.4 loops in has its bar lines and its
+ *   contour on one span; an overdub's amber reaches back as far as it has written; reduced motion draws no
+ *   reflection and no far repeat.
+ *
+ * HORIZON draws in WebGL, which is software GL here (`verify/harness/probe.ts`), so what the other groups hold
+ * is its software path (`horizon.ts`: a small picture, taken every few frames, without reflections). The
+ * `horizon-*` groups also run the full picture, in SwiftShader: a GPU's drawing of it and its frame cost are not seen.
  *
  * Cannot see the native engine (the looper state machine, count-in, takes, overdubs and refusals are
  * lf-engine's tests), Tauri IPC, WebView2, the GPU the owner's machine draws with, or the distance the
@@ -274,6 +285,187 @@ function scopeRig(k) {
       }
       return seq;
     },
+  };
+}
+
+/**
+ * The page side of the `horizon-*` groups, installed before the app: every picture HORIZON hands the GPU
+ * (its uniforms, its instanced draws), the GL objects alive, and the stage frame run by hand.
+ * `full`: `performance.now` stands still inside a frame, so the look never judges its GL slow and keeps the GPU's picture.
+ * `failShaders`: every shader reports that it did not compile.
+ */
+function glSpy({ full, failShaders }) {
+  const S = (window.__glSpy = { ctx: null, failShaders, made: 0, last: null, live: new Map() });
+  const proto = WebGL2RenderingContext.prototype;
+  const getContext = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (type, o) {
+    const c = getContext.call(this, type, o);
+    if (type === 'webgl2' && c) {
+      S.ctx = c;
+      S.ext = c.getExtension('WEBGL_lose_context');
+    }
+    return c;
+  };
+  const names = new WeakMap();
+  const getUniformLocation = proto.getUniformLocation;
+  proto.getUniformLocation = function (p, name) {
+    const loc = getUniformLocation.call(this, p, name);
+    if (loc) names.set(loc, name);
+    return loc;
+  };
+  let at = {};
+  const uniform4fv = proto.uniform4fv;
+  proto.uniform4fv = function (loc, v) {
+    const name = loc && names.get(loc);
+    if (name === 'uInput') {
+      // Only the ground's pass takes the input: one picture begins.
+      at = { instances: [] };
+      S.made++;
+      S.last = at;
+    }
+    if (name && at) at[name[1].toLowerCase() + name.slice(2)] = Array.from(v);
+    return uniform4fv.call(this, loc, v);
+  };
+  const drawArraysInstanced = proto.drawArraysInstanced;
+  proto.drawArraysInstanced = function (mode, first, count, instances) {
+    at.instances?.push(instances);
+    return drawArraysInstanced.call(this, mode, first, count, instances);
+  };
+  const getShaderParameter = proto.getShaderParameter;
+  proto.getShaderParameter = function (s, what) {
+    return S.failShaders && what === this.COMPILE_STATUS ? false : getShaderParameter.call(this, s, what);
+  };
+  for (const kind of ['Program', 'Shader', 'Texture', 'Framebuffer', 'Renderbuffer', 'VertexArray']) {
+    const create = proto[`create${kind}`];
+    const del = proto[`delete${kind}`];
+    proto[`create${kind}`] = function (...a) {
+      const o = create.apply(this, a);
+      if (o) S.live.set(o, kind);
+      return o;
+    };
+    proto[`delete${kind}`] = function (o) {
+      S.live.delete(o);
+      return del.call(this, o);
+    };
+  }
+  const clock = performance.now.bind(performance);
+  const still = (run) => {
+    if (!full) return run();
+    const t = clock();
+    performance.now = () => t;
+    try {
+      return run();
+    } finally {
+      performance.now = clock;
+    }
+  };
+  const raf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (cb) => raf((now) => still(() => cb(now)));
+
+  /** Run the stage's frame `n` times: the pictures made, and the last one there is. */
+  S.step = (n) => {
+    const before = S.made;
+    for (let k = 0; k < n; k++) still(() => window.__raf.stage(performance.now()));
+    return { made: S.made - before, last: S.last };
+  };
+  S.lose = () => S.ext.loseContext();
+  S.restore = () => S.ext.restoreContext();
+
+  // The look's own layout (`horizon.ts` `layout`), in the stage canvas's px (the page's ratio is 1).
+  const geom = () => {
+    const c = document.querySelector('.sv-canvas');
+    const w = c.width;
+    const h = c.height;
+    const hy = Math.max(Math.min(104, Math.max(48, 0.074 * h)) + 40, 0.31 * h);
+    const padTop = 0.76 * h + Math.min(56, Math.max(24, 0.045 * h));
+    return { w, h, hy, now: 0.76 * h, drop: 0.76 * h - hy, half: Math.min(0.41 * w, 0.8 * h), padTop, data: c.getContext('2d').getImageData(0, 0, w, h).data };
+  };
+  const Z_FAR = 8.5;
+  const WAKE = 0.06;
+  const zOf = (ahead) => 1 + (ahead * (Z_FAR - 1)) / (1 - WAKE);
+  /** The stage under the HUD's band: pixels above the pads unlike the plain ground (the page's `--bg`), pixels
+   * of the pads unlike it, and the mean x of the warm-white ones. */
+  S.road = () => {
+    const g = geom();
+    const bg = getComputedStyle(document.querySelector('.sv')).getPropertyValue('--bg').trim();
+    const n = parseInt(bg.slice(1), 16);
+    const [br, bgG, bb] = [n >> 16, (n >> 8) & 255, n & 255];
+    let other = 0;
+    let pads = 0;
+    let warm = 0;
+    let across = 0;
+    for (let p = 0; p < g.data.length; p += 4) {
+      const y = Math.floor(p / 4 / g.w);
+      const [r, gr, b] = [g.data[p], g.data[p + 1], g.data[p + 2]];
+      const unlike = Math.abs(r - br) + Math.abs(gr - bgG) + Math.abs(b - bb) > 2;
+      if (unlike && y < g.padTop - 4) other++;
+      if (unlike && y >= g.padTop - 4) pads++;
+      if (r > 200 && gr > 195 && b > 180 && r >= b && y >= g.padTop - 4) {
+        warm++;
+        across += (p / 4) % g.w;
+      }
+    }
+    return { other, pads, warmX: Math.round(across / Math.max(1, warm)) };
+  };
+  const luma = (g, x, y) => {
+    const p = 4 * (Math.round(y) * g.w + Math.round(x));
+    return g.data[p] + g.data[p + 1] + g.data[p + 2];
+  };
+  /** Local contrast (channel sum) of lane 3's bar lines, the four nearest, over a span of `loops` 8-bar loops with `frac` of it played. */
+  S.barLines = (loops, frac) => {
+    const g = geom();
+    const bars = 8 * loops;
+    const out = [];
+    for (let k = Math.ceil(frac * bars + 0.35); out.length < 4; k++) {
+      const y = g.hy + g.drop / zOf(k / bars - frac);
+      let line = 0;
+      for (let d = -1; d <= 1; d++) line = Math.max(line, luma(g, g.w / 2 + 10, y + d));
+      const around = (luma(g, g.w / 2 + 10, y - 5) + luma(g, g.w / 2 + 10, y + 5)) / 2;
+      out.push(Math.round(line - around));
+    }
+    return out;
+  };
+  /** The stage as it is, for `crest` to compare with. */
+  S.keep = () => {
+    S.kept = geom().data;
+  };
+  /** How far down the road lane 3's one full-level pulse stands, in spans ahead of the now line: from the rows
+   * near the lane's middle that gained the most red over the kept picture, its crest, which a full-level
+   * blade's height (`horizon-gl.ts` `TALL`) lifts up the picture. */
+  S.crest = () => {
+    const g = geom();
+    const rows = [];
+    for (let y = Math.ceil(g.hy) + 4; y < g.now - 2; y++) {
+      let gain = 0;
+      for (let x = Math.round(g.w / 2) - 4; x <= Math.round(g.w / 2) + 4; x++) {
+        const p = 4 * (y * g.w + x);
+        gain += Math.max(0, g.data[p] - S.kept[p]);
+      }
+      rows.push([y + 0.5, gain]);
+    }
+    const top = Math.max(...rows.map((r) => r[1]));
+    let sum = 0;
+    let n = 0;
+    for (const [y, gain] of rows) {
+      if (gain < 0.7 * top) continue;
+      sum += (g.drop / (y - g.hy)) * gain;
+      n += gain;
+    }
+    const z = (sum / n) * (1 - (0.15 * g.half) / g.drop);
+    return +(((z - 1) * (1 - WAKE)) / (Z_FAR - 1)).toFixed(4);
+  };
+  /** Amber pixels between the now line and the lane pads: the stretch just played. */
+  S.wakeAmber = () => {
+    const g = geom();
+    let n = 0;
+    for (let y = Math.ceil(g.now) + 4; y < g.padTop - 2; y++) {
+      for (let x = 0; x < g.w; x++) {
+        const p = 4 * (y * g.w + x);
+        const [r, gr, b] = [g.data[p], g.data[p + 1], g.data[p + 2]];
+        if (r > 70 && r - b > 40 && gr < r * 0.9 && gr > r * 0.4) n++;
+      }
+    }
+    return n;
   };
 }
 
@@ -832,14 +1024,19 @@ await probe(async ({ browser, open }) => {
       const play = await census();
       await page.evaluate(() => window.__lf.looper.setMute(0, true));
       await settle(300);
-      // A beat's flash (HORIZON's now line, 260 ms of a 500 ms beat) counts as bright grey on top of the muted
-      // loop: of four censuses 170 ms apart the one with the least is the loop itself.
-      let muted = await census();
-      for (let k = 0; k < 3; k++) {
-        await settle(170);
-        const again = await census();
-        if (again.bright < muted.bright) muted = again;
-      }
+      // HORIZON's now line flares on a beat, bright grey on top of the muted loop: there the clock is parked
+      // at four places of the loop, the flare of getting there over and its picture redrawn, and every bar
+      // below holds at each of them.
+      const muteds = [];
+      if (v.id === 'horizon') {
+        for (const bars of [0.3, 2.3, 4.3, 6.3]) {
+          await emit({ anchor: parkedAt(bars * BAR) });
+          await settle(600);
+          const flare = await page.evaluate(() => import('/src/ui/stage/visual.ts').then(({ light }) => performance.now() - light.beatAt));
+          assert.ok(flare > 400, `control: the beat's flare (260 ms, then up to 8 frames) is over at the census (${Math.round(flare)} ms)`);
+          muteds.push(await census());
+        }
+      } else muteds.push(await census());
       await page.evaluate(() => window.__lf.looper.setMute(0, false));
       await loops(1, 'Stopped');
       await settle(900);
@@ -869,11 +1066,15 @@ await probe(async ({ browser, open }) => {
       await laterTake(true, 3 * BAR);
       await settle(300);
       const rec = await census();
-      console.log(JSON.stringify({ view: v.id, dubs: dubs.map((d) => [d.nowCol, d.dubMin, d.dubMax, d.dubCols]), empty, play, muted, stop, dub, rec, restMoved, playMoved, phases }));
+      console.log(JSON.stringify({ view: v.id, dubs: dubs.map((d) => [d.nowCol, d.dubMin, d.dubMax, d.dubCols]), empty, play, muteds, stop, dub, rec, restMoved, playMoved, phases }));
       assert.ok(play.play > 1500, `PLAYING draws in the play colour (${play.play} px)`);
       assert.ok(empty.play === 0 && empty.lit < play.lit / 3, `EMPTY is near the floor (${empty.lit} lit px against ${play.lit})`);
-      assert.ok(muted.play < play.play * 0.02, `MUTED has no play colour left (${muted.play} px)`);
-      assert.ok(muted.grey > empty.grey + 500, `MUTED draws its loop in grey (${muted.grey} px against ${empty.grey} empty)`);
+      for (const muted of muteds) {
+        assert.ok(muted.play < play.play * 0.02, `MUTED has no play colour left (${muted.play} px)`);
+        assert.ok(muted.grey > empty.grey + 500, `MUTED draws its loop in grey (${muted.grey} px against ${empty.grey} empty)`);
+        assert.ok(stop.bright > muted.bright + 1000, `STOPPED is brighter than MUTED (${stop.bright} bright grey px against ${muted.bright})`);
+      }
+      const muted = muteds[0];
       assert.ok(stop.play < play.play * 0.02 && stop.bright > muted.bright + 1000, `STOPPED is grey and brighter than MUTED (${stop.bright} bright grey px against ${muted.bright})`);
       assert.ok(dub.dub > 60 && dub.play > 500, `an overdub adds amber over the loop's green (${dub.dub} amber, ${dub.play} green px)`);
       // STRATA's playhead alone is amber in the dub's bay, 2 or 3 columns wide: the layer the overdub has
@@ -1883,6 +2084,251 @@ await probe(async ({ browser, open }) => {
     assert.ok(red.contour > 0 && red.contour < red.head, `orbit: the contour reaches past the loop's playhead (${red.contour} px at 0.6 of the ring)`);
     vp = '1920x1080';
     await shoot('long-take');
+  });
+
+  // HORIZON beyond its colours: what the road shows follows the looper on the very next frame, a lost GL
+  // context and a failed shader build leave the pads true, the close wave, a take's span, an overdub's
+  // wake and reduced motion. The frame is run by hand and read where it goes to the GPU (`glSpy`), on
+  // both tiers: software GL as it is, and the GPU's full picture with the timing that tells them apart held still.
+  const tier = async (full, failShaders = false) => {
+    const { page: p } = await open({ viewport: { width: 1280, height: 820 }, init: async (q) => {
+      await q.addInitScript(glSpy, { full, failShaders });
+      await init(q);
+    } });
+    await boot(p);
+    await p.keyboard.press('b');
+    await p.waitForSelector('.sv-canvas');
+    for (let k = 0; k < VIEWS.length && (await p.evaluate(() => document.querySelector('.sv').dataset.view)) !== 'horizon'; k++) await p.keyboard.press('v');
+    await settle(1500); // the tier is judged over the first frames
+    await p.evaluate(() => { window.__raf.manual = true; });
+    await settle(400);
+    const step = (n = 1) => p.evaluate((k) => window.__glSpy.step(k), n);
+    return { p, step, emit: (f) => emitOn(p, f), close: () => p.close() };
+  };
+  /** The lanes of `infos`, each with a loop's peaks, the clock parked or running `at` frames in. */
+  const scene = (t, infos, at, { running = false, events = [], peaks = true } = {}) => t.emit({
+    events: [transport(LOOP, true, 120), ...infos.map((x, i) => laneEvent(i, x)), ...events],
+    anchor: (running ? anchorAt : parkedAt)(at),
+    ...(peaks ? { peaks: infos.flatMap((x, i) => (x.state === 'Empty' ? [] : [wave(i, LOOP, i % 4)])) } : {}),
+  });
+  const E = lane('Empty');
+  const P = playing(LOOP);
+
+  await group('horizon-pace', async () => {
+    // The software tier's pace is for motion only.
+    const soft = await tier(false);
+    const size = await soft.p.evaluate(() => Math.max(window.__glSpy.ctx.canvas.width, window.__glSpy.ctx.canvas.height));
+    assert.ok(size <= 480, `control: the software tier is on (the picture's long side is ${size} px)`);
+    await scene(soft, [P, P, E, E, E], BAR);
+    await soft.step(8);
+    const pace = await soft.step(32);
+    assert.equal(pace.made, 4, `control: in plain playback a picture stands 8 frames (${pace.made} pictures in 32 frames)`);
+    /** Change something mid-pace and run one frame: did the road draw again, and what does it hold? */
+    const next = async (what, change, holds) => {
+      for (let k = 0; k < 8 && (await soft.step(1)).made === 0; k++); // a picture was just made
+      await soft.step(2);
+      await change();
+      await settle(40);
+      const r = await soft.step(1);
+      console.log(JSON.stringify({ nextFrame: what, made: r.made }));
+      assert.equal(r.made, 1, `${what}: the road draws again on the next frame`);
+      assert.ok(holds(r.last), `${what}: the new picture shows it (${JSON.stringify(r.last)})`);
+      return r.last;
+    };
+    const tintOf = (pic, i) => pic.tint.slice(4 * i, 4 * i + 4).map((x) => Math.round(x * 100) / 100);
+    await next('selection', () => soft.emit({ events: [{ Selected: { frame: 0, lane: 3 } }] }), (u) => u.frame[1] === 3);
+    const unmuted = tintOf((await soft.step(8)).last, 1);
+    await next('mute', () => soft.p.evaluate(() => window.__lf.looper.setMute(1, true)), (u) => String(tintOf(u, 1)) !== String(unmuted));
+    await soft.p.evaluate(() => window.__lf.looper.setMute(1, false));
+    await next('stop', () => soft.emit({ events: [laneEvent(1, stopped(LOOP))] }), (u) => String(tintOf(u, 1)) !== String(unmuted));
+    await next('play again', () => soft.emit({ events: [laneEvent(1, P)] }), (u) => String(tintOf(u, 1)) === String(unmuted));
+    await next('fade', () => soft.emit({ events: [laneEvent(1, lane('Playing', { length: LOOP, fading: true, stopAt: 2 * LOOP }))] }), (u) => tintOf(u, 1)[3] < unmuted[3]);
+    await next('arm', () => soft.emit({ events: [laneEvent(2, lane('Recording', { armed: true }))] }), (u) => u.state[4 * 2 + 2] > 0);
+    await next('take starts', () => soft.emit({ events: [laneEvent(2, lane('Recording'), LOOP)], anchor: parkedAt(LOOP + BAR), peaks: [wave(2, 0, 3, Math.floor(BAR / PEAK_FRAMES))] }), (u) => u.state[4 * 2 + 1] > 0 && u.state[4 * 2] > 0);
+    // A take's own peaks, arriving every frame, are motion: the pace holds through them.
+    for (let k = 0; k < 8 && (await soft.step(1)).made === 0; k++);
+    let streamed = 0;
+    for (let k = 1; k <= 16; k++) {
+      const bins = Math.floor(BAR / PEAK_FRAMES);
+      await soft.emit({ peaks: [{ lane: 2, start: bins + k - 1, count: bins + k, min: [-0.4], max: [0.4] }] });
+      streamed += (await soft.step(1)).made;
+    }
+    assert.equal(streamed, 2, `a take's streaming peaks keep the pace (${streamed} pictures in 16 frames)`);
+    await next('a RETAKE pass begins', () => soft.emit({ events: [laneEvent(2, lane('Recording', { retakePass: 2 }), 2 * LOOP)], anchor: parkedAt(2 * LOOP + 1024) }), (u) => u.state[4 * 2] < 0.01);
+    await next('take closes', () => soft.emit({ events: [laneEvent(2, P, 3 * LOOP)], anchor: parkedAt(3 * LOOP), peaks: [wave(2, LOOP, 3)] }), (u) => u.state[4 * 2 + 1] === 0);
+    await next('cleared', () => soft.emit({ events: [laneEvent(2, E)] }), (u) => tintOf(u, 2)[3] === 0.25);
+    await next('a refused press', () => soft.emit({ events: [{ Refused: { frame: 0, lane: 4, reason: 'Empty' } }] }), (u) => u.state[4 * 4 + 3] > 0);
+    await next('reduced motion', () => soft.p.emulateMedia({ reducedMotion: 'reduce' }), (u) => u.wake[3] === 0);
+    await soft.close();
+  });
+
+  await group('horizon-context', async () => {
+    // A lost context, its restore, and a build that fails.
+    const soft = await tier(false);
+    const full = await tier(true);
+    const fullSize = await full.p.evaluate(() => Math.max(window.__glSpy.ctx.canvas.width, window.__glSpy.ctx.canvas.height));
+    assert.equal(fullSize, 1280, 'control: the full tier is on');
+    for (const [name, t] of [['software', soft], ['full', full]]) {
+      await scene(t, [P, P, P, P, E], BAR, { events: [{ Selected: { frame: 0, lane: 0 } }] });
+      await t.step(9);
+      const before = await t.p.evaluate(() => window.__glSpy.road());
+      // The frames before the browser's event, and after it.
+      const raw = await t.p.evaluate(() => { window.__glSpy.lose(); window.__glSpy.step(1); return window.__glSpy.road(); });
+      await settle(100);
+      await t.step(2);
+      const lost = await t.p.evaluate(() => window.__glSpy.road());
+      await t.emit({ events: [{ Selected: { frame: 0, lane: 3 } }, laneEvent(1, stopped(LOOP))] });
+      await t.step(1);
+      const after = await t.p.evaluate(() => window.__glSpy.road());
+      await t.p.evaluate(() => window.__glSpy.restore());
+      await settle(400);
+      await t.step(2);
+      const back = await t.p.evaluate(() => window.__glSpy.road());
+      const held = (await t.step(8)).last;
+      console.log(JSON.stringify({ context: name, before, raw, lost, after, back }));
+      assert.ok(before.other > 5000, `${name} control: the road is drawn (${before.other} px unlike the ground)`);
+      for (const [when, r] of [['before the event', raw], ['after it', lost], ['after a state change', after]]) {
+        assert.equal(r.other, 0, `${name}, context lost, ${when}: the road shows the plain ground, no stale or blank picture (${r.other} px unlike it)`);
+        assert.ok(r.pads > 1000, `${name}, context lost, ${when}: the lane pads are drawn (${r.pads} px)`);
+      }
+      assert.ok(after.warmX > lost.warmX + 80, `${name}, context lost: the pads follow the selection (${lost.warmX} to ${after.warmX} px)`);
+      assert.ok(back.other > 5000, `${name}: the road is back after the restore (${back.other} px)`);
+      assert.equal(held.frame[1], 3, `${name}: the restored road shows the selection made meanwhile`);
+      await t.emit({ events: [laneEvent(1, P)] });
+    }
+    // The restore's shaders do not build: the fallback stays, and nothing is left behind.
+    await full.p.evaluate(() => window.__glSpy.lose());
+    await settle(100);
+    await full.p.evaluate(() => { window.__glSpy.failShaders = true; window.__glSpy.live.clear(); window.__glSpy.restore(); });
+    await settle(400);
+    await full.step(2);
+    const rebuilt = await full.p.evaluate(() => ({ ...window.__glSpy.road(), live: [...window.__glSpy.live.values()] }));
+    console.log(JSON.stringify({ restoreFails: rebuilt }));
+    assert.equal(rebuilt.other, 0, 'a restore whose shaders fail leaves the fallback');
+    assert.ok(rebuilt.pads > 1000, 'a restore whose shaders fail leaves the pads drawn');
+    assert.deepEqual(rebuilt.live, [], 'a restore whose shaders fail leaves no GL object behind');
+    await full.close();
+    const failed = await tier(true, true);
+    await scene(failed, [P, P, P, P, E], BAR);
+    await failed.step(2);
+    const first = await failed.p.evaluate(() => ({ ...window.__glSpy.road(), live: [...window.__glSpy.live.values()], lost: window.__glSpy.ctx.isContextLost(), width: window.__glSpy.ctx.canvas.width }));
+    console.log(JSON.stringify({ firstBuildFails: first }));
+    assert.deepEqual([first.other, first.live, first.lost, first.width], [0, [], true, 0], 'a first build that fails leaves the fallback, no GL object, and hands its context back');
+    assert.ok(first.pads > 1000, 'a first build that fails leaves the pads drawn');
+    await failed.close();
+    await soft.close();
+  });
+
+  await group('horizon-close', async () => {
+    const soft = await tier(false);
+    // The close wave: only a take that closed into playing, when it closed.
+    const wave3 = (u) => u.close[4 * 2 + 1];
+    /** Lane 3 a bar into its take, the clock running; what `then` does with it, then one frame. */
+    const closing = async (then, waitMs = 0) => {
+      await scene(soft, [P, P, E, E, E], 3 * LOOP, { running: true });
+      await soft.emit({ events: [laneEvent(2, lane('Recording'), LOOP)], anchor: anchorAt(LOOP + BAR), peaks: [wave(2, 0, 3, Math.floor(BAR / PEAK_FRAMES))] });
+      await soft.step(1);
+      await then();
+      if (waitMs) await settle(waitMs);
+      return wave3((await soft.step(1)).last);
+    };
+    const at = LOOP + BAR; // the take is committed where the clock stands
+    const commit = (info, extra = {}) => soft.emit({ events: [laneEvent(2, info, at)], anchor: anchorAt(at + 2000), peaks: [wave(2, LOOP, 3)], ...extra });
+    const waves = {
+      closed: await closing(() => commit(P)),
+      closedThenDubbed: await closing(async () => { await commit(P); await soft.emit({ events: [laneEvent(2, lane('Overdubbing', { length: LOOP }), at)] }); }),
+      stopped: await closing(() => commit(stopped(LOOP))),
+      stoppedThenPlayed: await closing(async () => { await commit(stopped(LOOP)); await soft.step(1); await commit(P); }),
+      stoppedAndPlayedInOneFrame: await closing(() => soft.emit({ events: [laneEvent(2, stopped(LOOP), at), laneEvent(2, P, at)], anchor: anchorAt(at + 2000), peaks: [wave(2, LOOP, 3)] })),
+      lateCatchUp: await closing(() => soft.emit({ catchUp: true, events: [laneEvent(2, P, at)], anchor: anchorAt(at + 3 * RATE), peaks: [wave(2, LOOP, 3)] })),
+      hiddenWhileItClosed: await closing(() => commit(P), 1300),
+      closedByAReset: await closing(() => soft.emit({ reset: true, settings: [], events: [transport(LOOP, true, 120), laneEvent(0, P), laneEvent(2, P, at)], anchor: anchorAt(at + 2000), peaks: [wave(0, LOOP), wave(2, LOOP, 3)] })),
+      stoppedMidWave: await closing(async () => { await commit(P); await soft.step(1); await soft.emit({ events: [laneEvent(2, stopped(LOOP))] }); await soft.step(1); await soft.emit({ events: [laneEvent(2, P)] }); }),
+      cleared: await closing(async () => { await commit(P); await soft.step(1); await soft.emit({ events: [laneEvent(2, E)] }); }),
+      reduced: await closing(async () => { await commit(P); await soft.step(1); await soft.p.emulateMedia({ reducedMotion: 'reduce' }); await settle(40); }),
+    };
+    await soft.p.emulateMedia({ reducedMotion: 'no-preference' });
+    console.log(JSON.stringify({ waves }));
+    const { closed, closedThenDubbed, ...none } = waves;
+    assert.ok(closed > 0.8 && closedThenDubbed > 0.8, `a take that closes into playing starts the wave at once (${closed}, overdubbed at once ${closedThenDubbed})`);
+    for (const [what, w] of Object.entries(none)) assert.equal(w, 0, `no close wave: ${what} (${w})`);
+    await soft.close();
+  });
+
+  await group('horizon-take', async () => {
+    // A take across two master loops, and an overdub's wake.
+    const wide = await tier(true);
+    // 0.7 into a two-loop take on lane 3, the clock parked, no peaks yet: the lane's road holds its grid alone.
+    const head = 1.4 * LOOP + 0.25 * BAR;
+    await scene(wide, [P, E, E, E, E], LOOP + head, { events: [laneEvent(2, lane('Recording'), LOOP)] });
+    await wide.step(3);
+    const u2 = (await wide.step(1)).last;
+    assert.ok(Math.abs(u2.state[4 * 2] - head / (2 * LOOP)) < 1e-3, `control: the take's head is ${head / (2 * LOOP)} of two loops (${u2.state.slice(8, 12)})`);
+    /** The bar lines' local contrast down lane 3's middle: at the bars of the take's span, and of the one loop's. */
+    const lines = (p, spanLoops, frac) => p.evaluate(([n, f]) => window.__glSpy.barLines(n, f), [spanLoops, frac]);
+    const onTake = await lines(wide.p, 2, head / (2 * LOOP));
+    const onLoop = await lines(wide.p, 1, (head / LOOP) % 1);
+    // One pulse of the take, `barsAgo` back from its head: where its ridge stands on the road.
+    const pulseBins = Math.floor(head / PEAK_FRAMES);
+    const pulse = (barsAgo) => {
+      const mid = (head - barsAgo * BAR) / PEAK_FRAMES;
+      const max = Array.from({ length: pulseBins }, (_, b) => (Math.abs(b - mid) < 12 ? 1 : 0));
+      return { lane: 2, start: 0, count: pulseBins, min: max.map((x) => -x), max };
+    };
+    const ridge = async (barsAgo) => {
+      await wide.emit({ peaks: [pulse(barsAgo)] });
+      await wide.step(2);
+      return wide.p.evaluate(() => window.__glSpy.crest());
+    };
+    // Four bars are a quarter of the two-loop span, and 21 ridges, so both pulses stand alike in their slices.
+    await wide.emit({ peaks: [pulse(-100)] }); // silence, whose ridges still lie on the road
+    await wide.step(2);
+    await wide.p.evaluate(() => window.__glSpy.keep());
+    const crests = [await ridge(1), await ridge(5)];
+    const apart = crests[1] - crests[0];
+    console.log(JSON.stringify({ onTake, onLoop, crests, apart }));
+    assert.ok(onTake.every((c) => c >= 60), `the take's lane draws its grid over the take's own span (bar lines' contrast ${onTake})`);
+    assert.ok(onLoop.every((c) => c < 60), `and not the master loop's (${onLoop})`);
+    assert.ok(Math.abs(apart - 0.25) < 0.01, `the contour stands on the grid's span: four bars of it lie ${apart.toFixed(4)} of it apart (want 0.25)`);
+    // An overdub: amber lies only where it has written. The clock stands still, so every picture shows the
+    // same stretch of the loop; what differs is how long ago the press came.
+    const amber = {};
+    for (const written of [0, 0.02, 0.2]) {
+      await scene(wide, [P, E, E, E, E], 3.3 * LOOP, { peaks: false });
+      const flat = Array.from({ length: Math.ceil(LOOP / PEAK_FRAMES) }, () => 0.8);
+      await wide.emit({ events: [laneEvent(0, lane('Overdubbing', { length: LOOP }), Math.round((3.3 - written) * LOOP))], peaks: [{ lane: 0, start: 0, count: flat.length, min: flat.map((x) => -x), max: flat }] });
+      await wide.step(3);
+      await settle(900);
+      await wide.step(3);
+      amber[written] = await wide.p.evaluate(() => window.__glSpy.wakeAmber());
+    }
+    console.log(JSON.stringify({ amber }));
+    assert.equal(amber[0], 0, `an overdub that has written nothing paints no amber behind the now line (${amber[0]} px)`);
+    assert.ok(amber[0.02] > 0 && amber[0.2] > amber[0.02] * 1.3, `its amber grows with what it has written (${amber[0.02]} px, then ${amber[0.2]})`);
+    const far = await wide.p.evaluate(() => window.__glSpy.ctx.canvas.width);
+    assert.equal(far, 1280, 'control: still the full tier');
+    await wide.close();
+  });
+
+  await group('horizon-reduced', async () => {
+    const wide = await tier(true);
+    // Reduced motion: no reflection and no far repeat, on either tier.
+    await scene(wide, [P, P, P, P, P], BAR);
+    const moving = (await wide.step(1)).last.instances;
+    await wide.p.emulateMedia({ reducedMotion: 'reduce' });
+    await settle(60);
+    const calm = (await wide.step(1)).last.instances;
+    await wide.close();
+    const softer = await tier(false);
+    await scene(softer, [P, P, P, P, P], BAR);
+    await softer.p.emulateMedia({ reducedMotion: 'reduce' });
+    await settle(60);
+    const calmSoft = (await softer.step(1)).last.instances;
+    await softer.close();
+    console.log(JSON.stringify({ instances: { moving, calm, calmSoft } }));
+    assert.deepEqual(moving, [420, 840], 'control: the full picture draws the reflections and the loop with its far repeat');
+    assert.deepEqual(calm, [420], 'reduced motion, full picture: the loop alone, no reflection and no far repeat');
+    assert.deepEqual(calmSoft, [420], 'reduced motion, software tier: the loop alone');
   });
 
   await group('keys', async () => {
