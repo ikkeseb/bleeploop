@@ -30,15 +30,25 @@ import {
  * under it. Beat and bar lines travel with the loop. The live input is the sun on the horizon.
  *
  * `horizon-gl.ts` draws the picture on a canvas of its own; this module blits it onto the stage canvas
- * and draws the lane pads over it (the numbers, lit in their lane's colour by what it sounds, the
- * selected one warm white). A first take, with no loop to roll on, writes its blades from the now line
- * away down the road.
+ * (on software GL through a small copy, taken every few frames) and draws the lane pads over it (the
+ * numbers, lit in their lane's colour by what it sounds, the selected one warm white). A first take, with
+ * no loop to roll on, writes its blades from the now line away down the road.
  */
 
 const DIGITS = ['1', '2', '3', '4', '5'];
 /** Where the horizon and the now line stand, of the stage's height. */
 const HORIZON = 0.31;
 const NOW = 0.76;
+/** Software GL: frames a picture stands. Its GL draw is many frames' script time, so it is spread over them. */
+const SOFT_FRAMES = 6;
+/** Frames timed before the verdict, and what the fastest of them must beat (ms of script). On a GPU a
+ * frame is well under 1 ms, on software GL tens to hundreds; the first frames carry the shader compile. */
+const JUDGED = 6;
+const SLOW_MS = 24;
+/** The verdict, once a page: `judged` frames left to time, the fastest so far, whether this is software GL. */
+let judged = JUDGED;
+let fastest = Infinity;
+let slow = false;
 
 function createHorizon(): ViewDraw {
   const A = ALPHAS;
@@ -47,6 +57,9 @@ function createHorizon(): ViewDraw {
   const row = new Uint8Array(COLUMNS * 2);
   let gl: HorizonGL | null = null;
   let tried = false;
+  // Software GL only: the last picture, and the frames it has stood.
+  let still: CanvasRenderingContext2D | null = null;
+  let stood = 0;
   /** The palette the tints were read from, as floats: play, dub, rec, dim, faint, cyan, engaged. */
   const rgb = new Float32Array(7 * 3);
   const PLAY = 0;
@@ -77,6 +90,7 @@ function createHorizon(): ViewDraw {
       tried = true;
       gl = createHorizonGL({ bg: pal.bg, cyan: pal.cyan, rec: pal.rec, warm: pal.engaged });
       if (!gl) console.warn('[stage] WebGL2 unavailable; HORIZON draws its lane pads alone');
+      else if (slow) gl.soften();
     }
     rgbInto(pal.play, rgb, PLAY);
     rgbInto(pal.dub, rgb, DUB);
@@ -94,7 +108,17 @@ function createHorizon(): ViewDraw {
     halfCss = half;
     const k = gl ? gl.scaleFor(s.dw, s.dh) : 1;
     const g = k * s.dpr;
-    gl?.resize({ w: Math.round(s.dw * k), h: Math.round(s.dh * k), hy: hy * g, drop: (now - hy) * g, half: half * g });
+    const pw = Math.round(s.dw * k);
+    const ph = Math.round(s.dh * k);
+    gl?.resize({ w: pw, h: ph, hy: hy * g, drop: (now - hy) * g, half: half * g });
+    still = null;
+    if (gl && slow) {
+      const copy = document.createElement('canvas');
+      copy.width = pw;
+      copy.height = ph;
+      still = copy.getContext('2d', { alpha: false });
+    }
+    stood = 0;
 
     // The pads sit just under the now line, over the message line, each as wide as its lane there.
     const top = now + clamp(0.045 * s.h, 24, 56);
@@ -149,7 +173,7 @@ function createHorizon(): ViewDraw {
   /** The frame's numbers into the uniform arrays. */
   function read(now: number): void {
     const master = looper.masterFramesValue();
-    const still = feed.reduced;
+    const calm = feed.reduced;
     for (let i = 0; i < LANES; i++) {
       const kind = feed.kind[i];
       const muted = mutedLook(i);
@@ -159,20 +183,20 @@ function createHorizon(): ViewDraw {
       u.tint[4 * i + 3] = muted ? 0.42 : kind === 'stop' ? 0.66 : kind === 'empty' ? 0.25 : feed.fading[i] ? 0.5 : 0.9;
       // What has just passed: amber while the lane overdubs, else the loop's own colour.
       put(u.wake, i, kind === 'dub' ? DUB : from);
-      u.wake[4 * i + 3] = still ? 0 : light.lit[i] * (0.3 + 0.7 * light.amp[i]);
+      u.wake[4 * i + 3] = calm ? 0 : light.lit[i] * (0.3 + 0.7 * light.amp[i]);
       // A take in flight with no loop under it runs on its own head.
       const first = kind === 'rec' && master <= 0;
       const head = first ? looper.recHeadFrac(i, stamp.span[i]) : 0;
       u.state[4 * i] = head < 0 ? 0 : head;
       u.state[4 * i + 1] = first ? 1 : 0;
-      u.state[4 * i + 2] = waiting ? (still ? 0.6 : kind === 'armed' ? 0.45 + 0.55 * decay(now, light.beatAt, 420) : 0.65 + 0.25 * Math.sin(now / 190)) : 0;
+      u.state[4 * i + 2] = waiting ? (calm ? 0.6 : kind === 'armed' ? 0.45 + 0.55 * decay(now, light.beatAt, 420) : 0.65 + 0.25 * Math.sin(now / 190)) : 0;
       u.state[4 * i + 3] = decay(now, feed.cueAt[i], 160);
     }
     u.frame[0] = light.phase;
     u.frame[1] = feed.selected;
-    u.frame[2] = still ? 0 : decay(now, light.beatAt, 260) * (light.beatBar ? 1 : 0.55);
+    u.frame[2] = calm ? 0 : decay(now, light.beatAt, 260) * (light.beatBar ? 1 : 0.55);
     u.frame[3] = light.dim;
-    u.input[0] = still ? 0 : Math.pow(light.inputGeo, 0.6);
+    u.input[0] = calm ? 0 : Math.pow(light.inputGeo, 0.6);
     u.input[1] = light.clip ? 1 : 0;
     u.input[2] = light.core;
     u.input[3] = feed.beatsPerLoop;
@@ -242,15 +266,33 @@ function createHorizon(): ViewDraw {
     }
   }
 
+  /** Time one of the first frames; the last of them settles whether this is software GL. */
+  function judge(s: Surface, ms: number): void {
+    if (ms < fastest) fastest = ms;
+    if (--judged > 0 || fastest < SLOW_MS) return;
+    slow = true;
+    gl?.soften();
+    layout(s);
+  }
+
   function draw(s: Surface, now: number): void {
     const c = s.ctx;
     const pal = s.pal;
     for (let i = 0; i < LANES; i++) if (laneChanged(stamp, i)) sample(i);
     read(now);
     c.globalAlpha = 1;
-    if (gl) {
+    if (gl && still) {
+      if (stood === 0) {
+        gl.draw(u);
+        still.drawImage(gl.canvas, 0, 0);
+      }
+      stood = (stood + 1) % SOFT_FRAMES;
+      c.drawImage(still.canvas, 0, 0, s.dw, s.dh);
+    } else if (gl) {
+      const t0 = judged > 0 ? performance.now() : 0;
       gl.draw(u);
       c.drawImage(gl.canvas, 0, 0, s.dw, s.dh);
+      if (judged > 0) judge(s, performance.now() - t0);
     } else {
       c.fillStyle = pal.bg;
       c.fillRect(0, 0, s.dw, s.dh);

@@ -9,6 +9,12 @@ import { LANES } from './stage-feed';
  * when its form changes, and the vertex shader places every blade from the loop phase. A frame hands the
  * GPU typed arrays and integers only, so nothing here allocates in the steady state (invariant 6).
  *
+ * Where the browser draws WebGL in software, the stage canvas reads every picture back and waits for it:
+ * over 100 ms a frame at 1920x1080. There the picture is `soft`: the same passes at a fraction of the size
+ * and without the reflections, and the look draws it only every few frames. `horizon.ts` decides it by
+ * time, since no browser says it: SwiftShader passes `failIfMajorPerformanceCaveat`, and a Firefox that
+ * resists fingerprinting names no renderer.
+ *
  * It holds to what a browser that resists fingerprinting grants (224 fragment uniform vectors, 8
  * varyings, 8 texture units, 2048 px a side): a side of the picture never passes `MAX_SIDE`.
  */
@@ -22,6 +28,8 @@ export const COLUMNS = SLATS * SUB;
 /** Times the loop repeats down the road, so it runs into the horizon with no seam. */
 const COPIES = 2;
 const MAX_SIDE = 2048;
+/** The same on software GL. */
+const SOFT_SIDE = 480;
 /** World z of the loop's far end: the now line is at z = 1, the camera at z = 0. */
 export const Z_FAR = 8.5;
 /** The share of the loop that has passed the now line and still shows, between it and the camera. */
@@ -132,7 +140,9 @@ void main() {
     float slit = step(0.5, fract(pow(low, 1.6) * 11.0));
     float cut = mix(1.0, slit, smoothstep(0.38, 0.5, low));
     vec3 face = mix(sun * 1.05 + vec3(0.16), sun * vec3(0.35, 0.5, 0.95), low);
-    c = mix(c, face, disc * cut * uInput.z * (0.34 + 0.66 * level) * uFrame.w);
+    // On an empty looper the resting sun is a faint disc, near the floor; with a loop it rests brighter.
+    float rest = mix(0.08, 0.34, uGrid.z);
+    c = mix(c, face, disc * cut * uInput.z * mix(rest, 1.0, level) * uFrame.w);
     // Its light on the air.
     float halo = exp(-max(dist - R, 0.0) / (uCam.y * (0.035 + 0.1 * level)));
     c += sun * halo * (1.0 - disc) * (0.035 + 0.3 * level) * uInput.z * uFrame.w;
@@ -366,6 +376,8 @@ interface Program {
 
 export interface HorizonGL {
   readonly canvas: HTMLCanvasElement;
+  /** From here on the cheap picture (`soft` above); the look lays out again after it. */
+  soften(): void;
   /** Size the picture for a stage of `dw` x `dh` device px; returns its camera. */
   resize(cam: Camera): void;
   /** The scale from device px to the picture's own px. */
@@ -429,6 +441,7 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
   let wide: Target;
   let widePing: Target;
   let sized = false;
+  let soft = false;
   let lost = false;
   let broken = false;
   let width = 1;
@@ -582,7 +595,10 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
 
   return {
     canvas,
-    scaleFor: (dw, dh) => Math.min(1, MAX_SIDE / Math.max(dw, dh)),
+    soften() {
+      soft = true;
+    },
+    scaleFor: (dw, dh) => Math.min(1, (soft ? SOFT_SIDE : MAX_SIDE) / Math.max(dw, dh)),
     resize(cam) {
       width = cam.w;
       height = cam.h;
@@ -637,11 +653,13 @@ export function createHorizonGL(colours: HorizonColours): HorizonGL | null {
       gl.uniform4fv(U['blade.uState'], u.state);
       gl.uniform3fv(U['blade.uBg'], bg);
       // The reflections, blended on the road, then the blades themselves under a depth test.
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.uniform1f(U['blade.uMirror'], -1);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (SUB + 1) * 2, LANES * SLATS);
-      gl.disable(gl.BLEND);
+      if (!soft) {
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.uniform1f(U['blade.uMirror'], -1);
+        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (SUB + 1) * 2, LANES * SLATS);
+        gl.disable(gl.BLEND);
+      }
       gl.enable(gl.DEPTH_TEST);
       gl.clear(gl.DEPTH_BUFFER_BIT);
       gl.uniform1f(U['blade.uMirror'], 1);
