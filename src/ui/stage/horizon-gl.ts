@@ -186,14 +186,15 @@ void main() {
     float band = (ahead - shut.x) * (ahead > shut.x ? 60.0 : 14.0); // a sharp front, a soft tail
     c += (tint.rgb * 0.8 + 0.2) * exp(-abs(band)) * shut.y * inside * road * 0.5;
     // Beats of the loop travel the road toward the now line; a bar's first is brighter. With no loop
-    // yet the road is quiet.
-    // A lane with a take in flight has the take's own span on it, as its ridges do.
+    // yet the road is quiet. A lane with a take in flight has the take's own span on it, travelling as its
+    // ridges do: away from the now line, beat k of the span st.x - k / beats ahead.
     if (uGrid.z > 0.5 && uInput.w > 0.5) {
       float beats = uInput.w * max(st.y, 1.0);
       float at = st.y > 0.5 ? st.x : uFrame.x;
-      float beat = (ahead + at) * beats;
+      float way = st.y > 0.5 ? -1.0 : 1.0; // the span's positions per loop ahead
+      float beat = (at + way * ahead) * beats;
       float k = floor(beat + 0.5);
-      float dz = (k / beats - at - ahead) * (uCam2.y - 1.0) / (1.0 - uCam2.z);
+      float dz = (way * (k / beats - at) - ahead) * (uCam2.y - 1.0) / (1.0 - uCam2.z);
       float dpx = dz * uCam.w / (z * z);
       bool bar = mod(k + 0.5, uGrid.x) < 1.0;
       float soft = 1.0 - smoothstep(2.0, uCam2.y, z);

@@ -87,12 +87,15 @@
  * - horizon-pace, -context, -close, -take, -reduced: HORIZON's road against the looper, its frame run by hand
  *   and read where it goes to the GPU. On the software tier a picture stands 8 frames in plain playback and
  *   under a take's streaming peaks, and is drawn on the next frame after a selection, mute, stop, play, fade, arm,
- *   take start, RETAKE pass, take close, clear, refused press or reduced-motion change. A lost GL context (both tiers), before
+ *   take start, RETAKE pass, take close, clear, refused press or reduced-motion change; a selection reaches every
+ *   pass and moves the road's two bright edges. A lost GL context (both tiers), before
  *   and after its event, shows the plain ground with the lane pads following the looper, and the road returns
  *   with the restore; a first build and a restore whose shaders fail leave the same and no GL object. The
  *   close wave runs for a take closed into playing and for nothing else (STOPPED, a resume, a late catch-up,
- *   a window away while it closed, a reset, a stop or clear mid-wave, reduced motion). A take 1.4 loops in has its bar lines and its
- *   contour on one span; an overdub's amber reaches back as far as it has written; reduced motion draws no
+ *   a window away while it closed, a reset, a stop or clear mid-wave, reduced motion), each read off a picture
+ *   drawn after the change. A take 1.4 loops in has its bar lines and its contour on one span; in a take of one
+ *   loop and of two, a downbeat's ridge and its bar line stand together and move down the road as the take
+ *   advances; an overdub's amber reaches back as far as it has written; reduced motion draws no
  *   reflection and no far repeat.
  *
  * HORIZON draws in WebGL, which is software GL here (`verify/harness/probe.ts`), so what the other groups hold
@@ -313,17 +316,20 @@ function glSpy({ full, failShaders }) {
     if (loc) names.set(loc, name);
     return loc;
   };
-  let at = {};
+  let at = { frames: [] };
   const uniform4fv = proto.uniform4fv;
   proto.uniform4fv = function (loc, v) {
     const name = loc && names.get(loc);
     if (name === 'uInput') {
-      // Only the ground's pass takes the input: one picture begins.
-      at = { instances: [] };
+      // Only the ground's pass takes the input: one picture begins. Its `uFrame` went up just before.
+      at = { instances: [], frames: [at.frames.pop()] };
       S.made++;
       S.last = at;
     }
-    if (name && at) at[name[1].toLowerCase() + name.slice(2)] = Array.from(v);
+    // Every pass takes the frame's numbers, so they are kept per pass: the ground's, which draws the road's
+    // edges, then the blades' and the final's.
+    if (name === 'uFrame') at.frames.push(Array.from(v));
+    else if (name) at[name[1].toLowerCase() + name.slice(2)] = Array.from(v);
     return uniform4fv.call(this, loc, v);
   };
   const drawArraysInstanced = proto.drawArraysInstanced;
@@ -411,19 +417,46 @@ function glSpy({ full, failShaders }) {
     const p = 4 * (Math.round(y) * g.w + Math.round(x));
     return g.data[p] + g.data[p + 1] + g.data[p + 2];
   };
-  /** Local contrast (channel sum) of lane 3's bar lines, the four nearest, over a span of `loops` 8-bar loops with `frac` of it played. */
+  /** The local contrast (channel sum) of a line across lane 3's middle at picture row `y`. */
+  const lineAt = (g, y) => {
+    const around = (luma(g, g.w / 2 + 10, y - 5) + luma(g, g.w / 2 + 10, y + 5)) / 2;
+    return Math.round(luma(g, g.w / 2 + 10, y) - around);
+  };
+  /** Contrast of lane 3's bar lines under a take `frac` into a span of `loops` 8-bar loops: the four nearest
+   * behind its head, where the bar at `p` of the span stands `frac - p` of it down the road. */
   S.barLines = (loops, frac) => {
     const g = geom();
     const bars = 8 * loops;
     const out = [];
-    for (let k = Math.ceil(frac * bars + 0.35); out.length < 4; k++) {
-      const y = g.hy + g.drop / zOf(k / bars - frac);
-      let line = 0;
-      for (let d = -1; d <= 1; d++) line = Math.max(line, luma(g, g.w / 2 + 10, y + d));
-      const around = (luma(g, g.w / 2 + 10, y - 5) + luma(g, g.w / 2 + 10, y + 5)) / 2;
-      out.push(Math.round(line - around));
+    for (let k = Math.floor(frac * bars - 0.35); out.length < 4; k--) {
+      const y = g.hy + g.drop / zOf(frac - k / bars);
+      out.push(Math.max(lineAt(g, y - 1), lineAt(g, y), lineAt(g, y + 1)));
     }
     return out;
+  };
+  /** The strongest line on lane 3 from `from` to `to` spans ahead of the now line: where, and its contrast. */
+  S.strongestLine = (from, to) => {
+    const g = geom();
+    let best = { ahead: 0, contrast: -Infinity };
+    const bottom = Math.floor(g.hy + g.drop / zOf(from));
+    for (let y = Math.ceil(g.hy + g.drop / zOf(to)); y <= bottom; y++) {
+      const contrast = lineAt(g, y);
+      const z = g.drop / (y + 0.5 - g.hy);
+      if (contrast > best.contrast) best = { ahead: +(((z - 1) * (1 - WAKE)) / (Z_FAR - 1)).toFixed(4), contrast };
+    }
+    return best;
+  };
+  /** The two of the road's six lane edges that are brightest a little up the road from the now line. */
+  S.edges = () => {
+    const g = geom();
+    const z = 1.3;
+    const lit = Array.from({ length: 6 }, (_, i) => {
+      const x = g.w / 2 + ((-1 + i * 0.4) * g.half) / z;
+      let max = 0;
+      for (let dx = -3; dx <= 3; dx++) max = Math.max(max, luma(g, x + dx, g.hy + g.drop / z));
+      return [max, i];
+    });
+    return lit.sort((a, b) => b[0] - a[0]).slice(0, 2).map((e) => e[1]).sort();
   };
   /** The stage as it is, for `crest` to compare with. */
   S.keep = () => {
@@ -1105,7 +1138,8 @@ await probe(async ({ browser, open }) => {
       assert.ok(first.warm > 200 && fourth.warm > 200, 'the selected lane carries a warm-white mark');
       // The ring looks (orbit, ember) mark the selection with a circle round the centre: it moves inward, not down.
       if (v.id === 'orbit' || v.id === 'ember') assert.ok(fourth.warmDist < first.warmDist - 20, `${v.id}: the selection circle moves inward for lane 4 (${first.warmDist} to ${fourth.warmDist} px)`);
-      // HORIZON's lanes stand side by side, so its mark moves to the right.
+      // HORIZON's lanes stand side by side, so its mark moves to the right. This reads the pads' mark (the
+      // census's warm white is theirs); the road's selected edges are `horizon-pace`'s and `horizon-context`'s.
       else if (v.id === 'horizon') assert.ok(fourth.warmX > first.warmX + 80, `horizon: the selection mark moves right for lane 4 (${first.warmX} to ${fourth.warmX} px)`);
       else assert.ok(fourth.warmY > first.warmY + 40, `${v.id}: the selection mark moves down for lane 4 (${first.warmY} to ${fourth.warmY} px)`);
     });
@@ -2136,7 +2170,11 @@ await probe(async ({ browser, open }) => {
       return r.last;
     };
     const tintOf = (pic, i) => pic.tint.slice(4 * i, 4 * i + 4).map((x) => Math.round(x * 100) / 100);
-    await next('selection', () => soft.emit({ events: [{ Selected: { frame: 0, lane: 3 } }] }), (u) => u.frame[1] === 3);
+    const selects = (u, i) => u.frames.length === 3 && u.frames.every((f) => f[1] === i);
+    const edges = (t) => t.p.evaluate(() => window.__glSpy.edges());
+    assert.deepEqual(await edges(soft), [0, 1], "control: lane 1's two road edges are the bright ones");
+    await next('selection', () => soft.emit({ events: [{ Selected: { frame: 0, lane: 3 } }] }), (u) => selects(u, 3));
+    assert.deepEqual(await edges(soft), [3, 4], "selection: the road's bright edges are lane 4's on that frame");
     const unmuted = tintOf((await soft.step(8)).last, 1);
     await next('mute', () => soft.p.evaluate(() => window.__lf.looper.setMute(1, true)), (u) => String(tintOf(u, 1)) !== String(unmuted));
     await soft.p.evaluate(() => window.__lf.looper.setMute(1, false));
@@ -2193,7 +2231,8 @@ await probe(async ({ browser, open }) => {
       }
       assert.ok(after.warmX > lost.warmX + 80, `${name}, context lost: the pads follow the selection (${lost.warmX} to ${after.warmX} px)`);
       assert.ok(back.other > 5000, `${name}: the road is back after the restore (${back.other} px)`);
-      assert.equal(held.frame[1], 3, `${name}: the restored road shows the selection made meanwhile`);
+      assert.ok(held.frames.every((f) => f[1] === 3), `${name}: every pass of the restored road takes the selection made meanwhile (${held.frames.map((f) => f[1])})`);
+      assert.deepEqual(await t.p.evaluate(() => window.__glSpy.edges()), [3, 4], `${name}: the restored road's bright edges are that lane's`);
       await t.emit({ events: [laneEvent(1, P)] });
     }
     // The restore's shaders do not build: the fallback stays, and nothing is left behind.
@@ -2223,70 +2262,114 @@ await probe(async ({ browser, open }) => {
     const soft = await tier(false);
     // The close wave: only a take that closed into playing, when it closed.
     const wave3 = (u) => u.close[4 * 2 + 1];
-    /** Lane 3 a bar into its take, the clock running; what `then` does with it, then one frame. */
-    const closing = async (then, waitMs = 0) => {
+    /** Run one frame; it must draw, so what is read is never the picture before the change. */
+    const drawn = async (what) => {
+      await settle(40);
+      const r = await soft.step(1);
+      assert.equal(r.made, 1, `${what}: the road draws again on this frame`);
+      return r.last;
+    };
+    /** Lane 3 a bar into its take, the clock running; what `then` does with it, then the picture of that. */
+    const closing = async (what, then, waitMs = 0) => {
       await scene(soft, [P, P, E, E, E], 3 * LOOP, { running: true });
       await soft.emit({ events: [laneEvent(2, lane('Recording'), LOOP)], anchor: anchorAt(LOOP + BAR), peaks: [wave(2, 0, 3, Math.floor(BAR / PEAK_FRAMES))] });
-      await soft.step(1);
+      const take = await drawn(`${what}, control: the take`);
+      assert.ok(take.state[4 * 2 + 1] > 0, `${what}, control: lane 3's take is on the road`);
       await then();
       if (waitMs) await settle(waitMs);
-      return wave3((await soft.step(1)).last);
+      const u = await drawn(what);
+      return { wave: wave3(u), take: u.state[4 * 2 + 1], tint: Math.round(u.tint[4 * 2 + 3] * 100) / 100 };
     };
     const at = LOOP + BAR; // the take is committed where the clock stands
     const commit = (info, extra = {}) => soft.emit({ events: [laneEvent(2, info, at)], anchor: anchorAt(at + 2000), peaks: [wave(2, LOOP, 3)], ...extra });
-    const waves = {
-      closed: await closing(() => commit(P)),
-      closedThenDubbed: await closing(async () => { await commit(P); await soft.emit({ events: [laneEvent(2, lane('Overdubbing', { length: LOOP }), at)] }); }),
-      stopped: await closing(() => commit(stopped(LOOP))),
-      stoppedThenPlayed: await closing(async () => { await commit(stopped(LOOP)); await soft.step(1); await commit(P); }),
-      stoppedAndPlayedInOneFrame: await closing(() => soft.emit({ events: [laneEvent(2, stopped(LOOP), at), laneEvent(2, P, at)], anchor: anchorAt(at + 2000), peaks: [wave(2, LOOP, 3)] })),
-      lateCatchUp: await closing(() => soft.emit({ catchUp: true, events: [laneEvent(2, P, at)], anchor: anchorAt(at + 3 * RATE), peaks: [wave(2, LOOP, 3)] })),
-      hiddenWhileItClosed: await closing(() => commit(P), 1300),
-      closedByAReset: await closing(() => soft.emit({ reset: true, settings: [], events: [transport(LOOP, true, 120), laneEvent(0, P), laneEvent(2, P, at)], anchor: anchorAt(at + 2000), peaks: [wave(0, LOOP), wave(2, LOOP, 3)] })),
-      stoppedMidWave: await closing(async () => { await commit(P); await soft.step(1); await soft.emit({ events: [laneEvent(2, stopped(LOOP))] }); await soft.step(1); await soft.emit({ events: [laneEvent(2, P)] }); }),
-      cleared: await closing(async () => { await commit(P); await soft.step(1); await soft.emit({ events: [laneEvent(2, E)] }); }),
-      reduced: await closing(async () => { await commit(P); await soft.step(1); await soft.p.emulateMedia({ reducedMotion: 'reduce' }); await settle(40); }),
+    /** The commit into playing with its wave seen running: what a case then cuts short. */
+    const waving = async (what) => {
+      await commit(P);
+      const w = wave3(await drawn(`${what}, control: the commit`));
+      assert.ok(w > 0.8, `${what}, control: the wave runs before it (${w})`);
+    };
+    const read = {
+      closed: await closing('closed', () => commit(P)),
+      closedThenDubbed: await closing('closed then dubbed', async () => { await commit(P); await soft.emit({ events: [laneEvent(2, lane('Overdubbing', { length: LOOP }), at)] }); }),
+      stopped: await closing('stopped', () => commit(stopped(LOOP))),
+      stoppedThenPlayed: await closing('stopped then played', async () => { await commit(stopped(LOOP)); await drawn('stopped then played: the stop'); await commit(P); }),
+      stoppedAndPlayedInOneFrame: await closing('stopped and played in one frame', () => soft.emit({ events: [laneEvent(2, stopped(LOOP), at), laneEvent(2, P, at)], anchor: anchorAt(at + 2000), peaks: [wave(2, LOOP, 3)] })),
+      lateCatchUp: await closing('late catch-up', () => soft.emit({ catchUp: true, events: [laneEvent(2, P, at)], anchor: anchorAt(at + 3 * RATE), peaks: [wave(2, LOOP, 3)] })),
+      hiddenWhileItClosed: await closing('hidden while it closed', () => commit(P), 1300),
+      closedByAReset: await closing('closed by a reset', () => soft.emit({ reset: true, settings: [], events: [transport(LOOP, true, 120), laneEvent(0, P), laneEvent(2, P, at)], anchor: anchorAt(at + 2000), peaks: [wave(0, LOOP), wave(2, LOOP, 3)] })),
+      stoppedMidWave: await closing('stop mid-wave', async () => { await waving('stop mid-wave'); await soft.emit({ events: [laneEvent(2, stopped(LOOP))] }); await drawn('stop mid-wave: the stop'); await soft.emit({ events: [laneEvent(2, P)] }); }),
+      cleared: await closing('cleared', async () => { await waving('cleared'); await soft.emit({ events: [laneEvent(2, E)] }); }),
+      reduced: await closing('reduced motion', async () => { await waving('reduced motion'); await soft.p.emulateMedia({ reducedMotion: 'reduce' }); }),
     };
     await soft.p.emulateMedia({ reducedMotion: 'no-preference' });
-    console.log(JSON.stringify({ waves }));
-    const { closed, closedThenDubbed, ...none } = waves;
-    assert.ok(closed > 0.8 && closedThenDubbed > 0.8, `a take that closes into playing starts the wave at once (${closed}, overdubbed at once ${closedThenDubbed})`);
-    for (const [what, w] of Object.entries(none)) assert.equal(w, 0, `no close wave: ${what} (${w})`);
+    console.log(JSON.stringify({ read }));
+    // Each picture shows the lane's end state (its brightness: playing, stopped or empty), no longer a take.
+    const ends = { stopped: 0.66, cleared: 0.25 };
+    for (const [what, r] of Object.entries(read)) assert.deepEqual([r.take, r.tint], [0, ends[what] ?? 0.9], `${what}: the picture read shows the lane as it ends`);
+    const { closed, closedThenDubbed, ...none } = read;
+    assert.ok(closed.wave > 0.8 && closedThenDubbed.wave > 0.8, `a take that closes into playing starts the wave at once (${closed.wave}, overdubbed at once ${closedThenDubbed.wave})`);
+    for (const [what, r] of Object.entries(none)) assert.equal(r.wave, 0, `no close wave: ${what} (${r.wave})`);
     await soft.close();
   });
 
   await group('horizon-take', async () => {
     // A take across two master loops, and an overdub's wake.
     const wide = await tier(true);
-    // 0.7 into a two-loop take on lane 3, the clock parked, no peaks yet: the lane's road holds its grid alone.
-    const head = 1.4 * LOOP + 0.25 * BAR;
-    await scene(wide, [P, E, E, E, E], LOOP + head, { events: [laneEvent(2, lane('Recording'), LOOP)] });
-    await wide.step(3);
-    const u2 = (await wide.step(1)).last;
-    assert.ok(Math.abs(u2.state[4 * 2] - head / (2 * LOOP)) < 1e-3, `control: the take's head is ${head / (2 * LOOP)} of two loops (${u2.state.slice(8, 12)})`);
+    /** A take on lane 3 since one loop in, `into` frames ago, the clock parked. */
+    const taking = async (into) => {
+      await wide.emit({ events: [laneEvent(2, E)] });
+      await scene(wide, [P, E, E, E, E], LOOP + into, { events: [laneEvent(2, lane('Recording'), LOOP)] });
+      await wide.step(3);
+    };
     /** The bar lines' local contrast down lane 3's middle: at the bars of the take's span, and of the one loop's. */
     const lines = (p, spanLoops, frac) => p.evaluate(([n, f]) => window.__glSpy.barLines(n, f), [spanLoops, frac]);
+    // A downbeat of the take stays on its own bar line as the take advances, over one loop and over two: where
+    // the line stands is read off the grid alone, where the ridge stands off a pulse recorded on that downbeat.
+    // Head and downbeat in bars: the head stands a quarter into its bar, so a line placed the other way round
+    // stands half a bar off, and each downbeat is the middle of a ridge.
+    const downbeats = [[1, 1, 2.25], [1, 1, 3.25], [2, 6, 8.25], [2, 6, 10.25]].map(([loops, bar, headBars]) => ({ loops, bar, headBars, want: (headBars - bar) / (8 * loops) }));
+    // Every line is read first, the span cases' below too: no peaks of lane 3 yet, so its road holds the grid alone.
+    for (const d of downbeats) {
+      await taking(d.headBars * BAR);
+      const near = 0.5 / (8 * d.loops);
+      d.line = await wide.p.evaluate(([a, b]) => window.__glSpy.strongestLine(a, b), [d.want - near, d.want + near]);
+    }
+    const head = 1.4 * LOOP + 0.25 * BAR;
+    await taking(head);
+    const u2 = (await wide.step(1)).last;
+    assert.ok(Math.abs(u2.state[4 * 2] - head / (2 * LOOP)) < 1e-3, `control: the take's head is ${head / (2 * LOOP)} of two loops (${u2.state.slice(8, 12)})`);
     const onTake = await lines(wide.p, 2, head / (2 * LOOP));
     const onLoop = await lines(wide.p, 1, (head / LOOP) % 1);
-    // One pulse of the take, `barsAgo` back from its head: where its ridge stands on the road.
-    const pulseBins = Math.floor(head / PEAK_FRAMES);
-    const pulse = (barsAgo) => {
-      const mid = (head - barsAgo * BAR) / PEAK_FRAMES;
-      const max = Array.from({ length: pulseBins }, (_, b) => (Math.abs(b - mid) < 12 ? 1 : 0));
-      return { lane: 2, start: 0, count: pulseBins, min: max.map((x) => -x), max };
-    };
-    const ridge = async (barsAgo) => {
-      await wide.emit({ peaks: [pulse(barsAgo)] });
+    /** Where the ridge of one pulse stands on the road: a pulse around `at` frames into a take `into` frames
+     * long, `half` bins to each side. */
+    const ridge = async (into, at, half = 12) => {
+      const take = (mid) => {
+        const max = Array.from({ length: Math.floor(into / PEAK_FRAMES) }, (_, b) => (Math.abs(b - mid / PEAK_FRAMES) < half ? 1 : 0));
+        return { lane: 2, start: 0, count: max.length, min: max.map((x) => -x), max };
+      };
+      await wide.emit({ peaks: [take(-100 * PEAK_FRAMES)] }); // silence, whose ridges still lie on the road
+      await wide.step(2);
+      await wide.p.evaluate(() => window.__glSpy.keep());
+      await wide.emit({ peaks: [take(at)] });
       await wide.step(2);
       return wide.p.evaluate(() => window.__glSpy.crest());
     };
+    // Shortest take first: a lane's peaks only grow.
+    for (const d of downbeats) {
+      await taking(d.headBars * BAR);
+      d.ridge = await ridge(d.headBars * BAR, d.bar * BAR, 8);
+    }
+    await taking(head);
     // Four bars are a quarter of the two-loop span, and 21 ridges, so both pulses stand alike in their slices.
-    await wide.emit({ peaks: [pulse(-100)] }); // silence, whose ridges still lie on the road
-    await wide.step(2);
-    await wide.p.evaluate(() => window.__glSpy.keep());
-    const crests = [await ridge(1), await ridge(5)];
+    const crests = [await ridge(head, head - BAR), await ridge(head, head - 5 * BAR)];
     const apart = crests[1] - crests[0];
-    console.log(JSON.stringify({ onTake, onLoop, crests, apart }));
+    console.log(JSON.stringify({ downbeats, onTake, onLoop, crests, apart }));
+    for (const d of downbeats) {
+      const what = `${d.loops}-loop take ${d.headBars} bars in`;
+      assert.ok(d.line.contrast >= 60 && Math.abs(d.line.ahead - d.ridge) < 0.012, `${what}: the downbeat's ridge stands on a bar line (ridge ${d.ridge}, line ${d.line.ahead}, contrast ${d.line.contrast}, want ${d.want.toFixed(4)})`);
+      assert.ok(Math.abs(d.ridge - d.want) < 0.012, `${what}: and as far down the road as the take has come since (${d.ridge}, want ${d.want.toFixed(4)})`);
+    }
+    for (const [early, late] of [downbeats.slice(0, 2), downbeats.slice(2)]) assert.ok(late.line.ahead > early.line.ahead + 0.08, `${early.loops}-loop take: the bar line moves away with its ridge (${early.line.ahead} to ${late.line.ahead})`);
     assert.ok(onTake.every((c) => c >= 60), `the take's lane draws its grid over the take's own span (bar lines' contrast ${onTake})`);
     assert.ok(onLoop.every((c) => c < 60), `and not the master loop's (${onLoop})`);
     assert.ok(Math.abs(apart - 0.25) < 0.01, `the contour stands on the grid's span: four bars of it lie ${apart.toFixed(4)} of it apart (want 0.25)`);
