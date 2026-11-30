@@ -151,6 +151,18 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   it after the held edits ahead, so a held removal ahead shifts a target past 0 by one (translate in the UI,
   or index against the chain to come). Next check: a chain-ui case per edge on the engine step's fake.
 
+- **HORIZON's ridges against the grid, and what its probe cannot see** (left at its third review).
+  Known limit: a lane's span is 84 ridges (`stage/horizon-gl.ts` `SLATS`), so a downbeat on the seam between
+  two stands half a ridge (0.6 % of the span) to each side of its bar line, in a take as in a loop. Measured
+  on the full tier off a pulse on such a seam: crests 0.005 and 0.007 of the span off the line.
+  Probe gaps (`verify/probes/stage-view.mjs`): `horizon-close` counts a picture from a uniform upload, so a
+  software-tier picture drawn but not copied to the stage passes it, and the spy keeps the blades' `uClose`
+  over the ground's, so a missing ground wave passes; it asserts neither that the wave is gone on the STOPPED
+  frame between, nor that `closedThenDubbed` reaches the overdub; `horizon-take`'s downbeats are ridge
+  centres on the full tier, parked. Next check: plant each defect and read the stage's own pixels after the
+  step, on both tiers; an off-centre downbeat needs a reader that separates two crests (`crest` averages
+  them with the light on the road under them).
+
 - A reset that asks for the kept meter (`engine-store.ts` `meterAsked`) guards only its own frame: a
   later Transport that lands before the asked `SetMeter` applies writes the engine's 4/4 to `lf.meter`
   until that `SetMeter`'s own Transport writes the kept meter back. It is lost for good when the
