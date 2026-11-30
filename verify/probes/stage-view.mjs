@@ -554,6 +554,7 @@ await probe(async ({ browser, open }) => {
     const headCol = new Uint16Array(c.width); // the now line's pixels per column: a bright, unsaturated pixel
     let dist = 0;
     let height = 0;
+    let across = 0;
     for (let p = 0; p < d.length; p += 4) {
       const r = d[p], g = d[p + 1], b = d[p + 2];
       if (Math.max(r, g, b) < 40) continue;
@@ -569,6 +570,7 @@ await probe(async ({ browser, open }) => {
         const x = (p / 4) % c.width, y = Math.floor(p / 4 / c.width);
         dist += Math.hypot(x - ax, y - ay);
         height += y;
+        across += x;
       } else if (Math.abs(r - g) < 14 && Math.abs(g - b) < 18) {
         out.grey++;
         if (g > 85) out.bright++;
@@ -585,7 +587,7 @@ await probe(async ({ browser, open }) => {
       if (headCol[x] > headCol[nowCol]) nowCol = x;
     });
     for (const n of dubCol) if (n >= 4) dubCols++;
-    return { ...out, nowCol: Math.round(nowCol / scale), dubMin: Math.round(dubMin / scale), dubMax: Math.round(dubMax / scale), dubCols: Math.round(dubCols / scale), warmDist: Math.round(dist / Math.max(1, out.warm) / scale), warmY: Math.round(height / Math.max(1, out.warm) / scale) };
+    return { ...out, nowCol: Math.round(nowCol / scale), dubMin: Math.round(dubMin / scale), dubMax: Math.round(dubMax / scale), dubCols: Math.round(dubCols / scale), warmDist: Math.round(dist / Math.max(1, out.warm) / scale), warmY: Math.round(height / Math.max(1, out.warm) / scale), warmX: Math.round(across / Math.max(1, out.warm) / scale) };
   });
   /** Wait until no lane's slow light can move a pixel any more, and return the shown phase. `light.slow`
    * is a 400 ms follower Strata rounds into a ribbon's height (`rowH * (0.84 + 0.16 * slow)`): a stopped
@@ -886,10 +888,12 @@ await probe(async ({ browser, open }) => {
       await emit({ events: [{ Selected: { frame: 0, lane: 3 } }] });
       await settle(150);
       const fourth = await census();
-      console.log(JSON.stringify({ view: v.id, selection: { first: [first.warm, first.warmDist, first.warmY], fourth: [fourth.warm, fourth.warmDist, fourth.warmY] } }));
+      console.log(JSON.stringify({ view: v.id, selection: { first: [first.warm, first.warmDist, first.warmY, first.warmX], fourth: [fourth.warm, fourth.warmDist, fourth.warmY, fourth.warmX] } }));
       assert.ok(first.warm > 200 && fourth.warm > 200, 'the selected lane carries a warm-white mark');
       // The ring looks (orbit, ember) mark the selection with a circle round the centre: it moves inward, not down.
       if (v.id === 'orbit' || v.id === 'ember') assert.ok(fourth.warmDist < first.warmDist - 20, `${v.id}: the selection circle moves inward for lane 4 (${first.warmDist} to ${fourth.warmDist} px)`);
+      // HORIZON's lanes stand side by side, so its mark moves to the right.
+      else if (v.id === 'horizon') assert.ok(fourth.warmX > first.warmX + 80, `horizon: the selection mark moves right for lane 4 (${first.warmX} to ${fourth.warmX} px)`);
       else assert.ok(fourth.warmY > first.warmY + 40, `${v.id}: the selection mark moves down for lane 4 (${first.warmY} to ${fourth.warmY} px)`);
     });
   }
