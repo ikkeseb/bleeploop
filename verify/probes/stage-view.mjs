@@ -2139,6 +2139,16 @@ await probe(async ({ browser, open }) => {
     const step = (n = 1) => p.evaluate((k) => window.__glSpy.step(k), n);
     return { p, step, emit: (f) => emitOn(p, f), close: () => p.close() };
   };
+  /** Reduced motion on, and told to the page: the stage listens for the change, which a busy machine brings late.
+   * This listener is the younger, so the stage has heard it when this one has. */
+  const reduceMotion = async (p) => {
+    await p.evaluate(() => {
+      const m = (window.__reduced = matchMedia('(prefers-reduced-motion: reduce)'));
+      window.__reducedSeen = m.matches ? null : new Promise((r) => m.addEventListener('change', r, { once: true }));
+    });
+    await p.emulateMedia({ reducedMotion: 'reduce' });
+    await p.evaluate(async () => { await window.__reducedSeen; });
+  };
   /** The lanes of `infos`, each with a loop's peaks, the clock parked or running `at` frames in. */
   const scene = (t, infos, at, { running = false, events = [], peaks = true } = {}) => t.emit({
     events: [transport(LOOP, true, 120), ...infos.map((x, i) => laneEvent(i, x)), ...events],
@@ -2196,7 +2206,7 @@ await probe(async ({ browser, open }) => {
     await next('take closes', () => soft.emit({ events: [laneEvent(2, P, 3 * LOOP)], anchor: parkedAt(3 * LOOP), peaks: [wave(2, LOOP, 3)] }), (u) => u.state[4 * 2 + 1] === 0);
     await next('cleared', () => soft.emit({ events: [laneEvent(2, E)] }), (u) => tintOf(u, 2)[3] === 0.25);
     await next('a refused press', () => soft.emit({ events: [{ Refused: { frame: 0, lane: 4, reason: 'Empty' } }] }), (u) => u.state[4 * 4 + 3] > 0);
-    await next('reduced motion', () => soft.p.emulateMedia({ reducedMotion: 'reduce' }), (u) => u.wake[3] === 0);
+    await next('reduced motion', () => reduceMotion(soft.p), (u) => u.wake[3] === 0);
     await soft.close();
   });
 
@@ -2299,7 +2309,7 @@ await probe(async ({ browser, open }) => {
       closedByAReset: await closing('closed by a reset', () => soft.emit({ reset: true, settings: [], events: [transport(LOOP, true, 120), laneEvent(0, P), laneEvent(2, P, at)], anchor: anchorAt(at + 2000), peaks: [wave(0, LOOP), wave(2, LOOP, 3)] })),
       stoppedMidWave: await closing('stop mid-wave', async () => { await waving('stop mid-wave'); await soft.emit({ events: [laneEvent(2, stopped(LOOP))] }); await drawn('stop mid-wave: the stop'); await soft.emit({ events: [laneEvent(2, P)] }); }),
       cleared: await closing('cleared', async () => { await waving('cleared'); await soft.emit({ events: [laneEvent(2, E)] }); }),
-      reduced: await closing('reduced motion', async () => { await waving('reduced motion'); await soft.p.emulateMedia({ reducedMotion: 'reduce' }); }),
+      reduced: await closing('reduced motion', async () => { await waving('reduced motion'); await reduceMotion(soft.p); }),
     };
     await soft.p.emulateMedia({ reducedMotion: 'no-preference' });
     console.log(JSON.stringify({ read }));
@@ -2398,14 +2408,12 @@ await probe(async ({ browser, open }) => {
     // Reduced motion: no reflection and no far repeat, on either tier.
     await scene(wide, [P, P, P, P, P], BAR);
     const moving = (await wide.step(1)).last.instances;
-    await wide.p.emulateMedia({ reducedMotion: 'reduce' });
-    await settle(60);
+    await reduceMotion(wide.p);
     const calm = (await wide.step(1)).last.instances;
     await wide.close();
     const softer = await tier(false);
     await scene(softer, [P, P, P, P, P], BAR);
-    await softer.p.emulateMedia({ reducedMotion: 'reduce' });
-    await settle(60);
+    await reduceMotion(softer.p);
     const calmSoft = (await softer.step(1)).last.instances;
     await softer.close();
     console.log(JSON.stringify({ instances: { moving, calm, calmSoft } }));

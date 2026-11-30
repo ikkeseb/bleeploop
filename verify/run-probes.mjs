@@ -19,7 +19,7 @@ import { runProbe } from './harness/run-probe.mjs';
 const here = dirname(fileURLToPath(import.meta.url));
 const probesDir = join(here, 'probes');
 const logDir = join(here, '..', 'logs', 'probes');
-const TIMEOUT_MS = 10 * 60_000;
+const TIMEOUT_MS = 15 * 60_000;
 
 const all = readdirSync(probesDir).filter((f) => f.endsWith('.mjs')).map((f) => f.slice(0, -4)).sort();
 const noCi = new Map();
