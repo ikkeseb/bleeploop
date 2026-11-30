@@ -48,7 +48,7 @@ export async function quitWithSave(kind: 'close' | 'update', quit: () => Promise
       }
       console.error('[app] autosave flush before close failed', error);
       notifyError('Could not save the loops for recovery before closing. Export them to keep them.', error);
-      if (!window.confirm('The loops could not be saved for recovery. Close anyway? They will be lost.')) return false;
+      if (!window.confirm('BleepLoop could not confirm the latest loops were saved. Close anyway?')) return false;
     }
     // A clean quit: a rig restored this launch comes back at the next one (`rig-recall.ts`).
     rigRecallOnClose();
