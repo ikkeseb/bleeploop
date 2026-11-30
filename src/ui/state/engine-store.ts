@@ -783,7 +783,7 @@ function applyDeviceEvent(ev: DeviceEvent): void {
       notifyNote(
         'Loops kept in recovery',
         `The audio engine was rebuilt at ${kHz(ev.to)} for the backup device, and your loops were recorded at ` +
-          `${kHz(ev.from)}. Reconnect ${ev.device} and restart BleepLoop to get them back.`,
+          `${kHz(ev.from)}. Switch back to a ${kHz(ev.from)} device in Audio Settings, or restart BleepLoop at that rate.`,
       );
       break;
   }
@@ -1838,12 +1838,16 @@ function serialize<T>(op: () => Promise<T>): Promise<T> {
 }
 
 function openWithRecovery(request: DeviceRequest, force = false): Promise<DeviceStatus> {
-  return autosave.withDeviceOpen(async () => {
-    const status = await platform.engine.open(request, force);
+  function publish<T extends DeviceStatus | null>(status: T): T {
     setDevice(status);
-    setEngineRate(status.sampleRate);
+    if (status) setEngineRate(status.sampleRate);
     return status;
-  }, loadSession);
+  }
+  return autosave.withDeviceOpen(
+    async () => publish(await platform.engine.open(request, force)),
+    loadSession,
+    force ? async () => publish(await platform.engine.status()) : undefined,
+  );
 }
 
 /** `openEngineDevice`'s open, inside the queue. `declined`: the player kept the device that runs.

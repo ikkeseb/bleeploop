@@ -8,11 +8,13 @@
  * - Only the player's clear that emptied the looper empties the recovery (`SessionSource.clearToken`,
  *   spent by the deletion). A looper that went empty because it was replaced (another sample rate, a
  *   fault) keeps its last jam in recovery.
- * - One jam is kept per sample rate. The engine cannot play loops at another rate (no resampling), so a
+ * - Each sample rate has its own jam. The engine cannot play loops at another rate (no resampling), so a
  *   jam waits for a device at its own rate. `LATEST` holds the most recent jam, and each other rate's waits
  *   under its own key (`keptKey`). A save supersedes the jam kept at its rate and moves a latest at
  *   another rate to that rate's key; a player's clear deletes its engine's rate's jam from both places;
  *   starting or switching to that rate restores its jam from either, and it becomes the latest.
+ *   If a new take beats that restore, its first save keeps the unplayed predecessor separately.
+ *   Clearing the new jam brings the predecessor back, including after a relaunch.
  */
 import { notifyError, notifyNote } from '../notify';
 import { encodeRecovery } from './recovery-encode';
@@ -225,13 +227,31 @@ async function latestRateNow(): Promise<number | null | undefined> {
   return latestRate;
 }
 
+// Only a collision uses numeric array keys. The old jam stays behind the newer one until a clear,
+// including across a restart. Another collision pushes one more jam without replacing either.
+const conflictsAt = (rate: number) => IDBKeyRange.bound([rate, 0], [rate, Infinity]);
+
+function keepBeforeReplacing(store: IDBObjectStore, key: string, rate: number): void {
+  const old = store.get(key);
+  const last = store.openKeyCursor(conflictsAt(rate), 'prev');
+  last.onsuccess = () => {
+    if (!old.result) return;
+    const sequence = last.result ? (last.result.key as number[])[1] + 1 : 1;
+    store.add({ ...old.result, key: [rate, sequence] });
+  };
+}
+
 /** Save a jam at `rate` as the latest. It supersedes the jam kept at its rate, and a latest at another
- * rate moves to that rate's key (the transaction reads it back, the only save that copies the old
- * archive). */
+ * rate moves to that rate's key. A refused restore keeps the earlier jam in this same transaction. */
 async function saveLatest(bytes: Uint8Array<ArrayBuffer>, rate: number): Promise<void> {
   const from = await latestRateNow();
   const record: RecoveryRecord = { key: LATEST, savedAt: Date.now(), rate, bytes: bytes.buffer };
   await write((store) => {
+    if (unrestoredRates.has(rate)) {
+      // Another rate may have been cleared, leaving only this rate's kept slot.
+      const previous = from === null || elsewhere(from, rate) ? keptKey(rate) : LATEST;
+      keepBeforeReplacing(store, previous, rate);
+    }
     if (elsewhere(from, rate)) {
       // Read before the put below replaces it; moved aside once read.
       const previous = store.get(LATEST);
@@ -244,18 +264,29 @@ async function saveLatest(bytes: Uint8Array<ArrayBuffer>, rate: number): Promise
     store.delete(keptKey(rate));
   });
   latestRate = rate;
+  unrestoredRates.delete(rate);
 }
 
-/** A player's clear at `rate`: delete that rate's jam from both places. A latest at another rate is never
- * theirs to clear here. */
-async function deleteJam(rate: number): Promise<void> {
-  if (unrestoredRates.has(rate)) return; // A clear of the live take cannot delete the jam it never loaded.
+/** Clear the live jam at this rate. True when a previously unplayed jam now occupies its slot. */
+async function deleteJam(rate: number): Promise<boolean> {
+  // The player cleared the new take before its first save. Its predecessor is still in place.
+  if (unrestoredRates.has(rate)) return true;
   const mine = !elsewhere(await latestRateNow(), rate);
+  let recovered = false;
   await write((store) => {
     if (mine) store.delete(LATEST);
     store.delete(keptKey(rate));
+    const last = store.openCursor(conflictsAt(rate), 'prev');
+    last.onsuccess = () => {
+      const cursor = last.result;
+      if (!cursor) return;
+      store.put({ ...cursor.value, key: mine ? LATEST : keptKey(rate) });
+      cursor.delete();
+      recovered = true;
+    };
   });
-  if (mine) latestRate = null;
+  if (mine) latestRate = recovered ? rate : null;
+  return recovered;
 }
 
 /** The jam kept at `rate`, just restored, becomes the latest; a `latest` at another rate moves to its own
@@ -310,8 +341,9 @@ function inspectJam(): JamFingerprint {
 async function forgetJam(): Promise<void> {
   const token = jam().clearToken();
   if (token) {
-    await deleteJam(token.rate);
+    const recover = await deleteJam(token.rate);
     jam().spendClear(token);
+    if (recover && jam().sampleRate() === token.rate) await restoreAt(token.rate, jam().loadSession);
   }
   failedRestoreFingerprint = '';
 }
@@ -373,9 +405,6 @@ async function latestHolds(committed: StemSnapshot): Promise<boolean> {
 
 /** Save `committed` (it holds a loop) as the latest jam at its rate. */
 async function saveSnapshot(committed: StemSnapshot): Promise<void> {
-  if (unrestoredRates.has(committed.sampleRate)) {
-    throw new Error('The saved loops at this rate could not be restored. Export the current loops before closing.');
-  }
   const bpm = committed.bpm;
   const masterFrames = committed.masterLengthFrames;
   const bars = snapshotBars(committed);
@@ -422,6 +451,16 @@ async function restoreLatestImpl(rebuilt?: SessionSource): Promise<Restore> {
   }
 }
 
+async function restoreAt(rate: number, loadSession: SessionSource['loadSession']): Promise<void> {
+  try {
+    await restoreLatestImpl({ ...jam(), sampleRate: () => rate, loadSession });
+    unrestoredRates.delete(rate);
+  } catch (error) {
+    unrestoredRates.add(rate);
+    reportFailure('Jam recovery failed after a rate change', 'Could not load the saved loops. New takes save separately. Clear them to bring the saved loops back.', error);
+  }
+}
+
 /**
  * Keep a device open and any restore it needs on the save queue together. A close or autosave
  * during the open must not save the returning engine before its archive has been offered to it.
@@ -430,21 +469,35 @@ async function restoreLatestImpl(rebuilt?: SessionSource): Promise<Restore> {
 function withDeviceOpen<T extends { sampleRate: number }>(
   open: () => Promise<T>,
   loadSession: SessionSource['loadSession'],
+  runningAfterFailure?: () => Promise<T | null>,
 ): Promise<T> {
   return serialized(async () => {
     if (!started) return open(); // Boot starts recovery after the first successful open.
     const from = jam();
     const previousRate = from.sampleRate();
-    const device = await open();
-    const rate = device.sampleRate;
-    if (rate !== previousRate) {
-      try {
-        await restoreLatestImpl({ ...from, sampleRate: () => rate, loadSession });
-        unrestoredRates.delete(rate);
-      } catch (error) {
-        unrestoredRates.add(rate);
-        reportFailure('Jam recovery failed after a rate change', 'Could not restore the saved loops. Export any new loops before closing.', error);
+    let device: T;
+    try {
+      device = await open();
+    } catch (error) {
+      if (runningAfterFailure) {
+        // A forced open can build the new engine before the driver fails. Its owner may already
+        // have reopened the original rate in an empty engine, or there may be no device yet.
+        unrestoredRates.add(previousRate);
+        const running = await runningAfterFailure().catch((statusError: unknown) => {
+          console.error('[autosave] could not read the device after a failed rate switch', statusError);
+          return null;
+        });
+        if (running) {
+          // A failure before the rebuild can also leave the saved jam running intact.
+          const intact = running.sampleRate === previousRate && await from.exportSnapshot().then(latestHolds, () => false);
+          if (intact) unrestoredRates.delete(previousRate);
+          else await restoreAt(running.sampleRate, loadSession);
+        }
       }
+      throw error;
+    }
+    if (device.sampleRate !== previousRate || unrestoredRates.has(device.sampleRate)) {
+      await restoreAt(device.sampleRate, loadSession);
     }
     return device;
   });

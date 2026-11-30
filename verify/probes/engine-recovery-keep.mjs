@@ -2,7 +2,7 @@
  * Engine mode's recovery keeps a jam the engine lost without the player clearing it, on the web engine
  * fake (`src/platform/host.web.ts`; `window.__lfEngineFakeRate` sets the rate its device runs at). The
  * probe scripts the lanes on the feed and the snapshot the engine answers, and reads the recovery's
- * IndexedDB keys (`src/session/autosave.ts`: `latest`, and `kept-<rate>` for each other rate's jam):
+ * IndexedDB archives (the latest, those kept at other rates, and a refused restore's predecessors):
  *
  * - reset: a reset frame that blanks every lane (a new engine: another rate, a fault) keeps the saved
  *   jam, through the close guard's flush and a CLEAR ALL on the empty lanes;
@@ -22,7 +22,10 @@
  *   forced, and the new engine's empty lanes keep the recovery;
  * - return: after a rate switch away and back, a new lane saves alongside the original audio;
  * - return-kept: a take at the other rate moves the original jam aside before the return;
- * - return-refused: if the returning engine refuses the load, a later take cannot replace the archive;
+ * - rollback, rollback-offline, rollback-retained: a failed forced switch restores the old jam on rollback
+ *   or a later open, and leaves an intact running jam alone;
+ * - return-refused, return-refused-switch, return-kept-refused, return-kept-clear: a refused load keeps
+ *   both jams through a quit, switch, quiet-window save and relaunch, or a clear before the new take saves;
  * - first-take: confirmed during a first take whose commit (the device's stop) has not reached the feed
  *   yet, the take is saved from the engine's snapshot before the forced open;
  * - failed: a switch whose recovery save fails reopens the device that runs, and so does a second one.
@@ -282,32 +285,81 @@ async function returnToRate({ browser, open }, recordAtOtherRate, refuseLoad = f
   await page.evaluate(() => (window.__lf.native.snapshotBytes = null));
   await emptyEngine(page, 44100);
   // With a second jam the old lanes can still be on the feed when the return open answers.
-  const otherJam = recordAtOtherRate ? await commitJam(page, 44100, 26) : null;
+  let otherJam = recordAtOtherRate ? await commitJam(page, 44100, 26) : null;
+  if (refuseLoad === 'clear-other') {
+    await page.evaluate(() => window.__lf.autosave.flush());
+    await page.evaluate(() => (window.__lf.native.snapshotBytes = null));
+    await clearLanes(page);
+    await page.evaluate(() => window.__lf.autosave.flush());
+    assert.equal(await slot(page, 'latest'), null);
+    assert.deepEqual((await slot(page, 'kept-48000'))?.stems, original);
+    otherJam = null;
+  }
   if (refuseLoad) {
-    await page.evaluate(() => {
+    await page.evaluate((mode) => {
       const native = window.__lf.native;
       const open = native.open;
       native.open = async (...args) => {
         const status = await open.call(native, ...args);
+        native.open = open;
         // A pedal take and a quit reach the new engine before the device open answers the UI.
-        native.snapshotBytes = (await window.__probe.snapshot(48000, 25, [2])).bytes;
-        window.__quitDuringOpen = window.__lf.autosave.quitSave().then(() => 'saved', (error) => error.message);
+        const take = await window.__probe.snapshot(48000, 25, [2]);
+        native.snapshotBytes = take.bytes;
+        window.__newStems = take.sigs;
+        if (mode === 'quit') window.__quitDuringOpen = window.__lf.autosave.quitSave();
         return status;
       };
-      native.loadSession = async () => { throw new Error('The returning engine already holds a take'); };
-    });
+      const load = native.loadSession;
+      native.loadSession = async () => {
+        native.loadSession = load;
+        throw new Error('The returning engine already holds a take');
+      };
+    }, refuseLoad);
   }
-  await switchRate(page, 44100, 48000, recordAtOtherRate);
+  await switchRate(page, 44100, 48000, otherJam !== null);
   await emptyEngine(page, 48000);
 
   if (refuseLoad) {
-    assert.deepEqual((await slot(page, 'latest'))?.stems, original, 'a failed load leaves the original audio recoverable');
-    assert.match(await page.evaluate(() => window.__quitDuringOpen), /could not be restored/);
+    const take = await page.evaluate(() => window.__newStems);
+    await emit(page, { events: [laneEvent(2, lane('Playing', bar(48000)))], peaks: [wave(2, 25)] });
     assert.equal(consumeConsoleErrors('Jam recovery failed after a rate change').length, 1);
+    let current = page;
+    if (refuseLoad === 'switch') {
+      // Before the quiet-window save, a confirmed switch must be able to save this new take too.
+      await switchRate(page, 48000, 44100, true);
+      assert.deepEqual((await slot(page, [48000, 1]))?.stems, original);
+      assert.deepEqual((await slot(page, 'latest'))?.stems, take);
+      await emptyEngine(page, 44100);
+      await switchRate(page, 44100, 48000, false);
+      assert.deepEqual((await loaded(page))?.sigs, take);
+      await emit(page, { events: [laneEvent(2, lane('Playing', bar(48000)))] });
+    } else if (refuseLoad === 'clear') {
+      assert.deepEqual((await slot(page, 'kept-48000'))?.stems, original, 'the take is cleared before the first save');
+    } else {
+      if (refuseLoad === 'quit') await page.evaluate(() => window.__quitDuringOpen);
+      await saved(page, take, 'the new recording even after the refused load');
+      assert.deepEqual((await slot(page, [48000, 1]))?.stems, original, 'the original PCM survives separately');
+      current = (await relaunch(browser, open, { page, context }, 48000)).page;
+      assert.deepEqual((await loaded(current))?.sigs, take, 'the newest take is playable after a relaunch');
+      await emit(current, { events: [laneEvent(2, lane('Playing', bar(48000)))] });
+    }
+    await current.evaluate(() => (window.__lf.native.snapshotBytes = null));
+    await clearLanes(current);
+    await current.evaluate(() => window.__lf.autosave.flush());
+    assert.deepEqual((await loaded(current))?.sigs, original, 'clearing the new take restores the original jam');
+    await saveAnotherLane(current, original);
+    assert.equal(await slot(current, [48000, 1]), null, 'the restored jam can be edited and saved normally');
+    if (otherJam) assert.deepEqual((await slot(current, 'kept-44100'))?.stems, otherJam);
     await context.close();
     return;
   }
 
+  await saveAnotherLane(page, original);
+  if (otherJam) assert.deepEqual((await slot(page, 'kept-44100'))?.stems, otherJam);
+  await context.close();
+}
+
+async function saveAnotherLane(page, original) {
   // The new take joins whatever PCM the app actually loaded into the returning engine.
   const newStem = await page.evaluate(async () => {
     const { splitSessionBytes, encodeSessionBytes } = await import('/src/platform/engine-wire.ts');
@@ -325,11 +377,59 @@ async function returnToRate({ browser, open }, recordAtOtherRate, refuseLoad = f
   await emit(page, { events: [laneEvent(2, lane('Playing', bar(48000)))], peaks: [wave(2, 25)] });
   await page.evaluate(() => window.__lf.autosave.flush());
   assert.deepEqual((await slot(page, 'latest'))?.stems, [...original, newStem], 'the next save keeps both original stems and the new take');
-  if (otherJam) assert.deepEqual((await slot(page, 'kept-44100'))?.stems, otherJam);
+}
+
+async function failedRateSwitch({ browser, open }, outcome) {
+  const { page, context, consumeConsoleErrors } = await boot(browser, open);
+  await emptyEngine(page, 48000);
+  await page.evaluate(() => window.__lf.autosave.ready());
+  const original = await commitJam(page, 48000, 24);
+  await page.evaluate((outcome) => {
+    const native = window.__lf.native;
+    const open = native.open;
+    native.refusal = { device: 'Probe Interface', from: 48000, to: 44100 };
+    native.open = async (request, force) => {
+      if (!force) return open.call(native, request, force);
+      native.open = open;
+      // The candidate engine was built but its stream failed. Native reopened the old device
+      // with a new empty engine at the original rate, while the requested open still rejects.
+      window.__lfEngineFakeRate = 48000;
+      native.refusal = null;
+      if (outcome !== 'offline') await open.call(native, request, true);
+      if (outcome !== 'retained') native.snapshotBytes = null;
+      throw new Error('The candidate stream failed to start');
+    };
+  }, outcome);
+  const opening = page.evaluate(async () => {
+    const { openEngineDevice } = await import('/src/ui/state/engine-store.ts');
+    return openEngineDevice({ sampleRate: 44100 });
+  });
+  await answerAsk(page, 'Switch');
+  assert.equal(await opening, null);
+  assert.deepEqual((await slot(page, 'latest'))?.stems, original);
+  if (outcome === 'offline') {
+    assert.equal(await page.evaluate(() => window.__lf.native.status()), null);
+    await switchRate(page, 48000, 48000, false);
+  }
+  if (outcome === 'retained') {
+    assert.equal(await loaded(page), null, 'the original engine still holds its jam and needs no load');
+    const edited = await commitJam(page, 48000, 28);
+    await page.evaluate(() => window.__lf.autosave.flush());
+    assert.deepEqual((await slot(page, 'latest'))?.stems, edited);
+    assert.equal(await slot(page, [48000, 1]), null, 'a retained live jam saves normally');
+  } else {
+    await emptyEngine(page, 48000, fallback(48000));
+    await saveAnotherLane(page, original);
+  }
+  assert.equal(consumeConsoleErrors('device open failed').length, 1);
   await context.close();
 }
 
 const cases = {
+  rollback: (rig) => failedRateSwitch(rig, 'rebuilt'),
+  'rollback-offline': (rig) => failedRateSwitch(rig, 'offline'),
+  'rollback-retained': (rig) => failedRateSwitch(rig, 'retained'),
+
   async reset({ browser, open }) {
     const { page, context } = await boot(browser, open);
     await emptyEngine(page, 48000);
@@ -584,7 +684,11 @@ const cases = {
 
   return: (rig) => returnToRate(rig, false),
   'return-kept': (rig) => returnToRate(rig, true),
-  'return-refused': (rig) => returnToRate(rig, false, true),
+  'return-refused': (rig) => returnToRate(rig, false, 'quit'),
+  'return-kept-refused': (rig) => returnToRate(rig, true, 'autosave'),
+  'return-refused-switch': (rig) => returnToRate(rig, false, 'switch'),
+  'return-kept-only': (rig) => returnToRate(rig, true, 'clear-other'),
+  'return-kept-clear': (rig) => returnToRate(rig, true, 'clear'),
 
   async 'first-take'({ browser, open }) {
     const { page, context } = await boot(browser, open);
