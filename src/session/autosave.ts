@@ -20,7 +20,7 @@ import { notifyError, notifyNote } from '../notify';
 import { encodeRecovery } from './recovery-encode';
 import { exportBase, prepareStemArchive, snapshotBars, type StemSnapshot } from './stem-archive';
 import { importSession } from './import';
-import type { SessionSource } from './session-source';
+import type { ClearToken, SessionSource } from './session-source';
 import type { FxState } from '../ui/state/fx-metadata';
 import type { TrackState } from '../ui/state/looper-types';
 import { parseZip } from './unzip';
@@ -126,8 +126,15 @@ let failedRestoreFingerprint = '';
 let latestRate: number | null | undefined;
 /** `LATEST` is the jam a restore loaded, and no save has yet compared it with what the engine holds. */
 let restoredUnchecked = false;
-/** A rate switch whose restore failed must not let a later take or close replace the unseen archive. */
+/** These rates have left the engine or failed to load. A new take must preserve their unseen archive. */
 const unrestoredRates = new Set<number>();
+// A dropped-engine frame can carry a clear already being written on the recovery queue.
+const spentClears = new WeakSet<ClearToken>();
+
+function spendClear(token: ClearToken): void {
+  spentClears.add(token);
+  jam().spendClear(token);
+}
 
 function openDatabase(): Promise<IDBDatabase> {
   if (database) return database;
@@ -342,7 +349,7 @@ async function forgetJam(): Promise<void> {
   const token = jam().clearToken();
   if (token) {
     const recover = await deleteJam(token.rate);
-    jam().spendClear(token);
+    spendClear(token);
     if (recover && jam().sampleRate() === token.rate) await restoreAt(token.rate, jam().loadSession);
   }
   failedRestoreFingerprint = '';
@@ -457,8 +464,46 @@ async function restoreAt(rate: number, loadSession: SessionSource['loadSession']
     unrestoredRates.delete(rate);
   } catch (error) {
     unrestoredRates.add(rate);
-    reportFailure('Jam recovery failed after a rate change', 'Could not load the saved loops. New takes save separately. Clear them to bring the saved loops back.', error);
+    reportFailure('Jam recovery failed after a rate change', 'Could not load the saved loops. Any new takes are saved separately. Clearing all the new takes deletes them and retries loading the saved loops.', error);
   }
+}
+
+/** The owner can report a rebuild even when the fallback never opened a stream. Remember the
+ * departed rate on the save queue, behind any save of the old engine. A clear from before the reset
+ * still belongs to that engine and must precede protection of whatever remains. */
+function loopsDropped(rate: number, clear: ClearToken | null): void {
+  if (!started) return;
+  void serialized(async () => {
+    try {
+      if (clear?.rate === rate && !spentClears.has(clear)) {
+        await deleteJam(rate);
+        spendClear(clear);
+      }
+    } finally {
+      unrestoredRates.add(rate);
+    }
+  }).catch((error) => reportFailure('Jam recovery failed after device loss', 'Could not clear the saved loops after the device disconnected.', error));
+}
+
+/** An intact, closed engine may reopen immediately or on the player's next pick. */
+async function restoreOnOpen(rate: number, previousRate: number, loadSession: SessionSource['loadSession']): Promise<void> {
+  if (rate === previousRate) {
+    if (!unrestoredRates.has(rate)) return;
+    const intact = await jam().exportSnapshot().then(
+      (snapshot) => snapshot.sampleRate === rate && snapshot.tracks.length > 0 && latestHolds(snapshot),
+      () => false,
+    );
+    if (intact) {
+      unrestoredRates.delete(rate);
+      return;
+    }
+  }
+  await restoreAt(rate, loadSession);
+}
+
+/** A native ASIO switch can reopen the device before the UI's own open. */
+async function flushPendingClear(): Promise<void> {
+  if (started && jam().clearToken()) await serialized(forgetJam);
 }
 
 /**
@@ -473,8 +518,8 @@ function withDeviceOpen<T extends { sampleRate: number }>(
 ): Promise<T> {
   return serialized(async () => {
     if (!started) return open(); // Boot starts recovery after the first successful open.
-    const from = jam();
-    const previousRate = from.sampleRate();
+    if (jam().clearToken()) await forgetJam();
+    const previousRate = jam().sampleRate();
     let device: T;
     try {
       device = await open();
@@ -487,18 +532,12 @@ function withDeviceOpen<T extends { sampleRate: number }>(
           console.error('[autosave] could not read the device after a failed rate switch', statusError);
           return null;
         });
-        if (running) {
-          // A failure before the rebuild can also leave the saved jam running intact.
-          const intact = running.sampleRate === previousRate && await from.exportSnapshot().then(latestHolds, () => false);
-          if (intact) unrestoredRates.delete(previousRate);
-          else await restoreAt(running.sampleRate, loadSession);
-        }
+        if (running) await restoreOnOpen(running.sampleRate, previousRate, loadSession);
       }
       throw error;
     }
-    if (device.sampleRate !== previousRate || unrestoredRates.has(device.sampleRate)) {
-      await restoreAt(device.sampleRate, loadSession);
-    }
+    if (runningAfterFailure && device.sampleRate !== previousRate) unrestoredRates.add(previousRate);
+    await restoreOnOpen(device.sampleRate, previousRate, loadSession);
     return device;
   });
 }
@@ -517,7 +556,7 @@ function reportKept(rate: number): void {
   notifyNote(
     'Loops kept in recovery',
     `They were recorded at ${kHz(rate)}, and this audio device runs at ${kHz(running)}. ` +
-      `Switch to a ${kHz(rate)} device or start BleepLoop on one to get them back.`,
+      `Select a ${kHz(rate)} device in Audio Settings or restart BleepLoop at that rate to restore the saved loops.`,
   );
 }
 
@@ -632,7 +671,7 @@ async function quitSave(): Promise<void> {
       return;
     }
     await saveSnapshot(committed);
-    if (token) jam().spendClear(token);
+    if (token) spendClear(token);
   });
 }
 
@@ -652,7 +691,7 @@ async function saveNow(): Promise<void> {
     await saveSnapshot(committed);
     // A loop exists again, whatever the lanes here still read: a clear from before it no longer empties
     // the looper, so a flush that sees no loop yet must not spend it on this save.
-    if (token) jam().spendClear(token);
+    if (token) spendClear(token);
   });
 }
 
@@ -664,6 +703,8 @@ export const autosave = {
   quitSave,
   saveNow,
   withDeviceOpen,
+  loopsDropped,
+  flushPendingClear,
   restoreLatest: () => serialized(async () => (await restoreLatestImpl()).restored),
   /** Delete every saved jam, the kept ones too. */
   clearSaved: () => serialized(async () => {

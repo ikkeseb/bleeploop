@@ -749,7 +749,7 @@ function toggleSetting(toggle: EngineToggle): void {
   void sendEngine({ Action: { Toggle: toggle } });
 }
 
-function applyDeviceEvent(ev: DeviceEvent): void {
+function applyDeviceEvent(ev: DeviceEvent, beforeReset: ClearToken | null): void {
   switch (ev.type) {
     case 'Lost':
       console.error(`[engine] ${ev.backend} device lost: ${ev.reason}`);
@@ -778,14 +778,16 @@ function applyDeviceEvent(ev: DeviceEvent): void {
         jackHost ? 'A new recording replaces the saved loops.' : 'The engine restarted and the loops left with it. A new recording replaces the saved ones.',
       );
       break;
-    case 'LoopsDropped':
+    case 'LoopsDropped': {
+      const clear = engineSession.clearToken();
+      autosave.loopsDropped(ev.from, clear?.rate === ev.from ? clear : beforeReset);
       console.error(`[engine] the loops recorded at ${ev.from} Hz left the engine: it was rebuilt at ${ev.to} Hz`);
       notifyNote(
-        'Loops kept in recovery',
-        `The audio engine was rebuilt at ${kHz(ev.to)} for the backup device, and your loops were recorded at ` +
-          `${kHz(ev.from)}. Switch back to a ${kHz(ev.from)} device in Audio Settings, or restart BleepLoop at that rate.`,
+        'Loops left the audio engine',
+        `Select a ${kHz(ev.from)} device in Audio Settings or restart BleepLoop at that rate to restore any saved loops.`,
       );
       break;
+    }
   }
 }
 
@@ -884,6 +886,7 @@ function applyFrame(f: FeedFrame): void {
 }
 
 function applyFrameNow(f: FeedFrame): void {
+  const beforeReset = f.reset ? engineSession.clearToken() : null;
   if (f.reset || f.catchUp) {
     for (const timer of beatTimers) clearTimeout(timer);
     beatTimers.clear();
@@ -935,7 +938,7 @@ function applyFrameNow(f: FeedFrame): void {
   }
   noteClear();
   if (f.status) setEngineRate(f.status.sampleRate);
-  for (const d of f.device) applyDeviceEvent(d);
+  for (const d of f.device) applyDeviceEvent(d, beforeReset);
   // No meter: no device runs, so the input reads silent.
   for (let s = 0; s < ENGINE_SLOTS; s++) {
     // The louder side of the slot's pair (a mono pick's sides are one channel).
@@ -1865,8 +1868,8 @@ async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit): Pro
       if (refused.type !== 'RateChange') throw err;
       const question =
         `${refused.device} runs at ${kHz(refused.to)}. Your loops were recorded at ${kHz(refused.from)} and ` +
-        `cannot play there. They stay in recovery and come back when you return to ` +
-        `${kHz(refused.from)}.\n\nSwitch anyway?`;
+        `cannot play there. They stay in recovery. To restore them, select a ${kHz(refused.from)} device in Audio Settings ` +
+        `or restart BleepLoop at that rate.\n\nSwitch anyway?`;
       if (!(await confirm({ title: 'Sample rate change', body: question, yes: 'Switch', no: 'Cancel' }))) {
         rollback();
         return { status: device(), declined: true };
@@ -1914,6 +1917,7 @@ export function switchEngineAsioDriver(driver: string): Promise<DeviceStatus | n
       }
     };
     try {
+      await autosave.flushPendingClear();
       await switchAsioDriver(driver);
     } catch (err) {
       console.error('[engine] ASIO driver switch failed', err);

@@ -26,6 +26,11 @@
  *   or a later open, and leaves an intact running jam alone;
  * - return-refused, return-refused-switch, return-kept-refused, return-kept-clear: a refused load keeps
  *   both jams through a quit, switch, quiet-window save and relaunch, or a clear before the new take saves;
+ * - lost-no-device, lost-after-clear: a fallback rebuild without a running device preserves a saved jam
+ *   on return, including the player's clear if it came just before the rebuild;
+ * - asio-feed-first: the native ASIO reopen reports the original rate before the UI open reads it;
+ * - stacked-returns: two native-only round trips keep both earlier jams, newest first on clear;
+ * - rollback-offline-retained: the device closed but reopening it finds the original engine intact;
  * - first-take: confirmed during a first take whose commit (the device's stop) has not reached the feed
  *   yet, the take is saved from the engine's snapshot before the forced open;
  * - failed: a switch whose recovery save fails reopens the device that runs, and so does a second one.
@@ -395,8 +400,8 @@ async function failedRateSwitch({ browser, open }, outcome) {
       // with a new empty engine at the original rate, while the requested open still rejects.
       window.__lfEngineFakeRate = 48000;
       native.refusal = null;
-      if (outcome !== 'offline') await open.call(native, request, true);
-      if (outcome !== 'retained') native.snapshotBytes = null;
+      if (!outcome.startsWith('offline')) await open.call(native, request, true);
+      if (!outcome.endsWith('retained')) native.snapshotBytes = null;
       throw new Error('The candidate stream failed to start');
     };
   }, outcome);
@@ -407,11 +412,11 @@ async function failedRateSwitch({ browser, open }, outcome) {
   await answerAsk(page, 'Switch');
   assert.equal(await opening, null);
   assert.deepEqual((await slot(page, 'latest'))?.stems, original);
-  if (outcome === 'offline') {
+  if (outcome.startsWith('offline')) {
     assert.equal(await page.evaluate(() => window.__lf.native.status()), null);
     await switchRate(page, 48000, 48000, false);
   }
-  if (outcome === 'retained') {
+  if (outcome.endsWith('retained')) {
     assert.equal(await loaded(page), null, 'the original engine still holds its jam and needs no load');
     const edited = await commitJam(page, 48000, 28);
     await page.evaluate(() => window.__lf.autosave.flush());
@@ -425,7 +430,113 @@ async function failedRateSwitch({ browser, open }, outcome) {
   await context.close();
 }
 
+async function lostWithoutDevice({ browser, open }, cleared) {
+  const { page, context, consumeConsoleErrors } = await boot(browser, open);
+  await emptyEngine(page, 48000);
+  const original = await commitJam(page, 48000, 24);
+  await page.evaluate(() => window.__lf.autosave.flush());
+  await page.evaluate(() => {
+    window.__lf.native.snapshotBytes = null;
+    return window.__lf.native.close();
+  });
+  if (cleared) await clearLanes(page);
+  // The fallback built an engine but its stream never started. No status ever named 44.1 kHz.
+  await emit(page, { reset: true, status: null, device: [
+    { Lost: { backend: 'Asio', reason: 'The device disconnected' } },
+    { LoopsDropped: { device: 'Probe Interface', from: 48000, to: 44100 } },
+  ] });
+  await switchRate(page, 48000, 48000, false);
+  if (cleared) {
+    assert.equal(await loaded(page), null);
+    assert.equal(await slot(page, 'latest'), null, 'the pending clear still deletes the departed jam');
+  }
+  await saveAnotherLane(page, cleared ? [] : original);
+  assert.equal(consumeConsoleErrors('device lost').length, 1);
+  assert.equal(consumeConsoleErrors('left the engine').length, 1);
+  await context.close();
+}
+
 const cases = {
+  'lost-no-device': (rig) => lostWithoutDevice(rig, false),
+  'lost-after-clear': (rig) => lostWithoutDevice(rig, true),
+
+  async 'stacked-returns'({ browser, open }) {
+    const { page, context, consumeConsoleErrors } = await boot(browser, open);
+    await emptyEngine(page, 48000);
+    const jams = [await commitJam(page, 48000, 24)];
+    await page.evaluate(() => window.__lf.autosave.flush());
+    for (const seed of [26, 27]) {
+      // Both devices reopen entirely on the native side. The player records before selecting a device.
+      await emit(page, { reset: true, status: fallback(44100), device: [
+        { LoopsDropped: { device: 'Probe Interface', from: 48000, to: 44100 } },
+      ] });
+      await emptyEngine(page, 48000, fallback(48000));
+      jams.push(await commitJam(page, 48000, seed));
+      await page.evaluate(() => window.__lf.autosave.flush());
+    }
+    assert.deepEqual((await slot(page, 'latest'))?.stems, jams[2]);
+    for (const depth of [2, 1]) {
+      const previous = jams[depth - 1];
+      assert.deepEqual((await slot(page, [48000, depth]))?.stems, previous);
+      await page.evaluate(() => (window.__lf.native.snapshotBytes = null));
+      await clearLanes(page);
+      await page.evaluate(() => window.__lf.autosave.flush());
+      assert.deepEqual((await loaded(page))?.sigs, previous, 'a clear restores exactly one predecessor');
+      assert.equal(await slot(page, [48000, depth]), null);
+      await emit(page, { events: [laneEvent(0, lane('Playing', bar(48000))), laneEvent(1, lane('Stopped', bar(48000)))] });
+    }
+    assert.equal(consumeConsoleErrors('left the engine').length, 2);
+    await context.close();
+  },
+
+  async 'asio-feed-first'({ browser, open }) {
+    const { page, context } = await boot(browser, open);
+    await page.evaluate(async () => {
+      const { probeAsio } = await import('/src/ui/state/audio-devices.ts');
+      const { openEngineDevice } = await import('/src/ui/state/engine-store.ts');
+      window.__lf.platform.pluginHost.asioProbe = async () => ({ status: 'ready', detail: 'A' });
+      await probeAsio(true);
+      await openEngineDevice();
+    });
+    const initial = await page.evaluate(() => window.__lf.native.opened.at(-1));
+    assert.equal(initial.backend, 'Asio');
+    assert.equal(initial.sampleRate, null, 'the driver chooses the rate');
+    await emptyEngine(page, 48000, { ...fallback(48000), backend: 'Asio' });
+    const original = await commitJam(page, 48000, 24);
+    await page.evaluate(() => {
+      const native = window.__lf.native;
+      window.__lf.platform.pluginHost.asioSwitch = async (driver) => {
+        window.__lfEngineFakeRate = driver === 'B' ? 44100 : 48000;
+        if (driver === 'B') {
+          native.refusal = { device: 'B', from: 48000, to: 44100 };
+        } else {
+          native.refusal = null;
+          native.snapshotBytes = null;
+          await native.open(native.opened.at(-1));
+          await new Promise((resolve) => { window.__finishSwitch = resolve; });
+        }
+        return { status: 'ready', detail: driver };
+      };
+    });
+    const pick = (driver) => page.evaluate(async (name) => {
+      const { switchEngineAsioDriver } = await import('/src/ui/state/engine-store.ts');
+      return (await switchEngineAsioDriver(name))?.sampleRate;
+    }, driver);
+    const away = pick('B');
+    await answerAsk(page, 'Switch');
+    assert.equal(await away, 44100);
+    assert.deepEqual((await slot(page, 'latest'))?.stems, original);
+    await emptyEngine(page, 44100);
+    const back = pick('A');
+    await page.waitForFunction(() => typeof window.__finishSwitch === 'function');
+    await emptyEngine(page, 48000, { ...fallback(48000), backend: 'Asio' });
+    await page.evaluate(() => window.__finishSwitch());
+    assert.equal(await back, 48000);
+    await saveAnotherLane(page, original);
+    await context.close();
+  },
+
+  'rollback-offline-retained': (rig) => failedRateSwitch(rig, 'offline-retained'),
   rollback: (rig) => failedRateSwitch(rig, 'rebuilt'),
   'rollback-offline': (rig) => failedRateSwitch(rig, 'offline'),
   'rollback-retained': (rig) => failedRateSwitch(rig, 'retained'),
