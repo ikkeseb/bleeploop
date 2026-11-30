@@ -132,9 +132,9 @@ mixdown (`master.kind` 'dry-fallback'); recovery autosaves never ask for a maste
 the archive. Legacy missing state and OVERDUBBING restore as PLAYING. Autosave saves once the committed
 loops have held still, also while a take records or a layer sums (a lane mid-overdub is saved as its
 loop before the layer); an abrupt crash inside that window can lose the latest committed change. The
-engine cannot resample, so recovery keeps one jam per sample rate and a launch restores its own
-rate's; only the player's clear that emptied the looper deletes one (rules: the header of
-`src/session/autosave.ts`). Recovery starts once a device runs. Orderly native close flushes before
+engine cannot resample, so recovery keeps one jam per sample rate. Starting the app or switching to a
+device at another rate restores that rate's jam. Clearing the last live loop deletes its recovery
+(`src/session/autosave.ts`). Recovery starts once a device runs. Orderly native close flushes before
 exit. Recovery is not a synchronous durability guarantee.
 
 **Tone recall:** a tone is a plugin's saved state, one per slot and plugin identity

@@ -1,6 +1,5 @@
 /**
- * OWNS: local recovery of the jam (IndexedDB): the one restore at start, a save after each quiet change
- * of the committed loops, and what empties or keeps a saved jam.
+ * OWNS: local recovery of committed loops (IndexedDB): when to save, restore or delete a jam.
  *
  * - A save holds the committed loops only, and lands while the player keeps capturing: a take in flight
  *   has no loop yet, and a lane mid-overdub is saved as its loop before the layer (the source's
@@ -8,12 +7,12 @@
  *   A failure retries a still-dirty jam with capped backoff.
  * - Only the player's clear that emptied the looper empties the recovery (`SessionSource.clearToken`,
  *   spent by the deletion). A looper that went empty because it was replaced (another sample rate, a
- *   fault) keeps its last jam for the next launch.
+ *   fault) keeps its last jam in recovery.
  * - One jam is kept per sample rate. The engine cannot play loops at another rate (no resampling), so a
- *   jam waits for a launch at its own. `LATEST` holds the most recent jam, and each other rate's waits
+ *   jam waits for a device at its own rate. `LATEST` holds the most recent jam, and each other rate's waits
  *   under its own key (`keptKey`). A save supersedes the jam kept at its rate and moves a latest at
  *   another rate to that rate's key; a player's clear deletes its engine's rate's jam from both places;
- *   a launch restores the running rate's jam from either, and it becomes the latest.
+ *   starting or switching to that rate restores its jam from either, and it becomes the latest.
  */
 import { notifyError, notifyNote } from '../notify';
 import { encodeRecovery } from './recovery-encode';
@@ -125,6 +124,8 @@ let failedRestoreFingerprint = '';
 let latestRate: number | null | undefined;
 /** `LATEST` is the jam a restore loaded, and no save has yet compared it with what the engine holds. */
 let restoredUnchecked = false;
+/** A rate switch whose restore failed must not let a later take or close replace the unseen archive. */
+const unrestoredRates = new Set<number>();
 
 function openDatabase(): Promise<IDBDatabase> {
   if (database) return database;
@@ -248,6 +249,7 @@ async function saveLatest(bytes: Uint8Array<ArrayBuffer>, rate: number): Promise
 /** A player's clear at `rate`: delete that rate's jam from both places. A latest at another rate is never
  * theirs to clear here. */
 async function deleteJam(rate: number): Promise<void> {
+  if (unrestoredRates.has(rate)) return; // A clear of the live take cannot delete the jam it never loaded.
   const mine = !elsewhere(await latestRateNow(), rate);
   await write((store) => {
     if (mine) store.delete(LATEST);
@@ -371,6 +373,9 @@ async function latestHolds(committed: StemSnapshot): Promise<boolean> {
 
 /** Save `committed` (it holds a loop) as the latest jam at its rate. */
 async function saveSnapshot(committed: StemSnapshot): Promise<void> {
+  if (unrestoredRates.has(committed.sampleRate)) {
+    throw new Error('The saved loops at this rate could not be restored. Export the current loops before closing.');
+  }
   const bpm = committed.bpm;
   const masterFrames = committed.masterLengthFrames;
   const bars = snapshotBars(committed);
@@ -387,19 +392,22 @@ async function saveSnapshot(committed: StemSnapshot): Promise<void> {
 
 /** Restore the jam at the running rate into a blank looper: the latest one, or else the one kept at this
  * rate, which then becomes the latest. */
-async function restoreLatestImpl(): Promise<Restore> {
+async function restoreLatestImpl(rebuilt?: SessionSource): Promise<Restore> {
   try {
-    const rate = jam().sampleRate();
+    const from = rebuilt ?? jam();
+    const rate = from.sampleRate();
     const latest = await readRecord(LATEST);
     latestRate = latest ? recordRate(latest) : null;
     const here = latest && !elsewhere(latestRate, rate) ? latest : null;
     const kept = here ? null : await readRecord(keptKey(rate));
     const saved = here ?? kept;
-    if (!saved || !inspectJam().blank) {
+    // After a rate change the feed may still show the previous engine. The new engine checks its
+    // own empty-lane precondition atomically when it takes the load.
+    if (!saved || (!rebuilt && !inspectJam().blank)) {
       failedRestoreFingerprint = '';
       return { restored: false, keptAt: !saved && elsewhere(latestRate, rate) ? latestRate : null };
     }
-    await importSession(saved.bytes, jam());
+    await importSession(saved.bytes, from);
     if (saved === kept) await promote(kept, rate, latest);
     restoredUnchecked = true;
     failedRestoreFingerprint = '';
@@ -412,6 +420,19 @@ async function restoreLatestImpl(): Promise<Restore> {
     failedRestoreFingerprint = current.blank ? current.value : '';
     throw error;
   }
+}
+
+async function restoreAfterRateChange(rate: number, loadSession: SessionSource['loadSession']): Promise<void> {
+  if (!started) return; // Boot starts recovery once its first device is open.
+  await serialized(async () => {
+    try {
+      await restoreLatestImpl({ ...jam(), sampleRate: () => rate, loadSession });
+      unrestoredRates.delete(rate);
+    } catch (error) {
+      unrestoredRates.add(rate);
+      reportFailure('Jam recovery failed after a rate change', 'Could not restore the saved loops. Export any new loops before closing.', error);
+    }
+  });
 }
 
 function reportFailure(log: string, toast: string, error: unknown): void {
@@ -428,7 +449,7 @@ function reportKept(rate: number): void {
   notifyNote(
     'Loops kept in recovery',
     `They were recorded at ${kHz(rate)}, and this audio device runs at ${kHz(running)}. ` +
-      `Start BleepLoop on a ${kHz(rate)} device to get them back.`,
+      `Switch to a ${kHz(rate)} device or start BleepLoop on one to get them back.`,
   );
 }
 
@@ -574,6 +595,7 @@ export const autosave = {
   flush,
   quitSave,
   saveNow,
+  restoreAfterRateChange,
   restoreLatest: () => serialized(async () => (await restoreLatestImpl()).restored),
   /** Delete every saved jam, the kept ones too. */
   clearSaved: () => serialized(async () => {
@@ -581,6 +603,7 @@ export const autosave = {
       store.clear();
     });
     latestRate = null;
+    unrestoredRates.clear();
     failedRestoreFingerprint = '';
   }),
   /** A latest jam is saved (whatever its rate). */

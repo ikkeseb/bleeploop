@@ -20,6 +20,9 @@
  * - confirm: a device pick the engine refuses (the rate differs while it holds loops) asks the player;
  *   declined, the pick goes back and nothing switches; confirmed, the jam is saved first, the switch is
  *   forced, and the new engine's empty lanes keep the recovery;
+ * - return: after a rate switch away and back, a new lane saves alongside the original audio;
+ * - return-kept: a take at the other rate moves the original jam aside before the return;
+ * - return-refused: if the returning engine refuses the load, a later take cannot replace the archive;
  * - first-take: confirmed during a first take whose commit (the device's stop) has not reached the feed
  *   yet, the take is saved from the engine's snapshot before the forced open;
  * - failed: a switch whose recovery save fails reopens the device that runs, and so does a second one.
@@ -253,6 +256,66 @@ async function answerAsk(page, button) {
   await ask.getByRole('button', { name: button, exact: true }).click();
   await ask.waitFor({ state: 'detached' });
   return body;
+}
+
+/** An Audio Settings reopen, including the rate refusal when the outgoing engine holds audio. */
+async function switchRate(page, from, to, holdsLoops) {
+  await page.evaluate(([from, to, holds]) => {
+    window.__lfEngineFakeRate = to;
+    window.__lf.native.refusal = holds ? { device: 'Probe Interface', from, to } : null;
+  }, [from, to, holdsLoops]);
+  const opening = page.evaluate(async (sampleRate) => {
+    const { openEngineDevice } = await import('/src/ui/state/engine-store.ts');
+    return (await openEngineDevice({ sampleRate }))?.sampleRate;
+  }, to);
+  if (holdsLoops) await answerAsk(page, 'Switch');
+  assert.equal(await opening, to);
+}
+
+async function returnToRate({ browser, open }, recordAtOtherRate, refuseLoad = false) {
+  const { page, context, consumeConsoleErrors } = await boot(browser, open);
+  await emptyEngine(page, 48000);
+  await page.evaluate(() => window.__lf.autosave.ready());
+  const original = await commitJam(page, 48000, 24);
+  await switchRate(page, 48000, 44100, true);
+  assert.deepEqual((await slot(page, 'latest'))?.stems, original);
+  await page.evaluate(() => (window.__lf.native.snapshotBytes = null));
+  await emptyEngine(page, 44100);
+  // With a second jam the old lanes can still be on the feed when the return open answers.
+  const otherJam = recordAtOtherRate ? await commitJam(page, 44100, 26) : null;
+  if (refuseLoad) {
+    await page.evaluate(() => {
+      window.__lf.native.loadSession = async () => { throw new Error('The returning engine already holds a take'); };
+    });
+  }
+  await switchRate(page, 44100, 48000, recordAtOtherRate);
+  await emptyEngine(page, 48000);
+
+  // The new take joins whatever PCM the app actually loaded into the returning engine.
+  const newStem = await page.evaluate(async () => {
+    const { splitSessionBytes, encodeSessionBytes } = await import('/src/platform/engine-wire.ts');
+    const take = await window.__probe.snapshot(48000, 25, [2]);
+    const { header, pcm } = splitSessionBytes(take.bytes);
+    const loaded = window.__lf.native.loadedSessions.at(-1);
+    if (loaded) {
+      const held = splitSessionBytes(loaded.slice().buffer);
+      header.tracks.unshift(...held.header.tracks);
+      pcm.unshift(...held.pcm);
+    }
+    window.__lf.native.snapshotBytes = encodeSessionBytes(header, pcm).buffer;
+    return take.sigs[0];
+  });
+  await emit(page, { events: [laneEvent(2, lane('Playing', bar(48000)))], peaks: [wave(2, 25)] });
+  if (refuseLoad) {
+    await assert.rejects(page.evaluate(() => window.__lf.autosave.quitSave()), /could not be restored/);
+    assert.deepEqual((await slot(page, 'latest'))?.stems, original, 'a failed load leaves the original audio recoverable');
+    assert.equal(consumeConsoleErrors('Jam recovery failed after a rate change').length, 1);
+  } else {
+    await page.evaluate(() => window.__lf.autosave.flush());
+    assert.deepEqual((await slot(page, 'latest'))?.stems, [...original, newStem], 'the next save keeps both original stems and the new take');
+    if (otherJam) assert.deepEqual((await slot(page, 'kept-44100'))?.stems, otherJam);
+  }
+  await context.close();
 }
 
 const cases = {
@@ -507,6 +570,10 @@ const cases = {
     assert.deepEqual((await slot(page, 'latest'))?.stems, before.stems, 'the switch kept the jam in recovery');
     await context.close();
   },
+
+  return: (rig) => returnToRate(rig, false),
+  'return-kept': (rig) => returnToRate(rig, true),
+  'return-refused': (rig) => returnToRate(rig, false, true),
 
   async 'first-take'({ browser, open }) {
     const { page, context } = await boot(browser, open);

@@ -1557,9 +1557,6 @@ async function loadSession(payload: LoadSessionPayload): Promise<void> {
   if (!rate) throw new Error('loadSession: no audio device is open');
   const { bpm, bars, masterLengthFrames: master, tracks } = payload;
   const timeSig = payload.meter ?? FOUR_FOUR;
-  if (!plain.state.every((s) => s === 'EMPTY')) {
-    throw new Error('loadSession: import never overwrites a session; clear all tracks first');
-  }
   if (!Array.isArray(tracks) || tracks.length < 1) throw new Error('loadSession: payload has no tracks');
   if (!Number.isInteger(bpm) || bpm < 40 || bpm > 300) throw new Error(`loadSession: bpm must be an integer in 40..300, got ${bpm}`);
   if (!Number.isInteger(bars) || bars < 1) throw new Error(`loadSession: bars must be a positive integer, got ${bars}`);
@@ -1617,7 +1614,12 @@ export const engineSession: SessionSource = {
   fxState: (i) => mixes[i][0]().fx,
   masterFramesValue: () => plain.master,
   exportSnapshot,
-  loadSession,
+  async loadSession(payload) {
+    if (!plain.state.every((s) => s === 'EMPTY')) {
+      throw new Error('loadSession: import never overwrites a session; clear all tracks first');
+    }
+    await loadSession(payload);
+  },
   sampleRate: () => engineSampleRate(),
   masterLevel: () => (masterMuted() ? 0 : masterVolume()),
 };
@@ -1838,6 +1840,7 @@ function serialize<T>(op: () => Promise<T>): Promise<T> {
 /** `openEngineDevice`'s open, inside the queue. `declined`: the player kept the device that runs.
  * `restore` (a driver switch's) puts the driver that ran back when a recovery save fails. */
 async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit): Promise<{ status: DeviceStatus | null; declined: boolean }> {
+  const previousRate = engineSampleRate(); // The new device's feed can arrive before open answers.
   const wanted = picked(edit);
   // Legacy callers already stored their picks. A pending edit has touched no preference.
   const rollback = () => { if (edit === undefined) putBackPicks(wanted); };
@@ -1850,7 +1853,7 @@ async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit): Pro
       if (refused.type !== 'RateChange') throw err;
       const question =
         `${refused.device} runs at ${kHz(refused.to)}. Your loops were recorded at ${kHz(refused.from)} and ` +
-        `cannot play there. They stay in recovery and come back the next time BleepLoop starts at ` +
+        `cannot play there. They stay in recovery and come back when you return to ` +
         `${kHz(refused.from)}.\n\nSwitch anyway?`;
       if (!(await confirm({ title: 'Sample rate change', body: question, yes: 'Switch', no: 'Cancel' }))) {
         rollback();
@@ -1863,6 +1866,9 @@ async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit): Pro
     setDevice(runs.status);
     setEngineRate(runs.status.sampleRate);
     opened = { request: runs.request, picks: runs.picks };
+    if (runs.status.sampleRate !== previousRate) {
+      await autosave.restoreAfterRateChange(runs.status.sampleRate, loadSession);
+    }
     return { status: runs.status, declined: false };
   } catch (err) {
     console.error('[engine] device open failed', err);
