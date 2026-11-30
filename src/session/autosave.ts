@@ -31,7 +31,8 @@ const STORE = 'recovery';
 /** The most recent jam, whatever its rate. */
 const LATEST = 'latest';
 /** The key of the jam kept at `rate` while `LATEST` holds one at another rate. */
-const keptKey = (rate: number) => `kept-${rate}`;
+const KEPT_PREFIX = 'kept-';
+const keptKey = (rate: number) => `${KEPT_PREFIX}${rate}`;
 const POLL_MS = 500;
 const QUIET_MS = 2000;
 const RETRY_MS = 2000;
@@ -372,9 +373,8 @@ async function persistCurrent(snapshot = inspectJam()): Promise<string> {
     return snapshot.value;
   }
   // The first save after a restore keeps the archive when the jam did not move, and only then.
-  const held = restoredUnchecked && (await latestHolds(committed));
+  await saveSnapshot(committed, restoredUnchecked);
   restoredUnchecked = false;
-  if (!held) await saveSnapshot(committed);
   return persistedFingerprint(snapshot, committed);
 }
 
@@ -388,6 +388,7 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
  * number as an f32 holds it (`mixPart`). Anything unreadable answers no: a needless save costs less than a
  * lost take. */
 async function latestHolds(committed: StemSnapshot): Promise<boolean> {
+  if (latestRate === null || elsewhere(latestRate, committed.sampleRate)) return false;
   try {
     const latest = await readRecord(LATEST);
     if (!latest) return false;
@@ -411,7 +412,14 @@ async function latestHolds(committed: StemSnapshot): Promise<boolean> {
 }
 
 /** Save `committed` (it holds a loop) as the latest jam at its rate. */
-async function saveSnapshot(committed: StemSnapshot): Promise<void> {
+async function saveSnapshot(committed: StemSnapshot, compareRestored = false): Promise<void> {
+  const rate = committed.sampleRate;
+  // A failed switch may leave the same jam live. Keeping it as its own predecessor would undo CLEAR ALL.
+  if ((compareRestored || unrestoredRates.has(rate)) && await latestHolds(committed)) {
+    unrestoredRates.delete(rate);
+    failedRestoreFingerprint = '';
+    return;
+  }
   const bpm = committed.bpm;
   const masterFrames = committed.masterLengthFrames;
   const bars = snapshotBars(committed);
@@ -426,14 +434,29 @@ async function saveSnapshot(committed: StemSnapshot): Promise<void> {
   failedRestoreFingerprint = '';
 }
 
+// The latest record carries its rate; older jams name theirs in their keys. Only read the keys,
+// since other rates' PCM may be large. Each stays protected until its own restore or save.
+async function markStartupArchives(): Promise<void> {
+  if (typeof latestRate === 'number') unrestoredRates.add(latestRate);
+  const db = await openDatabase();
+  const tx = db.transaction(STORE, 'readonly');
+  const keys = tx.objectStore(STORE).getAllKeys(IDBKeyRange.bound(KEPT_PREFIX, `${KEPT_PREFIX}\uffff`));
+  const [kept] = await Promise.all([requestResult(keys), transactionDone(tx)]);
+  for (const key of kept) {
+    const rate = Number(String(key).slice(KEPT_PREFIX.length));
+    if (rate > 0 && key === keptKey(rate)) unrestoredRates.add(rate);
+  }
+}
+
 /** Restore the jam at the running rate into a blank looper: the latest one, or else the one kept at this
  * rate, which then becomes the latest. */
-async function restoreLatestImpl(rebuilt?: SessionSource): Promise<Restore> {
+async function restoreLatestImpl(rebuilt?: SessionSource, startup = false): Promise<Restore> {
   try {
     const from = rebuilt ?? jam();
     const rate = from.sampleRate();
     const latest = await readRecord(LATEST);
     latestRate = latest ? recordRate(latest) : null;
+    if (startup) await markStartupArchives();
     const here = latest && !elsewhere(latestRate, rate) ? latest : null;
     const kept = here ? null : await readRecord(keptKey(rate));
     const saved = here ?? kept;
@@ -445,14 +468,14 @@ async function restoreLatestImpl(rebuilt?: SessionSource): Promise<Restore> {
     }
     await importSession(saved.bytes, from);
     if (saved === kept) await promote(kept, rate, latest);
+    unrestoredRates.delete(rate);
     restoredUnchecked = true;
     failedRestoreFingerprint = '';
     console.info(`[autosave] restored local recovery from ${new Date(saved.savedAt).toISOString()}`);
     return { restored: true, keptAt: null };
   } catch (error) {
     const current = inspectJam();
-    // Protect the previous archive only while the failed restore left the looper blank. If live
-    // user work won a startup race, that jam must replace the old recovery on the next save.
+    // Avoid retrying the same blank state. A live take that beat the restore still needs to save.
     failedRestoreFingerprint = current.blank ? current.value : '';
     throw error;
   }
@@ -501,9 +524,19 @@ async function restoreOnOpen(rate: number, previousRate: number, loadSession: Se
   await restoreAt(rate, loadSession);
 }
 
+/** Already on the save queue. A clear can retry after a storage failure; opening audio still proceeds. */
+async function clearBeforeOpen(): Promise<void> {
+  if (!jam().clearToken()) return;
+  try {
+    await forgetJam();
+  } catch (error) {
+    reportFailure('Jam recovery clear failed before device open', 'Could not clear the saved loops before opening the audio device.', error);
+  }
+}
+
 /** A native ASIO switch can reopen the device before the UI's own open. */
 async function flushPendingClear(): Promise<void> {
-  if (started && jam().clearToken()) await serialized(forgetJam);
+  if (started && jam().clearToken()) await serialized(clearBeforeOpen);
 }
 
 /**
@@ -518,7 +551,7 @@ function withDeviceOpen<T extends { sampleRate: number }>(
 ): Promise<T> {
   return serialized(async () => {
     if (!started) return open(); // Boot starts recovery after the first successful open.
-    if (jam().clearToken()) await forgetJam();
+    await clearBeforeOpen();
     const previousRate = jam().sampleRate();
     let device: T;
     try {
@@ -575,7 +608,7 @@ function start(from: SessionSource): () => void {
   let retryAt = 0;
   let saveInitial = false;
 
-  readyPromise = serialized(restoreLatestImpl)
+  readyPromise = serialized(() => restoreLatestImpl(undefined, true))
     .then(({ restored, keptAt }) => {
       // If a user-created/imported jam beat restore to the all-empty precondition, make that live
       // state the next autosave candidate instead of assuming the older IndexedDB record matches it.
@@ -586,7 +619,7 @@ function start(from: SessionSource): () => void {
     })
     .catch((error) => {
       // A user gesture can legitimately beat startup restore to the all-empty precondition. In that
-      // case their live work wins and the next stable commit replaces the old recovery.
+      // case their live work becomes the latest recovery at the next stable commit.
       saveInitial = !inspectJam().blank;
       if (!saveInitial) reportFailure('Jam recovery could not be restored', 'Could not restore the last jam. Restart BleepLoop before recording to try again.', error);
     })

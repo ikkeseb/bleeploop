@@ -12,7 +12,10 @@
  * - launch: a launch whose device runs at another rate keeps the jam and says why (a note toast, no "Done"); a new jam there
  *   moves it aside instead of overwriting it, and a launch at its rate restores it;
  * - rates: three rates keep three jams, and a launch at each restores its own;
- * - sweep: a player's clear at a rate deletes the jam kept at that rate too, so it never comes back;
+ * - sweep: clearing a new take before it saves after a native fallback restores the unplayed archive;
+ * - startup-asio, startup-asio-kept: a native ASIO return publishes its rate first after a mismatched launch;
+ * - clear-open, clear-asio: a storage error while clearing a jam still allows the requested device to open;
+ * - rollback-save-retained: saving a closed engine's unchanged jam before reopening leaves one copy;
  * - offline: a clear whose device stopped before the recovery saw it deletes the engine's rate's jam,
  *   never the one kept at another rate;
  * - fallback: so does a clear whose frame already carries a fallback device at that other rate (the
@@ -414,6 +417,14 @@ async function failedRateSwitch({ browser, open }, outcome) {
   assert.deepEqual((await slot(page, 'latest'))?.stems, original);
   if (outcome.startsWith('offline')) {
     assert.equal(await page.evaluate(() => window.__lf.native.status()), null);
+    if (outcome === 'offline-save-retained') {
+      // The engine can still answer snapshots before its device reopens.
+      await page.evaluate(() => window.__lf.autosave.flush());
+      await page.evaluate(() => (window.__lf.native.snapshotBytes = null));
+      await clearLanes(page);
+      await page.evaluate(() => window.__lf.autosave.flush());
+      assert.equal(await slot(page, 'latest'), null, 'the cleared jam must not return as its own predecessor');
+    }
     await switchRate(page, 48000, 48000, false);
   }
   if (outcome.endsWith('retained')) {
@@ -456,7 +467,117 @@ async function lostWithoutDevice({ browser, open }, cleared) {
   await context.close();
 }
 
+async function openAsioOnAuto(page) {
+  await page.evaluate(async () => {
+    const { probeAsio } = await import('/src/ui/state/audio-devices.ts');
+    const { openEngineDevice } = await import('/src/ui/state/engine-store.ts');
+    window.__lf.platform.pluginHost.asioProbe = async () => ({ status: 'ready', detail: 'A' });
+    await probeAsio(true);
+    await openEngineDevice();
+  });
+  const initial = await page.evaluate(() => window.__lf.native.opened.at(-1));
+  assert.equal(initial.backend, 'Asio');
+  assert.equal(initial.sampleRate, null, 'the driver chooses the rate');
+}
+
+async function asioReturn(page, original, leaveFirst) {
+  await page.evaluate(() => {
+    const native = window.__lf.native;
+    window.__lf.platform.pluginHost.asioSwitch = async (driver) => {
+      window.__lfEngineFakeRate = driver === 'B' ? 44100 : 48000;
+      if (driver === 'B') {
+        native.refusal = { device: 'B', from: 48000, to: 44100 };
+      } else {
+        native.refusal = null;
+        native.snapshotBytes = null;
+        await native.open(native.opened.at(-1));
+        await new Promise((resolve) => { window.__finishSwitch = resolve; });
+      }
+      return { status: 'ready', detail: driver };
+    };
+  });
+  const pick = (driver) => page.evaluate(async (name) => {
+    const { switchEngineAsioDriver } = await import('/src/ui/state/engine-store.ts');
+    return (await switchEngineAsioDriver(name))?.sampleRate;
+  }, driver);
+  if (leaveFirst) {
+    const away = pick('B');
+    await answerAsk(page, 'Switch');
+    assert.equal(await away, 44100);
+    assert.deepEqual((await slot(page, 'latest'))?.stems, original);
+    await emptyEngine(page, 44100);
+  }
+  const back = pick('A');
+  await page.waitForFunction(() => typeof window.__finishSwitch === 'function');
+  await emptyEngine(page, 48000, { ...fallback(48000), backend: 'Asio' });
+  await page.evaluate(() => window.__finishSwitch());
+  assert.equal(await back, 48000);
+}
+
+async function startupAsio({ browser, open }, fromKept) {
+  const first = await boot(browser, open);
+  await emptyEngine(first.page, 48000);
+  const original = await commitJam(first.page, 48000, 24);
+  await first.page.evaluate(() => window.__lf.autosave.flush());
+  let app = await relaunch(browser, open, first, 44100);
+  if (fromKept) {
+    await emptyEngine(app.page, 44100);
+    await commitJam(app.page, 44100, 26);
+    await app.page.evaluate(() => window.__lf.autosave.flush());
+    app = await relaunch(browser, open, app, 96000);
+    assert.deepEqual((await slot(app.page, 'kept-48000'))?.stems, original);
+  }
+  await openAsioOnAuto(app.page);
+  await asioReturn(app.page, original, false);
+  await saveAnotherLane(app.page, original);
+  await app.context.close();
+}
+
+async function failedClearOpen({ browser, open }, asio) {
+  const { page, context, consumeConsoleErrors } = await boot(browser, open);
+  await emptyEngine(page, 48000);
+  const original = await commitJam(page, 48000, 24);
+  await page.evaluate(() => window.__lf.autosave.flush());
+  await page.evaluate(() => (window.__lf.native.snapshotBytes = null));
+  await clearLanes(page);
+  const attempt = await page.evaluate(async (asio) => {
+    const { native, platform } = window.__lf;
+    const { openEngineDevice, switchEngineAsioDriver } = await import('/src/ui/state/engine-store.ts');
+    const del = IDBObjectStore.prototype.delete;
+    let deletions = 0;
+    let switches = 0;
+    platform.pluginHost.asioSwitch = async () => { switches++; return { status: 'ready', detail: '' }; };
+    const before = native.opened.length;
+    IDBObjectStore.prototype.delete = function (...args) {
+      if (this.name === 'recovery') {
+        deletions++;
+        throw new Error('injected clear failure');
+      }
+      return del.apply(this, args);
+    };
+    try {
+      const device = asio ? await switchEngineAsioDriver('B') : await openEngineDevice();
+      return { opened: native.opened.length - before, switches, deletions, rate: device?.sampleRate };
+    } finally { IDBObjectStore.prototype.delete = del; }
+  }, asio);
+  assert.ok(attempt.deletions > 0, 'the pending clear tried to delete the saved jam');
+  assert.equal(attempt.opened, 1, 'the requested native device opens despite the failed clear');
+  assert.equal(attempt.switches, Number(asio), 'the ASIO driver switch reaches the host');
+  assert.equal(attempt.rate, 48000);
+  assert.deepEqual((await slot(page, 'latest'))?.stems, original, 'a rejected delete left the archive intact');
+  await page.locator('.toast__msg', { hasText: 'Could not clear the saved loops before opening the audio device.' }).waitFor();
+  assert.ok(consumeConsoleErrors('injected clear failure').length > 0);
+  await page.evaluate(() => window.__lf.autosave.flush());
+  assert.equal(await slot(page, 'latest'), null, 'the clear can retry once storage works');
+  await context.close();
+}
+
 const cases = {
+  'clear-open': (rig) => failedClearOpen(rig, false),
+  'clear-asio': (rig) => failedClearOpen(rig, true),
+  'startup-asio': (rig) => startupAsio(rig, false),
+  'startup-asio-kept': (rig) => startupAsio(rig, true),
+  'rollback-save-retained': (rig) => failedRateSwitch(rig, 'offline-save-retained'),
   'lost-no-device': (rig) => lostWithoutDevice(rig, false),
   'lost-after-clear': (rig) => lostWithoutDevice(rig, true),
 
@@ -491,47 +612,10 @@ const cases = {
 
   async 'asio-feed-first'({ browser, open }) {
     const { page, context } = await boot(browser, open);
-    await page.evaluate(async () => {
-      const { probeAsio } = await import('/src/ui/state/audio-devices.ts');
-      const { openEngineDevice } = await import('/src/ui/state/engine-store.ts');
-      window.__lf.platform.pluginHost.asioProbe = async () => ({ status: 'ready', detail: 'A' });
-      await probeAsio(true);
-      await openEngineDevice();
-    });
-    const initial = await page.evaluate(() => window.__lf.native.opened.at(-1));
-    assert.equal(initial.backend, 'Asio');
-    assert.equal(initial.sampleRate, null, 'the driver chooses the rate');
+    await openAsioOnAuto(page);
     await emptyEngine(page, 48000, { ...fallback(48000), backend: 'Asio' });
     const original = await commitJam(page, 48000, 24);
-    await page.evaluate(() => {
-      const native = window.__lf.native;
-      window.__lf.platform.pluginHost.asioSwitch = async (driver) => {
-        window.__lfEngineFakeRate = driver === 'B' ? 44100 : 48000;
-        if (driver === 'B') {
-          native.refusal = { device: 'B', from: 48000, to: 44100 };
-        } else {
-          native.refusal = null;
-          native.snapshotBytes = null;
-          await native.open(native.opened.at(-1));
-          await new Promise((resolve) => { window.__finishSwitch = resolve; });
-        }
-        return { status: 'ready', detail: driver };
-      };
-    });
-    const pick = (driver) => page.evaluate(async (name) => {
-      const { switchEngineAsioDriver } = await import('/src/ui/state/engine-store.ts');
-      return (await switchEngineAsioDriver(name))?.sampleRate;
-    }, driver);
-    const away = pick('B');
-    await answerAsk(page, 'Switch');
-    assert.equal(await away, 44100);
-    assert.deepEqual((await slot(page, 'latest'))?.stems, original);
-    await emptyEngine(page, 44100);
-    const back = pick('A');
-    await page.waitForFunction(() => typeof window.__finishSwitch === 'function');
-    await emptyEngine(page, 48000, { ...fallback(48000), backend: 'Asio' });
-    await page.evaluate(() => window.__finishSwitch());
-    assert.equal(await back, 48000);
+    await asioReturn(page, original, true);
     await saveAnotherLane(page, original);
     await context.close();
   },
@@ -727,22 +811,18 @@ const cases = {
     await saved(second.page, jamB, 'the 44.1 kHz jam');
 
     // The engine is rebuilt at 48 kHz (a fallback device): the player records there and clears it all
-    // before a save lands. That clear is the 48 kHz jam's: the one kept at 48 kHz goes with it.
+    // before a save lands. Only the new take was played: its clear returns the older saved jam.
     await emptyEngine(second.page, 48000, fallback(48000));
     await commitJam(second.page, 48000, 15);
     await second.page.waitForTimeout(300);
     await second.page.evaluate(() => (window.__lf.native.snapshotBytes = null));
     await clearLanes(second.page);
     await settle(second.page);
-    const held = await keys(second.page, ['latest', 'kept-48000']);
-    console.log('after the clear at 48 kHz', JSON.stringify(held));
-    assert.deepEqual(held, { latest: jamB, 'kept-48000': null }, 'the clear at 48 kHz deleted the jam kept there, not the 44.1 kHz one');
-
+    assert.deepEqual((await loaded(second.page))?.sigs, jamA, 'the unplayed 48 kHz archive returns on clear');
+    const held = await keys(second.page, ['latest', 'kept-48000', 'kept-44100']);
+    assert.deepEqual(held, { latest: jamA, 'kept-48000': null, 'kept-44100': jamB });
     const third = await relaunch(browser, open, second, 48000);
-    const back = await loaded(third.page);
-    console.log('restored at 48 kHz', JSON.stringify(back));
-    assert.equal(back, null, 'the cleared 48 kHz jam does not come back');
-    await third.page.getByText('Loops kept in recovery').waitFor({ timeout: 5000 });
+    assert.deepEqual((await loaded(third.page))?.sigs, jamA, 'the original also survives relaunch');
     await third.context.close();
   },
 

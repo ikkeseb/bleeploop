@@ -5,8 +5,7 @@
  * the previous archive intact through the automatic save's wait and the close guard's flush, keep the
  * lanes blank, and report the failure; then a later retry restores it (the session the fake engine was
  * asked to load, and the mix the store took), or the player's clear recovers cleanly: a CLEAR ALL of the
- * blank lanes keeps the archive (only a clear that took a loop empties the recovery), a take cleared
- * with CLEAR ALL deletes it. A fourth scenario checks that a live user load winning a race against the
+ * blank lanes keeps the archive. Clearing a new take before its first save retries the unplayed jam. A fourth scenario checks that a live user load winning a race against the
  * startup restore (the engine refuses the restore's load, its feed already showing the user's loops) is
  * never overwritten by the stale archive at close.
  *
@@ -193,7 +192,7 @@ await probe(async ({ open, browser }) => {
         await window.__engine.commit([new Float32Array(38400).fill(0.5)]); // A take, then CLEAR ALL.
         window.__engine.clearAll();
         await lf.autosave.flush();
-        finish = { afterEmptyClear, saved: await window.__engine.recovery() };
+        finish = { afterEmptyClear, saved: await window.__engine.recovery(), loads: lf.native.loadedSessions.length };
       } else {
         const { decodeLoadSession } = await import('/src/platform/engine-wire.ts');
         const restored = await lf.autosave.restoreLatest();
@@ -227,7 +226,7 @@ await probe(async ({ open, browser }) => {
       && result.afterFailure.states.every((state) => state === 'EMPTY')
       && result.afterFailure.lengths.every((length) => length === 0);
     const finishPassed = scenario.finish === 'clear'
-      ? exact(result.finish.afterEmptyClear) && result.finish.saved === null
+      ? exact(result.finish.afterEmptyClear) && exact(result.finish.saved) && result.finish.loads === 1
       : result.finish.restored
         && result.finish.loads === 1
         && result.finish.master === prepared.frames
