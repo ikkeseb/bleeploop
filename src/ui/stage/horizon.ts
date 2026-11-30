@@ -41,11 +41,12 @@ const HORIZON = 0.31;
 const NOW = 0.76;
 /** Software GL: frames a picture stands. Its GL draw is many frames' script time, so it is spread over them. */
 const SOFT_FRAMES = 8;
-/** Frames timed before the verdict, and what the fastest of them must beat (ms of script). On a GPU a
- * frame is well under 1 ms, on software GL tens to hundreds; the first frames carry the shader compile. */
+/** Frames timed after each layout, and what the fastest of them must beat (ms of script). On a GPU a frame
+ * is well under 1 ms at any size; on software GL it grows with the picture, tens of ms and up. The fastest
+ * counts, so one busy frame or a shader compile decides nothing. */
 const JUDGED = 6;
-const SLOW_MS = 24;
-/** The verdict, once a page: `judged` frames left to time, the fastest so far, whether this is software GL. */
+const SLOW_MS = 6;
+/** The timing under way: frames left, the fastest so far. `slow` is for the page, once found. */
 let judged = JUDGED;
 let fastest = Infinity;
 let slow = false;
@@ -119,6 +120,8 @@ function createHorizon(): ViewDraw {
       still = copy.getContext('2d', { alpha: false });
     }
     stood = 0;
+    judged = JUDGED;
+    fastest = Infinity;
 
     // The pads sit just under the now line, over the message line, each as wide as its lane there.
     const top = now + clamp(0.045 * s.h, 24, 56);
