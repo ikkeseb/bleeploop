@@ -219,6 +219,8 @@ struct Signals {
     capture_latency: AtomicU32,
     playback_latency: AtomicU32,
     rate: AtomicU32,
+    prepared_rate: AtomicU32,
+    rate_period: AtomicU64,
     block: AtomicU32,
     xrun: AtomicBool,
     xruns: AtomicU64,
@@ -386,6 +388,8 @@ impl Prepared {
             capture_latency: 0.into(),
             playback_latency: 0.into(),
             rate: unsafe { jack::jack_get_sample_rate(raw) }.into(),
+            prepared_rate: 0.into(),
+            rate_period: 0.into(),
             block: 0.into(),
             xrun: false.into(),
             xruns: 0.into(),
@@ -450,12 +454,32 @@ impl Prepared {
         for (index, (ours, peer)) in run.links.iter().enumerate() {
             client.link(*ours, peer, index < input_count)?;
         }
+        // A newly activated PipeWire client can render silence at the provisional rate before
+        // its links join the driver at the graph rate. Wait until links connect, then require
+        // three callback periods after the later of link connection and the last provisional rate
+        // change before pinning the graph rate.
         wait_ready(
             &run,
-            || run.signals.block.load(Acquire) > 0 && run.routes_connected(),
+            || run.routes_connected(),
+            "JACK did not connect the requested audio routes",
+        )?;
+        let linked = run.signals.periods.load(Acquire);
+        wait_ready(
+            &run,
+            || {
+                let base = linked.max(run.signals.rate_period.load(Acquire));
+                run.routes_connected()
+                    && run.signals.block.load(Acquire) > 0
+                    && run.signals.periods.load(Acquire).wrapping_sub(base) >= 3
+            },
             "JACK did not start the requested audio routes",
         )?;
-        let rate = run.signals.rate.load(Acquire);
+        let rate = run.signals.rate.load(SeqCst);
+        // Pair with changed_rate: a change across this handoff is seen here or by the callback.
+        run.signals.prepared_rate.store(rate, SeqCst);
+        if run.signals.rate.load(SeqCst) != rate {
+            return Err("The JACK sample rate changed; reopen the device".into());
+        }
         if !(8000..=192000).contains(&rate) {
             return Err(format!("Unsupported JACK sample rate: {rate} Hz"));
         }
@@ -552,7 +576,7 @@ impl Prepared {
 }
 
 fn wait_ready(run: &Run, ready: impl Fn() -> bool, timeout: &str) -> Result<(), String> {
-    let until = Instant::now() + Duration::from_secs(2);
+    let started = Instant::now();
     loop {
         if let Some(why) = run.signals.failure() {
             return Err(why.into());
@@ -560,7 +584,15 @@ fn wait_ready(run: &Run, ready: impl Fn() -> bool, timeout: &str) -> Result<(), 
         if ready() {
             return Ok(());
         }
-        if Instant::now() >= until {
+        let rate = u64::from(run.signals.rate.load(Acquire));
+        let block = u64::from(run.signals.block.load(Acquire));
+        let min_four_periods = if rate > 0 && block > 0 {
+            Duration::from_millis((block * 4 * 1000 / rate).saturating_add(500)).min(Duration::from_secs(10))
+        } else {
+            Duration::ZERO
+        };
+        let bound = Duration::from_secs(2).max(min_four_periods);
+        if started.elapsed() >= bound {
             return Err(timeout.into());
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -684,9 +716,12 @@ extern "C" fn changed_graph(_: u32, _: u32, _: c_int, arg: *mut c_void) {
 }
 extern "C" fn changed_rate(rate: u32, arg: *mut c_void) -> c_int {
     let s = unsafe { &*arg.cast::<Signals>() };
-    let old = s.rate.swap(rate, AcqRel);
-    if s.block.load(Acquire) > 0 && old != rate {
+    let old = s.rate.swap(rate, SeqCst);
+    let prepared = s.prepared_rate.load(SeqCst);
+    if prepared != 0 && prepared != rate {
         s.fail(2);
+    } else if prepared == 0 && old != rate {
+        s.rate_period.store(s.periods.load(Acquire), Release);
     }
     0
 }
