@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BleepLoop Pedalboard — Direction B: 4 Boutique Pedals in Slot A</title>
+<link rel="stylesheet" href="pedal-kit.css">
+<style>
+  .p-open { width: 1920px; height: 1080px; overflow: hidden; position: relative; }
+  .p-open iframe { position: absolute; inset: 0; width: 1920px; height: 1080px; border: 0; display: block; }
+
+  .scrim {
+    position: absolute; left: 0; right: 0; top: 146px; bottom: 0; z-index: 1;
+    background: linear-gradient(180deg, rgba(5,7,10,.62) 0%, rgba(5,7,10,.36) 70%, rgba(5,7,10,.14) 100%);
+    pointer-events: none;
+  }
+
+  /* Recessed anodized aluminum pedalboard deck */
+  .board {
+    position: absolute; left: 96px; top: 156px; width: 1728px; height: 556px; z-index: 2;
+    border-radius: 12px;
+    background: var(--grain), linear-gradient(180deg, #13161b 0%, #0d0f13 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,.1),
+      inset 0 -1px 0 rgba(0,0,0,.6),
+      0 0 0 1px #050608,
+      0 18px 38px rgba(0,0,0,.65),
+      0 42px 84px rgba(0,0,0,.72);
+    display: flex; flex-direction: column;
+    padding: 12px 18px 18px;
+  }
+
+  .board-top {
+    height: 26px; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 4px 8px;
+  }
+  .board-crumb { display: flex; align-items: center; gap: 10px; font-size: 12px; color: #8c939e; letter-spacing: .12em; }
+  .board-crumb strong { color: #e9ecef; font-weight: 600; }
+  .board-crumb .dot { width: 4px; height: 4px; border-radius: 50%; background: #45d295; box-shadow: 0 0 5px rgba(69,210,149,.6); }
+  .board-close {
+    width: 22px; height: 22px; border: 0; background: none; color: #8d949e;
+    display: flex; align-items: center; justify-content: center;
+  }
+
+  /* Pedalboard rail surface with subtle horizontal dark-anodized slat grooves */
+  .board-well {
+    flex: 1; border-radius: 8px; position: relative;
+    background:
+      repeating-linear-gradient(180deg,
+        #101216 0px, #101216 74px,
+        #07080a 74px, #07080a 84px,
+        #16191f 84px, #16191f 85px),
+      #0c0e11;
+    box-shadow: inset 0 2px 10px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.05);
+    padding: 16px 18px 20px;
+    display: flex; align-items: stretch; gap: 0;
+  }
+
+  /* Patch-cable / signal connector between pedals */
+  .patch {
+    width: 26px; flex: none; position: relative; display: flex; align-items: center; justify-content: center;
+  }
+  .patch::before {
+    content: ""; position: absolute; left: 0; right: 6px; top: 50%; height: 2px;
+    background: linear-gradient(90deg, #3c424c, #697380);
+    box-shadow: 0 2px 3px rgba(0,0,0,.8);
+  }
+  .patch::after {
+    content: ""; position: absolute; right: 2px; top: calc(50% - 4px);
+    border-left: 7px solid #828c9a; border-top: 4px solid transparent; border-bottom: 4px solid transparent;
+  }
+
+  /* Base CNC boutique pedal shell */
+  .stomp {
+    border-radius: 14px; position: relative; padding: 8px;
+    display: flex; flex: none;
+    box-shadow:
+      inset 0 1.5px 0 rgba(255,255,255,.20),
+      inset 1px 0 0 rgba(255,255,255,.06),
+      inset -1px 0 0 rgba(255,255,255,.04),
+      inset 0 -2px 0 rgba(0,0,0,.7),
+      0 0 0 1px #050608,
+      0 5px 0 #0a0c0f,
+      0 8px 0 #040507,
+      0 18px 34px rgba(0,0,0,.78);
+  }
+  .stomp-in {
+    flex: 1; border-radius: 9px; position: relative; overflow: hidden;
+    box-shadow: inset 0 1px 0 rgba(0,0,0,.85), inset 0 2px 5px rgba(0,0,0,.4), 0 1px 0 rgba(255,255,255,.065);
+    display: flex; flex-direction: column;
+    padding: 10px 14px 14px;
+  }
+
+  /* Subtle per-pedal dark anodized metal finishes (distinct silhouette & finish, zero garish color) */
+  .st-ott {
+    width: 502px;
+    background: var(--metal-grain), linear-gradient(170deg, #272b32 0%, #1b1e24 30%, #13151a 100%);
+  }
+  .st-ott .stomp-in {
+    background: var(--metal-grain), radial-gradient(85% 38% at 50% 0%, rgba(255,243,224,.04), transparent 65%), linear-gradient(180deg, #1d2026, #14161a);
+  }
+
+  .st-echo {
+    width: 374px;
+    background: var(--metal-grain), linear-gradient(170deg, #252c36 0%, #1a1f28 30%, #12161d 100%);
+  }
+  .st-echo .stomp-in {
+    background: var(--metal-grain), radial-gradient(85% 38% at 50% 0%, rgba(138,214,251,.065), transparent 65%), linear-gradient(180deg, #1c222c, #13171f);
+  }
+
+  .st-rev {
+    width: 288px;
+    background: var(--metal-grain), linear-gradient(170deg, #1f2b31 0%, #162025 30%, #10171b 100%);
+  }
+  .st-rev .stomp-in {
+    background: var(--metal-grain), radial-gradient(85% 38% at 50% 0%, rgba(140,224,238,.065), transparent 65%), linear-gradient(180deg, #182329, #11181d);
+  }
+
+  .st-ring {
+    width: 326px;
+    background: var(--metal-grain), linear-gradient(170deg, #28292e 0%, #1c1d21 30%, #141518 100%);
+  }
+  .st-ring .stomp-in {
+    background: var(--metal-grain), radial-gradient(85% 38% at 50% 0%, rgba(255,176,46,.042), transparent 65%), linear-gradient(180deg, #1f2024, #15161a);
+  }
+
+  /* Empty add-pedal bay on the board */
+  .st-add {
+    width: 62px; flex: none; border-radius: 12px;
+    border: 1.5px dashed rgba(255,255,255,.11);
+    background: rgba(10,12,16,.45);
+    display: flex; align-items: center; justify-content: center; color: #6c7480;
+  }
+
+  /* Pedal header micro-row */
+  .st-head {
+    display: flex; align-items: center; justify-content: space-between;
+    height: 16px; margin-bottom: 8px;
+  }
+  .st-spec { font: 600 9.5px/1 var(--font-legend); letter-spacing: .16em; color: #7b8492; }
+
+  /* Aligned OLED screen band across all 4 pedals */
+  .st-scr { height: 126px; flex: none; margin-bottom: 12px; }
+  .st-scr .bezel { width: 100%; height: 100%; }
+
+  /* Controls area */
+  .st-body {
+    flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 10px;
+  }
+  .st-row {
+    display: flex; align-items: flex-start; justify-content: space-around;
+  }
+  .st-ctl { display: flex; flex-direction: column; align-items: center; }
+  .st-ctl .ks-slot { height: 96px; display: flex; align-items: center; justify-content: center; }
+  .st-ctl .lgd { margin-top: 6px; font-size: 10.5px; letter-spacing: .11em; color: #d5dce4; display: flex; align-items: center; gap: 4px; }
+  .st-ctl .val { margin-top: 3px; font-size: 13px; color: #f3f5f8; }
+  .st-ctl .val .u { font-size: 10.5px; color: #848d9a; }
+
+  .tri { width: 0; height: 0; border-left: 3px solid transparent; border-right: 3px solid transparent; }
+  .tri.up { border-bottom: 4.5px solid var(--lift); }
+  .tri.dn { border-top: 4.5px solid var(--cut); }
+
+  /* Compact 4-in-a-row division well inside ECHO pedal */
+  .st-div-well {
+    padding: 4px; border-radius: 6px; background: #090b0e;
+    box-shadow: inset 0 2px 4px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.06);
+  }
+  .st-div-well .div-bank { gap: 5px; }
+  .st-div-well .div-key { height: 32px; font-size: 12px; padding-bottom: 5px; }
+  .st-div-well .div-key .led { top: 5px; width: 12px; height: 2px; }
+  .st-div-well .div-key.on .led {
+    background: #cdeeff;
+    box-shadow: 0 0 6px 1px rgba(125,211,252,.65), 0 0 2px #fff;
+  }
+
+  /* Engraved divider + Stomp Foot Zone at bottom of every pedal */
+  .st-rule {
+    margin: 10px 0 10px; height: 1.5px;
+    background: rgba(0,0,0,.78); box-shadow: 0 1px 0 rgba(255,255,255,.05);
+  }
+  .st-foot {
+    height: 76px; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 4px;
+  }
+  .st-wm { font: 700 30px/1 var(--font-name); letter-spacing: -.03em; color: #f1f3f6; text-shadow: 0 1px 0 rgba(0,0,0,.7); }
+  .st-maker { margin-top: 5px; font: 700 9px/1 var(--font-legend); letter-spacing: .22em; color: #7a8390; }
+  .st-foot .stomp-unit { flex-direction: row; align-items: center; gap: 12px; }
+
+  /* Glass overlay helpers */
+  .gh-l { left: 9px; top: 7px; font-size: 9.5px; color: #96a0ad; letter-spacing: .1em; }
+  .gh-r { right: 10px; top: 6px; font-size: 12.5px; color: #fff3e0; }
+  .gh-r.ice { color: #8ad6fb; }
+  .gh-r.teal { color: #a7e6f0; }
+  .gh-r.amb { color: #ffb02e; }
+  .gh-r .u { font-size: 9.5px; color: #7b8490; }
+</style>
+</head>
+<body class="p-open">
+<iframe src="main.html" title="BleepLoop main screen"></iframe>
+<div class="scrim"></div>
+
+<section class="board">
+  <div class="board-top">
+    <div class="board-crumb">
+      <i class="dot"></i>
+      <strong>SLOT A</strong>
+      <span>PEDALBOARD</span>
+    </div>
+    <button class="board-close" aria-label="Close">
+      <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 2l8 8M10 2L2 10"/></svg>
+    </button>
+  </div>
+
+  <div class="board-well">
+    <!-- 1. OTT (Double-wide flagship pedal) -->
+    <div class="stomp st-ott">
+      <div class="stomp-in">
+        <div class="st-head">
+          <span class="st-spec">MULTIBAND DYNAMICS</span>
+          <div class="drag-grip"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+        <div class="st-scr">
+          <div class="bezel"><div class="glass" id="b-ott-box"><canvas id="b-ott-cv"></canvas></div></div>
+        </div>
+        <div class="st-body">
+          <div class="st-row">
+            <div class="st-ctl">
+              <div class="ks-slot" id="b-ott-depth"></div>
+              <span class="lg lgd">DEPTH</span>
+              <span class="num val">50<span class="u">%</span></span>
+            </div>
+            <div class="st-ctl">
+              <div class="ks-slot" id="b-ott-time"></div>
+              <span class="lg lgd">TIME</span>
+              <span class="num val">50<span class="u">%</span></span>
+            </div>
+            <div class="st-ctl">
+              <div class="ks-slot" id="b-ott-up"></div>
+              <span class="lg lgd"><i class="tri up"></i>UP</span>
+              <span class="num val">100<span class="u">%</span></span>
+            </div>
+            <div class="st-ctl">
+              <div class="ks-slot" id="b-ott-down"></div>
+              <span class="lg lgd"><i class="tri dn"></i>DOWN</span>
+              <span class="num val">100<span class="u">%</span></span>
+            </div>
+          </div>
+        </div>
+        <div class="st-rule"></div>
+        <div class="st-foot">
+          <div>
+            <div class="st-wm">OTT</div>
+            <div class="st-maker">BLEEPLOOP</div>
+          </div>
+          <div id="sw-ott"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="patch"></div>
+
+    <!-- 2. ECHO (Hero Delay Pedal) -->
+    <div class="stomp st-echo">
+      <div class="stomp-in">
+        <div class="st-head">
+          <span class="st-spec">STEREO TEMPO DELAY</span>
+          <div class="drag-grip"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+        <div class="st-scr">
+          <div class="bezel">
+            <div class="glass" id="b-echo-box">
+              <canvas id="b-echo-cv"></canvas>
+              <span class="t lg gh-l">120 BPM · 1/8.</span>
+              <span class="t num gh-r ice" style="right:24px">375<span class="u">ms</span></span>
+            </div>
+          </div>
+        </div>
+        <div class="st-body" style="padding-top:10px;gap:12px">
+          <div class="st-row">
+            <div class="st-ctl">
+              <div class="ks-slot" id="b-echo-fb" style="height:82px"></div>
+              <span class="lg lgd">FEEDBACK</span>
+              <span class="num val">52<span class="u">%</span></span>
+            </div>
+            <div class="st-ctl">
+              <div class="ks-slot" id="b-echo-lvl" style="height:82px"></div>
+              <span class="lg lgd">LEVEL</span>
+              <span class="num val">55<span class="u">%</span></span>
+            </div>
+          </div>
+          <div class="st-div-well">
+            <div class="div-bank">
+              <div class="div-key"><span class="led"></span>1/4</div>
+              <div class="div-key"><span class="led"></span>1/8</div>
+              <div class="div-key on"><span class="led"></span>1/8.</div>
+              <div class="div-key"><span class="led"></span>1/16</div>
+            </div>
+          </div>
+        </div>
+        <div class="st-rule"></div>
+        <div class="st-foot">
+          <div>
+            <div class="st-wm">ECHO</div>
+            <div class="st-maker">BLEEPLOOP</div>
+          </div>
+          <div id="sw-echo"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="patch"></div>
+
+    <!-- 3. REVERB (One-Knob Boutique Hall Pedal) -->
+    <div class="stomp st-rev">
+      <div class="stomp-in">
+        <div class="st-head">
+          <span class="st-spec">STEREO HALL</span>
+          <div class="drag-grip"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+        <div class="st-scr">
+          <div class="bezel">
+            <div class="glass" id="b-rev-box">
+              <canvas id="b-rev-cv"></canvas>
+              <span class="t lg gh-l">LEVEL</span>
+              <span class="t num gh-r teal" style="right:30px">64<span class="u">%</span></span>
+            </div>
+          </div>
+        </div>
+        <div class="st-body">
+          <div class="st-row">
+            <div class="st-ctl">
+              <div class="ks-slot" id="b-rev-lvl" style="height:126px"></div>
+              <span class="lg lgd">LEVEL</span>
+              <span class="num val">64<span class="u">%</span></span>
+            </div>
+          </div>
+        </div>
+        <div class="st-rule"></div>
+        <div class="st-foot">
+          <div>
+            <div class="st-wm">REVERB</div>
+            <div class="st-maker">BLEEPLOOP</div>
+          </div>
+          <div id="sw-rev"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="patch"></div>
+
+    <!-- 4. RING MOD (Carrier Modulator Pedal) -->
+    <div class="stomp st-ring">
+      <div class="stomp-in">
+        <div class="st-head">
+          <span class="st-spec">CARRIER MOD</span>
+          <div class="drag-grip"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+        </div>
+        <div class="st-scr">
+          <div class="bezel">
+            <div class="glass" id="b-ring-box">
+              <canvas id="b-ring-cv"></canvas>
+              <span class="t lg gh-l">SINE · A4</span>
+              <span class="t num gh-r amb">440<span class="u">Hz</span></span>
+            </div>
+          </div>
+        </div>
+        <div class="st-body">
+          <div class="st-row">
+            <div class="st-ctl">
+              <div class="ks-slot" id="b-ring-freq" style="height:112px"></div>
+              <span class="lg lgd">FREQ</span>
+              <span class="num val">440<span class="u">Hz</span></span>
+            </div>
+            <div class="st-ctl">
+              <div class="ks-slot" id="b-ring-lvl" style="height:112px"></div>
+              <span class="lg lgd">LEVEL</span>
+              <span class="num val">45<span class="u">%</span></span>
+            </div>
+          </div>
+        </div>
+        <div class="st-rule"></div>
+        <div class="st-foot">
+          <div>
+            <div class="st-wm" style="font-size:26px">RING MOD</div>
+            <div class="st-maker">BLEEPLOOP</div>
+          </div>
+          <div id="sw-ring"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="patch" style="opacity:.45"></div>
+
+    <!-- + Add pedal slot -->
+    <div class="st-add">
+      <svg width="20" height="20" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 3v14M3 10h14"/></svg>
+    </div>
+  </div>
+</section>
+
+<script src="pedal-viz.js"></script>
+<script>
+  // OTT pedal
+  document.getElementById('b-ott-depth').innerHTML = BleepFX.buildKnob({ s: 88, v: 0.50, hero: true, style: 'stomp', ringDots: 23 });
+  document.getElementById('b-ott-time').innerHTML = BleepFX.buildKnob({ s: 64, v: 0.50, hero: false, style: 'stomp', ticks: 9 });
+  document.getElementById('b-ott-up').innerHTML = BleepFX.buildKnob({ s: 64, v: 1.00, hero: false, style: 'stomp', ticks: 9 });
+  document.getElementById('b-ott-down').innerHTML = BleepFX.buildKnob({ s: 64, v: 1.00, hero: false, style: 'stomp', ticks: 9 });
+  document.getElementById('sw-ott').innerHTML = BleepFX.buildFootswitch({ size: 52, on: true, compact: true, ledColor: '#45d295', ledGlow: 'rgba(69,210,149,.6)' });
+  BleepFX.drawOttGlass(document.getElementById('b-ott-cv'), { compact: true, labelBox: document.getElementById('b-ott-box') });
+
+  // ECHO pedal
+  document.getElementById('b-echo-fb').innerHTML = BleepFX.buildKnob({ s: 66, v: 0.547, hero: true, style: 'stomp', ringDots: 21, accent: '#9ad8f4', accentGlow: 'rgba(125,211,252,.6)' });
+  document.getElementById('b-echo-lvl').innerHTML = BleepFX.buildKnob({ s: 62, v: 0.55, hero: false, style: 'stomp', ticks: 9, accent: '#9ad8f4' });
+  document.getElementById('sw-echo').innerHTML = BleepFX.buildFootswitch({ size: 52, on: true, compact: true, ledColor: '#45d295', ledGlow: 'rgba(69,210,149,.6)' });
+  BleepFX.drawEchoGlass(document.getElementById('b-echo-cv'), { bpm: 120, divBeats: 0.75, feedback: 0.52, level: 0.55, compact: true, palette: 'ice', labelBox: document.getElementById('b-echo-box') });
+
+  // REVERB pedal
+  document.getElementById('b-rev-lvl').innerHTML = BleepFX.buildKnob({ s: 108, v: 0.64, hero: true, style: 'stomp', ringDots: 25, accent: '#a7e6f0', accentGlow: 'rgba(140,224,238,.58)' });
+  document.getElementById('sw-rev').innerHTML = BleepFX.buildFootswitch({ size: 52, on: true, compact: true, ledColor: '#45d295', ledGlow: 'rgba(69,210,149,.6)' });
+  BleepFX.drawReverbGlass(document.getElementById('b-rev-cv'), { level: 0.64, compact: true, palette: 'cool', labelBox: document.getElementById('b-rev-box') });
+
+  // RING MOD pedal
+  document.getElementById('b-ring-freq').innerHTML = BleepFX.buildKnob({ s: 82, v: 0.716, hero: true, style: 'stomp', ringDots: 23, accent: '#ffb02e', accentGlow: 'rgba(255,176,46,.58)' });
+  document.getElementById('b-ring-lvl').innerHTML = BleepFX.buildKnob({ s: 66, v: 0.45, hero: false, style: 'stomp', ticks: 9, accent: '#ffb02e' });
+  document.getElementById('sw-ring').innerHTML = BleepFX.buildFootswitch({ size: 52, on: true, compact: true, ledColor: '#45d295', ledGlow: 'rgba(69,210,149,.6)' });
+  BleepFX.drawRingGlass(document.getElementById('b-ring-cv'), { freq: 440, level: 0.45, compact: true, labelBox: document.getElementById('b-ring-box') });
+</script>
+</body>
+</html>

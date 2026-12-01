@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BleepLoop ECHO — Direction B: Boutique Stompbox Pedal</title>
+<link rel="stylesheet" href="pedal-kit.css">
+<style>
+  .stage {
+    width: 1920px; height: 1080px; position: relative; overflow: hidden;
+    background:
+      var(--grain),
+      radial-gradient(58% 68% at 50% 42%, #1d2128 0%, #13161b 55%, #0d0f13 100%);
+    display: flex; align-items: center; justify-content: center;
+  }
+
+  /* Subtle dark studio rail surface lines behind the solo pedal */
+  .stage::before {
+    content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 420px;
+    transform: translateY(-50%);
+    background: linear-gradient(180deg, transparent, rgba(0,0,0,.22) 15%, rgba(0,0,0,.26) 85%, transparent);
+    border-top: 1px solid rgba(255,255,255,.03);
+    border-bottom: 1px solid rgba(255,255,255,.025);
+    pointer-events: none;
+  }
+
+  /* Monumental CNC-machined dark slate-graphite stompbox enclosure (520x840) */
+  .pedal {
+    position: relative; width: 520px; height: 840px; border-radius: 20px;
+    isolation: isolate;
+    background:
+      var(--metal-grain),
+      linear-gradient(168deg, #272d37 0%, #1c2028 24%, #151920 68%, #101318 100%);
+    box-shadow:
+      /* Machined top chamfer highlight & rim */
+      inset 0 1.5px 0 rgba(255,255,255,.22),
+      inset 1px 0 0 rgba(255,255,255,.07),
+      inset -1px 0 0 rgba(255,255,255,.05),
+      inset 0 -2px 0 rgba(0,0,0,.7),
+      /* 3D vertical enclosure wall thickness */
+      0 0 0 1px #06080b,
+      0 6px 0 #0c0e12,
+      0 10px 0 #060709,
+      /* Grounded studio drop shadow */
+      0 26px 48px rgba(0,0,0,.72),
+      0 54px 100px rgba(0,0,0,.65);
+    padding: 14px;
+    display: flex;
+  }
+
+  /* Recessed anodized faceplate inlay */
+  .faceplate {
+    flex: 1; border-radius: 12px; position: relative; overflow: hidden;
+    background:
+      var(--metal-grain),
+      radial-gradient(90% 42% at 50% 0%, rgba(147,213,244,.06), transparent 65%),
+      linear-gradient(180deg, #1d222b 0%, #171b22 50%, #13161c 100%);
+    box-shadow:
+      inset 0 1px 0 rgba(0,0,0,.85),
+      inset 0 2px 6px rgba(0,0,0,.45),
+      0 1px 0 rgba(255,255,255,.07);
+    display: flex; flex-direction: column;
+    padding: 20px 24px 26px;
+  }
+
+  /* Subtle silkscreen top micro-bar */
+  .p-top {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 14px; padding: 0 2px;
+  }
+  .p-top .spec { font: 600 11px/1 var(--font-legend); letter-spacing: .18em; color: #7e8a9a; }
+  .p-top .brand { font: 700 11px/1 var(--font-legend); letter-spacing: .24em; color: #9ea8b6; }
+
+  /* Recessed OLED Display */
+  .p-scr { height: 196px; flex: none; margin-bottom: 28px; }
+  .p-scr .bezel { width: 100%; height: 100%; }
+  .g-tl { left: 16px; top: 12px; font-size: 11px; color: #96a4b5; letter-spacing: .12em; }
+  .g-tr { right: 34px; top: 9px; display: flex; align-items: baseline; gap: 8px; }
+  .g-tr .d { font-size: 14px; font-weight: 600; color: #eef7ff; }
+  .g-tr .m { font-size: 18px; color: #8ad6fb; }
+  .g-tr .m .u { font-size: 11px; color: #748496; margin-left: 2px; }
+
+  /* Knobs row: two sculptural machined aluminum dials */
+  .p-knobs {
+    display: flex; align-items: flex-start; justify-content: space-between;
+    padding: 8px 18px 0;
+  }
+  .p-ctl { display: flex; flex-direction: column; align-items: center; width: 190px; }
+  .p-ctl .k-box { height: 158px; display: flex; align-items: center; justify-content: center; }
+  .p-ctl .lgd { margin-top: 12px; font-size: 13px; letter-spacing: .14em; color: #dce3ec; }
+  .p-ctl .val {
+    margin-top: 7px; padding: 4px 12px; border-radius: 3px;
+    background: #0a0c10; box-shadow: var(--recess);
+    font-size: 15px; color: #f3f6fa; min-width: 68px; text-align: center;
+  }
+  .p-ctl .val .u { font-size: 12px; color: #8a95a4; }
+
+  /* Milled channel holding the 4 illuminated hardware division switches */
+  .div-section {
+    margin-top: 26px; display: flex; flex-direction: column; align-items: center; gap: 10px;
+  }
+  .div-well {
+    width: 100%; padding: 7px; border-radius: 7px;
+    background: #0a0c10;
+    box-shadow: inset 0 2px 5px rgba(0,0,0,.92), 0 1px 0 rgba(255,255,255,.07);
+  }
+  .div-well .div-bank { gap: 7px; }
+  .div-well .div-key { height: 44px; font-size: 14px; padding-bottom: 9px; }
+  .div-well .div-key .led { top: 7px; width: 16px; height: 2.5px; }
+  .div-well .div-key.on .led {
+    background: #cdeeff;
+    box-shadow: 0 0 7px 1.5px rgba(125,211,252,.65), 0 0 2px #fff;
+  }
+  .div-well .div-key.on { color: #f5faff; }
+  .div-caption { display: flex; align-items: center; gap: 10px; }
+  .div-caption .lgd { font-size: 12px; letter-spacing: .14em; color: #9ea8b6; }
+  .div-caption .ms { font-size: 13px; color: #8ad6fb; }
+
+  /* Fine engraved hairline separating control deck from stomp zone */
+  .p-rule {
+    margin: 26px 0 20px; height: 2px;
+    background: #0a0c10; box-shadow: 0 1px 0 rgba(255,255,255,.055);
+  }
+
+  /* Stomp Zone: bold silkscreened wordmark + jewel LED + machined steel footswitch */
+  .stomp-zone {
+    flex: 1; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 10px;
+  }
+  .p-ident { display: flex; flex-direction: column; gap: 8px; }
+  .p-wm {
+    font: 700 66px/.92 var(--font-name); letter-spacing: -.035em; color: #f2f5f9;
+    text-shadow: 0 1px 0 rgba(0,0,0,.7);
+  }
+  .p-tag { font: 600 12px/1 var(--font-legend); letter-spacing: .2em; color: #7e8a9a; }
+
+  .stomp-right {
+    display: flex; align-items: center; gap: 22px; padding-right: 6px;
+  }
+  .stomp-right .stomp-unit { gap: 12px; }
+  .stomp-label { font: 600 10px/1 var(--font-legend); letter-spacing: .16em; color: #6a7482; margin-top: 2px; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="pedal">
+    <div class="faceplate">
+      <div class="p-top">
+        <span class="spec">STEREO DELAY</span>
+        <span class="brand">BLEEPLOOP</span>
+      </div>
+
+      <div class="p-scr">
+        <div class="bezel">
+          <div class="glass" id="p-echo-glass">
+            <canvas id="p-echo-cv"></canvas>
+            <span class="t lg g-tl">120 BPM · SYNC</span>
+            <div class="t g-tr">
+              <span class="num d">1/8.</span>
+              <span class="num m">375<span class="u">ms</span></span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="p-knobs">
+        <div class="p-ctl">
+          <div class="k-box" id="pk-fb"></div>
+          <span class="lg lgd">FEEDBACK</span>
+          <span class="num val">52<span class="u">%</span></span>
+        </div>
+        <div class="p-ctl">
+          <div class="k-box" id="pk-lvl"></div>
+          <span class="lg lgd">LEVEL</span>
+          <span class="num val">55<span class="u">%</span></span>
+        </div>
+      </div>
+
+      <div class="div-section">
+        <div class="div-well">
+          <div class="div-bank">
+            <div class="div-key"><span class="led"></span>1/4</div>
+            <div class="div-key"><span class="led"></span>1/8</div>
+            <div class="div-key on"><span class="led"></span>1/8.</div>
+            <div class="div-key"><span class="led"></span>1/16</div>
+          </div>
+        </div>
+        <div class="div-caption">
+          <span class="lg lgd">TIME</span>
+          <span class="num ms">375 ms</span>
+        </div>
+      </div>
+
+      <div class="p-rule"></div>
+
+      <div class="stomp-zone">
+        <div class="p-ident">
+          <span class="p-wm">ECHO</span>
+        </div>
+        <div class="stomp-right">
+          <div id="p-stomp"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="pedal-viz.js"></script>
+<script>
+  document.getElementById('pk-fb').innerHTML = BleepFX.buildKnob({
+    s: 126, v: 0.547, hero: true, style: 'stomp', ringDots: 27,
+    accent: '#9ad8f4', accentGlow: 'rgba(125,211,252,.6)'
+  });
+  document.getElementById('pk-lvl').innerHTML = BleepFX.buildKnob({
+    s: 112, v: 0.55, hero: false, style: 'stomp', ticks: 11,
+    accent: '#9ad8f4', accentGlow: 'rgba(125,211,252,.5)'
+  });
+  document.getElementById('p-stomp').innerHTML = BleepFX.buildFootswitch({
+    size: 68, on: true, ledColor: '#45d295', ledGlow: 'rgba(69,210,149,.62)'
+  });
+  BleepFX.drawEchoGlass(document.getElementById('p-echo-cv'), {
+    bpm: 120, divBeats: 0.75, feedback: 0.52, level: 0.55,
+    compact: false, palette: 'ice', labelBox: document.getElementById('p-echo-glass')
+  });
+</script>
+</body>
+</html>

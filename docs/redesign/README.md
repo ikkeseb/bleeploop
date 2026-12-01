@@ -13,7 +13,11 @@ When the build lands, what still binds moves into `src/app.css`'s header, `src/u
   195), kept for that one function; it is not loaded by any page here.
 - `narrow.html|css|js`: the same screen at 1000x700 (the build goes down to 960x600).
 - `controls.html|css|js`: the control sheet: every key, LED, value key, armed key, fader, knob, meter.
-- `ott.html|css|js`, `ott-open.html`: the OTT face, alone and open under the slot row.
+- `ott.html|css|js`, `ott-open.html`: the earlier OTT face reference, alone and open under the slot row.
+- `pedal-echo.html`, `pedal-row.html`, `pedal-kit.css`, `pedal-viz.js`: the boutique pedalboard
+  direction accepted by the owner (2026-11-30) for the four built-in effect faces (OTT, ECHO, REVERB,
+  RING MOD), with the unclear raised tab under the slot row removed and REVERB's glass label fixed
+  from `DECAY` to `LEVEL`.
 - `assets/wave.js`: made-up audio for the mockups only. `fonts/`: Instrument Sans (OFL-1.1), the
   same file the app vendors.
 

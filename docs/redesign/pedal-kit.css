@@ -1,0 +1,272 @@
+/* Shared MASKIN 2 + Boutique Hardware CSS kit for BleepLoop effect face mockups */
+
+@font-face {
+  font-family: "Instrument Sans";
+  src: url("fonts/InstrumentSans-Variable.ttf");
+  font-weight: 400 700;
+  font-stretch: 75% 100%;
+}
+
+:root {
+  --font-legend: "Instrument Sans";
+  --font-num: "Instrument Sans";
+  --font-name: "Instrument Sans";
+
+  --panel: #15171b;
+  --glass: #07090b;
+  --ink: #e9ecef;
+  --ink-2: #9ba1a9;
+  --ink-3: #5a6068;
+  --white-led: #fff3e0;
+  --lift: #fff3e0;
+  --cut: #ffb02e;
+  --ice: #9ad8f4;
+  --play: #45d295;
+  --cap-top: #32363c;
+  --cap-bot: #26292e;
+  --cap-side: #15171a;
+  --cap-shadow: inset 0 1px 0 rgba(255,255,255,.14), inset 0 -1px 0 rgba(0,0,0,.28),
+    0 3px 0 var(--cap-side), 0 4px 0 #050607, 0 5px 8px rgba(0,0,0,.55);
+  --recess: 0 -1px 0 rgba(0,0,0,.7), 0 1px 0 rgba(255,255,255,.06), inset 0 2px 3px rgba(0,0,0,.9);
+
+  /* Fine anodized micro-grain SVG tile (self-contained, zero external assets) */
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='256' height='256'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.92' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='1.6 0 0 0 -.7 1.6 0 0 0 -.7 1.6 0 0 0 -.7 0 0 0 0 .055'/%3E%3C/filter%3E%3Crect width='256' height='256' filter='url(%23n)'/%3E%3C/svg%3E");
+  /* Finer metallic bead-blast grain for boutique stompbox enclosures */
+  --metal-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='m'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.35' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='1.8 0 0 0 -.8 1.8 0 0 0 -.8 1.8 0 0 0 -.8 0 0 0 0 .075'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23m)'/%3E%3C/svg%3E");
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1920px; height: 1080px; overflow: hidden; }
+body {
+  color: var(--ink);
+  background: var(--panel);
+  font: 600 13px/1 var(--font-legend), sans-serif;
+  -webkit-font-smoothing: antialiased;
+  position: relative;
+}
+
+.lg { font-family: var(--font-legend), sans-serif; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; white-space: nowrap; }
+.num { font-family: var(--font-num), sans-serif; font-weight: 500; font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1; letter-spacing: 0; white-space: nowrap; }
+.u { color: var(--ink-2); font-size: 12px; margin-left: .22em; }
+
+/* ---------- Recessed Dark Glass ---------- */
+.bezel {
+  padding: 4px;
+  border-radius: 8px;
+  background: linear-gradient(180deg, #050607 0%, #0b0d10 50%, #22262b 100%);
+  box-shadow: 0 -1px 0 rgba(0,0,0,.55), 0 1px 0 rgba(255,255,255,.075);
+}
+.glass {
+  width: 100%; height: 100%;
+  background: var(--glass);
+  border-radius: 4px;
+  position: relative;
+  overflow: hidden;
+  box-shadow: inset 0 2px 0 #000, inset 0 3px 10px rgba(0,0,0,.92), 0 1px 0 rgba(255,255,255,.08);
+}
+.glass::after {
+  content: "";
+  position: absolute; left: 4px; right: 4px; top: 1px; height: 22px;
+  pointer-events: none;
+  background: linear-gradient(rgba(255,255,255,.038), transparent);
+  border-radius: 3px 3px 0 0;
+  z-index: 4;
+}
+.glass canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; z-index: 1; }
+.glass .t { position: absolute; z-index: 3; line-height: 1; pointer-events: none; }
+
+/* Glass overlay typography */
+.glass .db { font: 500 12px/1 var(--font-num); color: #6f767f; transform: translateY(-50%); text-align: right; }
+.glass .db.z { color: #b9bfc6; }
+.glass .band { font-size: 12px; color: #aab0b8; letter-spacing: .1em; }
+.glass .gv { font: 500 18px/1 var(--font-num); text-align: right; transform: translateX(-100%); }
+.glass .gv.up { color: var(--lift); }
+.glass .gv.dn { color: var(--cut); }
+.glass .hz { font: 500 13px/1 var(--font-num); color: #7d848c; transform: translateX(-50%); }
+
+/* ---------- Power Lamp Button (MASKIN) ---------- */
+.pwr {
+  display: block; position: relative; border-radius: 50%;
+  background: linear-gradient(#383c43, #25282d);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 2px 0 #101215, 0 3px 4px rgba(0,0,0,.55);
+}
+.pwr::after {
+  content: ""; position: absolute; left: 50%; top: 50%;
+  width: 8px; height: 8px; margin: -4px 0 0 -4px;
+  border-radius: 50%; background: #111214; box-shadow: inset 0 1px 1px #000;
+}
+.pwr.on::after { background: var(--play); box-shadow: 0 0 6px 1.5px rgba(69,210,149,.55); }
+
+/* ---------- Knobs: Ring & Ticks ---------- */
+.k { position: relative; flex: none; }
+.k > svg.ticks, .k > .ring {
+  position: absolute; left: 50%; top: 50%;
+  transform: translate(-50%, -50%);
+  overflow: visible; pointer-events: none;
+}
+.ring i {
+  position: absolute; border-radius: 50%;
+  background: #22262b;
+  box-shadow: inset 0 1px 1px rgba(0,0,0,.85), 0 1px 0 rgba(255,255,255,.05);
+}
+.ring i.on {
+  background: var(--white-led);
+  box-shadow: 0 0 5px 1px rgba(255,226,186,.45), 0 0 1.5px rgba(255,244,228,.95);
+}
+
+/* Style A: MASKIN 2 Programmed Knurled Knob (exact match to ott.css) */
+.kb .body {
+  position: absolute; inset: 0; border-radius: 50%;
+  background: linear-gradient(180deg, rgba(255,255,255,.13), rgba(255,255,255,0) 42%, rgba(0,0,0,.52)),
+    repeating-conic-gradient(#2a2e34 0 var(--kd, 3deg), #0a0b0d var(--kd, 3deg) calc(var(--kd, 3deg) * 2));
+  box-shadow: 0 1px 0 #000, 0 calc(var(--s) * .06) calc(var(--s) * .13) rgba(0,0,0,.74),
+    inset 0 1px 0 rgba(255,255,255,.16), inset 0 -1px 0 rgba(0,0,0,.6);
+}
+.kb .cap {
+  position: absolute; inset: calc(var(--s) * .075); border-radius: 50%;
+  background: radial-gradient(120% 85% at 50% 0%, rgba(255,255,255,.12), rgba(255,255,255,0) 62%), linear-gradient(#2c3037, #16181c);
+  box-shadow: 0 0 0 1px rgba(0,0,0,.7), inset 0 1px 0 rgba(255,255,255,.15), inset 0 -1px 1px rgba(0,0,0,.55);
+}
+.kb .ptr { position: absolute; inset: calc(var(--s) * .075); transform: rotate(var(--a, 0deg)); }
+.kb .ptr::after {
+  content: ""; position: absolute; left: 50%; top: 3%; width: var(--pw, 2px); height: 36%;
+  transform: translateX(-50%); border-radius: 1px; background: #f6f7f9;
+}
+.kb.is-hero .cap {
+  inset: calc(var(--s) * .085);
+  background: radial-gradient(110% 80% at 50% 0%, rgba(255,255,255,.1), rgba(255,255,255,0) 60%),
+    radial-gradient(circle at 50% 50%, #23262b 0 66%, #1d2024 67%, #191b1f 100%), #1b1d21;
+  box-shadow: 0 0 0 1px rgba(0,0,0,.75), 0 0 0 2px rgba(255,255,255,.05),
+    inset 0 1px 0 rgba(255,255,255,.16), inset 0 -2px 3px rgba(0,0,0,.5);
+}
+.kb.is-hero .ptr { inset: calc(var(--s) * .085); }
+.kb.is-hero .ptr::after { top: 2.5%; height: 30%; }
+
+/* Style B: Boutique Machined Anodized Stompbox Knob (Neural DSP / Meris / Strymon craft) */
+.ks .k-cast {
+  position: absolute; left: 2%; right: 2%; top: 14%; bottom: -16%; border-radius: 50%;
+  background: radial-gradient(ellipse at 50% 45%, rgba(0,0,0,.88) 0%, rgba(0,0,0,.58) 54%, transparent 76%);
+  filter: blur(calc(var(--s) * .055));
+}
+.ks .k-skirt {
+  position: absolute; inset: -3%; border-radius: 50%;
+  background: linear-gradient(180deg, #3a404a 0%, #1c2026 42%, #0c0e11 100%);
+  box-shadow: 0 2px 3px rgba(0,0,0,.9), inset 0 1px 0 rgba(255,255,255,.22), inset 0 -1px 1px rgba(0,0,0,.9);
+}
+.ks .k-knurl {
+  position: absolute; inset: 3%; border-radius: 50%;
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.22) 0%, rgba(255,255,255,.02) 38%, rgba(0,0,0,.62) 100%),
+    repeating-conic-gradient(#343942 0 var(--kd, 3deg), #101216 var(--kd, 3deg) calc(var(--kd, 3deg) * 2));
+  box-shadow: 0 1px 2px rgba(0,0,0,.95), inset 0 1px 0 rgba(255,255,255,.22);
+}
+.ks .k-chamfer {
+  position: absolute; inset: 9.5%; border-radius: 50%;
+  background: conic-gradient(from 0deg, #646c78 0deg, #2a2f37 70deg, #121418 180deg, #2a2f37 290deg, #646c78 360deg);
+  box-shadow: 0 1px 2px rgba(0,0,0,.85);
+}
+.ks .k-top {
+  position: absolute; inset: 12%; border-radius: 50%;
+  background:
+    radial-gradient(115% 85% at 50% 6%, rgba(255,255,255,.16), transparent 55%),
+    conic-gradient(from 20deg, #22262c, #2d323b 65deg, #1b1e24 140deg, #282d35 225deg, #181b20 310deg, #22262c 360deg);
+  box-shadow: inset 0 1px 1px rgba(255,255,255,.18), inset 0 -2px 4px rgba(0,0,0,.75);
+}
+.ks .k-ptr { position: absolute; inset: 12%; transform: rotate(var(--a, 0deg)); }
+.ks .k-ptr::after {
+  content: ""; position: absolute; left: 50%; top: 4%;
+  width: var(--pw, 2.5px); height: 38%;
+  transform: translateX(-50%); border-radius: 1.5px;
+  background: linear-gradient(180deg, #ffffff, #dce1e8);
+  box-shadow: 0 0 3px rgba(255,255,255,.45), 0 1px 1px rgba(0,0,0,.8);
+}
+
+/* ---------- Machined Stomp Footswitch & Jewel LED ---------- */
+.stomp-unit { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.jewel {
+  position: relative; width: calc(var(--j) + 8px); height: calc(var(--j) + 8px);
+  display: flex; align-items: center; justify-content: center;
+}
+.jewel .j-bezel {
+  position: absolute; inset: 0; border-radius: 50%;
+  background: linear-gradient(180deg, #0b0d10 0%, #2a2f36 100%);
+  box-shadow: inset 0 1px 2px rgba(0,0,0,.95), 0 1px 0 rgba(255,255,255,.14);
+}
+.jewel .j-lens {
+  position: relative; width: var(--j); height: var(--j); border-radius: 50%;
+  background: radial-gradient(circle at 38% 30%, #ffffff 0%, var(--jc) 38%, color-mix(in srgb, var(--jc) 55%, #000) 100%);
+  box-shadow: 0 0 10px 2px var(--jg), 0 0 22px 4px color-mix(in srgb, var(--jg) 50%, transparent), inset 0 1px 1px rgba(255,255,255,.8);
+}
+.stomp-unit.is-off .jewel .j-lens {
+  background: radial-gradient(circle at 38% 30%, #3a4048, #14171c 70%);
+  box-shadow: inset 0 1px 2px rgba(0,0,0,.9);
+}
+
+.footsw { position: relative; width: var(--fs); height: var(--fs); }
+.footsw .fs-cast {
+  position: absolute; left: -6%; right: -6%; top: 18%; bottom: -22%; border-radius: 50%;
+  background: radial-gradient(ellipse at 50% 45%, rgba(0,0,0,.85), rgba(0,0,0,.45) 55%, transparent 78%);
+  filter: blur(4px);
+}
+.footsw .fs-washer {
+  position: absolute; inset: 0; border-radius: 50%;
+  background: linear-gradient(180deg, #4b525d 0%, #22262c 48%, #101216 100%);
+  box-shadow: 0 2px 4px rgba(0,0,0,.85), inset 0 1px 0 rgba(255,255,255,.32), inset 0 -1px 1px rgba(0,0,0,.85);
+}
+.footsw .fs-nut {
+  position: absolute; inset: 11%; border-radius: 50%;
+  background: conic-gradient(from 15deg, #747d8a 0deg, #3c424c 55deg, #20242a 120deg, #5d6572 185deg, #272b32 250deg, #7d8796 315deg, #747d8a 360deg);
+  clip-path: polygon(50% 0%, 93.3% 25%, 93.3% 75%, 50% 100%, 6.7% 75%, 6.7% 25%);
+  box-shadow: inset 0 1px 1px rgba(255,255,255,.35);
+}
+.footsw .fs-collar {
+  position: absolute; inset: 22%; border-radius: 50%;
+  background: linear-gradient(180deg, #0b0d10, #23272e);
+  box-shadow: inset 0 2px 3px rgba(0,0,0,.95), 0 1px 0 rgba(255,255,255,.22);
+}
+.footsw .fs-plunger {
+  position: absolute; inset: 27%; border-radius: 50%;
+  background:
+    radial-gradient(85% 65% at 50% 18%, rgba(255,255,255,.68), rgba(255,255,255,.12) 45%, transparent 70%),
+    linear-gradient(180deg, #a6aeb9 0%, #6d7581 48%, #40464f 100%);
+  box-shadow: 0 2px 3px rgba(0,0,0,.85), inset 0 1px 1px rgba(255,255,255,.72), inset 0 -2px 3px rgba(0,0,0,.55);
+}
+
+/* ---------- Hardware Division Keys (ECHO TIME selector) ---------- */
+.div-bank {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
+}
+.div-key {
+  height: 36px; border-radius: 4px; border: 0; position: relative;
+  background: linear-gradient(var(--cap-top), var(--cap-bot));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.13), inset 0 -1px 0 rgba(0,0,0,.3),
+    0 2.5px 0 var(--cap-side), 0 3.5px 0 #050607, 0 4px 7px rgba(0,0,0,.55);
+  display: flex; flex-direction: column; align-items: center; justify-content: flex-end;
+  padding-bottom: 6px;
+  font: 500 13px/1 var(--font-num), sans-serif; color: #9ea5ae;
+}
+.div-key .led {
+  position: absolute; top: 6px; left: 50%; transform: translateX(-50%);
+  width: 14px; height: 2.5px; border-radius: 1px;
+  background: #0a0b0d;
+  box-shadow: inset 0 1px 1px rgba(0,0,0,.9), 0 1px 0 rgba(255,255,255,.07);
+}
+.div-key.on {
+  color: #f6f5f0;
+  background: linear-gradient(#383d45, #292d34);
+}
+.div-key.on .led {
+  background: var(--white-led);
+  box-shadow: 0 0 6px 1px rgba(255,226,186,.55), 0 0 2px #fff;
+}
+
+/* ---------- Drag Handle Micro-Dots ---------- */
+.drag-grip {
+  display: grid; grid-template-columns: repeat(3, 3px); gap: 3px;
+  opacity: .34;
+}
+.drag-grip i {
+  width: 3px; height: 3px; border-radius: 50%;
+  background: #9ca3ae;
+  box-shadow: 0 -1px 0 rgba(0,0,0,.8);
+}
