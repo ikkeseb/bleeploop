@@ -3,23 +3,14 @@ import { HISTORY, LEVEL_FLOOR, unitMeters, type UnitMeterView } from './unit-met
 /**
  * The OTT's draw loop: one requestAnimationFrame loop for every OTT face's glass and every OTT plate's
  * miniature on screen, drawn from the units' plain meter mirror (`unit-meters.ts`, written by the feed).
- * Invariant 6: it reads no signal and writes none (`verify/guards/stage-draw.mjs` walks it); Solid only
- * registers and unregisters the elements. A glass or a miniature is drawn again only when its unit's
- * meters moved, so a bypassed or silent OTT costs nothing.
- *
- * The glass is the accepted face's (`docs/redesign/ott.js`, `glass`): per band the last three seconds of
- * its gain as a lit body between the 0 dB line and the gain (warm white lifting, amber cutting), fading
- * into the past; NOW as a ladder of 1 dB cells centred on the 0 line; the band's level as a neutral
- * meter at its right with the last second's peak held. 7 px per dB, ±12 dB.
+ * Invariant 6: it reads no signal and writes none (`verify/guards/stage-draw.mjs` walks it).
  */
 
 interface Glass {
   canvas: HTMLCanvasElement;
-  /** The three bands' gain read-outs (text written here, never a signal). */
   values: HTMLElement[];
   unit: number;
   drawn: number;
-  /** The size and scale the glass was last drawn at: a reflow of the face draws it again. */
   laid: string;
 }
 interface Mini {
@@ -32,14 +23,6 @@ const glasses = new Set<Glass>();
 const minis = new Set<Mini>();
 let rafId = 0;
 
-/** The glass's geometry in CSS pixels (the face draws it 852x232 inside its bezel, 852x178 in its narrow
- * reflow): the scale's left edge; the 0 dB line and the pixels per dB come from the canvas
- * (`data-y0`, `data-px`, set by the face's layout). */
-const X0 = 40;
-const LAD = 58;
-const MW = 6;
-const PAD = 12;
-const GAP = 10;
 /** Frames in the held level peak: the last second. */
 const PEAK_FRAMES = 60;
 
@@ -48,6 +31,25 @@ const CUT: readonly number[] = [255, 176, 46];
 const NEUT: readonly number[] = [214, 219, 225];
 const UNLIT = '#121417';
 const rgba = (c: readonly number[], a: number): string => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+
+/** Band layout geometry inside the OTT glass of CSS width `W` (shared by `OttFace.tsx` and `drawGlass`). */
+export function ottGeometry(W: number) {
+  const X0 = 34;
+  const X1 = W - 6;
+  const BW = (X1 - X0) / 3;
+  const LAD = Math.min(46, Math.max(24, Math.round(BW * 0.25)));
+  const MW = 5;
+  const PAD = 8;
+  const GAP = 6;
+  const bx = (i: number): number => X0 + BW * i;
+  const band = (i: number) => {
+    const r = Math.round(bx(i + 1)) - PAD;
+    const mx = r - MW;
+    const lx = mx - GAP - LAD;
+    return { tx0: Math.round(bx(i)) + PAD, tx1: lx - 3, lx, mx };
+  };
+  return { X0, X1, BW, LAD, MW, bx, band };
+}
 
 /** Draw an OTT face's glass for `unit` while it is mounted. */
 export function registerOttGlass(canvas: HTMLCanvasElement, values: HTMLElement[], unit: number): () => void {
@@ -71,11 +73,8 @@ export function registerOttMini(el: HTMLElement, unit: number): () => void {
   };
 }
 
-/** Whether the faces are hidden (the stage view): no frame is queued while they are. */
 let suspended = false;
 
-/** Stop the draws (the glasses' and the plates' miniatures) while the stage view hides the faces, and draw
- * again on `false`; what is drawn stays. */
 export function suspendOttDraw(on: boolean): void {
   suspended = on;
   if (on) {
@@ -101,9 +100,7 @@ function frame(): void {
   for (const g of glasses) {
     const v = unitMeters.get(g.unit);
     const version = v ? v.version : 0;
-    // its size as drawn too: the face's own scale moves it, not its layout size
     const laid = `${g.canvas.clientWidth}x${g.canvas.clientHeight}@${Math.round(g.canvas.getBoundingClientRect().width)}:${g.canvas.dataset.y0}:${g.canvas.dataset.px}`;
-    // a glass not laid out yet draws on a later frame
     if ((version !== g.drawn || laid !== g.laid) && drawGlass(g, v)) {
       g.drawn = version;
       g.laid = laid;
@@ -126,7 +123,6 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
   const W = cv.clientWidth;
   const H = cv.clientHeight;
   if (W === 0 || H === 0) return false;
-  // the face's own scale (its window's size step, or a fit) sharpens the backing too
   const dpr = (window.devicePixelRatio || 1) * Math.max(1, cv.getBoundingClientRect().width / W);
   const bw = Math.round(W * dpr);
   const bh = Math.round(H * dpr);
@@ -136,22 +132,15 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
   }
   const g = cv.getContext('2d');
   if (!g) return false;
-  const Y0 = Number(cv.dataset.y0) || 120;
-  const PX = Number(cv.dataset.px) || 7;
+  const Y0 = Number(cv.dataset.y0) || 88;
+  const PX = Number(cv.dataset.px) || 4.6;
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
-  const X1 = W - 6;
-  const BW = (X1 - X0) / 3;
+  const G = ottGeometry(W);
+  const { X0, X1, LAD, MW, bx, band } = G;
   const Y = (db: number): number => Y0 - db * PX;
-  const bx = (i: number): number => X0 + BW * i;
-  const geo = (i: number) => {
-    const r = Math.round(bx(i + 1)) - PAD;
-    const mx = r - MW;
-    const lx = mx - GAP - LAD;
-    return { tx0: Math.round(bx(i)) + PAD, tx1: lx - 4, lx, mx };
-  };
 
-  // the grid: ±6 and ±12 as fine lines, the engraved 0 dB line, the band dividers, one-second ticks
+  // Grid: ±6 and ±12 as fine lines, engraved 0 dB line, band dividers, one-second ticks
   for (const d of [12, 6, -6, -12]) {
     g.fillStyle = Math.abs(d) === 12 ? 'rgba(255,255,255,.06)' : 'rgba(255,255,255,.04)';
     g.fillRect(X0 - 4, Y(d), X1 - X0 + 4, 1);
@@ -161,19 +150,17 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
   g.fillStyle = 'rgba(255,255,255,.2)';
   g.fillRect(X0 - 4, Y0, X1 - X0 + 4, 1);
   g.fillStyle = 'rgba(255,255,255,.09)';
-  for (let i = 1; i < 3; i++) g.fillRect(Math.round(bx(i)), 8, 1, H - 32);
+  for (let i = 1; i < 3; i++) g.fillRect(Math.round(bx(i)), 6, 1, H - 24);
   g.fillStyle = 'rgba(255,255,255,.16)';
   for (let i = 0; i < 3; i++) {
-    const { tx0, tx1 } = geo(i);
+    const { tx0, tx1 } = band(i);
     for (let s = 0; s <= 3; s++) g.fillRect(Math.round(tx1 - ((tx1 - tx0) * s) / 3), Y(-12) + 1, 1, 4);
   }
 
   const n = v ? Math.min(v.count, HISTORY) : 0;
   for (let i = 0; i < 3; i++) {
-    const { tx0, tx1, lx, mx } = geo(i);
-    const w = tx1 - tx0;
-    // the history: the frame each pixel column covers, newest at the right; columns before the first
-    // frame stay dark
+    const { tx0, tx1, lx, mx } = band(i);
+    const w = Math.max(8, tx1 - tx0);
     if (v && n > 0) {
       const newest = v.count - 1;
       const at = (x: number): number => {
@@ -181,10 +168,9 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
         return back < n ? (newest - back) % HISTORY : -1;
       };
       const fade = (x: number): number => {
-        const u = x / (w - 1);
+        const u = x / Math.max(1, w - 1);
         return Math.min(1, u * 6) * (0.16 + 0.84 * Math.pow(u, 1.25));
       };
-      // the body: 2 px columns on a 3 px pitch, from the 0 line (dim) to the gain (bright)
       for (let x = 0; x + 2 <= w; x += 3) {
         const k = at(x + 1);
         if (k < 0) continue;
@@ -210,7 +196,6 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
           g.fillRect(tx0 + x, Y0 + 1, 2, ye - Y0 - 1);
         }
       }
-      // the edge: per pixel column, the gain's range lit in full, at least 1.5 px
       for (let x = 0; x < w; x++) {
         const k = at(x);
         if (k < 0) continue;
@@ -235,28 +220,29 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
       }
     }
 
-    // NOW: 12 cells of 1 dB each way from the 0 line; the cell the value ends in lit by its fraction
+    // NOW ladder: 12 cells of 1 dB each way from 0 dB
     const gv = v?.bands ? v.gain[i] : 0;
     const up = gv >= 0;
     const col = up ? LIFT : CUT;
     const mag = Math.abs(gv);
+    const cellH = Math.max(1.8, PX - 1.5);
     for (let k = 1; k <= 12; k++) {
-      const yu = Y0 - k * PX + 1;
-      const yd = Y0 + (k - 1) * PX + 2;
+      const yu = Y0 - k * PX + 0.75;
+      const yd = Y0 + (k - 1) * PX + 1.5;
       g.fillStyle = UNLIT;
-      g.fillRect(lx, yu, LAD, PX - 2);
-      g.fillRect(lx, yd, LAD, PX - 2);
+      g.fillRect(lx, yu, LAD, cellH);
+      g.fillRect(lx, yd, LAD, cellH);
       const f = clamp(mag - (k - 1), 0, 1);
       if (f > 0.03) {
-        g.fillStyle = rgba(col, 0.1 + 0.9 * f);
-        g.fillRect(lx, up ? yu : yd, LAD, PX - 2);
+        g.fillStyle = rgba(col, 0.12 + 0.88 * f);
+        g.fillRect(lx, up ? yu : yd, LAD, cellH);
       }
     }
 
-    // the band's level: a neutral meter, -60..0 dBFS over the scale's height, the last second's peak held
+    // Band level meter
     const top = Y(12) + 1;
     const bot = Y(-12);
-    const nc = Math.floor((bot - top) / 4);
+    const nc = Math.max(1, Math.floor((bot - top) / 4));
     const dbc = 60 / nc;
     const cells = (db: number): number => (db + 60) / dbc;
     let pk = LEVEL_FLOOR;
@@ -277,7 +263,6 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
       }
     }
 
-    // the read-out: the band's gain now, signed, in its colour
     const el = gl.values[i];
     if (el) {
       const shown = Math.abs(gv) < 0.05 ? 0 : gv;

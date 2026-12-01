@@ -6,36 +6,23 @@ import { RING_FREQ_MAX, RING_FREQ_MIN, freqFrac, registerRingGlass, ringGeometry
 import './ring-face.css';
 
 /**
- * The RING MOD's own face ("the carrier") on the family's frame (`UnitFace.tsx`: its home under the plate,
- * the move and the resize, the name, the power switch, the close). The glass shows the carrier sine at FREQ
- * (log-mapped across the window so 20 Hz reads as a slow wobble and 1.5 kHz as a dense metallic shimmer)
- * with the unit's output (`unitMeters[].out`, L above the zero axis and R below) riding on it, a log
- * frequency scale from 20 Hz to 1.5 kHz with the carrier's place marked, and stereo OUT ladders
- * (`ring-loop.ts`, never through a signal). Under it FREQ, the hero (log 20–1500 Hz, printed in whole Hz with
- * the nearest note at A4 = 440), and LEVEL (percent).
+ * The RING MOD carrier modulator pedal (`docs/redesign/pedal-row.html`) on the CNC stompbox frame
+ * (`UnitFace.tsx`). Live glowing-amber sine carrier & log frequency ruler on top, machined `FREQ`
+ * (hero, log 20–1500 Hz with nearest note) and `LEVEL` stompbox knobs below.
  */
 
-/** The engine's defaults (`InputSendParam::RingFreq`, `RingLevel`). */
 const DEF = { freq: 440, level: 0.5 };
-/** The glass inside its bezel, full and narrow (CSS pixels). */
-const GLASS = { w: 852, wide: 232, narrow: 178 };
-/** Printed ticks along the log frequency scale (Hz). */
+const GLASS = { w: 362, wide: 168, narrow: 126 };
 const SCALE_TICKS: readonly { hz: number; value: string; unit?: string; align?: 'left' | 'right' }[] = [
   { hz: 20, value: '20', unit: 'Hz', align: 'left' },
-  { hz: 50, value: '50' },
   { hz: 100, value: '100' },
-  { hz: 200, value: '200' },
-  { hz: 500, value: '500' },
-  { hz: 1000, value: '1', unit: 'kHz' },
+  { hz: 440, value: '440' },
   { hz: 1500, value: '1.5', unit: 'kHz', align: 'right' },
 ];
 
-/** Format a carrier frequency in whole Hz with its nearest 12-TET note (A4 = 440 Hz). */
 function formatFreq(hz: number): KnobFormat {
   const n = noteOf(hz);
   const noteName = n ? `${n.name}${n.octave}` : '';
-  // whole hertz, as the knob sends them, so the figure and its note always agree (a kHz figure rounded to
-  // 10 Hz could print a note the true value is not nearest)
   const value = String(Math.round(hz));
   const unit = 'Hz';
   return {
@@ -57,8 +44,8 @@ const KNOBS: readonly KnobDef[] = [
     log: true,
     quant: Math.round,
     format: formatFreq,
-    wide: { x: 560, y: 386, size: 172 },
-    narrow: { x: 520, y: 275, size: 96 },
+    wide: { x: 122, y: 286, size: 90 },
+    narrow: { x: 122, y: 212, size: 58 },
     hero: true,
   },
   {
@@ -66,22 +53,21 @@ const KNOBS: readonly KnobDef[] = [
     label: 'LEVEL',
     name: 'level',
     def: DEF.level,
-    wide: { x: 786, y: 424, size: 92 },
-    narrow: { x: 745, y: 287, size: 60 },
+    wide: { x: 292, y: 292, size: 74 },
+    narrow: { x: 292, y: 216, size: 50 },
   },
 ];
 
 export function RingFace(props: { unit: () => UnitState; slotLetter: () => string; close: (keyboard: boolean) => void }) {
   const freq = () => paramOf(props.unit(), 'ringFreq', DEF.freq);
   const level = () => paramOf(props.unit(), 'ringLevel', DEF.level);
-  // the draw loop's view: written here, read plain on its frames (invariant 6)
   const view: RingView = { freq: freq(), level: level() };
   createEffect(() => {
     view.freq = freq();
     view.level = level();
   });
   return (
-    <UnitFace unit={props.unit} slotLetter={props.slotLetter} close={props.close} kind="ring" name="RING MOD">
+    <UnitFace unit={props.unit} slotLetter={props.slotLetter} close={props.close} kind="ring" name="RING MOD" spec="CARRIER MOD">
       {(narrow) => (
         <>
           <Glass unit={props.unit().id} view={view} narrow={narrow()} freq={freq()} />
@@ -92,7 +78,6 @@ export function RingFace(props: { unit: () => UnitState; slotLetter: () => strin
   );
 }
 
-/** The glass: its canvas (the loop draws the carrier, ruler and ladders) and its printed labels. */
 function Glass(props: { unit: number; view: RingView; narrow: boolean; freq: number }) {
   let canvas!: HTMLCanvasElement;
   onMount(() => onCleanup(registerRingGlass(canvas, props.unit, props.view)));
@@ -104,17 +89,16 @@ function Glass(props: { unit: number; view: RingView; narrow: boolean; freq: num
       <div class="uface__glass">
         <canvas ref={canvas} class="uface__canvas ring__canvas" aria-hidden="true" />
         <span class="ring__cap" style={{ left: `${G().X0}px`, top: `${G().headTop}px` }} aria-hidden="true">
-          CARRIER
+          SINE {read().note ? read().note : ''}
         </span>
         <span class="ring__read" style={{ left: `${G().X1}px`, top: `${G().readTop}px` }} title="carrier frequency and nearest note">
           {read().value}
           <span class="uface__u">{read().unit}</span>
-          <span class="ring__g-note">{read().note}</span>
         </span>
-        <span class="ring__ch" style={{ left: `${G().X0 - 22}px`, top: `${G().lTop}px` }} aria-hidden="true">
+        <span class="ring__ch" style={{ left: `${G().X0 - 15}px`, top: `${G().lTop}px` }} aria-hidden="true">
           L
         </span>
-        <span class="ring__ch" style={{ left: `${G().X0 - 22}px`, top: `${G().rTop}px` }} aria-hidden="true">
+        <span class="ring__ch" style={{ left: `${G().X0 - 15}px`, top: `${G().rTop}px` }} aria-hidden="true">
           R
         </span>
         <For each={SCALE_TICKS}>
@@ -130,13 +114,13 @@ function Glass(props: { unit: number; view: RingView; narrow: boolean; freq: num
             </span>
           )}
         </For>
-        <span class="ring__out" style={{ left: `${G().MX - 1}px`, top: `${G().headTop}px` }} aria-hidden="true">
+        <span class="ring__out" style={{ left: `${G().MX}px`, top: `${G().headTop}px` }} aria-hidden="true">
           OUT
         </span>
-        <span class="ring__ch" style={{ left: `${G().MX + 6}px`, top: `${G().print}px` }} aria-hidden="true">
+        <span class="ring__ch" style={{ left: `${G().MX + 4}px`, top: `${G().print}px` }} aria-hidden="true">
           L
         </span>
-        <span class="ring__ch" style={{ left: `${G().MX + 21}px`, top: `${G().print}px` }} aria-hidden="true">
+        <span class="ring__ch" style={{ left: `${G().MX + 16}px`, top: `${G().print}px` }} aria-hidden="true">
           R
         </span>
       </div>

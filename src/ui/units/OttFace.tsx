@@ -1,29 +1,27 @@
 import { For, onCleanup, onMount } from 'solid-js';
 import type { UnitState } from '../../platform';
 import { FaceKnob, UnitFace, type KnobDef } from './UnitFace';
-import { registerOttGlass } from './ott-loop';
+import { ottGeometry, registerOttGlass } from './ott-loop';
 import './ott-face.css';
 
 /**
- * The OTT's own face (the accepted `docs/redesign/ott-open.html`) on the family's frame (`UnitFace.tsx`:
- * its home under the plate, the move and the resize, the name, the power switch, the close). The glass on
- * top shows each band's gain over the last three seconds, NOW and its level, from the feed's `unitMeters`
- * (drawn by `ott-loop.ts`, never through a signal); under it the four programmed knobs, DEPTH the hero.
- * On the narrow face (900x382): a shorter glass (5 px a dB), smaller knobs, the same legends at full size.
+ * The OTT double-wide flagship pedal (`docs/redesign/pedal-row.html`) on the CNC stompbox frame
+ * (`UnitFace.tsx`). Live 3-band OLED glass on top (warm-white lift / amber cut, driven by `ott-loop.ts`),
+ * four machined stompbox knobs across the deck (`DEPTH` hero, `TIME`, `▲UP`, `▼DOWN`), engraved divider,
+ * bold wordmark and steel stomp footswitch below.
  */
 
-/** The glass's 0 dB line and pixels per dB, full and narrow (`ott-loop.ts` reads them off the canvas). */
-const GLASS = { wide: { y0: 120, px: 7 }, narrow: { y0: 92, px: 5 } };
+const GLASS = { w: 546, wide: { y0: 88, px: 4.6 }, narrow: { y0: 64, px: 3.1 } };
 const KNOBS: readonly KnobDef[] = [
-  { param: 'ottDepth', label: 'DEPTH', name: 'depth', def: 0.5, wide: { x: 318, y: 386, size: 172 }, narrow: { x: 300, y: 275, size: 96 }, hero: true },
-  { param: 'ottTime', label: 'TIME', name: 'time', def: 0.5, wide: { x: 528, y: 424, size: 92 }, narrow: { x: 500, y: 287, size: 60 } },
-  { param: 'ottUpward', label: 'UP', name: 'upward', def: 1, wide: { x: 690, y: 424, size: 92 }, narrow: { x: 655, y: 287, size: 60 }, tri: 'up' },
-  { param: 'ottDownward', label: 'DOWN', name: 'downward', def: 1, wide: { x: 812, y: 424, size: 92 }, narrow: { x: 790, y: 287, size: 60 }, tri: 'dn' },
+  { param: 'ottDepth', label: 'DEPTH', name: 'depth', def: 0.5, wide: { x: 96, y: 286, size: 90 }, narrow: { x: 96, y: 212, size: 58 }, hero: true },
+  { param: 'ottTime', label: 'TIME', name: 'time', def: 0.5, wide: { x: 244, y: 292, size: 70 }, narrow: { x: 244, y: 216, size: 50 } },
+  { param: 'ottUpward', label: 'UP', name: 'upward', def: 1, wide: { x: 376, y: 292, size: 70 }, narrow: { x: 376, y: 216, size: 50 }, tri: 'up' },
+  { param: 'ottDownward', label: 'DOWN', name: 'downward', def: 1, wide: { x: 504, y: 292, size: 70 }, narrow: { x: 504, y: 216, size: 50 }, tri: 'dn' },
 ];
 
 export function OttFace(props: { unit: () => UnitState; slotLetter: () => string; close: (keyboard: boolean) => void }) {
   return (
-    <UnitFace unit={props.unit} slotLetter={props.slotLetter} close={props.close} kind="ott" name="OTT">
+    <UnitFace unit={props.unit} slotLetter={props.slotLetter} close={props.close} kind="ott" name="OTT" spec="MULTIBAND DYNAMICS">
       {(narrow) => {
         const g = () => GLASS[narrow() ? 'narrow' : 'wide'];
         return (
@@ -37,16 +35,12 @@ export function OttFace(props: { unit: () => UnitState; slotLetter: () => string
   );
 }
 
-/** The glass: its canvas, the printed scale and band names, the three read-outs the loop writes. */
 function Glass(props: { unit: number; y0: number; px: number }) {
   const values: HTMLElement[] = [];
   let canvas!: HTMLCanvasElement;
   onMount(() => onCleanup(registerOttGlass(canvas, values, props.unit)));
-  // the scale and the bands' places, as the loop draws them (ott-loop.ts: X0 40, the 0 dB line at `y0`,
-  // `px` a dB)
-  const W = 852;
-  const band = (i: number) => 40 + ((W - 6 - 40) / 3) * i;
-  const dbs = [12, 6, 0, -6, -12];
+  const G = ottGeometry(GLASS.w);
+  const dbs = [12, 0, -12];
   return (
     <div class="uface__bezel">
       <div class="uface__glass">
@@ -59,26 +53,29 @@ function Glass(props: { unit: number; y0: number; px: number }) {
           )}
         </For>
         <For each={['LOW', 'MID', 'HIGH']}>
-          {(name, i) => (
-            <>
-              <span class="ott__band" style={{ left: `${Math.round(band(i())) + 12}px` }} aria-hidden="true">
-                {name}
-              </span>
-              <span
-                class="ott__gv"
-                style={{ left: `${Math.round(band(i() + 1)) - 12 - 6 - 10}px` }}
-                ref={(el) => (values[i()] = el)}
-                title={`${name.toLowerCase()} band gain now`}
-              >
-                <span>0.0</span>
-                <span class="uface__u">dB</span>
-              </span>
-            </>
-          )}
+          {(name, i) => {
+            const b = G.band(i());
+            return (
+              <>
+                <span class="ott__band" style={{ left: `${b.tx0}px` }} aria-hidden="true">
+                  {name}
+                </span>
+                <span
+                  class="ott__gv"
+                  style={{ left: `${b.lx + G.LAD}px` }}
+                  ref={(el) => (values[i()] = el)}
+                  title={`${name.toLowerCase()} band gain now`}
+                >
+                  <span>0.0</span>
+                  <span class="uface__u">dB</span>
+                </span>
+              </>
+            );
+          }}
         </For>
         <For each={[['88', 'Hz'], ['2.5', 'kHz']] as const}>
           {([v, u], i) => (
-            <span class="ott__hz" style={{ left: `${Math.round(band(i() + 1))}px` }} aria-hidden="true">
+            <span class="ott__hz" style={{ left: `${Math.round(G.bx(i() + 1))}px` }} aria-hidden="true">
               {v}
               <span class="uface__u">{u}</span>
             </span>

@@ -1,31 +1,28 @@
 import { For, onCleanup, onMount } from 'solid-js';
 import type { UnitState } from '../../platform';
-import { FaceKnob, UnitFace, type KnobDef } from './UnitFace';
+import { FaceKnob, UnitFace, paramOf, type KnobDef } from './UnitFace';
 import { DB_LINES, SPAN, levelShare, registerReverbGlass, reverbGeometry } from './reverb-loop';
 import './reverb-face.css';
 
 /**
- * The REVERB's own face ("the room") on the family's frame (`UnitFace.tsx`: its home under the plate, the
- * move and the resize, the name, the power switch, the close). The glass is the room's tail (`reverb-loop.ts`):
- * the unit's output over the last six seconds, newest at NOW, L above the centre line and R below, so a dry
- * note is a thin spike and a wet one a long soft cloud, read against the dB lines and the seconds ruler.
- * The unit has one param, so the face has one knob: LEVEL, the hero, the wet level, drawn big under the glass
- * (every control sends `SetUnitParam` and shows the feed's value). On the narrow face (900x382) the glass is
- * shorter and the knob smaller, the legends at full size.
+ * The REVERB single-knob stereo hall pedal (`docs/redesign/pedal-row.html`) on the CNC stompbox frame
+ * (`UnitFace.tsx`). Live slate-teal 6-second hall tail glass on top with `LEVEL` readout (fixing the
+ * mockup's `DECAY` label), monumental single hero `LEVEL` knob, bold wordmark and steel stomp footswitch.
  */
 
+const DEF_LEVEL = 0.5;
 const KNOBS: readonly KnobDef[] = [
-  { param: 'reverbLevel', label: 'LEVEL', name: 'level', def: 0.5, hero: true, wide: { x: 600, y: 386, size: 172 }, narrow: { x: 520, y: 275, size: 96 } },
+  { param: 'reverbLevel', label: 'LEVEL', name: 'level', def: DEF_LEVEL, hero: true, wide: { x: 175, y: 286, size: 108 }, narrow: { x: 175, y: 212, size: 62 } },
 ];
-/** The glass inside its bezel, full and narrow (CSS pixels). */
-const GLASS = { w: 852, wide: 232, narrow: 178 };
+const GLASS = { w: 314, wide: 168, narrow: 126 };
 
 export function ReverbFace(props: { unit: () => UnitState; slotLetter: () => string; close: (keyboard: boolean) => void }) {
+  const level = () => paramOf(props.unit(), 'reverbLevel', DEF_LEVEL);
   return (
-    <UnitFace unit={props.unit} slotLetter={props.slotLetter} close={props.close} kind="reverb" name="REVERB">
+    <UnitFace unit={props.unit} slotLetter={props.slotLetter} close={props.close} kind="reverb" name="REVERB" spec="STEREO HALL">
       {(narrow) => (
         <>
-          <Glass unit={props.unit().id} narrow={narrow()} />
+          <Glass unit={props.unit().id} narrow={narrow()} level={level()} />
           <For each={KNOBS}>{(k) => <FaceKnob def={k} narrow={narrow} unit={props.unit} unitName="REVERB" />}</For>
         </>
       )}
@@ -33,9 +30,7 @@ export function ReverbFace(props: { unit: () => UnitState; slotLetter: () => str
   );
 }
 
-/** The glass: its canvas (the loop draws the body, the lines and the ruler) and its print: NOW, the seconds
- * back, the dB lines, the channels. */
-function Glass(props: { unit: number; narrow: boolean }) {
+function Glass(props: { unit: number; narrow: boolean; level: number }) {
   let canvas!: HTMLCanvasElement;
   onMount(() => onCleanup(registerReverbGlass(canvas, props.unit)));
   const G = () => reverbGeometry(GLASS.w, props.narrow ? GLASS.narrow : GLASS.wide);
@@ -45,7 +40,14 @@ function Glass(props: { unit: number; narrow: boolean }) {
     <div class="uface__bezel">
       <div class="uface__glass">
         <canvas ref={canvas} class="uface__canvas reverb__canvas" aria-hidden="true" />
-        <For each={DB_LINES}>
+        <span class="reverb__cap" style={{ left: `${G().X0}px`, top: `${G().headTop}px` }} aria-hidden="true">
+          LEVEL
+        </span>
+        <span class="reverb__read" style={{ left: `${G().X1}px`, top: `${G().headTop}px` }} aria-hidden="true">
+          {Math.round(props.level * 100)}
+          <span class="uface__u">%</span>
+        </span>
+        <For each={DB_LINES.filter((d) => !props.narrow || d === 0 || d === -40)}>
           {(db) => (
             <For each={[-1, 1] as const}>
               {(dir) => (
@@ -67,10 +69,10 @@ function Glass(props: { unit: number; narrow: boolean }) {
             </span>
           )}
         </For>
-        <span class="reverb__ch" style={{ left: `${G().X1 + 17}px`, top: `${G().YC - G().HALF / 2 - 6}px` }} aria-hidden="true">
+        <span class="reverb__ch" style={{ left: `${G().X1 + 14}px`, top: `${G().YC - G().HALF / 2 - 6}px` }} aria-hidden="true">
           L
         </span>
-        <span class="reverb__ch" style={{ left: `${G().X1 + 17}px`, top: `${G().YC + G().HALF / 2 - 6}px` }} aria-hidden="true">
+        <span class="reverb__ch" style={{ left: `${G().X1 + 14}px`, top: `${G().YC + G().HALF / 2 - 6}px` }} aria-hidden="true">
           R
         </span>
       </div>

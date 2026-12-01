@@ -1,13 +1,8 @@
-/* A built-in unit's face (UnitFace.tsx), the family every face shares, as the accepted
-   docs/redesign/ott.css draws it, on the app.css header's tokens: one piece of gear, 900x540, its glass on
-   top, its name, power switch and maker's mark at its foot left, programmed knobs on one row (the owner
-   chose them over a rendered cap). Each face's own (its glass, its knobs' places) is in its own sheet
-   (ott-face.css, echo-face.css, reverb-face.css). It opens hanging under the slot row from its plate; the player moves it
-   and scales it from its corner grip; free-standing, it lets every press beside it through. Where the window cannot hold it, it reflows narrow (`.uface--narrow`,
-   900x382), never scaling its type under the base size. */
+/* Boutique CNC-machined stompbox faces (UnitFace.tsx), following the accepted pedalboard direction
+   (docs/redesign/pedal-echo.html, pedal-row.html). Each built-in effect (OTT, ECHO, REVERB, RING MOD)
+   has its own dark anodized metal finish, accent palette, machined stompbox knobs, OLED glass display,
+   bold silkscreened wordmark, and machined steel footswitch with green jewel LED. */
 
-/* the faces' layer (FaceHost.tsx): over the row's tags (30) and the lanes, under the row's popovers (40);
-   it takes no pointer, a face does. Each face's place is its own layer in it, the last touched on top. */
 .uface-layer {
   position: fixed;
   inset: 0;
@@ -26,22 +21,34 @@
   pointer-events: auto;
 }
 
+/* ---- CNC-machined outer stompbox enclosure ---- */
 .uface {
+  --metal-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='m'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.35' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='1.8 0 0 0 -.8 1.8 0 0 0 -.8 1.8 0 0 0 -.8 0 0 0 0 .07'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23m)'/%3E%3C/svg%3E");
+  --pedal-accent: var(--engaged);
+  --pedal-glow: rgba(255, 226, 186, 0.52);
+  --pedal-shell: linear-gradient(170deg, #272b32 0%, #1b1e24 30%, #13151a 100%);
+  --pedal-face: radial-gradient(85% 38% at 50% 0%, rgba(255, 243, 224, 0.045), transparent 65%), linear-gradient(180deg, #1d2026, #14161a);
+
   position: fixed;
-  width: 900px;
-  height: 540px;
   transform-origin: 0 0;
-  border-radius: 10px;
+  border-radius: 16px;
+  padding: 9px;
   isolation: isolate;
-  overflow: hidden;
+  overflow: visible;
   outline: none;
   color: var(--text);
-  background: var(--grain), linear-gradient(#1d2025, #17191d 46%, #141619);
-  background-blend-mode: overlay, normal;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.11), inset 0 -1px 0 rgba(0, 0, 0, 0.45), 0 0 0 1px #07080a, 0 2px 2px rgba(0, 0, 0, 0.6),
-    0 10px 18px rgba(0, 0, 0, 0.45), 0 30px 60px rgba(0, 0, 0, 0.5);
+  background: var(--metal-grain), var(--pedal-shell);
+  box-shadow:
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.21),
+    inset 1px 0 0 rgba(255, 255, 255, 0.06),
+    inset -1px 0 0 rgba(255, 255, 255, 0.045),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.72),
+    0 0 0 1px #050608,
+    0 5px 0 #0a0c0f,
+    0 8px 0 #040507,
+    0 20px 38px rgba(0, 0, 0, 0.72),
+    0 42px 84px rgba(0, 0, 0, 0.62);
   font: 600 13px / 1 var(--font-legend);
-  /* the panel carries the face: a press and drag on it moves it */
   cursor: grab;
   touch-action: none;
   user-select: none;
@@ -53,126 +60,73 @@
   outline: 2px solid var(--cyan);
   outline-offset: 2px;
 }
-.uface > * {
+
+/* Per-pedal dark anodized metal finishes */
+.uface.ott {
+  --pedal-accent: #fff3e0;
+  --pedal-glow: rgba(255, 226, 186, 0.52);
+  --pedal-shell: linear-gradient(170deg, #272b32 0%, #1b1e24 30%, #13151a 100%);
+  --pedal-face: radial-gradient(85% 38% at 50% 0%, rgba(255, 243, 224, 0.045), transparent 65%), linear-gradient(180deg, #1d2026, #14161a);
+}
+.uface.echo {
+  --pedal-accent: #9ad8f4;
+  --pedal-glow: rgba(125, 211, 252, 0.6);
+  --pedal-shell: linear-gradient(170deg, #252c36 0%, #1a1f28 30%, #12161d 100%);
+  --pedal-face: radial-gradient(85% 38% at 50% 0%, rgba(138, 214, 251, 0.068), transparent 65%), linear-gradient(180deg, #1c222c, #13171f);
+}
+.uface.reverb {
+  --pedal-accent: #a7e6f0;
+  --pedal-glow: rgba(140, 224, 238, 0.58);
+  --pedal-shell: linear-gradient(170deg, #1f2b31 0%, #162025 30%, #10171b 100%);
+  --pedal-face: radial-gradient(85% 38% at 50% 0%, rgba(140, 224, 238, 0.07), transparent 65%), linear-gradient(180deg, #182329, #11181d);
+}
+.uface.ring {
+  --pedal-accent: #ffb02e;
+  --pedal-glow: rgba(255, 176, 46, 0.58);
+  --pedal-shell: linear-gradient(170deg, #28292e 0%, #1c1d21 30%, #141518 100%);
+  --pedal-face: radial-gradient(85% 38% at 50% 0%, rgba(255, 176, 46, 0.048), transparent 65%), linear-gradient(180deg, #1f2024, #15161a);
+}
+
+/* ---- Recessed anodized faceplate inlay ---- */
+.uface__plate {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--metal-grain), var(--pedal-face);
+  box-shadow:
+    inset 0 1px 0 rgba(0, 0, 0, 0.85),
+    inset 0 2px 5px rgba(0, 0, 0, 0.42),
+    0 1px 0 rgba(255, 255, 255, 0.065);
+}
+.uface__plate > * {
   position: absolute;
 }
+
 .uface__u {
-  margin-left: 0.22em;
+  margin-left: 0.2em;
   font-size: 12px;
   color: var(--faint);
 }
 
-/* ---- the glass: the main screen's bezel and glass, grown ---- */
-.uface__bezel {
-  left: 20px;
-  top: 20px;
-  width: 860px;
-  height: 240px;
-  padding: 4px;
-  border-radius: 8px;
-  background: linear-gradient(180deg, #050607 0%, #0b0d10 50%, #22262b 100%);
-  box-shadow: 0 -1px 0 rgba(0, 0, 0, 0.55), 0 1px 0 rgba(255, 255, 255, 0.07);
-}
-.uface__glass {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  border-radius: 4px;
-  background: var(--glass);
-  box-shadow: inset 0 2px 0 #000, inset 0 3px 8px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-.uface__glass::after {
-  content: '';
-  position: absolute;
-  left: 4px;
-  right: 4px;
-  top: 1px;
+/* ---- Top silkscreen micro-bar ---- */
+.uface__head {
+  left: 14px;
+  right: 10px;
+  top: 8px;
   height: 22px;
-  pointer-events: none;
-  border-radius: 3px 3px 0 0;
-  background: linear-gradient(rgba(255, 255, 255, 0.035), transparent);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
-.uface__canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
-  transition: opacity var(--motion);
-}
-/* bypassed: the glass reports nothing, so it sits back */
-.uface--byp .uface__canvas {
-  opacity: 0.4;
-}
-.uface__glass > span {
-  position: absolute;
-  z-index: 2;
-  line-height: 1;
+.uface__spec {
+  font: 600 12px / 1 var(--font-legend);
+  letter-spacing: 0.14em;
+  color: #828c9a;
   white-space: nowrap;
 }
-
-/* ---- identity: the name, the power switch (the unit's bypass), the maker ---- */
-.uface__wm {
-  left: 18px;
-  top: 398px;
-  font: 700 76px / 1 var(--font-name);
-  letter-spacing: -0.035em;
-  color: #f2f0eb;
-  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.55);
-}
-.uface__pwr {
-  left: 22px;
-  top: 501px;
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  appearance: none;
-  cursor: pointer;
-  background: linear-gradient(#383c43, #25282d);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 2px 0 #101215, 0 3px 4px rgba(0, 0, 0, 0.55);
-}
-.uface__pwr:hover:not(:disabled) {
-  background: linear-gradient(#41454d, #2b2e33);
-}
-.uface__pwr:disabled {
-  cursor: default;
-}
-.uface__pwr::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 8px;
-  height: 8px;
-  margin: -4px 0 0 -4px;
-  border-radius: 50%;
-  background: var(--led-socket);
-  box-shadow: var(--led-socket-shade);
-  transition: background-color var(--motion), box-shadow var(--motion);
-}
-.uface__pwr.is-on::after {
-  background: var(--play);
-  box-shadow: 0 0 5px 1px color-mix(in srgb, var(--play) 50%, transparent);
-}
-.uface__pwr:focus-visible,
-.uface__close:focus-visible,
-.uface__knob:focus-visible {
-  outline: 2px solid var(--cyan);
-  outline-offset: 3px;
-}
-.uface__maker {
-  left: 58px;
-  top: 508px;
-  font: 700 12px / 1 var(--font-legend);
-  letter-spacing: 0.26em;
-  color: var(--dim);
-}
 .uface__close {
-  right: 3px;
-  top: 1px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -188,21 +142,227 @@
 .uface__close:hover {
   color: var(--engaged);
 }
-/* the corner grip: three printed ridges, the face's size from its corner */
+
+/* ---- Recessed OLED Glass ---- */
+.uface__bezel {
+  left: 14px;
+  right: 14px;
+  top: 34px;
+  height: 176px;
+  padding: 4px;
+  border-radius: 8px;
+  background: linear-gradient(180deg, #050607 0%, #0b0d10 50%, #22262b 100%);
+  box-shadow: 0 -1px 0 rgba(0, 0, 0, 0.55), 0 1px 0 rgba(255, 255, 255, 0.075);
+}
+.uface__glass {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--glass);
+  box-shadow: inset 0 2px 0 #000, inset 0 3px 10px rgba(0, 0, 0, 0.92), 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.uface__glass::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  top: 1px;
+  height: 20px;
+  pointer-events: none;
+  border-radius: 3px 3px 0 0;
+  background: linear-gradient(rgba(255, 255, 255, 0.038), transparent);
+  z-index: 4;
+}
+.uface__canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  z-index: 1;
+  transition: opacity var(--motion);
+}
+.uface--byp .uface__canvas {
+  opacity: 0.36;
+}
+.uface__glass > span {
+  position: absolute;
+  z-index: 3;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* ---- Engraved divider & Stomp Foot Zone ---- */
+.uface__rule {
+  left: 14px;
+  right: 14px;
+  bottom: 84px;
+  height: 1.5px;
+  background: rgba(0, 0, 0, 0.78);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.055);
+}
+.uface__foot {
+  left: 16px;
+  right: 16px;
+  bottom: 10px;
+  height: 68px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.uface__ident {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.uface__wm {
+  font: 700 32px / 1 var(--font-name);
+  letter-spacing: -0.03em;
+  color: #f2f4f7;
+  text-shadow: 0 1px 0 rgba(0, 0, 0, 0.7);
+}
+.uface.ring .uface__wm {
+  font-size: 28px;
+}
+.uface__maker {
+  font: 700 12px / 1 var(--font-legend);
+  letter-spacing: 0.2em;
+  color: #7c8593;
+}
+
+/* ---- Machined Steel Stomp Footswitch + Jewel LED (.uface__pwr) ---- */
+.uface__pwr {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 2px 2px 6px;
+  border: 0;
+  border-radius: 32px;
+  background: transparent;
+  appearance: none;
+  cursor: pointer;
+}
+.uface__pwr:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.uface__pwr:focus-visible,
+.uface__close:focus-visible,
+.uface__knob:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 3px;
+}
+
+.uface__jewel {
+  --j: 11px;
+  position: relative;
+  width: calc(var(--j) + 8px);
+  height: calc(var(--j) + 8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.uface__j-bezel {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #0b0d10 0%, #2a2f36 100%);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.95), 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+.uface__j-lens {
+  position: relative;
+  width: var(--j);
+  height: var(--j);
+  border-radius: 50%;
+  background: radial-gradient(circle at 38% 30%, #3a4048, #14171c 70%);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.9);
+  transition: background var(--motion), box-shadow var(--motion);
+}
+.uface__pwr.is-on .uface__j-lens {
+  background: radial-gradient(circle at 38% 30%, #ffffff 0%, var(--play) 38%, color-mix(in srgb, var(--play) 55%, #000) 100%);
+  box-shadow:
+    0 0 10px 2px rgba(69, 210, 149, 0.62),
+    0 0 20px 4px rgba(69, 210, 149, 0.3),
+    inset 0 1px 1px rgba(255, 255, 255, 0.8);
+}
+
+.uface__footsw {
+  --fs: 54px;
+  position: relative;
+  width: var(--fs);
+  height: var(--fs);
+  display: block;
+}
+.uface__fs-cast {
+  position: absolute;
+  left: -6%;
+  right: -6%;
+  top: 18%;
+  bottom: -20%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at 50% 45%, rgba(0, 0, 0, 0.85), rgba(0, 0, 0, 0.45) 55%, transparent 78%);
+  filter: blur(4px);
+}
+.uface__fs-washer {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #4b525d 0%, #22262c 48%, #101216 100%);
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.32), inset 0 -1px 1px rgba(0, 0, 0, 0.85);
+}
+.uface__fs-nut {
+  position: absolute;
+  inset: 11%;
+  border-radius: 50%;
+  background: conic-gradient(from 15deg, #747d8a 0deg, #3c424c 55deg, #20242a 120deg, #5d6572 185deg, #272b32 250deg, #7d8796 315deg, #747d8a 360deg);
+  clip-path: polygon(50% 0%, 93.3% 25%, 93.3% 75%, 50% 100%, 6.7% 75%, 6.7% 25%);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.35);
+}
+.uface__fs-collar {
+  position: absolute;
+  inset: 22%;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #0b0d10, #23272e);
+  box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.95), 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+.uface__fs-plunger {
+  position: absolute;
+  inset: 27%;
+  border-radius: 50%;
+  background:
+    radial-gradient(85% 65% at 50% 18%, rgba(255, 255, 255, 0.68), rgba(255, 255, 255, 0.12) 45%, transparent 70%),
+    linear-gradient(180deg, #a6aeb9 0%, #6d7581 48%, #40464f 100%);
+  box-shadow: 0 2px 3px rgba(0, 0, 0, 0.85), inset 0 1px 1px rgba(255, 255, 255, 0.72), inset 0 -2px 3px rgba(0, 0, 0, 0.55);
+  transition: transform 60ms ease, filter 60ms ease;
+}
+.uface__pwr:hover:not(:disabled) .uface__fs-plunger {
+  filter: brightness(1.08);
+}
+.uface__pwr:active:not(:disabled) .uface__fs-plunger {
+  transform: scale(0.93) translateY(1px);
+  box-shadow: 0 1px 1px rgba(0, 0, 0, 0.85), inset 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+/* Corner resize grip on outer CNC chassis */
 .uface__grip {
-  right: 0;
-  bottom: 0;
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
   width: 22px;
   height: 22px;
   cursor: nwse-resize;
   background: linear-gradient(135deg, transparent 0 52%, #4a5058 52% 57%, transparent 57% 66%, #4a5058 66% 71%, transparent 71% 80%, #4a5058 80% 85%, transparent 85%);
-  border-bottom-right-radius: 10px;
+  border-bottom-right-radius: 14px;
+  z-index: 5;
 }
 .uface__grip:hover {
   background: linear-gradient(135deg, transparent 0 52%, #8f96a0 52% 57%, transparent 57% 66%, #8f96a0 66% 71%, transparent 71% 80%, #8f96a0 80% 85%, transparent 85%);
 }
 
-/* ---- the controls: knob centre at (--x, --y); legend and value on one line across the row ---- */
+/* ---- Control Deck: Knobs, Legends, Recessed Value Readouts ---- */
 .uface__ctl {
   left: 0;
   top: 0;
@@ -234,43 +394,48 @@
   white-space: nowrap;
 }
 .uface__lgd {
-  top: 482px;
+  top: 358px;
   display: flex;
   align-items: center;
-  gap: 7px;
-  font: 600 13px / 1 var(--font-legend);
-  letter-spacing: 0.1em;
-  color: var(--legend);
+  gap: 5px;
+  font: 600 12px / 1 var(--font-legend);
+  letter-spacing: 0.12em;
+  color: #d6dde6;
 }
 .uface__val {
-  top: 504px;
-  font: 500 16px / 1 var(--font-num);
+  top: 377px;
+  padding: 3px 9px;
+  border-radius: 3px;
+  background: #0a0c10;
+  box-shadow: 0 -1px 0 rgba(0, 0, 0, 0.72), 0 1px 0 rgba(255, 255, 255, 0.06), inset 0 2px 3px rgba(0, 0, 0, 0.9);
+  font: 500 14px / 1 var(--font-num);
   font-variant-numeric: tabular-nums;
-  color: var(--text);
+  color: #f3f6fa;
   transition: color var(--motion);
 }
 .uface__val.is-adjusting {
-  color: var(--engaged);
+  color: var(--pedal-accent);
 }
 .uface__val .uface__u {
-  font-size: 13px;
+  font-size: 12px;
+  color: #8a95a4;
 }
 .uface__ctl--hero .uface__lgd {
-  font-size: 15px;
+  font-size: 13px;
   letter-spacing: 0.14em;
-  color: var(--text);
+  color: #eef2f7;
 }
 .uface__ctl--hero .uface__val {
-  font-size: 19px;
+  font-size: 15px;
 }
 .uface__tri {
   width: 0;
   height: 0;
-  border-left: 4.5px solid transparent;
-  border-right: 4.5px solid transparent;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
 }
 
-/* printed ticks and the LED ring round the knob, centred on it */
+/* LED Dot Ring & Secondary Accent Arc/Ticks */
 .uface__ticks,
 .uface__ring {
   position: absolute;
@@ -282,99 +447,132 @@
 }
 .uface__ring > i {
   position: absolute;
-  width: 5px;
-  height: 5px;
-  margin: -2.5px 0 0 -2.5px;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
   border-radius: 50%;
-  background: #23262b;
+  background: #22262b;
   box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.85), 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 .uface__ring > i.is-on {
-  background: var(--engaged);
-  box-shadow: 0 0 5px 1px rgba(255, 226, 186, 0.42), 0 0 1.5px rgba(255, 244, 228, 0.95);
+  background: var(--pedal-accent);
+  box-shadow: 0 0 5px 1px var(--pedal-glow), 0 0 1.5px #fff;
+}
+.uface__ticks-arc {
+  stroke: var(--pedal-accent);
+  opacity: 0.85;
+}
+.uface__tick {
+  stroke: #555c65;
+}
+.uface__tick.is-major {
+  stroke: #8f96a0;
+}
+.uface__tick.is-on {
+  stroke: var(--pedal-accent);
+  opacity: 0.92;
 }
 
-/* the programmed knob: knurled body, cap, pointer */
+/* ---- Boutique Machined Anodized Stompbox Knob Layers ---- */
+.uface__k-cast,
+.uface__k-skirt,
 .uface__body,
+.uface__k-chamfer,
 .uface__cap,
 .uface__ptr {
   position: absolute;
   border-radius: 50%;
   pointer-events: none;
 }
+.uface__k-cast {
+  left: 2%;
+  right: 2%;
+  top: 14%;
+  bottom: -16%;
+  background: radial-gradient(ellipse at 50% 45%, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0.56) 54%, transparent 76%);
+  filter: blur(calc(var(--s) * 0.055));
+}
+.uface__k-skirt {
+  inset: -3%;
+  background: linear-gradient(180deg, #3a404a 0%, #1c2026 42%, #0c0e11 100%);
+  box-shadow: 0 2px 3px rgba(0, 0, 0, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.22), inset 0 -1px 1px rgba(0, 0, 0, 0.9);
+}
 .uface__body {
-  inset: 0;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0) 42%, rgba(0, 0, 0, 0.5)),
-    repeating-conic-gradient(#2a2e34 0 var(--kd), #0a0b0d var(--kd) calc(var(--kd) * 2));
-  box-shadow: 0 1px 0 #000, 0 calc(var(--s) * 0.06) calc(var(--s) * 0.13) rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    inset 0 -1px 0 rgba(0, 0, 0, 0.6);
+  inset: 3%;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.02) 38%, rgba(0, 0, 0, 0.62) 100%),
+    repeating-conic-gradient(#343942 0 var(--kd), #101216 var(--kd) calc(var(--kd) * 2));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.95), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+.uface__k-chamfer {
+  inset: 9.5%;
+  background: conic-gradient(from 0deg, #646c78 0deg, #2a2f37 70deg, #121418 180deg, #2a2f37 290deg, #646c78 360deg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
 }
 .uface__cap {
-  inset: calc(var(--s) * 0.075);
-  background: radial-gradient(120% 85% at 50% 0%, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0) 62%), linear-gradient(#2c3037, #16181c);
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.15), inset 0 -1px 1px rgba(0, 0, 0, 0.55);
+  inset: 12%;
+  background:
+    radial-gradient(115% 85% at 50% 6%, rgba(255, 255, 255, 0.16), transparent 55%),
+    conic-gradient(from 20deg, #22262c, #2d323b 65deg, #1b1e24 140deg, #282d35 225deg, #181b20 310deg, #22262c 360deg);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.18), inset 0 -2px 4px rgba(0, 0, 0, 0.75);
+}
+.uface__knob:hover:not([aria-disabled='true']) .uface__cap {
+  filter: brightness(1.12);
 }
 .uface__ptr {
-  inset: calc(var(--s) * 0.075);
+  inset: 12%;
   transform: rotate(var(--a, 0deg));
 }
 .uface__ptr::after {
   content: '';
   position: absolute;
   left: 50%;
-  top: 3%;
-  width: var(--pw, 2px);
-  height: 36%;
+  top: 4%;
+  width: var(--pw, 2.5px);
+  height: 38%;
   transform: translateX(-50%);
-  border-radius: 1px;
-  background: #f6f7f9;
-}
-.uface__knob:hover:not([aria-disabled='true']) .uface__cap {
-  background: radial-gradient(120% 85% at 50% 0%, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0) 62%), linear-gradient(#30353c, #191b1f);
-}
-/* the hero: a chamfer between the knurl and the cap, and a wider top face */
-.uface__ctl--hero .uface__cap {
-  inset: calc(var(--s) * 0.085);
-  background: radial-gradient(110% 80% at 50% 0%, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0) 60%),
-    radial-gradient(circle at 50% 50%, #23262b 0 66%, #1d2024 67%, #191b1f 100%), #1b1d21;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.75), 0 0 0 2px rgba(255, 255, 255, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 -2px 3px rgba(0, 0, 0, 0.5);
-}
-.uface__ctl--hero .uface__ptr {
-  inset: calc(var(--s) * 0.085);
-}
-.uface__ctl--hero .uface__ptr::after {
-  top: 2.5%;
-  height: 30%;
+  border-radius: 1.5px;
+  background: linear-gradient(180deg, #ffffff, #dce1e8);
+  box-shadow: 0 0 3px rgba(255, 255, 255, 0.45), 0 1px 1px rgba(0, 0, 0, 0.8);
 }
 
-/* ---- the narrow reflow (face-place.ts `NARROW`, where the window cannot hold the full face):
-   900x382, a shorter glass, smaller knobs on one row, every legend and number at its full size ---- */
-.uface.uface--narrow {
-  height: 382px;
-}
+/* ---- Narrow Reflow (shorter glass, compact control deck, every legend >= 12 px) ---- */
 .uface--narrow .uface__bezel {
-  height: 186px;
+  height: 134px;
+}
+.uface--narrow .uface__rule {
+  bottom: 62px;
+}
+.uface--narrow .uface__foot {
+  bottom: 8px;
+  height: 50px;
 }
 .uface--narrow .uface__wm {
-  top: 258px;
-  font-size: 52px;
+  font-size: 24px;
 }
-.uface--narrow .uface__pwr {
-  top: 343px;
+.uface--narrow .uface__ident {
+  gap: 3px;
 }
-.uface--narrow .uface__maker {
-  top: 350px;
+.uface--narrow .uface__footsw {
+  --fs: 42px;
+}
+.uface--narrow .uface__jewel {
+  --j: 9px;
 }
 .uface--narrow .uface__lgd {
-  top: 331px;
+  top: 252px;
+  font-size: 12px;
 }
 .uface--narrow .uface__val {
-  top: 352px;
+  top: 268px;
+  padding: 2px 7px;
+  font-size: 13px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .uface__canvas,
-  .uface__pwr::after,
+  .uface__j-lens,
+  .uface__fs-plunger,
   .uface__val {
     transition: none;
   }

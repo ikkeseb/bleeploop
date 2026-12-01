@@ -2,24 +2,10 @@ import { barSeconds, beatSeconds, repeatGain, stepSeconds, type EchoTempo } from
 import { OUT_HISTORY, unitMeters, type UnitMeterView } from './unit-meters';
 
 /**
- * The ECHO face's draw loop: its glass is the delay line drawn as tape (the accepted face B). What came out
- * of the unit runs right to left from NOW (the write head): the feed's `unitMeters[].out`, its peak per
- * channel per frame, L above the centre line and R below, over the last two bars. The read heads stand at
- * 1, 2, 3 ... times TIME behind NOW, each lit as loud as its repeat; the ruler counts the beats back from
- * NOW; OUT is the output's two ladders. The heads, the ruler and the span read the face's params and the
- * tempo (a plain `EchoView` the face's Solid side writes); only the trace and OUT read the meters.
- *
- * The trace's columns are tied to fixed slices of time (2 px columns on a 3 px pitch, each the peak over
- * its slice): as the tape runs each column slides left whole and is never recomputed from other frames, so
- * it never shimmers. A frame covers the time since the frame before it (its arrival stamped in the mirror),
- * and the tape is drawn `LAG` behind the clock, so the newest slice is always one a frame has covered.
- *
- * Invariant 6: it reads no signal and writes none (`verify/guards/stage-draw.mjs` walks it); Solid only
- * registers and unregisters the glass and writes its view. A glass is drawn again only while its tape holds
- * something lit, or when its meters, its view or its size moved: a silent ECHO costs nothing.
+ * The ECHO pedal's live OLED draw loop: stereo tape delay in the pedal's cool ice-blue palette.
+ * Invariant 6: reads no Solid signal and writes none (`verify/guards/stage-draw.mjs` walks it).
  */
 
-/** What the face's Solid side tells the loop: TIME (the face's step), FEEDBACK, LEVEL, the tempo. */
 export interface EchoView {
   step: number;
   feedback: number;
@@ -32,61 +18,49 @@ interface Glass {
   unit: number;
   view: EchoView;
   drawn: number;
-  /** The mirror's view the glass was last drawn from. */
   src: UnitMeterView | undefined;
-  /** The view, size and scale the glass was last drawn at. */
   laid: string;
-  /** The last draw lit something (a column or a ladder cell): the tape still runs. */
   lit: boolean;
 }
 
 const glasses = new Set<Glass>();
 let rafId = 0;
 
-/** The tape runs this far behind the clock (s): two feed frames, so the newest slice has its frame. */
 const LAG = 0.034;
-/** The longest time one frame covers (s): after a gap (a unit held out), a frame paints no more. */
 const MAX_COVER = 0.05;
-/** The trace's floor (dBFS) at the centre line; 0 dBFS reaches the tape's edge. */
 const FLOOR = -54;
-/** Bars of tape. */
 const BARS = 2;
 
-const WARM: readonly number[] = [255, 243, 224];
+const ICE_HI: readonly number[] = [226, 244, 255];
+const ICE: readonly number[] = [125, 211, 252];
 const MET = { g: [79, 217, 143], y: [255, 176, 46], r: [255, 74, 90] } as const;
 const MET_OFF = { g: '#1b2620', y: '#2e2716', r: '#4a2026' } as const;
 const rgba = (c: readonly number[], a: number): string => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 
-/** The glass's geometry in CSS pixels, full (852x232) or narrow (852x178): the tape from `X0` to NOW at
- * `X1`, OUT at `MX`, the centre line `YC` with 0 dBFS `HALF` from it. The face's print uses it too. */
+/** Glass geometry in CSS pixels, full (398x168) or narrow (398x112). */
 export function echoGeometry(W: number, H: number) {
-  const narrow = H < 200;
-  const MX = W - 46;
-  const X1 = MX - 22;
-  const YC = narrow ? 86 : 118;
-  const HALF = narrow ? 50 : 74;
+  const narrow = H < 140;
+  const MX = W - 38;
+  const X1 = MX - 16;
+  const YC = narrow ? 56 : 86;
+  const HALF = narrow ? 28 : 44;
   return {
-    X0: 40,
+    X0: 28,
     X1,
     MX,
     YC,
     HALF,
-    /** The heads' notches, and the TIME bracket from NOW to the first head. */
-    notch: YC - HALF - 14,
-    bracket: YC - HALF - 12,
-    /** The ruler's line under the tape, and the print under it. */
-    rule: YC + HALF + (narrow ? 8 : 10),
-    print: H - (narrow ? 20 : 22),
-    /** The span's read-out and OUT's caption over the tape. */
-    spanTop: narrow ? 7 : 14,
-    outTop: narrow ? 9 : 16,
-    /** The channels' letters left of the tape. */
-    lTop: YC - (narrow ? 32 : 46),
-    rTop: YC + (narrow ? 20 : 38),
+    notch: YC - HALF - 9,
+    bracket: YC - HALF - 7,
+    rule: YC + HALF + 6,
+    print: H - 17,
+    spanTop: 6,
+    outTop: 6,
+    lTop: YC - (narrow ? 20 : 28),
+    rTop: YC + (narrow ? 8 : 16),
   };
 }
 
-/** Draw an ECHO face's glass for `unit` while it is mounted; `view` is read on every frame. */
 export function registerEchoGlass(canvas: HTMLCanvasElement, unit: number, view: EchoView): () => void {
   const g: Glass = { canvas, unit, view, drawn: -1, src: undefined, laid: '', lit: false };
   glasses.add(g);
@@ -100,11 +74,8 @@ export function registerEchoGlass(canvas: HTMLCanvasElement, unit: number, view:
   };
 }
 
-/** Whether the glasses are hidden (the stage view): no frame is queued while they are. */
 let suspended = false;
 
-/** Stop the glasses' draws while they are hidden, and draw them again on `false`; a glass is not unmounted
- * meanwhile, and its last picture stays. */
 export function suspendEchoDraw(on: boolean): void {
   suspended = on;
   if (on) {
@@ -121,15 +92,11 @@ function frame(): void {
     const v = unitMeters.get(g.unit);
     const version = v ? v.version : 0;
     const w = g.view;
-    // its size as drawn (the face's own scale moves it, not its layout size), its view and the tempo
     const shown = Math.round(g.canvas.getBoundingClientRect().width);
     const laid = `${g.canvas.clientWidth}x${g.canvas.clientHeight}@${shown}:${w.step}:${w.feedback}:${w.level}:${w.tempo.bpm}:${w.tempo.beats}:${w.tempo.num}/${w.tempo.den}`;
-    // silent and still: nothing to draw again (a silent frame moves the version and lights nothing; a loud
-    // one since the last draw, however many silent ones followed it, is drawn)
     const fresh = v !== g.src || (v !== undefined && v.loud > g.drawn);
     if (!g.lit && laid === g.laid && !fresh) continue;
     const lit = drawGlass(g, v, now - LAG);
-    // a glass not laid out yet draws on a later frame
     if (lit === null) continue;
     g.lit = lit;
     g.drawn = version;
@@ -139,23 +106,19 @@ function frame(): void {
   rafId = requestAnimationFrame(frame);
 }
 
-/** A peak (linear) as a height from the centre line: FLOOR at 0, 0 dBFS at `half`. */
 const height = (a: number, half: number): number => {
   const db = 20 * Math.log10(Math.max(1e-6, a));
   return Math.max(0, Math.min(1, (db - FLOOR) / -FLOOR)) * half;
 };
 
-/** The scratch slices the trace fills, per channel. */
 let sliceL = new Float32Array(0);
 let sliceR = new Float32Array(0);
 
-/** Draw `gl` at tape time `t` (s); whether it lit anything, or null when it is not laid out yet. */
 function drawGlass(gl: Glass, v: UnitMeterView | undefined, t: number): boolean | null {
   const cv = gl.canvas;
   const W = cv.clientWidth;
   const H = cv.clientHeight;
   if (W === 0 || H === 0) return null;
-  // the face's own scale (its window's size step, the player's size) sharpens the backing too
   const dpr = (window.devicePixelRatio || 1) * Math.max(1, cv.getBoundingClientRect().width / W);
   const bw = Math.round(W * dpr);
   const bh = Math.round(H * dpr);
@@ -176,53 +139,54 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined, t: number): boolean 
   const pxs = (X1 - X0) / span;
   const X = (ago: number): number => X1 - ago * pxs;
 
-  // the ruler: a tick per beat behind NOW, a bar's longer and brighter; the centre line between L and R
+  // Beat ruler and engraved centre line
   const beats = Math.round(span / beat);
   for (let b = 0; b <= beats; b++) {
     const bar = b % view.tempo.beats === 0;
-    g.fillStyle = bar ? 'rgba(255,255,255,.24)' : 'rgba(255,255,255,.13)';
-    g.fillRect(Math.round(X(b * beat)), G.rule, 1, bar ? 7 : 4);
+    g.fillStyle = bar ? 'rgba(255,255,255,.22)' : 'rgba(255,255,255,.11)';
+    g.fillRect(Math.round(X(b * beat)), G.rule, 1, bar ? 6 : 3);
   }
   g.fillStyle = 'rgba(255,255,255,.08)';
   g.fillRect(X0, G.rule, X1 - X0, 1);
-  g.fillStyle = 'rgba(255,255,255,.07)';
+  g.fillStyle = '#000';
+  g.fillRect(X0, YC + 1, X1 - X0, 1);
+  g.fillStyle = 'rgba(255,255,255,.15)';
   g.fillRect(X0, YC, X1 - X0, 1);
 
-  // the read heads: a fine line across the tape and a notch over it, each as bright as its repeat
+  // Ice-blue read heads with repeat gain brightness
   const heads = Math.floor(span / T + 1e-6);
   for (let k = 1; k <= heads; k++) {
     const x = Math.round(X(k * T)) + 0.5;
     const db = 20 * Math.log10(Math.max(1e-9, repeatGain(view.level, view.feedback, k)));
     const f = Math.max(0, 1 + db / 60);
-    g.fillStyle = rgba(WARM, 0.04 + 0.16 * f * f);
-    g.fillRect(x - 0.5, YC - HALF - 6, 1, 2 * HALF + 12);
-    g.fillStyle = rgba(WARM, 0.08 + 0.92 * f * f);
+    g.fillStyle = rgba(ICE, 0.05 + 0.2 * f * f);
+    g.fillRect(x - 0.5, YC - HALF - 4, 1, 2 * HALF + 8);
+    g.fillStyle = rgba(ICE_HI, 0.1 + 0.9 * f * f);
     g.beginPath();
-    g.moveTo(x - 4, G.notch - 3);
-    g.lineTo(x + 4, G.notch - 3);
-    g.lineTo(x, G.notch + 3);
+    g.moveTo(x - 3.5, G.notch - 2.5);
+    g.lineTo(x + 3.5, G.notch - 2.5);
+    g.lineTo(x, G.notch + 2.5);
     g.closePath();
     g.fill();
   }
-  // the write head at NOW, and TIME measured from it to the first head
-  g.fillStyle = rgba(WARM, 0.6);
-  g.fillRect(X1, YC - HALF - 6, 1, 2 * HALF + 12);
+  // Write head at NOW and TIME bracket
+  g.fillStyle = rgba(ICE_HI, 0.65);
+  g.fillRect(X1, YC - HALF - 4, 1, 2 * HALF + 8);
   const xa = Math.round(X(T)) + 0.5;
   const xb = X1 + 0.5;
   const yb = G.bracket + 0.5;
-  g.strokeStyle = rgba(WARM, 0.55);
+  g.strokeStyle = rgba(ICE, 0.6);
   g.lineWidth = 1;
   g.beginPath();
-  g.moveTo(xa, yb - 4);
-  g.lineTo(xa, yb + 4);
-  g.moveTo(xb, yb - 4);
-  g.lineTo(xb, yb + 4);
+  g.moveTo(xa, yb - 3);
+  g.lineTo(xa, yb + 3);
+  g.moveTo(xb, yb - 3);
+  g.lineTo(xb, yb + 3);
   g.moveTo(xa, yb);
   g.lineTo(xb, yb);
   g.stroke();
 
   let lit = false;
-  // the trace: each slice's peak, from the frames that cover it
   const sliceS = 3 / pxs;
   const b1 = Math.floor(t / sliceS);
   const n = Math.ceil((X1 - X0) / 3) + 2;
@@ -269,14 +233,13 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined, t: number): boolean 
       [sliceR[j], 1],
     ] as const) {
       const h = height(p, HALF);
-      // under a pixel and a half a column is a speck on the centre line, not a sound
       if (h < 1.5) continue;
       lit = true;
       const ye = YC + dir * h;
       const gr = g.createLinearGradient(0, YC, 0, ye);
-      gr.addColorStop(0, rgba(WARM, 0.08 * f));
-      gr.addColorStop(0.6, rgba(WARM, 0.42 * f));
-      gr.addColorStop(1, rgba(WARM, 0.9 * f));
+      gr.addColorStop(0, rgba(ICE, 0.1 * f));
+      gr.addColorStop(0.55, rgba(ICE, 0.54 * f));
+      gr.addColorStop(1, rgba(ICE_HI, 0.94 * f));
       g.fillStyle = gr;
       if (dir < 0) g.fillRect(x, ye, 2, h);
       else g.fillRect(x, YC + 1, 2, h);
@@ -284,11 +247,10 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined, t: number): boolean 
   }
   g.restore();
 
-  // OUT: two ladders, FLOOR..0 dBFS over the tape's height; green, amber from -12, red from -3; the last
-  // second's peak held
+  // Stereo OUT ladders
   const top = YC - HALF;
   const bot = YC + HALF;
-  const nc = Math.floor((bot - top) / 4);
+  const nc = Math.max(1, Math.floor((bot - top) / 4));
   const dbc = -FLOOR / nc;
   for (let ch = 0; ch < 2; ch++) {
     let now = 0;
@@ -303,26 +265,25 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined, t: number): boolean 
         if (age <= 0.05 && a > now) now = a;
         if (a > pk) pk = a;
       }
-      // a meter stops reading what the tape has already carried away
       if (t - newest > 0.25) now = pk = 0;
     }
     const c0 = (20 * Math.log10(Math.max(1e-6, now)) - FLOOR) / dbc;
     const cp = Math.floor((20 * Math.log10(Math.max(1e-6, pk)) - FLOOR) / dbc);
-    const x = MX + 3 + ch * 15;
+    const x = MX + 2 + ch * 12;
     for (let k = 0; k < nc; k++) {
       const y = bot - (k + 1) * 4 + 1;
       const db = FLOOR + k * dbc;
       const zone = db >= -3 ? 'r' : db >= -12 ? 'y' : 'g';
       const f = Math.max(0, Math.min(1, c0 - k));
       g.fillStyle = MET_OFF[zone];
-      g.fillRect(x, y, 6, 3);
+      g.fillRect(x, y, 5, 3);
       if (f > 0.03) {
         g.fillStyle = rgba(MET[zone], 0.3 + 0.7 * f);
-        g.fillRect(x, y, 6, 3);
+        g.fillRect(x, y, 5, 3);
         lit = true;
       } else if (k === cp && pk > 0) {
         g.fillStyle = rgba(MET[zone], 0.8);
-        g.fillRect(x, y, 6, 3);
+        g.fillRect(x, y, 5, 3);
         lit = true;
       }
     }

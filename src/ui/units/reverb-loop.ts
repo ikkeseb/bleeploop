@@ -1,74 +1,52 @@
 import { OUT_HISTORY, unitMeters, type UnitMeterView } from './unit-meters';
 
 /**
- * The REVERB face's draw loop: its glass is the room's tail. What came out of the unit runs right to left
- * from NOW over the last six seconds: the feed's `unitMeters[].out`, its peak per channel per frame, drawn
- * as one body, L above the centre line and R below (a mono sound is a mirrored shape; what differs between
- * the channels shows). A dry note is a thin spike; a wet one has a long soft cloud behind it, and the
- * cloud's fall is the room's decay, read against the dB lines. Older sound fades into the room.
- *
- * The body's points are tied to fixed slices of time (2 px each, the peak over its slice): as the glass
- * runs each point slides left whole and is never recomputed from other frames, so the edge never shimmers.
- * A frame covers the time since the frame before it (its arrival stamped in the mirror), and the glass is
- * drawn `LAG` behind the clock, so the newest slice is always one a frame has covered.
- *
- * Invariant 6: it reads no signal and writes none (`verify/guards/stage-draw.mjs` walks it); Solid only
- * registers and unregisters the glass. A glass is drawn again only while it holds something lit, or when its
- * meters or its size moved: a silent REVERB costs nothing.
+ * The REVERB pedal's live OLED draw loop: stereo hall tail in the pedal's luminous slate-teal palette.
+ * Invariant 6: reads no Solid signal and writes none (`verify/guards/stage-draw.mjs` walks it).
  */
 
 interface Glass {
   canvas: HTMLCanvasElement;
   unit: number;
   drawn: number;
-  /** The mirror's view the glass was last drawn from. */
   src: UnitMeterView | undefined;
-  /** The size and scale the glass was last drawn at. */
   laid: string;
-  /** The last draw lit something, or a frame is still ahead of the glass's time: the sound still runs off it. */
   lit: boolean;
 }
 
 const glasses = new Set<Glass>();
 let rafId = 0;
 
-/** The glass runs this far behind the clock (s): two feed frames, so the newest slice has its frame. */
 const LAG = 0.034;
-/** The longest time one frame covers (s): after a gap (a unit held out), a frame paints no more. */
 const MAX_COVER = 0.05;
-/** The body's floor (dBFS) at the centre line; 0 dBFS reaches the glass's edge. */
 const FLOOR = -60;
-/** Seconds of sound on the glass, and the pixels of one slice. */
 export const SPAN = 6;
 const SLICE_PX = 2;
-/** Under this many pixels a slice is a speck on the centre line, not a sound. */
 const SPECK = 0.75;
 
-const WARM: readonly number[] = [255, 243, 224];
+const TEAL_HI: readonly number[] = [214, 242, 250];
+const TEAL_BODY: readonly number[] = [116, 204, 224];
+const TEAL_DEEP: readonly number[] = [56, 152, 186];
 const rgba = (c: readonly number[], a: number): string => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 
-/** The glass's geometry in CSS pixels, full (852x232) or narrow (852x178): the body from `X0` to NOW at
- * `X1`, the centre line `YC` with 0 dBFS `HALF` from it. The face's print uses it too. */
+/** Glass geometry in CSS pixels, full (314x168) or narrow (314x126). */
 export function reverbGeometry(W: number, H: number) {
-  const narrow = H < 200;
-  const YC = narrow ? 80 : 110;
-  const HALF = narrow ? 56 : 84;
+  const narrow = H < 145;
+  const YC = narrow ? 64 : 86;
+  const HALF = narrow ? 34 : 52;
   return {
-    X0: 46,
-    X1: W - 34,
+    X0: 36,
+    X1: W - 26,
     YC,
     HALF,
-    /** The time ruler's line under the body, and its print under that (NOW at its right end). */
-    rule: YC + HALF + (narrow ? 8 : 9),
-    print: H - (narrow ? 20 : 21),
+    rule: YC + HALF + 6,
+    print: H - 17,
+    headTop: 6,
   };
 }
-/** The dB lines the glass prints (dBFS): 0 is the glass's edge. */
 export const DB_LINES: readonly number[] = [0, -20, -40];
-/** A level's height from the centre line, as a share of `HALF`. */
 export const levelShare = (db: number): number => Math.max(0, Math.min(1, (db - FLOOR) / -FLOOR));
 
-/** Draw a REVERB face's glass for `unit` while it is mounted. */
 export function registerReverbGlass(canvas: HTMLCanvasElement, unit: number): () => void {
   const g: Glass = { canvas, unit, drawn: -1, src: undefined, laid: '', lit: false };
   glasses.add(g);
@@ -82,11 +60,8 @@ export function registerReverbGlass(canvas: HTMLCanvasElement, unit: number): ()
   };
 }
 
-/** Whether the glasses are hidden (the stage view): no frame is queued while they are. */
 let suspended = false;
 
-/** Stop the glasses' draws while they are hidden, and draw them again on `false`; a glass is not unmounted
- * meanwhile, and its last picture stays. */
 export function suspendReverbDraw(on: boolean): void {
   suspended = on;
   if (on) {
@@ -102,15 +77,11 @@ function frame(): void {
   for (const g of glasses) {
     const v = unitMeters.get(g.unit);
     const version = v ? v.version : 0;
-    // its size as drawn (the face's own scale moves it, not its layout size)
     const shown = Math.round(g.canvas.getBoundingClientRect().width);
     const laid = `${g.canvas.clientWidth}x${g.canvas.clientHeight}@${shown}x${window.devicePixelRatio || 1}`;
-    // silent and still: nothing to draw again (a silent frame moves the version and lights nothing; a loud
-    // one since the last draw, however many silent ones followed it, is drawn)
     const fresh = v !== g.src || (v !== undefined && v.loud > g.drawn);
     if (!g.lit && laid === g.laid && !fresh) continue;
     const lit = drawRoom(g, v, now - LAG);
-    // a glass not laid out yet draws on a later frame
     if (lit === null) continue;
     g.lit = lit;
     g.drawn = version;
@@ -120,23 +91,19 @@ function frame(): void {
   rafId = requestAnimationFrame(frame);
 }
 
-/** A peak (linear) as a height from the centre line: FLOOR at 0, 0 dBFS at `half`. */
 const height = (a: number, half: number): number => levelShare(20 * Math.log10(Math.max(1e-6, a))) * half;
 
-/** The scratch the body is built in, per channel: each slice's peak, then its height; and its x. */
 let sliceL = new Float32Array(0);
 let sliceR = new Float32Array(0);
 let hL = new Float32Array(0);
 let hR = new Float32Array(0);
 let xs = new Float32Array(0);
 
-/** Draw `gl` at glass time `t` (s); whether it lit anything, or null when it is not laid out yet. */
 function drawRoom(gl: Glass, v: UnitMeterView | undefined, t: number): boolean | null {
   const cv = gl.canvas;
   const W = cv.clientWidth;
   const H = cv.clientHeight;
   if (W === 0 || H === 0) return null;
-  // the face's own scale (its window's size step, the player's size) sharpens the backing too
   const dpr = (window.devicePixelRatio || 1) * Math.max(1, cv.getBoundingClientRect().width / W);
   const bw = Math.round(W * dpr);
   const bh = Math.round(H * dpr);
@@ -153,7 +120,6 @@ function drawRoom(gl: Glass, v: UnitMeterView | undefined, t: number): boolean |
   const pxs = (X1 - X0) / SPAN;
   const sliceS = SLICE_PX / pxs;
 
-  // the slices: each one's peak per channel, from the frames that cover it
   const b1 = Math.floor(t / sliceS);
   const n = Math.ceil((X1 - X0) / SLICE_PX) + 3;
   const b0 = b1 - n + 1;
@@ -167,7 +133,6 @@ function drawRoom(gl: Glass, v: UnitMeterView | undefined, t: number): boolean |
   sliceL.fill(0, 0, n);
   sliceR.fill(0, 0, n);
   const count = v ? Math.min(v.outCount, OUT_HISTORY) : 0;
-  // a frame newer than the glass's time (it runs `LAG` behind) is not on it yet: the glass draws again
   const ahead = v !== undefined && count > 0 && v.outAt[(v.outCount - 1) % OUT_HISTORY] / 1000 > t;
   if (v && count > 0) {
     const tStart = b0 * sliceS;
@@ -190,8 +155,6 @@ function drawRoom(gl: Glass, v: UnitMeterView | undefined, t: number): boolean |
     }
   }
 
-  // the body: one closed shape round the centre line, its edges the two channels' peaks; each slice a point
-  // at its time (x moves smoothly, its height is fixed), the oldest and the newest clipped at the glass's ends
   let lit = false;
   for (let j = 0; j < n; j++) {
     xs[j] = X1 - (t - (b0 + j) * sliceS) * pxs - SLICE_PX / 2;
@@ -204,11 +167,10 @@ function drawRoom(gl: Glass, v: UnitMeterView | undefined, t: number): boolean |
     g.beginPath();
     g.rect(X0, 0, X1 - X0, H);
     g.clip();
-    // the soft body: dim at the centre line, taking light toward the edges where the loud sound reaches
     const body = g.createLinearGradient(0, YC - HALF, 0, YC + HALF);
-    body.addColorStop(0, rgba(WARM, 0.5));
-    body.addColorStop(0.5, rgba(WARM, 0.14));
-    body.addColorStop(1, rgba(WARM, 0.5));
+    body.addColorStop(0, rgba(TEAL_BODY, 0.56));
+    body.addColorStop(0.5, rgba(TEAL_DEEP, 0.16));
+    body.addColorStop(1, rgba(TEAL_BODY, 0.56));
     g.fillStyle = body;
     g.beginPath();
     g.moveTo(xs[0], YC);
@@ -217,8 +179,7 @@ function drawRoom(gl: Glass, v: UnitMeterView | undefined, t: number): boolean |
     for (let j = n - 1; j >= 0; j--) g.lineTo(xs[j], YC + hR[j]);
     g.closePath();
     g.fill();
-    // its two edges, a hairline each: a spike stays sharp, the cloud has an outline to read its fall by
-    g.strokeStyle = rgba(WARM, 0.8);
+    g.strokeStyle = rgba(TEAL_HI, 0.85);
     g.lineWidth = 1.25;
     g.lineJoin = 'round';
     for (const [h, dir] of [
@@ -239,7 +200,6 @@ function drawRoom(gl: Glass, v: UnitMeterView | undefined, t: number): boolean |
       }
       g.stroke();
     }
-    // the past fades into the room
     g.globalCompositeOperation = 'destination-in';
     const fade = g.createLinearGradient(X0, 0, X1, 0);
     fade.addColorStop(0, 'rgba(0,0,0,0.22)');
@@ -250,22 +210,22 @@ function drawRoom(gl: Glass, v: UnitMeterView | undefined, t: number): boolean |
     g.restore();
   }
 
-  // the lines the sound is read against, behind it: the dB lines both sides of the centre line, the centre
-  // line, NOW, and a tick a second on the ruler under the glass (a longer one every two)
   g.globalCompositeOperation = 'destination-over';
   for (const db of DB_LINES) {
     const d = levelShare(db) * HALF;
-    g.fillStyle = db === 0 ? 'rgba(255,255,255,.14)' : 'rgba(255,255,255,.075)';
+    g.fillStyle = db === 0 ? 'rgba(255,255,255,.12)' : 'rgba(255,255,255,.065)';
     g.fillRect(X0, Math.round(YC - d), X1 - X0, 1);
     g.fillRect(X0, Math.round(YC + d), X1 - X0, 1);
   }
-  g.fillStyle = 'rgba(255,255,255,.13)';
+  g.fillStyle = '#000';
+  g.fillRect(X0, YC + 1, X1 - X0, 1);
+  g.fillStyle = 'rgba(255,255,255,.15)';
   g.fillRect(X0, YC, X1 - X0, 1);
-  g.fillStyle = rgba(WARM, 0.45);
-  g.fillRect(X1, YC - HALF - 6, 1, 2 * HALF + 12);
+  g.fillStyle = rgba(TEAL_HI, 0.5);
+  g.fillRect(X1, YC - HALF - 4, 1, 2 * HALF + 8);
   for (let s = 0; s <= SPAN; s++) {
-    g.fillStyle = s % 2 === 0 ? 'rgba(255,255,255,.26)' : 'rgba(255,255,255,.14)';
-    g.fillRect(Math.round(X1 - s * pxs), G.rule, 1, s % 2 === 0 ? 7 : 4);
+    g.fillStyle = s % 2 === 0 ? 'rgba(255,255,255,.24)' : 'rgba(255,255,255,.12)';
+    g.fillRect(Math.round(X1 - s * pxs), G.rule, 1, s % 2 === 0 ? 6 : 3);
   }
   g.fillStyle = 'rgba(255,255,255,.09)';
   g.fillRect(X0, G.rule, X1 - X0, 1);

@@ -1,44 +1,31 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount, type JSX } from 'solid-js';
 import type { UnitParamId, UnitState } from '../../platform';
 import { setUnitParam, slotChain, toggleUnit } from '../state/chain';
-import { NARROW, WIDE, nearHome, placeFace, sizeFromCorner, stepSize, type FaceAt, type FaceBox, type FaceInput } from './face-place';
+import { faceLayouts, nearHome, placeFace, sizeFromCorner, stepSize, type FaceAt, type FaceBox, type FaceInput } from './face-place';
 import { faceLayer, plateOf, raiseFace, type FaceKind } from './face-store';
 import './unit-face.css';
 
 /**
- * A built-in unit's face, the frame every face shares (the OTT's, the ECHO's, the REVERB's, the RING MOD's): one piece of gear opened
- * from its plate (Parameters, or a press on its name), drawn by `FaceHost.tsx` while it is open
- * (`face-store.ts`). Free-standing: no backdrop, so the looper and the row under and beside it play as
- * ever, a press outside never closes it, a slot folded under it leaves it open where it stands, and another
- * unit's face may stand beside it, the last touched on top. It closes by its close, by Escape with the focus
- * in it, or by its plate's name again; a keyboard close hands the focus back to the plate's name.
- *
- * It opens at its home, just under the slot row below its plate (with nothing drawn between them); the
- * player may move it anywhere in the window (a press and drag on the face's panel, its glass included) and
- * scale it from its corner grip, and it keeps that place and size per unit kind, across launches
- * (`lf.unitFaces`). A move released near home lands home; a move or nudge keeps the displayed fit for the
- * current viewport without storing it as the size preference. Its type never goes under the base size:
- * shrunk past it, the narrow face takes over (`face-place.ts`). It never leaves the window: a window resize
- * pulls it back in, and a window too short for it under the plate (or a scrolled plate above the margin)
- * fits it to the window instead. With the face
- * itself focused, the arrow keys move it (8 px, Shift 40 px), + and - scale it, Home sends it home at its
- * first size. The frame draws the name, the power switch (the unit's bypass), the maker's mark and the
- * close; the face draws its glass and its controls (`children`), on the narrow face or the full one.
+ * A built-in unit's boutique stompbox face (`docs/redesign/pedal-echo.html`, `pedal-row.html`), the shared
+ * CNC aluminum enclosure for OTT, ECHO, REVERB and RING MOD. Free-standing: no backdrop, so the looper and
+ * the row under and beside it play as ever, a press outside never closes it, a slot folded under it leaves
+ * it open where it stands, and all four pedals can stand side by side on screen.
  */
 export function UnitFace(props: {
   unit: () => UnitState;
   slotLetter: () => string;
-  /** The unit's kind: the face's class and the key its place is kept under. */
+  /** The unit's kind: the pedal finish class and the key its place is kept under. */
   kind: FaceKind;
-  /** The name printed on the face. */
+  /** The bold silkscreened pedal wordmark (e.g. `ECHO`). */
   name: string;
+  /** Subtle top-left silkscreen spec (e.g. `STEREO TEMPO DELAY`). */
+  spec: string;
   close: (keyboard: boolean) => void;
   children: (narrow: () => boolean) => JSX.Element;
 }) {
   let frame!: HTMLDivElement;
   const id = () => props.unit().id;
   const plateEl = () => plateOf(id())?.el;
-  // the plate's box as last measured (a folded plate's last place: the face stays where it stood)
   const [plateBox, setPlateBox] = createSignal<FaceInput['plate']>({ left: 0, width: 0, bottom: 0 });
   const [win, setWin] = createSignal({ w: window.innerWidth, h: window.innerHeight });
   const [ui, setUi] = createSignal(1);
@@ -47,12 +34,9 @@ export function UnitFace(props: {
     const r = el?.isConnected ? el.getBoundingClientRect() : null;
     if (r && r.width > 0) setPlateBox({ left: r.left, width: r.width, bottom: r.bottom });
     setWin({ w: window.innerWidth, h: window.innerHeight });
-    // the chrome's size step (`--ui`, a step up on the wide display)
     setUi(Number(getComputedStyle(document.documentElement).getPropertyValue('--ui')) || 1);
   };
   measure();
-  // measured again whenever the plate can have moved: the window, a scroll, the plate's own size, a chain
-  // report (a reorder, a plate before it come or gone), the plate mounted again (its slot unfolded)
   let raf = 0;
   const later = () => {
     if (raf === 0) raf = requestAnimationFrame(() => ((raf = 0), measure()));
@@ -78,9 +62,6 @@ export function UnitFace(props: {
     cancelAnimationFrame(raf);
   });
 
-  // what the player set (kept), a drag's own while it runs, and the displayed fit held after a move or nudge
-  // (so release never jumps, without storing it as the size preference): it holds for the viewport it was
-  // made in and clears at the first change of the window or the size step, never to return with a round trip
   const [fitHold, setFitHold] = createSignal<{ narrow: boolean; k: number } | null>(null);
   const viewport = createMemo(() => `${win().w}x${win().h}@${ui()}`);
   createEffect(on(viewport, () => setFitHold(null), { defer: true }));
@@ -89,6 +70,7 @@ export function UnitFace(props: {
   const input = (k: Kept = kept(), useHold = live() === null): FaceInput => {
     const size = k.at && useHold ? (fitHold() ?? k.size) : k.size;
     return {
+      kind: props.kind,
       plate: plateBox(),
       win: win(),
       ui: ui(),
@@ -97,14 +79,12 @@ export function UnitFace(props: {
     };
   };
   const box = createMemo(() => placeFace(input()));
-  /** The size as kept: its scale a multiple of the size step, so a place kept on one display fits another. */
   const keepSize = (b: FaceBox): Kept['size'] => ({ narrow: b.narrow, k: b.scale / ui() });
   const commit = (k: Kept) => {
     setLive(null);
     keep(props.kind, k);
   };
 
-  // ── the move and the resize: one press per pointer ──
   let press: { id: number; x: number; y: number; start: FaceBox; resize: boolean; moved: boolean } | null = null;
   const [moving, setMoving] = createSignal(false);
   const begin = (e: PointerEvent, resize: boolean) => {
@@ -116,7 +96,6 @@ export function UnitFace(props: {
     press = { id: e.pointerId, x: e.clientX, y: e.clientY, start: box(), resize, moved: false };
   };
   const onDown = (e: PointerEvent) => {
-    // the controls are their own presses; the rest of the panel, the glass included, carries the face
     if ((e.target as HTMLElement).closest('button, [role="slider"], [data-control]')) return;
     begin(e, false);
   };
@@ -129,13 +108,13 @@ export function UnitFace(props: {
     setMoving(true);
     const s = press.start;
     const base = faces()[props.kind] ?? EMPTY;
+    const layouts = faceLayouts(props.kind);
     if (press.resize) {
-      const corner = { x: s.left + WIDE.w * s.scale + dx, y: s.top + (s.narrow ? NARROW : WIDE).h * s.scale + dy };
+      const l = s.narrow ? layouts.narrow : layouts.wide;
+      const corner = { x: s.left + l.w * s.scale + dx, y: s.top + l.h * s.scale + dy };
       const size = sizeFromCorner(s, input(base, false), corner.x, corner.y);
-      // a face at home grows under its plate; a moved one from its top-left
       setLive({ at: s.home ? null : { x: s.left, y: s.top }, size: { narrow: size.narrow, k: size.scale / ui() } });
     } else {
-      // the face keeps the size it is drawn at under the hand
       setLive({ at: { x: s.left + dx, y: s.top + dy }, size: keepSize(s) });
     }
   };
@@ -172,13 +151,11 @@ export function UnitFace(props: {
 
   const onKey = (e: KeyboardEvent) => {
     if (e.key === 'Escape') {
-      // with the focus anywhere in the face: it closes, and the Escape is spent here
       e.preventDefault();
       e.stopPropagation();
       props.close(true);
       return;
     }
-    // the face itself: a control's keys are its own
     if (e.target !== frame || e.altKey || e.ctrlKey || e.metaKey) return;
     const b = box();
     const base = faces()[props.kind] ?? EMPTY;
@@ -200,12 +177,15 @@ export function UnitFace(props: {
   };
 
   const powered = () => !props.unit().bypass;
+  const dims = () => {
+    const l = faceLayouts(props.kind);
+    return box().narrow ? l.narrow : l.wide;
+  };
   return (
     <div class="uface-place" style={{ 'z-index': faceLayer(id()) + 1 }}>
       <div
         ref={(el) => {
           frame = el;
-          // a press anywhere in it, a control's included, brings it to the top
           el.addEventListener('pointerdown', () => raiseFace(id()), true);
           queueMicrotask(() => el.focus());
         }}
@@ -216,7 +196,13 @@ export function UnitFace(props: {
         aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown + - Home Escape"
         id={`${props.kind}-face-${id()}`}
         tabindex={-1}
-        style={{ left: `${box().left}px`, top: `${box().top}px`, scale: String(box().scale) }}
+        style={{
+          left: `${box().left}px`,
+          top: `${box().top}px`,
+          width: `${dims().w}px`,
+          height: `${dims().h}px`,
+          scale: String(box().scale),
+        }}
         onFocusIn={() => raiseFace(id())}
         onPointerDown={onDown}
         onPointerMove={onMove}
@@ -225,28 +211,48 @@ export function UnitFace(props: {
         on:lostpointercapture={onCancel}
         onKeyDown={onKey}
       >
-        {props.children(() => box().narrow)}
-        <span class="uface__wm" aria-hidden="true">
-          {props.name}
-        </span>
-        <button
-          type="button"
-          class="uface__pwr"
-          classList={{ 'is-on': powered() }}
-          aria-pressed={powered()}
-          aria-label={`${props.name} in slot ${props.slotLetter()} on`}
-          title={powered() ? 'On: press to bypass' : 'Bypassed: press to switch on'}
-          disabled={props.unit().state !== 'seated'}
-          onClick={() => toggleUnit(id())}
-        />
-        <span class="uface__maker" aria-hidden="true">
-          BLEEPLOOP
-        </span>
-        <button type="button" class="uface__close" aria-label={`Close the ${props.name}`} onClick={(e) => props.close(e.detail === 0)}>
-          <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
-            <path d="M2 2l8 8M10 2L2 10" />
-          </svg>
-        </button>
+        <div class="uface__plate">
+          <div class="uface__head">
+            <span class="uface__spec" aria-hidden="true">
+              {props.spec}
+            </span>
+            <button type="button" class="uface__close" aria-label={`Close the ${props.name}`} onClick={(e) => props.close(e.detail === 0)}>
+              <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+                <path d="M2 2l8 8M10 2L2 10" />
+              </svg>
+            </button>
+          </div>
+          {props.children(() => box().narrow)}
+          <div class="uface__rule" aria-hidden="true" />
+          <div class="uface__foot">
+            <div class="uface__ident" aria-hidden="true">
+              <span class="uface__wm">{props.name}</span>
+              <span class="uface__maker">BLEEPLOOP</span>
+            </div>
+            <button
+              type="button"
+              class="uface__pwr"
+              classList={{ 'is-on': powered() }}
+              aria-pressed={powered()}
+              aria-label={`${props.name} in slot ${props.slotLetter()} on`}
+              title={powered() ? 'On: press to bypass' : 'Bypassed: press to switch on'}
+              disabled={props.unit().state !== 'seated'}
+              onClick={() => toggleUnit(id())}
+            >
+              <span class="uface__jewel" aria-hidden="true">
+                <i class="uface__j-bezel" />
+                <i class="uface__j-lens" />
+              </span>
+              <span class="uface__footsw" aria-hidden="true">
+                <i class="uface__fs-cast" />
+                <i class="uface__fs-washer" />
+                <i class="uface__fs-nut" />
+                <i class="uface__fs-collar" />
+                <i class="uface__fs-plunger" />
+              </span>
+            </button>
+          </div>
+        </div>
         <i class="uface__grip" aria-hidden="true" data-control title="Drag to resize" onPointerDown={(e) => begin(e, true)} />
       </div>
     </div>
@@ -255,7 +261,6 @@ export function UnitFace(props: {
 
 // ── the place and size each kind of face keeps, across launches ───────────────────────────────────────
 
-/** A kind's kept place (null: home) and size (null: the default; `k` the scale over the size step). */
 interface Kept {
   at: FaceAt | null;
   size: { narrow: boolean; k: number } | null;
@@ -289,43 +294,28 @@ function keep(kind: string, k: Kept): void {
   }
 }
 
-// ── a programmed knob, the family's ─────────────────────────────────────────────────────────────────
+// ── boutique machined stompbox knob ──────────────────────────────────────────────────────────────────
 
-/** A knob's centre and size on the face. */
 interface KnobGeo {
   x: number;
   y: number;
   size: number;
 }
-/** Formatted read-out for a non-percent knob (e.g. Hz/kHz with a nearest note). */
 export interface KnobFormat {
-  /** The primary figure printed on the value line (e.g. `"440"`, `"1.50"`). */
   value: string;
-  /** The unit printed beside it in `.uface__u` (e.g. `"Hz"`, `"kHz"`, `"%"`). */
   unit?: string;
-  /** Optional secondary annotation beside the unit (e.g. `"· A4"`). */
   note?: string;
-  /** Accessible `aria-valuetext` (e.g. `"440 Hz, A4"`). */
   aria: string;
 }
-/** A knob on a face: the param it sends, its legend and accessible name, its default and its range (the
- * engine's ceiling: FEEDBACK's 0.95; or a log-scaled range such as RING MOD's FREQ 20–1500 Hz), its centre
- * and size on the full face and on the narrow one, the hero's LED ring or a small one's ticks, and a band
- * triangle beside its legend (the OTT's UP and DOWN). Without `format`, it reads in percent. One def per
- * knob for both layouts: a reflow moves the knob, never mounts another (the focus stays on it). */
 export interface KnobDef {
   param: UnitParamId;
   label: string;
-  /** Its accessible name after the unit's name ("depth": "OTT depth"). */
   name: string;
   def: number;
   min?: number;
   max?: number;
-  /** Map the knob's 0..1 travel logarithmically over `[min, max]` (`min > 0`). */
   log?: boolean;
-  /** Quantize a sent value (default: 0.01 for percent knobs). */
   quant?: (v: number) => number;
-  /** Format the read-out (default: percent). */
   format?: (v: number) => KnobFormat;
   wide: KnobGeo;
   narrow: KnobGeo;
@@ -333,19 +323,15 @@ export interface KnobDef {
   tri?: 'up' | 'dn';
 }
 
-/** A built-in's param as the feed reports it, or its default. */
 export const paramOf = (u: UnitState, param: UnitParamId, def: number): number => {
   const params = 'params' in u ? u.params : undefined;
   return params?.[param] ?? def;
 };
 
-/** Pixels of vertical drag for a knob's whole travel; Shift drags four times finer. */
 const DRAG_PX = 220;
 
-/** A programmed knob: its body, knurl, cap and pointer, the hero's LED ring or a small one's printed ticks,
- * its legend and value on the face's one row. A slider to assistive tech and the keyboard. Sends
- * `SetUnitParam` and shows the feed's value; only while a drag holds it does it follow the hand, and the
- * drag's end (a release, a lost capture, the knob disabled under it) hands it back to the feed. */
+/** A machined anodized stompbox knob: cast shadow, skirt, knurl, specular chamfer, brushed top dish, bright
+ * pointer, plus hero LED dot ring or secondary illuminated arc + ticks, legend and recessed value readout. */
 export function FaceKnob(props: { def: KnobDef; narrow: () => boolean; unit: () => UnitState; unitName: string }) {
   const k = props.def;
   const min = k.min ?? 0;
@@ -364,9 +350,7 @@ export function FaceKnob(props: { def: KnobDef; narrow: () => boolean; unit: () 
     const c = Math.min(1, Math.max(0, t));
     return log ? min * Math.pow(max / min, c) : min + c * (max - min);
   };
-  /** The knob's travel, 0 to 1, over the param's range. */
   const travel = () => toTravel(value());
-  // only a seated unit takes its params (the batch drops one for any other: a waiting, parked or leaving unit)
   const enabled = () => props.unit().state === 'seated';
   const send = (v: number) => {
     const clamped = Math.min(max, Math.max(min, v));
@@ -383,7 +367,6 @@ export function FaceKnob(props: { def: KnobDef; narrow: () => boolean; unit: () 
       el.closest<HTMLElement>('.uface')?.focus({ preventScroll: true });
     }
   };
-  // disabled under a drag (the unit unseated): the drag ends, the knob reads the feed
   createEffect(() => {
     if (!enabled()) letGo(true);
   });
@@ -394,7 +377,6 @@ export function FaceKnob(props: { def: KnobDef; narrow: () => boolean; unit: () 
     const el = e.currentTarget as HTMLElement;
     el.focus({ preventScroll: true });
     el.setPointerCapture(e.pointerId);
-    // a log knob drags along its travel; a linear one along its value, exactly as before the log knobs came
     drag = { id: e.pointerId, y: e.clientY, from: log ? travel() : value(), el };
     setHeld(value());
   };
@@ -423,12 +405,12 @@ export function FaceKnob(props: { def: KnobDef; narrow: () => boolean; unit: () 
     send(log ? fromTravel(travel() + step) : value() + step);
   };
   const angle = () => `${-135 + 270 * travel()}deg`;
-  // the hero's ring of LED dots, lit up to its value; a small knob's eleven printed ticks
-  const RING = 31;
-  const ringW = () => geo().size + 40;
+  const RING = 25;
+  const ringGap = () => Math.max(9, Math.round(geo().size * 0.115));
+  const ringW = () => geo().size + (ringGap() + 10) * 2;
   const dot = (i: number) => {
     const t = ((-135 + (270 * i) / (RING - 1)) * Math.PI) / 180;
-    const r = geo().size / 2 + 13;
+    const r = geo().size / 2 + ringGap();
     return { left: `${(ringW() / 2 + r * Math.sin(t)).toFixed(2)}px`, top: `${(ringW() / 2 - r * Math.cos(t)).toFixed(2)}px` };
   };
   return (
@@ -461,7 +443,7 @@ export function FaceKnob(props: { def: KnobDef; narrow: () => boolean; unit: () 
           onCleanup(() => el.removeEventListener('wheel', wheel));
         }}
       >
-        <Show when={k.hero} fallback={<Ticks size={geo().size} />}>
+        <Show when={k.hero} fallback={<Ticks size={geo().size} travel={travel()} />}>
           <div class="uface__ring" style={{ width: `${ringW()}px`, height: `${ringW()}px` }} aria-hidden="true">
             <For each={Array.from({ length: RING }, (_, i) => i)}>
               {(i) => <i classList={{ 'is-on': i / (RING - 1) <= travel() + 1e-6 }} style={dot(i)} />}
@@ -489,44 +471,71 @@ export function FaceKnob(props: { def: KnobDef; narrow: () => boolean; unit: () 
   );
 }
 
-/** A knob's turn and its knurl's pitch, as its CSS reads them. */
 export const knobStyle = (angle: string, size: number, hero?: boolean): JSX.CSSProperties => ({
   '--a': angle,
   '--kd': `${((360 * 1.35) / (Math.PI * size)).toFixed(3)}deg`,
-  '--pw': hero ? '3px' : '2.5px',
+  '--pw': hero ? '2.5px' : '2px',
 });
 
-/** The knob itself: knurled body, cap, pointer. */
+/** Machined anodized stompbox knob: cast shadow, skirt, fine knurl, chamfer ring, brushed top dish, milled pointer. */
 export function KnobBody() {
   return (
     <>
+      <div class="uface__k-cast" />
+      <div class="uface__k-skirt" />
       <div class="uface__body" />
+      <div class="uface__k-chamfer" />
       <div class="uface__cap" />
       <div class="uface__ptr" />
     </>
   );
 }
 
-/** A small knob's eleven printed ticks, the middle and both ends longer. */
-function Ticks(props: { size: number }) {
-  const w = () => props.size + 36;
+/** Secondary stompbox knob's illuminated arc track and eleven radial ticks in the pedal's accent colour. */
+function Ticks(props: { size: number; travel: number }) {
+  const gap = () => (props.size >= 80 ? 5 : 4);
+  const tl = () => (props.size >= 80 ? 6 : 5);
+  const pad = () => gap() + tl() + 5;
+  const w = () => props.size + pad() * 2;
   const c = () => w() / 2;
+  const ra = () => props.size / 2 + gap() + 2;
+  const a0 = (-135 * Math.PI) / 180;
+  const a1 = (135 * Math.PI) / 180;
+  const x0 = () => c() + ra() * Math.sin(a0);
+  const y0 = () => c() - ra() * Math.cos(a0);
+  const x1 = () => c() + ra() * Math.sin(a1);
+  const y1 = () => c() - ra() * Math.cos(a1);
+  const av = () => ((-135 + 270 * props.travel) * Math.PI) / 180;
+  const xv = () => c() + ra() * Math.sin(av());
+  const yv = () => c() - ra() * Math.cos(av());
+  const large = () => (270 * props.travel > 180 ? 1 : 0);
   return (
     <svg class="uface__ticks" width={w()} height={w()} aria-hidden="true">
+      <path d={`M${x0()} ${y0()} A${ra()} ${ra()} 0 1 1 ${x1()} ${y1()}`} fill="none" stroke="rgba(255,255,255,.08)" stroke-width="1.2" />
+      <Show when={props.travel > 0.01}>
+        <path
+          class="uface__ticks-arc"
+          d={`M${x0()} ${y0()} A${ra()} ${ra()} 0 ${large()} 1 ${xv()} ${yv()}`}
+          fill="none"
+          stroke-width="1.6"
+          stroke-linecap="round"
+        />
+      </Show>
       <For each={Array.from({ length: 11 }, (_, i) => i)}>
         {(i) => {
           const q = ((-135 + 27 * i) * Math.PI) / 180;
           const major = i === 0 || i === 10 || i === 5;
-          const r0 = () => props.size / 2 + 4;
-          const r1 = () => r0() + 6 + (major ? 1.5 : 0);
+          const r0 = () => props.size / 2 + gap();
+          const r1 = () => r0() + tl() + (major ? 1.5 : 0);
+          const lit = () => i / 10 <= props.travel + 1e-6;
           return (
             <line
+              class={lit() ? 'uface__tick is-on' : major ? 'uface__tick is-major' : 'uface__tick'}
               x1={c() + r0() * Math.sin(q)}
               y1={c() - r0() * Math.cos(q)}
               x2={c() + r1() * Math.sin(q)}
               y2={c() - r1() * Math.cos(q)}
-              stroke={major ? '#8f96a0' : '#555c65'}
-              stroke-width="1.4"
+              stroke-width={major ? '1.5' : '1.25'}
               stroke-linecap="round"
             />
           );

@@ -1,14 +1,12 @@
-/* The OTT's face (OttFace.tsx) on the family's frame (unit-face.css), as the accepted
-   docs/redesign/ott.css and ott-open.html draw it: the glass the hero (each band's gain over the last three
-   seconds) and DEPTH the one knob that matters. What is the OTT's own: its glass's print and read-outs. */
+/* The OTT flagship pedal's glass print and lift/cut band triangles (OttFace.tsx). */
 
 .ott {
-  --lift: var(--engaged); /* upward compression: warm white */
-  --cut: var(--meter-y); /* downward: the meters' amber */
+  --lift: #fff3e0;
+  --cut: #ffb02e;
 }
 .ott__db {
-  left: 6px;
-  width: 26px;
+  left: 4px;
+  width: 24px;
   transform: translateY(-50%);
   text-align: right;
   font: 500 12px / 1 var(--font-num);
@@ -19,16 +17,16 @@
   color: var(--legend);
 }
 .ott__band {
-  top: 12px;
+  top: 8px;
   font: 600 12px / 1 var(--font-legend);
   letter-spacing: 0.1em;
-  color: var(--dim);
+  color: #aab0b8;
 }
 .ott__gv {
-  top: 9px;
+  top: 7px;
   transform: translateX(-100%);
   text-align: right;
-  font: 500 18px / 1 var(--font-num);
+  font: 500 14px / 1 var(--font-num);
   font-variant-numeric: tabular-nums;
   color: var(--text);
 }
@@ -39,14 +37,14 @@
   color: var(--cut);
 }
 .ott__hz {
-  bottom: 6px;
+  bottom: 5px;
   transform: translateX(-50%);
-  font: 500 13px / 1 var(--font-num);
+  font: 500 12px / 1 var(--font-num);
   color: var(--faint);
 }
 .ott .uface__tri--up {
-  border-bottom: 6px solid var(--lift);
+  border-bottom: 5px solid var(--lift);
 }
 .ott .uface__tri--dn {
-  border-top: 6px solid var(--cut);
+  border-top: 5px solid var(--cut);
 }

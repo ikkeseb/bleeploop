@@ -1,40 +1,25 @@
-import { For, Show, createEffect, createSignal, on, onCleanup, onMount } from 'solid-js';
+import { For, createEffect, createSignal, on, onCleanup, onMount } from 'solid-js';
 import type { UnitState } from '../../platform';
 import { clock } from '../state/audio';
 import { setUnitParam } from '../state/chain';
-import { FaceKnob, KnobBody, UnitFace, knobStyle, paramOf, type KnobDef } from './UnitFace';
+import { FaceKnob, UnitFace, paramOf, type KnobDef } from './UnitFace';
 import { echoGeometry, registerEchoGlass, type EchoView } from './echo-loop';
 import { ECHO_FEEDBACK_MAX, ECHO_STEPS, barSeconds, stepOfIndex, stepSeconds, type EchoTempo } from './echo-time';
 import './echo-face.css';
 
 /**
- * The ECHO's own face (the accepted face B, "the tape") on the family's frame (`UnitFace.tsx`: its home
- * under the plate, the move and the resize, the name, the power switch, the close). The glass is the delay
- * line drawn as tape (`echo-loop.ts`): the unit's output running right to left from NOW over the last two
- * bars, the read heads at each repeat, lit as loud as it, the ruler counting beats back from NOW, OUT's
- * ladders. Under it TIME, the hero: a four-position selector ordered by length (`echo-time.ts` maps it
- * to the engine's index), each position with its length at the tempo; then FEEDBACK (0 to 95 %) and
- * LEVEL. Every control sends `SetUnitParam` and shows the feed's value (a knob follows the hand while a drag
- * holds it). On the narrow face (900x382) the
- * glass is shorter, the knobs smaller, TIME's positions print their note values alone (its length stays
- * in its read-out), every legend at its full size.
+ * The ECHO stereo tempo delay pedal (`docs/redesign/pedal-echo.html`, `pedal-row.html`) on the CNC
+ * stompbox frame (`UnitFace.tsx`). Live ice-blue OLED tape display on top, machined `FEEDBACK` (hero)
+ * and `LEVEL` stompbox knobs in the middle, and a milled 4-key illuminated hardware division bank
+ * (`1/16`, `1/8`, `1/8.`, `1/4`) below them above the stomp zone.
  */
 
 const KNOBS: readonly KnobDef[] = [
-  { param: 'echoFeedback', label: 'FEEDBACK', name: 'feedback', def: 0.4, max: ECHO_FEEDBACK_MAX, wide: { x: 650, y: 424, size: 92 }, narrow: { x: 610, y: 287, size: 60 } },
-  { param: 'echoLevel', label: 'LEVEL', name: 'level', def: 0.5, wide: { x: 806, y: 424, size: 92 }, narrow: { x: 770, y: 287, size: 60 } },
+  { param: 'echoFeedback', label: 'FEEDBACK', name: 'feedback', def: 0.4, max: ECHO_FEEDBACK_MAX, hero: true, wide: { x: 118, y: 274, size: 84 }, narrow: { x: 112, y: 192, size: 46 } },
+  { param: 'echoLevel', label: 'LEVEL', name: 'level', def: 0.5, wide: { x: 316, y: 274, size: 74 }, narrow: { x: 322, y: 192, size: 42 } },
 ];
-/** TIME's place and size, full and narrow; its positions' dots and labels at these radii past its edge. */
-const TIME = {
-  wide: { x: 398, y: 386, size: 172, dots: 14, labels: 38 },
-  narrow: { x: 340, y: 284, size: 84, dots: 10, labels: 30 },
-};
-/** TIME's positions round the knob, in the face's order (degrees from up). */
-const STEP_ANGLES = [-112, -40, 40, 112];
-/** The engine's default TIME (1/8, `InputSendParam::EchoTime`), FEEDBACK and LEVEL. */
 const DEF = { time: 1, feedback: 0.4, level: 0.5 };
-/** The glass inside its bezel, full and narrow (CSS pixels). */
-const GLASS = { w: 852, wide: 232, narrow: 178 };
+const GLASS = { w: 398, wide: 168, narrow: 112 };
 
 const ms = (s: number): number => Math.round(s * 1000);
 
@@ -44,7 +29,6 @@ export function EchoFace(props: { unit: () => UnitState; slotLetter: () => strin
     return { bpm: clock.bpm(), beats: m.beats, num: m.num, den: m.den };
   };
   const step = () => stepOfIndex(paramOf(props.unit(), 'echoTime', DEF.time));
-  // the draw loop's view: written here, read plain on its frames (invariant 6)
   const view: EchoView = { step: step(), feedback: DEF.feedback, level: DEF.level, tempo: tempo() };
   createEffect(() => {
     view.step = step();
@@ -53,11 +37,11 @@ export function EchoFace(props: { unit: () => UnitState; slotLetter: () => strin
     view.tempo = tempo();
   });
   return (
-    <UnitFace unit={props.unit} slotLetter={props.slotLetter} close={props.close} kind="echo" name="ECHO">
+    <UnitFace unit={props.unit} slotLetter={props.slotLetter} close={props.close} kind="echo" name="ECHO" spec="STEREO TEMPO DELAY">
       {(narrow) => (
         <>
           <Glass unit={props.unit().id} view={view} narrow={narrow()} step={step()} tempo={tempo()} />
-          <TimeKnob unit={props.unit} narrow={narrow()} step={step()} tempo={tempo()} />
+          <TimeBank unit={props.unit} narrow={narrow()} step={step()} tempo={tempo()} />
           <For each={KNOBS}>{(k) => <FaceKnob def={k} narrow={narrow} unit={props.unit} unitName="ECHO" />}</For>
         </>
       )}
@@ -65,8 +49,6 @@ export function EchoFace(props: { unit: () => UnitState; slotLetter: () => strin
   );
 }
 
-/** The glass: its canvas (the loop draws the tape) and its print: NOW, the bars back, TIME's span in ms,
- * the channels, OUT. */
 function Glass(props: { unit: number; view: EchoView; narrow: boolean; step: number; tempo: EchoTempo }) {
   let canvas!: HTMLCanvasElement;
   onMount(() => onCleanup(registerEchoGlass(canvas, props.unit, props.view)));
@@ -74,12 +56,17 @@ function Glass(props: { unit: number; view: EchoView; narrow: boolean; step: num
   const span = () => 2 * barSeconds(props.tempo);
   const X = (ago: number) => G().X1 - (ago / span()) * (G().X1 - G().X0);
   const T = () => stepSeconds(props.tempo, props.step);
-  // the span's read-out over TIME's bracket, kept clear of OUT
-  const spanAt = () => Math.min((X(T()) + G().X1) / 2, G().X1 - 22);
   return (
     <div class="uface__bezel">
       <div class="uface__glass">
         <canvas ref={canvas} class="uface__canvas echo__canvas" aria-hidden="true" />
+        <span class="echo__tempo" style={{ left: `${G().X0}px`, top: `${G().spanTop}px` }} aria-hidden="true">
+          {Math.round(props.tempo.bpm)} BPM · {ECHO_STEPS[props.step].label}
+        </span>
+        <span class="echo__span" style={{ left: `${G().X1}px`, top: `${G().spanTop}px` }} title="the time between repeats">
+          {ms(T())}
+          <span class="uface__u">ms</span>
+        </span>
         <span class="echo__ago echo__now" style={{ left: `${G().X1}px`, top: `${G().print}px` }} aria-hidden="true">
           NOW
         </span>
@@ -91,23 +78,19 @@ function Glass(props: { unit: number; view: EchoView; narrow: boolean; step: num
             </span>
           )}
         </For>
-        <span class="echo__span" style={{ left: `${spanAt()}px`, top: `${G().spanTop}px` }} title="the time between repeats">
-          {ms(T())}
-          <span class="uface__u">ms</span>
-        </span>
-        <span class="echo__ch" style={{ left: `${G().X0 - 22}px`, top: `${G().lTop}px` }} aria-hidden="true">
+        <span class="echo__ch" style={{ left: `${G().X0 - 16}px`, top: `${G().lTop}px` }} aria-hidden="true">
           L
         </span>
-        <span class="echo__ch" style={{ left: `${G().X0 - 22}px`, top: `${G().rTop}px` }} aria-hidden="true">
+        <span class="echo__ch" style={{ left: `${G().X0 - 16}px`, top: `${G().rTop}px` }} aria-hidden="true">
           R
         </span>
-        <span class="echo__out" style={{ left: `${G().MX - 1}px`, top: `${G().outTop}px` }} aria-hidden="true">
+        <span class="echo__out" style={{ left: `${G().MX}px`, top: `${G().outTop}px` }} aria-hidden="true">
           OUT
         </span>
-        <span class="echo__ch" style={{ left: `${G().MX + 6}px`, top: `${G().print}px` }} aria-hidden="true">
+        <span class="echo__ch" style={{ left: `${G().MX + 4}px`, top: `${G().print}px` }} aria-hidden="true">
           L
         </span>
-        <span class="echo__ch" style={{ left: `${G().MX + 21}px`, top: `${G().print}px` }} aria-hidden="true">
+        <span class="echo__ch" style={{ left: `${G().MX + 16}px`, top: `${G().print}px` }} aria-hidden="true">
           R
         </span>
       </div>
@@ -115,33 +98,23 @@ function Glass(props: { unit: number; view: EchoView; narrow: boolean; step: num
   );
 }
 
-/** Pixels of vertical drag a step of TIME; a mouse wheel's notch is one step. */
 const STEP_PX = 36;
 const WHEEL_STEP = 50;
-/** How long a step sent is the base of the next one before the feed has it (ms), each one by its own age:
- * the feed answers within frames, and a step it never reports (refused, or another's since) stops counting. */
 const PENDING_MS = 500;
-/** The most steps held awaiting the feed: a burst past it drops the oldest. */
 const PENDING_MAX = 8;
-/** TIME, the hero: a stepped knob over four positions, by length, each printed round it with its length at
- * the tempo, the one it points at lit; a position is pressable (by the pointer: the slider is TIME's one
- * focus). A slider to assistive tech and the keyboard (its value the face's position, its text the note
- * value and its length). It shows the feed's step, the hand's while a drag holds it. Each step sent is the
- * base of the next until the feed reports it, so a drag that turns back before the feed answers sends its
- * way back, and keys or a wheel pressed quickly count from where the last left it. */
-function TimeKnob(props: { unit: () => UnitState; narrow: boolean; step: number; tempo: EchoTempo }) {
-  const geo = () => TIME[props.narrow ? 'narrow' : 'wide'];
+
+/** Milled 4-key illuminated hardware division bank (`1/16`, `1/8`, `1/8.`, `1/4`). Keeps full slider
+ * accessibility (keyboard arrows, Home/End, wheel, vertical drag) plus direct click on any division key. */
+function TimeBank(props: { unit: () => UnitState; narrow: boolean; step: number; tempo: EchoTempo }) {
   const [held, setHeld] = createSignal<number | null>(null);
   const pos = () => held() ?? props.step;
   const enabled = () => props.unit().state === 'seated';
-  // the steps sent and not yet reported, each with its time (aged on its own, never by a later send)
   let pending: { q: number; at: number }[] = [];
   let lastSeen = props.step;
   createEffect(
     on(
       () => props.step,
       (s) => {
-        // a new report of the same step (a chain frame with a new unit object) answers nothing
         if (s === lastSeen) return;
         lastSeen = s;
         const i = pending.findIndex((p) => p.q === s);
@@ -150,8 +123,6 @@ function TimeKnob(props: { unit: () => UnitState; narrow: boolean; step: number;
       { defer: true },
     ),
   );
-  /** Where the engine will stand once what was sent lands: a drag's last request for the whole drag,
-   * otherwise the newest step sent that is still young, else the feed's. */
   const committed = (): number => {
     if (drag?.last != null) return drag.last;
     const now = performance.now();
@@ -169,7 +140,7 @@ function TimeKnob(props: { unit: () => UnitState; narrow: boolean; step: number;
     return q;
   };
   const length = (p: number) => ms(stepSeconds(props.tempo, p));
-  let drag: { id: number; y: number; from: number; el: HTMLElement; last: number | null } | null = null;
+  let drag: { id: number; y: number; from: number; el: HTMLElement; last: number | null; moved: boolean } | null = null;
   const letGo = (returnToFrame = false) => {
     const el = drag?.el;
     drag = null;
@@ -184,15 +155,23 @@ function TimeKnob(props: { unit: () => UnitState; narrow: boolean; step: number;
   onCleanup(() => letGo(false));
   const onDown = (e: PointerEvent) => {
     if (!enabled() || e.button !== 0) return;
+    // Direct press on a division key selects it without starting a drag unless pointer moves vertically.
+    const keyEl = (e.target as HTMLElement).closest<HTMLElement>('.echo__st');
     e.preventDefault();
     const el = e.currentTarget as HTMLElement;
     el.focus({ preventScroll: true });
+    if (keyEl) {
+      const idx = Number(keyEl.dataset.step);
+      if (Number.isInteger(idx)) send(idx);
+      return;
+    }
     el.setPointerCapture(e.pointerId);
-    drag = { id: e.pointerId, y: e.clientY, from: committed(), el, last: null };
+    drag = { id: e.pointerId, y: e.clientY, from: committed(), el, last: null, moved: false };
     setHeld(drag.from);
   };
   const onMove = (e: PointerEvent) => {
     if (!drag || drag.id !== e.pointerId || !enabled()) return;
+    if (!drag.moved && Math.abs(drag.y - e.clientY) >= 4) drag.moved = true;
     const p = Math.min(ECHO_STEPS.length - 1, Math.max(0, drag.from + Math.round((drag.y - e.clientY) / STEP_PX)));
     if (p !== held()) setHeld(send(p));
   };
@@ -209,7 +188,6 @@ function TimeKnob(props: { unit: () => UnitState; narrow: boolean; step: number;
     e.preventDefault();
     e.stopPropagation();
   };
-  // a wheel's notches, however many one event carries, are one send; lines and pages normalize to pixels
   let wheelAcc = 0;
   const wheel = (e: WheelEvent) => {
     if (!enabled()) return;
@@ -226,36 +204,10 @@ function TimeKnob(props: { unit: () => UnitState; narrow: boolean; step: number;
     wheelAcc -= n * WHEEL_STEP;
     send(committed() - n);
   };
-  const at = (r: number, deg: number) => {
-    const q = (deg * Math.PI) / 180;
-    return { left: `${(r * Math.sin(q)).toFixed(2)}px`, top: `${(-r * Math.cos(q)).toFixed(2)}px` };
-  };
   return (
-    <div class="uface__ctl uface__ctl--hero echo__time" style={{ '--x': `${geo().x}px`, '--y': `${geo().y}px`, '--s': `${geo().size}px` }}>
-      <div class="echo__steps" aria-hidden="true">
-        <For each={ECHO_STEPS}>
-          {(s, i) => (
-            <>
-              <i class="echo__dot" classList={{ 'is-on': pos() === i() }} style={at(geo().size / 2 + geo().dots, STEP_ANGLES[i()])} />
-              <span
-                class="echo__st"
-                classList={{ 'is-on': pos() === i(), 'is-off': !enabled() }}
-                data-control
-                style={at(geo().size / 2 + geo().labels, STEP_ANGLES[i()])}
-                onPointerDown={(e) => e.preventDefault()}
-                onClick={() => enabled() && send(i())}
-              >
-                {s.label}
-                <Show when={!props.narrow}>
-                  <small>{length(i())}</small>
-                </Show>
-              </span>
-            </>
-          )}
-        </For>
-      </div>
+    <div class="echo__time">
       <div
-        class="uface__knob"
+        class="echo__well"
         role="slider"
         tabindex={0}
         aria-label="ECHO time"
@@ -265,7 +217,7 @@ function TimeKnob(props: { unit: () => UnitState; narrow: boolean; step: number;
         aria-valuetext={`${ECHO_STEPS[pos()].label}, ${length(pos())} ms`}
         aria-disabled={!enabled()}
         data-param="echoTime"
-        style={knobStyle(`${STEP_ANGLES[pos()]}deg`, geo().size, true)}
+        data-control
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
@@ -278,15 +230,29 @@ function TimeKnob(props: { unit: () => UnitState; narrow: boolean; step: number;
           onCleanup(() => el.removeEventListener('wheel', wheel));
         }}
       >
-        <KnobBody />
+        <div class="echo__bank" aria-hidden="true">
+          <For each={ECHO_STEPS}>
+            {(s, i) => (
+              <span
+                class="echo__st"
+                classList={{ 'is-on': pos() === i(), 'is-off': !enabled() }}
+                data-step={i()}
+                data-control
+              >
+                <i class="echo__led" />
+                {s.label}
+              </span>
+            )}
+          </For>
+        </div>
       </div>
-      <span class="uface__lgd" aria-hidden="true">
-        TIME
-      </span>
-      <span class="uface__val" classList={{ 'is-adjusting': held() !== null }} aria-hidden="true">
-        {ECHO_STEPS[pos()].label}
-        <span class="uface__u">{length(pos())} ms</span>
-      </span>
+      <div class="echo__caption" aria-hidden="true">
+        <span class="echo__t-lgd">TIME</span>
+        <span class="uface__val echo__t-val" classList={{ 'is-adjusting': held() !== null }}>
+          {ECHO_STEPS[pos()].label}
+          <span class="uface__u">{length(pos())} ms</span>
+        </span>
+      </div>
     </div>
   );
 }
