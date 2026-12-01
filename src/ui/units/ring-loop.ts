@@ -30,7 +30,7 @@ let rafId = 0;
 const PEAK_HOLD_MS = 1000;
 const FLOOR = -54;
 const CYCLES_MIN = 1.5;
-const CYCLES_MAX = 36;
+const CYCLES_MAX = 20;
 const MAJOR_HZ = [20, 100, 440, 1500] as const;
 const MINOR_HZ = [30, 50, 200, 300, 600, 1000] as const;
 const A4_HZ = 440;
@@ -295,7 +295,7 @@ function drawRingGlass(gl: Glass, v: UnitMeterView | undefined, nowMs: number): 
     const x = MX + 2 + ch * 12;
     for (let k = 0; k < nc; k++) {
       const y = bot - (k + 1) * 4 + 1;
-      const db = FLOOR + k * dbc;
+      const db = FLOOR + (k + 1) * dbc;
       const zone = db >= -3 ? 'r' : db >= -12 ? 'y' : 'g';
       const f = clamp(c0 - k, 0, 1);
       g.fillStyle = MET_OFF[zone];

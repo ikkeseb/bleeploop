@@ -372,7 +372,7 @@ export function FaceKnob(props: { def: KnobDef; narrow: () => boolean; unit: () 
   });
   onCleanup(() => letGo(false));
   const onDown = (e: PointerEvent) => {
-    if (!enabled() || e.button !== 0) return;
+    if (drag || !enabled() || e.button !== 0) return;
     e.preventDefault();
     const el = e.currentTarget as HTMLElement;
     el.focus({ preventScroll: true });
@@ -471,14 +471,14 @@ export function FaceKnob(props: { def: KnobDef; narrow: () => boolean; unit: () 
   );
 }
 
-export const knobStyle = (angle: string, size: number, hero?: boolean): JSX.CSSProperties => ({
+const knobStyle = (angle: string, size: number, hero?: boolean): JSX.CSSProperties => ({
   '--a': angle,
   '--kd': `${((360 * 1.35) / (Math.PI * size)).toFixed(3)}deg`,
   '--pw': hero ? '2.5px' : '2px',
 });
 
 /** Machined anodized stompbox knob: cast shadow, skirt, fine knurl, chamfer ring, brushed top dish, milled pointer. */
-export function KnobBody() {
+function KnobBody() {
   return (
     <>
       <div class="uface__k-cast" />

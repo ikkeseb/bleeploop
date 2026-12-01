@@ -105,7 +105,18 @@ async function check(name, fn) {
     for (let k = 0; k < 2; k++) await current?.keyboard.press('Escape').catch(() => {});
     await current?.evaluate(() => (window.__lf.native.holdApply = false)).catch(() => {});
     if (currentSize) await current?.setViewportSize(currentSize).catch(() => {});
-    for (let k = 0; k < 3; k++) await current?.locator('.uface__close').first().click({ timeout: 1000 }).catch(() => {});
+    for (let k = 0; k < 4; k++) {
+      const clicked = await current
+        ?.evaluate(() => {
+          const places = [...document.querySelectorAll('.uface-place')].sort((a, b) => (Number(getComputedStyle(b).zIndex) || 0) - (Number(getComputedStyle(a).zIndex) || 0));
+          const btn = places[0]?.querySelector('.uface__close');
+          if (!btn) return false;
+          btn.click();
+          return true;
+        })
+        .catch(() => false);
+      if (!clicked) break;
+    }
     await current?.waitForTimeout(150).catch(() => {});
   }
 }
@@ -163,9 +174,16 @@ await probe(async ({ open }) => {
       await face.waitFor({ timeout: 2000 });
       await settle();
     };
-    /** Close every open face by its close. */
+    /** Close every open face by its close, topmost first (so an overlapping face never intercepts). */
     const closeFace = async () => {
-      while ((await page.locator('.uface__close').count()) > 0) await page.locator('.uface__close').first().click();
+      while ((await page.locator('.uface__close').count()) > 0) {
+        const topId = await page.evaluate(() => {
+          const places = [...document.querySelectorAll('.uface-place')].sort((a, b) => (Number(getComputedStyle(b).zIndex) || 0) - (Number(getComputedStyle(a).zIndex) || 0));
+          return places[0]?.querySelector('.uface')?.id ?? null;
+        });
+        if (topId) await page.locator(`#${topId} .uface__close`).click();
+        else await page.locator('.uface__close').first().click();
+      }
       await settle();
     };
     /** Open `kind`'s face and send it home at its first size: each check that moves a face starts there. */
@@ -188,12 +206,13 @@ await probe(async ({ open }) => {
       await page.mouse.up();
       await settle();
     };
-    /** A point on the face's panel no control takes: under its name, left of the knobs. */
-    const panelPoint = async (sel) => {
-      const b = await box(sel);
-      const s = b.width / 900;
-      return { x: b.x + 120 * s, y: b.y + (b.height / s > 400 ? 470 : 325) * s };
-    };
+    /** A point on the face's panel no control takes: the top-left silkscreen header bar. */
+    const panelPoint = async (sel) =>
+      page.$eval(sel, (el) => {
+        const r = el.getBoundingClientRect();
+        const s = r.width / el.offsetWidth;
+        return { x: r.left + 36 * s, y: r.top + 28 * s };
+      });
     /** The face's smallest type (CSS px as rendered), and every text that is clipped: outside the face or
      * outside a box that clips it. */
     const typeAndClip = (sel) =>
@@ -240,19 +259,20 @@ await probe(async ({ open }) => {
         const d = cv.width / cv.clientWidth;
         const W = cv.clientWidth;
         const H = cv.clientHeight;
-        const narrow = H < 200;
-        const MX = W - 46;
-        const X1 = MX - 22;
-        const YC = narrow ? 86 : 118;
-        const HALF = narrow ? 50 : 74;
+        const narrow = H < 140;
+        const X0 = 28;
+        const MX = W - 38;
+        const X1 = MX - 16;
+        const YC = narrow ? 59 : 86;
+        const HALF = narrow ? 24 : 44;
         const ctx = cv.getContext('2d');
         const row = (y) => ctx.getImageData(0, Math.round(y * d), cv.width, 1).data;
         const litOn = (y) => {
           const r = row(y);
           const out = [];
-          for (let x = 40; x < X1 - 2; x++) {
+          for (let x = X0; x < X1 - 2; x++) {
             const i = Math.round(x * d) * 4;
-            if (r[i] > 150 && r[i + 3] > 100) out.push(x);
+            if (r[i + 2] > 150 && r[i + 3] > 100) out.push(x);
           }
           return out;
         };
@@ -260,8 +280,8 @@ await probe(async ({ open }) => {
         const lit = litOn(YC - frac * HALF);
         const litR = litOn(YC + 1 + frac * HALF);
         const cell = (x) => [...ctx.getImageData(Math.round(x * d), Math.round((YC + HALF - 6) * d), 1, 1).data];
-        // OUT's two ladders: L at MX + 3, R at MX + 18, each 6 px wide; the foot cell's green
-        return { lit, litR, newest: lit.length ? Math.max(...lit) : null, meter: cell(MX + 5), meterR: cell(MX + 20) };
+        // OUT's two ladders: L at MX + 2, R at MX + 14, each 5 px wide; the foot cell's green
+        return { lit, litR, newest: lit.length ? Math.max(...lit) : null, meter: cell(MX + 4), meterR: cell(MX + 16) };
       }, frac);
     /** The RING MOD's glass: lit carrier pixels on L (upper) and R (lower) at `frac` of HALF, lobe count
      * along L, the frequency ruler caret's x, and OUT's two ladders near their foot. */
@@ -271,12 +291,13 @@ await probe(async ({ open }) => {
         const d = cv.width / cv.clientWidth;
         const W = cv.clientWidth;
         const H = cv.clientHeight;
-        const narrow = H < 200;
-        const MX = W - 46;
-        const X1 = MX - 22;
-        const YC = narrow ? 82 : 108;
-        const HALF = narrow ? 46 : 66;
-        const rule = narrow ? 140 : 192;
+        const narrow = H < 145;
+        const X0 = 26;
+        const MX = W - 38;
+        const X1 = MX - 14;
+        const YC = narrow ? 58 : 78;
+        const HALF = narrow ? 28 : 42;
+        const rule = narrow ? 96 : 136;
         const ctx = cv.getContext('2d');
         const row = (y) => ctx.getImageData(0, Math.round(y * d), cv.width, 1).data;
         const scan = (y) => {
@@ -284,7 +305,7 @@ await probe(async ({ open }) => {
           let count = 0;
           let lobes = 0;
           let dark = 99;
-          for (let x = 42; x < X1 - 2; x++) {
+          for (let x = X0 + 2; x < X1 - 2; x++) {
             const i = Math.round(x * d) * 4;
             const lit = r[i] > 170 && r[i + 3] > 60;
             if (lit) {
@@ -298,10 +319,10 @@ await probe(async ({ open }) => {
         };
         const upper = scan(YC - frac * HALF);
         const lower = scan(YC + frac * HALF);
-        // the carrier caret sits directly above `rule` (rule - 4)
-        const mr = row(rule - 4);
+        // the carrier cursor sits across `rule` (`rule - 3`..`rule + 5`)
+        const mr = row(rule - 2);
         const markerXs = [];
-        for (let x = 36; x <= X1 + 4; x++) {
+        for (let x = X0 - 4; x <= X1 + 4; x++) {
           const i = Math.round(x * d) * 4;
           if (mr[i] > 200 && mr[i + 3] > 180) markerXs.push(x);
         }
@@ -312,8 +333,8 @@ await probe(async ({ open }) => {
         const y0 = Math.round((YC - HALF) * d);
         const bh = Math.round(2 * HALF * d);
         const img = ctx.getImageData(0, y0, cv.width, bh).data;
-        const xStart = Math.round(60 * d);
-        const xEnd = Math.round((X1 - 20) * d);
+        const xStart = Math.round((X0 + 14) * d);
+        const xEnd = Math.round((X1 - 14) * d);
         for (let dy = 1; dy < HALF - 1; dy++) {
           const yu = Math.round((YC - dy) * d) - y0;
           const yd = Math.round((YC + dy) * d) - y0;
@@ -339,7 +360,7 @@ await probe(async ({ open }) => {
           }
         }
         const cell = (x) => [...ctx.getImageData(Math.round(x * d), Math.round((YC + HALF - 6) * d), 1, 1).data];
-        return { litL: upper.count, lobesL: upper.lobes, litR: lower.count, reachL, reachR, markerX, meter: cell(MX + 5), meterR: cell(MX + 20) };
+        return { litL: upper.count, lobesL: upper.lobes, litR: lower.count, reachL, reachR, markerX, meter: cell(MX + 4), meterR: cell(MX + 16) };
       }, frac);
 
     /** The REVERB's glass: the columns its body lights at `frac` of the way from the centre line to 0 dBFS
@@ -350,15 +371,16 @@ await probe(async ({ open }) => {
         const cv = document.querySelector('.reverb__canvas');
         const d = cv.width / cv.clientWidth;
         const W = cv.clientWidth;
-        const narrow = cv.clientHeight < 200;
-        const X1 = W - 34;
-        const YC = narrow ? 80 : 110;
-        const HALF = narrow ? 56 : 84;
+        const narrow = cv.clientHeight < 145;
+        const X0 = 36;
+        const X1 = W - 26;
+        const YC = narrow ? 64 : 86;
+        const HALF = narrow ? 34 : 52;
         const ctx = cv.getContext('2d');
         const litOn = (y) => {
           const r = ctx.getImageData(0, Math.round(y * d), cv.width, 1).data;
           const out = [];
-          for (let x = 46; x < X1 - 2; x++) if (r[Math.round(x * d) * 4 + 3] > 60) out.push(x);
+          for (let x = X0 + 2; x < X1 - 2; x++) if (r[Math.round(x * d) * 4 + 3] > 60) out.push(x);
           return out;
         };
         const lit = litOn(YC - frac * HALF);
@@ -431,7 +453,7 @@ await probe(async ({ open }) => {
         await page.locator('.echo .echo__st', { hasText: '1/8.' }).click();
         await settle();
         assert.equal(await lastTime(), 2, 'a press on 1/8.');
-        assert.match(await page.locator('.echo .echo__st.is-on').textContent(), /^1\/8\.375$/, 'the position lit');
+        assert.match(await page.locator('.echo .echo__st.is-on').textContent(), /^1\/8\.$/, 'the position lit');
         assert.match(await page.locator('.echo .echo__span').textContent(), /^375\s*ms$/, 'the glass’s span');
         // a drag down by two steps: 1/8. to 1/16
         const kb = await time.boundingBox();
@@ -647,7 +669,7 @@ await probe(async ({ open }) => {
         assert.equal(await pwr.getAttribute('aria-pressed'), 'false');
         assert.ok(await page.locator('.echo').evaluate((e) => e.classList.contains('uface--byp')), 'the face drawn bypassed');
         await page.waitForTimeout(400);
-        assert.equal(await page.locator('.echo .echo__canvas').evaluate((e) => getComputedStyle(e).opacity), '0.4', 'its glass sits back');
+        assert.equal(await page.locator('.echo .echo__canvas').evaluate((e) => getComputedStyle(e).opacity), '0.36', 'its glass sits back');
         await pwr.click();
         await settle();
         assert.equal(await pwr.getAttribute('aria-pressed'), 'true', 'on again');
@@ -667,8 +689,8 @@ await probe(async ({ open }) => {
         await page.waitForTimeout(500);
         const b = await tape();
         const moved = a.newest - b.newest;
-        // two bars at 120 over the tape's 744 px: 186 px a second, so about 93 px in half a second
-        assert.ok(moved > 60 && moved < 130, `the trace slid toward the past by ${moved} px (from ${a.newest} to ${b.newest})`);
+        // two bars at 120 over the tape's 316 px: 79 px a second, so about 40 px in half a second
+        assert.ok(moved > 24 && moved < 60, `the trace slid toward the past by ${moved} px (from ${a.newest} to ${b.newest})`);
         await emit({ unitMeters: [] });
         await page.waitForTimeout(150);
         const cleared = await tape(0.3);
@@ -740,14 +762,15 @@ await probe(async ({ open }) => {
             const d = cv.width / cv.clientWidth;
             const W = cv.clientWidth;
             const H = cv.clientHeight;
-            const narrow = H < 200;
-            const X1 = W - 46 - 22;
-            const rule = (narrow ? 86 : 118) + (narrow ? 50 : 74) + (narrow ? 8 : 10);
+            const narrow = H < 140;
+            const X0 = 28;
+            const X1 = W - 38 - 16;
+            const rule = (narrow ? 59 : 86) + (narrow ? 24 : 44) + (narrow ? 5 : 6);
             const ctx = cv.getContext('2d');
             const row = ctx.getImageData(0, Math.round((rule + 2) * d), cv.width, 1).data;
             let count = 0;
             let inTick = false;
-            for (let x = 38; x <= X1 + 2; x++) {
+            for (let x = X0 - 2; x <= X1 + 2; x++) {
               const i = Math.round(x * d) * 4;
               const on = row[i + 3] > 20;
               if (on && !inTick) count++;
@@ -841,7 +864,7 @@ await probe(async ({ open }) => {
         assert.equal(await pwr.getAttribute('aria-pressed'), 'false');
         assert.ok(await page.locator('.reverb').evaluate((e) => e.classList.contains('uface--byp')), 'the face drawn bypassed');
         await page.waitForTimeout(400);
-        assert.equal(await page.locator('.reverb .reverb__canvas').evaluate((e) => getComputedStyle(e).opacity), '0.4', 'its glass sits back');
+        assert.equal(await page.locator('.reverb .reverb__canvas').evaluate((e) => getComputedStyle(e).opacity), '0.36', 'its glass sits back');
         await pwr.click();
         await settle();
         assert.equal(await pwr.getAttribute('aria-pressed'), 'true', 'on again');
@@ -861,8 +884,8 @@ await probe(async ({ open }) => {
         await page.waitForTimeout(500);
         const b = await room(0.8);
         const moved = a.newest - b.newest;
-        // six seconds over the glass's 772 px: 129 px a second, so about 64 px in half a second
-        assert.ok(moved > 40 && moved < 90, `the sound slid toward the past by ${moved} px (from ${a.newest} to ${b.newest})`);
+        // six seconds over the glass's 252 px: 42 px a second, so about 21 px in half a second
+        assert.ok(moved > 12 && moved < 36, `the sound slid toward the past by ${moved} px (from ${a.newest} to ${b.newest})`);
         await emit({ unitMeters: [] });
         await page.waitForTimeout(150);
         const cleared = await room(0.3);
@@ -944,7 +967,7 @@ await probe(async ({ open }) => {
         const wet = await cloud('End');
         const dry = await cloud('Home');
         // at half the height (-30 dBFS): the 100 % tail holds it for most of a second, the dry note for a tenth
-        assert.ok(wet > 70 && dry < 45, `columns lit at half the height 1.3 s after a note: ${wet} at 100 %, ${dry} at 0 %`);
+        assert.ok(wet > 24 && dry < 16, `columns lit at half the height 1.3 s after a note: ${wet} at 100 %, ${dry} at 0 %`);
         await level.dblclick();
         await settle();
       });
@@ -1065,7 +1088,7 @@ await probe(async ({ open }) => {
         await page.keyboard.press('+');
         await settle();
         assert.equal(await narrow(), false, '+: the full face again');
-        assert.equal(Math.round((await echoFace().boundingBox()).height), 540, 'at its base size');
+        assert.equal(Math.round((await echoFace().boundingBox()).height), 560, 'at its base size');
         await page.keyboard.press('Home');
       });
       await check('the resize: a corner drag scales the face; past its base size the narrow face, never under it; up to the window', async () => {
@@ -1074,9 +1097,9 @@ await probe(async ({ open }) => {
         await drag(p.x, p.y, -200, 40);
         const b0 = await echoFace().boundingBox();
         const grip = await box('.echo .uface__grip');
-        await drag(grip.x + grip.width / 2, grip.y + grip.height / 2, 180, 108);
+        await drag(grip.x + grip.width / 2, grip.y + grip.height / 2, 90, 112);
         const b1 = await echoFace().boundingBox();
-        assert.ok(Math.abs(b1.width - 1080) < 12 && Math.abs(b1.height / b1.width - 0.6) < 0.01, `grown by its corner to about 1080 wide: ${b1.width}x${b1.height}`);
+        assert.ok(Math.abs(b1.width - 542) < 12 && Math.abs(b1.height / b1.width - 560 / 452) < 0.01, `grown by its corner to about 542 wide: ${b1.width}x${b1.height}`);
         assert.ok(Math.abs(b1.x - b0.x) < 1 && Math.abs(b1.y - b0.y) < 1, 'from its top-left');
         let t = await typeAndClip('.echo');
         assert.ok(t.min >= 12 && t.clipped.length === 0, `type ${t.min} (${t.what}); clipped ${t.clipped}`);
@@ -1084,18 +1107,18 @@ await probe(async ({ open }) => {
         await drag(g1.x + g1.width / 2, g1.y + g1.height / 2, -700, -500);
         const b2 = await echoFace().boundingBox();
         assert.ok(await page.locator('.echo').evaluate((e) => e.classList.contains('uface--narrow')), 'shrunk past its base size: the narrow face');
-        assert.ok(Math.abs(b2.width - 900) < 1 && Math.abs(b2.height - 382) < 1, `at the base size, never under: ${b2.width}x${b2.height}`);
+        assert.ok(Math.abs(b2.width - 452) < 1 && Math.abs(b2.height - 390) < 1, `at the base size, never under: ${b2.width}x${b2.height}`);
         t = await typeAndClip('.echo');
         assert.ok(t.min >= 12 - 1e-6 && t.clipped.length === 0, `narrow: type ${t.min} (${t.what}); clipped ${t.clipped}`);
         const g2 = await box('.echo .uface__grip');
         await drag(g2.x + g2.width / 2, g2.y + g2.height / 2, 3000, 3000);
         const b3 = await echoFace().boundingBox();
         assert.ok(!(await page.locator('.echo').evaluate((e) => e.classList.contains('uface--narrow'))), 'grown back: the full face');
-        assert.ok(b3.x + b3.width <= W - 8 + 0.5 && b3.y + b3.height <= H - 8 + 0.5 && b3.width > 1100, `as large as the window holds: ${JSON.stringify(b3)}`);
+        assert.ok(b3.x + b3.width <= W - 8 + 0.5 && b3.y + b3.height <= H - 8 + 0.5 && b3.width > 750, `as large as the window holds: ${JSON.stringify(b3)}`);
         await echoFace().focus();
         await page.keyboard.press('Home');
         await settle();
-        assert.equal(Math.round((await echoFace().boundingBox()).width), 900, 'Home: its first size too');
+        assert.equal(Math.round((await echoFace().boundingBox()).width), 452, 'Home: its first size too');
       });
       await check('the resize: a small corner drag on a narrow face at 1.2x stays narrow and scales smoothly until deliberate growth', async () => {
         await atHome('echo');
@@ -1106,10 +1129,10 @@ await probe(async ({ open }) => {
         await drag(g0.x + g0.width / 2, g0.y + g0.height / 2, -700, -500);
         assert.ok(await page.locator('.echo').evaluate((e) => e.classList.contains('uface--narrow')), 'premise: narrow at 1.0x');
         const g1 = await box('.echo .uface__grip');
-        await drag(g1.x + g1.width / 2, g1.y + g1.height / 2, 180, 76);
+        await drag(g1.x + g1.width / 2, g1.y + g1.height / 2, 90, 76);
         const b1 = await echoFace().boundingBox();
         assert.ok(await page.locator('.echo').evaluate((e) => e.classList.contains('uface--narrow')), `still narrow at ~1.2x (${b1.width.toFixed(0)}x${b1.height.toFixed(0)})`);
-        assert.ok(b1.width > 1040 && b1.width < 1130, `narrow grew to ~1.2x: ${b1.width}`);
+        assert.ok(b1.width > 515 && b1.width < 570, `narrow grew to ~1.2x: ${b1.width}`);
         // a small drag from narrow 1.2x must stay narrow without flipping to full
         const g2 = await box('.echo .uface__grip');
         await drag(g2.x + g2.width / 2, g2.y + g2.height / 2, 12, 8, 4);
@@ -1130,7 +1153,7 @@ await probe(async ({ open }) => {
           assert.equal(await f.evaluate((e) => e.classList.contains('uface--narrow')), true, 'premise: narrow');
           const b0 = await f.boundingBox();
           assert.ok(Math.abs(b0.y + b0.height - 692) < 1, `premise: touching the foot margin (${b0.y + b0.height})`);
-          assert.ok(Math.abs(b0.width - 1080) < 4, `premise: 1.2x (${b0.width})`);
+          assert.ok(Math.abs(b0.width - 452 * 1.2) < 4, `premise: 1.2x (${b0.width})`);
           const g = await p2.locator('.echo .uface__grip').boundingBox();
           const [x, y] = [g.x + g.width / 2, g.y + g.height / 2];
           await p2.mouse.move(x, y);
@@ -1205,11 +1228,12 @@ await probe(async ({ open }) => {
       await check('a place saved by a real move and reloaded into a smaller window is the saved place, clamped (1920x1080 to 1000x700)', async () => {
         const p2 = await freshFace({ width: 1920, height: 1080 }, null);
         try {
-          const f = p2.locator('.echo');
-          const b0 = await f.boundingBox();
-          // a press on the panel under the name, left of the knobs, carries the face right and down
-          const sc = b0.width / 900;
-          const [x, y] = [b0.x + 120 * sc, b0.y + (b0.height / sc > 400 ? 470 : 325) * sc];
+          // a press on the top-left silkscreen header bar carries the face right and down
+          const [x, y] = await p2.$eval('.echo', (el) => {
+            const r = el.getBoundingClientRect();
+            const s = r.width / el.offsetWidth;
+            return [r.left + 36 * s, r.top + 28 * s];
+          });
           await p2.mouse.move(x, y);
           await p2.mouse.down();
           await p2.mouse.move(x + 600, y + 300, { steps: 8 });
@@ -1227,7 +1251,7 @@ await probe(async ({ open }) => {
           assert.ok(Math.abs(b1.x - wantLeft) < 1 && Math.abs(b1.y - wantTop) < 1, `the saved place ${JSON.stringify(saved.at)}, clamped to ${wantLeft},${wantTop}; drawn at ${b1.x},${b1.y}`);
           // not the face's home: the saved place was read, and it is not under the plate
           const pb = await p2.locator('.slot--a .unit[data-kind="echo"]').boundingBox();
-          assert.ok(Math.abs(b1.y - (pb.y + pb.height + 19)) > 20, `not at home (${b1.y} against the plate’s foot ${pb.y + pb.height})`);
+          assert.ok(Math.abs(b1.y - (pb.y + pb.height + 16)) > 20, `not at home (${b1.y} against the plate’s foot ${pb.y + pb.height})`);
         } finally {
           await p2.close();
         }
@@ -1574,7 +1598,7 @@ await probe(async ({ open }) => {
         const pb = await plate(echo).boundingBox();
         const after = await echoFace().boundingBox();
         assert.ok(after.x < before.x - 20, `face moved left with its plate: ${before.x} -> ${after.x}`);
-        const wantLeft = Math.max(8, Math.min(pb.x + pb.width / 2 - 333 * (after.width / 900), W - 8 - after.width));
+        const wantLeft = Math.max(8, Math.min(pb.x + pb.width / 2 - after.width / 2, W - 8 - after.width));
         assert.ok(Math.abs(after.x - wantLeft) < 2 && after.y > pb.y + pb.height && after.y < pb.y + pb.height + 30, `face under plate’s new place: x ${after.x} (want ${wantLeft}), y ${after.y}`);
         // move ECHO back right, then remove the OTT ahead of it so ECHO's own DOM node never re-inserts (only slotChain shifts its x)
         await plate(echo).locator('.plate__menu').click();
@@ -1588,7 +1612,7 @@ await probe(async ({ open }) => {
         await page.waitForTimeout(200);
         const pbShift = await plate(echo).boundingBox();
         const afterShift = await echoFace().boundingBox();
-        const wantShift = Math.max(8, Math.min(pbShift.x + pbShift.width / 2 - 333 * (afterShift.width / 900), W - 8 - afterShift.width));
+        const wantShift = Math.max(8, Math.min(pbShift.x + pbShift.width / 2 - afterShift.width / 2, W - 8 - afterShift.width));
         assert.ok(afterShift.x < beforeShift.x - 20 && Math.abs(afterShift.x - wantShift) < 2, `face followed plate shift without re-insert: ${beforeShift.x} -> ${afterShift.x} (want ${wantShift})`);
         await emit({ chains: csOrig });
         await page.waitForTimeout(200);
@@ -1610,11 +1634,41 @@ await probe(async ({ open }) => {
         await page.keyboard.press('ArrowDown');
         await settle();
         assert.equal(await time.getAttribute('aria-valuetext'), '1/8., 375 ms', 'ArrowDown still steers TIME');
+        // pointer click when TIME did not have focus returns focus to the frame so Space drives the looper;
+        // double-click on a division key never resets to 1/8; vertical drag from a key scrubs divisions;
+        // explicit click under holdApply past 500 ms still sends its choice
+        await echoFace().focus();
+        const k14 = page.locator('.echo .echo__st', { hasText: '1/4' });
+        await k14.click();
+        await settle();
+        assert.equal(await time.getAttribute('aria-valuetext'), '1/4, 500 ms', 'click from frame selects 1/4');
+        assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('uface')), true, 'pointer click returns focus to frame');
+        const nSpace = (await sent()).length;
+        await page.keyboard.press('Space');
+        await settle();
+        assert.ok((await sent()).slice(nSpace).some((c) => c.Action === 'RecDub'), 'Space after division click drives the looper');
+        await k14.dblclick();
+        await settle();
+        assert.equal(await time.getAttribute('aria-valuetext'), '1/4, 500 ms', 'double-clicking 1/4 keeps 1/4 (no reset to 1/8)');
+        const kb14 = await k14.boundingBox();
+        await drag(kb14.x + kb14.width / 2, kb14.y + kb14.height / 2, 0, 74, 6);
+        assert.equal(await time.getAttribute('aria-valuetext'), '1/8, 250 ms', 'vertical drag starting on a key scrubs down two steps');
+        assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('uface')), true, 'drag from key returns focus to frame');
+        await hold(true);
+        const fromHold = (await sent()).length;
+        await k14.click();
+        await page.waitForTimeout(550);
+        await page.locator('.echo .echo__st', { hasText: /^1\/8$/ }).click();
+        await hold(false);
+        await settle();
+        assert.deepEqual(await timeSends(fromHold), [0, 1], 'explicit click past 500 ms hold still sends 1/4 (0) then 1/8 (1)');
+        assert.equal(await time.getAttribute('aria-valuetext'), '1/8, 250 ms', 'engine lands on 1/8');
       });
       await check('the resize at home, from a plate the window clamps: the corner grows from where the face is drawn, no jump, no narrow face', async () => {
         // the slot's first plate sits near the window's left edge: a step up in size, its face at home is held
         // in from that edge
         await atHome('ott');
+        await page.keyboard.press('+');
         await page.keyboard.press('+');
         await settle();
         const b0 = await ottFace().boundingBox();
@@ -1624,33 +1678,34 @@ await probe(async ({ open }) => {
         const b1 = await ottFace().boundingBox();
         assert.ok(!(await page.locator('.ott').evaluate((e) => e.classList.contains('uface--narrow'))), 'still the full face');
         assert.ok(b1.width > b0.width && b1.width - b0.width < 30, `a small drag grows it a little: ${b0.width} -> ${b1.width}`);
-        assert.ok(Math.abs(b1.x + b1.width - (g.x + g.width / 2 + 12)) < 14, `its corner by the pointer: ${b1.x + b1.width} vs ${g.x + g.width / 2 + 12}`);
+        assert.ok(Math.abs(b1.x + b1.width - (b0.x + b0.width + 12)) < 4, `its corner by the pointer: ${b1.x + b1.width} vs ${b0.x + b0.width + 12}`);
         await ottFace().focus();
         await page.keyboard.press('Home');
-        // the right edge: slot B's ECHO, its plate near the window's right, its face at home held in from it;
+        // the right edge: slot B's OTT, its plate near the window's right, its face at home held in from it;
         // a corner pushed past the edge grows by the downward way alone
         await closeFace();
         await page.locator('.slot--b .unit-add').click();
-        await page.getByRole('menuitem', { name: /^ECHO/ }).first().click();
+        await page.getByRole('menuitem', { name: /^OTT/ }).first().click();
         await settle();
-        const echoB = (await chains())[1].units.find((u) => u.kind === 'echo').id;
-        await plate(echoB).locator('.unit__name').click();
-        const faceB = page.getByRole('dialog', { name: 'ECHO, slot B' });
+        const ottB = (await chains())[1].units.find((u) => u.kind === 'ott').id;
+        await plate(ottB).locator('.unit__name').click();
+        const faceB = page.getByRole('dialog', { name: 'OTT, slot B' });
         await faceB.waitFor();
         await faceB.focus();
         await page.keyboard.press('Home');
+        for (let k = 0; k < 3; k++) await page.keyboard.press('+');
         await settle();
         const r0 = await faceB.boundingBox();
         assert.ok(Math.abs(r0.x + r0.width - (W - 8)) < 1 && (await page.locator('.uface-tie').count()) === 0, `premise: at home against the right margin (${r0.x + r0.width})`);
-        const gr = await box('.echo .uface__grip');
+        const gr = await box('.ott .uface__grip');
         await drag(gr.x + gr.width / 2, gr.y + gr.height / 2, 40, 10, 4);
         const r1 = await faceB.boundingBox();
-        assert.ok(!(await page.locator('.echo').evaluate((e) => e.classList.contains('uface--narrow'))), 'pushed past the edge, not the narrow face');
+        assert.ok(!(await page.locator('.ott').evaluate((e) => e.classList.contains('uface--narrow'))), 'pushed past the edge, not the narrow face');
         assert.ok(r1.height > r0.height && r1.height - r0.height < 30, `grown positively by the way down: ${r0.height} -> ${r1.height}`);
         await faceB.focus();
         await page.keyboard.press('Home');
         await closeFace();
-        await plate(echoB).locator('.plate__menu').click();
+        await plate(ottB).locator('.plate__menu').click();
         await page.getByRole('menuitem', { name: 'Remove', exact: true }).click();
         await page.waitForTimeout(250);
         // pointer pushed past the right window edge is clamped to the window margin (same size as stopping at W - 8)
@@ -1716,7 +1771,7 @@ await probe(async ({ open }) => {
         // exact review geometry: plate bottom at -60 in a 1000x350 window must detach (top >= 8), never top -41
         const direct = await page.evaluate(async () => {
           const { placeFace } = await import('/src/ui/units/face-place.ts');
-          return placeFace({ plate: { left: 200, width: 140, bottom: -60 }, win: { w: 1000, h: 350 }, ui: 1, size: null, at: null });
+          return placeFace({ kind: 'echo', plate: { left: 200, width: 140, bottom: -60 }, win: { w: 1000, h: 350 }, ui: 1, size: null, at: null });
         });
         assert.ok(direct.top >= 8 && !direct.home, `detached above-margin home at 1000x350: ${JSON.stringify(direct)}`);
         // live DOM at 1000x350 with the plate scrolled above the viewport (plate bottom <= -60)
@@ -1809,10 +1864,12 @@ await probe(async ({ open }) => {
         const ring = await unitOf('ring');
         const freq = page.getByRole('slider', { name: 'RING MOD frequency' });
         const freqVal = page.locator('.ring .uface__ctl:has([data-param="ringFreq"]) .uface__val');
+        const glassCap = page.locator('.ring .ring__cap');
         const glassRead = page.locator('.ring .ring__read');
         assert.equal(await freq.getAttribute('aria-valuetext'), '440 Hz, A4', 'default 440 Hz · A4');
         assert.match(await freqVal.textContent(), /^440\s*Hz\s*·\s*A4$/);
-        assert.match(await glassRead.textContent(), /^440\s*Hz\s*·\s*A4$/);
+        assert.match(await glassCap.textContent(), /^SINE\s*·\s*A4$/);
+        assert.match(await glassRead.textContent(), /^440\s*Hz$/);
         await freq.focus();
         await page.keyboard.press('ArrowUp');
         await settle();
@@ -1864,7 +1921,7 @@ await probe(async ({ open }) => {
         assert.equal(await pwr.getAttribute('aria-pressed'), 'false');
         assert.ok(await page.locator('.ring').evaluate((e) => e.classList.contains('uface--byp')), 'the face drawn bypassed');
         await page.waitForTimeout(300);
-        assert.equal(await page.locator('.ring .ring__canvas').evaluate((e) => getComputedStyle(e).opacity), '0.4', 'its glass sits back');
+        assert.equal(await page.locator('.ring .ring__canvas').evaluate((e) => getComputedStyle(e).opacity), '0.36', 'its glass sits back');
         await pwr.click();
         await settle();
         assert.equal(await pwr.getAttribute('aria-pressed'), 'true', 'on again');
@@ -1921,7 +1978,7 @@ await probe(async ({ open }) => {
           await setFreqLoud(1500);
           const at1500 = await ringGlass(0.5);
           assert.ok(at1500.lobesL > at20.lobesL + 10, `carrier frequency packs lobes on log scale: 20 Hz (${at20.lobesL}) -> 1500 Hz (${at1500.lobesL})`);
-          assert.ok(at20.markerX !== null && at1500.markerX !== null && at1500.markerX - at20.markerX > 650, `ruler marker spans scale: ${at20.markerX} -> ${at1500.markerX}`);
+          assert.ok(at20.markerX !== null && at1500.markerX !== null && at1500.markerX - at20.markerX > 260, `ruler marker spans scale: ${at20.markerX} -> ${at1500.markerX}`);
           const midFrac = at173.markerX !== null ? (at173.markerX - at20.markerX) / (at1500.markerX - at20.markerX) : -1;
           assert.ok(Math.abs(midFrac - 0.5) < 0.05, `ruler marker is log-placed: 173 Hz at ${(midFrac * 100).toFixed(1)} % of scale (expected ~50 %)`);
           await page.evaluate(async (id) => {
@@ -2242,11 +2299,11 @@ await probe(async ({ open }) => {
             if (!cv || cv.width === 0) return false;
             const d = cv.width / cv.clientWidth;
             const H = cv.clientHeight;
-            const YC = H < 200 ? 82 : 108;
-            const HALF = H < 200 ? 46 : 66;
+            const YC = H < 145 ? 58 : 78;
+            const HALF = H < 145 ? 28 : 42;
             const row = cv.getContext('2d').getImageData(0, Math.round((YC - 0.55 * HALF) * d), cv.width, 1).data;
             let n = 0;
-            for (let x = 42; x < cv.clientWidth - 70; x++) if (row[Math.round(x * d) * 4] > 170 && row[Math.round(x * d) * 4 + 3] > 60) n++;
+            for (let x = 28; x < cv.clientWidth - 54; x++) if (row[Math.round(x * d) * 4] > 170 && row[Math.round(x * d) * 4 + 3] > 60) n++;
             return n > 40;
           }, { timeout: 3000 });
           assert.ok((await ringGlass(0.55)).litL > 40, 'the carrier runs on the fake’s meters');
@@ -2274,9 +2331,9 @@ await probe(async ({ open }) => {
             const cv = document.querySelector('.ring__canvas');
             if (!cv || cv.width === 0) return false;
             const d = cv.width / cv.clientWidth;
-            const row = cv.getContext('2d').getImageData(0, Math.round((82 - 0.55 * 46) * d), cv.width, 1).data;
+            const row = cv.getContext('2d').getImageData(0, Math.round((58 - 0.55 * 28) * d), cv.width, 1).data;
             let n = 0;
-            for (let x = 42; x < cv.clientWidth - 70; x++) if (row[Math.round(x * d) * 4] > 170 && row[Math.round(x * d) * 4 + 3] > 60) n++;
+            for (let x = 28; x < cv.clientWidth - 54; x++) if (row[Math.round(x * d) * 4] > 170 && row[Math.round(x * d) * 4 + 3] > 60) n++;
             return n > 40;
           }, { timeout: 3000 });
           await shot('ring-narrow');

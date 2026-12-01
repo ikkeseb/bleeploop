@@ -505,20 +505,27 @@ await probe(async ({ open }) => {
             const at = (x, y) => [...cv.getContext('2d').getImageData(Math.round(x * d), Math.round(y * d), 1, 1).data];
             // the brightest of a few columns (the history draws 2 px columns on a 3 px pitch)
             const near = (x, y) => [0, 1, 2, 3].map((k) => at(x + k, y)).reduce((a, b) => (b[0] + b[1] > a[0] + a[1] ? b : a));
-            // the geometry ott-loop.ts draws: X0 40, the 0 dB line at 120, 7 px a dB; band i's meter at its
-            // right edge less 18, its ladder 58 wide left of it, its history left of that
+            // the geometry ott-loop.ts draws (ottGeometry + data-y0/data-px)
             const W = cv.clientWidth;
-            const bx = (i) => 40 + ((W - 6 - 40) / 3) * i;
-            const mx = (i) => Math.round(bx(i + 1)) - 12 - 6;
-            const lx = (i) => mx(i) - 10 - 58;
+            const Y0 = Number(cv.dataset.y0) || 88;
+            const PX = Number(cv.dataset.px) || 4.6;
+            const X0 = 34;
+            const BW = (W - 6 - X0) / 3;
+            const LAD = Math.min(46, Math.max(24, Math.round(BW * 0.25)));
+            const bx = (i) => X0 + BW * i;
+            const mx = (i) => Math.round(bx(i + 1)) - 8 - 5;
+            const lx = (i) => mx(i) - 6 - LAD;
+            const cellH = Math.max(1.8, PX - 1.5);
+            const yu2 = Y0 - 2 * PX + 0.75 + cellH / 2;
+            const yd2 = Y0 + 1 * PX + 1.5 + cellH / 2;
             return {
-              up: at(250, 116),
-              dn: at(520, 124),
-              still: at(800, 116),
-              hist0: near(lx(0) - 14, 120 - 4 * 7),
-              hist1: near(lx(1) - 14, 120 + 3 * 7),
-              meterLo: at(mx(0) + 3, 120 + 12 * 7 - 6),
-              meterHi: at(mx(0) + 3, 120 - 12 * 7 + 4),
+              up: at(lx(0) + LAD / 2, yu2),
+              dn: at(lx(1) + LAD / 2, yd2),
+              still: at(lx(2) + LAD / 2, yu2),
+              hist0: near(lx(0) - 14, Y0 - 4 * PX),
+              hist1: near(lx(1) - 14, Y0 + 3 * PX),
+              meterLo: at(mx(0) + 2.5, Y0 + 12 * PX - 6),
+              meterHi: at(mx(0) + 2.5, Y0 - 12 * PX + 4),
             };
           });
         const px = await pixels();

@@ -19,14 +19,10 @@ export interface FaceLayout {
 
 export const FACE_LAYOUTS: Record<FaceKind, { wide: FaceLayout; narrow: FaceLayout }> = {
   ott: { wide: { w: 600, h: 520 }, narrow: { w: 600, h: 374 } },
-  echo: { wide: { w: 452, h: 560 }, narrow: { w: 452, h: 382 } },
+  echo: { wide: { w: 452, h: 560 }, narrow: { w: 452, h: 390 } },
   reverb: { wide: { w: 368, h: 520 }, narrow: { w: 368, h: 374 } },
   ring: { wide: { w: 416, h: 520 }, narrow: { w: 416, h: 374 } },
 };
-
-/** Default layout pair (ECHO) kept for callers that need a fallback. */
-export const WIDE: FaceLayout = FACE_LAYOUTS.echo.wide;
-export const NARROW: FaceLayout = FACE_LAYOUTS.echo.narrow;
 
 export function faceLayouts(kind: FaceKind): { wide: FaceLayout; narrow: FaceLayout } {
   return FACE_LAYOUTS[kind];

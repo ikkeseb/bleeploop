@@ -15,11 +15,11 @@ import './echo-face.css';
  */
 
 const KNOBS: readonly KnobDef[] = [
-  { param: 'echoFeedback', label: 'FEEDBACK', name: 'feedback', def: 0.4, max: ECHO_FEEDBACK_MAX, hero: true, wide: { x: 118, y: 274, size: 84 }, narrow: { x: 112, y: 192, size: 46 } },
-  { param: 'echoLevel', label: 'LEVEL', name: 'level', def: 0.5, wide: { x: 316, y: 274, size: 74 }, narrow: { x: 322, y: 192, size: 42 } },
+  { param: 'echoFeedback', label: 'FEEDBACK', name: 'feedback', def: 0.4, max: ECHO_FEEDBACK_MAX, hero: true, wide: { x: 118, y: 270, size: 84 }, narrow: { x: 112, y: 185, size: 46 } },
+  { param: 'echoLevel', label: 'LEVEL', name: 'level', def: 0.5, wide: { x: 316, y: 270, size: 74 }, narrow: { x: 322, y: 185, size: 42 } },
 ];
 const DEF = { time: 1, feedback: 0.4, level: 0.5 };
-const GLASS = { w: 398, wide: 168, narrow: 112 };
+const GLASS = { w: 398, wide: 168, narrow: 110 };
 
 const ms = (s: number): number => Math.round(s * 1000);
 
@@ -72,7 +72,12 @@ function Glass(props: { unit: number; view: EchoView; narrow: boolean; step: num
         </span>
         <For each={[1, 2]}>
           {(bars) => (
-            <span class="echo__ago" style={{ left: `${X(bars * barSeconds(props.tempo))}px`, top: `${G().print}px` }} aria-hidden="true">
+            <span
+              class="echo__ago"
+              classList={{ 'echo__ago--left': bars === 2 }}
+              style={{ left: `${X(bars * barSeconds(props.tempo))}px`, top: `${G().print}px` }}
+              aria-hidden="true"
+            >
               −{bars}
               <span class="uface__u">{bars === 1 ? 'bar' : 'bars'}</span>
             </span>
@@ -129,9 +134,9 @@ function TimeBank(props: { unit: () => UnitState; narrow: boolean; step: number;
     pending = pending.filter((p) => now - p.at < PENDING_MS);
     return pending.length > 0 ? pending[pending.length - 1].q : props.step;
   };
-  const send = (p: number): number => {
+  const send = (p: number, force = false): number => {
     const q = Math.min(ECHO_STEPS.length - 1, Math.max(0, Math.round(p)));
-    if (q !== committed()) {
+    if (force || q !== committed()) {
       setUnitParam(props.unit().id, 'echoTime', ECHO_STEPS[q].index);
       pending.push({ q, at: performance.now() });
       if (pending.length > PENDING_MAX) pending.shift();
@@ -140,7 +145,8 @@ function TimeBank(props: { unit: () => UnitState; narrow: boolean; step: number;
     return q;
   };
   const length = (p: number) => ms(stepSeconds(props.tempo, p));
-  let drag: { id: number; y: number; from: number; el: HTMLElement; last: number | null; moved: boolean } | null = null;
+  let lastDownOnKey = false;
+  let drag: { id: number; y: number; from: number; el: HTMLElement; last: number | null; moved: boolean; fromKey: boolean; hadFocus: boolean } | null = null;
   const letGo = (returnToFrame = false) => {
     const el = drag?.el;
     drag = null;
@@ -154,29 +160,34 @@ function TimeBank(props: { unit: () => UnitState; narrow: boolean; step: number;
   });
   onCleanup(() => letGo(false));
   const onDown = (e: PointerEvent) => {
-    if (!enabled() || e.button !== 0) return;
-    // Direct press on a division key selects it without starting a drag unless pointer moves vertically.
+    if (drag || !enabled() || e.button !== 0) return;
+    // Direct press on a division key selects it immediately; pointer-only focus returns to the frame unless
+    // TIME already had keyboard focus, and vertical motion scrubs divisions like a rotary step control.
     const keyEl = (e.target as HTMLElement).closest<HTMLElement>('.echo__st');
+    lastDownOnKey = keyEl != null;
     e.preventDefault();
     const el = e.currentTarget as HTMLElement;
+    const hadFocus = document.activeElement === el;
     el.focus({ preventScroll: true });
+    el.setPointerCapture(e.pointerId);
     if (keyEl) {
       const idx = Number(keyEl.dataset.step);
-      if (Number.isInteger(idx)) send(idx);
+      const start = Number.isInteger(idx) ? send(idx, true) : committed();
+      drag = { id: e.pointerId, y: e.clientY, from: start, el, last: Number.isInteger(idx) ? start : null, moved: false, fromKey: true, hadFocus };
       return;
     }
-    el.setPointerCapture(e.pointerId);
-    drag = { id: e.pointerId, y: e.clientY, from: committed(), el, last: null, moved: false };
+    drag = { id: e.pointerId, y: e.clientY, from: committed(), el, last: null, moved: false, fromKey: false, hadFocus };
     setHeld(drag.from);
   };
   const onMove = (e: PointerEvent) => {
     if (!drag || drag.id !== e.pointerId || !enabled()) return;
-    if (!drag.moved && Math.abs(drag.y - e.clientY) >= 4) drag.moved = true;
+    if (!drag.moved && Math.abs(drag.y - e.clientY) < 4) return;
+    drag.moved = true;
     const p = Math.min(ECHO_STEPS.length - 1, Math.max(0, drag.from + Math.round((drag.y - e.clientY) / STEP_PX)));
     if (p !== held()) setHeld(send(p));
   };
   const onUp = (e: PointerEvent) => {
-    if (drag?.id === e.pointerId) letGo(true);
+    if (drag?.id === e.pointerId) letGo(drag.moved || !drag.fromKey || !drag.hadFocus);
   };
   const onKey = (e: KeyboardEvent) => {
     if (!enabled()) return;
@@ -224,7 +235,10 @@ function TimeBank(props: { unit: () => UnitState; narrow: boolean; step: number;
         onPointerCancel={onUp}
         on:lostpointercapture={onUp}
         onKeyDown={onKey}
-        onDblClick={() => enabled() && send(stepOfIndex(DEF.time))}
+        onDblClick={(e) => {
+          if (!enabled() || lastDownOnKey || (e.target as HTMLElement).closest('.echo__st')) return;
+          send(stepOfIndex(DEF.time), true);
+        }}
         ref={(el) => {
           el.addEventListener('wheel', wheel, { passive: false });
           onCleanup(() => el.removeEventListener('wheel', wheel));

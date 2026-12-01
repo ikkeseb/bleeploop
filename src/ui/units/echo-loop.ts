@@ -42,8 +42,8 @@ export function echoGeometry(W: number, H: number) {
   const narrow = H < 140;
   const MX = W - 38;
   const X1 = MX - 16;
-  const YC = narrow ? 56 : 86;
-  const HALF = narrow ? 28 : 44;
+  const YC = narrow ? 59 : 86;
+  const HALF = narrow ? 24 : 44;
   return {
     X0: 28,
     X1,
@@ -52,12 +52,12 @@ export function echoGeometry(W: number, H: number) {
     HALF,
     notch: YC - HALF - 9,
     bracket: YC - HALF - 7,
-    rule: YC + HALF + 6,
-    print: H - 17,
+    rule: YC + HALF + (narrow ? 5 : 6),
+    print: H - (narrow ? 15 : 17),
     spanTop: 6,
     outTop: 6,
-    lTop: YC - (narrow ? 20 : 28),
-    rTop: YC + (narrow ? 8 : 16),
+    lTop: YC - (narrow ? 18 : 28),
+    rTop: YC + (narrow ? 6 : 16),
   };
 }
 
@@ -272,7 +272,7 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined, t: number): boolean 
     const x = MX + 2 + ch * 12;
     for (let k = 0; k < nc; k++) {
       const y = bot - (k + 1) * 4 + 1;
-      const db = FLOOR + k * dbc;
+      const db = FLOOR + (k + 1) * dbc;
       const zone = db >= -3 ? 'r' : db >= -12 ? 'y' : 'g';
       const f = Math.max(0, Math.min(1, c0 - k));
       g.fillStyle = MET_OFF[zone];
