@@ -142,8 +142,7 @@ It sets `BLEEPLOOP_TEST_CHAIN=1` for the debug process serving the development f
 This mode appends `.chain-test` to the app identifier, so native data, WebView storage and
 autosave have their own directory even on a manual launch. A build with the frontend
 bundled keeps its ordinary profile and plugin slots, including `tauri build --debug`.
-The slot picker in the test mode offers ECHO
-and RING MOD. The probe changes their parameters, drags ECHO across RING MOD and
+The test picker offers ECHO, RING MOD and scanned CLAP/VST3 effects. The probe changes their parameters, drags ECHO across RING MOD and
 bypasses each effect. It checks the reported order against the visible plates and
 records both channels of the sink monitor. At 120 BPM, a sixteenth-note echo arrives
 125 ms later, half a 1500 Hz carrier cycle out of phase after 187 full cycles.
@@ -151,9 +150,26 @@ Moving RING MOD across ECHO therefore reverses the modulation on the repeat. The
 probe compares each capture with both predictions and keeps the raw stereo samples
 in the temporary directory it prints.
 
-The profile keeps its chain when the same engine reopens at the same rate. A new
-engine starts with empty slots. Rig persistence and external plugin chains follow
-separately in the [rollout](effect-chain-rollout.md).
+### Two external effects on private JACK
+
+From the repository root, build the fixtures and run the same probe in external-effect mode.
+
+```sh
+fixtures=$(mktemp -d)
+sh verify/linux-plugins/build.sh "$fixtures" --chain
+node verify/linux-app/chain-probe.mjs src-tauri/target/debug/app "$fixtures"
+```
+
+The private profile scans a CLAP gain and a VST3 signed-square effect. With a 0.1 input pulse
+and the master at 0.5, gain first gives 0.005 at the monitor, and square first gives 0.010.
+The probe drags the second effect ahead of the first, then changes the private graph from
+48 to 44.1 kHz and reopens JACK in the same app. Both unit IDs and their applied order
+must return, with the same output on both channels. Removing the VST3 leaves the CLAP gain
+audible. Removing the CLAP restores dry input. The runner keeps the raw samples for each phase.
+
+The test profile retains all units on a same-engine reopen. A rate change rebuilds external
+effects at the new rate and clears the built-ins. Plugin editors, tones and rig persistence
+follow in the [rollout](effect-chain-rollout.md).
 
 ## Linux plugin hosting
 

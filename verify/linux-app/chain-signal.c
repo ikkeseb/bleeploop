@@ -28,14 +28,16 @@ static int process(jack_nframes_t count, void *arg) {
     return 0;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc != 2 || (strcmp(argv[1], "48000") && strcmp(argv[1], "44100"))) return 2;
+    unsigned expected_rate = (unsigned)atoi(argv[1]);
     const char *runtime = getenv("BLEEPLOOP_CHAIN_PROBE_RUNTIME");
     const char *pipewire = getenv("PIPEWIRE_RUNTIME_DIR");
     if (!runtime || !pipewire || strcmp(runtime, pipewire) != 0) return 2;
     jack_client_t *client = jack_client_open("chain_measure", JackNoStartServer, NULL);
     if (!client) return 2;
     rate = jack_get_sample_rate(client);
-    if (rate != 48000) { fprintf(stderr, "Expected 48000 Hz, got %u\n", rate); return 2; }
+    if (rate != expected_rate) { fprintf(stderr, "Expected %u Hz, got %u\n", expected_rate, rate); return 2; }
     samples = calloc(2 * rate, sizeof(float));
     pulse = jack_port_register(client, "pulse", JACK_DEFAULT_AUDIO_TYPE, JackPortIsOutput, 0);
     monitor[0] = jack_port_register(client, "left", JACK_DEFAULT_AUDIO_TYPE, JackPortIsInput, 0);

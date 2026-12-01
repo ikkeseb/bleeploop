@@ -444,12 +444,13 @@ function UnitPlate(props: {
       }),
     );
   });
-  const params = () => u().kind === 'plugin' || u().kind === 'synth' || face() !== null || u().kind in KIND_SENDS;
+  const pluginControls = () => u().kind === 'plugin' && !jackHost;
+  const params = () => pluginControls() || u().kind === 'synth' || face() !== null || u().kind in KIND_SENDS;
   const items = (): PlateMenuItem[][] => {
     const i = props.index();
     const gone = u().state === 'leaving';
     const first: PlateMenuItem[] = [];
-    if (u().kind === 'plugin')
+    if (pluginControls())
       first.push({ key: 'editor', label: 'Editor', icon: 'win', checked: editorOpen(u().id), disabled: !seated(), onSelect: () => void toggleEditor(u().id) });
     if (params()) first.push({ key: 'params', label: 'Parameters', icon: 'params', checked: isOpen(), disabled: !seated(), onSelect: () => seated() && openParams() });
     return [
@@ -559,7 +560,7 @@ function UnitMark(props: { unit: UnitState; seated: boolean; compact: boolean })
           {u().kind === 'plugin' ? (u() as Extract<UnitState, { kind: 'plugin' }>).plugin.format.toUpperCase() : ''}
         </span>
         {/* compact: the editor stays in the plate's menu */}
-        <Show when={!props.compact}>
+        <Show when={!jackHost && !props.compact}>
         <button
           type="button"
           class="plate__ed"
@@ -746,7 +747,7 @@ function AddBay(props: {
   const pop = createRowPopover(props.returnFocus);
   const letter = slotLetter(props.slot);
   const id = `unit-add-${props.slot}`;
-  const showAllKinds = !jackHost || platform.pluginHost.available;
+  const showAllKinds = !jackHost;
   const add = (spec: Parameters<typeof addUnit>[1]) => () => void addUnit(props.slot, spec);
   const item = (label: string, onSelect: () => void, extra?: string) => (
     <button
@@ -795,13 +796,13 @@ function AddBay(props: {
           <div class="slot-menu__sep" role="separator" />
           <p class="unit-add-menu__head">Instruments</p>
           <For each={SYNTHS}>{(s, i) => item(s.name, () => chooseSynth(props.slot, i()))}</For>
-          <Show when={pickerPlugins().length > 0}>
-            <div class="slot-menu__sep" role="separator" />
-            <p class="unit-add-menu__head">Plugins</p>
-            <For each={pickerPlugins()}>
-              {(p) => item(pluginPickerLabel(p, pickerPlugins()), add({ kind: 'plugin', plugin: { format: p.format, path: p.path, id: p.id } }), p.path)}
-            </For>
-          </Show>
+        </Show>
+        <Show when={pickerPlugins().length > 0}>
+          <div class="slot-menu__sep" role="separator" />
+          <p class="unit-add-menu__head">Plugins</p>
+          <For each={pickerPlugins()}>
+            {(p) => item(pluginPickerLabel(p, pickerPlugins()), add({ kind: 'plugin', plugin: { format: p.format, path: p.path, id: p.id } }), p.path)}
+          </For>
         </Show>
       </RowPopoverPanel>
     </>

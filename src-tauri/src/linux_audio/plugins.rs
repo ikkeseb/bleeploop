@@ -3,8 +3,9 @@
 //! CLAP and VST3 owners the Windows app runs (`host/clap_engine.rs`, `host/vst3_engine.rs`).
 //!
 //! The rules are the Windows app's (`engine_io/plugins.rs`, `engine_io/slot_host.rs`), trimmed to what
-//! the Linux app has. The isolated test chain uses the ports exclusively (`test_chain.rs`). A slot seats one plugin unit at a time, under an id
-//! minted per install. The engine never drops a unit: one it hands back (a removal, a refusal, or a new
+//! the Linux app has. The ordinary slot seats one plugin under an id minted per install; the isolated
+//! test rack (`test_chain.rs`) gives each external effect its own owner and stable unit id.
+//! The engine never drops a unit: one it hands back (a removal, a refusal, or a new
 //! engine at another sample rate evicting it) waits in its owner's mailbox, and an owner that gave up on
 //! its unit (`abandon`) leaks what comes back rather than unload code it may still run. While JACK runs
 //! the engine services the ports at each block start; while none does, the host services them at once
@@ -18,7 +19,7 @@ use std::sync::atomic::Ordering::{Acquire, Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use lf_engine::{Command, Engine, Left, SeatRefusal, SlotPort, TimedCommand, UnitId, UnitProcessor, SLOT_COUNT};
+use lf_engine::{Command, Engine, Left, SlotPort, TimedCommand, UnitId, UnitProcessor, MAX_UNITS, SLOT_COUNT};
 use tauri::Emitter;
 
 use super::{lock, Core, EngineHost};
@@ -47,11 +48,11 @@ const UNLOAD_WAIT: Duration = Duration::from_secs(6);
 const LIVE_OFF_WAIT: Duration = Duration::from_secs(1);
 const EXIT_SAVE_WAIT: Duration = Duration::from_secs(2);
 
-/// One unit the engine handed back, for its owner: why it left when that was a refusal.
+/// One unit for its owner: the reason distinguishes a rebuild from an explicit rack removal.
 struct Mail {
     token: u64,
     unit: Unit,
-    refused: Option<SeatRefusal>,
+    left: Left,
 }
 
 /// The engine's slot ports and who holds what in them.
@@ -60,9 +61,9 @@ pub(super) struct SlotPorts {
     pub(super) ports: Option<[SlotPort; SLOT_COUNT]>,
     #[cfg(debug_assertions)]
     pub(super) rack: Option<super::test_chain::Rack>,
-    /// Per slot, the owner (its token) and the unit id it has in the engine. An abandoned owner's
-    /// stays until its unit comes back, so no other load takes the slot while the engine holds it.
-    seated: [Option<(u64, UnitId)>; SLOT_COUNT],
+    /// Per slot, units submitted to this engine, including installs held for a take. The token
+    /// names the owner even when a newer owner later reserves the same public unit id.
+    pub(super) seated: [Vec<(u64, UnitId)>; SLOT_COUNT],
     /// Units the engine handed back, for their owners to take.
     mailbox: VecDeque<Mail>,
     /// Owners that gave up on their unit: whatever comes back for them leaks.
@@ -78,26 +79,25 @@ impl SlotPorts {
         for (slot, port) in ports.iter_mut().enumerate() {
             while let Some(back) = port.returned_unit() {
                 #[cfg(debug_assertions)]
-                if self.rack.is_some() {
-                    // The isolated process only seats Rust built-ins; their boxes drop here, off RT.
+                if self.rack.is_some() && back.token == 0 {
+                    // Only the test rack's Rust built-ins use token zero. They drop here, off RT.
                     drop(back);
                     continue;
                 }
-                let owner = self.seated[slot].filter(|&(_, id)| id == back.id).map(|(token, _)| token);
-                if owner.is_some() {
-                    self.seated[slot] = None;
-                }
-                match owner {
-                    Some(token) if !self.abandoned.contains(&token) => {
-                        let refused = match back.left {
-                            Left::Refused(why) => Some(why),
-                            _ => None,
-                        };
-                        self.mailbox.push_back(Mail { token, unit: back.unit, refused });
+                let seats = &mut self.seated[slot];
+                if let Some(index) = seats.iter().position(|&seat| seat == (back.token, back.id)) {
+                    seats.swap_remove(index);
+                    #[cfg(debug_assertions)]
+                    if let Some(rack) = &mut self.rack {
+                        rack.returned(slot, back.id, back.token, back.left);
                     }
-                    // Abandoned, or no owner known: the unit may still be inside its plugin's code.
-                    _ => std::mem::forget(back.unit),
+                    if !self.abandoned.contains(&back.token) {
+                        self.mailbox.push_back(Mail { token: back.token, unit: back.unit, left: back.left });
+                        continue;
+                    }
                 }
+                // Abandoned or unaccounted for: its module must remain loaded with it.
+                std::mem::forget(back.unit);
             }
         }
     }
@@ -112,24 +112,38 @@ impl SlotPorts {
     pub(super) fn replace(&mut self, old: Option<Box<Engine>>, new: Option<[SlotPort; SLOT_COUNT]>) {
         if let Some(mut engine) = old {
             let evicted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                #[cfg(debug_assertions)]
+                if let Some(rack) = &mut self.rack {
+                    engine.service_slots_idle();
+                    rack.before_rebuild(&engine);
+                }
                 for _ in 0..8 {
                     engine.evict_slots();
                     self.reap();
                 }
             }));
-            if evicted.is_err() || self.seated.iter().any(Option::is_some) {
+            if evicted.is_err() || self.seated.iter().any(|seats| !seats.is_empty()) {
                 log::error!("[plugin_host] an engine kept a plugin unit on replacement: leaked with it");
                 std::mem::forget(engine);
             }
         } else {
             self.reap();
         }
-        self.seated = Default::default();
+        // A missing box belongs to the leaked engine. Its owner must leak its module as well.
+        for seats in &mut self.seated {
+            self.abandoned.extend(seats.drain(..).map(|(token, _)| token));
+        }
         #[cfg(debug_assertions)]
         {
-            // A same-rate stop keeps this engine and its rack. A new engine or a fault retires
-            // every test seat and disconnects its in-flight commands before publishing fresh ports.
-            self.rack = (super::test_chain_enabled() && new.is_some()).then(Default::default);
+            if super::test_chain_enabled() {
+                if let Some(rack) = &mut self.rack {
+                    rack.rebuild();
+                } else if new.is_some() {
+                    self.rack = Some(Default::default());
+                }
+            } else {
+                self.rack = None;
+            }
         }
         self.ports = new;
     }
@@ -148,12 +162,14 @@ pub(super) fn replace_ports(core: &Core, old: Option<Box<Engine>>, new: Option<[
     ports(core).replace(old, new);
 }
 
-/// One slot's handshake with the engine. Cheap to clone; one plugin owner uses a slot at a time.
+/// One plugin owner's handshake with the engine.
 #[derive(Clone)]
 pub struct SlotHost {
     core: Arc<Core>,
     slot: usize,
     token: u64,
+    #[cfg(debug_assertions)]
+    chain_unit: Option<UnitId>,
 }
 
 impl SlotHost {
@@ -163,7 +179,30 @@ impl SlotHost {
             ports.next_token += 1;
             ports.next_token
         };
-        SlotHost { core, slot, token }
+        SlotHost {
+            core, slot, token,
+            #[cfg(debug_assertions)]
+            chain_unit: None,
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn for_chain(core: Arc<Core>, slot: usize, unit: UnitId) -> SlotHost {
+        SlotHost { chain_unit: Some(unit), ..Self::new(core, slot) }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(super) fn token(&self) -> u64 {
+        self.token
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn note_parked(&self, error: &str) {
+        let Some(id) = self.chain_unit else { return };
+        let mut ports = ports(&self.core);
+        if let Some(rack) = ports.rack.as_mut() {
+            rack.note_parked(self.slot, id, self.token, error);
+        }
     }
 
     pub fn slot(&self) -> usize {
@@ -200,6 +239,28 @@ impl SlotHost {
         ports.replace(engine, None);
     }
 
+    fn placement(&self, ports: &mut SlotPorts, _unit: &dyn UnitProcessor) -> Result<(UnitId, usize, bool), String> {
+        let submitted = &ports.seated[self.slot];
+        #[cfg(debug_assertions)]
+        if let Some(id) = self.chain_unit {
+            if _unit.info().source {
+                return Err("the JACK test chain accepts external effects only".into());
+            }
+            if submitted.iter().any(|&(_, sent)| sent == id) {
+                return Err(format!("chain unit {id} is already in the engine"));
+            }
+            let rack = ports.rack.as_ref().ok_or("no JACK test rack")?;
+            let (at, bypass) = rack.placement(self.slot, id, self.token, |prior| submitted.iter().any(|&(_, sent)| sent == prior))
+                .ok_or("the chain unit reservation has ended")?;
+            return Ok((id, at, bypass));
+        }
+        if !submitted.is_empty() {
+            return Err(format!("slot {} already holds a unit", self.slot));
+        }
+        ports.next_id += 1;
+        Ok((ports.next_id, MAX_UNITS, false))
+    }
+
     /// Hand a unit activated at `rate` to the engine. A unit for an engine a rebuild has since
     /// replaced goes to `take_evicted`, for its owner to re-activate. Gives the unit back with the
     /// reason when no engine exists, the slot already holds a unit, the port is full or the engine
@@ -211,22 +272,21 @@ impl SlotHost {
             if ports.ports.is_none() {
                 return Err((unit, "no audio device is open".to_string()));
             }
-            if ports.seated[self.slot].is_some() {
-                return Err((unit, format!("slot {} already holds a unit", self.slot)));
-            }
+            let (id, at, bypass) = match self.placement(&mut ports, &*unit) {
+                Ok(placement) => placement,
+                Err(why) => return Err((unit, why)),
+            };
             // Under the ports' lock: a rebuild publishes its rate and its ports under it.
             if self.core.rate() != Some(rate) {
-                ports.mailbox.push_back(Mail { token: self.token, unit, refused: None });
+                ports.mailbox.push_back(Mail { token: self.token, unit, left: Left::Unsent });
                 return Ok(());
             }
-            ports.next_id += 1;
-            let id = ports.next_id;
             let port = &mut ports.ports.as_mut().expect("checked above")[self.slot];
-            let ticket = match port.install(id, unit) {
+            let ticket = match port.install_at(id, self.token, at, bypass, None, unit) {
                 Ok(ticket) => ticket,
                 Err(unit) => return Err((unit, format!("slot {}'s port is full", self.slot))),
             };
-            ports.seated[self.slot] = Some((self.token, id));
+            ports.seated[self.slot].push((self.token, id));
             (id, ticket)
         };
         let deadline = Instant::now() + SETTLE;
@@ -237,13 +297,13 @@ impl SlotHost {
                 // The answer first: the engine hands a refused unit back before it answers.
                 let answered = ticket.answered();
                 ports.reap();
-                let refused = ports.mailbox.iter().position(|m| m.token == self.token && m.refused.is_some());
+                let refused = ports.mailbox.iter().position(|m| m.token == self.token && matches!(m.left, Left::Refused(_)));
                 if let Some(at) = refused {
                     let mail = ports.mailbox.remove(at).expect("found above");
-                    let why = mail.refused.expect("found above");
+                    let Left::Refused(why) = mail.left else { unreachable!() };
                     return Err((mail.unit, format!("the engine refused slot {}'s unit: {why:?}", self.slot)));
                 }
-                if answered || ports.seated[self.slot] != Some((self.token, id)) {
+                if answered || !ports.seated[self.slot].contains(&(self.token, id)) {
                     // Applied, held for a take (it applies after), or evicted by a rebuild already.
                     return Ok(());
                 }
@@ -267,10 +327,10 @@ impl SlotHost {
             if let Some(mail) = ports.take_mail(self.token) {
                 return Ok(Some(mail.unit));
             }
-            let Some((token, id)) = ports.seated[self.slot] else { return Ok(None) };
-            if token != self.token {
-                return Ok(None);
+            if ports.abandoned.contains(&self.token) {
+                return Err("the engine kept this owner's unit".into());
             }
+            let Some(&(_, id)) = ports.seated[self.slot].iter().find(|&&(token, _)| token == self.token) else { return Ok(None) };
             let port = ports.ports.as_mut().ok_or("no engine holds this slot")?;
             if !port[self.slot].remove(id) {
                 return Err(format!("slot {}'s port is full", self.slot));
@@ -305,6 +365,13 @@ impl SlotHost {
         ports.reap();
         if ports.ports.is_none() || self.core.rate().is_none() {
             return None;
+        }
+        #[cfg(debug_assertions)]
+        if self.chain_unit.is_some() {
+            // A rack removal/refusal belongs to teardown. The owner can poll here before the
+            // command thread has received the corresponding Seat event and asked it to unload.
+            let at = ports.mailbox.iter().position(|m| m.token == self.token && matches!(m.left, Left::Evicted | Left::Unsent))?;
+            return ports.mailbox.remove(at).map(|mail| mail.unit);
         }
         ports.take_mail(self.token).map(|mail| mail.unit)
     }
@@ -362,7 +429,7 @@ impl Slots {
 
     fn reserve(&self, state: &PluginHostState, slot: u8, epoch: u32) -> Result<(), String> {
         if super::test_chain_enabled() {
-            return Err("legacy plugin slots are disabled in the JACK built-in chain test".into());
+            return Err("legacy plugin slots are disabled in the JACK chain test".into());
         }
         let deadline = Instant::now() + VACATE_WAIT;
         loop {
@@ -691,7 +758,7 @@ mod tests {
         let result = slots.reserve(&state, 0, state.begin_frontend_session());
         let requested = std::env::var("BLEEPLOOP_TEST_CHAIN").as_deref() == Ok("1");
         if cfg!(debug_assertions) && tauri::is_dev() && requested {
-            assert!(result.unwrap_err().contains("built-in chain test"));
+            assert!(result.unwrap_err().contains("JACK chain test"));
         } else {
             result.expect("the legacy WebView must be able to recall its plugin");
         }
@@ -999,6 +1066,38 @@ mod tests {
         fn into_any(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
             self
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn removal_and_eviction_deliver_each_chain_box_to_its_owner_even_after_id_reuse() {
+        let rig = Rig::new(RATE);
+        let core = &rig.host.core;
+        let old = SlotHost::for_chain(core.clone(), 0, 7);
+        let sibling = SlotHost::for_chain(core.clone(), 0, 8);
+        let newer = SlotHost::for_chain(core.clone(), 0, 7);
+        // Exercise the return ring independently of the rack's command and feed bookkeeping.
+        ports(core).rack = Some(Default::default());
+        let send = |host: &SlotHost, latency| {
+            let id = host.chain_unit.unwrap();
+            let mut slots = ports(core);
+            let port = &mut slots.ports.as_mut().unwrap()[0];
+            assert!(port.install_at(id, host.token(), MAX_UNITS, false, None, Box::new(Stub(latency))).is_ok());
+            slots.seated[0].push((host.token(), id));
+            drop(slots);
+            host.service_if_idle();
+        };
+        send(&old, 11);
+        send(&sibling, 22);
+        assert!(ports(core).ports.as_mut().unwrap()[0].remove(7));
+        old.service_if_idle();
+        assert!(old.take_evicted().is_none(), "a rack removal cannot trigger reactivation");
+
+        send(&newer, 33);
+        rig.engine_at(44_100);
+        assert_eq!(newer.take_evicted().unwrap().info().latency, 33);
+        assert_eq!(sibling.take_evicted().unwrap().info().latency, 22);
+        assert_eq!(old.remove(SETTLE).unwrap().unwrap().info().latency, 11);
     }
 
     /// A unit the engine refuses (its latency past the chain's bound) comes back to the load as an

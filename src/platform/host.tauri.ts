@@ -422,7 +422,7 @@ const tauriUpdates: AppUpdates = {
 
 const NO_CHAIN = 'The native chain host is off (enable lf.chainNative in DEV).';
 const noChain = async (): Promise<never> => {
-  throw new Error(jackChainTest ? 'Plugin units are unavailable in the Linux chain test.' : NO_CHAIN);
+  throw new Error(jackChainTest ? 'Plugin controls and tones are unavailable in the Linux chain test.' : NO_CHAIN);
 };
 
 // Tauri does not guarantee two async commands start in the order sent, so structural calls on one
@@ -451,13 +451,17 @@ const noChainPlugins = {
   forgetTone: noChain,
 };
 
-/** The chain per slot over Tauri IPC (unit contract §2). Only the Windows DEV host offers plugin units. */
+/** The chain per slot over Tauri IPC (unit contract §2). JACK DEV hosts effects without plugin controls or tones. */
 const tauriChainHost: ChainHost = chainNative
   ? {
       available: true,
       async add(slot, unit, spec, at, toneToken) {
-        if (jackChainTest && spec.kind !== 'echo' && spec.kind !== 'ring') {
-          throw new Error('The Linux chain test supports Echo and Ring Mod.');
+        if (jackChainTest) {
+          if (toneToken !== undefined) throw new Error('Plugin tones are unavailable in the Linux chain test.');
+          const external = spec.kind === 'plugin' && (spec.plugin.format === 'clap' || spec.plugin.format === 'vst3');
+          if (spec.kind !== 'echo' && spec.kind !== 'ring' && !external) {
+            throw new Error('The Linux chain test supports Echo, Ring Mod and CLAP or VST3 effects.');
+          }
         }
         const frontendEpoch = requireEpoch();
         return onChainSlot(slot, async () => {

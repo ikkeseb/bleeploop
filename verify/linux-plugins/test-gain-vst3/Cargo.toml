@@ -12,5 +12,9 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+# Nonlinear transfer for the desktop chain order probe.
+signed-square = []
+
 [dependencies]
 vst3 = "0.3"

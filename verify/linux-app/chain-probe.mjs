@@ -1,18 +1,19 @@
-// From the repo root: node verify/linux-app/chain-probe.mjs APP
+// From the repo root: node verify/linux-app/chain-probe.mjs APP [CHAIN_FIXTURES]
+// Build the optional fixtures with: sh verify/linux-plugins/build.sh CHAIN_FIXTURES --chain
 // APP is a Tauri debug binary built with build.devUrl http://127.0.0.1:14937 (docs/VERIFY.md).
 // Private PipeWire source and sink, Xvfb, D-Bus session and profile. Measures the real sink monitor;
-// both insert orders have mathematically different first repeats. No hardware or player latency claim.
+// the two insert orders differ in repeat phase (built-ins) or pulse level (external effects).
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createServer } from 'vite';
 
-const [app] = process.argv.slice(2);
+const [app, fixtures] = process.argv.slice(2);
 assert(app && existsSync(app), 'Arguments: APP (a debug binary built for http://127.0.0.1:14937)');
 const dir = await mkdtemp(join(tmpdir(), 'bleeploop-chain-probe-'));
 console.log('Probe files:', dir);
@@ -29,9 +30,31 @@ const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: join(home, 'config'),
   LIBGL_ALWAYS_SOFTWARE: '1', WEBKIT_DISABLE_DMABUF_RENDERER: '1', NO_AT_BRIDGE: '1' };
 for (const key of ['WAYLAND_DISPLAY', 'DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'PIPEWIRE_PROPS', 'PIPEWIRE_CONFIG_NAME',
   'PIPEWIRE_QUANTUM', 'PIPEWIRE_RATE', 'PIPEWIRE_LATENCY', 'JACK_DEFAULT_SERVER']) delete env[key];
+// The scanner always includes the two system roots for each format. Refuse a populated
+// root before starting the app, including in the built-in probe when the picker opens.
+delete env.CLAP_PATH;
+delete env.VST3_PATH;
+for (const prefix of ['/usr/lib', '/usr/local/lib']) {
+  for (const format of ['clap', 'vst3']) {
+    const root = join(prefix, format);
+    const entries = await readdir(root).catch((error) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    assert.equal(entries.length, 0, `The private probe requires an empty system plugin root: ${root}`);
+  }
+}
+if (fixtures) {
+  const vst = 'LfTestSquare.vst3/Contents/x86_64-linux';
+  await mkdir(join(home, '.clap'));
+  await mkdir(join(home, '.vst3', vst), { recursive: true });
+  await copyFile(join(fixtures, 'clap/LfTestGain.clap'), join(home, '.clap/LfTestGain.clap'));
+  await copyFile(join(fixtures, 'vst3', vst, 'LfTestSquare.so'), join(home, '.vst3', vst, 'LfTestSquare.so'));
+}
 const children = [];
 function start(cmd, args) {
   const child = spawn(cmd, args, { env, detached: true, stdio: ['ignore', 'inherit', 'inherit'] });
+  console.log(`Private ${cmd} process group: ${child.pid}`);
   children.push(child);
   return child;
 }
@@ -45,7 +68,9 @@ process.on('SIGTERM', () => process.exit(143));
 process.on('SIGINT', () => process.exit(130));
 
 const RATE = 48000;
-const phases = ['dry', 'ring-echo', 'echo-ring', 'ring-bypassed', 'both-bypassed'];
+const phases = fixtures
+  ? ['dry', 'gain', 'gain-square', 'square-gain', 'change-rate', 'restored', 'survivor', 'empty']
+  : ['dry', 'ring-echo', 'echo-ring', 'ring-bypassed', 'both-bypassed'];
 // The 40 ms pulse's central 32 ms spans 48 carrier periods. At the 125 ms delay the carrier
 // advances exactly 187.5 periods: an echo after the ring copies the modulation, one ahead of
 // the ring gets its opposite. Both predictions use the phase actually measured in the direct pulse.
@@ -99,6 +124,43 @@ function checkSignal(pcm, phase) {
   }
 }
 
+// For the 0.1 input pulse, CLAP gives x/2 and VST3 gives 4x|x|. The master is 0.5.
+// Reject dropouts and unexpected sound outside the pulse as well as the wrong steady level.
+function checkExternal(pcm, phase, rate) {
+  const amplitudes = { dry: 0.05, gain: 0.025, 'gain-square': 0.005, 'square-gain': 0.010,
+    restored: 0.010, survivor: 0.025, empty: 0.05 };
+  const expected = amplitudes[phase];
+  assert.equal(pcm.length, rate * 2 * 4, 'one second of stereo float32');
+  for (let ch = 0; ch < 2; ch++) {
+    const samples = Float32Array.from({ length: rate }, (_, i) => pcm.readFloatLE((2 * i + ch) * 4));
+    const onset = samples.findIndex((v) => v > expected / 2);
+    const end = onset + rate / 25;
+    assert(onset > rate / 5 && end < rate / 2, `${phase} ch ${ch + 1}: invalid pulse onset ${onset}`);
+    let error = 0;
+    for (let i = 0; i < rate; i++) {
+      // The engine's limiter can round the pulse's very edges.
+      if (Math.abs(i - onset) <= 32 || Math.abs(i - end) <= 32) continue;
+      const want = i > onset && i < end ? expected : 0;
+      error = Math.max(error, Math.abs(samples[i] - want));
+    }
+    const level = samples[onset + Math.floor(rate / 50)];
+    console.log(`${phase} ch ${ch + 1}: ${rate} Hz, level ${level.toFixed(5)}, expected ${expected.toFixed(5)}, max error ${error.toFixed(6)}`);
+    assert(error <= expected * 0.03, `${phase}: monitor differs from the expected pulse`);
+  }
+}
+
+async function changeRate() {
+  for (const [key, value] of [['clock.allowed-rates', '[ 48000 44100 ]'], ['clock.rate', '44100'], ['clock.force-rate', '44100']]) {
+    execFileSync('pw-metadata', ['-n', 'settings', '0', key, value], { env, timeout: 3000 });
+  }
+  for (let i = 0; i < 30; i++) {
+    const rate = execFileSync('pw-jack', ['jack_samplerate'], { env, timeout: 3000, encoding: 'utf8' }).trim();
+    if (rate === '44100') return;
+    await sleep(100);
+  }
+  throw new Error('The private JACK graph did not switch to 44100 Hz');
+}
+
 const route = '/__chain_probe/' + randomUUID();
 const verdict = Promise.withResolvers();
 let index = 0;
@@ -122,6 +184,7 @@ try {
       transformIndexHtml: () => [
         { tag: 'script', injectTo: 'head-prepend', children: `
           window.__chainProbeUrl = ${JSON.stringify(route)};
+          window.__chainExternal = ${!!fixtures};
           localStorage.setItem('lf.guitarFirst', '1');
           localStorage.setItem('lf.clickVolume', '0');
           localStorage.setItem('lf.masterVolume', '0.5');
@@ -135,7 +198,7 @@ try {
             assert.equal(req.method, 'POST');
             let body = '';
             for await (const chunk of req) body += chunk;
-            const { phase, message } = JSON.parse(body);
+            const { phase, message, units } = JSON.parse(body);
             if (phase === 'failed') throw Error(message);
             if (index === phases.length) {
               assert.equal(phase, 'done');
@@ -144,9 +207,16 @@ try {
               return;
             }
             assert.equal(phase, phases[index]);
-            const pcm = execFileSync('pw-jack', [helper], { env, timeout: 8000, maxBuffer: 2e6, stdio: ['ignore', 'pipe', 'inherit'] });
-            await writeFile(join(dir, phase + '.f32'), pcm);
-            checkSignal(pcm, phase);
+            if (fixtures) console.log(`${phase} applied units:`, units);
+            if (phase === 'change-rate') {
+              await changeRate();
+            } else {
+              const rate = ['restored', 'survivor', 'empty'].includes(phase) ? 44100 : RATE;
+              const pcm = execFileSync('pw-jack', [helper, String(rate)], { env, timeout: 8000, maxBuffer: 2e6, stdio: ['ignore', 'pipe', 'inherit'] });
+              await writeFile(join(dir, phase + '.f32'), pcm);
+              if (fixtures) checkExternal(pcm, phase, rate);
+              else checkSignal(pcm, phase);
+            }
             index++;
             res.end('ok');
           } catch (error) {
@@ -164,7 +234,8 @@ try {
   child.on('exit', (code, signal) => verdict.reject(Error(`App exited (${code ?? signal}) before verdict`)));
   timer = setTimeout(() => verdict.reject(Error('No WebView verdict within 90 seconds')), 90000);
   await verdict.promise;
-  console.log('PASS: Ring → Echo, dragged Echo → Ring and bypass matched on both JACK monitor channels.');
+  if (fixtures) console.log('PASS: CLAP and VST3, both orders, restored at 44100 Hz and removed; both JACK channels matched.');
+  else console.log('PASS: Ring → Echo, dragged Echo → Ring and bypass matched on both JACK monitor channels.');
 } finally {
   clearTimeout(timer);
   stop();

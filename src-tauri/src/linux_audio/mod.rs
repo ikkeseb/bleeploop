@@ -60,6 +60,8 @@ pub(crate) struct App {
     host: EngineHost,
     feed: FeedThread,
     plugins: Arc<plugins::Slots>,
+    #[cfg(debug_assertions)]
+    owners: Option<test_chain::Owners>,
 }
 
 pub(crate) fn setup(app: &tauri::App) -> std::io::Result<()> {
@@ -67,7 +69,13 @@ pub(crate) fn setup(app: &tauri::App) -> std::io::Result<()> {
     let feed = FeedThread::spawn(host.clone())?;
     let tones = app.path().app_local_data_dir().ok().map(|dir| dir.join("tones"));
     let plugins = Arc::new(plugins::Slots::new(host.clone(), tones));
-    app.manage(App { host, feed, plugins });
+    #[cfg(debug_assertions)]
+    let owners = test_chain_enabled().then(test_chain::Owners::new).transpose()?;
+    app.manage(App {
+        host, feed, plugins,
+        #[cfg(debug_assertions)]
+        owners,
+    });
     Ok(())
 }
 
@@ -85,8 +93,14 @@ pub(crate) fn shutdown(app: &tauri::AppHandle) {
         // thread of its own and within the Windows app's bound (`engine_io::mode::SHUTDOWN_WAIT`): a
         // plugin stuck in its release is left to the process exit, its unit still in the engine.
         let plugins = state.plugins.clone();
+        #[cfg(debug_assertions)]
+        let chain = (state.owners.clone(), state.host.core.clone());
         let (done, waited) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new().name("lf-plugins-shutdown".into()).spawn(move || {
+            #[cfg(debug_assertions)]
+            if let (Some(owners), core) = chain {
+                owners.shutdown(&core);
+            }
             plugins.save_tones_on_exit();
             plugins.unload_all();
             let _ = done.send(());
@@ -531,8 +545,6 @@ impl EngineHost {
         meters: Option<&mut Vec<UnitMeter>>,
     ) -> FeedDrain {
         let mut settings = lock(&self.core.settings);
-        #[cfg(debug_assertions)]
-        let mut ports = test_chain_enabled().then(|| plugins::ports(&self.core));
         let mut ends = lock(&self.core.ends);
         let gen = self.core.engine_gen.load(Acquire);
         let mut batch = FeedDrain {
@@ -546,6 +558,8 @@ impl EngineHost {
             },
             stash_lost: false,
         };
+        #[cfg(debug_assertions)]
+        let mut chain_events = Vec::new();
         if let Some(e) = ends.as_mut() {
             batch.overview = Some(e.overview.clone());
             batch.rate = e.rate;
@@ -564,8 +578,8 @@ impl EngineHost {
                     Event::Refused { reason, .. } => settings.refused(gen, reason),
                     Event::Seat { .. } | Event::Chain { .. } | Event::UnitParam { .. } => {
                         #[cfg(debug_assertions)]
-                        if let Some(rack) = ports.as_mut().and_then(|p| p.rack.as_mut()) {
-                            rack.observe(event);
+                        if test_chain_enabled() {
+                            chain_events.push(event);
                         }
                         continue;
                     }
@@ -591,8 +605,18 @@ impl EngineHost {
                 }
             }
         }
+        drop(ends);
+        drop(settings);
         #[cfg(debug_assertions)]
-        if let Some(ports) = ports.as_mut() {
+        if test_chain_enabled() {
+            let mut ports = plugins::ports(&self.core);
+            if self.core.engine_gen.load(Acquire) == gen {
+                if let Some(rack) = ports.rack.as_mut() {
+                    for event in chain_events {
+                        rack.observe(event);
+                    }
+                }
+            }
             ports.reap();
             if let Some(rack) = &ports.rack {
                 batch.chains = rack.snapshot();

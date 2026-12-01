@@ -102,13 +102,17 @@ impl Input {
                     if c.unit().is_some() || c.kind_toggle().is_some() =>
                 {
                     #[cfg(debug_assertions)]
-                    if super::test_chain_enabled() && matches!(
-                        c,
-                        Command::SetUnitBypass(..)
-                            | Command::SetUnitParam(_, lf_engine::UnitParam::Send(_), _)
-                            | Command::Action(lf_engine::Action::ToggleUnit(_))
-                            | Command::ActionOn(_, lf_engine::Action::ToggleUnit(_))
-                    ) {
+                    if super::test_chain_enabled()
+                        && (matches!(
+                            c,
+                            Command::SetUnitBypass(..)
+                                | Command::SetUnitParam(_, lf_engine::UnitParam::Send(_), _)
+                                | Command::Action(lf_engine::Action::ToggleUnit(_))
+                                | Command::ActionOn(_, lf_engine::Action::ToggleUnit(_))
+                        ) || c
+                            .kind_toggle()
+                            .is_some_and(|k| matches!(k, lf_engine::UnitKind::Echo | lf_engine::UnitKind::Ring)))
+                    {
                         continue;
                     }
                     return Err("plug-in chains are unavailable on JACK".into())

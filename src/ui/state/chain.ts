@@ -1,6 +1,7 @@
 import { createSignal } from 'solid-js';
 import {
   input,
+  jackHost,
   mintUnitId,
   platform,
   sendEngine,
@@ -329,17 +330,19 @@ export function setPluginParam(unit: UnitId, paramId: number, value: number): vo
 }
 
 /**
- * The plugins `+` offers: the scan's (natively the boot scan fills `availablePlugins`); the browser build
- * scans no host of its own, so it asks the platform once (the fake's canned plugins).
+ * The plugins `+` offers: the boot scan on Windows, or a scan when the picker opens on JACK and the
+ * browser fake. The JACK chain can only add CLAP and VST3 plugins classified by the scan as effects.
  */
 export function pickerPlugins(): PluginDescriptor[] {
-  const native = availablePlugins();
-  if (native.length > 0) return native;
+  if (!jackHost) {
+    const native = availablePlugins();
+    if (native.length > 0) return native;
+  }
   if (scanned() === null) {
     setScanned([]);
     platform.pluginHost
       .scanPlugins(false)
-      .then((list) => setScanned(list))
+      .then((list) => setScanned(jackHost ? list.filter((p) => p.isEffect === true && (p.format === 'clap' || p.format === 'vst3')) : list))
       .catch((e: unknown) => console.error('[chain] plugin list failed', e));
   }
   return scanned() ?? [];

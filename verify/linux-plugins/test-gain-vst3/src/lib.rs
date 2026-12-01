@@ -2,6 +2,7 @@
 //! controller, stereo in, stereo out, `out = in × GAIN`. One parameter, GAIN (id 7), normalized
 //! 0..1 for a plain 0..2, default 0.25 (×0.5); the component's state is the normalized value as 8
 //! little-endian bytes, which the controller reads back through `setComponentState`.
+//! The `signed-square` build exposes a separate effect: out = 8 × |in| × in × GAIN.
 #![allow(non_snake_case)]
 
 use std::ffi::c_void;
@@ -15,14 +16,15 @@ use vst3::Steinberg::Vst::{
 };
 use vst3::Steinberg::{
     int32, kInvalidArgument, kResultFalse, kResultOk, tresult, uint32, FIDString, FUnknown, IBStream, IBStreamTrait,
-    IPlugView, IPluginBaseTrait, IPluginFactory, IPluginFactoryTrait, PClassInfo, PFactoryInfo, TBool, TUID,
+    IPlugView, IPluginBaseTrait, IPluginFactory, IPluginFactory2, IPluginFactory2Trait, IPluginFactoryTrait, PClassInfo, PClassInfo2, PFactoryInfo, TBool, TUID,
 };
 use vst3::{Class, ComRef, ComWrapper};
 
 const GAIN_ID: ParamID = 7;
 const GAIN_DEFAULT: f64 = 0.25;
-const COMPONENT_CID: [u8; 16] = *b"LFTestGainProc01";
-const CONTROLLER_CID: [u8; 16] = *b"LFTestGainCtrl01";
+const SQUARE: bool = cfg!(feature = "signed-square");
+const COMPONENT_CID: [u8; 16] = if SQUARE { *b"LFTestSqr_Proc01" } else { *b"LFTestGainProc01" };
+const CONTROLLER_CID: [u8; 16] = if SQUARE { *b"LFTestSqr_Ctrl01" } else { *b"LFTestGainCtrl01" };
 
 fn tuid(bytes: [u8; 16]) -> TUID {
     bytes.map(|b| b as _)
@@ -172,7 +174,7 @@ impl IAudioProcessorTrait for Component {
                 let src = std::slice::from_raw_parts(*input.__field0.channelBuffers32.add(src_ch), frames);
                 let dst = std::slice::from_raw_parts_mut(*output.__field0.channelBuffers32.add(ch), frames);
                 for (d, s) in dst.iter_mut().zip(src) {
-                    *d = s * gain;
+                    *d = if SQUARE { 8.0 * s.abs() * s * gain } else { s * gain };
                 }
             }
         }
@@ -265,7 +267,7 @@ impl IEditControllerTrait for Controller {
 struct Factory;
 
 impl Class for Factory {
-    type Interfaces = (IPluginFactory,);
+    type Interfaces = (IPluginFactory2,);
 }
 
 impl IPluginFactoryTrait for Factory {
@@ -282,8 +284,8 @@ impl IPluginFactoryTrait for Factory {
     }
     unsafe fn getClassInfo(&self, index: int32, info: *mut PClassInfo) -> tresult {
         let (cid, category, name) = match index {
-            0 => (COMPONENT_CID, "Audio Module Class", "LF Test Gain"),
-            1 => (CONTROLLER_CID, "Component Controller Class", "LF Test Gain Controller"),
+            0 => (COMPONENT_CID, "Audio Module Class", if SQUARE { "LF Test Square" } else { "LF Test Gain" }),
+            1 => (CONTROLLER_CID, "Component Controller Class", if SQUARE { "LF Test Square Controller" } else { "LF Test Gain Controller" }),
             _ => return kInvalidArgument,
         };
         let info = unsafe { &mut *info };
@@ -320,6 +322,24 @@ impl IPluginFactoryTrait for Factory {
                 kInvalidArgument
             }
         }
+    }
+}
+
+// The scanner reads the Fx subcategory from IPluginFactory2 before offering an effect in the row.
+impl IPluginFactory2Trait for Factory {
+    unsafe fn getClassInfo2(&self, index: int32, info: *mut PClassInfo2) -> tresult {
+        let mut base: PClassInfo = unsafe { std::mem::zeroed() };
+        let result = unsafe { self.getClassInfo(index, &mut base) };
+        if result == kResultOk {
+            let mut full: PClassInfo2 = unsafe { std::mem::zeroed() };
+            full.cid = base.cid;
+            full.cardinality = base.cardinality;
+            full.name = base.name;
+            full.category = base.category;
+            copy_ascii(&mut full.subCategories, if index == 0 { "Fx" } else { "" });
+            unsafe { info.write(full) };
+        }
+        result
     }
 }
 
