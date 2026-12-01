@@ -36,3 +36,15 @@ desktop app. The [unit contract](unit-contract.md) defines the wire and migratio
 
 After the app rollout, OTT for Ableton is a separate VST3 release. First compare its
 render to native OTT and recall its state in an Ableton set, then verify its own editor.
+
+## Open checks for step 3
+
+Exercise these sequences when moving the Linux host to the shared chain model. File names below are relative to `src-tauri/src/linux_audio/`.
+
+- **`device.rs`** If readiness reads the old `rate_period` just before `changed_rate` publishes a new rate, it can count three old periods and pin the new rate before its first callback.
+- **`test_chain.rs`** With A seated and B parked, dragging A after B sends engine index zero. The engine acknowledges the move, but B still returns after A.
+- **`mod.rs`** If the feed drains an applied move and rebuild acquires the ports lock first, the order survives while the reply sender is dropped. The generation check discards the acknowledgement and the UI reports failure.
+- **`test_chain.rs`** When reinstall after a rate change exceeds the latency budget, `returned` forgets the effect before `note_parked` can mark it. Its row disappears.
+- **`test_chain.rs`** After an engine failure leaves a parked row without JACK endpoints or ports, the remove command returns an engine error before reaching the parked-row removal path.
+- **`test_chain.rs`** A refused install can return its ID before the feed drains the refusal. If another install reuses that ID in the same slot, the stale event can clear the new reservation.
+- **`test_chain.rs` tests** The rebuild test calls `returned` on a fresh remove reservation, and the parking test calls `note_parked` directly with working ports for removal. Exercise the feed/rebuild race, refused reinstall and removal through IPC after engine loss.
