@@ -563,7 +563,7 @@ await probe(async ({ browser, open }) => {
       const stats = (window.__raf = { on: false, manual: false, stage: null, stageFrame: { seen: 0, n: 0, ms: 0, max: 0 }, frame: { seen: 0, n: 0, ms: 0, max: 0 } });
       const real = window.requestAnimationFrame.bind(window);
       const trampolines = new Map();
-      window.requestAnimationFrame = (cb) => {
+      const schedule = (cb) => {
         const s = cb.name === 'stageFrame' || cb.name === 'frame' ? stats[cb.name] : null;
         if (!s) return real(cb);
         if (cb.name === 'stageFrame') {
@@ -589,6 +589,8 @@ await probe(async ({ browser, open }) => {
         }
         return real(t);
       };
+      // Keep the rig's registration in its own heap-profile frame when V8 inlines stageFrame's callees.
+      window.requestAnimationFrame = new Proxy(schedule, {});
     });
     await p.addInitScript(scopeRig, { bin: BIN, sources: SCOPE_SOURCES });
   };
@@ -723,10 +725,10 @@ await probe(async ({ browser, open }) => {
     peaks: [wave(0, 0, 2, Math.floor((seconds * RATE) / PEAK_FRAMES))],
   });
   /** Lane 1 plays its 8-bar loop; lane 2 is a later take: armed for the boundary, or recording since it. */
-  const laterTake = async (recording, at) => {
-    await emit({ events: [transport(LOOP, true, 120), laneEvent(0, playing(LOOP)), ...empties(1, 2, 3, 4), { Selected: { frame: 0, lane: 1 } }, beatAt(at)], anchor: anchorAt(at), peaks: [wave(0, LOOP)] });
+  const laterTake = async (recording, at, anchor = anchorAt) => {
+    await emit({ events: [transport(LOOP, true, 120), laneEvent(0, playing(LOOP)), ...empties(1, 2, 3, 4), { Selected: { frame: 0, lane: 1 } }, beatAt(at)], anchor: anchor(at), peaks: [wave(0, LOOP)] });
     if (!recording) return emit({ events: [laneEvent(1, lane('Recording', { armed: true }))] });
-    return emit({ events: [laneEvent(1, lane('Recording'), LOOP)], anchor: anchorAt(LOOP + at), peaks: [wave(1, 0, 3, Math.floor(at / PEAK_FRAMES))] });
+    return emit({ events: [laneEvent(1, lane('Recording'), LOOP)], anchor: anchor(LOOP + at), peaks: [wave(1, 0, 3, Math.floor(at / PEAK_FRAMES))] });
   };
 
   // ── readers ───────────────────────────────────────────────────────────────────────────────────────
@@ -1525,13 +1527,11 @@ await probe(async ({ browser, open }) => {
     const TRICKLE = Math.round(2.05 * BAR);
     const TRICKLE_AT = LOOP + TRICKLE;
     await boot(page);
-    await laterTake(true, TRICKLE);
-    await emit({ anchor: parkedAt(TRICKLE_AT) });
+    await laterTake(true, TRICKLE, parkedAt);
     await settle(300);
     const trickle = await byHand({ heard0: TRICKLE_AT, plan: Array.from({ length: 84 }, (_, k) => (k % 18 === 0 ? LEAD : null)) });
     await boot(page);
-    await laterTake(true, TRICKLE);
-    await emit({ anchor: parkedAt(TRICKLE_AT) });
+    await laterTake(true, TRICKLE, parkedAt);
     await settle(300);
     const late = await byHand({
       heard0: TRICKLE_AT,
