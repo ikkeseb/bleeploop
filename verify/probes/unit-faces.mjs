@@ -362,6 +362,42 @@ await probe(async ({ open }) => {
         const cell = (x) => [...ctx.getImageData(Math.round(x * d), Math.round((YC + HALF - 6) * d), 1, 1).data];
         return { litL: upper.count, lobesL: upper.lobes, litR: lower.count, reachL, reachR, markerX, meter: cell(MX + 4), meterR: cell(MX + 16) };
       }, frac);
+    /** Wait on animation frames until RING MOD's upper carrier lights more than `min` pixels at `frac` of
+     * HALF, returning that same frame's count (plus the peak seen before `timeoutMs`) so the assertion reads
+     * the frame that satisfied the wait instead of racing a second read against the fake's decaying pluck. */
+    const waitRingLit = (frac = 0.55, min = 40, timeoutMs = 3000) =>
+      page.evaluate(
+        ({ frac, min, timeoutMs }) =>
+          new Promise((resolve) => {
+            let maxLit = 0;
+            const end = performance.now() + timeoutMs;
+            const tick = () => {
+              const cv = document.querySelector('.ring__canvas');
+              if (cv && cv.width > 0 && cv.clientWidth > 0) {
+                const d = cv.width / cv.clientWidth;
+                const W = cv.clientWidth;
+                const H = cv.clientHeight;
+                const narrow = H < 145;
+                const X0 = 26;
+                const X1 = W - 38 - 14;
+                const YC = narrow ? 58 : 78;
+                const HALF = narrow ? 28 : 42;
+                const row = cv.getContext('2d').getImageData(0, Math.round((YC - frac * HALF) * d), cv.width, 1).data;
+                let n = 0;
+                for (let x = X0 + 2; x < X1 - 2; x++) {
+                  const i = Math.round(x * d) * 4;
+                  if (row[i] > 170 && row[i + 3] > 60) n++;
+                }
+                if (n > maxLit) maxLit = n;
+                if (n > min) return resolve({ litL: n, maxLit });
+              }
+              if (performance.now() >= end) return resolve({ litL: 0, maxLit });
+              requestAnimationFrame(tick);
+            };
+            tick();
+          }),
+        { frac, min, timeoutMs },
+      );
 
     /** The REVERB's glass: the columns its body lights at `frac` of the way from the centre line to 0 dBFS
      * (the dB lines and the centre line stay under a sixth of full alpha, the body well over), L above the
@@ -2293,20 +2329,9 @@ await probe(async ({ open }) => {
             const { sendEngine } = await import('/src/platform/index.ts');
             sendEngine({ SetUnitParam: [id, 'ringFreq', 440] }, { SetUnitParam: [id, 'ringLevel', 0.5] });
           }, await unitOf('ring'));
-          // wait until the fake's timer lights the carrier brightly
-          await page.waitForFunction(() => {
-            const cv = document.querySelector('.ring__canvas');
-            if (!cv || cv.width === 0) return false;
-            const d = cv.width / cv.clientWidth;
-            const H = cv.clientHeight;
-            const YC = H < 145 ? 58 : 78;
-            const HALF = H < 145 ? 28 : 42;
-            const row = cv.getContext('2d').getImageData(0, Math.round((YC - 0.55 * HALF) * d), cv.width, 1).data;
-            let n = 0;
-            for (let x = 28; x < cv.clientWidth - 54; x++) if (row[Math.round(x * d) * 4] > 170 && row[Math.round(x * d) * 4 + 3] > 60) n++;
-            return n > 40;
-          }, { timeout: 3000 });
-          assert.ok((await ringGlass(0.55)).litL > 40, 'the carrier runs on the fake’s meters');
+          // wait until the fake's timer lights the carrier brightly, asserting on that same frame
+          const live = await waitRingLit(0.55, 40, 3000);
+          assert.ok(live.litL > 40, `the carrier runs on the fake’s meters (peak litL ${live.maxLit})`);
         } else if (kind === 'reverb') {
           // the default LEVEL, whatever an earlier check left; the fake's timer: a note and its tail light the glass
           await page.evaluate(async (id) => {
@@ -2327,15 +2352,8 @@ await probe(async ({ open }) => {
           assert.ok(tn.min >= 12 - 1e-6, `narrow smallest type ${tn.min.toFixed(2)} px (${tn.what})`);
           assert.deepEqual(tn.clipped, [], 'no legend clipped in narrow');
           await page.evaluate(() => document.activeElement?.blur());
-          await page.waitForFunction(() => {
-            const cv = document.querySelector('.ring__canvas');
-            if (!cv || cv.width === 0) return false;
-            const d = cv.width / cv.clientWidth;
-            const row = cv.getContext('2d').getImageData(0, Math.round((58 - 0.55 * 28) * d), cv.width, 1).data;
-            let n = 0;
-            for (let x = 28; x < cv.clientWidth - 54; x++) if (row[Math.round(x * d) * 4] > 170 && row[Math.round(x * d) * 4 + 3] > 60) n++;
-            return n > 40;
-          }, { timeout: 3000 });
+          const narrowLive = await waitRingLit(0.55, 40, 3000);
+          assert.ok(narrowLive.litL > 40, `narrow carrier lit before shot (peak litL ${narrowLive.maxLit})`);
           await shot('ring-narrow');
           await faceOf(kind).focus();
           await page.keyboard.press('Home');
