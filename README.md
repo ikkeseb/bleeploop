@@ -146,8 +146,9 @@ What it is not:
 - Not an amp sim: bring your own plugin.
 - Not a full MIDI host: notes, CC and pitch bend come in; no MIDI out, MIDI clock or SysEx.
 - Published installers target Windows. The experimental Linux desktop build runs the built-in
-  instruments and looper on JACK, including PipeWire's JACK implementation. External plugins and
-  hardware MIDI controllers still need the Windows build. The browser build is a silent test rig.
+  instruments and looper on JACK, including PipeWire's JACK implementation, and hosts CLAP and VST3
+  plugins in its slots. VST2 plugins and hardware MIDI controllers still need the Windows build. The
+  browser build is a silent test rig.
 
 ### Play on Linux from source
 
