@@ -33,7 +33,7 @@
 
  * Pure of DOM and Solid: a Node guard can import it (no timer starts at module load).
  */
-import type { ChainHost, PluginDescriptor, PluginParamDesc } from './host';
+import type { ChainCaps, ChainHost, PluginDescriptor, PluginParamDesc } from './host';
 import { FULL_CHAIN_CAPS, JACK_CHAIN_CAPS } from './host.ts'; // explicit .ts: Node guards import this file
 import {
   MAX_UNITS,
@@ -761,13 +761,20 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
     return t.state;
   }
 
+  /** Caps a probe assigned at run time (`chain.caps = …`, e.g. session-tones' host without tones). */
+  let capsSet: ChainCaps | undefined;
   const host: ChainHost = {
     get available() {
       return deps.forced();
     },
-    /** A probe standing in for the JACK chain profile sets `window.__lfChainCaps = 'jack'` before the app loads. */
+    /** A probe standing in for the JACK chain profile sets `window.__lfChainCaps = 'jack'` before the app loads;
+     * one that swaps caps mid-run assigns them (without the setter, that assignment was silently dropped). */
     get caps() {
+      if (capsSet) return capsSet;
       return (globalThis as { __lfChainCaps?: unknown }).__lfChainCaps === 'jack' ? JACK_CHAIN_CAPS : FULL_CHAIN_CAPS;
+    },
+    set caps(caps: ChainCaps) {
+      capsSet = caps;
     },
     async add(slot, unit, spec, at, toneToken) {
       fake.calls.push(['add', slot, unit, structuredClone(spec), at, ...(toneToken === undefined ? [] : [toneToken])]);
