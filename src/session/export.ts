@@ -1,7 +1,10 @@
 // src/session/export.ts
 // WAV-export coordinator: pulls a read-only snapshot of the committed looper tracks and saves ONE
-// .zip (per-track stereo WAVs + a stereo master mix + session.json, and each loaded plugin slot's tone,
-// `src/ui/state/slot-tones.ts`) through `platform.exports`. The master is the engine's: the same
+// .zip (per-track stereo WAVs + a stereo master mix + session.json, and the plugin tones,
+// `src/ui/state/slot-tones.ts`) through `platform.exports`. With the chain drawn, session.json carries the
+// rig (`docs/unit-contract.md` §8: each slot's input, volume and units in order) and the archive a tone per
+// plugin unit, plus the one-tone-per-slot `plugins` list today's import reads (`rig-archive.ts`); without
+// it, each loaded slot's one tone, named by `plugins`. The master is the engine's: the same
 // snapshot carries it, rendered offline by lf-engine from those loops and the engine's mix (no Web Audio
 // render remains); a dry mixdown stands in when that render fails (`buildExportBundle`).
 import { notifyError } from '../notify';
@@ -11,7 +14,8 @@ import type { SessionSource } from './session-source';
 import { encodeWav, mixStereo } from './wav';
 import { makeZip } from './zip';
 import { prepareStemArchive, exportBase, snapshotBars } from './stem-archive';
-import { slotLetter, takeSlotTones } from '../ui/state/slot-tones';
+import { addRigToArchive } from './rig-archive';
+import { slotLetter, takeChainRig, takeSlotTones } from '../ui/state/slot-tones';
 
 export interface BuildExportOptions {
   /** False for recovery snapshots: stems + session.json only; the snapshot never asks the engine for
@@ -95,14 +99,20 @@ export async function buildExportBundle(
       },
     });
   }
-  // Each loaded slot's tone, taken fresh (`slot-tones.ts`), as a tone file per slot, and
-  // session.json names the plugin it belongs to (`validateSessionPlugins` reads it back).
-  const plugins = (await takeSlotTones()).map(({ slot, plugin, bytes }) => {
-    const file = `${base}-tone-slot-${slotLetter(slot).toLowerCase()}.bin`;
-    entries.push({ name: file, data: bytes });
-    return { slot: slotLetter(slot), ...plugin, file };
-  });
-  if (plugins.length > 0) Object.assign(session, { plugins });
+  if (platform.chain.available) {
+    // The rig as it stands, each plugin unit's tone taken fresh (`slot-tones.ts` `takeChainRig`): `rig`, a
+    // tone entry per unit, and the `plugins` mirror (`rig-archive.ts`).
+    addRigToArchive({ entries, session }, base, await takeChainRig());
+  } else {
+    // Each loaded slot's tone, taken fresh (`slot-tones.ts`), as a tone file per slot, and
+    // session.json names the plugin it belongs to (`validateSessionPlugins` reads it back).
+    const plugins = (await takeSlotTones()).map(({ slot, plugin, bytes }) => {
+      const file = `${base}-tone-slot-${slotLetter(slot).toLowerCase()}.bin`;
+      entries.push({ name: file, data: bytes });
+      return { slot: slotLetter(slot), ...plugin, file };
+    });
+    if (plugins.length > 0) Object.assign(session, { plugins });
+  }
   entries.push({ name: `${base}-session.json`, data: new TextEncoder().encode(JSON.stringify(session, null, 2)) });
 
   return { zipBytes: makeZip(entries), base };

@@ -441,11 +441,15 @@ function onChainUnit<T>(unit: UnitId, op: () => Promise<T>): Promise<T> {
 }
 
 /** The JACK chain profile: Echo, Ring Mod and CLAP or VST3 effects with their editors and parameters, by
- * unit; no tones in the UI yet (session export and import), though the native commands answer. */
+ * unit; no tones in the UI yet (session export and import), though the native commands answer. An export's
+ * per-unit take waits for a Rust test of `chain_tone_take` on the JACK chain host (`src-tauri/src/linux_audio/chain_tests.rs`
+ * has none; the shared chain command tests run on Windows only); `verify/linux-app/chain-instances.mjs`
+ * calls the command on the real app. */
 const JACK_CHAIN_CAPS: ChainCaps = {
   editor: true,
   params: true,
   tones: false,
+  exportTones: false,
   sources: false,
   builtins: ['echo', 'ring'],
   pluginFormats: ['clap', 'vst3'],
@@ -459,7 +463,8 @@ const chainCaps = jackHost ? JACK_CHAIN_CAPS : FULL_CHAIN_CAPS;
 
 const noChainEditor = { openEditor: noChain, closeEditor: noChain, onEditorClosed: () => () => {} };
 const noChainParams = { listParams: noChain, setParameter: noChain, onParamChanged: () => () => {}, onParamsChanged: () => () => {} };
-const noChainTones = { reload: noChain, takeTone: noChain, importTone: noChain, forgetTone: noChain };
+const noChainTones = { reload: noChain, importTone: noChain, forgetTone: noChain };
+const noChainTake = { takeTone: noChain };
 
 /** The chain per slot over Tauri IPC (unit contract §2); a call `chainCaps` leaves out answers `noChain`. */
 const tauriChainHost: ChainHost = chainNative
@@ -550,6 +555,7 @@ const tauriChainHost: ChainHost = chainNative
       ...(chainCaps.editor ? {} : noChainEditor),
       ...(chainCaps.params ? {} : noChainParams),
       ...(chainCaps.tones ? {} : noChainTones),
+      ...(chainCaps.exportTones ? {} : noChainTake),
     }
   : {
       available: false,
@@ -560,6 +566,7 @@ const tauriChainHost: ChainHost = chainNative
       ...noChainEditor,
       ...noChainParams,
       ...noChainTones,
+      ...noChainTake,
     };
 
 const NO_RIG = 'The native rig record is off (enable lf.chainNative in DEV, or BLEEPLOOP_TEST_CHAIN=1 on JACK).';

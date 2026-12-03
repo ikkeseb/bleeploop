@@ -437,7 +437,7 @@ implement it for plugins (`host/clap_engine.rs`, `vst3_engine.rs`, `vst2_engine.
 
 ## 8. The session and stem format: version 3
 
-`src/session/stem-archive.ts`, `session-schema.ts`, `archive-read.ts`, `autosave.ts`; the engine's bytes in
+`src/session/stem-archive.ts`, `rig-archive.ts`, `session-schema.ts`, `archive-read.ts`, `autosave.ts`; the engine's bytes in
 `engine-wire.ts` (`SnapshotHeader`, `LoadHeader`) and `src-tauri/src/engine_io/session.rs`.
 
 - **`formatVersion: 3`, always** (no 4/4 session is written as v1 any more), so an older build refuses
@@ -452,6 +452,16 @@ implement it for plugins (`host/clap_engine.rs`, `vst3_engine.rs`, `vst2_engine.
   plugin unit's `state` names its tone entry, absent when the plugin kept none. GO LIVE is not stored. A
   reader skips a kind or a param it does not know and says so, so a later kind needs no version 4.
   Recovery writes the same archive without the master and may leave `rig` out.
+- **What an export writes with the chain drawn** (`src/session/rig-archive.ts`, fed by `slot-tones.ts`
+  `takeChainRig`): `rig` as below, each slot's units as the feed last reported them, `bypass` always, a
+  built-in's `params`, a plugin's identity and display name, and `noteTarget`, the slot the notes go to. A
+  unit `leaving` and a failed add (no seat) are left out; a parked unit stays, without a tone. Each seated
+  plugin unit's tone is taken fresh (`takeTone`, where `ChainCaps.exportTones`: not on the JACK profile
+  yet) into its own entry, `<base>-unit-<id>.tone`; a take that fails, or a unit the feed showed gone,
+  reloading or another plugin meanwhile, is left out with a toast and a log line. `plugins` mirrors, per
+  slot, the first plugin unit in chain order with a tone, its `file` that unit's entry (no bytes twice), so
+  an import that reads one tone per slot (v0.9.0, this build until the per-unit import lands) restores
+  that one; the per-unit import may retire it. `verify/guards/rig-archive.mjs` holds it.
 - **Tones on import** (`src/ui/state/slot-tones.ts`) go through `importTone`, parked under a token, in two
   passes: every v3 tone whose unit is seated with its identity takes it first; then each other tone takes
   the first unit of its identity in its slot, in chain order, that no tone took. A match goes through
