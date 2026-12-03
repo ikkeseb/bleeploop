@@ -338,8 +338,10 @@ below reads an old key through the resolver that reads it today, so a missing ke
   follows the same rule through its resolvers: v0.8.9 stored no OTT key, so it migrates only when bound; a
   dev profile's on, changed or bound OTT migrates even without its switch key. The upgrade puts only the
   OTT in a SYNTH-headed slot's `pending`, every migrating send in the others'; a source-headed slot (a
-  SYNTH, or a plugin that activates as one) gets the OTT alone, if it was on. `lf.inputSend.*` stays as it
-  is: in chain mode the legacy sends go off on every reset frame and nothing writes their keys.
+  SYNTH, or a plugin that activates as one) gets the OTT alone, when it was on or, off, holds a value moved
+  from the engine's default (kept off, its values as stored; an untouched off OTT is dropped).
+  `lf.inputSend.*` stays as it is: in chain mode the legacy sends go off on every reset frame and nothing
+  writes their keys.
 - **Rig recall:** `lf.rigRecall` becomes the native record (§1) by one handover: a chain-mode page where
   the rig host is available (native chains; in the browser build the DEV fake with `__lfRigFake`) listens for
   the restore's notice (`rig:notice`, which brings one raised after the open answered) and calls `rig.open()`

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use lf_engine::InputSendParam;
 use lf_rig::place::{anchor, find_match, head_role, placed};
 use lf_rig::{
     Disposition, HeadRole, InstallToken, Match, Place, PlateState, PlateView, PluginRecord, PluginRefView, RigView, Role, UnitBody, UnitId,
@@ -45,13 +46,38 @@ fn head_role_by_kind_applied_source_or_hold() {
     assert_eq!(head_role(&[p, fx(2, UnitKind::Synth)], &d, &[]), HeadRole::Known(Role::Source), "the next unit decides");
 }
 
+/// An OTT record as the page writes it, parsed through the record's JSON (D12), so a stored default
+/// compares as the engine's own.
+fn ott(id: UnitId, params: &str, bypass: bool) -> UnitRecord {
+    serde_json::from_str(&format!(r#"{{"id":{id},"kind":"ott","params":{params},"bypass":{bypass}}}"#)).expect("an OTT record")
+}
+
 #[test]
-fn a_source_takes_only_an_ott_that_is_on() {
-    let off = UnitRecord { bypass: Some(true), ..fx(1, UnitKind::Ott) };
+fn a_source_takes_an_ott_that_is_on_or_tuned() {
     let pending = [fx(2, UnitKind::Ott), fx(3, UnitKind::Ring), fx(4, UnitKind::Echo)];
     assert_eq!(placed(&pending, Role::Input), pending);
-    assert_eq!(placed(&pending, Role::Source), [fx(2, UnitKind::Ott)]);
-    assert!(placed(&[off], Role::Source).is_empty());
+    assert_eq!(placed(&pending, Role::Source), [fx(2, UnitKind::Ott)], "an OTT that is on, the other sends dropped");
+
+    // Off at the engine's defaults, written whole, as `{}` or with none listed: nothing to lose, dropped.
+    let defaults = r#"{"ottDepth":0.5,"ottTime":0.5,"ottUpward":1,"ottDownward":1}"#;
+    for off in [ott(1, defaults, true), ott(1, "{}", true), UnitRecord { bypass: Some(true), ..fx(1, UnitKind::Ott) }] {
+        assert!(placed(&[off.clone()], Role::Source).is_empty(), "{off:?}");
+    }
+    let engine = [InputSendParam::OttDepth, InputSendParam::OttTime, InputSendParam::OttUpward, InputSendParam::OttDownward].map(|p| p.range().2);
+    assert_eq!(engine, [0.5, 0.5, 1.0, 1.0], "the defaults above are the engine's");
+
+    // Off with any of its four values moved: kept, still off, its values as stored.
+    for tuned in [
+        r#"{"ottDepth":0.8}"#,
+        r#"{"ottDepth":0.5,"ottTime":0.5,"ottUpward":1,"ottDownward":0.25}"#,
+        r#"{"ottTime":0.75}"#,
+        r#"{"ottUpward":0}"#,
+    ] {
+        let off = ott(1, tuned, true);
+        let kept = placed(&[off.clone(), fx(3, UnitKind::Ring)], Role::Source);
+        assert_eq!(kept, [off.clone()], "{tuned}");
+        assert!(kept[0].bypassed(), "{tuned}: still off");
+    }
 }
 
 #[test]

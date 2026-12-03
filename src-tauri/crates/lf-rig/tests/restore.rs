@@ -478,7 +478,8 @@ fn c8_ott_on_placement_order() {
         record(slot(vec![fx(1, UnitKind::Synth)], vec![bypassed(fx(2, UnitKind::Ott)), fx(3, UnitKind::Ring)]), slot(vec![], sends)),
         MarkerRead::None,
     );
-    // Slot A: a SYNTH head takes only an OTT that is on, and this one is off: nothing placed, pending cleared.
+    // Slot A: a SYNTH head takes only an OTT that is on or tuned, and this one is off at its defaults: nothing
+    // placed, pending cleared.
     // Slot B: input-fed, every send in its order, at the chain's end.
     assert_eq!(rig.adds(), [1, 4, 5, 6, 7]);
     for id in [4, 5, 6, 7] {
@@ -497,7 +498,8 @@ fn c8_ott_on_placement_order() {
 }
 
 /// A SYNTH head's role is by kind, but its slot is placed only once its add answered: a head the host
-/// seats places its slot's `pending` (a source takes an OTT that is on, and drops one that is off), and
+/// seats places its slot's `pending` (a source takes an OTT that is on, or off with a param off its default,
+/// bypassed as stored), and
 /// a head the host holds (the JACK chain refuses a SYNTH) keeps `pending` whole for a later launch, an
 /// off, edited OTT too (unit contract §6).
 #[test]
@@ -518,9 +520,10 @@ fn c8_synth_head_places_once_seated_and_keeps_pending_when_held() {
     let mut rig = Rig::new();
     rig.open(rec, MarkerRead::None);
     assert!(rig.pos_add(1) < rig.pos(|a| *a == Action::Commit).expect("the placement"), "the head's add answers before its slot is placed");
-    assert_eq!(rig.adds(), [1], "a source drops an OTT that is off");
+    assert_eq!(rig.adds(), [1, 2], "a source keeps an off OTT whose knobs differ from the defaults");
+    assert_eq!(rig.add_of(2), (0, Place::End));
     assert!(rig.m.plan().pending[0].is_empty());
-    assert_eq!(rig.m.plan().units[0].iter().map(|u| u.id).collect::<Vec<_>>(), [1]);
+    assert_eq!(rig.m.plan().units[0].iter().map(|u| u.id).collect::<Vec<_>>(), [1, 2]);
     assert!(rig.done());
 }
 

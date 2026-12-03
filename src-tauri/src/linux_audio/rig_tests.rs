@@ -2177,9 +2177,10 @@ fn upgraded() -> RigRecord {
 /// placed only once its plugin head applied (its load held until then): the JACK chain seats all four
 /// (the OTT, the RING MOD, the ECHO and the REVERB, in that order, each as the upgrade wrote it), as the
 /// Windows chain does. Slot B's SYNTH head seats, so its
-/// slot's `pending` is placed by a source's rule (unit contract §6, as on Windows): only an OTT that is
-/// on goes in, and its OTT, switched off here (the fixture's is on, its depth edited), is dropped. A
-/// second import stores nothing.
+/// slot's `pending` is placed by a source's rule (unit contract §6, as on Windows): an OTT goes in when
+/// it is on or holds a value moved from its default, and its OTT, switched off here (the fixture's is on,
+/// its depth edited), goes in behind the SYNTH, still off, its depth as stored. A second import stores
+/// nothing.
 #[test]
 fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_applied() {
     let folder = Folder::new("u12");
@@ -2209,15 +2210,16 @@ fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_a
     assert_eq!(folder.read().slots[0].pending.len(), 4, "nothing placed before the head applied");
     gate.open();
     launch.run_until("the heads and the placed sends", |l| {
-        l.applied(0) == [1, 2, 3, 4, 5] && l.applied(1) == [6] && folder.read().slots[1].pending.is_empty()
+        l.applied(0) == [1, 2, 3, 4, 5] && l.applied(1) == [6, 7] && folder.read().slots[1].pending.is_empty()
     });
     let stored = folder.read();
     assert_eq!(folder.ids(0), [1, 2, 3, 4, 5], "placed at the chain's end, in the upgrade's order");
     assert!(stored.slots[0].pending.is_empty());
-    assert_eq!(folder.ids(1), [6], "the SYNTH head alone: the off OTT is not placed behind a source");
-    assert!(!stored.slots.iter().flat_map(|s| &s.units).any(|u| u.id == ott.id), "the off OTT is dropped");
-    assert_eq!(launch.plates(1), [6], "slot B builds its SYNTH alone");
+    assert_eq!(folder.ids(1), [6, 7], "the off, edited OTT is placed behind the source");
+    assert_eq!(stored.slots[1].units[1], ott, "the off OTT's record as the upgrade wrote it");
+    assert_eq!(launch.plates(1), [6, 7], "slot B builds its SYNTH and the OTT");
     assert!(launch.plate(6).is_some_and(|p| p.source), "a source head");
+    assert_eq!((launch.plate(7).map(|p| p.bypass), launch.model_param(7, OTT_DEPTH)), (Some(true), Some(0.7)), "the OTT seated off, its depth as stored");
     assert_eq!(launch.plate(3).map(|p| p.bypass), Some(true), "the RING MOD as the upgrade wrote it");
     assert_eq!(launch.model_param(4, ECHO_LEVEL), Some(0.5));
     assert_eq!((launch.plate(2).map(|p| p.bypass), launch.model_param(2, OTT_DEPTH)), (Some(false), Some(0.7)), "the OTT as the upgrade wrote it");
@@ -2232,8 +2234,33 @@ fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_a
     launch.run_until("the restore ends", |_| !folder.marker_file());
     launch.quit();
     assert_eq!(folder.ids(0), [1, 2, 3, 4, 5]);
-    assert_eq!(folder.ids(1), [6]);
+    assert_eq!(folder.ids(1), [6, 7]);
+    assert_eq!(folder.read().slots[1].units[1], ott, "the close writes the OTT off, its depth as stored");
     assert!(folder.read().slots[1].pending.is_empty(), "nothing left to place after the close");
+}
+
+/// U12 with slot B's OTT off at the engine's defaults, as the upgrade writes an untouched one: a
+/// source's rule drops it (nothing to lose, no clutter behind the SYNTH), and the record writes the
+/// SYNTH alone.
+#[test]
+fn u12_an_off_ott_at_its_defaults_in_a_synth_slots_pending_is_dropped() {
+    let folder = Folder::new("u12-ott-defaults");
+    let mut upgraded = upgraded();
+    let defaults = InputSendParam::ALL.into_iter().filter(|p| p.send() == lf_engine::InputSend::Ott).map(|p| (UnitParam::Send(p), p.range().2)).collect();
+    upgraded.slots[1].pending[0] = UnitRecord { id: 7, body: UnitBody::Builtin { kind: UnitKind::Ott, params: Some(defaults) }, bypass: Some(true) };
+    let UnitBody::Plugin(head) = &upgraded.slots[0].units[0].body else { panic!("the fixture's slot A head is a plugin") };
+    let amp = PluginRef { format: head.plugin.format.clone(), path: head.plugin.path.clone(), id: head.plugin.id.clone() };
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&amp, Some(true))]), FakeLoader::new(|_| FakePluginConfig::default()));
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Absent);
+    launch.rig.import(&launch.host, (&launch.doc, launch.epoch), &text(&upgraded)).expect("stored");
+    launch.run_until("both slots placed and applied", |l| {
+        l.applied(0) == [1, 2, 3, 4, 5] && l.applied(1) == [6] && folder.read().slots.iter().all(|s| s.pending.is_empty())
+    });
+    assert_eq!(launch.plates(1), [6], "slot B builds its SYNTH alone");
+    launch.later(SETTLE + Duration::from_millis(100));
+    launch.run_until("the restore ends", |_| !folder.marker_file());
+    launch.quit();
+    assert_eq!((folder.ids(0), folder.ids(1)), (vec![1, 2, 3, 4, 5], vec![6]), "the untouched off OTT is dropped");
 }
 
 /// U12 with the fixture's slot B as the upgrade writes it, its OTT on: a source's rule places it behind

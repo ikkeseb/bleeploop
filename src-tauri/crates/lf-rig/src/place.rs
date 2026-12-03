@@ -12,8 +12,10 @@
 //!   next unit decide; one `Held` (a built-in too) keeps `pending` for the next launch. A slot with no
 //!   record unit reads the first plate the player put in, and an empty chain is input-fed.
 //! - **What the role takes** from `pending`: an input-fed chain all of it, in its order (the OTT, RING
-//!   MOD, ECHO, REVERB, as the upgrade wrote it); a source-headed chain the OTT alone, and only when it
-//!   is on. One commit moves it to the units' end and clears `pending`, before any of its adds.
+//!   MOD, ECHO, REVERB, as the upgrade wrote it); a source-headed chain the OTT alone, when it is on or,
+//!   off, holds a value the player moved from the engine's default (it is kept off, its values as
+//!   stored; an untouched off OTT is dropped). One commit moves it to the units' end and clears
+//!   `pending`, before any of its adds.
 //! - **The anchor** of a record unit is the record units before it ([`Place::After`]), resolved by the
 //!   app under its slot lock to the nearest one present; a placed unit goes to the chain's end.
 //! - **A match** is an **applied** live plate of the unit's slot with its id, kind and plugin identity,
@@ -25,11 +27,11 @@
 
 use std::collections::BTreeMap;
 
-use lf_engine::{InstallToken, UnitId, UnitKind};
+use lf_engine::{InputSend, InstallToken, UnitId, UnitKind, UnitParam};
 
 use crate::add::Place;
 use crate::plan::Disposition;
-use crate::record::{UnitBody, UnitRecord};
+use crate::record::{Params, UnitBody, UnitRecord};
 use crate::view::{PlateState, PlateView, RigView};
 
 /// What a slot's chain is, for its `pending`.
@@ -93,16 +95,35 @@ fn plate_role(plate: &PlateView) -> HeadRole {
 }
 
 /// What `role` takes from a slot's `pending`, in its order: all of it for an input-fed chain; for a
-/// source-headed one the OTT alone, when it is on (its sends never reached a source's notes).
+/// source-headed one (its sends never reached a source's notes) the OTT alone, when it is on or, off,
+/// [`tuned`]: the owner's call, so a move loses no setting and an untouched off OTT adds no clutter.
 pub fn placed(pending: &[UnitRecord], role: Role) -> Vec<UnitRecord> {
     match role {
         Role::Input => pending.to_vec(),
         Role::Source => pending
             .iter()
-            .filter(|u| matches!(u.body, UnitBody::Builtin { kind: UnitKind::Ott, .. }) && !u.bypassed())
+            .filter(|u| match &u.body {
+                UnitBody::Builtin { kind: UnitKind::Ott, params } => !u.bypassed() || tuned(params.as_ref()),
+                _ => false,
+            })
             .cloned()
             .collect(),
     }
+}
+
+/// How far an OTT value may sit from the engine's default and still be it: a stored default reads back
+/// exact (D12), this only forgives a value that once passed through an f32.
+const AT_DEFAULT: f64 = 1e-6;
+
+/// Whether an OTT's params hold one of its four values away from the engine's default
+/// ([`lf_engine::InputSendParam::range`]); one it does not list is at the default.
+fn tuned(params: Option<&Params>) -> bool {
+    params.is_some_and(|params| {
+        params.iter().any(|&(param, value)| match param {
+            UnitParam::Send(p) if p.send() == InputSend::Ott => (value - p.range().2).abs() > AT_DEFAULT,
+            _ => false,
+        })
+    })
 }
 
 /// Where the record unit at `index` of its slot's `units` goes: after the record units before it that

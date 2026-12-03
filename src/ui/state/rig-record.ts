@@ -153,7 +153,7 @@ export function legacySlotVolume(legacy: LegacySlot, guitarFirst: boolean, legac
  * the instrument's index and every instrument's level, volume unity, or Off: no unit, volume the input
  * level (what a DEV chain already holds is native's to adopt, D12). `pending` takes each send that migrates,
  * in `SEND_ORDER`, its params as stored, bypassed when it was off; a SYNTH-headed slot only the OTT (native's
- * placement keeps it only if it was on). Ids come from
+ * placement keeps it when it was on, or off with a value moved from its default). Ids come from
  * `mint`, slot 0's units then its pending, then slot 1's.
  */
 export function upgradeRig(snap: LegacySnapshot, mint: () => UnitId): RigRecord {
