@@ -631,7 +631,7 @@ foreach ($run in 'first', 'second', 'missing-tone') {
         Copy-Item logs/native-rig-recall.log "$evidence/$run.native.log"
     }
     if ($run -ne 'missing-tone') {
-        $passed = Select-String -Quiet -Path "$evidence/$run.out" -Pattern '^=== rig-recall: PASS: 6 phases, last: clean:'
+        $passed = Select-String -Quiet -Path "$evidence/$run.out" -Pattern '^=== rig-recall: PASS: 7 phases, last: clean:'
         if ($code -ne 0 -or !$passed) { throw "Stopped at $run ($code)" }
     }
     if ($run -eq 'missing-tone') {
@@ -643,8 +643,8 @@ foreach ($run in 'first', 'second', 'missing-tone') {
 
 | Expected evidence | What it settles |
 |---|---|
-| Two exit-0 summaries beginning `=== rig-recall: PASS: 6 phases, last: clean:`. Each run names the intended ASIO driver at 128 frames. | Independent full runs on the card. |
-| `save` upgrades a legacy amp sim, pad, sends and learned binding. `check` restores the same IDs, levels and watched tone values, then the runner kills the settled app. | Upgrade and ordinary restart. |
+| Two exit-0 summaries beginning `=== rig-recall: PASS: 7 phases, last: clean:`. Each run names the intended ASIO driver at 128 frames. | Independent full runs on the card. |
+| `seed` writes the legacy profile in a launch of its own; `save`, a fresh launch as a real upgrade is, upgrades its amp sim, levels, pad, sends and learned binding. `check` restores the same IDs, levels and watched tone values, then the runner kills the settled app. | Upgrade and ordinary restart. |
 | `after-kill` reloads the WebView while the marker still names the last plugin. Each original ID has one native add across both pages. The marker clears while the app is running. The probe then removes ECHO. The runner observes the removal with the previous fader value on disk. The page moves the fader and immediately requests a window close. The native close reports the old and new values and the runner reads the final file. | Page reload and close persistence. |
 | `crash` holds slot A's restore load after its marker commit. The runner sees exactly that ID on disk, kills that process, then checks the surviving marker. `skip` reports one notice and the remaining rig. `after` restores it silently. The release profile's rig filenames and metadata match the pre-run inventory. | Recovery from a controlled hard kill and the next clean launch. |
 | The missing-tone run deletes slot A's saved unit tone after `save` and exits 1 in `check`, identifying the changed parameter for that unit. | The restart check detects a lost tone. |

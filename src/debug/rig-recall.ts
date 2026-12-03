@@ -1,7 +1,8 @@
 /**
- * WebView half of native:rig-recall, in its own DEV profile. Save first runs legacy mode to create
- * v0.8.9 keys and a real legacy amp tone. The next page imports the old rig, checks its IDs and
- * send placement, and adds a second hosted effect beside the pad. Subsequent launches test a
+ * WebView half of native:rig-recall, in its own DEV profile. Seed runs legacy mode to create v0.8.9
+ * keys and a real legacy amp tone, then closes: its unload sets the slot's gain in that process, which
+ * a real upgrade (a fresh launch) never holds. Save, a fresh launch, imports the old rig, checks its
+ * IDs, levels and send placement, and adds a second hosted effect beside the pad. Subsequent launches test a
  * restart, a settled kill, a WebView reload in the settle, immediate normal close, and recovery
  * after the runner kills a held restore. The runner independently reads the files between stages.
  * VITE_LF_PROBE_PLUGINS selects the amp and the extra effect (<name>:<format>,<name>:<format>).
@@ -36,6 +37,8 @@ import type { RigRecord } from '../ui/state/rig-record';
 import { chooseRigParamValue } from './rig-param-value';
 
 const FLAG = 'lf.chainNative';
+/** The seed launch's legacy tone candidates for the save launch (localStorage outlives the app). */
+const LEGACY_TONE = 'rig-probe.legacyTone';
 const BUFFER = 128;
 /** The marker's settle (`lf_rig::SETTLE`, 3 s) and the tone save's quiet (`tone::SAVE_QUIET`, 2 s) are past. */
 const SETTLED_MS = 5500;
@@ -462,9 +465,9 @@ async function seedLegacy(): Promise<void> {
   };
   for (const [key, value] of Object.entries(oldKeys)) localStorage.setItem(key, value);
   check(localStorage.getItem(`lf.pluginGain.0.${pluginDescriptorKey(amp)}`) === '0.8', 'legacy plugin gain was not stored');
-  sessionStorage.setItem('rig-probe.legacyTone', JSON.stringify(candidates));
+  localStorage.setItem(LEGACY_TONE, JSON.stringify(candidates));
   localStorage.setItem(FLAG, '1');
-  location.reload();
+  log(`seeded: legacy slot A ${amp.name} at 0.8, the pad and three sends; the save launch upgrades them`);
 }
 
 function requireHandover(status: RigAnswer['status'], importCount: number): void {
@@ -505,7 +508,7 @@ async function upgraded(): Promise<Expect> {
   // The chain's gains reach the feed after the units seat; wait as volume() does.
   await until('legacy levels on both faders', () => near(slotLevel(0) ?? NaN, 0.8) && slotLevel(1) === 1, 5)
     .catch(() => check(false, `legacy levels did not reach both faders: ${slotLevel(0)}/${slotLevel(1)}, want 0.8/1`));
-  const candidates = JSON.parse(sessionStorage.getItem('rig-probe.legacyTone') ?? '[]') as Probed[];
+  const candidates = JSON.parse(localStorage.getItem(LEGACY_TONE) ?? '[]') as Probed[];
   const ampParam = await surviving(head.id, candidates);
   for (const p of candidates) if (p.id !== ampParam.id) await platform.chain.setParameter(head.id, p.id, p.default);
   check(calls.length === 0 && shown.size === 0, `upgrade: unexpected calls or toasts: ${calls.join(', ')} ${toastText()}`);
@@ -581,10 +584,11 @@ export async function runRigRecall(): Promise<void> {
   const phase = import.meta.env.VITE_LF_PROBE_PHASE as string | undefined;
   try {
     if (localStorage.getItem(FLAG) !== '1') {
-      check(phase === 'save', `the profile lost ${FLAG} before phase ${phase}`);
+      check(phase === 'seed', `the profile lost ${FLAG} before phase ${phase}`);
       await seedLegacy();
       return;
     }
+    check(phase !== 'seed', `the seed launch found ${FLAG} already set: the profile was not reseeded`);
     check(platform.chain.available && platform.rig.available, 'chain mode is off in this page');
     if (phase === 'save') {
       log(`saved: ${JSON.stringify(await upgraded())}`);

@@ -114,6 +114,8 @@ const PROBES = {
     rig: true,
     failLine: /^FAIL/,
     phases: [
+      // Its own launch: the legacy page's unload sets a slot gain in its process, which the upgrade must not inherit.
+      { name: 'seed', end: /^(seeded: .*|FAIL.*)$/, pass: /^seeded: /, exit: 'os-close', recallLines: 0 },
       { name: 'save', end: /^(saved: .*|FAIL.*)$/, pass: /^saved: /, exit: 'os-close', recallLines: 0 },
       { name: 'check', end: /^(set: .*|FAIL.*)$/, pass: /^set: /, exit: 'crash', recallLines: 0 },
       { name: 'after-kill', end: /^(set: .*|FAIL.*)$/, pass: /^set: /, exit: 'os-close', recallLines: 0 },
@@ -568,6 +570,8 @@ for (const phase of phases) {
           throw Error(`red-proof invalid: expected the deleted tone's parameter mismatch; got ${result.line ?? result.reason}`);
         }
         console.log(`  red-proof confirmed: deleted unit-${target.id}.tone; restart detected the measured parameter mismatch`);
+      } else if (ok && phase.name === 'seed') {
+        console.log('  seed: legacy profile written; release rig files unchanged');
       } else if (ok) {
         const previous = handover && JSON.parse(handover);
         const expected = /^(saved|set): /.test(result.line) ? JSON.parse(result.line.replace(/^\w+: /, '')) : previous;
