@@ -77,7 +77,7 @@ function requireEpoch(): number {
 /** Present before the app loads in the Linux JACK shell. A browser on Linux still uses its own platform. */
 export const jackHost = '__LF_JACK__' in globalThis;
 
-/** Windows DEV opt-in, read once per page. JACK uses the marker its debug host injects. */
+/** Windows DEV opt-in, read once per page. JACK follows the marker its host injects in every build. */
 function readWindowsChain(): boolean {
   if (jackHost || !import.meta.env.DEV) return false;
   try {
@@ -88,7 +88,7 @@ function readWindowsChain(): boolean {
 }
 
 const windowsChain = readWindowsChain();
-const jackChainTest = import.meta.env.DEV && jackHost && '__LF_TEST_CHAIN__' in globalThis;
+const jackChainTest = jackHost && '__LF_TEST_CHAIN__' in globalThis;
 const chainNative = windowsChain || jackChainTest;
 
 const tauriPluginHost: PluginHost = {

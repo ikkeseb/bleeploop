@@ -213,7 +213,7 @@ check('the text: a plugin keeps its name inside plugin; an empty pending is not 
 
 // ── the boot's bindings decision per chain profile (seat decision on QUESTION 1) ─────────────────────
 // The real Tauri platform under the module hooks: once as the JACK chain profile (`__LF_JACK__` and
-// `__LF_TEST_CHAIN__`, a DEV build), once as Windows DEV with `lf.chainNative`. Its `chain.caps` is what
+// `__LF_TEST_CHAIN__`), once as Windows DEV with `lf.chainNative`. Its `chain.caps` is what
 // boot hands `legacyBound`; `known` stands in for `midi.ts` `bindingsKnown`, whose report JACK never sends
 // (`linux_audio/input.rs` sends only `held`). The JACK boot itself runs below.
 
@@ -242,6 +242,18 @@ delete globalThis.__LF_TEST_CHAIN__;
 globalThis.localStorage = { getItem: (key) => (key === 'lf.chainNative' ? '1' : null) };
 const windows = (await import('../../src/platform/host.tauri.ts?g=2')).tauriPlatform;
 delete globalThis.localStorage;
+// A bundled (release) page: DEV is false. JACK follows the marker its host injects in every build.
+globalThis.__importMetaEnv = { DEV: false };
+globalThis.__LF_JACK__ = true;
+globalThis.__LF_TEST_CHAIN__ = true;
+const jackRelease = (await import('../../src/platform/host.tauri.ts?g=11')).tauriPlatform;
+delete globalThis.__LF_TEST_CHAIN__;
+const jackPlayer = (await import('../../src/platform/host.tauri.ts?g=12')).tauriPlatform;
+delete globalThis.__LF_JACK__;
+globalThis.localStorage = { getItem: (key) => (key === 'lf.chainNative' ? '1' : null) };
+const windowsRelease = (await import('../../src/platform/host.tauri.ts?g=13')).tauriPlatform;
+delete globalThis.localStorage;
+globalThis.__importMetaEnv = { DEV: true };
 
 /** `legacyBound` on `caps` with a `known` that never answers: what it resolved to within one macrotask
  * (`'waiting'` if it still waits) and how often it asked for the report. */
@@ -280,6 +292,19 @@ await asyncCheck('JACK chain profile: the native rig record is on, over rig_open
   assert.equal(jack.rig.available, true, 'the rig follows the chain on JACK');
   assert.deepEqual(await jack.rig.open(), { status: 'absent', volumes: null, notice: null });
   assert.deepEqual(ipc.map(([c]) => c), ['rig_open']);
+});
+
+await asyncCheck('JACK release page: the injected marker alone selects the chain', () => {
+  assert.equal(jackRelease.chain.available, true, 'a bundled page ignores the native chain marker');
+  assert.equal(jackRelease.rig.available, true, 'the rig follows the chain');
+  assert.equal(jackRelease.pluginHost.available, false, 'legacy slots shown while native runs the chain');
+});
+
+await asyncCheck('release page controls: JACK without the marker, and Windows release, stay legacy', () => {
+  assert.equal(jackPlayer.chain.available, false, 'JACK without the marker has no chain');
+  assert.equal(jackPlayer.pluginHost.available, true, 'the player who never opts in keeps the plugin host');
+  assert.equal(windowsRelease.chain.available, false, 'Windows release ignores lf.chainNative');
+  assert.equal(windowsRelease.pluginHost.available, true);
 });
 
 await asyncCheck('JACK chain profile: legacyBound binds no send and asks for no bindings report', async () => {
