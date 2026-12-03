@@ -502,9 +502,9 @@ leaving the first launch running. The test then closes the first app.
 It clears `BLEEPLOOP_TEST_CHAIN`, so it tests the player who never opts in.
 
 The JACK chain runs in the AppImage with `BLEEPLOOP_TEST_CHAIN=1`. Without a page drive in a release build, its
-evidence is on disk: an empty profile's first chain launch writes `com.bleeploop.app/rig.json` (the release record;
-a debug build keeps `rig.dev.json`), and `rig.lock` is free after exit. A launch without the switch on that profile
-leaves `rig.json` byte-identical. The release log (`com.bleeploop.app/logs/bleeploop.log`) names neither mode: a clean
+evidence is on disk: an empty profile's first chain launch writes the release record, rig.json, in the
+`com.bleeploop.app` data folder (a debug build keeps rig.dev.json), and `rig.lock` is free after exit. A launch without the switch on that profile
+leaves rig.json byte-identical. The release log (`com.bleeploop.app/logs/bleeploop.log`) names neither mode: a clean
 rig open logs nothing.
 
 ```sh
