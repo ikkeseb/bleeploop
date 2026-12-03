@@ -333,7 +333,9 @@ async function sound(unit: UnitId): Promise<number> {
 // ── The launch ──────────────────────────────────────────────────────────────────────────────────────
 async function device(): Promise<void> {
   await until('the engine device', () => engineDevice() !== null, 90);
-  check(usingAsio(), 'ASIO is not in use: this probe runs on the ASIO driver');
+  // A reloaded page finds the engine still running, so the device reads at once; the page's ASIO
+  // status read lands a moment later. Wait for it rather than judge the first frame.
+  await until('ASIO in use', () => usingAsio(), 30).catch(() => check(false, 'ASIO is not in use: this probe runs on the ASIO driver'));
   await until('the plugin host', () => nativeHostReady(), 90);
   master.setVolume(0);
   master.setMuted(true);
@@ -499,7 +501,10 @@ async function upgraded(): Promise<Expect> {
   check(ring.kind === 'ring' && !ring.bypass && near(paramsOf(ring).ringFreq ?? NaN, 220) && near(paramsOf(ring).ringLevel ?? NaN, 0.3) &&
     echo.kind === 'echo' && !echo.bypass && paramsOf(echo).echoTime === 2 && near(paramsOf(echo).echoFeedback ?? NaN, 0.55) && near(paramsOf(echo).echoLevel ?? NaN, 0.35) &&
     reverb.kind === 'reverb' && reverb.bypass === true && near(paramsOf(reverb).reverbLevel ?? NaN, 0.5), 'migrated sends lost placement, parameters or pedal-only bypass');
-  check(near(a.volume, 0.8) && b.volume === 1 && near(slotLevel(0) ?? NaN, 0.8) && slotLevel(1) === 1, 'legacy levels did not reach both faders');
+  check(near(a.volume, 0.8) && b.volume === 1, `the import carried levels ${a.volume}/${b.volume}, want 0.8/1`);
+  // The chain's gains reach the feed after the units seat; wait as volume() does.
+  await until('legacy levels on both faders', () => near(slotLevel(0) ?? NaN, 0.8) && slotLevel(1) === 1, 5)
+    .catch(() => check(false, `legacy levels did not reach both faders: ${slotLevel(0)}/${slotLevel(1)}, want 0.8/1`));
   const candidates = JSON.parse(sessionStorage.getItem('rig-probe.legacyTone') ?? '[]') as Probed[];
   const ampParam = await surviving(head.id, candidates);
   for (const p of candidates) if (p.id !== ampParam.id) await platform.chain.setParameter(head.id, p.id, p.default);
