@@ -391,6 +391,10 @@ export interface ChainCaps {
   readonly pluginFormats: readonly PluginFormat[];
   /** Where `+` gets its plugins: the boot scan, or a scan when the picker first opens. */
   readonly pickerScan: 'boot' | 'onOpen';
+  /** Native MIDI keeps hardware pedal bindings and reports them (`bindings`), which the rig record's upgrade
+   * reads to keep a learned IN FX pedal's unit (unit contract §6, `rig-record.ts` `legacyBound`). Without
+   * (the JACK chain profile), no legacy send counts as bound and the upgrade waits for no report. */
+  readonly pedalBindings: boolean;
 }
 
 /** The full chain host: Windows native, the browser fake, and the inert host (which answers nothing anyway). */
@@ -402,6 +406,7 @@ export const FULL_CHAIN_CAPS: ChainCaps = {
   builtins: 'all',
   pluginFormats: ['clap', 'vst3', 'vst2'],
   pickerScan: 'boot',
+  pedalBindings: true,
 };
 
 /** Whether `caps` lets `+` offer the built-in `kind`. */
@@ -508,9 +513,9 @@ export function decodeRigAnswer(raw: unknown, call: 'open' | 'import'): RigAnswe
 
 /**
  * Chain mode's rig record, owned by the native host (`src-tauri/crates/lf-rig`): the page never writes it,
- * and hands over the legacy keys' upgrade once. Natively only in a DEV build with `lf.chainNative`
- * (the `rig_*` commands are DEV-only until chains reach players); otherwise every call rejects
- * (`available` false). A chain-mode page's boot is the one caller (`src/ui/state/rig-recall.ts` `openRig`).
+ * and hands over the legacy keys' upgrade once. Natively only where the chain is (a DEV build with
+ * `lf.chainNative`, or the JACK chain test; the `rig_*` commands are DEV-only until chains reach players);
+ * otherwise every call rejects (`available` false). A chain-mode page's boot is the one caller (`src/ui/state/rig-recall.ts` `openRig`).
  */
 export interface RigHost {
   readonly available: boolean;

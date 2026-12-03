@@ -450,6 +450,8 @@ const JACK_CHAIN_CAPS: ChainCaps = {
   builtins: ['echo', 'ring'],
   pluginFormats: ['clap', 'vst3'],
   pickerScan: 'onOpen',
+  // JACK has no hardware MIDI bindings (`importLegacy` above): no `bindings` report ever comes.
+  pedalBindings: false,
 };
 
 /** Keyed on the shell, not on the chain's availability: the UI draws the same chain controls either way. */
@@ -560,13 +562,14 @@ const tauriChainHost: ChainHost = chainNative
       ...noChainTones,
     };
 
-const NO_RIG = 'The native rig record is off (enable lf.chainNative in DEV).';
+const NO_RIG = 'The native rig record is off (enable lf.chainNative in DEV, or BLEEPLOOP_TEST_CHAIN=1 on JACK).';
 
 /**
- * Windows chain mode's rig record over Tauri IPC (`rig_open`, `rig_import`, `rig_seen`). The import
- * carries this document's epoch (`host_init`), so a replaced page's import is refused (`'stale'`).
+ * Chain mode's rig record over Tauri IPC (`rig_open`, `rig_import`, `rig_seen`), on Windows and on the JACK
+ * chain profile alike. The import carries this document's epoch (`host_init`), so a replaced page's import is
+ * refused (`'stale'`).
  */
-const tauriRig: RigHost = windowsChain
+const tauriRig: RigHost = chainNative
   ? {
       available: true,
       async open() {

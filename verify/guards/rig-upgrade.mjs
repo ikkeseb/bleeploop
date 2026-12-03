@@ -5,7 +5,9 @@
 // on, off, at its defaults or not, bound to a pedal or not, no bindings report at all; the OTT, which v0.8.9
 // never stored, only when on, changed or bound; a SYNTH-headed slot's pending), ids from an injected mint;
 // the text the import hands over; the fixture native shares (`verify/fixtures/rig-record.json`: a snapshot
-// and the record its upgrade makes, ids minted from 1). The record's rules from then on (its parse, the
+// and the record its upgrade makes, ids minted from 1); the boot's bindings decision (`legacyBound`) on the
+// real Tauri platform's chain profiles under the module hooks: JACK's rig on, and its upgrade binding no send
+// without waiting for a report; Windows waiting for its report as before. The record's rules from then on (its parse, the
 // placement of `pending`, the units from a report) are native's: `src-tauri/crates/lf-rig`'s tests.
 // What it cannot see: the keys' resolvers (`instrument.ts`, `engine-store.ts`, `midi.ts`), the handover's
 // order and answers: verify/probes/rig-recall.mjs's H cases and verify/probes/legacy-storage.mjs.
@@ -196,6 +198,97 @@ check('the text: a plugin keeps its name inside plugin; an empty pending is not 
   const text = JSON.parse(serializeRig(r));
   assert.deepEqual(text, { version: 1, slots: [r.slots[0], { volume: 1, units: [] }] });
   assert.equal(text.slots[0].units[0].plugin.name, 'Amp');
+});
+
+// ── the boot's bindings decision per chain profile (seat decision on QUESTION 1) ─────────────────────
+// The real Tauri platform under the module hooks: once as the JACK chain profile (`__LF_JACK__` and
+// `__LF_TEST_CHAIN__`, a DEV build), once as Windows DEV with `lf.chainNative`. Its `chain.caps` is what
+// `src/app/boot.ts` hands `legacyBound`; `known` stands in for `midi.ts` `bindingsKnown`, whose report JACK
+// never sends (`linux_audio/input.rs` sends only `held`). What it cannot see: that boot passes these caps
+// (one line), and the native record the import writes (verify/linux-app/'s rig probe).
+
+await import('../harness/hooks.ts');
+const { legacyBound } = await import('../../src/ui/state/rig-record.ts');
+const ipc = [];
+globalThis.window = {
+  __TAURI_INTERNALS__: {
+    transformCallback: () => 0,
+    unregisterCallback: () => {},
+    invoke(command, args) {
+      ipc.push(command);
+      if (command === 'rig_open') return Promise.resolve({ status: 'absent', volumes: null, notice: null });
+      return Promise.reject(new Error(`unexpected IPC ${command} ${JSON.stringify(args)}`));
+    },
+  },
+};
+globalThis.__importMetaEnv = { DEV: true };
+globalThis.__LF_JACK__ = true;
+globalThis.__LF_TEST_CHAIN__ = true;
+const jack = (await import('../../src/platform/host.tauri.ts?g=1')).tauriPlatform;
+delete globalThis.__LF_JACK__;
+delete globalThis.__LF_TEST_CHAIN__;
+globalThis.localStorage = { getItem: (key) => (key === 'lf.chainNative' ? '1' : null) };
+const windows = (await import('../../src/platform/host.tauri.ts?g=2')).tauriPlatform;
+delete globalThis.localStorage;
+
+/** `legacyBound` on `caps` with a `known` that never answers: what it resolved to within one macrotask
+ * (`'waiting'` if it still waits) and how often it asked for the report. */
+async function decide(caps) {
+  let asked = 0;
+  const known = () => {
+    asked++;
+    return new Promise(() => {});
+  };
+  const bound = await Promise.race([
+    Promise.resolve().then(() => legacyBound(caps, known)),
+    new Promise((resolve) => setTimeout(() => resolve('waiting'), 0)),
+  ]);
+  return { bound, asked };
+}
+/** A JACK v0.8.9 profile: both slots input-fed, ECHO on with a changed feedback (a built-in JACK seats),
+ * RING MOD untouched (off, at its defaults). */
+const jackSends = () => ({ ...quietSends(), echo: send('echo', true, { echoFeedback: 0.6 }) });
+const inputFed = () => [slot({ savedSource: 'off' }), slot({ savedSource: 'off' })];
+
+async function asyncCheck(name, fn) {
+  try {
+    await fn();
+    passed++;
+  } catch (e) {
+    failed++;
+    console.error(`FAIL: ${name}\n  ${e.message}`);
+  }
+}
+
+await asyncCheck('JACK chain profile: the native rig record is on, over rig_open', async () => {
+  assert.equal(jack.chain.available, true, 'the JACK chain test profile');
+  assert.equal(jack.rig.available, true, 'the rig follows the chain on JACK');
+  assert.deepEqual(await jack.rig.open(), { status: 'absent', volumes: null, notice: null });
+  assert.deepEqual(ipc, ['rig_open']);
+});
+
+await asyncCheck('JACK chain profile: no send counts as bound and the upgrade waits for no bindings report', async () => {
+  const { bound, asked } = await decide(jack.chain.caps);
+  assert.notEqual(bound, 'waiting', 'the JACK branch waits for a bindings report that never comes');
+  assert.equal(asked, 0, 'the JACK branch asks for a bindings report');
+  assert.deepEqual(bound, { ott: false, ring: false, echo: false, reverb: false });
+  const r = upgradeRig(snap({ sends: jackSends(), bound, slots: inputFed() }), counter());
+  const echo = { kind: 'echo', params: { echoTime: 1, echoFeedback: 0.6, echoLevel: 0.5 }, bypass: false };
+  assert.deepEqual(r.slots[0].pending, [{ id: 101, ...echo }], 'slot A: the active ECHO with its value, no RING MOD');
+  assert.deepEqual(r.slots[1].pending, [{ id: 102, ...echo }], 'slot B: the same');
+  assert.equal(JSON.parse(serializeRig(r)).slots.some((s) => s.pending.some((u) => u.kind === 'ring')), false, 'the untouched RING MOD is not in the text');
+});
+
+await asyncCheck('Windows chain mode keeps its path: it waits for the report, and none counts every send as bound', async () => {
+  assert.equal(windows.chain.available && windows.rig.available, true, 'Windows DEV with lf.chainNative');
+  const { bound, asked } = await decide(windows.chain.caps);
+  assert.equal([bound, asked].join(), 'waiting,1', 'Windows waits for its first bindings report');
+  const timedOut = await legacyBound(windows.chain.caps, () => Promise.resolve(null));
+  assert.deepEqual(timedOut, boundKinds(null));
+  const r = upgradeRig(snap({ sends: jackSends(), bound: timedOut, slots: inputFed() }), counter());
+  assert.deepEqual(r.slots[0].pending.map((u) => [u.kind, u.bypass]), [['ott', true], ['ring', true], ['echo', false], ['reverb', true]]);
+  const reported = await legacyBound(windows.chain.caps, () => Promise.resolve([{ binding: { action: 'inFxRing' } }]));
+  assert.deepEqual(reported, { ott: false, ring: true, echo: false, reverb: false });
 });
 
 console.log(`=== RESULT: ${passed}/${passed + failed} checks passed, ${failed} failed ===`);

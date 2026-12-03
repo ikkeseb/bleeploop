@@ -4,9 +4,9 @@
  * (`src-tauri/crates/lf-rig` holds the record's rules from then on). Pure: no Solid, no storage, no platform
  * values, explicit `.ts` imports, so `verify/guards/rig-upgrade.mjs` runs it in plain Node. The values the
  * upgrade reads come through the resolvers that read the old keys today (`instrument.ts` `legacyRigSnapshot`,
- * `engine-store.ts` `storedInputSends`, `midi.ts` `bindingsKnown`).
+ * `engine-store.ts` `storedInputSends`, `midi.ts` `bindingsKnown` through `legacyBound`).
  */
-import type { PluginRef, UnitEffectKindId, UnitId, UnitKindId, UnitParamId } from '../../platform'; // type-only: erased, so Node runs this file
+import type { ChainCaps, PluginRef, UnitEffectKindId, UnitId, UnitKindId, UnitParamId } from '../../platform'; // type-only: erased, so Node runs this file
 import { SYNTHS } from './instruments.ts';
 
 /** A slot's volume range (the lane faders' and the plugin output's): unity at 1. */
@@ -106,6 +106,20 @@ export function boundKinds(bindings: readonly { binding: { action: string } }[] 
     if (kind) bound[kind] = true;
   }
   return bound;
+}
+
+/**
+ * The upgrade's `bound` on the platform's chain profile, boot's one decision on it (`src/app/boot.ts`): where
+ * native MIDI reports pedal bindings (`caps.pedalBindings`), the kinds of the first report `known` waits for
+ * (`midi.ts` `bindingsKnown`), every kind when none came (`boundKinds`); where none can come (the JACK chain
+ * profile), no kind, at once, `known` never asked: a fresh profile starts with only the sends a player turned
+ * on or changed.
+ */
+export async function legacyBound(
+  caps: Pick<ChainCaps, 'pedalBindings'>,
+  known: () => Promise<Parameters<typeof boundKinds>[0]>,
+): Promise<Record<UnitEffectKindId, boolean>> {
+  return boundKinds(caps.pedalBindings ? await known() : []);
 }
 
 /** The order the old sends are placed in, after the chain's plugin (§6): the OTT (dev only), RING MOD,

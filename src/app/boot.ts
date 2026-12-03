@@ -8,7 +8,7 @@ import {
   showRigLevels,
 } from '../ui/state/instrument';
 import { importRig, openRig, recallRig, savedRigPaths, type SavedRig } from '../ui/state/rig-recall';
-import { boundKinds } from '../ui/state/rig-record';
+import { legacyBound } from '../ui/state/rig-record';
 import { bindingsKnown } from '../ui/state/midi';
 import { nativeHostReady, setNativeHostReady } from '../ui/state/instrument-slots';
 import { notifyError } from '../notify';
@@ -97,10 +97,12 @@ export function bootEngine(): () => void {
                 console.error('[app] rig plugin scan failed', e);
                 return full.then(() => availablePlugins());
               });
+        // Which old sends a learned pedal keeps: the first bindings report's, waited for only where native
+        // MIDI sends one (not on JACK: `caps.pedalBindings`).
         const legacy = async (found: readonly PluginDescriptor[], saved: SavedRig) => ({
           ...legacyRigSnapshot(found, saved),
           sends: storedInputSends(),
-          bound: boundKinds(await bindingsKnown()),
+          bound: await legacyBound(platform.chain.caps, bindingsKnown),
         });
         const ready = () => engineDevice() !== null && (!host || nativeHostReady());
         const handedOver = importRig(opened, { levels: showRigLevels, scan, snapshot: legacy, mint: mintUnitId, ready });
