@@ -142,7 +142,7 @@ It sets `BLEEPLOOP_TEST_CHAIN=1` for the debug process serving the development f
 This mode appends `.chain-test` to the app identifier, so native data, WebView storage and
 autosave have their own directory even on a manual launch. A build with the frontend
 bundled keeps its ordinary profile and plugin slots, including `tauri build --debug`.
-The test picker offers ECHO, RING MOD, SYNTH and scanned CLAP/VST3 plugins, not REVERB, OTT or VST2. This mode changes the two effects' parameters, drags ECHO across RING MOD and
+The test picker offers every built-in and scanned CLAP/VST3 plugins, not VST2. This mode changes the two effects' parameters, drags ECHO across RING MOD and
 bypasses each effect. It checks the reported order against the visible plates and
 records both channels of the sink monitor. At 120 BPM, a sixteenth-note echo arrives
 125 ms later, half a 1500 Hz carrier cycle out of phase after 187 full cycles.

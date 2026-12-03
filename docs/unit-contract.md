@@ -357,10 +357,10 @@ below reads an old key through the resolver that reads it today, so a missing ke
   before it that the chain holds then (else at the head, behind a source). A unit the chain already holds
   (same slot, id, kind and plugin, applied) is not added twice; the restore never replaces a source the
   player put in, and a forgotten unit's tone files go only while no unit holds its id.
-- **The JACK exception:** the JACK chain profile seats what Windows seats but REVERB, OTT and VST2
+- **The JACK exception:** the JACK chain profile seats what Windows seats but a VST2
   (`src-tauri/src/linux_audio/chain_mode.rs` `Guarded::seats`, one arm per kind). The player's add of one
-  of those is refused before anything is built; a record unit of one is held at its place and keeps its
-  record entry and its tone (`src-tauri/src/linux_audio/rig_host.rs`). What it seats takes Windows' rules:
+  is refused before anything is built; a record unit of one is held at its place and keeps its record
+  entry and its tone (`src-tauri/src/linux_audio/rig_host.rs`). What it seats takes Windows' rules:
   a source heads its slot, and an effect that comes back a source behind another seat parks on `Placement`.
 - **Tones:** a migrated plugin unit's first load starts from its slot and plugin's v0.8.9 file (§1).
 - **Slot volume:** a plugin slot takes `savedPluginLevel` (`lf.pluginGain.*`, else 0.9 for a scanned
