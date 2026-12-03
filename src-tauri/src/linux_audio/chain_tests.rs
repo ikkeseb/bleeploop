@@ -19,14 +19,14 @@ use lf_engine::{
 use tauri::ipc::Channel;
 
 use super::chain::{GateStatus, PlateState, Plate, PluginRef, UnitSpec, WireParams};
-use super::chain_cmds::{Added, Chains};
+use super::chain_cmds::{Added, Chains, Reloaded};
 use super::ends::FeedDrain;
 use super::plugins::EngineSlot;
 use super::unit_host::{self, Admit, BuiltinFactory, OpState, Params, Terms, Unit, UnitHost};
 use super::wire::{InputItem, WireCommand};
 use super::{lock, Core, DeviceEvent, EngineHost};
 use crate::host::engine_slot::{EventSink, PluginFormat};
-use crate::host::tone::ToneBinding;
+use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit, FakePluginConfig};
 use crate::host::unit_owner::{Answer, UnitOwner};
 use crate::host::PluginHostState;
@@ -629,12 +629,13 @@ fn shutdown_with_a_retained_engine_and_a_held_unload_joins_every_owner() {
     assert_eq!(released.load(SeqCst), 2, "each owner released its plugin");
 }
 
-/// A fault's retirement reads the old engine's unapplied unit commands right after the handoff, before
-/// it takes `settings` and `ends` (`Core::retire_engine`); Windows reads them under both. A feed tick or
-/// a send that wins `settings` in between would lose a command it let into the old ring. None can: the
-/// handoff has already settled every plate out of the engine (none `Seated`) and every kind that has a
-/// plate reseating, so the gate lets nothing go and a unit command is held. Staged here in that window,
-/// with the test holding `settings` while the fault runs, then the held commands reach the next engine.
+/// Between a fault's handoff and its retirement taking `settings` and `ends` (`Core::retire_engine`), a
+/// feed tick or a send may win `settings`. The handoff has already settled every plate out of the engine
+/// (none `Seated`) and every kind that has a plate reseating, so the gate holds every unit command there
+/// (a kind toggle with nothing of its kind reseating does go into the old ring, which the retirement
+/// reads after it: `kind_toggle_sent_while_a_fault_retires_the_engine_reaches_the_next_one`). Staged
+/// here in that window, with the test holding `settings` while the fault runs, then the held commands
+/// reach the next engine.
 #[test]
 fn fault_window_before_the_ends_go_lets_no_unit_command_into_the_old_ring() {
     let (mut rig, hold, exited) = a_seated_b_reseating();
@@ -714,21 +715,133 @@ fn reopen_after_a_failed_eviction_restamps_only_the_units_that_came_back() {
 }
 
 /// The JACK chain seats effects only, and a scanned "audio effect" can still activate as a source (no
-/// audio input): the guard refuses it once its role is known, and no plate stays. An effect passes.
+/// audio input): the host refuses it at its first submit, so the engine never seats it, the add answers
+/// why, and no plate stays. An effect passes.
 #[test]
 fn plugin_that_activates_as_a_source_is_refused_and_leaves_no_plate() {
     let rig = Rig::new();
     let exited = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
     let doc = (&rig.doc, rig.epoch);
+    rig.tick();
     let added = rig.add(10, 0, FakePluginConfig { source: true, ..exits(&exited[0]) });
-    let refused = super::mode::effects_only(&rig.chains, &rig.host, doc, 10, added);
-    assert!(refused.as_ref().is_err_and(|e| e.contains("instrument")), "refused as a source: {refused:?}");
+    assert_eq!(added, Err(unit_host::SOURCE_REFUSED.to_string()), "refused at its submit");
+    let events = lock(&rig.host.core.ends).as_ref().map_or(0, |e| e.events.slots());
+    assert_eq!(events, 0, "the engine answered no install: none reached it");
+    let refused = super::mode::drop_refused_source(&rig.chains, &rig.host, doc, 10, added);
+    assert_eq!(refused, Err(unit_host::SOURCE_REFUSED.to_string()));
     assert!(rig.plates().is_empty(), "no plate stays");
+    rig.service();
     assert!(rig.seat_ids().is_empty(), "no seat stays");
     wait_for("the source's owner ends", || exited[0].load(SeqCst));
 
     let added = rig.add(20, 0, exits(&exited[1]));
-    assert_eq!(super::mode::effects_only(&rig.chains, &rig.host, doc, 20, added), Ok(Added::Seated));
+    assert_eq!(super::mode::drop_refused_source(&rig.chains, &rig.host, doc, 20, added), Ok(Added::Seated));
     assert_eq!(rig.plates(), [20]);
     finish(rig, &exited[1..]);
+}
+
+/// An effect the JACK chain seated that re-activates as a source at a rebuild (a rate change) never
+/// reaches the next engine, not even for a block: the host refuses it at its submit, and it leaves with
+/// its plate and its owner, as an add refused as a source leaves none. The effect behind it reseats.
+#[test]
+fn effect_that_reactivates_as_a_source_at_a_rebuild_never_reaches_the_next_engine() {
+    let rig = Rig::new();
+    let exited = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
+    let turns = FakePluginConfig { source_after_reactivate: Some(true), ..exits(&exited[0]) };
+    assert_eq!(rig.add(10, 0, turns), Ok(Added::Seated));
+    assert_eq!(rig.add(20, 1, exits(&exited[1])), Ok(Added::Seated));
+    assert_eq!(rig.seat_ids(), [10, 20]);
+    rig.engine_at(OTHER);
+    // Every idle pass applies what the ports hold: a source submitted even once would show here.
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        rig.service();
+        rig.tick();
+        assert!(!rig.seat_ids().contains(&10), "the source never seats: engine {:?}, plates {:?}", rig.seats(), rig.plates());
+        if rig.seated(20) && exited[0].load(SeqCst) && rig.plates() == [20] {
+            break;
+        }
+        assert!(Instant::now() < deadline, "timed out: plates {:?}, engine {:?}", rig.plates(), rig.seats());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(rig.seat_ids(), [20]);
+    finish(rig, &exited[1..]);
+}
+
+/// A kind toggle sent while a fault retires the engine, after the handoff and before the retirement takes
+/// `settings` and `ends`, with the gate empty and no plate of its kind reseating: the gate lets it into the
+/// old ring (nothing of its kind to wait for). The retirement reads that ring under both locks, as the
+/// Windows host and the JACK rebuild do, so the toggle goes to the gate in send order and on to the next
+/// engine (invariant 2), never lost with the old one. Sent through the real path (`EngineHost::send`).
+#[test]
+fn kind_toggle_sent_while_a_fault_retires_the_engine_reaches_the_next_one() {
+    let rig = Rig::new();
+    let exited = Arc::new(AtomicBool::new(false));
+    assert_eq!(rig.add(10, 0, exits(&exited)), Ok(Added::Seated));
+    let toggle = TimedCommand { frame: None, command: Command::Action(Action::Toggle(Toggle::Units(UnitKind::Echo))) };
+    let seen = Arc::new(Mutex::new(None));
+    {
+        let (host, seen) = (rig.host.clone(), seen.clone());
+        *lock(&rig.host.core.before_retire_locks) = Some(Box::new(move || {
+            let quiet = {
+                let state = lock(&host.core.state);
+                state.gate.is_empty() && !state.model.kind_reseating(UnitKind::Echo) && state.model.kind_reseating(UnitKind::Plugin)
+            };
+            let pushed = || lock(&host.core.ends).as_ref().map(|e| e.pushed);
+            let before = pushed();
+            let sent = host.send(toggle);
+            *lock(&seen) = Some((quiet, sent, before, pushed()));
+        }));
+    }
+    rig.fault();
+    let (quiet, sent, before, after) = lock(&seen).take().expect("the retirement ran the hook");
+    assert!(quiet, "the gate is empty, no echo reseats, the plugin does");
+    assert_eq!(sent, Ok(()));
+    assert_eq!(after, before.map(|n| n + 1), "the gate let the toggle into the old ring");
+    assert!(lock(&rig.host.core.run).idle.is_none());
+    assert!(lock(&rig.host.core.state).gate.holds_kind_toggle(), "the retirement kept the toggle for the next engine");
+    rig.engine_at(RATE);
+    rig.until("the plugin reseats and the toggle goes", |r| r.seated(10) && lock(&r.host.core.state).gate.is_empty());
+    rig.shutdown();
+    assert!(exited.load(SeqCst));
+}
+
+/// A reload whose fresh instance activates as a source is refused at that instance's submit: nothing
+/// reaches the engine, the reload fails, and the old effect stays seated with its plate (a failed
+/// reload's contract, `Reloaded::Failed`).
+#[test]
+fn reload_whose_fresh_instance_activates_as_a_source_fails_and_keeps_the_effect() {
+    let rig = Rig::new();
+    let dir = std::env::temp_dir().join(format!("bleeploop-jack-reload-source-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = ToneStore::new(dir.clone());
+    let doc = (&rig.doc, rig.epoch);
+    let exited = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
+    let opener = |cfg: FakePluginConfig| {
+        move |_: PluginFormat, _: &PluginRef, host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
+            spawn_fake_unit(host, sink, tone, cfg.clone())
+        }
+    };
+    let spec = plugin_spec(10);
+    let plugin = spec.plugin.clone().expect("a plugin spec");
+    let added = rig.chains.add(&rig.host, doc, &rig.slots, Some(&store), 0, 10, spec, 0, None, Arc::new(|_| {}), &opener(exits(&exited[0])));
+    assert_eq!(added, Ok(Added::Seated));
+    let rev = lock(&rig.host.core.state).model.snapshot().rev;
+    rig.host.chain_told(rev, 1);
+    let bytes = encode_tone(&Tone { identity: plugin.clone(), name: "FakePlugin".into(), state: b"fresh".to_vec() });
+    let imported = rig.chains.tone_import(&rig.host, doc, Some(&store), 0, &bytes, &plugin, Some(10)).expect("the tone imports");
+    let token = imported.token.expect("a token for the seated unit");
+    rig.tick();
+
+    let fresh = opener(FakePluginConfig { source: true, ..exits(&exited[1]) });
+    let reloaded = rig.chains.reload(&rig.host, doc, Some(&store), 10, plugin, 1, token, Arc::new(|_| {}), &fresh);
+    assert_eq!(reloaded, Ok(Reloaded::Failed));
+    let events = lock(&rig.host.core.ends).as_ref().map_or(0, |e| e.events.slots());
+    assert_eq!(events, 0, "the engine answered no install: the fresh instance never reached it");
+    wait_for("the fresh instance's owner ends", || exited[1].load(SeqCst));
+    rig.until("the old effect stays seated", |r| r.seated(10));
+    assert_eq!(rig.plates(), [10]);
+    assert_eq!(rig.seat_ids(), [10]);
+    finish(rig, &exited[..1]);
+    let _ = std::fs::remove_dir_all(&dir);
 }

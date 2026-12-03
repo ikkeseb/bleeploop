@@ -34,7 +34,7 @@ use super::engine_slot::{
 use super::{
     owner_request_5s, publish_param_ids, take_uncancelled, OwnerRequest, ParamEvent, ParamIds, EVENT_RING_CAP,
 };
-use crate::engine_io::unit_host::{Activated, Back, Op, OpState, SubmitError, Terms, UnitHost};
+use crate::engine_io::unit_host::{Activated, Back, Op, OpState, SubmitError, Terms, UnitHost, SOURCE_REFUSED};
 
 /// Bound for a stopping owner to collect a unit box already on its way back from the engine before
 /// declaring it abandoned (matches production `REMOVE_TIMEOUT`).
@@ -512,9 +512,9 @@ fn submit_owed<P: OwnedPlugin>(
         }
         Err((returned, SubmitError::Refused(why))) => {
             // The host answered for the engine (an effect that came back a source behind another
-            // seat): as `Back::Refused`.
+            // seat): as `Back::Refused`. A host that seats no source answers why in its own words.
             let returned = own(returned);
-            let msg = refusal_reason(why);
+            let msg = if host.seats_sources() { refusal_reason(why) } else { SOURCE_REFUSED.to_string() };
             if !ever_seated {
                 return Some(Exit::FailedBeforeSeat { unit: Some(returned), why: msg, class: FailClass::Seat });
             }

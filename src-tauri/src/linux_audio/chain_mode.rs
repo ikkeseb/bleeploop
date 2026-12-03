@@ -4,8 +4,9 @@
 //! (`engine_io/mode.rs`). The legacy slots keep their own table (`plugins::Slots`).
 //!
 //! The JACK chain profile seats less than the Windows chain: ECHO and RING MOD among the built-ins, and
-//! CLAP or VST3 audio effects the scan knows. [`Guarded`] refuses the rest before `Chains` builds anything,
-//! and removes a plugin that activated as a source after all ([`effects_only`]).
+//! CLAP or VST3 audio effects the scan knows. [`Guarded`] refuses the rest before `Chains` builds anything;
+//! a plugin that activates as a source after all never enters the engine (the host's policy,
+//! `unit_host::HostState::effects_only`), and its refused add leaves no plate ([`drop_refused_source`]).
 
 use std::ops::Deref;
 use std::path::PathBuf;
@@ -21,6 +22,7 @@ use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::ToneStore;
 use crate::host::unit_owner::LoadFail;
 use crate::host::PluginHostState;
+use super::unit_host::SOURCE_REFUSED;
 
 static APP: OnceLock<EngineApp> = OnceLock::new();
 
@@ -117,10 +119,11 @@ impl Guarded {
             _ => return Err("the JACK chain supports ECHO, RING MOD and external effects".into()),
         }
         let added = self.chains.add(host, doc, slots, tones, slot, unit, spec, at, tone_token, sink, open);
-        effects_only(&self.chains, host, doc, unit, added)
+        drop_refused_source(&self.chains, host, doc, unit, added)
     }
 
-    /// [`Chains::reload`] for a plugin the JACK profile seats.
+    /// [`Chains::reload`] for a plugin the JACK profile seats. A fresh instance that activates as a source
+    /// is refused at its submit, so the reload fails and the old instance stays.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn reload<E: Into<LoadFail>>(
         &self,
@@ -135,8 +138,7 @@ impl Guarded {
         open: Open<'_, E>,
     ) -> Result<Reloaded, String> {
         self.check_plugin(&plugin)?;
-        let reloaded = self.chains.reload(host, doc, tones, unit, plugin, since, tone_token, sink, open);
-        effects_only(&self.chains, host, doc, unit, reloaded)
+        self.chains.reload(host, doc, tones, unit, plugin, since, tone_token, sink, open)
     }
 
     /// A CLAP or VST3 audio effect, as the scan reads the bundle at `plugin.path` now (from its cache
@@ -156,26 +158,17 @@ impl Guarded {
     }
 }
 
-/// What the JACK chain answers a plugin that activated as a source.
-const SOURCE_REFUSED: &str = "the plugin activates as an instrument (no audio input); the JACK chain seats effects only";
-
-/// `chains`' answer to an add or a reload of `unit`, refused when the plugin activated as a source: the
-/// scan's effect tag ([`Guarded::check_plugin`]) is the bundle's word, while the owner seats by the
-/// activated processor's audio inputs (a CLAP tagged `audio-effect` with none comes up a source). The
-/// role is known only once the owner has activated and submitted it, so the unit is removed again
-/// (its plate and its owner go with it) and the add answers why.
-pub(super) fn effects_only<T>(chains: &Chains, host: &EngineHost, doc: (&PluginHostState, u32), unit: UnitId, answer: Result<T, String>) -> Result<T, String> {
-    let answer = answer?;
-    let source = {
-        let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.model.find_plate(unit).is_some_and(|(_, p)| p.source || p.reload_activated.as_ref().is_some_and(|a| a.source))
-    };
-    if !source {
-        return Ok(answer);
-    }
-    log::warn!("[plugin_host] unit {unit}: {SOURCE_REFUSED}");
-    match chains.remove(host, doc, unit) {
-        Ok(()) => Err(SOURCE_REFUSED.into()),
-        Err(why) => Err(format!("{SOURCE_REFUSED}, and its removal failed: {why}")),
+/// `chains`' answer to an add of `unit`, with the plate of one refused as a source removed too: the scan's
+/// effect tag ([`Guarded::check_plugin`]) is the bundle's word, while the owner seats by the activated
+/// processor's audio inputs (a CLAP tagged `audio-effect` with none comes up a source), so the host refuses
+/// it at its first submit (`UnitHost::submit`), before any sound, and the add fails with its plate
+/// reading why. The add answers that reason, and leaves nothing behind.
+pub(super) fn drop_refused_source<T>(chains: &Chains, host: &EngineHost, doc: (&PluginHostState, u32), unit: UnitId, answer: Result<T, String>) -> Result<T, String> {
+    match answer {
+        Err(why) if why == SOURCE_REFUSED => match chains.remove(host, doc, unit) {
+            Ok(()) => Err(why),
+            Err(removal) => Err(format!("{why}, and its removal failed: {removal}")),
+        },
+        answer => answer,
     }
 }

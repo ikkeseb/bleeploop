@@ -127,7 +127,8 @@ pub enum SubmitError {
     PortFull,
     /// A reload candidate took over, or this reload candidate was cancelled: send nothing and only receive.
     Superseded,
-    /// A newer source already seats at the slot's head after a rebuild: retire the unit's tone and tear
+    /// A newer source already seats at the slot's head after a rebuild, or a host that seats no source
+    /// refused this one after a rebuild took its seat: its plate is gone; retire the unit's tone and tear
     /// down.
     Replaced,
     /// A newer source's install is queued after a rebuild and the engine has not answered it yet (it can
@@ -137,7 +138,8 @@ pub enum SubmitError {
     /// The host answers what the engine would have, had a rebuild not emptied it: an effect that sat
     /// behind another seat, or behind a newer source now seated, and came back a source is refused its
     /// place (`SeatRefusal::Placement`, `docs/unit-contract.md` §3). The owner parks, as on
-    /// [`Back::Refused`].
+    /// [`Back::Refused`]. On a host that seats no source ([`HostState::seats_sources`]) it is that
+    /// refusal of a source ([`SOURCE_REFUSED`]).
     Refused(SeatRefusal),
     /// A host add's unit (the rig's restore, [`EngineHost::host_unit`]) came out a source while the slot
     /// has one (one the player put in: at its head, or holding the role while its seat is out of this
@@ -1185,7 +1187,15 @@ pub(crate) struct HostState {
     pub(crate) model: Model,
     pub(crate) gate: Gate,
     pub(crate) gate_deadline: Duration,
+    /// Whether a source may enter the engine: on by default (a Windows chain seats an instrument at its
+    /// head); the JACK chain profile seats effects only and turns it off ([`HostState::effects_only`]),
+    /// so [`UnitHost::submit`] refuses a source on every path ([`SOURCE_REFUSED`]).
+    pub(crate) seats_sources: bool,
 }
+
+/// Why a host that seats no source ([`HostState::effects_only`]) refused a unit.
+pub(crate) const SOURCE_REFUSED: &str =
+    "the plugin activates as an instrument (no audio input); the JACK chain seats effects only";
 
 impl HostState {
     pub(crate) fn new() -> HostState {
@@ -1194,7 +1204,14 @@ impl HostState {
             model: Model::new(),
             gate: Gate::new(),
             gate_deadline: GATE_DEADLINE,
+            seats_sources: true,
         }
+    }
+
+    /// A host that never submits a source to its engine (the JACK chain profile).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn effects_only() -> HostState {
+        HostState { seats_sources: false, ..HostState::new() }
     }
 
     pub(crate) fn poll(&self, op: Op) -> OpState {
@@ -1712,6 +1729,23 @@ impl UnitHost {
         let was_effect = plate.seated_source == Some(false);
         let applied = plate.applied;
 
+        if is_source && !state.seats_sources {
+            // A host that seats no source refuses one here, where every path into the engine passes (an
+            // add, a reload candidate, a re-activation after a rebuild or a plugin's restart), so none
+            // sounds even for a block. A unit whose seat a rebuild took leaves with its plate, as a
+            // replaced source does: its owner retires it. One never seated fails its add or reload
+            // (`Refused`: the old instance of a reload stays), and a withdrawn seat in this engine parks.
+            if !is_reload && applied && !seated_in_engine {
+                log::warn!("[engine_io] slot {} unit {}: {SOURCE_REFUSED}; removed", self.slot, self.id);
+                if let Some(row) = state.table.row_mut(self.install) {
+                    row.superseded = true;
+                }
+                state.model.remove_plate(self.slot, self.id);
+                return Err((unit, SubmitError::Replaced));
+            }
+            return Err((unit, SubmitError::Refused(SeatRefusal::Placement)));
+        }
+
         let (at, replaces) = if is_reload {
             (0, Some(self.id))
         } else if seated_in_engine && withdrawn {
@@ -1950,6 +1984,12 @@ impl UnitHost {
             return held.take();
         }
         None
+    }
+
+    /// Whether this host lets a source into its engine ([`HostState::seats_sources`]): a `Refused` from
+    /// [`UnitHost::submit`] on a host that does not is that refusal ([`SOURCE_REFUSED`]).
+    pub fn seats_sources(&self) -> bool {
+        self.core.state.lock().unwrap_or_else(|e| e.into_inner()).seats_sources
     }
 
     /// The slot holds a held message (the model's state).

@@ -176,6 +176,10 @@ pub(crate) struct Core {
     chain_protocol_errors: AtomicU64,
     gate_dropped: AtomicU64,
     counters: Counters,
+    /// Test-only: called once by `retire_engine` after the handoff, before it takes `settings`, where a
+    /// test sends through the real path into the window.
+    #[cfg(test)]
+    before_retire_locks: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Default for Core {
@@ -195,7 +199,8 @@ impl Default for Core {
             chains: Arc::default(),
             legacy_ports: Mutex::default(),
             ports: Default::default(),
-            state: Mutex::new(unit_host::HostState::new()),
+            // The JACK chain seats effects only (`mode::Guarded`): no source enters its engine.
+            state: Mutex::new(unit_host::HostState::effects_only()),
             stash: Mutex::new(chain::Stash::new()),
             rate: AtomicU32::default(),
             max_block: AtomicU32::default(),
@@ -203,6 +208,8 @@ impl Default for Core {
             chain_protocol_errors: AtomicU64::default(),
             gate_dropped: AtomicU64::default(),
             counters: Counters::default(),
+            #[cfg(test)]
+            before_retire_locks: Mutex::default(),
         }
     }
 }
@@ -286,13 +293,21 @@ impl Core {
             Some(engine) => unit_host::rebuild_handoff(self, &mut ports, engine, next),
             None => true,
         };
-        let unapplied: Vec<_> = old.as_deref_mut().map(|e| e.unapplied_unit_commands().collect()).unwrap_or_default();
         for port in ports.iter_mut() {
             **port = None;
+        }
+        #[cfg(test)]
+        if let Some(hook) = lock(&self.before_retire_locks).take() {
+            hook();
         }
         {
             let mut settings = lock(&self.settings);
             let mut ends = lock(&self.ends);
+            // Read under `settings` and `ends`, which every sender holds while it pushes (as the Windows
+            // retirement and `new_engine` read it): after the handoff the gate holds each unit command,
+            // but lets a kind toggle with nothing of its kind reseating into the old ring, and one pushed
+            // after an earlier read would go with this engine (invariant 2).
+            let unapplied: Vec<_> = old.as_deref_mut().map(|e| e.unapplied_unit_commands().collect()).unwrap_or_default();
             let mut stash = lock(&self.stash);
             let mut state = lock(&self.state);
             let gen = self.engine_gen.load(Acquire);
