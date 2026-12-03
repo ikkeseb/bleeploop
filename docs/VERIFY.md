@@ -167,9 +167,27 @@ The probe drags the second effect ahead of the first, then changes the private g
 must return, with the same output on both channels. Removing the VST3 leaves the CLAP gain
 audible. Removing the CLAP restores dry input. The runner keeps the raw samples for each phase.
 
-The test profile retains all units on a same-engine reopen. A rate change rebuilds external
-effects at the new rate and clears the built-ins. Plugin editors, tones and rig persistence
-follow in the [rollout](effect-chain-rollout.md).
+The test profile runs the shared chain host (`engine_io/chain_cmds.rs` over the Linux `Core`):
+a same-engine reopen keeps every unit; a rate change re-activates each at the new rate through
+the rebuild handoff, with the same IDs and order. Its lifecycle edges (a fault, a reopen after a
+long engineless gap, a move racing a rebuild, shutdown) are `cargo test --lib linux_audio::chain_tests`.
+Rig persistence follows in the [rollout](effect-chain-rollout.md).
+
+### Two copies of one plugin on private JACK
+
+```sh
+node verify/linux-app/chain-instances.mjs src-tauri/target/debug/app "$fixtures"
+```
+
+The same rig and fixtures. The CLAP gain goes into slot A twice. The first copy is set to 1.5 by
+an XTEST click in its own editor (`verify/linux-app/chain-click.c`; the fixture's editor maps a
+press at x to GAIN = 2x/300); its drawer must follow the click; the second copy is set to 0.25
+through its parameter drawer, and its editor is refused (the copy loaded second in a chain has
+none, D29). With a 0.1 pulse and the master at 0.5, the monitor reads 0.075 with the second
+bypassed, 0.0125 with the first bypassed and 0.01875 with both, at 48, 44.1 and 48 kHz again.
+Each copy's tone decodes to its own gain, and after a graceful exit the profile holds
+`unit-<id>.tone` per copy, each decoded against its own copy. `--skip-click` and `--skip-drawer`
+are the negative controls: each must fail on its copy's value, level and tone.
 
 ## Linux plugin hosting
 
