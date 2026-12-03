@@ -352,9 +352,9 @@ async function lamp(slot, name, id, bypass) {
   label(`${name} on`)?.click();
   await soft(`${name} bypass ${bypass} on the feed`, () => row(slot).find((u) => u.id === id)?.bypass === bypass);
 }
-/** An IN FX row's toggle: in chain mode the page draws no IN FX row (`engine-store.ts` `engineInputSends`), so its
- * entry is the action a learned pedal or key runs (`actions.ts` `runAction`, `Toggle.Units` of the kind in both
- * chains). Skipped under `--no-row`. */
+/** An IN FX kind toggle: in chain mode the page draws no IN FX row (`engine-store.ts` `engineInputSends`,
+ * `InstrumentSlot.tsx`), so the probe runs the action a learned pedal or key runs (`actions.ts` `runAction`,
+ * `Toggle.Units` of the kind in both chains); no on-screen control is pressed. Skipped under `--no-row`. */
 async function inFxRow(id, kind, slot, unit, bypass) {
   if (control === '--no-row') return log2(`negative control: ${id} not run`);
   runAction(id);
@@ -419,10 +419,12 @@ async function fx(lf) {
   await sleep(RING_OUT);
   await heldFx(lf, 'ott-set');
 
-  // 8, 9: the IN FX rows: REVERB off (the OTT stays on), back on; OTT off, back on.
+  // 8, 9: the IN FX kind toggles (the learned pedal/key actions): REVERB off, the pulse dry, then the held tone
+  // (the OTT still processing); back on; OTT off under the held tone, the pulse ringing; back on.
   await inFxRow('inFxReverb', 'REVERB', 0, reverb, true);
   await sleep(RING_OUT);
   await request('row-reverb', { seen: await fxSeen(lf) });
+  await heldFx(lf, 'row-reverb-ott');
   await inFxRow('inFxReverb', 'REVERB', 0, reverb, false);
   await inFxRow('inFxOtt', 'OTT', 1, ott, true);
   await sleep(RING_OUT);

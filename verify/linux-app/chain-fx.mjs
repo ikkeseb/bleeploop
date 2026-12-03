@@ -16,8 +16,13 @@
 //   ×1.1844 at the defaults, ×1 at DEPTH 0, ×10^(3/20) at DEPTH 1 with UP and DOWN at 0 (the makeup alone).
 //   The pulse would not do: at its −20 dBFS the default curve's cut (−3 dB) and makeup (+3 dB) cancel. The
 //   tone plays onto the bus through the limiter's makeup (`LIMITER_MAKEUP`). A DC is read before the pulse
-//   reaches slot A (the capture's first quarter second), and the page lets every REVERB tail ring out first
-//   (`RING_OUT` there), so slot A adds exact zeros to it.
+//   reaches slot A (the capture's first quarter second), and the page lets a REVERB tail ring out before a
+//   capture that must hear none (`RING_OUT` there), so slot A adds exact zeros to it.
+// - The IN FX kind toggles (8, 9): the chain page draws no IN FX row, so the probe runs the action a learned
+//   pedal or key runs (`runAction('inFxReverb' | 'inFxOtt')`). Each kind's toggle must leave the other unit
+//   processing: in 8 the held tone still reads the OTT's level as set (not the bypassed one), and in 9 the
+//   pulse still rings at the REVERB's level under the held tone's DC (exact when the OTT is bypassed, so it is
+//   subtracted before the tail is read).
 import { LIMITER_MAKEUP, channels, pulseError, rms } from './chain-sources.mjs';
 
 /** The phases in order: `n` is the phase number, `rate` the capture's (null: no capture). */
@@ -34,6 +39,7 @@ export const PHASES = [
   { name: 'ott-depth-0', n: 7, rate: 48000 },
   { name: 'ott-set', n: 7, rate: 48000 },
   { name: 'row-reverb', n: 8, rate: 48000 },
+  { name: 'row-reverb-ott', n: 8, rate: 48000 },
   { name: 'row-ott', n: 9, rate: 48000 },
   { name: 'change-rate', n: 10, rate: null },
   { name: 'reopen-reverb', n: 10, rate: 44100 },
@@ -43,11 +49,13 @@ export const PHASES = [
 /**
  * Each negative control (the page skips one gesture class) and the phases it must fail.
  * - `--no-add`: OTT's `+` item is not pressed. Every phase that measures or names the OTT fails (6, 7, 9, 10;
- *   8 checks the REVERB row leaves the OTT on).
+ *   8 checks the REVERB's toggle leaves the OTT on and processing).
  * - `--no-knob`: no face knob is turned: REVERB stays at 0.5, the OTT at its defaults. 3 (no doubled tail), 4
  *   (no silence), 5 (its tail is measured at level 1), 7 (DEPTH 0, then the set), 10 (the params kept).
  * - `--no-lamp`: neither plate's lamp is pressed: 5, 6, and 7 (DEPTH 0 is compared with phase 6's bypassed capture).
- * - `--no-row`: the IN FX kind toggles are not run: 8 and 9.
+ * - `--no-row`: the IN FX kind toggles (the learned pedal/key actions) are not run: 8 and 9.
+ * A control holds only when each of its phases failed on a named check and no capture or check threw
+ * (`chain-probe.mjs`).
  */
 export const CONTROLS = {
   '--no-add': ['6', '7', '8', '9', '10'],
@@ -70,6 +78,15 @@ const SETTLE = 1024;
 const SILENT = 1e-6;
 /** A tail is there above this RMS (the dry signal is exact zero after the pulse). */
 const TAIL_FLOOR = 1e-5;
+/**
+ * The reopen's REVERB tail against phase 3's, per channel (L to L, R to R): the IR is rebuilt at 44.1 kHz from
+ * the same draws, so the hall is the same but not its samples. Measured (deterministic over runs): 1.0571 and
+ * 1.0110. The bound is that spread with a 0.03 margin each way; a level lost to the default reads 0.5, and
+ * swapped channels read 1.149 and 0.930.
+ */
+const REOPEN_TAIL = [1.011 - 0.03, 1.057 + 0.03];
+/** The reopen's tail L/R ratio over phase 3's: measured 1.0456; swapped channels give 1.236. */
+const REOPEN_LR = [0.92, 1.08];
 
 /** `dsp/ott.rs` `gain_db`: the static curve at `level` dBFS. */
 function curve(level) {
@@ -115,14 +132,16 @@ export function check(phase, pcm, seen, memo, record) {
   const param = (u, key, def) => u?.params?.[key] ?? def;
   const sameRow = (units, plates) => JSON.stringify(plates ?? []) === JSON.stringify(units.map((u) => [u.kind, u.id, !u.bypass]));
   const seated = (units) => units.length > 0 && units.every((u) => u.state === 'seated');
+  // A unit the feed holds, under the id an earlier phase kept (a missing unit never matches, even a missing id).
+  const is = (u, id) => u != null && id != null && u.id === id;
 
-  // The tail after the pulse (from its end + 64 frames to the capture's end), per channel.
-  const tail = () => s.map((c) => {
+  // The tail after the pulse (from its end + 64 frames to the capture's end), per channel, of `sig`.
+  const tail = (sig = s) => sig.map((c) => {
     const { onset, end } = pulseSpan(c, rate);
     return { onset, rms: onset > rate / 5 ? rmsOf(c, end + 64, rate) : NaN, peak: onset > rate / 5 ? c.subarray(end + 64).reduce((m, v) => Math.max(m, Math.abs(v)), 0) : NaN };
   });
-  const rings = (what) => {
-    const t = tail();
+  const rings = (what, sig = s) => {
+    const t = tail(sig);
     record(tag(what), t.every((x) => x.rms > TAIL_FLOOR), t.map((x, ch) => `ch ${ch + 1} onset ${x.onset}, tail RMS ${fmt(x.rms)}`).join(', ') + ` (rings above ${TAIL_FLOOR})`);
     return t.map((x) => x.rms);
   };
@@ -144,7 +163,7 @@ export function check(phase, pcm, seen, memo, record) {
     return mean;
   };
   const held = (what) => record(tag(what), seen?.held?.length > 0 && seen?.active === 1, `held ${JSON.stringify(seen?.held)}, keys slot ${seen?.active}`);
-  const reverbOn = (level, what) => record(tag(what), seated(a) && a.length === 1 && reverb?.id === memo.reverb && reverb.bypass === false &&
+  const reverbOn = (level, what) => record(tag(what), seated(a) && a.length === 1 && is(reverb, memo.reverb) && reverb.bypass === false &&
     param(reverb, 'reverbLevel', LEVEL_DEFAULT) === level && sameRow(a, seen?.plates), `A ${JSON.stringify(a)}, plates ${JSON.stringify(seen?.plates)}`);
   const ottAs = (controls, bypass, what) => record(tag(what), seated(b) && JSON.stringify(b.map((u) => u.id)) === JSON.stringify([memo.tone, memo.ott]) &&
     ott?.bypass === bypass && Object.entries(controls).every(([k, v]) => param(ott, k, OTT_DEFAULT[k]) === v) && sameRow(b, seen?.platesB),
@@ -185,7 +204,7 @@ export function check(phase, pcm, seen, memo, record) {
     case 'reverb-lamp': {
       // The lamp pressed right after the capture before: the tail that pulse started still rings when this
       // capture begins (the bypass shuts the input, not the tail), and this capture's pulse adds no tail.
-      record(tag('the lamp bypasses the REVERB: feed and plate'), reverb?.id === memo.reverb && reverb.bypass === true && seated(a) && sameRow(a, seen?.plates),
+      record(tag('the lamp bypasses the REVERB: feed and plate'), is(reverb, memo.reverb) && reverb.bypass === true && seated(a) && sameRow(a, seen?.plates),
         `A ${JSON.stringify(a)}, plates ${JSON.stringify(seen?.plates)}`);
       const w = s.map((c) => {
         const { onset, end } = pulseSpan(c, rate);
@@ -238,30 +257,53 @@ export function check(phase, pcm, seen, memo, record) {
       return;
     }
     case 'row-reverb':
-      record(tag("the REVERB row's toggle (Toggle.Units reverb) bypasses the REVERB and leaves the OTT on"),
-        reverb?.id === memo.reverb && reverb.bypass === true && ott?.id === memo.ott && ott.bypass === false && seated(a) && seated(b),
+      record(tag("the learned pedal/key action inFxReverb (Toggle.Units reverb) bypasses the REVERB and leaves the OTT on"),
+        is(reverb, memo.reverb) && reverb.bypass === true && is(ott, memo.ott) && ott.bypass === false && seated(a) && seated(b),
         `A ${JSON.stringify(a)}, B ${JSON.stringify(b)}`);
-      return dryOnly('switched off by its row: the dry pulse alone');
-    case 'row-ott':
-      record(tag("the OTT row's toggle (Toggle.Units ott) bypasses the OTT; the REVERB back on by its row"),
-        ott?.id === memo.ott && ott.bypass === true && reverb?.id === memo.reverb && reverb.bypass === false && seated(a) && seated(b),
+      return dryOnly('switched off by its kind: the dry pulse alone');
+    case 'row-reverb-ott': {
+      // The other unit still processes: the held tone at the OTT's level as phase 7 set it, not the bypassed one.
+      record(tag('still the REVERB off and the OTT on, on the feed'), is(reverb, memo.reverb) && reverb.bypass === true && is(ott, memo.ott) && ott.bypass === false,
         `A ${JSON.stringify(a)}, B ${JSON.stringify(b)}`);
       held('the key held on the feed, slot B the keys slot');
-      dc(toneAt(1), 'switched off by its row: the tone at its own level');
+      const w = s.map((c) => c.subarray(SETTLE, rate / 4));
+      const mean = w.map((c) => c.reduce((x, v) => x + v, 0) / c.length);
+      const toSet = mean.map((v, ch) => v / memo.ottSet?.[ch]), toOff = mean.map((v, ch) => v / memo.ottOff?.[ch]);
+      record(tag("the OTT still processes with the REVERB's kind off: the held tone at phase 7's level, not the bypassed one"),
+        toSet.every((v) => Math.abs(v - 1) <= 0.01) && toOff.every((v) => Math.abs(v - 1) > 0.1),
+        `means ${mean.map((v) => v.toFixed(6)).join(', ')}; to phase 7 ${toSet.map((v) => v.toFixed(5)).join(', ')} (want 1 ± 1 %), to bypassed ${toOff.map((v) => v.toFixed(4)).join(', ')} (want beyond 1 ± 10 %)`);
       return;
+    }
+    case 'row-ott': {
+      record(tag("the learned pedal/key action inFxOtt (Toggle.Units ott) bypasses the OTT; the REVERB back on by inFxReverb"),
+        is(ott, memo.ott) && ott.bypass === true && is(reverb, memo.reverb) && reverb.bypass === false && seated(a) && seated(b),
+        `A ${JSON.stringify(a)}, B ${JSON.stringify(b)}`);
+      held('the key held on the feed, slot B the keys slot');
+      const mean = dc(toneAt(1), 'switched off by its kind: the tone at its own level');
+      // The other unit still processes: the pulse rings at the REVERB's level. The bypassed tone's DC is exact,
+      // so it is taken off before the tail is read.
+      const t = rings("the REVERB still rings with the OTT's kind off (the tone's DC taken off)", s.map((c, ch) => c.map((v) => v - mean[ch])));
+      const ratio = t.map((v, ch) => v / memo.tailSet?.[ch]);
+      record(tag("the REVERB's tail at its level: as at phase 3"), ratio.every((v) => Math.abs(v - 1) <= 0.02), `tail RMS ratio to phase 3 ${ratio.map((v) => v.toFixed(4)).join(', ')} (want 1 ± 2 %)`);
+      return;
+    }
     case 'change-rate':
       return;
     case 'reopen-reverb': {
       record(tag('the reopen at 44.1 kHz keeps slot A [reverb] at level 1 and slot B [tone, ott] in order, every param and lamp'),
-        seen?.rate === 44100 && a.length === 1 && reverb?.id === memo.reverb && reverb.bypass === false && param(reverb, 'reverbLevel', LEVEL_DEFAULT) === LEVEL_SET &&
+        seen?.rate === 44100 && a.length === 1 && is(reverb, memo.reverb) && reverb.bypass === false && param(reverb, 'reverbLevel', LEVEL_DEFAULT) === LEVEL_SET &&
         sameRow(a, seen?.plates) && JSON.stringify(b.map((u) => u.id)) === JSON.stringify([memo.tone, memo.ott]) && ott?.bypass === false &&
         Object.entries(OTT_SET).every(([k, v]) => param(ott, k, OTT_DEFAULT[k]) === v) && sameRow(b, seen?.platesB) && seated(a) && seated(b),
         `rate ${seen?.rate}, A ${JSON.stringify(a)}, B ${JSON.stringify(b)}`);
       const t = rings('the pulse rings at 44.1 kHz');
-      // The IR is rebuilt at the new rate from the same draws and decay, so the tail is the same hall, not
-      // the same samples; a level lost to the default would halve it.
+      // Per channel (`REOPEN_TAIL`), and the L/R balance (`REOPEN_LR`). OTT's TIME is checked on the feed
+      // only: the steady DC that measures the OTT settles whatever TIME is.
       const ratio = t.map((v, ch) => v / memo.tailSet?.[ch]);
-      record(tag('the tail at the level set: its RMS as at 48 kHz'), ratio.every((v) => v > 0.8 && v < 1.25), `tail RMS ratio to phase 3 ${ratio.map((v) => v.toFixed(4)).join(', ')} (want 0.8..1.25; the default level reads 0.5)`);
+      const lr = (t[0] / t[1]) / (memo.tailSet?.[0] / memo.tailSet?.[1]);
+      record(tag('the tail at the level set, L to L and R to R: its RMS as at 48 kHz'), ratio.every((v) => v >= REOPEN_TAIL[0] && v <= REOPEN_TAIL[1]),
+        `tail RMS ratio to phase 3 ${ratio.map((v) => v.toFixed(4)).join(', ')} (want ${REOPEN_TAIL.map((v) => v.toFixed(3)).join('..')}; the default level reads 0.5)`);
+      record(tag("the tail's L/R balance as at 48 kHz"), lr >= REOPEN_LR[0] && lr <= REOPEN_LR[1],
+        `L/R ${(t[0] / t[1]).toFixed(4)} against ${(memo.tailSet?.[0] / memo.tailSet?.[1]).toFixed(4)} at phase 3: ${lr.toFixed(4)} (want ${REOPEN_LR.join('..')})`);
       return;
     }
     case 'reopen-ott': {

@@ -7,8 +7,11 @@
 // SYNTH the player adds to slot B, and a one-bar looper take of a held SYNTH note (`chain-sources.mjs`
 // holds its phases, checks and the negative controls CONTROL).
 // `--reverb-ott`: REVERB in slot A on the input pulse and OTT in slot B behind LF Test Tone's held key, each
-// added from its `+` menu and driven by its face's knobs, its plate's lamp and its IN FX row's toggle, then a
-// 48 → 44.1 kHz reopen (`chain-fx.mjs` holds its phases, checks and negative controls).
+// added from its `+` menu and driven by its face's knobs, its plate's lamp and its IN FX kind toggle (the action a
+// learned pedal or key runs: the chain page draws no IN FX row), then a 48 → 44.1 kHz reopen (`chain-fx.mjs`
+// holds its phases, checks and negative controls).
+// A table mode's CONTROL holds only when each phase it names failed on a named check, no other phase failed,
+// and no capture failed and no check threw (those are errors: the control proves nothing).
 // With `LF_CHAIN_REOPEN_KEYS=N` it also plays a key at once after each of N rate-change reopens
 // (`REOPEN-KEY` lines: the level each capture heard; no check).
 // Every process group it started is ended (SIGTERM, then SIGKILL) and confirmed gone; then the profile,
@@ -177,11 +180,12 @@ async function changeRate() {
 }
 
 // A table mode records every check and goes on (`chain-sources.mjs`, `chain-fx.mjs`); a fatal page error still ends it.
+// `error`: a capture that failed or checks that threw, not a measured failure.
 const checks = [];
 const memo = {};
-function record(name, ok, detail) {
-  checks.push({ name, ok: !!ok });
-  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`);
+function record(name, ok, detail, error = false) {
+  checks.push({ name, ok: !!ok, error });
+  console.log(`${ok ? 'ok  ' : error ? 'ERROR' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`);
 }
 async function tablePhase(phase, seen) {
   console.log(`${phase.n} ${phase.name}: page saw ${JSON.stringify(seen)}`);
@@ -194,13 +198,13 @@ async function tablePhase(phase, seen) {
     pcm = execFileSync('pw-jack', [helper, String(phase.rate)], { env, timeout: 8000, maxBuffer: 2e6, stdio: ['ignore', 'pipe', 'inherit'] });
     await writeFile(join(dir, phase.name + '.f32'), pcm);
   } catch (error) {
-    record(`${phase.n} ${phase.name}: the capture`, false, String(error.message));
+    record(`${phase.n} ${phase.name}: the capture`, false, String(error.message), true);
     return;
   }
   try {
     table.check(phase, pcm, seen, memo, record);
   } catch (error) {
-    record(`${phase.n} ${phase.name}: the checks ran`, false, String(error.stack ?? error));
+    record(`${phase.n} ${phase.name}: the checks ran`, false, String(error.stack ?? error), true);
   }
 }
 
@@ -312,23 +316,26 @@ try {
   await verdict.promise;
   if (table) {
     const order = table.PHASES.map((p) => String(p.n));
-    const failed = [...new Set(checks.filter((c) => !c.ok).map((c) => c.name.split(' ')[0]))].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    const phasesOf = (list) => [...new Set(list.map((c) => c.name.split(' ')[0]))].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    // Phases with a measured (named) failure, and the errors: a failed capture or checks that threw.
+    const failed = phasesOf(checks.filter((c) => !c.ok && !c.error));
+    const errors = checks.filter((c) => c.error);
     const ran = table.PHASES.length === index;
-    console.log(`${mode}: ${checks.length} checks over ${index} of ${table.PHASES.length} phases; failed phases: ${failed.join(', ') || 'none'}`);
+    console.log(`${mode}: ${checks.length} checks over ${index} of ${table.PHASES.length} phases; failed phases: ${failed.join(', ') || 'none'}; errors: ${errors.length ? errors.map((c) => c.name).join('; ') : 'none'}`);
     if (control) {
       const want = table.CONTROLS[control];
-      if (ran && JSON.stringify(failed) === JSON.stringify(want)) {
-        console.log(`CONTROL HELD: ${control} failed exactly phases ${want.join(', ')}.`);
+      if (ran && !errors.length && JSON.stringify(failed) === JSON.stringify(want)) {
+        console.log(`CONTROL HELD: ${control} failed exactly phases ${want.join(', ')}, each on a named check, with no error.`);
         process.exitCode = 1;
       } else {
-        console.log(`CONTROL DID NOT HOLD: ${control} must fail exactly phases ${want.join(', ')}.`);
+        console.log(`CONTROL DID NOT HOLD: ${control} must fail exactly phases ${want.join(', ')}, each on a named check, with no error${errors.length ? ` (errors in phases ${phasesOf(errors).join(', ')})` : ''}.`);
         process.exitCode = 2;
       }
-    } else if (failed.length) {
-      for (const c of checks.filter((c) => !c.ok)) console.log(`  FAIL ${c.name}`);
+    } else if (failed.length || errors.length) {
+      for (const c of checks.filter((c) => !c.ok)) console.log(`  ${c.error ? 'ERROR' : 'FAIL'} ${c.name}`);
       process.exitCode = 1;
     } else if (!withSources) {
-      console.log('PASS: REVERB (slot A, the input pulse) and OTT (slot B, LF Test Tone\'s held key) added from their + menus, their knobs, lamps and IN FX rows heard on both channels, and kept with their params and sound through a 48 → 44.1 kHz reopen.');
+      console.log('PASS: REVERB (slot A, the input pulse) and OTT (slot B, LF Test Tone\'s held key) added from their + menus, their knobs and lamps, and the IN FX kind toggles as a learned pedal/key action runs them (each kind off leaves the other unit processing), heard on both channels, and kept with their params and sound through a 48 → 44.1 kHz reopen.');
     } else {
       console.log('PASS: SYNTH (Lead, Organ, its level) and LF Test Tone at slot A\'s head from the PC keyboard, at 48 and 44.1 kHz, the keys following a SYNTH added to slot B, the input back after, and a one-bar looper take of a held SYNTH note replaying.');
     }

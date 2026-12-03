@@ -226,15 +226,17 @@ node verify/linux-app/chain-probe.mjs src-tauri/target/debug/app "$fixtures" --r
 
 The same rig (only LF Test Tone is copied in); the phases, checks and controls are
 `verify/linux-app/chain-fx.mjs`. Each unit comes from its slot's `+` menu and is driven by the page's own
-controls: its face's knobs (End and Home, exact values), its plate's lamp and its IN FX row. The chain page
-draws no IN FX row, so the row's toggle is `runAction('inFxReverb' | 'inFxOtt')` (`src/app/actions.ts`), the
-action a learned pedal or key runs (`Toggle.Units` of the kind in both chains). Each input makes its checks
+controls: its face's knobs (End and Home, exact values) and its plate's lamp. The chain page draws no IN FX
+row, so no on-screen IN FX control is pressed: the kind toggle is `runAction('inFxReverb' | 'inFxOtt')`
+(`src/app/actions.ts`), the action a learned pedal or key runs (`Toggle.Units` of the kind in both chains).
+Each input makes its checks
 exact. REVERB sits in slot A, live, on the 0.1 input pulse: the dry signal is exact zero after the pulse, so
 whatever is there is the tail, and a level is a linear gain on the wet. OTT sits in slot B behind LF Test
 Tone's held key, a steady DC of 0.05 (−26 dBFS) that comes out at the low band's static gain (the pulse's
 −20 dBFS would not do: there the default curve's cut and makeup cancel). A DC is read over the capture's first
-quarter second, before the pulse reaches slot A, and every capture after a REVERB pulse waits 3 s, past the
-IR's 2.62 s. With the master at 0.5, both channels (about 90 s, 41 checks):
+quarter second, before the pulse reaches slot A. A capture that must hear no earlier tail waits 3 s after the
+last REVERB pulse, past the IR's 2.62 s; the lamp's capture in 5 follows at once, to hear the old tail. With
+the master at 0.5, both channels (about 60 s, 47 checks):
 
 - 1, 2: the dry pulse 0.05, max error 0. REVERB seats ([reverb] on the feed and the plates, an effect, level
   0.5) and the pulse rings past itself: tail RMS 2.9e-3 and 3.3e-3 (left, right) after the pulse.
@@ -248,15 +250,22 @@ IR's 2.62 s. With the master at 0.5, both channels (about 90 s, 41 checks):
   the lamp bypasses it: 0.026695, the tone alone (0.05 × master × the limiter's makeup), max error 0.
 - 7: the face's DEPTH to 0 gives the bypassed level back (ratio 1.0000); DEPTH 1, TIME 1, UP 0, DOWN 0 leave
   the makeup alone, ×1.4125: 0.037708.
-- 8, 9: the REVERB row bypasses the REVERB and leaves the OTT on (the dry pulse alone after a ring-out); the
-  row again brings it back, and the OTT row bypasses the OTT (the tone alone).
+- 8, 9: each kind's toggle leaves the other unit processing. REVERB's kind off: the dry pulse alone after a
+  ring-out, and the held tone still reads the OTT's level as set (1.00000 of phase 7's, not the bypassed
+  0.708). Back on, OTT's kind off: the tone alone, and the pulse still rings at the REVERB's level under it
+  (its exact DC taken off: tail ratio 1.0000 to phase 3's). A toggle that bypassed both units while the feed
+  showed one fails both (a planted run).
 - 10: 48 → 44.1 kHz and a reopen: the ids, slot B's order, every param and lamp return. The tail's RMS is
-  1.057 and 1.011 of phase 3's (the IR is rebuilt at the new rate: the same hall, not the same samples; a level
-  lost to the default would read 0.5), and the OTT's DC is the 48 kHz one (ratio 1.00000).
+  1.057 and 1.011 of phase 3's, L to L and R to R (the IR is rebuilt at the new rate: the same hall, not the
+  same samples), within 0.981..1.087 (that spread, ±0.03); the L/R balance is 1.046 of phase 3's, within
+  0.92..1.08. A level lost to the default reads 0.5, swapped channels 1.149 and 0.930 (balance 1.236). The
+  OTT's DC is the 48 kHz one (ratio 1.00000). The limit: OTT's TIME is checked on the feed only; the steady
+  DC settles whatever TIME is, so the sound cannot tell it.
 
-`CONTROL` skips one gesture class and prints `CONTROL HELD` only when exactly its phases fail: `--no-add`
-(OTT's `+` item: 6, 7, 8, 9, 10), `--no-knob` (no knob turned: 3, 4, 5, 7, 10), `--no-lamp` (5, 6, and 7, whose DEPTH 0 is compared with 6's bypassed capture),
-`--no-row` (8, 9).
+`CONTROL` skips one gesture class and prints `CONTROL HELD` only when exactly its phases fail, each on a
+named check, and no capture failed and no check threw (an error is `CONTROL DID NOT HOLD`): `--no-add`
+(OTT's `+` item: 6, 7, 8, 9, 10), `--no-knob` (no knob turned: 3, 4, 5, 7, 10), `--no-lamp` (5, 6, and 7,
+whose DEPTH 0 is compared with 6's bypassed capture), `--no-row` (the kind toggles not run: 8, 9).
 
 ### Two copies of one plugin on private JACK
 
@@ -353,8 +362,9 @@ and each copy's tone are heard.
     bounds are 2 % and 5 %).
 
 `CONTROL` is one negative control: the launches before its scenario run as usual (they must pass),
-its scenario runs with the fault and the run stops there, printing `CONTROL HELD` only when every
-check it names failed. `--kill-at-exit` (SIGKILL where launch 1 exits: G2's tone and the exit's
+its scenario runs with the fault and the run stops there, printing `CONTROL HELD` only when exactly the
+checks it names failed and nothing else did (its launch's exit, the earlier launches, the run and the
+teardown included); its list names what follows from its fault too (`CONTROLS` in the runner). `--kill-at-exit` (SIGKILL where launch 1 exits: G2's tone and the exit's
 save), `--late-exit` (the exit 3 s after G2's change: the exit's save, the quiet save having written
 it), `--no-legacy` (no keys injected: the upgrade's plugin, level and sound),
 `--drop-record` (the record deleted before launch 2: the ids and order), `--swap-tones` (G's and

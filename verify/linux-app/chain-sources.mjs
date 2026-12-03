@@ -75,12 +75,15 @@ export function swings(s) {
 }
 
 /**
- * End each detached child's process group (the runners spawn every child as its own group): SIGTERM, then
- * SIGKILL to a group still there after `bound` ms, and a check that each is gone (`kill(-group, 0)`
- * answers ESRCH). Returns the groups still there, each logged.
+ * End detached children's process groups (the runners spawn every child as its own group): `which` (by default
+ * all of `children`, the runner's tracked list) gets SIGTERM, then SIGKILL to a group still there after `bound`
+ * ms, and a check that each is gone (`kill(-group, 0)` answers ESRCH). A child leaves `children` only once its
+ * group is confirmed gone, so the exit handler's `killGroups` still reaches it if the runner is interrupted
+ * during the wait. Returns the groups still there, each logged (they stay tracked).
  */
-export async function endGroups(children, bound = 3000) {
-  const groups = children.splice(0).reverse().map((c) => c.pid).filter(Boolean);
+export async function endGroups(children, which = children, bound = 3000) {
+  const ending = [...which].reverse().filter((c) => c.pid);
+  const groups = ending.map((c) => c.pid);
   const alive = (group) => {
     try {
       process.kill(-group, 0);
@@ -100,6 +103,7 @@ export async function endGroups(children, bound = 3000) {
   }
   await wait(2000);
   const left = groups.filter(alive);
+  for (const child of ending) if (!left.includes(child.pid) && children.includes(child)) children.splice(children.indexOf(child), 1);
   for (const group of left) console.log(`TEARDOWN: process group ${group} still there after SIGKILL`);
   return left;
 }

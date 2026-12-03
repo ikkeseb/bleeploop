@@ -15,7 +15,7 @@
 // record, the crash marker, the tones), the sound at the sink and the app's own exit status.
 // Every check is recorded and the run goes on (the chain-instances.mjs convention). CONTROL is one
 // negative control: the launches before its scenario run as usual, its scenario runs with the fault in
-// the probe, and the run stops there; it must fail the checks `CONTROLS` names for it. The profile goes at
+// the probe, and the run stops there; it must fail exactly the checks `CONTROLS` names for it, and nothing else. The profile goes at
 // the end, once every process group it started is ended (SIGTERM, then SIGKILL) and confirmed gone; the raw
 // captures (`capture-<n>-<rate>.f32`) stay in the folder it prints.
 import assert from 'node:assert/strict';
@@ -29,20 +29,34 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { createServer } from 'vite';
 import { endGroups, killGroups, LIMITER_MAKEUP, rms, SAME_INSTRUMENT, similarity, spectrum, swings } from './chain-sources.mjs';
 
-/** Each control: the launch it changes and the checks it must fail there. */
+/** Each control: the launch it changes and the checks it must fail there (exactly those: any other failure, its
+ * launch's exit and the teardown included, and it does not hold). */
 const CONTROLS = {
   // The runner SIGKILLs the app where launch 1 exits, right after G2's last change: the app's own exit-time
   // save stands in removed (its quiet save is 2 s off), so G2's tone keeps the change before.
   '--kill-at-exit': { launch: 1, fails: ["L1 each CLAP unit's tone is its own", "L1 the exit saves G2's last change before its quiet save could"] },
   // The exit waits past G2's quiet save: the tone on disk is right, written by that save, not the exit's.
   '--late-exit': { launch: 1, fails: ["L1 the exit saves G2's last change before its quiet save could"] },
+  // No G and no ECHO ever exist, so every launch 1 check built on them fails with the upgrade's own.
   '--no-legacy': { launch: 1, fails: ['L1 slot A is [G, ECHO] after the upgrade', 'L1 G reads GAIN 1.5 from its legacy tone',
-    'L1 slot A shows the legacy level 0.8', 'L1 rig.dev.json holds the upgrade', 'L1 the upgrade is heard: G 1.5 at level 0.8'] },
-  '--drop-record': { launch: 2, fails: ['L2 the chain is back: ids, kinds, order'] },
-  '--swap-tones': { launch: 2, fails: ['L2 G reads 1.5 and G2 0.25, each from its own tone', 'L2 the restored chain is heard at 48000 Hz'] },
+    'L1 slot A shows the legacy level 0.8', 'L1 the active ECHO send migrates with its value; the untouched RING MOD send is absent',
+    'L1 rig.dev.json holds the upgrade', 'L1 the upgrade is heard: G 1.5 at level 0.8', 'L1 the chain is built: [G, Q, ECHO, G2]',
+    'L1 the built chain is heard', 'L1 the record after the exit: [G, Q, ECHO, G2], levels 1.2 and 0.7', "L1 each CLAP unit's tone is its own"] },
+  // With no record nothing comes back: every check on the restored chain fails (the marker, the reload and the
+  // rate changes' own record checks still pass).
+  '--drop-record': { launch: 2, fails: ['L2 rig_open answers present', 'L2 the chain is back: ids, kinds, order',
+    'L2 G reads 1.5 and G2 0.25, each from its own tone', 'L2 ECHO keeps its value and its bypass', 'L2 the faders read 1.2 and 0.7',
+    'L2 the restored chain is heard at 48000 Hz', 'L2 the chain is heard at 44100 Hz', 'L2 the chain is heard at 48000 Hz again',
+    'L2 the disposable RING MOD enters the record and leaves it'] },
+  '--swap-tones': { launch: 2, fails: ['L2 G reads 1.5 and G2 0.25, each from its own tone', 'L2 the restored chain is heard at 48000 Hz',
+    'L2 the chain is heard at 44100 Hz', 'L2 the chain is heard at 48000 Hz again'] },
   '--keep-file': { launch: 4, fails: ['L4 Q is held: the chain is [G, ECHO, G2]', 'L4 the chain without Q is heard'] },
-  '--drop-marker': { launch: 7, fails: ['L7 the app lives through the restore', 'L7 G is forgotten: the chain is [Q, ECHO]'] },
-  '--no-fault': { launch: 9, fails: ["L9 G's plate shows its failed load", 'L9 the record and the tones lose G'] },
+  // The app aborts again inside the restore: its exit and every launch 7 check fail (most "not reached").
+  '--drop-marker': { launch: 7, fails: ['L7 the app ends by exit (its own status 0)', 'L7 the app lives through the restore',
+    'L7 G is forgotten: the chain is [Q, ECHO]', 'L7 the first page shows no rig notice', 'L7 a reload shows the notice naming LF Test Gain',
+    'L7 a reload after rig_seen shows none', 'L7 the crash marker is gone', 'L7 the record and the tones lose G', 'L7 [Q, ECHO] is heard'] },
+  // G loads, so the chain is [Q, ECHO, G], not [Q, ECHO].
+  '--no-fault': { launch: 9, fails: ["L9 G's plate shows its failed load", 'L9 Q and ECHO are restored', 'L9 the record and the tones lose G'] },
   // The record deleted before launch 11: the sources' chains, the tone's GAIN, the SYNTH's pick and level.
   // `reached`: it holds only once launch 11 took that snapshot and measured each named check (none "not reached").
   '--drop-sources-record': { launch: 11, reached: 'sources-restart', fails: ['L11 both chains are back under their ids', "L11 T reads GAIN 1.5 from its own tone",
@@ -311,9 +325,9 @@ async function launch(n, { steps, expect = 'exit', declared = [], extra = {} }) 
   run.ended = true;
   clearTimeout(timer);
   if (wrapper === null) {
-    // The launch's own group: SIGTERM, SIGKILL after 3 s, confirmed gone (then its exit has come).
-    children.splice(children.indexOf(child), 1);
-    if (!(await endGroups([child])).length) await exited.promise;
+    // The launch's own group: SIGTERM, SIGKILL after 3 s, confirmed gone (then its exit has come); it stays
+    // tracked until then.
+    if (!(await endGroups(children, [child])).length) await exited.promise;
   }
   const status = existsSync(files.status) ? Number(readFileSync(files.status, 'utf8').trim()) : null;
   const want = { exit: 0, kill: 137, abort: 134 }[expect];
@@ -893,14 +907,18 @@ if (control) {
   // check failed for never being reached (a crash before it fails them all, and proves nothing).
   const unmeasured = reached ? want.filter((name) => failed.some((c) => c.name === name && c.detail === 'not reached')) : [];
   const short = reached && !snaps[reached] ? [`launch ${LAST} never took its snapshot ${reached}`] : [];
+  // Exactly the named checks: any other failure, in its launch (its exit among them), before it, or in the
+  // run and its teardown (`the run`, `the teardown`), means the control proves nothing.
   const setup = failed.filter((c) => !c.name.startsWith(`L${LAST} `));
+  const extra = failed.filter((c) => c.name.startsWith(`L${LAST} `) && !want.includes(c.name));
   console.log(`Negative control ${control}: ${failed.length} of ${checks.length} checks failed: ${failed.map((c) => c.name).join('; ')}`);
-  if (missed.length || setup.length || unmeasured.length || short.length) {
-    console.log(`CONTROL DID NOT HOLD: ${[missed.length && `passed what it must fail: ${missed.join('; ')}`, setup.length && `failed before its launch: ${setup.map((c) => c.name).join('; ')}`,
+  if (missed.length || setup.length || extra.length || unmeasured.length || short.length) {
+    console.log(`CONTROL DID NOT HOLD: ${[missed.length && `passed what it must fail: ${missed.join('; ')}`, setup.length && `failed outside its launch: ${setup.map((c) => c.name).join('; ')}`,
+      extra.length && `failed beyond its named checks in launch ${LAST}: ${extra.map((c) => c.name).join('; ')}`,
       unmeasured.length && `failed unmeasured (not reached): ${unmeasured.join('; ')}`, ...short].filter(Boolean).join('; ')}`);
     process.exitCode = 2;
   } else {
-    console.log(`CONTROL HELD: launch ${LAST} failed every named check (${want.length}), the launches before it passed.`);
+    console.log(`CONTROL HELD: launch ${LAST} failed exactly its named checks (${want.length}), nothing else failed (its exit and the teardown included).`);
     process.exitCode = 1;
   }
 } else if (failed.length) {
