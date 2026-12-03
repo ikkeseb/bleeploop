@@ -15,10 +15,12 @@
 //! slot's file (and pins it); a save or a redeem replaces the pin with the unit's tone. A unit that
 //! leaves for good (the player's removal, a source replacement) retires: its tone moves into the slot's
 //! file, where the next unit of that plugin in the slot starts; a unit with only a pin deletes it and
-//! leaves the slot's file alone. A unit whose add ends without ever having applied a seat deletes what that add wrote: the pin its
-//! own load wrote, or the session import its token redeemed, which goes back under its token
-//! ([`ToneKeeper::undo_add`], [`ToneTokens::repark`]). The host's shutdown retires nothing: both files
-//! stay for the next launch's restore under the id.
+//! leaves the slot's file alone. A load (a unit's add, a reload's fresh instance) that ends without ever
+//! having applied a seat undoes what it wrote: the pin its own load wrote, or the session import its token
+//! redeemed, whose unit file, pin and import count go back to what they were (so the instance a failed
+//! reload leaves seated saves again) and whose tone goes back under its token ([`ToneKeeper::undo_load`],
+//! [`ToneTokens::repark`]). The host's shutdown retires nothing: both files stay for the next launch's
+//! restore under the id.
 //!
 //! Nothing here touches a plugin. The engine-mode owners (`clap_engine`, `vst3_engine`, `vst2_engine`) restore a tone
 //! only inside their load sequence, before the plugin activates, and save one only on their own thread,
@@ -383,6 +385,17 @@ impl Entry {
 pub(crate) struct Imported {
     pub(crate) tone: Tone,
     pub(crate) revision: u64,
+    /// A redeem's: what it replaced, for a load that never stands to put back ([`ToneStore::unredeem`]).
+    pub(crate) replaced: Option<Replaced>,
+}
+
+/// What a redeem replaced under its unit file's lock: that file's and the pin's bytes (`None`: there was
+/// none) and the import count before it.
+#[derive(Clone, Debug)]
+pub(crate) struct Replaced {
+    tone: Option<Vec<u8>>,
+    pin: Option<Vec<u8>>,
+    revision: u64,
 }
 
 impl ToneStore {
@@ -482,7 +495,7 @@ impl ToneStore {
         let _write = entry.write();
         self.write_file(&file_name, bytes)?;
         let revision = entry.revision.fetch_add(1, Release) + 1;
-        Ok(Imported { revision, tone })
+        Ok(Imported { revision, tone, replaced: None })
     }
 
     /// A load's save: store a tone file's bytes for `key` unless a session import/redeem replaced
@@ -615,9 +628,11 @@ impl ToneStore {
         }
     }
 
-    /// The add of the unit `key` names answered `Err`: delete the unit file its redeem wrote (counted
-    /// `revision`), while no later redeem has replaced it. The redeem had deleted any pin already.
-    pub(crate) fn unredeem(&self, key: &ToneKey, revision: u64) {
+    /// The load of the unit `key` names that redeemed (counted `revision`) never stood (an add that
+    /// answered `Err`, a reload whose fresh instance never seated): put back the unit file, the pin and
+    /// the import count the redeem replaced, while no later redeem has replaced it, so the instance still
+    /// seated under the id (a reload's) saves again.
+    pub(crate) fn unredeem(&self, key: &ToneKey, revision: u64, replaced: &Replaced) {
         let ToneKey::Unit { unit, .. } = key else { return };
         let unit_file = ToneIdentity::unit_file_name(*unit);
         let unit_entry = self.entry_for(&unit_file);
@@ -625,11 +640,29 @@ impl ToneStore {
         if unit_entry.revision.load(Acquire) != revision {
             return;
         }
-        let path = self.path_for(&unit_file);
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => log::warn!("tone of unit {unit}: {}: {e}", path.display()),
+        for (name, bytes) in [(unit_file, &replaced.tone), (ToneIdentity::unit_pin_name(*unit), &replaced.pin)] {
+            let put = match bytes {
+                Some(bytes) => self.write_file(&name, bytes),
+                None => match std::fs::remove_file(self.path_for(&name)) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{name}: {e}")),
+                    _ => Ok(()),
+                },
+            };
+            if let Err(e) = put {
+                log::warn!("tone of unit {unit}: putting back {e}");
+            }
+        }
+        // Only this load's keeper counted `revision`, and it ends here: the count can go back.
+        unit_entry.revision.store(replaced.revision, Release);
+    }
+
+    /// A file's bytes as they are (`None`: there is none), for a redeem to put back. Under its lock.
+    fn read_raw(&self, file_name: &str) -> Result<Option<Vec<u8>>, String> {
+        let path = self.path_for(file_name);
+        match std::fs::read(&path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
         }
     }
 
@@ -646,7 +679,8 @@ impl ToneStore {
     }
 
     /// A parked tone redeemed by the unit `key` names: written to the unit's file under its write lock
-    /// and counted, so the outgoing load's save is dropped from here on.
+    /// and counted, so the outgoing load's save is dropped from here on. What it replaced comes back
+    /// with it ([`Imported::replaced`]).
     pub(crate) fn redeem(&self, key: &ToneKey, tone: Tone) -> Result<Imported, String> {
         let expected = key.identity();
         if &tone.identity != expected {
@@ -659,10 +693,15 @@ impl ToneStore {
         let file_name = key.file_name();
         let entry = self.entry_for(&file_name);
         let _write = entry.write();
+        let pin = match key {
+            ToneKey::Unit { unit, .. } => self.read_raw(&ToneIdentity::unit_pin_name(*unit))?,
+            ToneKey::Slot { .. } => None,
+        };
+        let replaced = Replaced { tone: self.read_raw(&file_name)?, pin, revision: entry.revision.load(Acquire) };
         self.write_file(&file_name, &bytes)?;
         self.drop_pin(key);
         let revision = entry.revision.fetch_add(1, Release) + 1;
-        Ok(Imported { revision, tone })
+        Ok(Imported { revision, tone, replaced: Some(replaced) })
     }
 
     /// The unit `key` names left for good (its owner got `Back::Removed`): its file becomes the slot's,
@@ -833,8 +872,9 @@ impl ToneTokens {
         }
     }
 
-    /// The add that took `token`'s tone answered `Err` and deleted the file its redeem wrote: park the
-    /// tone under `token` again, so a later load can still redeem it (bounded as [`ToneTokens::park`]).
+    /// The load that took `token`'s tone failed (an add that answered `Err`, a reload that failed), and its
+    /// redeem goes back: park the tone under `token` again, so a later load can still redeem it (bounded
+    /// as [`ToneTokens::park`]).
     pub(crate) fn repark(&mut self, token: u32, tone: Tone) {
         if self.parked.iter().any(|(t, _)| *t == token) {
             return;
@@ -866,20 +906,19 @@ pub(crate) struct ToneKeeper {
     revision: u64,
     /// This load's restore failed and nothing has changed since: the stored tone stays as it is.
     keep_stored: bool,
-    /// This load wrote its unit's pin ([`ToneKeeper::undo_add`]).
+    /// This load wrote its unit's pin ([`ToneKeeper::undo_load`]).
     pinned: bool,
-    /// The import count of the unit file this add's redeem wrote before the load (a unit binding's
-    /// [`ToneBinding::imported`]; [`ToneKeeper::undo_add`]).
-    redeemed: Option<u64>,
+    /// The import count of the unit file this load's redeem wrote before it, and what that redeem
+    /// replaced (a unit binding's [`ToneBinding::imported`]; [`ToneKeeper::undo_load`]).
+    redeemed: Option<(u64, Replaced)>,
 }
 
 impl ToneKeeper {
-    pub(crate) fn new(binding: Option<ToneBinding>, edited: Arc<AtomicBool>) -> ToneKeeper {
+    pub(crate) fn new(mut binding: Option<ToneBinding>, edited: Arc<AtomicBool>) -> ToneKeeper {
         let redeemed = binding
-            .as_ref()
-            .filter(|b| matches!(b.key, ToneKey::Unit { .. }))
-            .and_then(|b| b.imported.as_ref())
-            .map(|imported| imported.revision);
+            .as_mut()
+            .and_then(|b| b.imported.as_mut())
+            .and_then(|imported| Some((imported.revision, imported.replaced.take()?)));
         ToneKeeper { binding, edited, debounce: Debounce::default(), revision: 0, keep_stored: false, pinned: false, redeemed }
     }
 
@@ -997,14 +1036,15 @@ impl ToneKeeper {
         }
     }
 
-    /// The unit's add ended without ever applying a seat (a reload's never calls this): what the add wrote goes, so no file
-    /// is left for a unit that never stood: the pin this load wrote ([`ToneStore::unpin`]), or the unit
-    /// file its token's redeem wrote ([`ToneStore::unredeem`]; the caller parks the token's tone again).
-    /// Each only while no later redeem replaced it. A pin or a tone the unit had before this add stays.
-    pub(crate) fn undo_add(&mut self) {
+    /// The unit's load (an add's, or a reload's fresh instance) ended without ever applying a seat: what
+    /// it wrote goes, so no file is left for an instance that never stood: the pin this load wrote
+    /// ([`ToneStore::unpin`]), or its token's redeem, which puts back what it replaced
+    /// ([`ToneStore::unredeem`]; the caller parks the token's tone again). Each only while no later
+    /// redeem replaced it. A pin or a tone the unit had before this load stays.
+    pub(crate) fn undo_load(&mut self) {
         let Some(b) = &self.binding else { return };
-        if let Some(revision) = self.redeemed.take() {
-            b.store.unredeem(&b.key, revision);
+        if let Some((revision, replaced)) = self.redeemed.take() {
+            b.store.unredeem(&b.key, revision, &replaced);
         }
         if std::mem::take(&mut self.pinned) {
             b.store.unpin(&b.key, self.revision);
@@ -1486,11 +1526,11 @@ mod tests {
         let mut failed = ToneKeeper::new(Some(dir.unit_binding(23, 0, identity())), Arc::new(AtomicBool::new(false)));
         assert_eq!(failed.stored().unwrap().as_deref(), Some(&b"other's"[..]));
         assert!(dir.0.join("unit-23.pin").exists());
-        failed.undo_add();
+        failed.undo_load();
         assert!(!dir.0.join("unit-23.pin").exists(), "the failed add leaves no file");
         let mut restored = ToneKeeper::new(Some(dir.unit_binding(20, 0, identity())), Arc::new(AtomicBool::new(false)));
         assert_eq!(restored.stored().unwrap(), None);
-        restored.undo_add();
+        restored.undo_load();
         assert!(dir.0.join("unit-20.pin").exists(), "a pin from an earlier load stays");
         assert_eq!(dir.store().load(0, &identity()).unwrap().unwrap().state, b"other's", "no pin touched the slot's file");
     }
@@ -1606,6 +1646,42 @@ mod tests {
         assert_eq!(fresh.save("Pro-Q 3", || Ok(Some(b"edited".to_vec()))).unwrap().not_stored, None);
         let (stored, _) = dir.store().load_for_restore_key(&key);
         assert_eq!(stored.unwrap().unwrap().state, b"edited");
+    }
+
+    /// A reload whose fresh instance never stands undoes its redeem: the unit's tone and pin come back as
+    /// they were and the instance still seated saves again; a later redeem is left as it is.
+    #[test]
+    fn a_redeem_whose_load_never_stood_puts_back_what_it_replaced() {
+        let dir = TempDir::new("unit-unredeem");
+        let key = ToneKey::Unit { unit: 6, slot: 0, identity: identity() };
+        let file = |name: &str| std::fs::read(dir.0.join(name)).ok();
+        dir.store().save_encoded(0, &encode(&tone(b"slot's"))).unwrap();
+        let mut old = ToneKeeper::new(Some(dir.unit_binding(6, 0, identity())), Arc::new(AtomicBool::new(false)));
+        assert_eq!(old.stored().unwrap().as_deref(), Some(&b"slot's"[..]));
+        let pin = file("unit-6.pin");
+        assert!(pin.is_some() && file("unit-6.tone").is_none());
+
+        let imported = dir.store().redeem(&key, tone(b"session's")).unwrap();
+        let mut binding = dir.unit_binding(6, 0, identity());
+        binding.imported = Some(imported);
+        let mut fresh = ToneKeeper::new(Some(binding), Arc::new(AtomicBool::new(false)));
+        assert_eq!(fresh.stored().unwrap().as_deref(), Some(&b"session's"[..]));
+        assert!(old.save("X", || Ok(Some(b"old edit".to_vec()))).unwrap().not_stored.is_some(), "superseded meanwhile");
+        fresh.undo_load();
+        assert_eq!((file("unit-6.pin"), file("unit-6.tone")), (pin, None), "the pin is back, no tone of its own");
+        assert_eq!(old.save("X", || Ok(Some(b"old edit".to_vec()))).unwrap().not_stored, None, "the old instance saves again");
+        assert_eq!(dir.store().load_for_restore_key(&key).0.unwrap().unwrap().state, b"old edit");
+
+        // Over a tone of its own, with a later redeem landing before the undo: the later one stays.
+        let imported = dir.store().redeem(&key, tone(b"session's")).unwrap();
+        assert_eq!(imported.revision, 1, "the undone redeem's count went back");
+        let mut binding = dir.unit_binding(6, 0, identity());
+        binding.imported = Some(imported);
+        let mut fresh = ToneKeeper::new(Some(binding), Arc::new(AtomicBool::new(false)));
+        let newer = dir.store().redeem(&key, tone(b"newer")).unwrap();
+        fresh.undo_load();
+        assert_eq!(dir.store().load_for_restore_key(&key).0.unwrap().unwrap().state, b"newer", "a later redeem stays");
+        assert_eq!(newer.revision, 2);
     }
 
     #[test]

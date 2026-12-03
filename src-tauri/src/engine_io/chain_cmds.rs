@@ -965,7 +965,8 @@ impl Chains {
 
         let inst = self.affinity.lock().unwrap_or_else(|e| e.into_inner()).claim(&plugin.path);
         // The token's tone this add redeemed into `unit-<id>.tone`: an owner whose add ends without ever applying
-        // a seat deletes that file (`ToneKeeper::undo_add`), so the tone goes back under its token for a later load.
+        // a seat puts back what that file replaced (`ToneKeeper::undo_load`), so the tone goes back under its
+        // token for a later load.
         let mut redeemed: Option<(u32, Tone)> = None;
         let tone = match tones {
             Some(store) => {
@@ -1614,6 +1615,10 @@ impl Chains {
             return Ok(Reloaded::Failed);
         };
         let key = ToneKey::Unit { unit, slot, identity: plugin.clone() };
+        // The redeem lands before the open, so the fresh instance's load restores it; a fresh instance
+        // that never seats puts back what it replaced (`ToneKeeper::undo_load`), so the old instance,
+        // still seated, saves again, and a failure this call answers parks the tone again.
+        let redeemed = tone.clone();
         let imported = match store.redeem(&key, tone) {
             Ok(imp) => imp,
             Err(why) => {
@@ -1640,6 +1645,7 @@ impl Chains {
                         aff.release(inst, &plugin.path);
                     }
                 }
+                self.tokens.lock().unwrap_or_else(|e| e.into_inner()).repark(tone_token, redeemed);
                 log::warn!("[chain_cmds] slot {slot} unit {unit} reload failed: {why}");
                 Ok(Reloaded::Failed)
             }
@@ -1737,6 +1743,7 @@ impl Chains {
                             self.retire_pending_reload(inst);
                             log::warn!("[chain_cmds] slot {slot} unit {unit} reload failed: {why}");
                             forget_reload_refusal(host, new_token);
+                            self.tokens.lock().unwrap_or_else(|e| e.into_inner()).repark(tone_token, redeemed);
                             return Ok(Reloaded::Failed);
                         }
                         ReloadOutcome::Standing => {}

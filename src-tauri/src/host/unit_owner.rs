@@ -592,8 +592,9 @@ fn submit_owed<P: OwnedPlugin>(
     }
 }
 
-/// End before the unit ever applied a seat: delete the files its add wrote (`undo_add`: the failed
-/// plate's removal has no owner left to retire them) while the id is still reserved, fail the plate
+/// End before the unit ever applied a seat: undo the files its load wrote (`ToneKeeper::undo_load`: the
+/// failed plate's removal has no owner left to retire them) while the id is still reserved (so a same-id
+/// add in the other slot never reads them as its own nor loses its own to this cleanup), fail the plate
 /// (which frees the id), release the plugin and its unit (if held), release the reservation, and then
 /// answer `Err(why)` so a caller that sees `Err` finds the plugin already gone. The id is free before
 /// `plugin.release()`, which may block in foreign code: a same-id add never waits on this owner's
@@ -604,7 +605,6 @@ fn fail_before_seat<P: OwnedPlugin>(
     mut plugin: P,
     unit: Option<Box<P::Unit>>,
     tone: &mut ToneKeeper,
-    add: bool,
     why: String,
     class: FailClass,
     ready: &mut Option<SyncSender<First>>,
@@ -615,7 +615,7 @@ fn fail_before_seat<P: OwnedPlugin>(
     if plugin.editor() != Editor::Closed {
         plugin.editor_close();
     }
-    undo_add(add, tone);
+    tone.undo_load();
     host.failed(why.clone());
     plugin.release(unit);
     report_faults(faults, slot, reported);
@@ -626,17 +626,6 @@ fn fail_before_seat<P: OwnedPlugin>(
     Ok(())
 }
 
-/// A unit that never stood: delete the files its add wrote (`ToneKeeper::undo_add`) while its id is
-/// still reserved, so a same-id add in the other slot (possible once `UnitHost::failed` or `release`
-/// frees the id) never reads them as its own nor loses its own to this cleanup. `add`: the owner was
-/// spawned for an add, not a reload (read at its start); a reload candidate's redeemed tone is the
-/// seated unit's, and stays.
-fn undo_add(add: bool, tone: &mut ToneKeeper) {
-    if add {
-        tone.undo_add();
-    }
-}
-
 /// How an owner whose unit is out of the engine ends its tone ([`ordered_release`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ToneEnd {
@@ -645,17 +634,18 @@ enum ToneEnd {
     /// The unit left for good: its tone retires into the slot's file, unless the host's shutdown's
     /// removal ended it (`UnitHost::keeps_tone`).
     Retire,
-    /// An add whose unit never applied a seat in any engine: nothing is saved and the files the add
-    /// wrote go ([`undo_add`]), whatever the shutdown's removal decided.
+    /// A load (an add's, or a reload's fresh instance) whose unit never applied a seat in any engine:
+    /// nothing is saved and what the load wrote is undone (`ToneKeeper::undo_load`: a reload's redeem
+    /// goes back, so the instance still seated keeps its tone), whatever the shutdown's removal decided.
     Undo,
 }
 
-/// The tone end for a unit out of the engine: [`ToneEnd::Undo`] for an add (`add`: not a reload, read
-/// at the owner's start) whose unit never applied a seat in any engine ([`UnitHost::ever_applied`]),
-/// else retire or not as the terminal `Back` said. A unit that applied keeps its tone's end even when
-/// it left before its owner's first answer: it played, and a reload's promotion makes it the id's unit.
-fn tone_end(host: &UnitHost, add: bool, retire: bool) -> ToneEnd {
-    if add && !host.ever_applied() {
+/// The tone end for a unit out of the engine: [`ToneEnd::Undo`] for one that never applied a seat in
+/// any engine ([`UnitHost::ever_applied`]), else retire or not as the terminal `Back` said. A unit that
+/// applied keeps its tone's end even when it left before its owner's first answer: it played, and a
+/// reload's promotion makes it the id's unit.
+fn tone_end(host: &UnitHost, retire: bool) -> ToneEnd {
+    if !host.ever_applied() {
         ToneEnd::Undo
     } else if retire {
         ToneEnd::Retire
@@ -704,7 +694,7 @@ fn ordered_release<P: OwnedPlugin>(
     // any other end (the player's removal, a source replacement) retires it into the slot's file.
     match end {
         ToneEnd::Retire if allow_save && !host.keeps_tone() => tone.retire(),
-        ToneEnd::Undo if allow_save => tone.undo_add(),
+        ToneEnd::Undo if allow_save => tone.undo_load(),
         ToneEnd::Retire | ToneEnd::Undo | ToneEnd::Stay => {}
     }
     plugin.release(unit);
@@ -772,17 +762,16 @@ pub(super) fn abandon_own_exit() {
     });
 }
 
-/// End an owner before its plugin loaded (or before its code ran): delete what its add wrote, fail the
+/// End an owner before its plugin loaded (or before its code ran): undo what its load wrote, fail the
 /// plate, release the reservation, answer `why` by its `class`.
 fn fail_unloaded(
     host: UnitHost,
     tone: &mut ToneKeeper,
-    add: bool,
     ready: &mut Option<SyncSender<First>>,
     class: FailClass,
     why: String,
 ) {
-    undo_add(add, tone);
+    tone.undo_load();
     host.failed(why.clone());
     host.release();
     if let Some(tx) = ready.take() {
@@ -831,8 +820,7 @@ fn refused_before_code(format: PluginFormat, path: &str, id: &str) -> Option<Str
 /// whose load failed does, answering `class` (`Host`).
 fn refuse_unloaded(ctx: UnitCtx, class: FailClass, why: String) -> Result<(), String> {
     let UnitCtx { unit: host, ready, mut tone, .. } = ctx;
-    let add = !host.is_reload();
-    fail_unloaded(host, &mut tone, add, &mut Some(ready), class, why);
+    fail_unloaded(host, &mut tone, &mut Some(ready), class, why);
     Ok(())
 }
 
@@ -867,16 +855,14 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
     let faults = Arc::new(AtomicU32::new(0));
     let mut reported = 0u32;
     let mut ready = Some(ready);
-    // Read once, before the install can apply: a reload's promotion clears the row's flag.
-    let add = !host.is_reload();
 
     let Some(terms) = host.terms() else {
-        fail_unloaded(host, &mut tone, add, &mut ready, FailClass::Host(Retry::Device), NO_DEVICE.to_string());
+        fail_unloaded(host, &mut tone, &mut ready, FailClass::Host(Retry::Device), NO_DEVICE.to_string());
         return Ok(());
     };
     // The owner's last check before the plugin's code: its caller's gate (`load` is that code's start).
     if load_gate.is_some_and(|passes| !passes()) {
-        fail_unloaded(host, &mut tone, add, &mut ready, FailClass::Host(Retry::Launch), LOAD_CANCELLED.to_string());
+        fail_unloaded(host, &mut tone, &mut ready, FailClass::Host(Retry::Launch), LOAD_CANCELLED.to_string());
         return Ok(());
     }
 
@@ -893,7 +879,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
     let Loaded { mut plugin, unit, name, tone: restored, .. } = match load(setup) {
         Ok(loaded) => loaded,
         Err(e) => {
-            fail_unloaded(host, &mut tone, add, &mut ready, FailClass::Plugin, e);
+            fail_unloaded(host, &mut tone, &mut ready, FailClass::Plugin, e);
             return Ok(());
         }
     };
@@ -912,7 +898,6 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
             plugin,
             Some(unit),
             &mut tone,
-            add,
             "plugin load cancelled".to_string(),
             // Its caller answered `SETUP_TIMEOUT` already and reads nothing more.
             FailClass::Unresolved,
@@ -1074,10 +1059,10 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
 
     match served {
         Ok(Exit::FailedBeforeSeat { unit, why, class }) => {
-            fail_before_seat(host, plugin, unit, &mut tone, add, why, class, &mut ready, &faults, &mut reported)
+            fail_before_seat(host, plugin, unit, &mut tone, why, class, &mut ready, &faults, &mut reported)
         }
         Ok(Exit::Returned { unit, retire }) => {
-            let end = tone_end(&host, add, retire);
+            let end = tone_end(&host, retire);
             let res = ordered_release(host, plugin, Some(unit), &mut tone, &name, true, end, &faults, &mut reported);
             if let Some(tx) = ready.take() {
                 let _ = tx.try_send(Err((FailClass::Seat, "unit left before seating".to_string())));
@@ -1086,7 +1071,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
         }
         Ok(Exit::Dismissed) => {
             let unit = seat.take_unit();
-            let end = tone_end(&host, add, true);
+            let end = tone_end(&host, true);
             let res = ordered_release(host, plugin, unit, &mut tone, &name, true, end, &faults, &mut reported);
             if let Some(tx) = ready.take() {
                 let _ = tx.try_send(Err((FailClass::Seat, "unit dismissed before seating".to_string())));
@@ -1153,7 +1138,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
             // ahead of `Dismissed` in the mailbox, or a box held in `Leave::Pending` during a
             // pending removal) takes the ordered release.
             if in_hand.is_some() || dismissed {
-                let end = tone_end(&host, add, retire);
+                let end = tone_end(&host, retire);
                 ordered_release(host, plugin, in_hand, &mut tone, &name, !panicked, end, &faults, &mut reported)
             } else {
                 abandon_in_engine(host, plugin, &mut tone, &name, !panicked, &faults, &mut reported)

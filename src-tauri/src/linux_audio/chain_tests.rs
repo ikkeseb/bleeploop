@@ -841,7 +841,8 @@ fn kind_toggle_sent_while_a_fault_retires_the_engine_reaches_the_next_one() {
 
 /// A reload whose fresh instance activates as a source is refused at that instance's submit: nothing
 /// reaches the engine, the reload fails, and the old effect stays seated with its plate (a failed
-/// reload's contract, `Reloaded::Failed`).
+/// reload's contract, `Reloaded::Failed`). The session's tone it redeemed goes back: under its token, and
+/// off the unit's files (its pin back), so the old effect's next save lands.
 #[test]
 fn reload_whose_fresh_instance_activates_as_a_source_fails_and_keeps_the_effect() {
     let rig = Rig::new();
@@ -857,7 +858,7 @@ fn reload_whose_fresh_instance_activates_as_a_source_fails_and_keeps_the_effect(
     };
     let spec = plugin_spec(10);
     let plugin = spec.plugin.clone().expect("a plugin spec");
-    let added = rig.chains.add(&rig.host, doc, &rig.slots, Some(&store), 0, 10, spec, 0, None, Arc::new(|_| {}), &opener(exits(&exited[0])));
+    let added = rig.chains.add(&rig.host, doc, &rig.slots, Some(&store), 0, 10, spec, 0, None, Arc::new(|_| {}), &opener(FakePluginConfig { adopt_tone: true, ..exits(&exited[0]) }));
     assert_eq!(added, Ok(Added::Seated));
     let rev = lock(&rig.host.core.state).model.snapshot().rev;
     rig.host.chain_told(rev, 1);
@@ -865,16 +866,28 @@ fn reload_whose_fresh_instance_activates_as_a_source_fails_and_keeps_the_effect(
     let imported = rig.chains.tone_import(&rig.host, doc, Some(&store), 0, &bytes, &plugin, Some(10)).expect("the tone imports");
     let token = imported.token.expect("a token for the seated unit");
     rig.tick();
+    let files = || ["unit-10.tone", "unit-10.pin"].map(|f| std::fs::read(dir.join(f)).ok());
+    let before = files();
+    assert_eq!(before, [None, Some(Vec::new())], "the old effect's load pinned the plugin's defaults");
 
     let fresh = opener(FakePluginConfig { source: true, ..exits(&exited[1]) });
-    let reloaded = rig.chains.reload(&rig.host, doc, Some(&store), 10, plugin, 1, token, Arc::new(|_| {}), &fresh);
+    let reloaded = rig.chains.reload(&rig.host, doc, Some(&store), 10, plugin.clone(), 1, token, Arc::new(|_| {}), &fresh);
     assert_eq!(reloaded, Ok(Reloaded::Failed));
+    let parked = rig.chains.take_parked_tone(token, &plugin).expect("the session's tone is parked under its token again");
+    assert_eq!(parked.state, b"fresh");
     let events = lock(&rig.host.core.ends).as_ref().map_or(0, |e| e.events.slots());
     assert_eq!(events, 0, "the engine answered no install: the fresh instance never reached it");
     wait_for("the fresh instance's owner ends", || exited[1].load(SeqCst));
     rig.until("the old effect stays seated", |r| r.seated(10));
     assert_eq!(rig.plates(), [10]);
     assert_eq!(rig.seat_ids(), [10]);
+    // The redeem is undone: the unit's files are as they were before the reload, and the old instance's
+    // next save lands.
+    assert_eq!(files(), before, "the failed reload left the unit's files as they were");
+    let taken = rig.chains.tone_take(&rig.host, doc, 10).expect("the old instance answers a take");
+    assert_eq!(decode_tone(&taken).expect("the take decodes").state, b"fake-tone");
+    let kept = std::fs::read(dir.join("unit-10.tone")).expect("the old instance's save is kept");
+    assert_eq!(decode_tone(&kept).expect("the unit's tone decodes").state, b"fake-tone");
     finish(rig, &exited[..1]);
     let _ = std::fs::remove_dir_all(&dir);
 }

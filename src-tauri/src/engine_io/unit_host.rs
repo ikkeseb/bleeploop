@@ -1977,13 +1977,6 @@ impl UnitHost {
         state.table.row(self.install).is_some_and(|r| r.keep_tone)
     }
 
-    /// Whether this install is a reload's candidate ([`EngineHost::reload_unit`]), not an add. Read it
-    /// before the install can apply: a promotion makes the candidate the id's active row.
-    pub fn is_reload(&self) -> bool {
-        let state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.table.row(self.install).is_some_and(|r| r.is_reload)
-    }
-
     /// Whether an install of this row has applied in some engine ([`Table::applied`]), told or not.
     pub fn ever_applied(&self) -> bool {
         let state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
