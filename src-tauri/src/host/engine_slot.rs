@@ -593,8 +593,6 @@ fn cycle<P: OwnedPlugin>(
         Ok(()) => log::info!("[plugin_host] engine slot {index} {why}: deactivated → activated → reinstalled"),
         Err((unit, e)) => {
             log::error!("[plugin_host] engine slot {index} {why} failed, the slot stays bypassed: {e}");
-            #[cfg(all(target_os = "linux", debug_assertions))]
-            slot.note_parked(&e);
             *parked = Some(unit);
         }
     }

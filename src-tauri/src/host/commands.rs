@@ -145,7 +145,7 @@ pub async fn plugin_scan_paths(app: tauri::AppHandle, paths: Vec<String>) -> Res
 
 /// The player's plugin folder list, beside the scan cache in the app's local data dir.
 #[cfg(any(windows, target_os = "linux"))]
-const FOLDERS_FILE: &str = "plugin-folders.json";
+pub(crate) const FOLDERS_FILE: &str = "plugin-folders.json";
 
 #[cfg(any(windows, target_os = "linux"))]
 fn folders_file(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {

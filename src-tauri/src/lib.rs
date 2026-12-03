@@ -475,34 +475,29 @@ pub fn run() {
             engine_io::mode::engine_snapshot,
             #[cfg(windows)]
             engine_io::mode::engine_load_session,
-            // The DEV ChainHost uses lf.chainNative on Windows and BLEEPLOOP_TEST_CHAIN=1 on JACK.
-            #[cfg(all(target_os = "linux", debug_assertions))]
-            linux_audio::test_chain::jack_chain_add,
-            #[cfg(all(target_os = "linux", debug_assertions))]
-            linux_audio::test_chain::jack_chain_remove,
-            #[cfg(all(target_os = "linux", debug_assertions))]
-            linux_audio::test_chain::jack_chain_move,
-            #[cfg(all(windows, debug_assertions))]
+            // The DEV ChainHost uses lf.chainNative on Windows and BLEEPLOOP_TEST_CHAIN=1 on JACK, where
+            // `engine_io` is the shim above (`linux_audio`'s chain host).
+            #[cfg(debug_assertions)]
             engine_io::chain_cmds::chain_add,
-            #[cfg(all(windows, debug_assertions))]
+            #[cfg(debug_assertions)]
             engine_io::chain_cmds::chain_remove,
-            #[cfg(all(windows, debug_assertions))]
+            #[cfg(debug_assertions)]
             engine_io::chain_cmds::chain_reload,
-            #[cfg(all(windows, debug_assertions))]
+            #[cfg(debug_assertions)]
             engine_io::chain_cmds::chain_move,
-            #[cfg(all(windows, debug_assertions))]
+            #[cfg(debug_assertions)]
             engine_io::chain_cmds::chain_open_editor,
-            #[cfg(all(windows, debug_assertions))]
+            #[cfg(debug_assertions)]
             engine_io::chain_cmds::chain_close_editor,
-            #[cfg(all(windows, debug_assertions))]
+            #[cfg(debug_assertions)]
             engine_io::chain_cmds::chain_list_params,
-            #[cfg(all(windows, debug_assertions))]
+            #[cfg(debug_assertions)]
             engine_io::chain_cmds::chain_set_param,
-            #[cfg(all(windows, debug_assertions))]
+            #[cfg(debug_assertions)]
             engine_io::chain_cmds::chain_tone_take,
-            #[cfg(all(windows, debug_assertions))]
+            #[cfg(debug_assertions)]
             engine_io::chain_cmds::chain_tone_import,
-            #[cfg(all(windows, debug_assertions))]
+            #[cfg(debug_assertions)]
             engine_io::chain_cmds::chain_tone_forget,
             // Chain mode's rig record (`engine_io/rig`): the page's handover, DEV only in lockstep with the
             // `chain_*` commands until chains reach players.

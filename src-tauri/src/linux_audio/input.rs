@@ -6,7 +6,7 @@ use tauri::ipc::Channel;
 use super::wire::{InputEvent, InputItem, WireCommand};
 use super::EngineHost;
 use super::{
-    queue::{Out, Queue, Refused},
+    queue::{Fold, Out, Queue, Refused},
     router::{Owner, Router},
     ui_route::{ui_route, UiRoute},
 };
@@ -53,9 +53,18 @@ impl Input {
         }
     }
 
-    pub(super) fn rebuilt(&mut self, host: &EngineHost) {
+    /// The engine was replaced: what the old one sounded or held is forgotten, and the queue empties into
+    /// the folded target and wheels (for [`Input::resend`]) and its unit commands and kind toggles in queue
+    /// order (for the chain host's gate, `Gate::on_rebuild`, as the Windows MIDI host's rebuild hands
+    /// them over). Called under `run`, in the section that installs the new engine.
+    pub(super) fn take_rebuilt(&mut self) -> (Fold, Vec<Command>) {
         self.router.engine_rebuilt();
-        let (fold, _) = self.queue.rebuild();
+        self.queue.rebuild()
+    }
+
+    /// Send the fold [`Input::take_rebuilt`] returned to the new engine, once the install has released
+    /// the ports (a send takes `settings`, then `ends`, then `state`).
+    pub(super) fn resend(&self, host: &EngineHost, fold: Fold) {
         for command in fold.commands() {
             let _ = host.send(TimedCommand {
                 frame: None,
@@ -102,7 +111,7 @@ impl Input {
                     if c.unit().is_some() || c.kind_toggle().is_some() =>
                 {
                     #[cfg(debug_assertions)]
-                    if super::test_chain_enabled()
+                    if host.core.chain
                         && (matches!(
                             c,
                             Command::SetUnitBypass(..)

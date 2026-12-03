@@ -6,21 +6,21 @@
 mod builtins;
 // The Windows app's chain host (its model, install table, command gate, unit owners and `chain_*`
 // commands), included like the files below: each resolves `super::Core` and `super::EngineHost` to this
-// host's, which carries the members they read. Dormant: nothing on JACK calls it yet (`Core::ports`
-// stay `None`, and the test chain runs on `test_chain::Rack`).
+// host's, which carries the members they read. It runs in the test chain profile (`Core::chain`); a
+// release build registers no `chain_*` command, as on Windows. The two shared files also carry the
+// Windows rig record's and legacy exclusion's entries (`rig_view`, `add_as_host`, `Forgot`,
+// `chain_units_exist`), which JACK never calls.
 #[allow(dead_code)]
 #[path = "../engine_io/chain.rs"]
 pub(crate) mod chain;
 #[allow(dead_code)]
 #[path = "../engine_io/chain_cmds.rs"]
 pub(crate) mod chain_cmds;
-#[allow(dead_code)]
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
 #[path = "chain_mode.rs"]
 mod mode;
 #[path = "../engine_io/unit_host.rs"]
 pub(crate) mod unit_host;
-#[cfg(debug_assertions)]
-pub(crate) mod test_chain;
 mod device;
 pub(crate) use device::{in_rt_callback, list_inputs, list_outputs};
 #[path = "../engine_io/ends.rs"]
@@ -59,6 +59,7 @@ use std::sync::atomic::{
     AtomicBool, AtomicI64, AtomicU32, AtomicU64,
     Ordering::{Acquire, Relaxed, Release},
 };
+use std::mem::ManuallyDrop;
 use std::sync::{Arc, LockResult, Mutex, MutexGuard};
 use tauri::Manager;
 
@@ -71,22 +72,15 @@ pub(crate) struct App {
     host: EngineHost,
     feed: FeedThread,
     plugins: Arc<plugins::Slots>,
-    #[cfg(debug_assertions)]
-    owners: Option<test_chain::Owners>,
 }
 
 pub(crate) fn setup(app: &tauri::App) -> std::io::Result<()> {
     let host = EngineHost::default();
     let feed = FeedThread::spawn(host.clone())?;
-    let tones = app.path().app_local_data_dir().ok().map(|dir| dir.join("tones"));
-    let plugins = Arc::new(plugins::Slots::new(host.clone(), tones));
-    #[cfg(debug_assertions)]
-    let owners = test_chain_enabled().then(test_chain::Owners::new).transpose()?;
-    app.manage(App {
-        host, feed, plugins,
-        #[cfg(debug_assertions)]
-        owners,
-    });
+    let data = app.path().app_local_data_dir().ok();
+    let plugins = Arc::new(plugins::Slots::new(host.clone(), data.as_ref().map(|dir| dir.join("tones"))));
+    mode::EngineApp::setup(host.clone(), plugins.tones(), data);
+    app.manage(App { host, feed, plugins });
     Ok(())
 }
 
@@ -104,16 +98,26 @@ pub(crate) fn shutdown(app: &tauri::AppHandle) {
         // thread of its own and within the Windows app's bound (`engine_io::mode::SHUTDOWN_WAIT`): a
         // plugin stuck in its release is left to the process exit, its unit still in the engine.
         let plugins = state.plugins.clone();
-        #[cfg(debug_assertions)]
-        let chain = (state.owners.clone(), state.host.core.clone());
+        let host = state.host.clone();
+        let chains = mode::engine().ok().filter(|_| host.core.chain);
         let (done, waited) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new().name("lf-plugins-shutdown".into()).spawn(move || {
-            #[cfg(debug_assertions)]
-            if let (Some(owners), core) = chain {
-                owners.shutdown(&core);
+            // The Windows order (`engine_io/mode.rs`): a held chain op stops waiting, and every chain
+            // unit is removed while the device plays.
+            if let Some(app) = chains {
+                host.set_closing();
+                app.chains.unload_all(&host);
             }
             plugins.save_tones_on_exit();
             plugins.unload_all();
+            // A close keeps a healthy engine for the next open: evict it, so a unit whose removal was
+            // held, refused or timed out goes back to its owner before the owners are joined (each
+            // releases the box it holds). `run` is not held here (R5).
+            if let Some(app) = chains {
+                host.close();
+                host.core.retire_idle();
+                app.chains.join_all();
+            }
             let _ = done.send(());
         });
         match spawned.map(|_| waited.recv_timeout(std::time::Duration::from_secs(8))) {
@@ -136,10 +140,14 @@ pub(crate) struct EngineHost {
 
 // Only open, close, fault teardown and channel changes take device_op. The controls and feed
 // keep reading the previous device while a silent candidate negotiates with JACK. Lock order
-// in a transition is device_op → session_busy (only across a rate change) → run → settings →
-// legacy_ports (`plugins::ports`) → ends.
+// in a transition is device_op → session_busy (only across a rate change) → run, then in the
+// ordinary profile settings → legacy_ports (`plugins::ports`) → ends, and in the test chain
+// profile the shared chain host's order, ports → settings → ends → stash → state (`unit_host.rs`).
 // No audio callback takes these locks.
 pub(crate) struct Core {
+    /// The test chain profile (`test_chain_enabled`), fixed for the process: the engine's ports go to the
+    /// shared chain host (`ports`), and `legacy_ports` holds none.
+    chain: bool,
     device_op: Mutex<()>,
     exiting: AtomicBool,
     run: Mutex<Run>,
@@ -171,6 +179,7 @@ pub(crate) struct Core {
 impl Default for Core {
     fn default() -> Core {
         Core {
+            chain: test_chain_enabled(),
             device_op: Mutex::default(),
             exiting: AtomicBool::default(),
             run: Mutex::default(),
@@ -221,10 +230,21 @@ impl Core {
         lock(&self.ends).as_ref().map(|e| e.rate)
     }
 
-    /// While no device runs, apply the ports' messages on the idle engine at once. An engine that
-    /// panics there is faulted as a callback's would be: its units go back to their owners.
+    /// The test chain profile's core, whatever the environment (`test_chain_enabled` is fixed per process).
+    #[cfg(test)]
+    #[allow(dead_code)] // until the chain host's Linux tests land
+    pub(super) fn for_chain() -> Core {
+        Core { chain: true, ..Core::default() }
+    }
+
+    /// While no device runs, apply the ports' messages on the idle engine at once (`unit_host::service_if_idle`).
     fn service_slots_if_idle(&self) {
-        let mut run = lock(&self.run);
+        self.service_idle_locked(&mut lock(&self.run));
+    }
+
+    /// [`Core::service_slots_if_idle`] under the caller's `run` (`publish_if_idle` holds it). An engine
+    /// that panics there is faulted as a callback's would be: its units go back to their owners.
+    fn service_idle_locked(&self, run: &mut Run) {
         if run.device.is_some() {
             return;
         }
@@ -233,13 +253,73 @@ impl Core {
             return;
         }
         log::error!("[plugin_host] the idle engine panicked while it serviced its slots");
+        self.counters.panics.fetch_add(1, Relaxed);
         let engine = run.idle.take();
         run.events.push(DeviceEvent::EngineFaulted);
         run.frame = 0;
-        let mut ports = plugins::ports(self);
-        *lock(&self.ends) = None;
-        self.engine_gen.fetch_add(1, Release);
-        ports.replace(engine, None);
+        self.retire_engine(run, engine);
+    }
+
+    /// Leave no engine: a fault's (`stop_device`, the idle service's panic) or the shutdown's. Every unit
+    /// goes back to its owner (or leaks with an engine that panicked while evicting it), and the engine's
+    /// ends go. Under the caller's `run`.
+    ///
+    /// In the test chain profile, the shared rebuild handoff into a generation with no engine: each owner
+    /// holds its box until the next engine's terms (`UnitHost::terms` is `None` meanwhile). The old ring
+    /// is drained before its ends go (R4): its `Seat`, `Chain` and `UnitParam` events reach the model,
+    /// and the unit commands it never applied join the gate, ahead of the ones held there.
+    fn retire_engine(&self, run: &mut Run, engine: Option<Box<Engine>>) {
+        let _ = run;
+        if !self.chain {
+            let mut ports = plugins::ports(self);
+            *lock(&self.ends) = None;
+            self.engine_gen.fetch_add(1, Release);
+            ports.replace(engine, None);
+            return;
+        }
+        let mut ports = self.ports.each_ref().map(lock);
+        let next = self.engine_gen.load(Acquire) + 1;
+        // Never dropped while a unit may still be in it: leaked when the handoff left one there.
+        let mut old = engine.map(ManuallyDrop::new);
+        let clean = match old.as_deref_mut() {
+            Some(engine) => unit_host::rebuild_handoff(self, &mut ports, engine, next),
+            None => true,
+        };
+        let unapplied: Vec<_> = old.as_deref_mut().map(|e| e.unapplied_unit_commands().collect()).unwrap_or_default();
+        for port in ports.iter_mut() {
+            **port = None;
+        }
+        {
+            let mut settings = lock(&self.settings);
+            let mut ends = lock(&self.ends);
+            let mut stash = lock(&self.stash);
+            let mut state = lock(&self.state);
+            let gen = self.engine_gen.load(Acquire);
+            if let Some(ends) = ends.as_mut() {
+                unit_host::drain(&mut settings, &mut state, &mut ends.events, gen, &self.chain_protocol_errors, |_| {});
+            }
+            stash.reset(next);
+            state.gate.on_rebuild(unapplied, []);
+            *ends = None;
+            self.engine_gen.fetch_add(1, Release);
+        }
+        drop(ports);
+        if let Some(engine) = old {
+            if clean {
+                drop(ManuallyDrop::into_inner(engine));
+            }
+        }
+    }
+
+    /// The shutdown's: evict the engine a close kept (`retire_engine`) and withdraw the chain units' terms.
+    fn retire_idle(&self) {
+        let mut run = lock(&self.run);
+        let engine = run.idle.take();
+        run.frame = 0;
+        self.retire_engine(&mut run, engine);
+        drop(run);
+        self.rate.store(0, Relaxed);
+        self.max_block.store(0, Relaxed);
     }
 }
 
@@ -421,27 +501,61 @@ impl EngineHost {
                 }
             }
         } else {
-            // Pool allocation is off the run lock. A snapshot of the previous session still has
-            // its retained engine here until this candidate takes over.
-            let (engine, handle) = Engine::new(EngineConfig::new(rate));
-            let (mut ends, ports) = engine_ends(handle, rate);
-            let mut run = lock(&self.core.run);
-            let mut settings = lock(&self.core.settings);
-            let replay: Vec<_> = settings.replay().collect();
-            for &command in &replay {
-                ends.commands
-                    .push(TimedCommand {
-                        frame: None,
-                        command,
-                    })
-                    .map_err(|_| "settings exceed the engine command ring".to_string())?;
-                ends.pushed += 1;
-            }
             // start only validates the ready route and submits the engine; every graph wait
             // and the old client's close completed before this short handoff.
-            let device = route.start(Box::new(engine), 0).map_err(|(why, _)| why)?;
-            // The new rate and the new slot ports are published together (`plugins::ports`): a
-            // plugin owner reads both under the ports' lock.
+            self.new_engine(rate, |_, engine| route.start(engine, 0).map_err(|(why, _)| why))?
+        };
+        let status = device.status();
+        let mut run = lock(&self.core.run);
+        run.device = Some(device);
+        run.request = Some(request);
+        Ok(status)
+    }
+
+    /// A new engine at `rate` in place of the idle one (if any), which `start` takes over (a device's
+    /// start; a test keeps it in `run.idle`). The settings replay is in its ring before `start`, so it
+    /// applies ahead of the first callback, and a failed `start` publishes nothing: the idle engine
+    /// stays. Then the replaced engine's units go back to their owners, who re-activate them at the
+    /// new terms.
+    ///
+    /// In the test chain profile that is the shared rebuild handoff (`unit_host::rebuild_handoff`, or
+    /// `begin_first_engine` when no engine was left), with every port held through the publication of
+    /// the new terms, ports, ends and generation (R3), so no owner submits into a new port under the old
+    /// generation. The gate becomes the old engine's unapplied unit commands, the gate as it was, then
+    /// the page's queued ones (R4). The old ring is not popped: its unit events reached the model in the
+    /// handoff (peeked), and the settings memory refuses its mixes once it follows the new generation.
+    fn new_engine<D>(&self, rate: u32, start: impl FnOnce(&mut Run, Box<Engine>) -> Result<D, String>) -> Result<D, String> {
+        // Pool allocation is off the run lock. A snapshot of the previous session still has
+        // its retained engine here until this candidate takes over.
+        let config = EngineConfig::new(rate);
+        let max_block = config.max_block;
+        let (engine, handle) = Engine::new(config);
+        let (mut ends, new_ports) = engine_ends(handle, rate);
+        let mut run = lock(&self.core.run);
+        // Lock order: run → ports → settings in the test chain profile (`Core`).
+        let mut ports = self.core.chain.then(|| self.core.ports.each_ref().map(lock));
+        let mut settings = lock(&self.core.settings);
+        let replay: Vec<_> = settings.replay().collect();
+        for &command in &replay {
+            ends.commands
+                .push(TimedCommand {
+                    frame: None,
+                    command,
+                })
+                .map_err(|_| "settings exceed the engine command ring".to_string())?;
+            ends.pushed += 1;
+        }
+        let old = run.idle.take();
+        let started = match start(&mut run, Box::new(engine)) {
+            Ok(started) => started,
+            Err(why) => {
+                run.idle = old;
+                return Err(why);
+            }
+        };
+        let Some(guards) = ports.as_mut() else {
+            // The ordinary profile. The new rate and the new slot ports are published together
+            // (`plugins::ports`): a plugin owner reads both under the ports' lock.
             let mut slot_ports = plugins::ports(&self.core);
             let mut existing = lock(&self.core.ends);
             let gen = self.core.engine_gen.fetch_add(1, Release) + 1;
@@ -453,20 +567,59 @@ impl EngineHost {
             drop(existing);
             drop(settings);
             // The plugin units leave the replaced engine for their owners, who re-activate them here.
-            // The ports' lock goes before the input's rebuild, which sends through `settings`.
-            let old_engine = run.idle.take();
-            slot_ports.replace(old_engine, Some(ports));
+            // The ports' lock goes before the input's resend, which sends through `settings`.
+            slot_ports.replace(old, Some(new_ports));
             drop(slot_ports);
             run.frame = 0;
-            run.input.rebuilt(self);
-            drop(run);
-            device
+            let (fold, _) = run.input.take_rebuilt();
+            run.input.resend(self, fold);
+            return Ok(started);
         };
-        let status = device.status();
-        let mut run = lock(&self.core.run);
-        run.device = Some(device);
-        run.request = Some(request);
-        Ok(status)
+        let next = self.core.engine_gen.load(Acquire) + 1;
+        // The terms a unit handed back re-activates at, under every port (`UnitHost::terms`).
+        self.core.rate.store(rate, Relaxed);
+        self.core.max_block.store(max_block as u32, Relaxed);
+        // Never dropped while a unit may still be in it: leaked when the handoff left one there.
+        let mut old = old.map(ManuallyDrop::new);
+        let clean = match old.as_deref_mut() {
+            Some(old) => unit_host::rebuild_handoff(&self.core, guards, old, next),
+            None => {
+                unit_host::begin_first_engine(&self.core, next);
+                true
+            }
+        };
+        let unapplied: Vec<_> = old.as_deref_mut().map(|e| e.unapplied_unit_commands().collect()).unwrap_or_default();
+        let (fold, input_units) = run.input.take_rebuilt();
+        for (port, new) in guards.iter_mut().zip(new_ports) {
+            **port = Some(new);
+        }
+        {
+            let mut existing = lock(&self.core.ends);
+            {
+                let mut stash = lock(&self.core.stash);
+                stash.reset(next);
+                let mut state = lock(&self.core.state);
+                state.gate.on_rebuild(unapplied, input_units);
+            }
+            *existing = Some(ends);
+            let gen = self.core.engine_gen.fetch_add(1, Release) + 1;
+            debug_assert_eq!(gen, next, "another thread raised the engine generation mid-install");
+            settings.follow(gen);
+            for command in replay {
+                settings.pushed(&command);
+            }
+        }
+        drop(settings);
+        drop(ports);
+        run.frame = 0;
+        run.input.resend(self, fold);
+        drop(run);
+        if let Some(old) = old {
+            if clean {
+                drop(ManuallyDrop::into_inner(old));
+            }
+        }
+        Ok(started)
     }
 
     // The caller owns device_op. During jack_client_close the old rings stay reachable,
@@ -480,15 +633,11 @@ impl EngineHost {
         if faulted {
             let mut run = lock(&self.core.run);
             run.events.push(DeviceEvent::EngineFaulted);
-            let mut ports = plugins::ports(&self.core);
-            let mut ends = lock(&self.core.ends);
-            self.core.engine_gen.fetch_add(1, Release);
-            *ends = None;
-            drop(ends);
             run.idle = None;
             run.frame = 0;
-            // Never drop a plugin unit with the engine: it goes back to its owner (or leaks).
-            ports.replace(Some(engine), None);
+            // Never drop a plugin unit with the engine: it goes back to its owner (or leaks). The page's
+            // queue is left as it is: the next engine's install rebuilds it.
+            self.core.retire_engine(&mut run, Some(engine));
             return;
         }
         engine.punch_out();
@@ -558,11 +707,11 @@ impl EngineHost {
         self.poll_fault();
         let mut run = lock(&self.core.run);
         run.input.drain(self);
+        // The chain units' port messages too, under this guard (R5: `run` is never taken twice).
+        if self.core.chain {
+            self.core.service_idle_locked(&mut run);
+        }
         if let Some(engine) = run.idle.as_mut() {
-            #[cfg(debug_assertions)]
-            if test_chain_enabled() {
-                engine.service_slots_idle();
-            }
             engine.publish_idle();
         }
     }
@@ -595,7 +744,26 @@ impl EngineHost {
         let mut settings = lock(&self.core.settings);
         let mut ends = lock(&self.core.ends);
         if let Some(ends) = ends.as_mut() {
-            ends.commands.push(cmd).map_err(|_| ())?;
+            // The test chain profile's gate, as `engine_io::EngineHost::push_locked`: a held entry that may
+            // go now takes the ring first (a ring it fills refuses this command), and a unit command or a
+            // kind toggle the gate holds or drops takes no ring slot.
+            let _state = if self.core.chain {
+                let mut state = lock(&self.core.state);
+                if !state.gate.is_empty() && unit_host::flush_gate_locked(&self.core, &mut settings, ends, &mut state) {
+                    self.core.counters.commands_full.fetch_add(1, Relaxed);
+                    return Err(());
+                }
+                match unit_host::admit(&self.core, &mut state, cmd) {
+                    unit_host::Admit::Pass => {}
+                    unit_host::Admit::Held | unit_host::Admit::Dropped => return Ok(()),
+                }
+                Some(state)
+            } else {
+                None
+            };
+            ends.commands.push(cmd).map_err(|_| {
+                self.core.counters.commands_full.fetch_add(1, Relaxed);
+            })?;
             ends.pushed += 1;
             settings.record(&cmd.command);
             settings.pushed(&cmd.command);
@@ -632,34 +800,52 @@ impl EngineHost {
             },
             stash_lost: false,
         };
-        #[cfg(debug_assertions)]
-        let mut chain_events = Vec::new();
+        if self.core.chain {
+            // The Windows feed's drain (`engine_io::EngineHost::drain_feed_taps`): what a stale drain
+            // stashed first, then the ring, its unit events into the model; the gate's flush; the
+            // model's snapshot of this generation.
+            {
+                let mut stash = lock(&self.core.stash);
+                stash.mark_feed_drain(std::time::Instant::now());
+                if stash.generation == gen {
+                    batch.stash_lost = std::mem::take(&mut stash.lost);
+                    out.extend(stash.events.drain(..));
+                } else {
+                    stash.reset(gen);
+                }
+            }
+            let mut state = lock(&self.core.state);
+            if let Some(e) = ends.as_mut() {
+                unit_host::drain(&mut settings, &mut state, &mut e.events, gen, &self.core.chain_protocol_errors, |event| out.push(event));
+                unit_host::flush_gate_locked(&self.core, &mut settings, e, &mut state);
+            }
+            batch.chains = state.model.snapshot_for(gen);
+        }
         if let Some(e) = ends.as_mut() {
             batch.overview = Some(e.overview.clone());
             batch.rate = e.rate;
             batch.scope_bin = e.scope_bin;
-            while let Ok(event) = e.events.pop() {
-                match event {
-                    Event::Mix { frame, lane, mix } => {
-                        settings.mixed(gen, frame, lane, &mix);
-                    }
-                    Event::Transport { bpm, meter, .. } => {
-                        settings.transported(gen, bpm, meter);
-                    }
-                    Event::Toggled { toggle, on, .. } => {
-                        settings.toggled(gen, toggle, on);
-                    }
-                    Event::Refused { reason, .. } => settings.refused(gen, reason),
-                    Event::Seat { .. } | Event::Chain { .. } | Event::UnitParam { .. } => {
-                        #[cfg(debug_assertions)]
-                        if test_chain_enabled() {
-                            chain_events.push(event);
+            // The ordinary profile seats its units by slot (`plugins.rs`), outside the chain model: its
+            // unit events go nowhere. The test chain profile drained the ring above, and a pop here
+            // could take a unit event the model must see.
+            if !self.core.chain {
+                while let Ok(event) = e.events.pop() {
+                    match event {
+                        Event::Mix { frame, lane, mix } => {
+                            settings.mixed(gen, frame, lane, &mix);
                         }
-                        continue;
+                        Event::Transport { bpm, meter, .. } => {
+                            settings.transported(gen, bpm, meter);
+                        }
+                        Event::Toggled { toggle, on, .. } => {
+                            settings.toggled(gen, toggle, on);
+                        }
+                        Event::Refused { reason, .. } => settings.refused(gen, reason),
+                        Event::Seat { .. } | Event::Chain { .. } | Event::UnitParam { .. } => continue,
+                        _ => {}
                     }
-                    _ => {}
+                    out.push(event);
                 }
-                out.push(event);
             }
             if let Some(columns) = columns {
                 while let Ok(column) = e.scope.pop() {
@@ -677,23 +863,6 @@ impl EngineHost {
                 while let Ok(meter) = e.unit_meters.pop() {
                     meters.push(meter);
                 }
-            }
-        }
-        drop(ends);
-        drop(settings);
-        #[cfg(debug_assertions)]
-        if test_chain_enabled() {
-            let mut ports = plugins::ports(&self.core);
-            if self.core.engine_gen.load(Acquire) == gen {
-                if let Some(rack) = ports.rack.as_mut() {
-                    for event in chain_events {
-                        rack.observe(event);
-                    }
-                }
-            }
-            ports.reap();
-            if let Some(rack) = &ports.rack {
-                batch.chains = chain::ChainRev { generation: gen, ..rack.snapshot() };
             }
         }
         batch

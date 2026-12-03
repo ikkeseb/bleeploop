@@ -1,16 +1,25 @@
 //! OWNS: the JACK host's side of the shared chain commands (`engine_io/chain_cmds.rs`), included there as
 //! `mode`: the one `EngineApp` the `chain_*` wrappers reach through `engine()`, set once per process and
-//! only in the test chain profile (`test_chain_enabled`), as the Windows app's is in engine mode
+//! only in the test chain profile (`Core::chain`), as the Windows app's is in engine mode
 //! (`engine_io/mode.rs`). The legacy slots keep their own table (`plugins::Slots`).
+//!
+//! The JACK chain profile seats less than the Windows chain: ECHO and RING MOD among the built-ins, and
+//! CLAP or VST3 audio effects the scan knows. [`Guarded`] refuses the rest before `Chains` builds anything.
 
+use std::ops::Deref;
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
-use lf_engine::{UnitId, SLOT_COUNT};
+use lf_engine::{UnitId, UnitKind, SLOT_COUNT};
 
-use super::chain_cmds::Chains;
+use super::chain::{PluginRef, UnitSpec};
+use super::chain_cmds::{Added, Chains, Open, Reloaded};
 use super::plugins::EngineSlot;
 use super::EngineHost;
+use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::ToneStore;
+use crate::host::unit_owner::LoadFail;
+use crate::host::PluginHostState;
 
 static APP: OnceLock<EngineApp> = OnceLock::new();
 
@@ -20,7 +29,7 @@ pub(crate) struct EngineApp {
     /// The run exclusion with the legacy slots (`Chains` refuses an add beside a loaded one). The test
     /// chain profile never loads a legacy slot (`Slots::reserve`), so this table stays empty.
     pub(super) slots: Mutex<[EngineSlot; SLOT_COUNT]>,
-    pub(super) chains: Chains,
+    pub(super) chains: Guarded,
     /// `None` without an app-local data folder: plugins then load at their defaults and keep nothing.
     /// A clone of the legacy slots' store (clones share their entries).
     pub(super) tones: Option<ToneStore>,
@@ -28,15 +37,16 @@ pub(crate) struct EngineApp {
 
 impl EngineApp {
     /// Set the chain host up over `host`: once per process, and only in the test chain profile. A second
-    /// call is ignored.
-    pub(super) fn setup(host: EngineHost, tones: Option<ToneStore>) {
-        if !super::test_chain_enabled() {
+    /// call is ignored. `data`: the app-local data folder, where the scan's cache and the player's plugin
+    /// folders live (`Guarded`'s check).
+    pub(super) fn setup(host: EngineHost, tones: Option<ToneStore>, data: Option<PathBuf>) {
+        if !host.core.chain {
             return;
         }
         let app = EngineApp {
             host,
             slots: Mutex::new(std::array::from_fn(|_| EngineSlot::Empty)),
-            chains: Chains::new(),
+            chains: Guarded { chains: Chains::new(), data },
             tones,
         };
         if APP.set(app).is_err() {
@@ -65,4 +75,80 @@ impl MidiHost {
 /// The chain host, or why there is none (outside the test chain profile).
 pub(crate) fn engine() -> Result<&'static EngineApp, String> {
     APP.get().ok_or_else(|| "the JACK chain host runs only in the test chain profile".to_string())
+}
+
+/// `Chains` behind the JACK profile's check on what may enter: its own `add` and `reload` (an inherent
+/// method wins over the deref, so the shared wrappers call these), every other call passed through.
+pub(crate) struct Guarded {
+    chains: Chains,
+    /// The app-local data folder: the scan's cache and the player's folders (`host/commands.rs`).
+    data: Option<PathBuf>,
+}
+
+impl Deref for Guarded {
+    type Target = Chains;
+    fn deref(&self) -> &Chains {
+        &self.chains
+    }
+}
+
+impl Guarded {
+    /// [`Chains::add`] for a unit the JACK profile seats. A plugin spec without its plugin passes on, for
+    /// `Chains` to refuse as it does on Windows.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add<E: Into<LoadFail>>(
+        &self,
+        host: &EngineHost,
+        doc: (&PluginHostState, u32),
+        slots: &Mutex<[EngineSlot; SLOT_COUNT]>,
+        tones: Option<&ToneStore>,
+        slot: usize,
+        unit: UnitId,
+        spec: UnitSpec,
+        at: usize,
+        tone_token: Option<u32>,
+        sink: EventSink,
+        open: Open<'_, E>,
+    ) -> Result<Added, String> {
+        match (spec.kind, &spec.plugin) {
+            (UnitKind::Plugin, Some(plugin)) => self.check_plugin(plugin)?,
+            (UnitKind::Plugin, None) | (UnitKind::Echo | UnitKind::Ring, _) => {}
+            _ => return Err("the JACK chain supports ECHO, RING MOD and external effects".into()),
+        }
+        self.chains.add(host, doc, slots, tones, slot, unit, spec, at, tone_token, sink, open)
+    }
+
+    /// [`Chains::reload`] for a plugin the JACK profile seats.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn reload<E: Into<LoadFail>>(
+        &self,
+        host: &EngineHost,
+        doc: (&PluginHostState, u32),
+        tones: Option<&ToneStore>,
+        unit: UnitId,
+        plugin: PluginRef,
+        since: u64,
+        tone_token: u32,
+        sink: EventSink,
+        open: Open<'_, E>,
+    ) -> Result<Reloaded, String> {
+        self.check_plugin(&plugin)?;
+        self.chains.reload(host, doc, tones, unit, plugin, since, tone_token, sink, open)
+    }
+
+    /// A CLAP or VST3 audio effect, as the scan reads the bundle at `plugin.path` now (from its cache
+    /// where the binary is unchanged, else in a scan child): no foreign code runs in the app for it.
+    fn check_plugin(&self, plugin: &PluginRef) -> Result<(), String> {
+        PluginFormat::from_name(&plugin.format)
+            .filter(|f| matches!(f, PluginFormat::Clap | PluginFormat::Vst3))
+            .ok_or("the JACK chain supports CLAP and VST3 effects")?;
+        let cache = self.data.as_ref().map(|dir| dir.join("plugin-scan.json"));
+        let folders = self.data.as_ref().map(|dir| dir.join(crate::host::FOLDERS_FILE));
+        let found = crate::host::scan_paths(cache.as_deref(), folders.as_deref(), std::slice::from_ref(&plugin.path))?;
+        found
+            .iter()
+            .any(|p| p.path == plugin.path && p.format == plugin.format && p.id == plugin.id && p.is_effect == Some(true))
+            .then_some(())
+            .ok_or_else(|| "the plugin is not a scanned audio effect".to_string())
+    }
 }
