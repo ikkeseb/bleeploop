@@ -512,9 +512,14 @@ fn submit_owed<P: OwnedPlugin>(
         }
         Err((returned, SubmitError::Refused(why))) => {
             // The host answered for the engine (an effect that came back a source behind another
-            // seat): as `Back::Refused`. A host that seats no source answers why in its own words.
+            // seat, or `Full` judged at submit): as `Back::Refused`. A host that seats no source says its
+            // refusal of a source in its own words.
             let returned = own(returned);
-            let msg = if host.seats_sources() { refusal_reason(why) } else { SOURCE_REFUSED.to_string() };
+            let msg = if host.seats_sources() || why == SeatRefusal::Full {
+                refusal_reason(why)
+            } else {
+                SOURCE_REFUSED.to_string()
+            };
             if !ever_seated {
                 return Some(Exit::FailedBeforeSeat { unit: Some(returned), why: msg, class: FailClass::Seat });
             }

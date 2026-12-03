@@ -1600,6 +1600,42 @@ mod order_property {
         assert_eq!(sim.plates(), vec![a, c, b]);
     }
 
+    /// `[S, B, C]` seated, S a source. S withdraws (a restart: its seat kept) and comes back an effect:
+    /// its reseat in place is queued as one, then B is moved to the row's front. A rebuild cuts the
+    /// reseat (`Left::Unsent`, or no box: the same settle) and judges the move by its plates. The old
+    /// replay still read S as a placed source (its last applied install), put B behind it and answered
+    /// `Applied` with the plates unmoved: the move was acknowledged and lost. Every unit reseats in the
+    /// role its plate reads now, so S, an effect, names no place and B heads the row.
+    #[test]
+    fn move_ahead_of_a_former_source_whose_reseat_a_rebuild_cut_lands_as_asked() {
+        use super::super::unit_host::Activated;
+        let mut sim = Sim::new(0);
+        let s = sim.add_unit(true, false);
+        let (b, c) = (sim.add_unit(false, false), sim.add_unit(false, false));
+        sim.settle().unwrap();
+        assert_eq!(sim.engine_ids(), vec![s, b, c]);
+        assert_eq!(sim.plates(), vec![s, b, c]);
+        // The restart's withdrawal applied: the seat stays in the engine.
+        sim.model.find_plate_mut(s).expect("S's plate").1.withdrawn = true;
+        // Its re-activation reads an effect (`UnitHost::activated`, before its submit).
+        sim.model.set_activated(0, s, false, Activated { name: "S".into(), source: false, latency: 0 });
+        // `UnitHost::submit`'s withdrawn branch: the reseat in place, as an effect.
+        let kind = PendingKind::Install { token: u64::from(s), is_reload: false, replaces: None, at: 0, source: false };
+        sim.push(s, SeatOp::Install, kind, Msg::Install { id: s, at: 0, replaces: None, source: false, refused: false });
+        let (to_plate, to_engine) = sim.model.translate_move(0, b, 0).expect("B is seated");
+        assert_eq!(to_engine, 0, "live, the queued reseat leaves no source at the head");
+        let mv = sim.model.mint_op(0, sim.model.generation, 0);
+        sim.model.push_pending(0, PendingOp { op: mv, unit: b, seat_op: SeatOp::Move, state: OpState::Pending, kind: PendingKind::Move { to_plate, to_engine } });
+        sim.asked = vec![b, s, c];
+        sim.rebuild().unwrap();
+        assert_eq!(sim.model.poll(&sim.table, mv), OpState::Applied, "the move settles applied");
+        assert_eq!(sim.plates(), vec![b, s, c], "and its plate went where it was asked");
+        sim.settle().unwrap();
+        assert_eq!(sim.engine_ids(), vec![b, s, c], "the reseats follow the plates");
+        assert_eq!(sim.plates(), vec![b, s, c]);
+        assert_eq!(sim.errors.load(Relaxed), 0);
+    }
+
     #[test]
     fn random_scripts_settle_on_the_order_asked_for() {
         let mut failed = Vec::new();
@@ -1780,4 +1816,86 @@ fn a_move_past_a_reseat_cut_by_a_real_rebuild_counts_only_the_seats_left() {
     assert_eq!(rig.seat_ids(), [10, 30, 20], "engine order follows plate order");
     assert_eq!(rig.plates(), [10, 30, 20]);
     finish(rig, &exited);
+}
+
+/// A unit in one role, with no owner: a source plays silence, an effect passes its input.
+struct TestRole {
+    source: bool,
+}
+
+impl UnitProcessor for TestRole {
+    fn info(&self) -> UnitInfo {
+        UnitInfo { kind: if self.source { UnitKind::Synth } else { UnitKind::Echo }, source: self.source, latency: 0 }
+    }
+    fn process(&mut self, _cx: &UnitCx, input: [&[f32]; 2], _events: &[SlotEvent], out: [&mut [f32]; 2]) {
+        for (o, i) in out.into_iter().zip(input) {
+            if self.source {
+                o.fill(0.0);
+            } else {
+                o.copy_from_slice(i);
+            }
+        }
+    }
+    fn stop(&mut self) {}
+    fn into_any(self: Box<Self>) -> Box<dyn Any + Send> {
+        self
+    }
+}
+
+/// A full slot `[S, A, B, C, D, E, F, G]` headed by a source admits a ninth plugin (its kind is known
+/// only at activation, `docs/unit-contract.md` §4): X, added behind A, activates as an effect. Its install
+/// is judged at submit against the same projection that gives its index: the engine would refuse it
+/// `Full`, so the host does, and nothing is sent. Then G is moved behind B (the row as drawn: X's failed
+/// plate still behind A), with nothing answered in between, as a take holding an op ahead leaves the
+/// app. Sent, X's install was counted in the move's engine index (4), the engine refused it `Full`, and
+/// G landed behind C. Driven straight through the host on the Windows host's rule (a chain seats a
+/// source; the JACK profile seats none, so it never admits a ninth unit).
+#[test]
+fn ninth_plugin_that_activates_as_an_effect_is_refused_full_at_submit_and_a_later_move_keeps_its_place() {
+    use super::unit_host::{Activated, Spec, SubmitError};
+    let rig = Rig::new();
+    lock(&rig.host.core.state).seats_sources = true;
+    let ids: [UnitId; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+    let (s, b, g, x) = (1, 3, 8, 9);
+    let mut hosts = Vec::new();
+    for (i, &id) in ids.iter().enumerate() {
+        let source = id == s;
+        let kind = if source { UnitKind::Synth } else { UnitKind::Echo };
+        let u = rig.host.unit(0, id, Spec::Builtin { kind, params: Vec::new() }, i, false).expect("a seat is free");
+        u.activated(Activated { name: format!("unit {id}"), source, latency: 0 });
+        assert!(u.submit(Box::new(TestRole { source }), u.terms().expect("an engine")).is_ok(), "unit {id} queued");
+        hosts.push(u);
+    }
+    rig.until("eight seated", |r| r.seat_ids() == ids && ids.iter().all(|&id| r.seated(id)));
+
+    let plugin = PluginRef { format: "clap".into(), path: "/tmp/lf-chain-test-ninth.clap".into(), id: "test.ninth".into() };
+    let ux = rig.host.unit(0, x, Spec::Plugin(plugin), 2, false).expect("a plugin may replace the head source");
+    ux.activated(Activated { name: "X".into(), source: false, latency: 0 });
+    let queued_before = lock(&rig.host.core.state).model.queued(0);
+    let sent = ux.submit(Box::new(TestRole { source: false }), ux.terms().expect("an engine"));
+    let refused = match &sent {
+        Ok(_) => None,
+        Err((_, why)) => Some(*why),
+    };
+    let queued_after = lock(&rig.host.core.state).model.queued(0);
+    if let Err((unit, why)) = sent {
+        // What its owner does with a refusal before any seat: the add fails, its plate reads failed.
+        ux.failed(format!("{why:?}"));
+        drop(unit);
+    }
+
+    let shown: Vec<UnitId> = rig.plates().into_iter().filter(|&id| id != g).collect();
+    let to = shown.iter().position(|&id| id == b).expect("B's plate") + 1;
+    let mv = rig.host.move_unit(g, to).expect("the move is queued");
+    rig.until("the move is answered", |r| !matches!(lock(&r.host.core.state).poll(mv), OpState::Pending | OpState::Held));
+    rig.until("the port is quiet", |r| lock(&r.host.core.state).model.queued(0) == 0);
+
+    assert_eq!(rig.seat_ids(), [1, 2, 3, 8, 4, 5, 6, 7], "G behind B in the engine");
+    let seated: Vec<UnitId> = rig.plates().into_iter().filter(|&id| rig.seated(id)).collect();
+    assert_eq!(seated, rig.seat_ids(), "the seated plates read the engine's order");
+    assert_eq!(refused, Some(SubmitError::Refused(lf_engine::SeatRefusal::Full)), "X refused Full at submit");
+    assert_eq!(queued_after, queued_before, "nothing was sent for X");
+    assert_eq!(rig.plate(x).map(|p| p.state), Some(PlateState::Failed), "X's add failed before any seat");
+    drop(ux);
+    drop(hosts);
 }
