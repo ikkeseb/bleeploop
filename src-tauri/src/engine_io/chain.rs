@@ -79,6 +79,11 @@ pub(crate) struct Plate {
     /// `Applied`, a rebuild's settle), and never cleared: a reload, a rebuild, a withdrawal or a park
     /// keeps it. The rig record holds a unit only once it applied (`lf_rig::project`, D4).
     pub(crate) applied: bool,
+    /// What this plate's seat in the current engine sums to its chain's latency: its last applied
+    /// install's unit's (`UnitInfo::latency`, as the engine reads it), or the engine's `Chain` (a
+    /// withdrawn seat keeps its last). Not `latency`, which an activation overwrites before its reseat
+    /// applies; the host judges the engine's `Latency` at submit on this ([`Model::latency_over_budget`]).
+    pub(crate) engine_latency: Frame,
 }
 
 impl Plate {
@@ -181,6 +186,9 @@ struct Order {
     placed: BTreeSet<UnitId>,
     /// The sources whose install never applied: each plate still where its add put it.
     unplaced: BTreeSet<UnitId>,
+    /// What each seat sums to the chain's latency (a seat not named here: 0). Only `seats` says which
+    /// seats there are; an entry of a seat gone is never read.
+    latency: BTreeMap<UnitId, Frame>,
 }
 
 impl Order {
@@ -190,6 +198,11 @@ impl Order {
 
     fn has_seat(&self, id: UnitId) -> bool {
         self.seat(id).is_some()
+    }
+
+    /// What seat `id` sums to the chain's latency.
+    fn seat_latency(&self, id: UnitId) -> Frame {
+        self.latency.get(&id).copied().unwrap_or(0)
     }
 
     /// The plates of `plates` that hold a seat: an engine index.
@@ -299,6 +312,10 @@ pub(crate) struct PendingOp {
 struct SlotModel {
     plates: Vec<Plate>,
     pending: VecDeque<PendingOp>,
+    /// Each queued install's unit's latency (`UnitInfo::latency`, never under 0, as the engine reads
+    /// it), by its op's number ([`Model::push_install`]); taken when that op settles. An install pushed
+    /// without one (the legacy slot host's) counts 0 until the engine's `Chain` tells its seat's.
+    latencies: BTreeMap<u64, Frame>,
 }
 
 impl SlotModel {
@@ -324,6 +341,7 @@ impl SlotModel {
             seats: self.plates.iter().filter(|p| p.seated_in_engine).map(|p| (p.id, p.source)).collect(),
             placed: ids(|p| p.seated_source == Some(true)).collect(),
             unplaced: ids(|p| p.seated_source.is_none() && p.source).collect(),
+            latency: self.plates.iter().filter(|p| p.seated_in_engine).map(|p| (p.id, p.engine_latency)).collect(),
         }
     }
 
@@ -336,6 +354,9 @@ impl SlotModel {
                 continue;
             }
             order.apply(p.unit, &p.kind, Replay::Engine);
+            if matches!(p.kind, PendingKind::Install { .. }) {
+                order.latency.insert(p.unit, self.latencies.get(&p.op.n()).copied().unwrap_or(0));
+            }
         }
         order
     }
@@ -465,6 +486,13 @@ impl Model {
 
     pub(crate) fn push_pending(&mut self, slot: usize, pending: PendingOp) {
         self.slots[slot].pending.push_back(pending);
+    }
+
+    /// [`Self::push_pending`] for an install whose unit reports `latency` (`UnitInfo::latency`, never
+    /// under 0): the projection sums it for its seat until its op settles.
+    pub(crate) fn push_install(&mut self, slot: usize, pending: PendingOp, latency: Frame) {
+        self.slots[slot].latencies.insert(pending.op.n(), latency.max(0));
+        self.push_pending(slot, pending);
     }
 
     pub(crate) fn slot_held(&self, slot: usize) -> bool {
@@ -730,6 +758,7 @@ impl Model {
                 reload_activated: None,
                 added_by: token,
                 applied: false,
+                engine_latency: 0,
             },
         );
     }
@@ -886,6 +915,28 @@ impl Model {
         !order.has_seat(id) && order.seats.len() >= lf_engine::MAX_UNITS
     }
 
+    /// Whether an install of `id` reporting `latency` (`UnitInfo::latency`, never under 0), in the seat
+    /// `replaces` names or the one `id` holds or else a new one, takes `slot`'s chain past `max` (the
+    /// engine's `max_chain_latency` at its rate) once every queued op has applied ([`SlotModel::
+    /// projected`], the projection its index is counted on): the engine refuses it `Latency`, by the
+    /// same comparison (`Rack::judge`: `latency > max - (sum - before)`, the seat it takes subtracting
+    /// its unit's). Each seat sums its engine's latency, never its plate's activation (a reseat queued
+    /// or not sent yet: [`Plate::engine_latency`]), and each queued install its unit's. Where the
+    /// engine refuses for another reason first (`Unknown`, `Id`: a seat `replaces` names that the
+    /// projection does not hold, or one beside `id`'s own) it is left to the engine. An install queued
+    /// ahead that the engine then refuses is counted, as for `Full`.
+    pub(crate) fn latency_over_budget(&self, slot: usize, id: UnitId, replaces: Option<UnitId>, latency: Frame, max: Frame) -> bool {
+        let order = self.slots[slot].projected();
+        let into = match replaces {
+            Some(r) if !order.has_seat(r) || (r != id && order.has_seat(id)) => return false,
+            Some(r) => Some(r),
+            None => order.has_seat(id).then_some(id),
+        };
+        let sum: Frame = order.seats.iter().map(|&(x, _)| order.seat_latency(x)).sum();
+        let before = into.map_or(0, |k| order.seat_latency(k));
+        latency.max(0) > max - (sum - before)
+    }
+
     /// Whether `id` currently has a pending install in `slot`'s queue.
     pub(crate) fn has_pending_install(&self, slot: usize, id: UnitId) -> bool {
         self.slots[slot]
@@ -1015,6 +1066,7 @@ impl Model {
             }
             SeatOutcome::Applied => {
                 let head = self.slots[s].pending.pop_front().expect("checked head");
+                let latency = self.slots[s].latencies.remove(&head.op.n());
                 self.record_settled(table, head.op, OpState::Applied);
                 let mut rev_bump = false;
                 // Its place, from the order as it stood: the seats as the engine applied it, the
@@ -1058,6 +1110,7 @@ impl Model {
                                 plate.state = PlateState::Seated;
                             }
                             plate.seated_in_engine = true;
+                            plate.engine_latency = latency.unwrap_or(0);
                             plate.applied = true;
                             plate.seated_source = Some(plate.source);
                             plate.withdrawn = false;
@@ -1117,6 +1170,7 @@ impl Model {
             }
             SeatOutcome::Refused(why) => {
                 let head = self.slots[s].pending.pop_front().expect("checked head");
+                self.slots[s].latencies.remove(&head.op.n());
                 let mut rev_bump = false;
                 match head.kind {
                     PendingKind::Install { token, is_reload, .. } => {
@@ -1273,6 +1327,7 @@ impl Model {
             if let Some(pos) = self.slots[s].find(cs.unit) {
                 let plate = &mut self.slots[s].plates[pos];
                 let new_latency = Frame::from(cs.latency);
+                plate.engine_latency = new_latency;
                 if plate.bypass != cs.bypassed
                     || plate.latency != new_latency
                     || plate.kind != cs.kind
@@ -1384,6 +1439,7 @@ impl Model {
             // owners' resubmit.
             let mut cut: BTreeSet<UnitId> = BTreeSet::new();
             while let Some(head) = self.slots[s].pending.pop_front() {
+                let latency = self.slots[s].latencies.remove(&head.op.n());
                 match head.kind {
                     PendingKind::Install { token, is_reload, replaces, source, .. } => {
                         // The boxes this handoff collected, else what was filed for this op before
@@ -1443,6 +1499,7 @@ impl Model {
                                     }
                                     plate.bypass = bypassed;
                                     plate.seated_in_engine = true;
+                                    plate.engine_latency = latency.unwrap_or(0);
                                     plate.applied = true;
                                     plate.seated_source = Some(plate.source);
                                     plate.withdrawn = false;

@@ -1837,6 +1837,33 @@ mod unit_owner {
         }
     }
 
+    /// [`FixedLatencyUnit`] whose latency the host's one read at submit does not see (it reads 0 there),
+    /// while the engine's judge reads the real one: so an install over the budget is queued and the engine
+    /// refuses it `Latency`, as before the host judged latency at submit (`engine_io/chain_tests.rs`
+    /// `Unforeseen`).
+    struct UnforeseenLatencyUnit {
+        latency: Frame,
+        read: std::sync::atomic::AtomicBool,
+    }
+
+    impl UnitProcessor for UnforeseenLatencyUnit {
+        fn info(&self) -> UnitInfo {
+            let latency = if self.read.swap(true, std::sync::atomic::Ordering::SeqCst) { self.latency } else { 0 };
+            UnitInfo { kind: UnitKind::Plugin, source: false, latency }
+        }
+
+        fn process(&mut self, _cx: &UnitCx, input: [&[f32]; 2], _events: &[SlotEvent], out: [&mut [f32]; 2]) {
+            out[0].copy_from_slice(input[0]);
+            out[1].copy_from_slice(input[1]);
+        }
+
+        fn stop(&mut self) {}
+
+        fn into_any(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
+            self
+        }
+    }
+
     fn rendered_above(device: &TestDevice, level: f32) -> bool {
         device.output.lock().unwrap().iter().rev().take(256).all(|&x| x > level)
     }
@@ -3083,7 +3110,7 @@ mod unit_owner {
         });
         let cand_terms = cand_host.terms().expect("engine open");
         let cand_op = cand_host
-            .submit(Box::new(FixedLatencyUnit { latency: bad_latency }), cand_terms)
+            .submit(Box::new(UnforeseenLatencyUnit { latency: bad_latency, read: Default::default() }), cand_terms)
             .map_err(|(_, e)| e)
             .expect("submit candidate");
         assert_eq!(cand_host.poll(cand_op), OpState::Pending, "candidate waits behind B's held install");

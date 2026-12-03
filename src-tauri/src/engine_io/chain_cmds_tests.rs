@@ -15,6 +15,7 @@ use lf_engine::{
 use super::{chain_event, chain_units_exist, Added, Affinity, Chains, Reloaded, EDITOR_CLOSED, PARAM_CHANGED, PARAMS_CHANGED};
 use crate::audio_output::AudioBackend;
 use crate::engine_io::builtins::Builtins;
+use crate::engine_io::chain_tests::Unforeseen;
 use crate::engine_io::chain::{PlateState, PluginRef, UnitSpec, UnitState, WireParams};
 use crate::engine_io::fake_driver::{Fake, FakeDriver};
 use crate::engine_io::plugins::EngineSlot;
@@ -2366,8 +2367,8 @@ fn p4f2_2_readd_failed_plugin_id_never_blocks_registry_and_releases_affinity() {
     };
 
     // Open a take FIRST, then queue a source (710) whose role change (false -> true) holds slot 0's
-    // port head. Effect 711 queued at index 0 behind it answers `Waiting`, then is refused
-    // (`Placement`, ahead of source 710) once the take ends.
+    // port head. Effect 711 queued behind it answers `Waiting`, then is refused (`Latency`, behind the
+    // budget hog 712 queued ahead of it: `queue_budget_hog`) once the take ends.
     start_take(&device);
 
     let open_src = |_fmt: PluginFormat, _p: &PluginRef, uh: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
@@ -2378,6 +2379,7 @@ fn p4f2_2_readd_failed_plugin_id_never_blocks_registry_and_releases_affinity() {
         chains.add(&host, (&doc_state, epoch), &slots, None, 0, 710, spec_src, 0, None, noop_sink(), &open_src),
         Ok(Added::Waiting)
     );
+    let hog = queue_budget_hog(&host, 0, 712, 1);
 
     let (in_release_tx, in_release_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let (resume_release_tx, resume_release_rx) = std::sync::mpsc::sync_channel::<()>(1);
@@ -2394,7 +2396,7 @@ fn p4f2_2_readd_failed_plugin_id_never_blocks_registry_and_releases_affinity() {
             FakePluginConfig {
                 name: "FailFirst".into(),
                 source: false,
-                latency: 0,
+                latency: 1,
                 on_release: Some(Arc::new(move || {
                     let _ = in_tx.try_send(());
                     if let Some(rx) = res_rx.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -2413,7 +2415,8 @@ fn p4f2_2_readd_failed_plugin_id_never_blocks_registry_and_releases_affinity() {
     );
     assert!(chains.affinity_held(&p1.path));
 
-    // End the take: source 710 seats at index 0, then engine refuses effect 711 (`Placement`).
+    // End the take: source 710 seats at index 0 and the hog behind it, then the engine refuses effect
+    // 711 (`Latency`).
     // Owner1 calls `host.failed` (freeing id 711) and pauses inside `plugin.release()`.
     stop_take(&device);
     in_release_rx
@@ -2466,6 +2469,7 @@ fn p4f2_2_readd_failed_plugin_id_never_blocks_registry_and_releases_affinity() {
         "displaced owner1's affinity must be released once its owner thread exits (not only at shutdown)"
     );
 
+    drop_budget_hog(&host, hog);
     chains.unload_all(&host);
     chains.join_all();
 }
@@ -2879,8 +2883,9 @@ fn p4f3_c_late_refused_add_never_overwrites_newer_registration_in_other_slot() {
         id: "live.slot1".into(),
     };
 
-    // Hold slot 0 with a take + pending source (740) so effect 741 at index 0 answers `Waiting`
-    // and then gets refused (`Placement`) once the take ends.
+    // Hold slot 0 with a take + pending source (740) so effect 741 answers `Waiting` and then gets
+    // refused (`Latency`, behind the budget hog 742 queued ahead of it: `queue_budget_hog`) once the
+    // take ends.
     start_take(&device);
     let open_src = |_fmt: PluginFormat, _p: &PluginRef, uh: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
         spawn_fake_unit(uh, sink, tone, FakePluginConfig { name: "LateAddSrc".into(), source: true, ..Default::default() })
@@ -2890,6 +2895,7 @@ fn p4f3_c_late_refused_add_never_overwrites_newer_registration_in_other_slot() {
         chains.add(&host, (&doc_state, epoch), &slots, Some(&store), 0, 740, spec_src, 0, None, noop_sink(), &open_src),
         Ok(Added::Waiting)
     );
+    let hog = queue_budget_hog(&host, 0, 742, 1);
 
     let (in_reg_tx, in_reg_rx) = std::sync::mpsc::sync_channel::<()>(1);
     let (resume_reg_tx, resume_reg_rx) = std::sync::mpsc::sync_channel::<()>(1);
@@ -2914,6 +2920,7 @@ fn p4f3_c_late_refused_add_never_overwrites_newer_registration_in_other_slot() {
                 FakePluginConfig {
                     name: "LateSlot0".into(),
                     source: false,
+                    latency: 1,
                     state_bytes: b"dead-slot0".to_vec(),
                     ..Default::default()
                 },
@@ -2928,7 +2935,7 @@ fn p4f3_c_late_refused_add_never_overwrites_newer_registration_in_other_slot() {
         .recv_timeout(PATIENCE)
         .expect("slot 0 add never reached before_register_hook");
 
-    // End the take: slot 0's 741 is refused (`Placement`) and its owner frees id 741 and exits.
+    // End the take: slot 0's 741 is refused (`Latency`) and its owner frees id 741 and exits.
     stop_take(&device);
     wait_until(PATIENCE, "slot 0 refused 741 and freed its id", || {
         let mut ev = Vec::new();
@@ -2981,6 +2988,7 @@ fn p4f3_c_late_refused_add_never_overwrites_newer_registration_in_other_slot() {
     assert!(!chains.affinity_held(&p_slot0.path), "retired late owner's affinity must release");
     assert!(chains.affinity_held(&p_slot1.path), "live slot 1 owner's affinity must stay held");
 
+    drop_budget_hog(&host, hog);
     chains.unload_all(&host);
     chains.join_all();
     let _ = std::fs::remove_dir_all(&dir);
@@ -3611,9 +3619,10 @@ fn e3_4_a_clean_unit_that_started_at_the_plugins_defaults_keeps_them() {
     assert!(pinned, "seated, the clean unit had pinned its defaults (an empty unit-936.pin)");
 }
 
-/// A unit whose add the engine refuses (its latency past the chain's bound) never seats: its load read
-/// the slot's tone, and the owner, ending, leaves no file of the unit's behind (the failed plate's removal
-/// has no owner to retire one).
+/// A unit whose add is refused (its latency past the chain's bound: the host answers the engine's
+/// `Latency` at submit (`Model::latency_over_budget`), and the owner fails the add as on the engine's
+/// answer) never seats: its load read the slot's tone, and the owner, ending, leaves no file of the
+/// unit's behind (the failed plate's removal has no owner to retire one).
 #[test]
 fn e3_4_an_add_the_engine_refuses_leaves_no_file_of_the_unit() {
     use crate::host::unit_owner::test_support::{spawn_fake_unit, FakePluginConfig};
@@ -3842,10 +3851,12 @@ fn e3_4_a_source_replacing_a_reload_candidate_ahead_of_the_shutdowns_removal_ret
 // ── E3-4 review round 3: a failed add's files go before its id is free; an add that answers `Err` keeps
 // nothing, whatever the shutdown did; a refused add's import goes back under its token ──
 
-/// A unit whose add the engine refuses in slot 0 deletes its pin while its id is still reserved: held
-/// the moment its owner frees the id (`ON_ID_FREED`, `UnitHost::failed` or `release`, whichever comes
+/// A unit whose add is refused in slot 0 deletes its pin while its id is still reserved: held the
+/// moment its owner frees the id (`ON_ID_FREED`, `UnitHost::failed` or `release`, whichever comes
 /// first), its pin is already gone, and a same-id add in slot 1 made there seats, starts from slot 1's
-/// tone and pins that, its pin standing once the refused owner has ended.
+/// tone and pins that, its pin standing once the refused owner has ended. The refusal is its latency:
+/// the host answers the engine's `Latency` at submit (`Model::latency_over_budget`), and the owner
+/// fails the add as on the engine's answer.
 #[test]
 fn e3_4_a_refused_adds_files_go_before_its_id_is_free() {
     use crate::engine_io::unit_host::ON_ID_FREED;
@@ -3967,8 +3978,10 @@ fn e3_4_an_add_the_shutdown_dismisses_before_it_submits_leaves_no_pin() {
 }
 
 /// An add passing a session import's token redeems the import into `unit-<id>.tone` before the owner
-/// opens the plugin; the engine then refuses the unit. Its add leaves no file of the unit's, and the
-/// import is not lost: a later add passing the same token restores it.
+/// opens the plugin; the unit is then refused (its latency: the host answers the engine's `Latency` at
+/// submit (`Model::latency_over_budget`), and the owner fails the add as on the engine's answer). Its
+/// add leaves no file of the unit's, and the import is not lost: a later add passing the same token
+/// restores it.
 #[test]
 fn e3_4_an_add_with_an_import_token_the_engine_refuses_leaves_no_file_and_the_token_redeemable() {
     use crate::host::tone::decode as decode_tone;
@@ -4124,6 +4137,29 @@ fn e3_4_an_add_that_applied_and_left_before_its_answer_keeps_its_tone() {
 /// refuses).
 struct LatentStandIn(Frame, bool);
 
+/// An effect `id` queued in `slot` at plate index `at` behind a port head a take holds, reporting the
+/// whole latency budget at 48 kHz in a way the host's count misses ([`Unforeseen`]). An effect queued
+/// behind it reporting 1 frame passes the host's submit-time judgement and waits; once the take ends
+/// and this one seats, the engine refuses that effect `Latency`. So an add answered `Waiting` meets the
+/// engine's own refusal later, now that an effect asked ahead of a queued source lands behind it (the
+/// order rule, `chain::Order`) instead of being refused `Placement`. Removed by [`drop_budget_hog`].
+fn queue_budget_hog(host: &EngineHost, slot: usize, id: UnitId, at: usize) -> UnitHost {
+    let hog = host.unit(slot, id, Spec::Plugin(fake_ref("BudgetHog")), at, false).expect("reserve the budget hog");
+    let budget = lf_engine::max_chain_latency(48_000);
+    hog.activated(Activated { name: "BudgetHog".into(), source: false, latency: budget });
+    let terms = hog.terms().expect("engine terms");
+    hog.submit(Unforeseen::new(Box::new(LatentStandIn(budget, false))), terms).map_err(|(_, e)| e).expect("queue the budget hog");
+    hog
+}
+
+/// Remove a [`queue_budget_hog`] unit and release its host.
+fn drop_budget_hog(host: &EngineHost, hog: UnitHost) {
+    let Removal::Sent(rem) = host.remove_unit(hog.id()).expect("remove the budget hog") else { panic!("expected a sent removal") };
+    assert_eq!(host.wait_op(rem, PATIENCE), Ok(OpState::Applied));
+    drop(hog.take_back());
+    hog.release();
+}
+
 impl UnitProcessor for LatentStandIn {
     fn info(&self) -> UnitInfo {
         UnitInfo { kind: UnitKind::Plugin, source: self.1, latency: self.0 }
@@ -4227,13 +4263,15 @@ fn edge_a_a_plugin_owner_keeps_an_evicted_source_while_a_newer_one_is_queued_and
 
     device.rebuild_at(96_000, 512);
     wait_until(PATIENCE, "A's owner re-activating", || reactivating.load(Ordering::SeqCst));
-    // B, newer and past the latency budget, queued while the engine is still.
+    // B, newer and past the latency budget, queued while the engine is still: a latency the host's
+    // count misses (`Unforeseen`), so the refusal is the engine's, after the retries below (one the host
+    // counts is refused at submit and never queues).
     device.stop();
     let past = max_chain_latency(96_000) + 1;
     let b_ref = PluginRef { format: "clap".into(), path: "C:\\plugins\\EdgeB.clap".into(), id: "edge.b".into() };
     let b = host.unit(0, 651, Spec::Plugin(b_ref), 0, false).expect("reserve newer source B");
     b.activated(Activated { name: "EdgeB".into(), source: true, latency: past });
-    let op_b = b.submit(Box::new(LatentStandIn(past, true)), b.terms().unwrap()).map_err(|(_, e)| e).expect("queue B");
+    let op_b = b.submit(Unforeseen::new(Box::new(LatentStandIn(past, true))), b.terms().unwrap()).map_err(|(_, e)| e).expect("queue B");
 
     // Two retries while B is only queued (nothing services the port or polls B): a save sent before each
     // retry's submit is served after it, so the owner held its box through the retry's answer.
@@ -4619,13 +4657,14 @@ fn edge_e_a_refused_reload_released_before_its_waiter_polls_keeps_the_engines_ca
         device.stop();
 
         // Reload a candidate of `unit` the engine refuses for `why`; its owner takes the refusal and
-        // ends (`fail_before_seat`) before any poll.
+        // ends (`fail_before_seat`) before any poll. Its latency is one the host's count misses
+        // (`Unforeseen`): one it counts past the budget is refused at submit, with no op to poll.
         let refuse = |stand_in: LatentStandIn, why: SeatRefusal| {
             let b = host.reload_unit(10, v1.clone()).expect("reserve the reload candidate");
             let candidate = b.install_token();
             b.activated(Activated { name: "edge.e".into(), source: stand_in.1, latency: stand_in.0 });
             let terms = b.terms().expect("engine terms");
-            let op = b.submit(Box::new(stand_in), terms).map_err(|(_, e)| e).expect("submit candidate");
+            let op = b.submit(Unforeseen::new(Box::new(stand_in)), terms).map_err(|(_, e)| e).expect("submit candidate");
             crate::engine_io::unit_host::service_if_idle(&host.core);
             if drain_first {
                 let mut ev = Vec::new();
@@ -4746,13 +4785,14 @@ fn edge_e_a_refused_reloads_cause_is_kept_for_its_waiter_past_a_sweep_and_forgot
             .expect("a tone token");
 
         // During a take an effect B that takes all but 32 frames of the budget is held; the reload of A
-        // (64 frames) queues behind it and is refused once the take ends and B seats.
+        // (64 frames) queues behind it and is refused once the take ends and B seats. B's latency is one
+        // the host's count misses (`Unforeseen`): counted, A's reload is refused at submit and never waits.
         start_take(&device);
         let room = max_chain_latency(48_000) - 32;
         let b_ref = PluginRef { format: "clap".into(), path: "C:\\plugins\\EdgeE11b.clap".into(), id: "edge.e11b".into() };
         let b = host.unit(0, 781, Spec::Plugin(b_ref), 1, false).expect("reserve effect B");
         b.activated(Activated { name: "EdgeE11b".into(), source: false, latency: room });
-        b.submit(Box::new(LatentStandIn(room, false)), b.terms().unwrap()).map_err(|(_, e)| e).expect("queue B");
+        b.submit(Unforeseen::new(Box::new(LatentStandIn(room, false))), b.terms().unwrap()).map_err(|(_, e)| e).expect("queue B");
         wait_until(PATIENCE, "slot 0 held during the take", || {
             let mut ev = Vec::new();
             host.drain_feed(&mut ev);
@@ -5111,8 +5151,9 @@ fn d5_an_owner_spawn_failure_is_host_launch_with_the_attempts_token() {
     chains.join_all();
 }
 
-/// D5 `Seat`: the engine refuses the seat (latency) after the unit was built, a plugin's and a
-/// built-in's; each owner had ended at the answer, and the token is the attempt's.
+/// D5 `Seat`: the seat is refused (latency) after the unit was built, a plugin's and a built-in's (the
+/// host answers the engine's `Latency` at submit, `Model::latency_over_budget`); each owner had ended at
+/// the answer, and the token is the attempt's.
 #[test]
 fn d5_a_seat_refusal_is_seat_with_the_owner_ended() {
     use lf_rig::AddFail;
@@ -5310,11 +5351,11 @@ fn d5_a_builtin_that_does_not_answer_is_unresolved_and_its_latch_sets_later() {
     chains.join_all();
 }
 
-/// D5, D6: an add answered `Waiting` whose unit the engine refuses later (`Placement`, once the take
-/// ends) has its owner end on its own; another thread reads that attempt's latch set by its token. While
-/// that owner is still in its plugin's release (the id already free), a later add under the same id is
-/// another attempt: both latches are live at once, each read by its own token, and only the first sets
-/// when its owner ends.
+/// D5, D6: an add answered `Waiting` whose unit the engine refuses later (`Latency`, once the take ends
+/// and the effect queued ahead of it seats: [`queue_budget_hog`]) has its owner end on its own; another
+/// thread reads that attempt's latch set by its token. While that owner is still in its plugin's
+/// release (the id already free), a later add under the same id is another attempt: both latches are
+/// live at once, each read by its own token, and only the first sets when its owner ends.
 #[test]
 fn d5_a_waiting_add_that_fails_later_sets_its_own_latch_not_a_later_plates() {
     use lf_rig::{AddOk, AddState};
@@ -5325,12 +5366,13 @@ fn d5_a_waiting_add_that_fails_later_sets_its_own_latch_not_a_later_plates() {
     let slots = empty_slots();
     let chains = Arc::new(Chains::new());
 
-    // A take holds the source's role change at slot 0's port head; an effect queued at index 0 behind
-    // it answers `Waiting`, then is refused (`Placement`, ahead of the source) once the take ends.
+    // A take holds the source's role change at slot 0's port head; an effect queued behind it answers
+    // `Waiting`, then is refused (`Latency`, behind the budget hog queued ahead of it) once the take ends.
     start_take(&device);
     let open_src = typed_open(FakePluginConfig { name: "HeadSrc".into(), source: true, ..Default::default() });
     let src = typed_add(&chains, &host, &slots, 0, 390, plugin_spec(&fake_ref("HeadSrc")), 0, &open_src);
     assert!(matches!(src, Ok(AddOk { state: AddState::Waiting, .. })), "got {src:?}");
+    let hog = queue_budget_hog(&host, 0, 392, 1);
     let ended = Arc::new(AtomicBool::new(false));
     // The refused effect's owner stops in its plugin's release until the gate opens.
     let (releasing_tx, releasing_rx) = std::sync::mpsc::channel::<()>();
@@ -5338,6 +5380,7 @@ fn d5_a_waiting_add_that_fails_later_sets_its_own_latch_not_a_later_plates() {
     let gate_rx = Mutex::new(gate_rx);
     let open_a = typed_open(FakePluginConfig {
         name: "FailsLate".into(),
+        latency: 1,
         exited_flag: Some(ended.clone()),
         on_release: Some(Arc::new(move || {
             let _ = releasing_tx.send(());
@@ -5385,6 +5428,7 @@ fn d5_a_waiting_add_that_fails_later_sets_its_own_latch_not_a_later_plates() {
     assert!(ended.load(Ordering::SeqCst), "the latch sets after the owner's own last step");
     assert!(!chains.exited(again.token), "the later plate's owner serves");
 
+    drop_budget_hog(&host, hog);
     chains.unload_all(&host);
     chains.join_all();
 }
