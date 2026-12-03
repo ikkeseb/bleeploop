@@ -282,10 +282,9 @@ try {
   console.log(`The app exited (${await exited.promise}) after its window closed`);
 
   // The profile after the graceful exit: each copy's own file, decoded against its own gain.
-  const data = join(home, 'data');
-  const profile = (await readdir(data)).find((name) => name.endsWith('.chain-test'));
-  const tones = profile ? join(data, profile, 'tones') : null;
-  const files = tones ? await readdir(tones).catch(() => []) : [];
+  // The chain runs on the ordinary profile (`src-tauri/src/lib.rs`).
+  const tones = join(home, 'data/com.bleeploop.app/tones');
+  const files = await readdir(tones).catch(() => []);
   console.log(`Tones in the profile: ${files.join(', ') || 'none'}`);
   for (const [which, id, want] of [['A', ids.a, A_GAIN], ['B', ids.b, B_GAIN]]) {
     const name = `unit-${id}.tone`;

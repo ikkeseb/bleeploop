@@ -139,9 +139,12 @@ node verify/linux-app/chain-probe.mjs src-tauri/target/debug/app
 
 The probe starts a fresh app profile, a private PipeWire graph and an Xvfb display.
 It sets `BLEEPLOOP_TEST_CHAIN=1` for the debug process serving the development frontend.
-This mode appends `.chain-test` to the app identifier, so native data, WebView storage and
-autosave have their own directory even on a manual launch. A build with the frontend
-bundled keeps its ordinary profile and plugin slots, including `tauri build --debug`.
+The chain runs in any Linux build with that variable, a bundled one included, on the ordinary
+profile (`com.bleeploop.app`: native data, WebView storage and autosave). Its first launch on a
+profile upgrades the legacy setup in place, and the legacy keys stay (`docs/unit-contract.md` §6),
+so a chain launch on a real profile migrates it: an opt-in developer act. A debug build keeps its
+own record (`lf_rig::DEV_FILES`), and its page reads only the dev server origin's keys. Never run two
+launches on one profile at once in a debug build: debug takes no profile lock.
 The test picker offers every built-in and scanned CLAP/VST3 plugins, not VST2. This mode changes the two effects' parameters, drags ECHO across RING MOD and
 bypasses each effect. It checks the reported order against the visible plates and
 records both channels of the sink monitor. At 120 BPM, a sixteenth-note echo arrives
@@ -301,27 +304,36 @@ Each must fail its copy's value, level, archive tone and post-import value, leve
 node verify/linux-app/rig-restart.mjs src-tauri/target/debug/app "$fixtures" [CONTROL]
 ```
 
-The same rig and fixtures, fourteen launches on one private profile (about 2 min, 90 checks). The page
+The same rig and fixtures, sixteen launches on one private ordinary profile, which the chain shares
+(about 2.5 min, 99 checks). The page
 (`verify/linux-app/rig-restart-page.mjs`) asks the runner for each step and reports what it sees;
 the runner keeps the disk side (the rig record and its crash marker, `lf_rig::DEV_FILES`, and
-`tones/` in the profile's `com.bleeploop.app.chain-test` folder), the sound at the sink and the app's own exit status (the
+`tones/` in the profile's `com.bleeploop.app` folder), the sound at the sink and the app's own exit status (the
 wrapper shell records the status of the app it ran, so an abort in the app is never a wrapper
 failure). With a 0.1 pulse and the master at 0.5, the CLAP gain at 1.5 (G) and at 0.25 (G2), the
 VST3 signed square (Q, whose place changes the level) and ECHO at level 0 (no repeat), the order
 and each copy's tone are heard.
 
 0. The same binary without `BLEEPLOOP_TEST_CHAIN`: G into slot A through its picker, GAIN 1.5, level
-   0.8, a graceful exit: `lf.rigRecall` names G and `slot0-*.tone` holds 1.5. The runner carries
-   the keys and the tones into the chain profile, with ECHO's send on at level 0 and RING MOD's
-   untouched.
-1. The upgrade: `rig_open` answers `absent`, the import `present`; slot A is G (1.5 from the legacy
+   0.8, a graceful exit: `lf.rigRecall` names G and `slot0-*.tone` holds 1.5. Nothing is copied or
+   injected: the chain launches run on this profile as it is, plus the probe's own seed, ECHO's send
+   on at level 0 (RING MOD's untouched).
+1. The upgrade in place: `rig_open` answers `absent`, the import `present`; slot A is G (1.5 from the legacy
    tone, fader 0.8) and ECHO with its value; no RING MOD, on the page or on disk; heard at 0.06.
    Then Q and G2 (0.25) are added, Q moved behind G, the levels set to 1.2 and 0.7: heard at
    0.0135. Then G2 goes to 0.5 until its quiet save writes it, back to 0.25 and the app exits at
    once. After the exit the record holds the four in order and each CLAP copy's tone (its
    `unit-<id>.tone`, else the `unit-<id>.pin` it started from) decodes to its own gain; G2's reads
    0.25, written within 2 s of that change (`SAVE_QUIET`), so only the exit's own save can have
-   written it.
+   written it. The record is in `com.bleeploop.app`, no `.chain-test` folder exists, and every
+   `lf.*` key but the probe's own is as launch 0 left it (read by the next launch's first page).
+
+- T1, a legacy launch (no flag) after the chain's: G is back in slot A from `lf.rigRecall`, its tone
+  restored from the slot file (GAIN 1.5), at level 0.8, heard at 0.06; the record and every
+  `unit-*` file are byte-identical after it.
+- T2, a chain launch after it: `rig_open` answers `present`, no import; launch 1's chain is back
+  with its gains and faders, and the legacy launch's keys are as it left them (read by launch 2).
+
 2. The restart: the same ids, order, values, faders and sound; the crash marker gone after the
    settle; a reload adds nothing; 48 → 44.1 → 48 kHz keeps the chain and the record, heard at each.
    A RING MOD enters the record and leaves it, then the app's own PID gets SIGKILL (status 137).
@@ -366,7 +378,7 @@ its scenario runs with the fault and the run stops there, printing `CONTROL HELD
 checks it names failed and nothing else did (its launch's exit, the earlier launches, the run and the
 teardown included); its list names what follows from its fault too (`CONTROLS` in the runner). `--kill-at-exit` (SIGKILL where launch 1 exits: G2's tone and the exit's
 save), `--late-exit` (the exit 3 s after G2's change: the exit's save, the quiet save having written
-it), `--no-legacy` (no keys injected: the upgrade's plugin, level and sound),
+it), `--no-legacy` (no launch 0 and no seed, an empty profile: the upgrade's plugin, level and sound),
 `--drop-record` (the record deleted before launch 2: the ids and order), `--swap-tones` (G's and
 G2's tones swapped: their gains and the sound), `--keep-file` (Q's bundle stays: the held chain and
 its sound), `--drop-marker` (the marker deleted before launch 7: the app aborts again),

@@ -37,9 +37,9 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
 - **The rig record is the native host's** (decided 2026-11-25: the record, its writer, the restore and the
   crash marker; their rules in `src-tauri/crates/lf-rig`, the glue in `src-tauri/src/engine_io/rig/`). The
   page keeps only the one-time upgrade of the WebView's old record and hands it over (§6). The record, its
-  writer and the shutdown's close are wired into the app, DEV only with chain mode: on Windows behind
-  `lf.chainNative`, on Linux in the JACK chain profile (`BLEEPLOOP_TEST_CHAIN=1`, its own app data folder
-  `com.bleeploop.app.chain-test`), whose restore host (`src-tauri/src/linux_audio/rig_host.rs`) holds
+  writer and the shutdown's close are wired into the app with chain mode: on Windows DEV only, behind
+  `lf.chainNative`; on Linux in any build running the JACK chain (`BLEEPLOOP_TEST_CHAIN=1`, on the ordinary
+  profile, whose legacy setup its first launch upgrades in place), whose restore host (`src-tauri/src/linux_audio/rig_host.rs`) holds
   what JACK does not seat (§6). The restore and the crash
   marker run behind a host interface (`RestoreHost`, `engine_io/rig/restore.rs`) the app provides
   (`engine_io/rig/host.rs`); with no engine started, no restore runs. `rig.json` in the app-local data folder (`rig.dev.json`

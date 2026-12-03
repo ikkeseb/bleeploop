@@ -130,11 +130,24 @@ async function legacy(gain, level) {
   return { storage: Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('lf.')).map((k) => [k, localStorage.getItem(k)])) };
 }
 
+/** A legacy launch after chain launches: what slot A's own recall brought back (no picker, no change), its plugin,
+ * GAIN and level; a recall that never comes reports what is there after its bound. */
+async function legacyCheck(level) {
+  const loaded = await until('a plugin recalled into slot A', async () => (await platform.pluginHost.listLoaded()).find((p) => p.slot === 0), 15000).catch(() => null);
+  const gain = loaded ? (await platform.pluginHost.listParams(0)).find((p) => p.id === GAIN)?.value ?? null : null;
+  await until(`the slot level ${level}`, () => slotLevel(0) === level, 5000).catch(() => {});
+  const d = loaded?.descriptor;
+  return { plugin: d ? { format: d.format, id: d.id, path: d.path } : null, tone: loaded?.tone ?? null, gain, level: slotLevel(0) };
+}
+
 async function step(lf, action) {
   switch (action.do) {
     case 'legacy':
       await device();
       return legacy(action.gain, action.level);
+    case 'legacyCheck':
+      await device();
+      return legacyCheck(action.level);
     case 'settle':
       await device();
       return settle(action.count);
@@ -246,7 +259,8 @@ async function step(lf, action) {
 try {
   const lf = await until('the native DEV app', () => window.__lf, 30000);
   if (lf.native || lf.platform.kind !== 'tauri') throw new Error('Expected the real Tauri platform');
-  let action = await post({ phase: 'next', page: 'new' });
+  // The head script's snapshot of every lf.* key as this page found it (rig-restart.mjs).
+  let action = await post({ phase: 'next', page: 'new', storage: window.__rigProbeStorage ?? null });
   for (;;) {
     const result = await step(lf, action);
     action = await post({ phase: 'next', result });
