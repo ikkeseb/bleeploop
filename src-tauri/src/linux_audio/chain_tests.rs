@@ -1975,8 +1975,10 @@ fn fill_owed(rig: &mut Rig, id: UnitId) {
 /// tick, the event ring fills and slot 0's owed answers with it, so A's install, released, waits on the
 /// port untaken (no place for its answer): the next rebuild's eviction cuts it (`Left::Unsent`), as the
 /// real handoff does (`Rack::evict` serves the ports first, so only an install with no reply room is cut).
-/// The stash is marked drained so no owner's poll empties the ring meanwhile. The rig, A's install op,
-/// and each owner's exit flag.
+/// The stash is marked drained far ahead so no owner's poll empties the ring meanwhile: marked `now`, it
+/// went stale after `STASH_AFTER` on a loaded runner, A's owner (waiting on its install) drained the ring
+/// for itself, and the eviction found room and applied the install (`Applied`, not `Rebuilt`). The rig,
+/// A's install op, and each owner's exit flag.
 fn a_cut_b_c_reseated() -> (Rig, unit_host::Op, [Arc<AtomicBool>; 3]) {
     let mut rig = Rig::new();
     let hold = Arc::new(Hold::default());
@@ -1989,11 +1991,9 @@ fn a_cut_b_c_reseated() -> (Rig, unit_host::Op, [Arc<AtomicBool>; 3]) {
     rig.engine_at(OTHER);
     hold.wait_inside();
     rig.until("B and C reseat while A is held", |r| r.seat_ids() == [20, 30] && r.seated(20) && r.seated(30));
-    let fresh = |rig: &Rig| lock(&rig.host.core.stash).mark_feed_drain(Instant::now());
-    fresh(&rig);
+    lock(&rig.host.core.stash).mark_feed_drain(Instant::now() + Duration::from_secs(3600));
     fill_event_ring(&mut rig);
     fill_owed(&mut rig, 20);
-    fresh(&rig);
     hold.release();
     wait_for("A's install queues", || lock(&rig.host.core.state).model.has_pending_install(0, 10));
     let op = {
