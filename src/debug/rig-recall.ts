@@ -185,13 +185,15 @@ async function read(unit: UnitId, param: number): Promise<number> {
   return p.value;
 }
 
-/** Move the first 32 listed parameters that have a range to 0.37 of it (0.71 where the default is near). */
+/** Move the first 32 listed parameters that have a range to 0.37 of it (0.71 where the default is near).
+ * A selector (a name with "type", as Surge XT Effects' FX Type) stays: it swaps the effect, and the
+ * plugin resets every other parameter to the new effect's defaults, so none of them can hold. */
 async function moveCandidates(unit: UnitId, legacy = false): Promise<Probed[]> {
   const moved: Probed[] = [];
   const listed = legacy ? await platform.pluginHost.listParams(0) : await platform.chain.listParams(unit);
   for (const p of listed.slice(0, 32)) {
     const range = p.maxValue - p.minValue;
-    if (!(range > 0)) continue;
+    if (!(range > 0) || /\btype\b/i.test(p.name)) continue;
     const fraction = Math.abs((p.defaultValue - p.minValue) / range - 0.37) > 0.1 ? 0.37 : 0.71;
     const value = p.minValue + fraction * range;
     if (legacy) await platform.pluginHost.setParameter(0, p.id, value);

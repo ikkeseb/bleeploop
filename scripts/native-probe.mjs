@@ -442,7 +442,7 @@ function launch(phase, phaseEnv, requireLine) {
             return done(null, `save: ${e.message}`);
           }
         }
-        if (!settled && spec.rig && phase.name === 'after-kill' && /^(before reload: |after reload: |settled: marker due clear$)/.test(msg)) {
+        if (!settled && spec.rig && phase.name === 'after-kill' && /^(before reload: \[|after reload: \[|settled: marker due clear$)/.test(msg)) {
           try {
             const expected = JSON.parse(phaseEnv.VITE_LF_PROBE_EXPECT);
             const plugins = expected.slots.flatMap((s) => s.units).filter((u) => u.kind === 'plugin').map((u) => u.id);
