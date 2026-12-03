@@ -1556,6 +1556,9 @@ pub(crate) mod test_support {
         pub(crate) restores: Option<Arc<Mutex<Vec<Option<Vec<u8>>>>>>,
         /// When set, the load fails with this reason (after `on_load`), as a plugin's own setup does.
         pub(crate) fail_load: Option<String>,
+        /// Set by a test: the plugin asks for a restart at the owner's next look (`take_restart`), once
+        /// per set, as a plugin's own request does.
+        pub(crate) restart: Option<Arc<AtomicBool>>,
     }
 
     impl Default for FakePluginConfig {
@@ -1575,6 +1578,7 @@ pub(crate) mod test_support {
                 exited_flag: None,
                 restores: None,
                 fail_load: None,
+                restart: None,
             }
         }
     }
@@ -1615,7 +1619,8 @@ pub(crate) mod test_support {
         const FORMAT: &'static str = "CLAP";
 
         fn take_restart(&mut self) -> Option<String> {
-            None
+            let asked = self.cfg.restart.as_ref().is_some_and(|r| r.swap(false, Ordering::SeqCst));
+            asked.then(|| "the test asked for a restart".to_string())
         }
 
         fn reinstall(&mut self, _unit: Box<Self::Unit>, _slot: &SlotHost) -> Result<(), (Box<Self::Unit>, String)> {

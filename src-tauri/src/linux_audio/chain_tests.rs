@@ -721,21 +721,17 @@ fn reopen_after_a_failed_eviction_restamps_only_the_units_that_came_back() {
 fn plugin_that_activates_as_a_source_is_refused_and_leaves_no_plate() {
     let rig = Rig::new();
     let exited = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
-    let doc = (&rig.doc, rig.epoch);
     rig.tick();
     let added = rig.add(10, 0, FakePluginConfig { source: true, ..exits(&exited[0]) });
     assert_eq!(added, Err(unit_host::SOURCE_REFUSED.to_string()), "refused at its submit");
     let events = lock(&rig.host.core.ends).as_ref().map_or(0, |e| e.events.slots());
     assert_eq!(events, 0, "the engine answered no install: none reached it");
-    let refused = super::mode::drop_refused_source(&rig.chains, &rig.host, doc, 10, added);
-    assert_eq!(refused, Err(unit_host::SOURCE_REFUSED.to_string()));
     assert!(rig.plates().is_empty(), "no plate stays");
     rig.service();
     assert!(rig.seat_ids().is_empty(), "no seat stays");
     wait_for("the source's owner ends", || exited[0].load(SeqCst));
 
-    let added = rig.add(20, 0, exits(&exited[1]));
-    assert_eq!(super::mode::drop_refused_source(&rig.chains, &rig.host, doc, 20, added), Ok(Added::Seated));
+    assert_eq!(rig.add(20, 0, exits(&exited[1])), Ok(Added::Seated));
     assert_eq!(rig.plates(), [20]);
     finish(rig, &exited[1..]);
 }
@@ -1328,4 +1324,187 @@ mod order_property {
         }
         assert!(failed.is_empty(), "{} of {CASES} scripts failed, first seeds {:?}", failed.len(), &failed[..failed.len().min(12)]);
     }
+}
+
+/// A refused source frees its id ([`UnitHost::failed`]), and another add may take that id at once (ids are
+/// the page's 32 random bits: a reuse is rare, never impossible). A same-id add in slot 1, made the moment
+/// the refused owner frees the id (`ON_ID_FREED`), still stands once the refused add has answered: the
+/// refusal's cleanup is its own install's, never the id's.
+#[test]
+fn refused_sources_cleanup_leaves_a_same_id_add_made_as_its_id_is_freed() {
+    use super::unit_host::ON_ID_FREED;
+    const ID: UnitId = 7_301;
+    let rig = Rig::new();
+    let doc = (&rig.doc, rig.epoch);
+    let hold = Arc::new(Hold::default());
+    let exited = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
+    let opener = |cfg: FakePluginConfig| {
+        move |_: PluginFormat, _: &PluginRef, host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
+            spawn_fake_unit(host, sink, tone, cfg.clone())
+        }
+    };
+    let add_in = |slot: usize, cfg: FakePluginConfig| {
+        rig.chains.add(&rig.host, doc, &rig.slots, None, slot, ID, plugin_spec(ID), 0, None, Arc::new(|_| {}), &opener(cfg))
+    };
+    hold.arm();
+    lock(&ON_ID_FREED).push((ID, hold.hook()));
+    rig.tick();
+    let (refused, during) = std::thread::scope(|s| {
+        // The player's add on the JACK chain (`mode::Guarded::add`, past its checks).
+        let refused = s.spawn(|| add_in(0, FakePluginConfig { source: true, ..exits(&exited[0]) }));
+        hold.wait_inside();
+        let during = add_in(1, exits(&exited[1]));
+        hold.release();
+        (refused.join().unwrap(), during)
+    });
+    assert_eq!(refused, Err(unit_host::SOURCE_REFUSED.to_string()), "slot 0's source is refused");
+    assert_eq!(during, Ok(Added::Seated), "the freed id seats in slot 1");
+    wait_for("the refused owner ends", || exited[0].load(SeqCst));
+    let plates = |slot: usize| lock(&rig.host.core.state).model.snapshot().chains[slot].units.iter().map(|u| u.id).collect::<Vec<_>>();
+    assert_eq!((plates(0), plates(1)), (vec![], vec![ID]), "slot 1's unit keeps its plate; the refused one left none");
+    let in_engine = |r: &Rig| lock(&r.host.core.run).idle.as_ref().is_some_and(|e| e.chain(1).map(|s| s.unit).eq([ID]));
+    rig.until("slot 1's unit stays seated", |r| in_engine(r) && lock(&r.host.core.state).model.find_plate(ID).is_some_and(|(_, p)| p.state == PlateState::Seated));
+    finish(rig, &exited[1..]);
+}
+
+/// An effect the JACK chain seated whose plugin asks for a restart and re-activates as a source: its
+/// reseat in place is refused, and the unit leaves with its plate and its owner, as on the host's other
+/// refusals of a source. Its plate never parks reading a source (the page counts a parked plate applied,
+/// so it would hide GO LIVE while the engine kept an input-fed seat for it), reads its seated role while
+/// it leaves, and the engine keeps no seat for it.
+#[test]
+fn effect_whose_restart_reactivates_it_as_a_source_leaves_and_never_heads_the_chain_as_one() {
+    let rig = Rig::new();
+    let exited = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
+    let restart = Arc::new(AtomicBool::new(false));
+    let turns = FakePluginConfig { source_after_reactivate: Some(true), restart: Some(restart.clone()), ..exits(&exited[0]) };
+    assert_eq!(rig.add(10, 0, turns), Ok(Added::Seated));
+    assert_eq!(rig.add(20, 1, exits(&exited[1])), Ok(Added::Seated));
+    assert_eq!(rig.seat_ids(), [10, 20]);
+    restart.store(true, SeqCst);
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        rig.service();
+        rig.tick();
+        if let Some(p) = rig.plate(10) {
+            assert!(!p.parked && p.state != PlateState::Failed, "the refused unit never parks: {p:?}");
+            assert!(!(p.state == PlateState::Leaving && p.source), "it leaves in its seated role: {p:?}");
+        }
+        if exited[0].load(SeqCst) && rig.plates() == [20] && rig.seat_ids() == [20] {
+            break;
+        }
+        assert!(Instant::now() < deadline, "timed out: plates {:?} ({:?}), engine {:?}", rig.plates(), rig.plate(10), rig.seats());
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    rig.until("the effect behind it stays seated", |r| r.seated(20));
+    finish(rig, &exited[1..]);
+}
+
+/// Fill the idle engine's event ring with no feed tick (each metronome toggle answers an event), as the
+/// Windows `fill_event_ring` does: what the engine owes then stays owed.
+fn fill_event_ring(rig: &mut Rig) {
+    let full = |rig: &Rig| lock(&rig.host.core.ends).as_ref().is_some_and(|e| e.events.slots() == e.events.buffer().capacity());
+    for batch in 0..400u32 {
+        for i in 0..50u32 {
+            let _ = rig.host.send(TimedCommand { frame: None, command: Command::SetMetronome((batch + i) % 2 == 0) });
+        }
+        rig.render(2);
+        if full(rig) {
+            return;
+        }
+    }
+    panic!("the event ring never filled");
+}
+
+/// Behind a full event ring, flip seated unit `id`'s bypass until one waits for a place among what its
+/// slot owes (`Rack::bypass_room`): the slot's owed answers are full, and no port message can be taken.
+fn fill_owed(rig: &mut Rig, id: UnitId) {
+    for i in 0..4 * 32 {
+        let on = i % 2 == 0;
+        rig.host.send(TimedCommand { frame: None, command: Command::SetUnitBypass(id, on) }).expect("the ring takes the bypass");
+        rig.render(1);
+        if rig.seats().iter().find(|s| s.0 == id).map(|s| s.1) != Some(on) {
+            return;
+        }
+    }
+    panic!("unit {id}'s slot never filled what it owes");
+}
+
+/// Plugins `[A, B, C]`; a rebuild holds A in its re-activation while B and C reseat. Then, with no feed
+/// tick, the event ring fills and slot 0's owed answers with it, so A's install, released, waits on the
+/// port untaken (no place for its answer): the next rebuild's eviction cuts it (`Left::Unsent`), as the
+/// real handoff does (`Rack::evict` serves the ports first, so only an install with no reply room is cut).
+/// The stash is marked drained so no owner's poll empties the ring meanwhile. The rig, A's install op,
+/// and each owner's exit flag.
+fn a_cut_b_c_reseated() -> (Rig, unit_host::Op, [Arc<AtomicBool>; 3]) {
+    let mut rig = Rig::new();
+    let hold = Arc::new(Hold::default());
+    let exited: [Arc<AtomicBool>; 3] = std::array::from_fn(|_| Arc::new(AtomicBool::new(false)));
+    let a = FakePluginConfig { on_reactivate: Some(hold.hook()), ..exits(&exited[0]) };
+    assert_eq!(rig.add(10, 0, a), Ok(Added::Seated));
+    assert_eq!(rig.add(20, 1, exits(&exited[1])), Ok(Added::Seated));
+    assert_eq!(rig.add(30, 2, exits(&exited[2])), Ok(Added::Seated));
+    hold.arm();
+    rig.engine_at(OTHER);
+    hold.wait_inside();
+    rig.until("B and C reseat while A is held", |r| r.seat_ids() == [20, 30] && r.seated(20) && r.seated(30));
+    let fresh = |rig: &Rig| lock(&rig.host.core.stash).mark_feed_drain(Instant::now());
+    fresh(&rig);
+    fill_event_ring(&mut rig);
+    fill_owed(&mut rig, 20);
+    fresh(&rig);
+    hold.release();
+    wait_for("A's install queues", || lock(&rig.host.core.state).model.has_pending_install(0, 10));
+    let op = {
+        let state = lock(&rig.host.core.state);
+        let token = state.table.active_row_for_id(10).expect("A's row").token;
+        let n = state.table.install_op(token).expect("A's install is queued");
+        unit_host::Op::new(token, n, rig.host.core.engine_gen.load(Acquire), 0)
+    };
+    rig.service();
+    assert!(lock(&rig.host.core.state).model.has_pending_install(0, 10), "A's install waits untaken");
+    assert_eq!(rig.seat_ids(), [20, 30]);
+    assert_eq!(rig.plates(), [10, 20, 30]);
+    (rig, op, exited)
+}
+
+/// `[A, B, C]`, A's install waiting untaken; A moved behind C. The rebuild cuts A's install (`Rebuilt`):
+/// A has no seat in the old engine for the move to find, and the move holds by its plate (A reseats
+/// there), never refused as unknown. On the real handoff; `order_property`'s simulator case of the same.
+#[test]
+fn a_move_behind_a_reseat_cut_by_a_real_rebuild_keeps_its_plate() {
+    let (rig, a_install, exited) = a_cut_b_c_reseated();
+    let mv = rig.host.move_unit(10, 2).expect("the move is queued");
+    rig.engine_at(RATE);
+    {
+        let state = lock(&rig.host.core.state);
+        assert_eq!(state.poll(a_install), OpState::Rebuilt, "the rebuild cut A's install");
+        assert_eq!(state.poll(mv), OpState::Applied, "the move settles applied");
+    }
+    assert_eq!(rig.plates(), [20, 30, 10], "the plate order asked for");
+    rig.until("all reseat", |r| [10, 20, 30].iter().all(|&id| r.seated(id)));
+    assert_eq!(rig.seat_ids(), [20, 30, 10], "engine order follows plate order");
+    assert_eq!(rig.plates(), [20, 30, 10]);
+    finish(rig, &exited);
+}
+
+/// `[A, B, C]`, A's install waiting untaken; C moved behind A (ahead of B): its engine index counted A's
+/// queued install. The rebuild cuts that install, so the old engine's order has no A, and the move,
+/// replayed there, counts only the seats left ahead of its plate's target (none): C ahead of B. On the
+/// real handoff; `order_property`'s simulator case of the same.
+#[test]
+fn a_move_past_a_reseat_cut_by_a_real_rebuild_counts_only_the_seats_left() {
+    let (rig, a_install, exited) = a_cut_b_c_reseated();
+    let mv = rig.host.move_unit(30, 1).expect("the move is queued");
+    rig.engine_at(RATE);
+    {
+        let state = lock(&rig.host.core.state);
+        assert_eq!(state.poll(a_install), OpState::Rebuilt, "the rebuild cut A's install");
+        assert_eq!(state.poll(mv), OpState::Applied, "the move settles applied");
+    }
+    assert_eq!(rig.plates(), [10, 30, 20], "the plate order asked for");
+    rig.until("all reseat", |r| [10, 20, 30].iter().all(|&id| r.seated(id)));
+    assert_eq!(rig.seat_ids(), [10, 30, 20], "engine order follows plate order");
+    assert_eq!(rig.plates(), [10, 30, 20]);
+    finish(rig, &exited);
 }

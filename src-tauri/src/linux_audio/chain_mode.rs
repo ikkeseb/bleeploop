@@ -6,7 +6,9 @@
 //! The JACK chain profile seats less than the Windows chain: ECHO and RING MOD among the built-ins, and
 //! CLAP or VST3 audio effects the scan knows. [`Guarded`] refuses the rest before `Chains` builds anything;
 //! a plugin that activates as a source after all never enters the engine (the host's policy,
-//! `unit_host::HostState::effects_only`), and its refused add leaves no plate ([`drop_refused_source`]).
+//! `unit_host::HostState::effects_only`): its refused add leaves no plate (`UnitHost::failed` takes its
+//! own install's, under the lock that frees the id), and one that comes back a source at a restart or a
+//! rebuild leaves with its plate.
 //! The rig record's restore adds by the same rule ([`Guarded::seats`], in `rig_host.rs`'s `JackRestore`).
 
 use std::ops::Deref;
@@ -26,7 +28,6 @@ use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::ToneStore;
 use crate::host::unit_owner::LoadFail;
 use crate::host::PluginHostState;
-use super::unit_host::SOURCE_REFUSED;
 
 static APP: OnceLock<EngineApp> = OnceLock::new();
 
@@ -120,7 +121,10 @@ impl Deref for Guarded {
 
 impl Guarded {
     /// [`Chains::add`] for a unit the JACK profile seats. A plugin spec without its plugin passes on, for
-    /// `Chains` to refuse as it does on Windows.
+    /// `Chains` to refuse as it does on Windows. The scan's effect tag ([`Guarded::check_scanned`]) is the
+    /// bundle's word, while the owner seats by the activated processor's audio inputs (a CLAP tagged
+    /// `audio-effect` with none comes up a source): the host refuses that one at its first submit, before
+    /// any sound, and the add answers why (`unit_host::SOURCE_REFUSED`), its plate already gone.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn add<E: Into<LoadFail>>(
         &self,
@@ -140,8 +144,7 @@ impl Guarded {
         if let (UnitKind::Plugin, Some(plugin)) = (spec.kind, &spec.plugin) {
             self.check_scanned(plugin)?;
         }
-        let added = self.chains.add(host, doc, slots, tones, slot, unit, spec, at, tone_token, sink, open);
-        drop_refused_source(&self.chains, host, doc, unit, added)
+        self.chains.add(host, doc, slots, tones, slot, unit, spec, at, tone_token, sink, open)
     }
 
     /// [`Chains::reload`] for a plugin the JACK profile seats. A fresh instance that activates as a source
@@ -198,19 +201,4 @@ pub(super) fn scan_in(data: Option<&std::path::Path>, paths: &[String]) -> Resul
     let cache = data.map(|dir| dir.join("plugin-scan.json"));
     let folders = data.map(|dir| dir.join(crate::host::FOLDERS_FILE));
     crate::host::scan_paths(cache.as_deref(), folders.as_deref(), paths)
-}
-
-/// `chains`' answer to an add of `unit`, with the plate of one refused as a source removed too: the scan's
-/// effect tag ([`Guarded::check_scanned`]) is the bundle's word, while the owner seats by the activated
-/// processor's audio inputs (a CLAP tagged `audio-effect` with none comes up a source), so the host refuses
-/// it at its first submit (`UnitHost::submit`), before any sound, and the add fails with its plate
-/// reading why. The add answers that reason, and leaves nothing behind.
-pub(super) fn drop_refused_source<T>(chains: &Chains, host: &EngineHost, doc: (&PluginHostState, u32), unit: UnitId, answer: Result<T, String>) -> Result<T, String> {
-    match answer {
-        Err(why) if why == SOURCE_REFUSED => match chains.remove(host, doc, unit) {
-            Ok(()) => Err(why),
-            Err(removal) => Err(format!("{why}, and its removal failed: {removal}")),
-        },
-        answer => answer,
-    }
 }
