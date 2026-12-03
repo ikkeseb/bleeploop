@@ -2,8 +2,9 @@
 // Build the fixtures with: sh verify/linux-plugins/build.sh CHAIN_FIXTURES --chain
 // APP is a Tauri debug binary built with build.devUrl http://127.0.0.1:14937 (docs/VERIFY.md).
 // Two copies of LF Test Gain (CLAP) in slot A, on chain-probe.mjs's private PipeWire/JACK/Xvfb rig.
-// Copy A is set through its editor (an XTEST click at 75 % of its view: GAIN 1.5), copy B through its
-// parameter drawer (GAIN 0.25, not the passthrough 1.0), and copy B's editor is refused (D29). Then the
+// Copy A is set through its editor (an XTEST click at 75 % of its view: GAIN 1.5), its own parameter
+// drawer open through the click and following it live, copy B through its parameter drawer (GAIN 0.25,
+// not the passthrough 1.0), and copy B's editor is refused (D29). Then the
 // real sink monitor per instance (the other bypassed) and both, at 48 kHz, 44.1 kHz and 48 kHz again;
 // each copy's `chain_tone_take`; and after a graceful exit (the window's close, so Tauri's exit event
 // runs the Linux teardown) the profile's `unit-<id>.tone` files, each against its own copy's gain.

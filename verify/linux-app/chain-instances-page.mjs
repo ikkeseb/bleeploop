@@ -105,16 +105,26 @@ try {
   log(`Copies: A ${a}, B ${b}`);
   await request('ids', { a, b });
 
-  // 1. A through its editor: the plate's editor button, then the runner's click at 75 %.
+  // 1. A through its editor: the plate's editor button, A's drawer opened before the click (a drawer
+  // opened after it would list the new value afresh, so only the open drawer's live subscription can
+  // move this one), then the runner's click at 75 %.
   plate(a).querySelector('.plate__ed').click();
   await until("A's editor open", () => plate(a).querySelector('.plate__ed').getAttribute('aria-pressed') === 'true');
+  const aTrigger = plate(a).querySelector('.unit__name');
+  aTrigger.click();
+  const aSlider = await until("A's drawer", () => document.getElementById(`unit-${a}-params`)?.querySelector('input[aria-label="Gain"]'));
+  const aBefore = Number(aSlider.value);
   for (const id of [a, b]) params.set(id, []);
   await request('click');
   const aRead = await settle(lf, a, A_GAIN, 3000);
+  // The same slider element, its drawer never closed: it shows the editor's value without a reopen.
+  const aLive = await until(`A's open drawer at ${A_GAIN}`, () => aSlider.isConnected && Number(aSlider.value) === A_GAIN, 3000).catch(() => false);
   await sleep(300); // Any stray event for B lands within this.
   await check(`A reads ${A_GAIN} after the editor click`, aRead === A_GAIN, `A GAIN ${aRead}`);
-  const aDrawer = await drawer(a);
-  await check(`A's parameter drawer shows ${A_GAIN}`, aDrawer === A_GAIN, `drawer ${aDrawer}`);
+  await check(`A's drawer, open through the click, moves to ${A_GAIN}`, aLive && aBefore !== A_GAIN,
+    `before ${aBefore}, then ${aSlider.isConnected ? aSlider.value : 'unmounted'}`);
+  aTrigger.click();
+  await until("A's drawer closed", () => !document.getElementById(`unit-${a}-params`));
   const aEvents = params.get(a), bEvents = params.get(b), other = [...params.keys()].filter((id) => id !== a && id !== b);
   await check('chain:param-changed named A only', aEvents.some((e) => e.id === GAIN && e.value === A_GAIN) && bEvents.length === 0 && other.length === 0,
     `A ${JSON.stringify(aEvents)}, B ${JSON.stringify(bEvents)}, others ${JSON.stringify(other)}`);

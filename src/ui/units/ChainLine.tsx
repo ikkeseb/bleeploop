@@ -696,32 +696,81 @@ function UnitParams(props: { unit: () => UnitState }) {
   );
 }
 
+/**
+ * Each plugin unit's parameter sends, by unit, apart from its drawer: a value the player dragged is sent
+ * even if the drawer closes before its turn, while the unit stays seated (a unit no longer seated drops
+ * what still waits). One `setParameter` in flight per unit, as the slot drawer's (`PluginControls.tsx`
+ * `PluginParams`, which states the rule in full): two sets at once can reach the plugin in either order,
+ * and a plugin may echo a set back, so with one in flight the echo of the last set lands last. A drawer
+ * opened again joins its unit's queue, so a closed drawer's sends and a new one's never overlap.
+ */
+interface ParamSends {
+  /** The newest value dragged per param, not yet sent. */
+  waiting: Map<number, number>;
+  /** The set in flight, until its call settles. */
+  flight: { id: number; value: number } | null;
+}
+const paramSends = new Map<number, ParamSends>();
+
+/** The values the player set that the plugin may not hold yet, by param: the one in flight, then the
+ * waiting ones over it. A relist begun while one is held keeps the drawer on it. */
+function heldParams(unit: number): Map<number, number> {
+  const q = paramSends.get(unit);
+  const held = new Map<number, number>();
+  if (q?.flight) held.set(q.flight.id, q.flight.value);
+  for (const [id, value] of q?.waiting ?? []) held.set(id, value);
+  return held;
+}
+
+function sendParam(unit: number, id: number, value: number) {
+  let q = paramSends.get(unit);
+  if (!q) paramSends.set(unit, (q = { waiting: new Map(), flight: null }));
+  q.waiting.set(id, value);
+  if (!q.flight) void sendWaiting(unit, q);
+}
+
+async function sendWaiting(unit: number, q: ParamSends) {
+  try {
+    // A Map's iteration also visits entries set during it: a value dragged meanwhile goes in this loop.
+    for (const [id, value] of q.waiting) {
+      q.waiting.delete(id);
+      if (!unitSeated(unit)) return;
+      // held until the call settles, not just while it waits: a relist begun before the plugin has the
+      // value would otherwise reseed the slider with the old one (a CLAP plugin need not echo a set)
+      q.flight = { id, value };
+      await platform.chain.setParameter(unit, id, value).catch((err: unknown) => console.error('[chain] plugin parameter refused', err));
+      q.flight = null;
+    }
+  } finally {
+    q.flight = null;
+    paramSends.delete(unit);
+  }
+}
+
 /** Rows a plugin's parameters preview shows at most (as the old drawer's). */
 const PLUGIN_PARAMS = 12;
 
 /**
  * A plugin unit's parameter rows: its listing, then its own editor's events, by unit (a second copy of
- * the same file reports on its own id and moves only its own drawer). One `setParameter` in flight per
- * drawer, as the slot drawer's (`PluginControls.tsx` `PluginParams`, which states the rule in full): two
- * sets at once can reach the plugin in either order, and a plugin may echo a set back, so with one in
- * flight the echo of the last set lands last. A dragged value that waits owns its param against editor
- * events and relists; a relist (`onParamsChanged`) keeps a value touched since it started.
+ * the same file reports on its own id and moves only its own drawer). Its drags go through the unit's
+ * queue (`sendParam`). A dragged value that waits owns its param against editor events; one that waits or
+ * is in flight owns it against relists, and a relist (`onParamsChanged`) keeps a value touched since it
+ * started. Trade-off: a preset loaded in the plugin's own editor while a set is in flight leaves that one
+ * slider on the player's value, whichever of the two the plugin ends on.
  */
 function PluginParamRows(props: { unit: number }) {
   const [list, setList] = createSignal<PluginParamDesc[] | undefined>(undefined);
   const [values, setValues] = createStore<Record<number, number>>({});
   const touched = new Map<number, number>();
-  const waiting = new Map<number, number>();
   let touchTick = 0;
   let listing = 0;
-  let sending = false;
   let alive = true;
   onCleanup(() => (alive = false));
 
   async function refresh() {
     const since = touchTick;
     const mine = ++listing;
-    const held = new Set(waiting.keys());
+    const held = heldParams(props.unit);
     const ps = await platform.chain.listParams(props.unit).catch((e: unknown): PluginParamDesc[] => {
       console.error('[chain] plugin parameters failed', e);
       return [];
@@ -732,8 +781,9 @@ function PluginParamRows(props: { unit: number }) {
     touched.clear();
     for (const p of ps) {
       const token = newer.get(p.id);
-      if (token === undefined) init[p.id] = p.value;
-      else touched.set(p.id, token);
+      if (token !== undefined) touched.set(p.id, token);
+      // a value a closed drawer left on its way: this drawer shows it, as the plugin will hold it
+      else init[p.id] = held.get(p.id) ?? p.value;
     }
     setValues(init);
     setList(ps);
@@ -746,7 +796,7 @@ function PluginParamRows(props: { unit: number }) {
   );
   onCleanup(
     platform.chain.onParamChanged((e) => {
-      if (e.unit !== props.unit || waiting.has(e.id)) return;
+      if (e.unit !== props.unit || paramSends.get(props.unit)?.waiting.has(e.id)) return;
       touched.set(e.id, ++touchTick);
       setValues(e.id, e.value);
     }),
@@ -755,21 +805,7 @@ function PluginParamRows(props: { unit: number }) {
   function onSlider(id: number, value: number) {
     touched.set(id, ++touchTick);
     setValues(id, value);
-    waiting.set(id, value);
-    if (!sending) void sendWaiting();
-  }
-  async function sendWaiting() {
-    sending = true;
-    try {
-      // A Map's iteration also visits entries set during it: a value dragged meanwhile goes in this loop.
-      for (const [id, value] of waiting) {
-        waiting.delete(id);
-        if (!alive || !unitSeated(props.unit)) return;
-        await platform.chain.setParameter(props.unit, id, value).catch((err: unknown) => console.error('[chain] plugin parameter refused', err));
-      }
-    } finally {
-      sending = false;
-    }
+    sendParam(props.unit, id, value);
   }
 
   return (
