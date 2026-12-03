@@ -1361,6 +1361,15 @@ await probe(async ({ open }) => {
       await page.waitForTimeout(150);
       assert.equal(await page.evaluate(() => window.__lf.activeSlot()), 0, 'A keeps the keys');
     });
+    await check('keys follow a source: a restored SYNTH in B takes the keys from A, whose source is parked (silent)', async () => {
+      const parked = { ...synth(0x921, 0), state: 'failed', parked: true, error: 'the restart failed' };
+      await emit({ chains: [{ units: [parked], latency: 0, held: false }, { units: [], latency: 0, held: false }] });
+      await page.waitForTimeout(150);
+      assert.equal(await page.evaluate(() => window.__lf.activeSlot()), 0, 'A, its SYNTH parked, holds the keys');
+      await emit({ chains: [{ units: [parked], latency: 0, held: false }, { units: [synth(0x922, 1)], latency: 0, held: false }] });
+      await page.waitForTimeout(150);
+      assert.equal(await page.evaluate(() => window.__lf.activeSlot()), 1, 'B, which sounds, takes the keys');
+    });
     await page.close();
   }
 

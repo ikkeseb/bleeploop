@@ -113,9 +113,11 @@ function keysFollowSources(prev: readonly ChainState[], next: [ChainState, Chain
     if (head?.source !== true || keyed.has(head.id)) continue;
     keyed.add(head.id);
     const playersAdd = addedHere.delete(head.id);
-    // a restore never takes the keys from a slot that already plays a source (two restored SYNTHs: A keeps them)
+    // a restore never takes the keys from a slot whose source sounds (two restored SYNTHs: A keeps them); a parked
+    // source is silent, so a restored one elsewhere takes them
     const keysSlot = activeSlot();
-    if (!playersAdd && keysSlot !== slot && next[keysSlot].units.find(isApplied)?.source === true) continue;
+    const keysHead = next[keysSlot].units.find(isApplied);
+    if (!playersAdd && keysSlot !== slot && keysHead?.source === true && sounds(keysHead)) continue;
     claimKeysForSource(slot, playersAdd);
   }
 }
@@ -125,6 +127,8 @@ function keysFollowSources(prev: readonly ChainState[], next: [ChainState, Chain
  * loading or waiting for its add is not, yet. */
 const isApplied = (u: UnitState): boolean =>
   u.state === 'seated' || u.state === 'leaving' || u.reloading === true || (u.state === 'failed' && u.parked === true);
+/** Whether applied `u` sounds: all of `isApplied` but a park (withdrawn, its seat kept silent). */
+const sounds = (u: UnitState): boolean => u.state === 'seated' || u.state === 'leaving' || u.reloading === true;
 
 /** The unit that heads slot `slot`'s chain as applied (unit contract §4: a source there makes it a source
  * chain), or undefined. */

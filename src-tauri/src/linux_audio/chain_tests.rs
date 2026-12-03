@@ -2600,39 +2600,56 @@ fn select(slot: u8) -> InputItem {
 }
 
 /// The page's pick on a seated SYNTH, through `input_send` on JACK: answered taken, the held note
-/// released in its batch (the page is told nothing is held), the SYNTH switched to Organ, which then
-/// plays the slot's next note. The same pick again sends nothing to the engine.
+/// released in its batch (the page is told nothing is held) and the release reaching the engine, the
+/// SYNTH switched to Organ, which then plays the slot's next note. The same pick again sends nothing to
+/// the engine. The SYNTH frees its voices on a switch whether a NoteOff came or not, so a note-level
+/// effect behind it (it hears the slot's notes, as an arpeggiator would, and sounds while a key it got
+/// is held) shows the release: it falls silent only when the NoteOff reached the engine.
 #[cfg(debug_assertions)]
 #[test]
 fn page_pick_on_a_seated_synth_switches_once_and_releases_what_sounds() {
     let mut rig = Rig::new();
+    let exited = Arc::new(AtomicBool::new(false));
     rig.seat_synth(0, 20, Vec::new());
+    let door = rig.door(vec![scanned(30, Some(true))]);
+    let hears_notes = FakePluginConfig { note_level: Some(TONE), ..exits(&exited) };
+    assert_eq!(rig.add_through(&door, 0, 30, plugin_spec(30), 1, hears_notes), Ok(Added::Seated));
+    rig.until("the effect seats", |r| r.seated(30));
+    assert_eq!(rig.seat_ids(), [20, 30], "the effect behind the SYNTH");
     let page = rig.page();
     assert_eq!(rig.input(&page, vec![select(0), key(60, true)]), Ok(None));
-    assert!(rig.render_peak(32) > 1e-3, "the held key plays Lead");
+    assert!(rig.render_peak(8) > 0.1 * TONE, "the held key reaches the effect behind the SYNTH");
     assert_eq!(page.held(), [60]);
     assert_eq!(rig.input(&page, vec![pick(0, 20, ORGAN)]), Ok(None), "the pick is taken");
     assert_eq!(page.held(), [] as [u8; 0], "the pick released the held note");
     assert_eq!(rig.settle(20, UnitParam::Instrument, f64::from(ORGAN)), Some(f64::from(ORGAN)), "the SYNTH plays Organ");
+    rig.render(32); // the last held samples out through the master first
+    assert!(rig.render_peak(8) < 1e-6, "the pick's NoteOff reached the engine: the effect let go of the key");
     let pushed = rig.pushed();
     assert_eq!(rig.input(&page, vec![pick(0, 20, ORGAN)]), Ok(None));
     assert_eq!(rig.pushed(), pushed, "the same pick again sends nothing");
+    assert_eq!(rig.remove(30), Ok(()));
+    rig.until("the effect goes", |r| r.plates() == [20] && r.seat_ids() == [20]);
     rig.render(400);
     assert!(rig.render_peak(8) < 1e-4, "Lead's released note has rung out");
     assert_eq!(rig.input(&page, vec![key(62, true)]), Ok(None));
     assert!(rig.render_peak(32) > 1e-3, "the next key plays Organ");
     rig.shutdown();
+    assert!(exited.load(SeqCst));
 }
 
 /// A pick the page's queue refuses for room (answered `full`) is put back in the router, so the same
 /// pick once there is room is sent whole and reaches the SYNTH (the queue's per-slot place as
 /// `engine_io/midi/tests.rs` `with_the_room_gone_…` fills it: both slots' picks queued, the ring full).
+/// Slot 1's pick made it the note target; the refused one's rollback puts that back, so the retry selects
+/// slot 0 again and the next note sounds there. Slot 1's SYNTH plays Bass at level 0, so a note it gets is
+/// silent: the note heard is slot 0's, and the same key with slot 1 selected, silent, proves the mute.
 #[cfg(debug_assertions)]
 #[test]
 fn a_pick_the_queue_refuses_is_sent_again() {
     let mut rig = Rig::new();
     rig.seat_synth(0, 20, Vec::new());
-    rig.seat_synth(1, 21, Vec::new());
+    rig.seat_synth(1, 21, vec![(UnitParam::Gain(Instrument::Bass), 0.0)]);
     let page = rig.page();
     assert_eq!(rig.input(&page, vec![select(0)]), Ok(None));
     let filled = (0..100_000).any(|i| rig.host.send(TimedCommand { frame: None, command: Command::SetMetronome(i % 2 == 0) }).is_err());
@@ -2644,12 +2661,20 @@ fn a_pick_the_queue_refuses_is_sent_again() {
     });
     assert_eq!(full, Some(Ok(Some("full"))), "the queue's free room fills");
     assert_eq!(rig.input(&page, vec![pick(0, 20, 1)]), Ok(None), "slot 0's place");
-    assert_eq!(rig.input(&page, vec![pick(1, 21, 1)]), Ok(None), "slot 1's place");
+    assert_eq!(rig.input(&page, vec![pick(1, 21, 1)]), Ok(None), "slot 1's place (slot 1 the target now)");
     assert_eq!(rig.input(&page, vec![pick(0, 20, ORGAN)]), Ok(Some("full")), "slot 0's place is taken, its pick not the tail");
     rig.render(4);
     assert_eq!(rig.input(&page, vec![pick(0, 20, ORGAN)]), Ok(None), "room again: taken");
     assert_eq!(rig.settle(20, UnitParam::Instrument, f64::from(ORGAN)), Some(f64::from(ORGAN)), "the pick sent again reaches the SYNTH");
     assert_eq!(rig.param(21, UnitParam::Instrument), Some(1.0), "slot 1's SYNTH keeps its pick");
+    rig.render(400);
+    assert!(rig.render_peak(8) < 1e-6, "nothing sounds before the key");
+    assert_eq!(rig.input(&page, vec![key(64, true)]), Ok(None));
+    assert!(rig.render_peak(32) > 1e-3, "the next note sounds in slot 0, the picked slot");
+    assert_eq!(rig.input(&page, vec![key(64, false)]), Ok(None));
+    rig.render(400);
+    assert_eq!(rig.input(&page, vec![select(1), key(65, true)]), Ok(None));
+    assert!(rig.render_peak(32) < 1e-6, "slot 1's SYNTH is muted: a note there is silent");
     rig.shutdown();
 }
 

@@ -418,9 +418,16 @@ impl Launch {
 
     /// [`Launch::render`], answering the loudest sample of the master's two channels over the blocks.
     fn render_peak(&mut self, blocks: usize) -> f32 {
+        let (lo, hi) = self.render_range(blocks);
+        hi.max(-lo)
+    }
+
+    /// [`Launch::render`], answering the lowest and the highest sample of the master's two channels over
+    /// the blocks.
+    fn render_range(&mut self, blocks: usize) -> (f32, f32) {
         let silent = [0.0f32; BLOCK];
         let (mut l, mut r) = ([0.0; BLOCK], [0.0; BLOCK]);
-        let mut peak = 0.0f32;
+        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
         for _ in 0..blocks {
             {
                 let mut run = lock(&self.host.core.run);
@@ -428,19 +435,21 @@ impl Launch {
                 let cx = ProcessContext { frame: self.frame, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
                 engine.process_inputs(&cx, [[&silent, &silent], [&silent, &silent]], &mut l, &mut r);
             }
-            peak = l.iter().chain(&r).fold(peak, |p, x| p.max(x.abs()));
+            (lo, hi) = l.iter().chain(&r).fold((lo, hi), |(lo, hi), &x| (lo.min(x), hi.max(x)));
             self.frame += BLOCK as i64;
         }
-        peak
+        (lo, hi)
     }
 
-    /// Slot `slot` becomes the note target: the peak over `blocks` with no note, then over as many with a
-    /// key held; the key is released after, and its tail rung out.
-    fn silent_then_note(&mut self, slot: u8, blocks: usize) -> (f32, f32) {
+    /// Slot `slot` becomes the note target: the peak over `blocks` with no note, then, a key held, the
+    /// master's lowest and highest sample over as many after as many more for its onset to come through;
+    /// the key is released after, and its tail rung out.
+    fn silent_then_note(&mut self, slot: u8, blocks: usize) -> (f32, (f32, f32)) {
         self.send(Command::SelectInstrument(NoteTarget::Slot(slot)));
         let quiet = self.render_peak(blocks);
         self.send(Command::NoteOn(60, 0.9));
-        let heard = self.render_peak(blocks);
+        self.render(blocks);
+        let heard = self.render_range(blocks);
         self.send(Command::AllNotesOff);
         let deadline = Instant::now() + PATIENCE;
         while self.render_peak(8) > 1e-6 {
@@ -2176,7 +2185,8 @@ fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_a
 
 /// U13: a record with a SYNTH head in slot A (Organ picked, its Organ level 0.5) and an instrument plugin
 /// head in slot B restores both on JACK: each applied, a source, the SYNTH with the record's params, and a
-/// note on each slot's target sounds. The close writes both, the SYNTH's params with them.
+/// note on each slot's target sounds in that slot's head alone. The close writes both, the SYNTH's params
+/// with them.
 #[test]
 fn u13_a_restored_synth_and_instrument_head_seat_and_play() {
     let folder = Folder::new("u13");
@@ -2195,11 +2205,17 @@ fn u13_a_restored_synth_and_instrument_head_seat_and_play() {
         assert_eq!(launch.model_param(1, param), Some(value), "the SYNTH's {param:?} from the record");
     }
     assert_eq!(loader.of(&inst).len(), 1, "the instrument loads once");
-    for slot in 0..2u8 {
-        let (quiet, heard) = launch.silent_then_note(slot, 32);
-        assert!(quiet < 1e-6, "slot {slot}: no note, no sound: {quiet}");
-        assert!(heard > 1e-3, "slot {slot}: its note sounds: {heard}");
-    }
+    // Each slot's note is told apart by its sound: the instrument writes a constant level (its note level
+    // through the master's makeup, as `chain_tests` `instrument_plugin_the_scan_tags_…` derives it), the
+    // SYNTH's Organ a waveform swinging both ways; a target landing in the other slot fails its check.
+    let makeup = 10f32.powf((1.0 - 1.0 / 20.0) / 20.0 * 0.6);
+    let level = 0.25 * makeup;
+    let (quiet, (lo, hi)) = launch.silent_then_note(0, 32);
+    assert!(quiet < 1e-6, "slot 0: no note, no sound: {quiet}");
+    assert!(hi > 1e-3 && lo < -1e-3, "slot 0's note plays the SYNTH, a waveform, not the instrument's level: {lo}..{hi}");
+    let (quiet, (lo, hi)) = launch.silent_then_note(1, 32);
+    assert!(quiet < 1e-6, "slot 1: no note, no sound: {quiet}");
+    assert!((lo - level).abs() < 0.01 * level && (hi - level).abs() < 0.01 * level, "slot 1's note plays the instrument alone, its exact level {level}: {lo}..{hi}");
     launch.later(SETTLE + Duration::from_millis(100));
     launch.run_until("the restore ends", |_| !folder.marker_file());
     launch.quit();
