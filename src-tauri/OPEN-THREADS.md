@@ -366,3 +366,11 @@
   Windows, the ordinary Linux slots and the chain alike (read from source, never met). Next check: a
   MIDI-only build of the LF Test Tone fixture played through a slot, or a look at which real CLAP
   instruments declare a MIDI-only note port.
+- Two tests failed once on CI's loaded runners and pass locally, each read as timing-dependent, neither
+  understood: `linux_audio::chain_tests::a_move_behind_a_reseat_cut_by_a_real_rebuild_keeps_its_plate`
+  (linux-audio-probe at 0e610b6: A's install read `Applied`, not `Rebuilt`, at "the rebuild cut A's
+  install"; 11 of 11 green on Linux alone and under `--test-threads 32`), which needs A's install still
+  untaken when the rebuild runs, and the Windows `engine_io::tests::wasapi_joins_the_input_across_a_400_ppm_skew_without_starving`
+  (rust-test at 6cabe48: "timed out: the device plays on", its `PATIENCE` bound). Next check: whether
+  `a_cut_b_c_reseated` lets the old engine take A's install before `engine_at` (a render or a drain in
+  between), and each test's count over the next CI runs.
