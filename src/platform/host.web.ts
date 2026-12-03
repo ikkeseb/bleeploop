@@ -36,17 +36,25 @@ const NO_NATIVE_HOST =
 
 const webPluginHost: PluginHost = {
   available: false,
-  /** The library comes with a native host (a probe that stands in for one flips `available` above); a probe
-   * standing in for the JACK chain's shell, a library with no slot host, sets `window.__lfPluginLibrary`. */
+  /** A probe's `window.__lfPluginLibrary`, when set, says it (true: the JACK chain's shell, a library with no
+   * slot host; false: none); else the library comes with a native host (a probe that stands in for one flips
+   * `available` above). */
   get library() {
-    return this.available || '__lfPluginLibrary' in globalThis;
+    const set = (globalThis as { __lfPluginLibrary?: unknown }).__lfPluginLibrary;
+    return set === undefined ? this.available : set === true;
   },
   async init() {
     /* no-op — no native host in the browser build */
   },
   async scanPlugins() {
     // The chain fake's canned plugins feed the picker when a probe's init script asks for them
-    // (`window.__lfChainFake`, with the engine fake on); otherwise the browser build lists none.
+    // (`window.__lfChainFake`, with the engine fake on); otherwise the browser build lists none. A probe's
+    // `window.__lfPluginScanFails = n` makes the next n scans fail (a boot scan that failed).
+    const fails = globalThis as { __lfPluginScanFails?: number };
+    if ((fails.__lfPluginScanFails ?? 0) > 0) {
+      fails.__lfPluginScanFails = (fails.__lfPluginScanFails ?? 0) - 1;
+      throw new Error('The fake plugin scan failed (__lfPluginScanFails)');
+    }
     return chainPluginsOn() ? CANNED_PLUGINS.map((p) => ({ ...p.descriptor })) : [];
   },
   async scanPluginPaths() {

@@ -344,7 +344,7 @@ await asyncCheck('Windows chain mode keeps its path: it waits for the report, an
 // (`instrument.ts`, `engine-store.ts`): slot A the legacy recall's CLAP effect at its untouched level (no
 // `lf.pluginGain` key), slot B Off, ECHO on with a changed feedback, RING MOD untouched. The IPC stub
 // answers what boot asks up to the import: the feed (never a frame), `rig_open` absent, `host_init`, the
-// device lists, `engine_open` (a JACK device), `plugin_scan_paths` (the effect) and `rig_import`. The
+// device lists, `engine_open` (a JACK device), `plugin_scan_paths` (the effect, a beat later: the full `plugin_scan` must wait for it) and `rig_import`. The
 // bindings report is native MIDI's and JACK sends none, so a boot that asked for it would wait
 // NATIVE_WAIT_MS (2 s) and get none, and every send would migrate: the import's time and its missing RING
 // MOD are the witnesses that boot asked zero times. What it cannot see: native's side of each answer
@@ -353,7 +353,7 @@ await asyncCheck('Windows chain mode keeps its path: it waits for the report, an
 
 const AMP_JACK = { format: 'clap', path: '/usr/lib/clap/Amp.clap', id: 'amp.id', name: 'Amp' };
 const NATIVE_WAIT_MS = 2000;
-await asyncCheck('JACK boot: the scan of the legacy plugin, then one import: the effect at 0.9, the edited ECHO, no RING MOD, no bindings wait', async () => {
+await asyncCheck('JACK boot: the scan of the legacy plugin (the full scan only after it), then one import: the effect at 0.9, the edited ECHO, no RING MOD, no bindings wait', async () => {
   const store = new Map(Object.entries({
     'lf.rigRecall': JSON.stringify([AMP_JACK, null]),
     'lf.slotSource.1': 'off',
@@ -367,6 +367,7 @@ await asyncCheck('JACK boot: the scan of the legacy plugin, then one import: the
   };
   const DEVICE = { backend: 'Jack', sampleRate: 48000, block: 128, inputName: 'system', outputName: 'system', alignFrames: 0, inputFrames: 0, inputOpen: true };
   let imported = null;
+  const scans = [];
   ipc = [];
   answer = (command, args) => {
     switch (command) {
@@ -377,8 +378,17 @@ await asyncCheck('JACK boot: the scan of the legacy plugin, then one import: the
       case 'plugin_list_input_devices':
       case 'plugin_list_output_devices': return [];
       case 'engine_open': return DEVICE;
-      case 'plugin_scan_paths': return args.paths.includes(AMP_JACK.path) ? [{ ...AMP_JACK, isEffect: true }] : [];
-      case 'plugin_scan': return [{ ...AMP_JACK, isEffect: true }];
+      // Native runs one scan at a time (`host/scan.rs`'s lock): the targeted scan answers a beat later, and the
+      // full scan must not be asked for before it did, or the import would wait behind the whole library.
+      case 'plugin_scan_paths':
+        scans.push('paths asked');
+        return new Promise((resolve) => setTimeout(() => {
+          scans.push('paths answered');
+          resolve(args.paths.includes(AMP_JACK.path) ? [{ ...AMP_JACK, isEffect: true }] : []);
+        }, 50));
+      case 'plugin_scan':
+        scans.push('full asked');
+        return [{ ...AMP_JACK, isEffect: true }];
       case 'rig_import':
         imported = { text: JSON.parse(args.text), epoch: args.frontendEpoch, at: Date.now() };
         return { status: 'present', volumes: [0.9, 1], notice: null };
@@ -409,6 +419,7 @@ await asyncCheck('JACK boot: the scan of the legacy plugin, then one import: the
     assert.deepEqual(ipc.filter(([c]) => c === 'plugin_scan_paths').map(([, a]) => a.paths), [[AMP_JACK.path]], "the legacy plugin's own path is scanned, once");
     assert.deepEqual([b.units, b.volume], [[], 1], 'slot B: Off, its input level');
     assert.deepEqual(ipc.filter(([c]) => c === 'plugin_scan').map(([, a]) => a), [{ force: false }], "the library's full scan runs once, with no legacy slot host");
+    assert.deepEqual(scans, ['paths asked', 'paths answered', 'full asked'], "the full scan is asked for only once the legacy plugin's own scan answered");
     assert.deepEqual(errors.filter((l) => l.startsWith('[instrument]')), [], 'the full scan logs no failure');
     for (const s of [a, b]) {
       assert.deepEqual(s.pending.map(({ id: _id, ...u }) => u), [ECHO_CHANGED], 'the edited ECHO with its value, and no untouched RING MOD (nor any send bound)');

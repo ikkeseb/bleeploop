@@ -45,7 +45,7 @@
  * is one log line; a refused import, a refused, unanswered (2 s, no device before) or invalid open, an open
  * answered `unreadable` or `unavailable`, and an import answered other than `present` are one log line and one
  * toast each (the unanswered one's says a late answer may still restore), the device opening anyway, and a late
- * open answer still brings its levels and notice; `lf.rig` and `lf.rigInFlight` are deleted before the
+ * open answer still brings its levels and notice (a late `unreadable` or `unavailable` only its log line, no second toast); `lf.rig` and `lf.rigInFlight` are deleted before the
  * open, and no device opens before the open settled, one Audio Settings or an ASIO driver switch asks for
  * included; a refused or partly refused reset send-off goes again in batches of its own until taken (an owed
  * blur never among them), while other commands queue, one log line at 10 s; a device that stops during the
@@ -1232,6 +1232,21 @@ await probe(async ({ browser, open }) => {
   r = await rigRead();
   assert.deepEqual({ calls: r.calls, toasts: r.toasts }, { calls: [['open'], ['seen', 7]], toasts: [IN_TIME, FORGOT] }, 'the late open\'s notice, once, then seen');
   assert.equal(chainApp.consumeConsoleErrors(/^\[rig-recall\] the last launch stopped while restoring Fake Amp/).length, 1, 'its one log line');
+
+  // H11, a late failed open: `unreadable` or `unavailable` after the timeout is its log line, and the timeout's toast
+  // stays the only one for that open.
+  for (const [status, line] of [
+    ['unreadable', /^\[rig-recall\] the native rig record cannot be read/],
+    ['unavailable', /^\[rig-recall\] the native rig record is unavailable/],
+  ]) {
+    await chainLaunch({ seed: V089, rig: { status, volumes: null, hold: ['open'] } });
+    r = await rigSettle({ recall: [/^\[rig-recall\] could not open the native rig record/] });
+    assert.deepEqual({ calls: r.calls, faders: r.faders, toasts: r.toasts }, { calls: [['open']], faders: ['1', '1'], toasts: [IN_TIME] }, `${status} late: timed out, the timeout's toast`);
+    await cp.evaluate(() => window.__lf.native.rig.release('open'));
+    await cp.waitForTimeout(300);
+    assert.equal(chainApp.consumeConsoleErrors(line).length, 1, `${status} late: its one log line`);
+    assert.deepEqual((await rigRead()).toasts, [IN_TIME], `${status} late: no second toast`);
+  }
 
   await chainContext.close();
 });

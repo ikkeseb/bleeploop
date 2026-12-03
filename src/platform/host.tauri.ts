@@ -7,7 +7,6 @@ import type {
   AsioStatusReport,
   AudioInputDevice,
   AudioOutputDevice,
-  ChainCaps,
   ChainHost,
   EngineHost,
   ExportFiles,
@@ -25,7 +24,7 @@ import type {
   ToneImport,
   UpdateProgress,
 } from './host';
-import { decodeRigAnswer, FULL_CHAIN_CAPS, offersBuiltin, rigNoticeReader } from './host';
+import { decodeRigAnswer, FULL_CHAIN_CAPS, JACK_CHAIN_CAPS, offersBuiltin, rigNoticeReader } from './host';
 import { decodeDeviceStatus, decodeFeedFrame, isUnitCommand, type PluginRef, type UnitId } from './engine-wire';
 import { decodeDropped, decodeEpoch, decodeImportReport, decodeMidiEvent } from './midi-wire';
 // notify.ts is a ROOT-level module (src/notify.ts), not an app layer, so importing it from a platform/
@@ -440,23 +439,6 @@ function onChainUnit<T>(unit: UnitId, op: () => Promise<T>): Promise<T> {
   const slot = chainUnitSlots.get(unit);
   return slot === undefined ? op() : onChainSlot(slot, op);
 }
-
-/** The JACK chain profile: every built-in and CLAP or VST3 plugins (an instrument heads its chain, effects
- * follow) with their editors, parameters and tones, by unit (a session export takes one tone per instance, an
- * import reloads each unit with its own). The shared tone commands are proven on the JACK chain host in
- * `src-tauri/src/linux_audio/chain_tests.rs` (fake owners) and called on the real app by
- * `verify/linux-app/chain-instances.mjs`. */
-const JACK_CHAIN_CAPS: ChainCaps = {
-  editor: true,
-  params: true,
-  tones: true,
-  exportTones: true,
-  sources: true,
-  builtins: 'all',
-  pluginFormats: ['clap', 'vst3'],
-  // JACK has no hardware MIDI bindings (`importLegacy` above): no `bindings` report ever comes.
-  pedalBindings: false,
-};
 
 /** Keyed on the shell, not on the chain's availability: the UI draws the same chain controls either way. */
 const chainCaps = jackHost ? JACK_CHAIN_CAPS : FULL_CHAIN_CAPS;

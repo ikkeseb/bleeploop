@@ -81,10 +81,12 @@ export function bootEngine(): () => void {
       if (platform.chain.available) {
         // The native record's handover instead of legacy `recallRig`, on every chain-mode launch: a SYNTH or
         // an empty rig needs no plugin host. With a plugin library (every Tauri build, the JACK chain profile's
-        // too, whose shell answers the scan without a legacy slot host), the full scan fills the `+` picker
-        // meanwhile. The upgrade scans the legacy plugins' own paths on every chain profile: the scan's kind
-        // sets an untouched plugin's imported level (an effect's 0.9, `defaultPluginLevel`), which the record
-        // then keeps for good.
+        // too, whose shell answers the scan without a legacy slot host), the full scan fills the `+` picker. The
+        // upgrade scans the legacy plugins' own paths on every chain profile: the scan's kind sets an untouched
+        // plugin's imported level (an effect's 0.9, `defaultPluginLevel`), which the record then keeps for good.
+        // Native runs one scan at a time (`host/scan.rs`), so the full scan starts only once that targeted
+        // scan settled (or the handover asked for none): behind the whole library, a bundle that stalls the
+        // scan would hold the import. Meanwhile `+` scans on its own when it opens (`chain.ts` `pickerPlugins`).
         const host = platform.pluginHost.available;
         const library = platform.pluginHost.library;
         if (host) {
@@ -92,16 +94,20 @@ export function bootEngine(): () => void {
           await resyncNativeSlots();
           setNativeHostReady(true);
         }
-        const full = library ? scanForPlugins() : Promise.resolve();
-        const scan = (paths: string[]) =>
-          paths.length === 0
-            ? Promise.resolve([])
-            : platform.pluginHost.scanPluginPaths(paths).catch((e: unknown) => {
-                // With a plugin library the upgrade waits for the full scan instead; without one, the
-                // plugins' kind stays unknown (a plugin's conservative level, decision f).
-                console.error('[app] rig plugin scan failed', e);
-                return library ? full.then(() => availablePlugins()) : [];
-              });
+        let fullRun: Promise<void> | null = null;
+        const full = () => (fullRun ??= library ? scanForPlugins() : Promise.resolve());
+        const scan = async (paths: string[]): Promise<readonly PluginDescriptor[]> => {
+          try {
+            return paths.length === 0 ? [] : await platform.pluginHost.scanPluginPaths(paths);
+          } catch (e) {
+            // With a plugin library the upgrade waits for the full scan instead (started now); without one,
+            // the plugins' kind stays unknown (a plugin's conservative level, decision f).
+            console.error('[app] rig plugin scan failed', e);
+            return library ? full().then(() => availablePlugins()) : [];
+          } finally {
+            void full();
+          }
+        };
         // Which old sends a learned pedal keeps: the first bindings report's, waited for only where native
         // MIDI sends one (not on JACK: `caps.pedalBindings`).
         const legacy = async (found: readonly PluginDescriptor[], saved: SavedRig) => ({
@@ -110,9 +116,9 @@ export function bootEngine(): () => void {
           bound: await legacyBound(platform.chain.caps, bindingsKnown),
         });
         const ready = () => engineDevice() !== null && (!host || nativeHostReady());
-        const handedOver = importRig(opened, { levels: showRigLevels, scan, snapshot: legacy, mint: mintUnitId, ready });
-        await full;
-        await handedOver;
+        // A handover that asks for no scan (a record already kept, or none to upgrade) starts the full one here.
+        await importRig(opened, { levels: showRigLevels, scan, snapshot: legacy, mint: mintUnitId, ready });
+        await full();
         return;
       }
       if (!platform.pluginHost.available) return;

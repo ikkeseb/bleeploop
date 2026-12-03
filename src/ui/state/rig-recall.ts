@@ -342,7 +342,8 @@ async function listenNotices(ms: number): Promise<void> {
  * on without a record this launch, as `unreadable` (kept, never written over) and `unavailable` (another process
  * owns it) are, each with its line and toast; an answer
  * that comes later is still taken (its levels at an answer's rank, below a reset frame's and a gesture's, and its
- * notice), though nothing is imported on it. Null when it did not answer in time, or when this page keeps no
+ * notice), though nothing is imported on it, and a late `unreadable` or `unavailable` is its log line alone (the
+ * timeout's toast told the player). Null when it did not answer in time, or when this page keeps no
  * rig (a DEV native probe's: `KEYS`, so its run never opens the owner's record).
  */
 export async function openRig(d: RigHandoverDeps): Promise<RigAnswer | null> {
@@ -357,13 +358,14 @@ export async function openRig(d: RigHandoverDeps): Promise<RigAnswer | null> {
   const until = performance.now() + NATIVE_WAIT_MS;
   await listenNotices(NATIVE_WAIT_MS);
   const call = platform.rig.open();
-  const take = (answer: RigAnswer): RigAnswer => {
+  // `late`: the answer came after the timeout, whose toast told the player; a failure then is its log line only.
+  const take = (answer: RigAnswer, late = false): RigAnswer => {
     if (answer.status === 'unreadable') {
       console.error('[rig-recall] the native rig record cannot be read (or a newer build wrote it); left as it is, nothing restored');
-      notifyError(RIG_TOASTS.unreadable);
+      if (!late) notifyError(RIG_TOASTS.unreadable);
     } else if (answer.status === 'unavailable') {
       console.error('[rig-recall] the native rig record is unavailable (another BleepLoop owns it, or no data folder); nothing restored or kept this launch');
-      notifyError(RIG_TOASTS.thisTime, 'Another BleepLoop holds the record, or there is no data folder.');
+      if (!late) notifyError(RIG_TOASTS.thisTime, 'Another BleepLoop holds the record, or there is no data folder.');
     }
     if (answer.status !== 'absent') d.levels(answer.volumes, 'answer');
     tellNotice(answer.notice);
@@ -376,7 +378,7 @@ export async function openRig(d: RigHandoverDeps): Promise<RigAnswer | null> {
     notifyError(e instanceof TimedOut ? RIG_TOASTS.late : RIG_TOASTS.thisTime, e);
     d.levels(null, 'answer');
     // a late answer (the device-open gate has let go): what native seeded and its notice still count
-    if (e instanceof TimedOut) void call.then(take, () => {});
+    if (e instanceof TimedOut) void call.then((answer) => take(answer, true), () => {});
     return null;
   }
 }

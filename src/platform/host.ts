@@ -403,7 +403,7 @@ export interface ChainCaps {
   readonly pedalBindings: boolean;
 }
 
-/** The full chain host: Windows native, the browser fake, and the inert host (which answers nothing anyway). */
+/** The full chain host: Windows native, the browser fake (but under `__lfChainCaps = 'jack'`), and the inert host (which answers nothing anyway). */
 export const FULL_CHAIN_CAPS: ChainCaps = {
   editor: true,
   params: true,
@@ -413,6 +413,23 @@ export const FULL_CHAIN_CAPS: ChainCaps = {
   builtins: 'all',
   pluginFormats: ['clap', 'vst3', 'vst2'],
   pedalBindings: true,
+};
+
+/** The JACK chain profile: every built-in and CLAP or VST3 plugins (an instrument heads its chain, effects
+ * follow) with their editors, parameters and tones, by unit (a session export takes one tone per instance, an
+ * import reloads each unit with its own). The shared tone commands are proven on the JACK chain host in
+ * `src-tauri/src/linux_audio/chain_tests.rs` (fake owners) and called on the real app by
+ * `verify/linux-app/chain-instances.mjs`. The browser fake takes it under `window.__lfChainCaps = 'jack'`. */
+export const JACK_CHAIN_CAPS: ChainCaps = {
+  editor: true,
+  params: true,
+  tones: true,
+  exportTones: true,
+  sources: true,
+  builtins: 'all',
+  pluginFormats: ['clap', 'vst3'],
+  // JACK has no hardware MIDI bindings (`host.tauri.ts` `importLegacy`): no `bindings` report ever comes.
+  pedalBindings: false,
 };
 
 /** Whether `caps` lets `+` offer the built-in `kind`. */

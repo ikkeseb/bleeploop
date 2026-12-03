@@ -390,13 +390,17 @@ export async function toggleEditor(unit: UnitId): Promise<void> {
 
 /**
  * The plugins `+` offers: the plugin library's list (`availablePlugins`: boot's scan, then each Rescan's) where
- * the platform has one; else (the browser fake) one scan when the picker first opens. Only the formats the host
- * takes, and only effects where it seats no sources.
+ * the platform has one and it is not empty; else (the browser fake, or a library whose boot scan has not filled
+ * it yet or failed) one scan when the picker first opens, which a later library list replaces. Only the formats
+ * the host takes, and only effects where it seats no sources.
  */
 export function pickerPlugins(): PluginDescriptor[] {
   const caps = platform.chain.caps;
   const offered = (p: PluginDescriptor) => (caps.sources || p.isEffect === true) && caps.pluginFormats.includes(p.format);
-  if (platform.pluginHost.library) return availablePlugins().filter(offered);
+  if (platform.pluginHost.library) {
+    const library = availablePlugins();
+    if (library.length > 0) return library.filter(offered);
+  }
   if (scanned() === null) {
     setScanned([]);
     platform.pluginHost
