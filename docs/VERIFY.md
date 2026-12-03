@@ -602,8 +602,10 @@ in the worktree root. The test opens real plugin instances, mutes the master and
 window. The first plugin must be an input-fed amp sim. To use a different installed pair, pass
 `"--plugins=Exact amp name:vst3,Exact effect name:clap"` on all three runs and record the pair. Each invocation reseeds the disposable `com.bleeploop.rig-probe` profile.
 
-Install the locked dependencies and run the native build gate first. A nonzero exit stops the
-sequence. Retain the SHA and use the same build, driver and plugins for all three runs.
+Install the locked dependencies and check that the app builds with ASIO first. A nonzero exit stops
+the sequence. The full test suite is CI's (its Windows rust-test) and not part of this sheet: on the
+dev PC its parallel load fails wall-clock tests that have nothing to do with the rig, and the probe
+builds the app itself. Retain the SHA and use the same build, driver and plugins for all three runs.
 
 ```powershell
 git rev-parse HEAD
@@ -612,8 +614,9 @@ $priorSkip = $env:SKIP_INSTALL_SIMPLE_GIT_HOOKS
 $env:SKIP_INSTALL_SIMPLE_GIT_HOOKS = '1'
 try { pnpm install --frozen-lockfile } finally { $env:SKIP_INSTALL_SIMPLE_GIT_HOOKS = $priorSkip }
 if ($LASTEXITCODE -ne 0) { throw 'Dependency install failed' }
-pnpm rust:check
-if ($LASTEXITCODE -ne 0) { throw 'Native build or tests failed' }
+Push-Location src-tauri
+try { cargo check --no-default-features --features asio } finally { Pop-Location }
+if ($LASTEXITCODE -ne 0) { throw 'The ASIO build failed' }
 ```
 
 Run the two complete passes separately, then the missing-tone control. Each invocation overwrites
