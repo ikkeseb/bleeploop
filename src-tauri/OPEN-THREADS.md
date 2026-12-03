@@ -48,7 +48,13 @@
   `host/tone.rs` test: two redeems of one unit undone first-to-last; if the file keeps the import, hold
   the reservation until the owner's undo ran. (iii) An owner that ends on a caught panic skips the undo
   (`allow_save` false in `unit_owner.rs` `ordered_release`). Next check: a fake whose load panics after a
-  reload's redeem; if the unit file keeps the import, run the undo on that end too.
+  reload's redeem; if the unit file keeps the import, run the undo on that end too. (iv) A failed reload
+  parks its import again unless its candidate applied (`Table::reload_promoted`). A candidate whose box
+  comes back before the feed projects its seat (its row released before the promotion) escapes that
+  note, so a spent import is parked again, harmless while the page forgets every token a reload did not
+  answer `reloaded` (`src/ui/state/slot-tones.ts`); a note made after shutdown's last sweep stays until
+  the host drops. Next check, only if the page starts reusing a failed reload's token: note the
+  promotion where the owner first reads its seat applied.
 
 - A DEV session shares the release profile's tones and scan cache. `tauri dev` and the release share the
   app's data folder: the rig record is split by build kind (a DEV build keeps its own record and lock), but
