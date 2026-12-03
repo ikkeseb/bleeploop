@@ -139,8 +139,9 @@ pub enum SubmitError {
     /// place (`SeatRefusal::Placement`, `docs/unit-contract.md` §3). The owner parks, as on
     /// [`Back::Refused`]. On a host that seats no source ([`HostState::seats_sources`]) it is that
     /// refusal of a source ([`SOURCE_REFUSED`]), on every path: a unit that seated parks, held at its
-    /// place. Also the engine's `Full`, answered before the push: an install that opens a seat where the
-    /// queued ops leave the slot full ([`Model::full_for_new_seat`]).
+    /// place. Also the engine's `Full` and `Latency`, answered before the push: an install that opens a
+    /// seat where the queued ops leave the slot full ([`Model::full_for_new_seat`]), or takes its chain
+    /// past `max_chain_latency` there ([`Model::latency_over_budget`]).
     Refused(SeatRefusal),
     /// A host add's unit (the rig's restore, [`EngineHost::host_unit`]) came out a source while the slot
     /// has one (one the player put in: at its head, or holding the role while its seat is out of this
@@ -1814,6 +1815,14 @@ impl UnitHost {
         if replaces.is_none() && state.model.full_for_new_seat(self.slot, self.id) {
             return Err((unit, SubmitError::Refused(SeatRefusal::Full)));
         }
+        // And one that takes the chain past its latency budget is the engine's `Latency`, judged on the
+        // same projection by the engine's comparison, for the same reason. Its unit's latency is read
+        // here as the engine reads it (once, at its judge: a field the box holds). The owner fails the
+        // add or parks, as on the engine's.
+        let latency = unit.info().latency.max(0);
+        if state.model.latency_over_budget(self.slot, self.id, replaces, latency, lf_engine::max_chain_latency(cur_rate)) {
+            return Err((unit, SubmitError::Refused(SeatRefusal::Latency)));
+        }
 
         if deadline.is_some_and(|d| Instant::now() >= d) {
             return Err((unit, SubmitError::Late));
@@ -1848,7 +1857,7 @@ impl UnitHost {
                 plate.error = None;
             }
         }
-        state.model.push_pending(
+        state.model.push_install(
             self.slot,
             PendingOp {
                 op,
@@ -1863,6 +1872,7 @@ impl UnitHost {
                     source: is_source,
                 },
             },
+            latency,
         );
         Ok(op)
     }

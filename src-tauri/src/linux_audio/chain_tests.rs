@@ -489,13 +489,18 @@ fn removal_after_a_fault_takes_the_plate_with_no_engine() {
 
 /// An install the engine refuses, then the same id added again in the same slot before the feed drained
 /// the refusal: the old `Seat` event (which carries no install token) drains while the replacement's
-/// install is pending, and does not settle it.
+/// install is pending, and does not settle it. The host refuses at submit what it counts past the latency
+/// budget (`Model::latency_over_budget`), so the engine's own refusal comes from a seat the host's count
+/// misses: A, seated at the whole budget, reads 0 there (as an install pushed with no latency does until
+/// the engine's `Chain` tells its seat's).
 #[test]
 fn refused_install_drained_after_its_id_is_re_added_leaves_the_replacement() {
     let rig = Rig::new();
-    let too_late: Frame = max_chain_latency(RATE) + 1;
+    let exited_a = Arc::new(AtomicBool::new(false));
+    assert_eq!(rig.add(20, 0, FakePluginConfig { latency: max_chain_latency(RATE), ..exits(&exited_a) }), Ok(Added::Seated));
     rig.tick();
-    let refused = rig.add(10, 0, FakePluginConfig { latency: too_late, ..Default::default() });
+    lock(&rig.host.core.state).model.find_plate_mut(20).expect("A's plate").1.engine_latency = 0;
+    let refused = rig.add(10, 0, FakePluginConfig { latency: 1, ..Default::default() });
     assert!(refused.as_ref().is_err_and(|e| e.contains("latency")), "the engine refuses it: {refused:?}");
     let undrained = lock(&rig.host.core.ends).as_ref().map_or(0, |e| e.events.slots());
     assert!(undrained > 0, "the refusal's Seat event is still in the ring");
@@ -518,9 +523,9 @@ fn refused_install_drained_after_its_id_is_re_added_leaves_the_replacement() {
     };
     assert_eq!(added, Ok(Added::Seated));
     rig.until("the replacement seats", |r| r.seated(10));
-    assert_eq!(rig.seat_ids(), [10]);
+    assert_eq!(rig.seat_ids(), [10, 20]);
     rig.shutdown();
-    assert!(exited.load(SeqCst));
+    assert!(exited.load(SeqCst) && exited_a.load(SeqCst));
 }
 
 /// An interval with no engine longer than the reseat deadline (a fault, the player reopening later):
@@ -913,17 +918,18 @@ fn move_behind_a_queued_removal_keeps_its_target_past_a_reseating_unit() {
 /// reply queue does at the real handoff, which applies what it can first: `Rack::evict`); the cases a
 /// real handoff meets are the Rig's tests.
 ///
-/// One class is counted apart, not held to the order asked for: an index that counted the seat of an
-/// install queued ahead of it, which the engine then refuses (its latency over the budget: the host
-/// judges no latency before it queues). The index is sent before that answer and lands a seat off unless
-/// it is past the chain's end; such a script must still end with the row reading the engine's seats and
-/// the same units. `move_whose_index_counted_a_refused_source_keeps_the_order_asked_for` holds the
-/// smallest case, ignored until the host or the wire can keep it.
+/// The units the engine refuses are refused for their latency, each past the budget on its own; the host
+/// judges that at submit on the projection that gives every index (`Model::latency_over_budget`), so no
+/// install it sends is refused and every script is held to the order asked for. An index that counted an
+/// install the engine then refuses for a reason the host does not judge lands a seat off; nothing sent
+/// can take that back, and `move_whose_index_counted_a_refused_source_leaves_the_plates_as_the_engine_
+/// seats_them` holds that the row then reads what the engine seats.
 mod order_property {
     use std::collections::{BTreeSet, VecDeque};
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     use std::time::Instant;
 
+    use lf_engine::grid::Frame;
     use lf_engine::{ChainSeat, SeatOp, SeatOutcome, SeatRefusal, UnitId, UnitKind, SLOT_COUNT};
 
     use super::super::chain::{Model, PendingKind, PendingOp, PlateState, PlateTarget};
@@ -933,6 +939,11 @@ mod order_property {
     const CASES: u64 = 4000;
     /// Plates on the slot at most (leaving ones included): `lf_engine::MAX_UNITS` seats.
     const MAX_PLATES: usize = 8;
+    /// The chain's latency budget, as the engine's at 48 kHz (`lf_engine::max_chain_latency`).
+    const BUDGET: Frame = 48_000;
+    /// What every unit the engine seats sums to its chain (the `Chain` [`chain_seats`] tells says the
+    /// same); a refused unit's is past [`BUDGET`] on its own.
+    const SEAT_LATENCY: Frame = 64;
 
     /// splitmix64: deterministic, no crate.
     struct Rng(u64);
@@ -953,7 +964,7 @@ mod order_property {
 
     #[derive(Clone, Debug)]
     enum Msg {
-        /// `refused`: the engine refuses it whatever the chain (its latency over the budget, say).
+        /// `refused`: the engine refuses it whatever the chain (its latency past the budget).
         Install { id: UnitId, at: usize, replaces: Option<UnitId>, source: bool, refused: bool },
         Remove(UnitId),
         Move { id: UnitId, to: usize },
@@ -1057,15 +1068,10 @@ mod order_property {
             }
         }
 
-        /// The seats once every message in the port, and `then` behind them, has been judged, no take
-        /// holding any: the port's installs with none refused for its own sake (`sure`), or as the
-        /// engine will judge them.
-        fn seats_after(&self, sure: bool, then: Option<Msg>) -> Vec<UnitId> {
-            let port = self.port.iter().map(|(msg, _)| match msg {
-                &Msg::Install { id, at, replaces, source, refused } => Msg::Install { id, at, replaces, source, refused: refused && !sure },
-                other => other.clone(),
-            });
-            let mut engine = Engine { seats: self.seats.clone(), port: port.chain(then).map(|msg| (msg, false)).collect(), ..Engine::default() };
+        /// The seats once every message in the port has been judged, no take holding any.
+        fn seats_after(&self) -> Vec<UnitId> {
+            let port = self.port.iter().map(|(msg, _)| (msg.clone(), false)).collect();
+            let mut engine = Engine { seats: self.seats.clone(), port, ..Engine::default() };
             while engine.step() {}
             engine.seats.iter().map(|&(id, _)| id).collect()
         }
@@ -1125,7 +1131,7 @@ mod order_property {
     fn chain_seats(seats: &[(UnitId, bool)]) -> Vec<ChainSeat> {
         seats
             .iter()
-            .map(|&(unit, source)| ChainSeat { unit, kind: if source { UnitKind::Synth } else { UnitKind::Echo }, bypassed: false, latency: 64 })
+            .map(|&(unit, source)| ChainSeat { unit, kind: if source { UnitKind::Synth } else { UnitKind::Echo }, bypassed: false, latency: SEAT_LATENCY as u32 })
             .collect()
     }
 
@@ -1146,11 +1152,6 @@ mod order_property {
         refusing: BTreeSet<UnitId>,
         /// The player's ops a chain call may still wait on.
         calls: Vec<Op>,
-        /// An index was sent that counted the seat of an install the engine then refuses (queued ahead of
-        /// it, unanswered): nothing sent can take that back (the module's doc).
-        counted_a_refusal: bool,
-        /// The script ended in an order other than the one asked for, after `counted_a_refusal`.
-        order_lost: bool,
         next_id: UnitId,
         log: Vec<String>,
     }
@@ -1168,8 +1169,6 @@ mod order_property {
                 asked: Vec::new(),
                 refusing: BTreeSet::new(),
                 calls: Vec::new(),
-                counted_a_refusal: false,
-                order_lost: false,
                 next_id: 1,
                 log: Vec::new(),
             }
@@ -1199,7 +1198,12 @@ mod order_property {
                 _ => 0,
             };
             let op = self.model.mint_op(token, self.model.generation, 0);
-            self.model.push_pending(0, PendingOp { op, unit, seat_op, state: OpState::Pending, kind });
+            let pending = PendingOp { op, unit, seat_op, state: OpState::Pending, kind };
+            if seat_op == SeatOp::Install {
+                self.model.push_install(0, pending, self.latency(unit));
+            } else {
+                self.model.push_pending(0, pending);
+            }
             self.known.port.push_back((msg.clone(), false));
             self.engine.port.push_back((msg, false));
             op
@@ -1207,27 +1211,49 @@ mod order_property {
 
         /// An index about to be sent, against the order asked for: `count` gives the units asked ahead
         /// of the op's place among those that will hold a seat when it runs (`Engine::seats_after`, on
-        /// what the host can know), and `msg` the op at an index. The model cannot know which queued
-        /// install the engine will refuse, so the index it sends counts every one. Where the engine
-        /// refuses one and the op then lands another seat than asked (an index past the chain's end
-        /// still lands at its end), the script's order is the wire's to lose from here on
-        /// (`counted_a_refusal`), and its later indexes are no longer checked.
-        fn check_index(&mut self, what: &str, sent: usize, count: impl Fn(&[UnitId]) -> usize, msg: impl Fn(usize) -> Msg) {
-            if self.counted_a_refusal || self.wrong.is_some() {
+        /// what the host can know).
+        fn check_index(&mut self, what: &str, sent: usize, count: impl Fn(&[UnitId]) -> usize) {
+            if self.wrong.is_some() {
                 return;
             }
-            let (sure, real) = (count(&self.known.seats_after(true, None)), count(&self.known.seats_after(false, None)));
-            if sent != sure {
-                self.wrong = Some(format!("{what}: engine index {sent} sent, {sure} by the order asked for {:?}", self.asked));
-            } else if self.known.seats_after(false, Some(msg(sent))) != self.known.seats_after(false, Some(msg(real))) {
-                self.log.push(format!("{what}: its index {sent} counts an install the engine refuses ({real} without it)"));
-                self.counted_a_refusal = true;
+            let asked = count(&self.known.seats_after());
+            if sent != asked {
+                self.wrong = Some(format!("{what}: engine index {sent} sent, {asked} by the order asked for {:?}", self.asked));
+            }
+        }
+
+        /// What unit `id` reports as its latency.
+        fn latency(&self, id: UnitId) -> Frame {
+            if self.refusing.contains(&id) {
+                BUDGET + 1
+            } else {
+                SEAT_LATENCY
             }
         }
 
         /// `UnitHost::submit`: an effect at the engine index the queued ops leave, a source at the head
-        /// over the slot's source.
-        fn submit(&mut self, id: UnitId) -> Op {
+        /// over the slot's source; one past the latency budget refused there (`Latency`), sending
+        /// nothing: its owner fails the add, and the player removes the failed plate it leaves.
+        fn submit(&mut self, id: UnitId) -> Option<Op> {
+            let replaces = if self.is_source(id) { self.model.head_source_id(0, Some(id)) } else { None };
+            let refused = self.refusing.contains(&id);
+            if self.model.latency_over_budget(0, id, replaces, self.latency(id), BUDGET) {
+                self.log.push(format!("install {id} refused Latency at submit: its failed plate removed"));
+                if !refused && self.wrong.is_none() {
+                    self.wrong = Some(format!("install {id} refused Latency at submit inside the budget"));
+                }
+                self.model.mark_failed(0, id, "refused".into());
+                self.remove(id);
+                return None;
+            }
+            if refused && self.wrong.is_none() {
+                self.wrong = Some(format!("install {id} sent past the latency budget"));
+            }
+            Some(self.send_install(id))
+        }
+
+        /// The install of `id` as `UnitHost::submit` sends it, past its judgement there.
+        fn send_install(&mut self, id: UnitId) -> Op {
             let source = self.is_source(id);
             let (at, replaces) =
                 if source { (0, self.model.head_source_id(0, Some(id))) } else { (self.model.engine_index_for_insert(0, id), None) };
@@ -1236,7 +1262,7 @@ mod order_property {
             if !source {
                 let asked = self.asked.clone();
                 let ahead = |seats: &[UnitId]| asked.iter().take_while(|&&x| x != id).filter(|x| seats.contains(x)).count();
-                self.check_index(&format!("install {id}"), at, ahead, |at| Msg::Install { id, at, replaces, source, refused });
+                self.check_index(&format!("install {id}"), at, ahead);
             }
             let kind = PendingKind::Install { token: u64::from(id), is_reload: false, replaces, at, source };
             self.push(id, SeatOp::Install, kind, Msg::Install { id, at, replaces, source, refused })
@@ -1260,6 +1286,15 @@ mod order_property {
 
         /// [`Sim::add`] with its two draws given: a named case's add.
         fn add_unit(&mut self, source: bool, refused: bool) -> UnitId {
+            let id = self.add_plate(source, refused);
+            if let Some(op) = self.submit(id) {
+                self.calls.push(op);
+            }
+            id
+        }
+
+        /// The player's add's plate, its install not sent yet.
+        fn add_plate(&mut self, source: bool, refused: bool) -> UnitId {
             let id = self.next_id;
             self.next_id += 1;
             let at = self.plates().len();
@@ -1274,8 +1309,6 @@ mod order_property {
             if refused {
                 self.refusing.insert(id);
             }
-            let op = self.submit(id);
-            self.calls.push(op);
             id
         }
 
@@ -1325,7 +1358,7 @@ mod order_property {
             let Ok((to_plate, to_engine)) = self.model.translate_move(0, id, i) else { return };
             self.log.push(format!("  ({id} to {to} asked; plates {shown:?})"));
             let ahead = |seats: &[UnitId]| rest[..to].iter().filter(|x| seats.contains(x)).count();
-            self.check_index(&format!("move {id} to {to}"), to_engine, ahead, |to| Msg::Move { id, to });
+            self.check_index(&format!("move {id} to {to}"), to_engine, ahead);
             let mut next = rest;
             next.insert(to, id);
             self.asked = next;
@@ -1513,12 +1546,7 @@ mod order_property {
                 return Err(format!("{errors} protocol errors"));
             }
             if plates != self.asked {
-                let units = |order: &[UnitId]| order.iter().copied().collect::<BTreeSet<_>>();
-                let source_heads = !self.asked_source() || plates.first() == self.asked.first();
-                if !self.counted_a_refusal || units(&plates) != units(&self.asked) || !source_heads {
-                    return Err(format!("plates {plates:?}, asked {:?}", self.asked));
-                }
-                self.order_lost = true;
+                return Err(format!("plates {plates:?}, asked {:?}", self.asked));
             }
             Ok(())
         }
@@ -1566,18 +1594,20 @@ mod order_property {
         assert_eq!(sim.errors.load(Relaxed), 0);
     }
 
-    /// Effects `[A, B, C]` seated; a source S the engine will refuse is added (its install queued,
-    /// unanswered), then C is moved behind A. The move's engine index counts S at the head (2), so once
-    /// S is refused it names C's own seat: the engine moves nothing and sends no `Chain`. The plates
-    /// follow the engine's seats, replayed by the index sent (`chain::Order::apply`): placed by the
-    /// plates the move followed alone, C's plate went behind A's with nothing to bring it back, and the
-    /// row no longer read what is heard.
+    /// Effects `[A, B, C]` seated; a source S is added whose install the host sends and the engine then
+    /// refuses, for a reason the host does not judge at submit (here its latency, the host's judgement
+    /// skipped: `Sim::send_install`), then C is moved behind A. The move's engine index counts S at the
+    /// head (2), so once S is refused it names C's own seat: the engine moves nothing and sends no
+    /// `Chain`. The plates follow the engine's seats, replayed by the index sent (`chain::Order::apply`):
+    /// placed by the plates the move followed alone, C's plate went behind A's with nothing to bring it
+    /// back, and the row no longer read what is heard.
     #[test]
     fn move_whose_index_counted_a_refused_source_leaves_the_plates_as_the_engine_seats_them() {
         let mut sim = Sim::new(0);
         let (a, b, c) = (sim.add_unit(false, false), sim.add_unit(false, false), sim.add_unit(false, false));
         sim.settle().unwrap();
-        sim.add_unit(true, true);
+        let s = sim.add_plate(true, true);
+        sim.send_install(s);
         assert!(sim.send_move(c, 1));
         sim.settle().unwrap();
         assert_eq!(sim.engine_ids(), vec![a, b, c], "the engine: the move named C's own seat");
@@ -1585,15 +1615,19 @@ mod order_property {
         assert_eq!(sim.errors.load(Relaxed), 0);
     }
 
-    /// The same script, held to the order asked for (`[A, C, B]`): the class `order_property` counts
-    /// apart (`Sim::counted_a_refusal`). No index sent before the engine's answer can keep it.
+    /// The same script as the player makes it: S's latency is past the budget, and the host refuses it
+    /// `Latency` at submit (`Model::latency_over_budget`) on the projection that gives the move's index,
+    /// so nothing of S is queued, the index counts no seat of S, and the order asked for (`[A, C, B]`)
+    /// holds. Sent, S's install was counted (2), the engine refused it, and the move named C's own seat.
     #[test]
-    #[ignore = "open: an index that counted an install the engine then refuses lands a seat off; needs the host to judge the refusal before it queues, a corrective move, or a place by unit on the wire"]
     fn move_whose_index_counted_a_refused_source_keeps_the_order_asked_for() {
         let mut sim = Sim::new(0);
         let (a, b, c) = (sim.add_unit(false, false), sim.add_unit(false, false), sim.add_unit(false, false));
+        assert_eq!(lf_engine::max_chain_latency(48_000), BUDGET);
         sim.settle().unwrap();
-        sim.add_unit(true, true);
+        let s = sim.add_unit(true, true);
+        assert!(sim.model.find_plate(s).is_none(), "S refused at submit, its failed plate removed");
+        assert_eq!(sim.model.queued(0), 0, "nothing of S was sent");
         assert!(sim.send_move(c, 1));
         sim.settle().unwrap();
         assert_eq!(sim.engine_ids(), vec![a, c, b]);
@@ -1639,7 +1673,6 @@ mod order_property {
     #[test]
     fn random_scripts_settle_on_the_order_asked_for() {
         let mut failed = Vec::new();
-        let (mut counted, mut lost) = (0, Vec::new());
         for seed in 0..CASES {
             let mut sim = Sim::new(seed);
             if let Err(why) = sim.run() {
@@ -1648,12 +1681,7 @@ mod order_property {
                 }
                 failed.push(seed);
             }
-            counted += u64::from(sim.counted_a_refusal);
-            if sim.order_lost {
-                lost.push(seed);
-            }
         }
-        println!("{counted} of {CASES} scripts sent an index that counted an install the engine then refused; {} of those lost the order asked for, first seeds {:?}", lost.len(), &lost[..lost.len().min(12)]);
         assert!(failed.is_empty(), "{} of {CASES} scripts failed, first seeds {:?}", failed.len(), &failed[..failed.len().min(12)]);
     }
 }
@@ -1898,4 +1926,109 @@ fn ninth_plugin_that_activates_as_an_effect_is_refused_full_at_submit_and_a_late
     assert_eq!(rig.plate(x).map(|p| p.state), Some(PlateState::Failed), "X's add failed before any seat");
     drop(ux);
     drop(hosts);
+}
+
+/// An effect with a latency and no owner: it passes its input.
+struct Latent(Frame);
+
+impl UnitProcessor for Latent {
+    fn info(&self) -> UnitInfo {
+        UnitInfo { kind: UnitKind::Plugin, source: false, latency: self.0 }
+    }
+    fn process(&mut self, _cx: &UnitCx, input: [&[f32]; 2], _events: &[SlotEvent], out: [&mut [f32]; 2]) {
+        for (o, i) in out.into_iter().zip(input) {
+            o.copy_from_slice(i);
+        }
+    }
+    fn stop(&mut self) {}
+    fn into_any(self: Box<Self>) -> Box<dyn Any + Send> {
+        self
+    }
+}
+
+/// Plugin effect `id` reserved at plate `at` of slot 0 and activated reporting `latency`, driven straight
+/// through the host as its owner would.
+fn latent_host(rig: &Rig, id: UnitId, at: usize, latency: Frame) -> UnitHost {
+    use super::unit_host::{Activated, Spec};
+    let plugin = PluginRef { format: "clap".into(), path: format!("/tmp/lf-chain-test-latent-{id}.clap"), id: format!("test.latent.{id}") };
+    let u = rig.host.unit(0, id, Spec::Plugin(plugin), at, false).expect("a seat is free");
+    u.activated(Activated { name: format!("unit {id}"), source: false, latency });
+    u
+}
+
+/// `u`'s install of a unit reporting `latency`, as its owner submits it: the op, or why nothing was sent.
+fn submit_latent(u: &UnitHost, latency: Frame) -> Result<unit_host::Op, unit_host::SubmitError> {
+    u.submit(Box::new(Latent(latency)), u.terms().expect("an engine")).map_err(|(_, why)| why)
+}
+
+/// What slot 0's chain sums to in the idle engine.
+fn engine_chain_latency(rig: &Rig) -> Frame {
+    lock(&rig.host.core.run).idle.as_ref().map_or(0, |e| e.chain(0).map(|s| Frame::from(s.latency)).sum())
+}
+
+/// The host judges the engine's `Latency` at submit by the engine's own comparison (`Rack::judge`:
+/// refused when `latency > max - (sum - before)`, so a chain may sum to exactly `max_chain_latency`).
+/// A (100) queued, then B (the rest of the budget) behind its install, both unanswered: B counts A's
+/// queued latency and is sent, the chain at exactly the budget. C (one frame), behind both, counts both
+/// and is refused `Latency` with nothing sent. The engine seats A and B, the chain at exactly its budget;
+/// D (0 frames) still fits, and seats.
+#[test]
+fn an_install_that_sums_the_chain_to_its_budget_seats_and_one_frame_past_it_is_refused_at_submit() {
+    use super::unit_host::SubmitError;
+    let rig = Rig::new();
+    let max = max_chain_latency(RATE);
+    let ua = latent_host(&rig, 1, 0, 100);
+    assert!(submit_latent(&ua, 100).is_ok(), "A is sent");
+    let ub = latent_host(&rig, 2, 1, max - 100);
+    assert!(submit_latent(&ub, max - 100).is_ok(), "B, the chain at exactly its budget, is sent");
+    let uc = latent_host(&rig, 3, 2, 1);
+    assert_eq!(lock(&rig.host.core.state).model.queued(0), 2, "A's and B's installs are still queued");
+    assert_eq!(submit_latent(&uc, 1), Err(SubmitError::Refused(lf_engine::SeatRefusal::Latency)), "one frame past the budget");
+    assert_eq!(lock(&rig.host.core.state).model.queued(0), 2, "nothing was sent for C");
+    uc.failed("Latency".into());
+    assert_eq!(rig.plate(3).map(|p| p.state), Some(PlateState::Failed), "C's add failed before any seat");
+    rig.until("A and B seated", |r| r.seat_ids() == [1, 2] && r.seated(1) && r.seated(2));
+    assert_eq!(engine_chain_latency(&rig), max, "the engine seats the chain at exactly its budget");
+
+    let ud = latent_host(&rig, 4, 3, 0);
+    assert!(submit_latent(&ud, 0).is_ok(), "a unit of no latency still fits");
+    rig.until("D seated", |r| r.seated(4));
+    assert_eq!(rig.seat_ids(), [1, 2, 4]);
+    drop((ua, ub, uc, ud));
+}
+
+/// A reseat is judged on each seat's latency as the engine holds it, never on a plate's activation that
+/// has not applied. `[A, B]` seated (100, 1000); both restart, their seats withdrawn in place. B's
+/// re-activation reads the whole budget, not submitted yet; A's reads the budget less B's 1000: beside
+/// B's withdrawn seat (1000, its last) it fits exactly, so it is sent, and the engine seats it. B's
+/// reseat then takes the chain past the budget, and is refused `Latency` at submit, as the engine would.
+#[test]
+fn a_reseat_inside_the_budget_beside_a_seat_whose_new_activation_is_past_it_is_not_refused() {
+    use super::unit_host::SubmitError;
+    let rig = Rig::new();
+    let max = max_chain_latency(RATE);
+    let ua = latent_host(&rig, 1, 0, 100);
+    assert!(submit_latent(&ua, 100).is_ok());
+    let ub = latent_host(&rig, 2, 1, 1000);
+    assert!(submit_latent(&ub, 1000).is_ok());
+    rig.until("A and B seated", |r| r.seat_ids() == [1, 2] && r.seated(1) && r.seated(2));
+
+    for u in [&ua, &ub] {
+        let op = u.withdraw().expect("the withdrawal is queued");
+        rig.until("the withdrawal applies", |r| lock(&r.host.core.state).poll(op) == OpState::Applied);
+    }
+    use super::unit_host::Activated;
+    ub.activated(Activated { name: "unit 2".into(), source: false, latency: max });
+    ua.activated(Activated { name: "unit 1".into(), source: false, latency: max - 1000 });
+    assert_eq!(rig.plate(2).map(|p| p.latency), Some(max), "B's plate reads its new activation");
+
+    assert!(submit_latent(&ua, max - 1000).is_ok(), "A's reseat fits beside B's withdrawn seat");
+    rig.until("A reseated", |r| r.seated(1) && !r.plate(1).is_some_and(|p| p.withdrawn));
+    assert_eq!(engine_chain_latency(&rig), max, "the engine seats it: A's new latency beside B's last");
+
+    let queued = lock(&rig.host.core.state).model.queued(0);
+    assert_eq!(submit_latent(&ub, max), Err(SubmitError::Refused(lf_engine::SeatRefusal::Latency)), "B's reseat is past the budget");
+    assert_eq!(lock(&rig.host.core.state).model.queued(0), queued, "nothing was sent for B");
+    assert_eq!(rig.seat_ids(), [1, 2], "B's withdrawn seat keeps its place");
+    drop((ua, ub));
 }
