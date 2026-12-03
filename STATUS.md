@@ -184,3 +184,4 @@ nothing is said.
 
 | # | Question | Default |
 |---|---|---|
+| D34 | The ordinary Linux app's effect chain (rollout step 7): the JACK chain seats only ECHO, RING MOD and CLAP/VST3 effects, so turning it on would silence the six synths (the default Lead and Bass included), instrument plugins (Surge XT), REVERB and OTT, and its `.chain-test` data folder leaves the ordinary profile behind. Teach the JACK chain to seat those and migrate the ordinary profile first, or ship with the loss? | The Linux app keeps its fixed slots; step 7 waits. |
