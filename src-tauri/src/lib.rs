@@ -327,7 +327,8 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "linux")]
     let builder = builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_JACK__', {value:true});");
-    #[cfg(all(target_os = "linux", debug_assertions))]
+    // The page's chain marker, in every Linux build while the chain's switch is on (`test_chain_enabled`).
+    #[cfg(target_os = "linux")]
     let builder = if linux_audio::test_chain_enabled() {
         // The chain runs on the ordinary profile (its identifier selects WebKit storage, autosave and native
         // data): its first launch upgrades the legacy setup in place (`rig-recall.ts` `importRig`).
@@ -474,37 +475,38 @@ pub fn run() {
             engine_io::mode::engine_snapshot,
             #[cfg(windows)]
             engine_io::mode::engine_load_session,
-            // The DEV ChainHost uses lf.chainNative on Windows and BLEEPLOOP_TEST_CHAIN=1 on JACK, where
-            // `engine_io` is the shim above (`linux_audio`'s chain host).
-            #[cfg(debug_assertions)]
+            // The ChainHost: DEV only on Windows (lf.chainNative); on JACK every build registers them and
+            // they refuse unless BLEEPLOOP_TEST_CHAIN=1 (`engine_io` is the shim above, `linux_audio`'s
+            // chain host).
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_add,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_remove,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_reload,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_move,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_open_editor,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_close_editor,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_list_params,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_set_param,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_tone_take,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_tone_import,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_tone_forget,
-            // Chain mode's rig record (`engine_io/rig`): the page's handover, DEV only in lockstep with the
-            // `chain_*` commands until chains reach players (on JACK, the test chain profile's).
-            #[cfg(debug_assertions)]
+            // Chain mode's rig record (`engine_io/rig`): the page's handover, registered in lockstep with
+            // the `chain_*` commands until chains reach players (on JACK, the test chain profile's).
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::rig::rig_open,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::rig::rig_import,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::rig::rig_seen,
             // Native MIDI (`engine_io/midi_mode.rs`): the UI's one ordered input path (its engine
             // commands and note input, synchronous), its subscription, and the learn UI's calls.

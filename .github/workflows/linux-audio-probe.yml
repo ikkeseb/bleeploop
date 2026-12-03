@@ -28,6 +28,11 @@ jobs:
       - run: cargo test --locked -p app --lib
         working-directory: src-tauri
 
+      # The JACK host as a release build compiles it: the chain's opt-in switch (BLEEPLOOP_TEST_CHAIN=1)
+      # works in every Linux build, and the legacy profile's queue admits what it did before the picks.
+      - run: cargo test --locked --release -p app --lib linux_audio::
+        working-directory: src-tauri
+
       # A private server with two virtual endpoints exercises buffer negotiation and route handoff.
       - run: python3 verify/linux-app/private-graph.py
 

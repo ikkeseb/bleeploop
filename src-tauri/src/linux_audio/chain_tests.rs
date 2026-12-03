@@ -2580,8 +2580,7 @@ impl Rig {
     }
 }
 
-/// The page's pick of `instrument` on `unit`, the SYNTH heading `slot` (DEV, as the event is).
-#[cfg(debug_assertions)]
+/// The page's pick of `instrument` on `unit`, the SYNTH heading `slot`.
 fn pick(slot: u8, unit: UnitId, instrument: u8) -> InputItem {
     InputItem::Input(InputEvent::PickSynth { slot, unit, instrument })
 }
@@ -2602,7 +2601,6 @@ fn select(slot: u8) -> InputItem {
 /// the engine. The SYNTH frees its voices on a switch whether a NoteOff came or not, so a note-level
 /// effect behind it (it hears the slot's notes, as an arpeggiator would, and sounds while a key it got
 /// is held) shows the release: it falls silent only when the NoteOff reached the engine.
-#[cfg(debug_assertions)]
 #[test]
 fn page_pick_on_a_seated_synth_switches_once_and_releases_what_sounds() {
     let mut rig = Rig::new();
@@ -2641,7 +2639,6 @@ fn page_pick_on_a_seated_synth_switches_once_and_releases_what_sounds() {
 /// Slot 1's pick made it the note target; the refused one's rollback puts that back, so the retry selects
 /// slot 0 again and the next note sounds there. Slot 1's SYNTH plays Bass at level 0, so a note it gets is
 /// silent: the note heard is slot 0's, and the same key with slot 1 selected, silent, proves the mute.
-#[cfg(debug_assertions)]
 #[test]
 fn a_pick_the_queue_refuses_is_sent_again() {
     let mut rig = Rig::new();
@@ -2678,7 +2675,6 @@ fn a_pick_the_queue_refuses_is_sent_again() {
 /// A SYNTH removed and a fresh one added under its id (default Lead): `chain_remove` and `chain_add`
 /// make the page's router forget the picks it kept (`chain_cmds::forget_picks` → `MidiHost`), so the
 /// same pick as before is sent and the fresh SYNTH plays Organ.
-#[cfg(debug_assertions)]
 #[test]
 fn a_synth_whose_id_is_reused_takes_the_next_pick() {
     let mut rig = Rig::new();
@@ -2695,6 +2691,24 @@ fn a_synth_whose_id_is_reused_takes_the_next_pick() {
     assert_eq!(rig.settle(20, UnitParam::Instrument, 0.0), Some(0.0), "the fresh SYNTH plays Lead");
     assert_eq!(rig.input(&page, vec![pick(0, 20, ORGAN)]), Ok(None));
     assert_eq!(rig.settle(20, UnitParam::Instrument, f64::from(ORGAN)), Some(f64::from(ORGAN)), "the pick reaches the fresh SYNTH");
+    rig.shutdown();
+}
+
+/// The chain's page in every build, a release one too (the switch is `BLEEPLOOP_TEST_CHAIN=1` in any
+/// Linux build): a bypass set and a synth pick, each read from the page's JSON as `input_send` reads it,
+/// are taken and reach the seated SYNTH.
+#[test]
+fn a_chain_page_bypass_and_synth_pick_from_json_are_taken_in_every_build() {
+    let mut rig = Rig::new();
+    rig.seat_synth(0, 20, Vec::new());
+    let page = rig.page();
+    let read = |json: serde_json::Value| serde_json::from_value::<Vec<InputItem>>(json).unwrap_or_else(|e| panic!("the page's batch reads: {e}"));
+    let bypass = read(serde_json::json!([{"engine":{"SetUnitBypass":[20,true]}}]));
+    assert_eq!(rig.input(&page, bypass), Ok(None), "the bypass set is taken");
+    assert_eq!(rig.engine_bypass(20), Some(true), "the SYNTH is bypassed");
+    let pick = read(serde_json::json!([{"input":{"pickSynth":{"slot":0,"unit":20,"instrument":ORGAN}}}]));
+    assert_eq!(rig.input(&page, pick), Ok(None), "the pick is taken");
+    assert_eq!(rig.settle(20, UnitParam::Instrument, f64::from(ORGAN)), Some(f64::from(ORGAN)), "the SYNTH plays Organ");
     rig.shutdown();
 }
 

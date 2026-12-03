@@ -33,7 +33,7 @@
 //! `{"engine":<a command as above>}` and `{"input":<an InputEvent>}`, an [`InputEvent`] being
 //! `{"note":{…}}`, `"blur"` or `{"blur":null}`, `{"selectTarget":{"slot":0,"target":…}}` with the target
 //! as `SelectInstrument` carries it, `{"pickSynth":{"slot":0,"unit":7,"instrument":2}}` (the UI's `SYNTHS`
-//! index; DEV builds only, as the `chain_*` commands: a release build refuses it), or `"allNotesOff"`; its answer is `null` or a `midi::Dropped`
+//! index; DEV builds and every Linux build, as the `chain_*` commands: a Windows release build refuses it), or `"allNotesOff"`; its answer is `null` or a `midi::Dropped`
 //! (`"noDevice"`, `"rebuilding"`, `"full"`, `"stale"`); `midi_subscribe` takes the page's age (`origin`,
 //! its `performance.timeOrigin`) and answers its input epoch, a number; `midi::MidiEvent` and `midi::ImportReport` keep the serde they derive where they are defined.
 //! `verify/fixtures/midi-wire.json` holds both sides to that JSON as `engine-wire.json` does to this.
@@ -108,8 +108,9 @@ pub enum InputEvent {
     /// router releases what sounds, selects the slot when it is not the note target, then sends
     /// `SetUnitParam(unit, Instrument, n)`, one batch (`docs/unit-contract.md` §4). A slot past
     /// `SLOT_COUNT`, unit id 0 and an instrument outside 0..=5 are refused here, as `midi-wire.ts` refuses them.
-    /// DEV only (chain mode, in lockstep with the `chain_*` commands): a release build reads no such event.
-    #[cfg(debug_assertions)]
+    /// DEV, and every Linux build (chain mode, in lockstep with the `chain_*` commands): a Windows release
+    /// build reads no such event.
+    #[cfg(any(debug_assertions, target_os = "linux"))]
     PickSynth {
         #[serde(deserialize_with = "pick_slot")]
         slot: u8,
@@ -120,7 +121,7 @@ pub enum InputEvent {
     },
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, target_os = "linux"))]
 fn pick_slot<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
     let slot = u8::deserialize(d)?;
     if usize::from(slot) >= SLOT_COUNT {
@@ -129,7 +130,7 @@ fn pick_slot<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
     Ok(slot)
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, target_os = "linux"))]
 fn pick_unit<'de, D: Deserializer<'de>>(d: D) -> Result<UnitId, D::Error> {
     match UnitId::deserialize(d)? {
         0 => Err(serde::de::Error::custom("unit id 0 is reserved")),
@@ -137,7 +138,7 @@ fn pick_unit<'de, D: Deserializer<'de>>(d: D) -> Result<UnitId, D::Error> {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, target_os = "linux"))]
 fn pick_instrument<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
     let instrument = u8::deserialize(d)?;
     if usize::from(instrument) >= lf_engine::units::SYNTH_IDS.len() {
@@ -1305,14 +1306,14 @@ mod tests {
 
     /// Every variant, by position: a new one fails to compile here until it has a number (bump the
     /// count) and an example in the fixture.
-    const INPUT_EVENTS: usize = if cfg!(debug_assertions) { 5 } else { 4 };
+    const INPUT_EVENTS: usize = if cfg!(any(debug_assertions, target_os = "linux")) { 5 } else { 4 };
     fn input_event_index(e: &InputEvent) -> usize {
         match e {
             InputEvent::Note { .. } => 0,
             InputEvent::Blur => 1,
             InputEvent::SelectTarget { .. } => 2,
             InputEvent::AllNotesOff => 3,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             InputEvent::PickSynth { .. } => 4,
         }
     }
@@ -1471,12 +1472,12 @@ mod tests {
         ]
     }
 
-    /// A fixture entry a release build has no variant for (the DEV synth pick, as an event or an item):
-    /// it must refuse it, and the round trip skips it there.
+    /// A fixture entry a Windows release build has no variant for (the synth pick, DEV and every Linux
+    /// build's, as an event or an item): it must refuse it, and the round trip skips it there.
     fn release_refuses(entry: &Value) -> bool {
         let dev_only = entry.get("pickSynth").or_else(|| entry.get("input").and_then(|i| i.get("pickSynth"))).is_some();
-        if dev_only && !cfg!(debug_assertions) {
-            assert!(serde_json::from_value::<InputItem>(entry.clone()).is_err() && serde_json::from_value::<InputEvent>(entry.clone()).is_err(), "a release build reads no synth pick: {entry}");
+        if dev_only && !cfg!(any(debug_assertions, target_os = "linux")) {
+            assert!(serde_json::from_value::<InputItem>(entry.clone()).is_err() && serde_json::from_value::<InputEvent>(entry.clone()).is_err(), "a Windows release build reads no synth pick: {entry}");
             return true;
         }
         false
@@ -1522,7 +1523,7 @@ mod tests {
 
     // A synth pick reads by its field names; a slot past SLOT_COUNT, unit id 0, an instrument outside the
     // UI's six SYNTHS or not a whole number, and a missing field are refused, as midi-wire.ts refuses them.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "linux"))]
     #[test]
     fn a_synth_pick_reads_and_its_out_of_range_fields_are_refused() {
         let read = |json: Value| serde_json::from_value::<InputEvent>(json);

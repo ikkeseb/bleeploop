@@ -665,8 +665,7 @@ mod tests {
         let slots = Slots::new(EngineHost::default(), None);
         let state = PluginHostState::default();
         let result = slots.reserve(&state, 0, state.begin_frontend_session());
-        let requested = std::env::var("BLEEPLOOP_TEST_CHAIN").as_deref() == Ok("1");
-        if cfg!(debug_assertions) && tauri::is_dev() && requested {
+        if crate::linux_audio::test_chain_enabled() {
             assert!(result.unwrap_err().contains("JACK chain test"));
         } else {
             result.expect("the legacy WebView must be able to recall its plugin");

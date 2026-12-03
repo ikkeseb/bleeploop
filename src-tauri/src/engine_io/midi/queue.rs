@@ -32,14 +32,17 @@
 //!   last one still queued only while nothing fresh (an attack, an action, a HOLD press) was admitted
 //!   after it, so no note is moved onto a target it was not played on; otherwise it goes in at the
 //!   tail. The first fresh entry after the last queued change takes the slot the next change will need.
-//! - **DEV only (chain mode, `cfg(debug_assertions)`, as the `chain_*` commands): a synth pick**
+//! - **DEV, and every Linux build (chain mode, `cfg(any(debug_assertions, target_os = "linux"))`, as the
+//!   `chain_*` commands; "DEV" below means these builds): a synth pick**
 //!   (`SetUnitParam(_, Instrument, _)`, the router's alone: [`Out::pick`]) has one place kept per slot,
 //!   free while no pick of that slot is queued after the last fresh entry (the first fresh entry after
 //!   one keeps the place again), and goes in with no device too (it starts nothing). It replaces the
 //!   queue's tail entry only when that is a pick of its unit, else it goes in at the tail: never ahead
 //!   of a target change or another slot's pick queued after its unit's last one. One whose slot's place
 //!   is taken needs free room; a batch refused for it is undone in the router (`Router::pick_refused`),
-//!   so the router never forgets a note the queue then refuses. A release build has none of this.
+//!   so the router never forgets a note the queue then refuses. These places are room added to the
+//!   bound ([`PICK_PLACES`]), so a queue no pick reaches (JACK's legacy profile, Windows outside the
+//!   chain) admits as much as one without them. A Windows release build has none of this.
 //! - **A panic goes in at the tail, and one still queued leaves its place:** silencing later ends
 //!   everything the earlier one would have (a target switch on the way releases what it leaves).
 //! - **Wheel updates coalesce:** a new value replaces the queued value of the same wheel when only wheel
@@ -61,16 +64,21 @@
 use std::collections::VecDeque;
 
 use lf_engine::{Action, Command, NoteTarget, TimedCommand};
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, target_os = "linux"))]
 use lf_engine::{UnitId, UnitParam, SLOT_COUNT};
 
 /// The FIFO's bound. It fills only while the engine takes nothing (no device runs, or its ring of 1024
 /// commands, `EngineConfig::new`, refuses), so it is sized for what it must honour then: a reserved
 /// release for every note (128) and for each HOLD control the engine tells apart (16,
 /// `lf_engine::HOLD_CONTROLS`), the next target change and a panic (2), leaving 110 entries of backlog
-/// for fresh attacks, actions and wheel updates (DEV: 108, a pick place per slot kept too); past that,
-/// input that cannot reach the engine is stale and refused. Preallocated.
-pub const CAPACITY: usize = 256;
+/// for fresh attacks, actions and wheel updates; past that, input that cannot reach the engine is stale
+/// and refused. DEV: plus a pick place per slot ([`PICK_PLACES`]), so the backlog stays 110 whether the
+/// places are kept or not. Preallocated.
+pub const CAPACITY: usize = 256 + PICK_PLACES;
+
+/// The places kept for synth picks, one per slot where the pick exists (DEV), none elsewhere: added to
+/// [`CAPACITY`], never taken from the backlog a queue no pick reaches admits.
+const PICK_PLACES: usize = if cfg!(any(debug_assertions, target_os = "linux")) { lf_engine::SLOT_COUNT } else { 0 };
 
 /// What a command is to the queue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +96,7 @@ pub enum Class {
     /// DEV: `SetUnitParam(_, Instrument, _)` on the SYNTH heading this slot's chain, a synth pick (the
     /// router's alone, [`Out::pick`]): takes the place kept for its slot, or replaces the tail entry when
     /// that is its unit's pick.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "linux"))]
     Pick(u8),
     /// Every other command: a looper press, `Press`, a toggle.
     Action,
@@ -119,7 +127,7 @@ impl Class {
     }
 
     /// A synth pick's slot.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "linux"))]
     fn pick_slot(self) -> Option<u8> {
         match self {
             Class::Pick(slot) => Some(slot),
@@ -142,7 +150,7 @@ impl Out {
 
     /// DEV: the router's synth pick, `instrument` (the UI's `SYNTHS` index) on `unit`, the SYNTH heading
     /// `slot`'s chain.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "linux"))]
     pub fn pick(slot: u8, unit: UnitId, instrument: u8) -> Out {
         Out { command: Command::SetUnitParam(unit, UnitParam::Instrument, f64::from(instrument)), class: Class::Pick(slot) }
     }
@@ -201,7 +209,7 @@ pub struct QueueCounters {
     /// Target changes that replaced one still queued.
     pub targets_replaced: u64,
     /// DEV: synth picks that replaced their unit's pick at the tail.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "linux"))]
     pub picks_replaced: u64,
     /// Panics that moved one still queued to the tail.
     pub panics_moved: u64,
@@ -267,9 +275,9 @@ struct Ledger {
     notes: Reserved,
     holds: Reserved,
     target_open: bool,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "linux"))]
     picks_open: [bool; SLOT_COUNT],
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "linux"))]
     tail_pick: Option<UnitId>,
 }
 
@@ -285,7 +293,7 @@ impl Ledger {
             (Class::Target, _) => {
                 // In at the tail only when none is queued since the last fresh entry; else it replaces
                 // that one in its place and the tail stays.
-                #[cfg(debug_assertions)]
+                #[cfg(any(debug_assertions, target_os = "linux"))]
                 if self.target_open {
                     self.tail_pick = None;
                 }
@@ -293,7 +301,7 @@ impl Ledger {
                 0
             }
             // A pick replaces its unit's at the tail, else takes its slot's place or free room.
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             (Class::Pick(slot), Command::SetUnitParam(unit, ..)) => {
                 if self.tail_pick == Some(unit) {
                     0
@@ -313,7 +321,7 @@ impl Ledger {
         };
         // Anything but a pick or a target change in its place moves the tail (a wheel may not, which
         // only overstates a later pick's cost).
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, target_os = "linux"))]
         if !matches!(out.class, Class::Pick(_) | Class::Target) {
             self.tail_pick = None;
         }
@@ -324,7 +332,7 @@ impl Ledger {
         // each slot's pick place).
         let reopened = usize::from(!self.target_open);
         self.target_open = true;
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, target_os = "linux"))]
         let reopened = reopened + std::mem::replace(&mut self.picks_open, [true; SLOT_COUNT]).iter().filter(|open| !**open).count();
         own + reopened
     }
@@ -405,19 +413,19 @@ impl Queue {
     }
 
     /// DEV: `slot`'s pick place is free: no pick of `slot` is queued after the last fresh entry.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "linux"))]
     fn pick_open(&self, slot: u8) -> bool {
         self.open(Class::Pick(slot))
     }
 
     /// DEV: each slot's pick place, free or taken.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "linux"))]
     fn picks_open(&self) -> [bool; SLOT_COUNT] {
         std::array::from_fn(|s| self.pick_open(s as u8))
     }
 
     /// DEV: the unit whose pick the tail entry is: a pick of that unit replaces it.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "linux"))]
     fn tail_pick(&self) -> Option<UnitId> {
         self.entries.back().filter(|e| e.class.pick_slot().is_some()).and_then(|e| e.command.unit())
     }
@@ -443,9 +451,9 @@ impl Queue {
     /// to each slot's next synth pick).
     fn reserved(&self) -> usize {
         let reserved = self.notes.count() + self.holds.count() + usize::from(self.target_open()) + usize::from(!self.panic_queued());
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, target_os = "linux"))]
         return reserved + self.picks_open().into_iter().filter(|&open| open).count();
-        #[cfg(not(debug_assertions))]
+        #[cfg(not(any(debug_assertions, target_os = "linux")))]
         reserved
     }
 
@@ -459,9 +467,9 @@ impl Queue {
             notes: self.notes,
             holds: self.holds,
             target_open: self.target_open(),
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             picks_open: self.picks_open(),
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             tail_pick: self.tail_pick(),
         }
     }
@@ -503,7 +511,7 @@ impl Queue {
     /// the tail entry when that is its unit's pick.
     fn push(&mut self, out: &Out) {
         match out.class {
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             Class::Pick(_) => {
                 if let Some(last) = self.entries.back_mut().filter(|e| e.class.pick_slot().is_some() && e.command.unit() == out.command.unit()) {
                     last.command = out.command;
@@ -659,9 +667,6 @@ mod tests {
     use super::*;
     use lf_engine::{InputSendParam, Instrument, UnitParam};
 
-    /// The places kept for synth picks: one per slot in a DEV build, none in a release build.
-    const PICK_PLACES: usize = if cfg!(debug_assertions) { lf_engine::SLOT_COUNT } else { 0 };
-
     const LEAD: NoteTarget = NoteTarget::Builtin(Instrument::Lead);
     const PAD: NoteTarget = NoteTarget::Builtin(Instrument::Pad);
 
@@ -716,7 +721,7 @@ mod tests {
             (Command::SelectTrack(2), Class::Action),
         ];
         // A synth pick is classed by the router, which knows its slot (`Out::pick`); a release build has none.
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, target_os = "linux"))]
         assert_eq!(Out::pick(1, 7, 2), Out { command: Command::SetUnitParam(7, UnitParam::Instrument, 2.0), class: Class::Pick(1) });
         for (command, class) in cases {
             assert_eq!(Class::of(&command), class, "{command:?}");
@@ -775,7 +780,7 @@ mod tests {
         assert_eq!(admit(&mut q, &[Command::NoteOff(60)]), Ok(()));
         assert_eq!(admit(&mut q, &[Command::SelectInstrument(LEAD)]), Ok(()));
         assert_eq!(admit(&mut q, &[Command::AllNotesOff]), Ok(()));
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, target_os = "linux"))]
         for (slot, unit) in [(0, 7), (1, 9)] {
             assert_eq!(q.admit(&[Out::pick(slot, unit, 1)], true), Ok(()), "slot {slot}'s pick place");
         }
@@ -784,6 +789,22 @@ mod tests {
         assert_eq!(admit(&mut q, &[Command::NoteOff(70)]), Err(Refused::Full));
         let c = q.counters();
         assert_eq!((c.attacks_refused, c.holds_refused, c.actions_refused, c.releases_refused), (1, 1, 1, 1));
+    }
+
+    // A queue no synth pick reaches (JACK's legacy profile with the chain switch off, every Windows
+    // queue outside the chain) fills at the same entry in every build: 256 places less the reservations,
+    // as a release build's did before the pick places, which are room added, never taken from it.
+    #[test]
+    fn a_queue_no_pick_reaches_fills_at_the_same_entry_in_every_build() {
+        let mut q = Queue::default();
+        assert_eq!(fill(&mut q), 254, "the next target change and a panic keep their slots");
+        assert_eq!(admit(&mut q, &[Command::Action(Action::Undo)]), Err(Refused::Full));
+        let mut q = Queue::default();
+        admit(&mut q, &[Command::NoteOn(60, 0.5)]).unwrap();
+        admit(&mut q, &[Command::Action(Action::Hold(0))]).unwrap();
+        fill(&mut q);
+        assert_eq!(q.len(), 252, "a held note's and a HOLD's releases keep their slots too");
+        assert_eq!(admit(&mut q, &[Command::Action(Action::Undo)]), Err(Refused::Full));
     }
 
     // A target change replaces a target change still queued, bounded by routing staying chronological:
@@ -965,13 +986,13 @@ mod tests {
         assert!(q.is_empty());
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "linux"))]
     fn pick(unit: UnitId, instrument: u8) -> Command {
         Command::SetUnitParam(unit, UnitParam::Instrument, f64::from(instrument))
     }
 
     /// One batch: `commands`, then the router's pick of `instrument` on `unit`, the SYNTH of `slot`.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "linux"))]
     fn with_pick(commands: &[Command], slot: u8, unit: UnitId, instrument: u8) -> Vec<Out> {
         let mut batch = outs(commands);
         batch.push(Out::pick(slot, unit, instrument));
@@ -983,7 +1004,7 @@ mod tests {
     // releases. Its unit's next pick replaces it only while it is the tail; the other slot has a place of
     // its own; a pick whose place is taken and whose unit's pick is not the tail needs free room, and is
     // refused without it (the router then undoes it: `Router::pick_refused`).
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "linux"))]
     #[test]
     fn a_pick_takes_its_slots_place_with_no_device_and_replaces_only_its_units_pick_at_the_tail() {
         let mut q = Queue::default();
@@ -1018,7 +1039,7 @@ mod tests {
     // in at the tail (unit 7's second pick reaches the engine after the switch back to its slot and after
     // unit 9's), and one queued before a note is never replaced by one after it (the note sounds on the
     // instrument it was played on). The first fresh entry after them keeps both slots' places again.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "linux"))]
     #[test]
     fn a_pick_goes_in_at_the_tail_behind_a_switch_another_slots_pick_or_a_note() {
         let mut q = Queue::default();
@@ -1046,7 +1067,7 @@ mod tests {
     // DEV: a rebuild keeps a queued pick in queue order with the other unit commands for the host's gate
     // (its unit reseats in the new engine), never folded with the target nor discarded; a pick goes in
     // while paused too.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, target_os = "linux"))]
     #[test]
     fn a_rebuild_keeps_a_queued_pick_for_the_unit_gate() {
         let mut q = Queue::new();
@@ -1330,9 +1351,9 @@ mod pipeline {
         while rig.input(|r, o| r.note_on(&b, n, 100, o)).is_ok() {
             n += 1;
         }
-        // An attack takes two places (itself and its reserved release); a DEV build keeps one place per
-        // slot for a synth pick, so one attack fewer fits there.
-        let fits: u8 = if cfg!(debug_assertions) { 126 - lf_engine::SLOT_COUNT as u8 / 2 } else { 126 };
+        // An attack takes two places (itself and its reserved release); the pick places are room added
+        // (`PICK_PLACES`), so as many fit in every build.
+        let fits: u8 = 126;
         assert_eq!(n, fits, "the room went to the attacks and their reserved releases");
         assert!(!rig.held().contains(&fits), "the refused attack records no owner");
         while rig.action(Command::Action(Action::Undo)).is_ok() {}
@@ -1480,7 +1501,7 @@ mod pipeline {
         assert_eq!(rig.engine.holds, [] as [u8; 0], "no HOLD crossed into the new engine");
         // The HOLD held across has no reservation left: the whole room but for the new notes' releases,
         // the next target change and a panic (DEV: and each slot's next pick) is free.
-        assert_eq!(rig.queue.reserved(), 4 + if cfg!(debug_assertions) { lf_engine::SLOT_COUNT } else { 0 });
+        assert_eq!(rig.queue.reserved(), 4 + if cfg!(any(debug_assertions, target_os = "linux")) { lf_engine::SLOT_COUNT } else { 0 });
     }
 
     // A retained-engine device gap with a HOLD press and its release (the no-device rule): the release

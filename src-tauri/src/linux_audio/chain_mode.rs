@@ -95,21 +95,20 @@ pub(crate) struct MidiHost {
 }
 
 impl MidiHost {
-    /// DEV: a slot's seated SYNTH may have changed (`chain_cmds::forget_picks`: a chain add on `slot`,
+    /// A slot's seated SYNTH may have changed (`chain_cmds::forget_picks`: a chain add on `slot`,
     /// `unit`'s removal, a restore's add): the page's router forgets the picks it kept for them, so the
     /// next is sent. Takes `run` as a leaf: every caller holds no lock when it calls (`chain_add`'s and
     /// `chain_remove`'s blocking task, after `Chains` returned; the restore's detached `lf-rig-call`
     /// thread, after `add_as_host` returned), so it adds no edge to the lock order. A forget may wait
     /// behind a device op that holds `run` (a JACK open), delaying that add's answer.
-    #[cfg(debug_assertions)]
     pub(crate) fn forget_picks(&self, slot: Option<u8>, unit: UnitId) {
         super::lock(&self.host.core.run).input.forget_picks(slot, unit);
     }
 }
 
-/// The chain host, or why there is none (outside the test chain profile).
+/// The chain host, or why there is none (the chain's switch is off: `test_chain_enabled`).
 pub(crate) fn engine() -> Result<&'static EngineApp, String> {
-    APP.get().ok_or_else(|| "the JACK chain host runs only in the test chain profile".to_string())
+    APP.get().ok_or_else(|| "the JACK chain host runs only with the chain switched on (BLEEPLOOP_TEST_CHAIN=1)".to_string())
 }
 
 /// `Chains` behind the JACK profile's check on what may enter: its own `add` and `reload` (an inherent

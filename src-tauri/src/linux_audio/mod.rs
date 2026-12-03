@@ -6,9 +6,10 @@
 mod builtins;
 // The Windows app's chain host (its model, install table, command gate, unit owners and `chain_*`
 // commands), included like the files below: each resolves `super::Core` and `super::EngineHost` to this
-// host's, which carries the members they read. It runs in the test chain profile (`Core::chain`); a
-// release build registers no `chain_*` command, as on Windows. The rig record's entries in the two
-// shared files (`rig_view`, `add_as_host`, `Forgot`) serve JACK's rig too (`rig_seam.rs`,
+// host's, which carries the members they read. It runs in the test chain profile (`Core::chain`, the
+// opt-in switch `test_chain_enabled`): every Linux build registers the `chain_*` commands, which refuse
+// while the switch is off; Windows registers them in debug builds alone. The rig record's entries in
+// the two shared files (`rig_view`, `add_as_host`, `Forgot`) serve JACK's rig too (`rig_seam.rs`,
 // `rig_host.rs`); the Windows legacy exclusion's `chain_units_exist` JACK never calls.
 #[allow(dead_code)]
 #[path = "../engine_io/chain.rs"]
@@ -18,7 +19,6 @@ pub(crate) mod chain;
 pub(crate) mod chain_cmds;
 #[cfg(test)]
 mod chain_tests;
-#[cfg_attr(not(debug_assertions), allow(dead_code))]
 #[path = "chain_mode.rs"]
 mod mode;
 #[path = "../engine_io/unit_host.rs"]
@@ -34,9 +34,8 @@ mod input;
 pub(crate) mod ipc;
 pub(crate) mod plugins;
 // The Windows app's rig record (`engine_io/rig/`, its briefing there) over the test chain profile's
-// `EngineApp` (`chain_mode.rs`): its engine seam is `rig_seam.rs`, its restore host `rig_host.rs`. A
-// release build registers no `rig_*` command, as on Windows.
-#[cfg_attr(not(debug_assertions), allow(dead_code))]
+// `EngineApp` (`chain_mode.rs`): its engine seam is `rig_seam.rs`, its restore host `rig_host.rs`. Its
+// `rig_*` commands are registered as the `chain_*` ones are.
 #[path = "../engine_io/rig/mod.rs"]
 pub(crate) mod rig;
 mod rig_host;
@@ -470,17 +469,17 @@ impl From<String> for OpenError {
     }
 }
 
-/// The release profile and ordinary debug runs keep the legacy plugin seats.
+/// The chain's opt-in switch, the test chain profile (`Core::chain`): `BLEEPLOOP_TEST_CHAIN=1` in any
+/// Linux build, debug or release, read once per process. Unset (or any other value), the app keeps the
+/// legacy plugin seats.
 pub(crate) fn test_chain_enabled() -> bool {
-    #[cfg(debug_assertions)]
-    {
-        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        tauri::is_dev() && *ENABLED.get_or_init(|| {
-            std::env::var_os("BLEEPLOOP_TEST_CHAIN").as_deref() == Some(std::ffi::OsStr::new("1"))
-        })
-    }
-    #[cfg(not(debug_assertions))]
-    { false }
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| chain_switch(std::env::var_os("BLEEPLOOP_TEST_CHAIN").as_deref()))
+}
+
+/// Whether the switch's value turns the chain on: exactly `1`.
+fn chain_switch(value: Option<&std::ffi::OsStr>) -> bool {
+    value == Some(std::ffi::OsStr::new("1"))
 }
 
 fn engine_ends(handle: EngineHandle, rate: u32) -> (Ends, [SlotPort; SLOT_COUNT]) {
@@ -1004,6 +1003,52 @@ mod tests {
     use lf_engine::ProcessContext;
     use serde_json::{json, Value};
     use tauri::ipc::Channel;
+
+    /// The chain's opt-in switch as this build reads it, in a process of its own per case: the test
+    /// binary runs again with `BLEEPLOOP_TEST_CHAIN` set or unset and only
+    /// [`chain_switch_in_this_process`], which checks the real `test_chain_enabled` (read once per
+    /// process) and the ordinary core it fixes. Run under `--release` too: a release build honours it.
+    #[test]
+    fn the_chain_switch_reads_its_variable_in_every_build() {
+        let exe = std::env::current_exe().expect("the test binary's path");
+        for (value, on) in [(Some("1"), true), (None, false), (Some("0"), false), (Some("yes"), false)] {
+            let mut child = std::process::Command::new(&exe);
+            child
+                .args(["--exact", "linux_audio::tests::chain_switch_in_this_process", "--ignored", "--test-threads=1"])
+                .env("BLEEPLOOP_CHAIN_SWITCH_EXPECT", if on { "on" } else { "off" });
+            match value {
+                Some(v) => child.env("BLEEPLOOP_TEST_CHAIN", v),
+                None => child.env_remove("BLEEPLOOP_TEST_CHAIN"),
+            };
+            let out = child.output().expect("the test binary runs again");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "BLEEPLOOP_TEST_CHAIN={value:?} should turn the chain {}:\n{stdout}{}",
+                if on { "on" } else { "off" },
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    /// [`the_chain_switch_reads_its_variable_in_every_build`]'s child: the switch answers what the
+    /// parent expects (`BLEEPLOOP_CHAIN_SWITCH_EXPECT`).
+    #[test]
+    fn only_a_1_turns_the_chain_on() {
+        use std::ffi::OsStr;
+        assert!(chain_switch(Some(OsStr::new("1"))));
+        for off in [None, Some(""), Some("0"), Some("true"), Some(" 1"), Some("1 "), Some("01")] {
+            assert!(!chain_switch(off.map(OsStr::new)), "{off:?}");
+        }
+    }
+
+    #[test]
+    #[ignore = "run in its own process by the_chain_switch_reads_its_variable_in_every_build"]
+    fn chain_switch_in_this_process() {
+        let on = std::env::var("BLEEPLOOP_CHAIN_SWITCH_EXPECT").expect("run by its parent test") == "on";
+        assert_eq!(test_chain_enabled(), on, "the switch");
+        assert_eq!(Core::default().chain, on, "the core it fixes");
+    }
 
     // Exercise the page's real input wire, render the engine with known capture samples instead
     // of a sound card, and read the same session bytes the Export button requests.

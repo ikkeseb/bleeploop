@@ -1,5 +1,5 @@
 use lf_engine::{Action, Command, Toggle};
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, target_os = "linux"))]
 use lf_engine::UnitParam;
 
 /// Where one of the UI's engine commands (`input_send`'s) goes.
@@ -12,9 +12,9 @@ pub(crate) enum UiRoute {
     /// A note, a wheel, the note target, a panic or a synth pick (`SetUnitParam(_, Instrument, _)`,
     /// `docs/unit-contract.md` §2: "sent only by the note router"): the router's alone (one ordered path
     /// into the engine). Refused here: sent past the router it would break note ownership (a pick
-    /// releases what sounds in its own batch). The pick's refusal is DEV only, as the router's pick: a
-    /// release build routes `SetUnitParam(_, Instrument, _)` to the queue as every unit command, so a
-    /// release `input_send` batch runs exactly as before the pick existed.
+    /// releases what sounds in its own batch). The pick's refusal is DEV and every Linux build's, as the
+    /// router's pick: a Windows release build routes `SetUnitParam(_, Instrument, _)` to the queue as
+    /// every unit command, so its `input_send` batch runs exactly as before the pick existed.
     Router,
     /// A setting: straight to `EngineHost::send`, which keeps it (a rebuild would discard it queued).
     Direct,
@@ -30,7 +30,7 @@ pub(crate) enum UiRoute {
 pub(crate) fn ui_route(command: &Command) -> UiRoute {
     match command {
         Command::Action(Action::Toggle(Toggle::Live(_))) | Command::ActionOn(_, Action::Toggle(Toggle::Live(_))) => UiRoute::Live,
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, target_os = "linux"))]
         Command::SetUnitParam(_, UnitParam::Instrument, _) => UiRoute::Router,
         Command::RecDub(_)
         | Command::PlayStop(_)
