@@ -2921,6 +2921,51 @@ fn move_behind_a_queued_removal_keeps_its_target_past_an_unseated_unit() {
     ub.release();
 }
 
+/// Effects `[A, B]` seated; a source S added at the row's end during a take, its install held there, so
+/// the row reads `[A, B, S]`. A moved to plate index 1 (behind B) meanwhile: the engine seats S at its
+/// head first, so the move's engine index counts S (`chain::SlotModel::projected`, `chain::Order`), and the
+/// chain the take's end leaves is `[S, B, A]`, in the engine and on the plates. Counted against the row
+/// as drawn, the move named A's own seat (index 1 of `[S, A, B]`): the engine applied a no-op and A
+/// stayed ahead of B. The JACK host's sim finds the class (`linux_audio/chain_tests.rs`
+/// `order_property`).
+#[test]
+fn move_behind_a_held_source_add_counts_the_source_at_the_head() {
+    let device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
+    let host = device.host();
+    let stops = Arc::new(AtomicUsize::new(0));
+    let ua = host.unit(0, 10, Spec::Plugin(plugin_ref("a")), 0, false).unwrap();
+    let ub = host.unit(0, 20, Spec::Plugin(plugin_ref("b")), 1, false).unwrap();
+    let t = ua.terms().unwrap();
+    for u in [&ua, &ub] {
+        let op = ok_op(u.submit(LatentUnit::new(u.id(), 0, stops.clone()), t));
+        assert_eq!(host.wait_op(op, Duration::from_secs(2)).unwrap(), OpState::Applied);
+    }
+
+    start_take(&device);
+    let us = host.unit(0, 30, Spec::Plugin(plugin_ref("s")), 2, false).unwrap();
+    us.activated(Activated { name: "s".into(), source: true, latency: 64 });
+    let source = Box::new(LatentUnit { tag: 30, latency: 64, source: true, stops: stops.clone() });
+    let op_s = ok_op(us.submit(source, t));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while us.poll(op_s) != OpState::Held {
+        host.drain_feed(&mut Vec::new());
+        assert!(Instant::now() < deadline, "the source's install never held");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let ids = |host: &EngineHost| host.core.chain_snapshot().chains[0].units.iter().map(|u| u.id).collect::<Vec<_>>();
+    assert_eq!(ids(host), vec![10, 20, 30], "the row as drawn: S at its end while it waits");
+
+    let op_mv = host.move_unit(10, 1).unwrap();
+    stop_take(&device);
+    assert_eq!(host.wait_op(op_s, Duration::from_secs(2)).unwrap(), OpState::Applied);
+    assert_eq!(host.wait_op(op_mv, Duration::from_secs(2)).unwrap(), OpState::Applied);
+    assert_eq!(engine_chain_ids(&device, 0), vec![(30, false), (20, false), (10, false)], "A behind B in the engine");
+    assert_eq!(ids(host), vec![30, 20, 10], "and on the plates");
+    ua.release();
+    ub.release();
+    us.release();
+}
+
 /// 46. Round D2 / Astra 8: an unowned settled remove outcome survives >256 later completions within
 ///     `UNOWNED_KEEP` (60 s), and may evict once older than `UNOWNED_KEEP`.
 #[test]
