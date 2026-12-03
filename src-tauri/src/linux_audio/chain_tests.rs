@@ -2085,7 +2085,6 @@ impl UnitProcessor for TestRole {
 fn ninth_plugin_that_activates_as_an_effect_is_refused_full_at_submit_and_a_later_move_keeps_its_place() {
     use super::unit_host::{Activated, Spec, SubmitError};
     let rig = Rig::new();
-    lock(&rig.host.core.state).seats_sources = true;
     let ids: [UnitId; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
     let (s, b, g, x) = (1, 3, 8, 9);
     let mut hosts = Vec::new();
@@ -2263,7 +2262,6 @@ impl UnitProcessor for LatentSource {
 fn source_past_the_budget_is_refused_latency_at_submit_and_a_later_move_keeps_its_place() {
     use super::unit_host::{Activated, Spec, SubmitError};
     let rig = Rig::new();
-    lock(&rig.host.core.state).seats_sources = true;
     let max = max_chain_latency(RATE);
     let (a, b, c, s) = (1, 2, 3, 4);
     let hosts: Vec<UnitHost> = [a, b, c].iter().enumerate().map(|(i, &id)| latent_host(&rig, id, i, 0)).collect();
@@ -2308,7 +2306,6 @@ fn source_past_the_budget_is_refused_latency_at_submit_and_a_later_move_keeps_it
 fn an_install_the_engine_refuses_placement_is_never_answered_latency_at_submit() {
     use super::unit_host::Activated;
     let rig = Rig::new();
-    lock(&rig.host.core.state).seats_sources = true;
     let max = max_chain_latency(RATE);
     let (a, b) = (1, 2);
     let ua = latent_host(&rig, a, 0, 0);

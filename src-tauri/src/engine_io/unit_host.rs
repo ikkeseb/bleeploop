@@ -137,9 +137,7 @@ pub enum SubmitError {
     /// The host answers what the engine would have, had a rebuild not emptied it: an effect that sat
     /// behind another seat, or behind a newer source now seated, and came back a source is refused its
     /// place (`SeatRefusal::Placement`, `docs/unit-contract.md` §3). The owner parks, as on
-    /// [`Back::Refused`]. On a host that seats no source ([`HostState::seats_sources`]) it is that
-    /// refusal of a source ([`SOURCE_REFUSED`]), on every path: a unit that seated parks, held at its
-    /// place. Also the engine's `Full` and `Latency`, answered before the push: an install that opens a
+    /// [`Back::Refused`]. Also the engine's `Full` and `Latency`, answered before the push: an install that opens a
     /// seat where the queued ops leave the slot full ([`Model::full_for_new_seat`]), or takes its chain
     /// past `max_chain_latency` there ([`Model::latency_over_budget`]).
     Refused(SeatRefusal),
@@ -1206,15 +1204,7 @@ pub(crate) struct HostState {
     pub(crate) model: Model,
     pub(crate) gate: Gate,
     pub(crate) gate_deadline: Duration,
-    /// Whether a source may enter the engine: on by default (a Windows chain seats an instrument at its
-    /// head); the JACK chain profile seats effects only and turns it off ([`HostState::effects_only`]),
-    /// so [`UnitHost::submit`] refuses a source on every path ([`SOURCE_REFUSED`]).
-    pub(crate) seats_sources: bool,
 }
-
-/// Why a host that seats no source ([`HostState::effects_only`]) refused a unit.
-pub(crate) const SOURCE_REFUSED: &str =
-    "the plugin activates as an instrument (no audio input); the JACK chain seats effects only";
 
 impl HostState {
     pub(crate) fn new() -> HostState {
@@ -1223,14 +1213,7 @@ impl HostState {
             model: Model::new(),
             gate: Gate::new(),
             gate_deadline: GATE_DEADLINE,
-            seats_sources: true,
         }
-    }
-
-    /// A host that never submits a source to its engine (the JACK chain profile).
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub(crate) fn effects_only() -> HostState {
-        HostState { seats_sources: false, ..HostState::new() }
     }
 
     pub(crate) fn poll(&self, op: Op) -> OpState {
@@ -1632,10 +1615,7 @@ impl UnitHost {
         })
     }
 
-    /// The name, role and latency onto the plate. On a host that seats no source the plate keeps the
-    /// role it reads when the unit activates as one: [`UnitHost::submit`] refuses that unit, and a feed
-    /// pass before the refusal (a full port's retries widen it) would otherwise show the page an applied
-    /// source head and hide GO LIVE for a seat that stays input-fed.
+    /// The name, role and latency onto the plate.
     pub fn activated(&self, a: Activated) {
         let mut state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(row) = state.table.row(self.install) else { return };
@@ -1643,12 +1623,6 @@ impl UnitHost {
             return;
         }
         let is_reload = row.is_reload;
-        let a = if a.source && !state.seats_sources && !is_reload {
-            let role = state.model.find_plate(self.id).is_some_and(|(_, p)| p.source);
-            Activated { source: role, ..a }
-        } else {
-            a
-        };
         state.model.set_activated(self.slot, self.id, is_reload, a);
     }
 
@@ -1756,18 +1730,6 @@ impl UnitHost {
         let withdrawn = plate.withdrawn;
         let was_effect = plate.seated_source == Some(false);
         let applied = plate.applied;
-
-        // A host that seats no source refuses one here, where every path into the engine passes (an add,
-        // a reload candidate, a re-activation after a rebuild or a plugin's restart), so none sounds even
-        // for a block. Judged by the box itself: on such a host the plate never reads a source
-        // ([`UnitHost::activated`]). One never seated fails its add or reload (`Refused`: the old
-        // instance of a reload stays). One that seated parks, its seat withdrawn in this engine or none
-        // after a rebuild: its plate stays at its place reading the refusal and its seated role, and its
-        // owner keeps it and its tone, so the rig record holds it (as it holds a restored source this
-        // host refuses) and the player's removal is still a removal.
-        if !state.seats_sources && (is_source || unit.info().source) {
-            return Err((unit, SubmitError::Refused(SeatRefusal::Placement)));
-        }
 
         let (at, replaces) = if is_reload {
             (0, Some(self.id))
@@ -2028,12 +1990,6 @@ impl UnitHost {
         None
     }
 
-    /// Whether this host lets a source into its engine ([`HostState::seats_sources`]): a `Refused` from
-    /// [`UnitHost::submit`] on a host that does not is that refusal ([`SOURCE_REFUSED`]).
-    pub fn seats_sources(&self) -> bool {
-        self.core.state.lock().unwrap_or_else(|e| e.into_inner()).seats_sources
-    }
-
     /// The slot holds a held message (the model's state).
     pub fn held(&self) -> bool {
         let state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -2054,13 +2010,6 @@ impl UnitHost {
     }
 
     /// No seat: the plate reads `failed`, and the id is free (unless a removal for it is still pending).
-    /// On a host that seats no source, the player's add of a source refused before it ever seated
-    /// ([`SOURCE_REFUSED`]) leaves no plate: this install's own plate goes under the lock that frees the
-    /// id, so a same-id add that takes the freed id at once (ids are the page's 32 random bits) never
-    /// loses its plate to that refusal's cleanup, as a removal by id after the add answered would take
-    /// it. A host add's (the rig's restore, `Table::host_adds`) keeps its failed plate: the restore holds
-    /// that unit in the record, and a plate it saw go with none left under its id would read to it as
-    /// the player's removal (`lf_rig::Plan::fate`), which drops the unit from the record.
     pub fn failed(&self, why: String) {
         let mut state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(row) = state.table.row(self.install) else { return };
@@ -2081,13 +2030,7 @@ impl UnitHost {
         if let Some(row) = state.table.row_mut(self.install) {
             row.id_freed = true;
         }
-        let own_plate = state.model.find_plate(self.id).is_some_and(|(s, p)| s == self.slot && p.added_by == self.install);
-        let host_add = state.table.host_adds.contains(&self.install);
-        if !state.seats_sources && why == SOURCE_REFUSED && own_plate && !host_add {
-            state.model.remove_plate(self.slot, self.id);
-        } else {
-            state.model.mark_failed(self.slot, self.id, why);
-        }
+        state.model.mark_failed(self.slot, self.id, why);
         drop(state);
         #[cfg(test)]
         id_freed(self.id);
