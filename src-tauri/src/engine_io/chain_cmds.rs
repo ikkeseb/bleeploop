@@ -778,7 +778,7 @@ impl Chains {
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<AddOk, AddFail> {
-        self.add_at(host, slots, tones, slot, unit, spec, At::Index(at), tone_token, sink, open)
+        self.add_at(host, slots, tones, slot, unit, spec, At::Index(at), None, tone_token, sink, open)
     }
 
     /// The rig's restore add (D9, `RestoreHost::add`): [`Self::add_unit`] at `place` instead of a plate
@@ -787,7 +787,10 @@ impl Chains {
     /// plugin identity) answers `Matched` with that plate's token, adding nothing; any other plate under
     /// the id refuses (`Host`, no token). Its place resolves under `state` at the mint
     /// (`Model::host_place`), and its install never replaces a source at the slot's head
-    /// (`AddFail::SourceTaken`). Refused before the mint once the host is closing.
+    /// (`AddFail::SourceTaken`). Refused before the mint once the host is closing, and, with `engine`
+    /// (the engine generation the restore's seed barrier passed, D1), while another engine runs
+    /// (`Retry::Device`, no token): checked under the slot's order lock, so a rebuild while the add waited
+    /// for it mints nothing into an engine that has not taken the seed.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn add_as_host<E: Into<LoadFail>>(
         &self,
@@ -798,10 +801,11 @@ impl Chains {
         unit: UnitId,
         spec: UnitSpec,
         place: &lf_rig::Place,
+        engine: Option<u64>,
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<AddOk, AddFail> {
-        self.add_at(host, slots, tones, slot, unit, spec, At::Place(place), None, sink, open)
+        self.add_at(host, slots, tones, slot, unit, spec, At::Place(place), engine, None, sink, open)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -814,6 +818,7 @@ impl Chains {
         unit: UnitId,
         spec: UnitSpec,
         at: At<'_>,
+        engine: Option<u64>,
         tone_token: Option<u32>,
         sink: EventSink,
         open: Open<'_, E>,
@@ -823,10 +828,10 @@ impl Chains {
         match spec {
             Spec::Legacy => Err(refused("legacy unit spec is not valid for chain_add".to_string())),
             Spec::Builtin { kind, params } => {
-                self.add_builtin(host, slots, slot, unit, kind, params, at, bypassed)
+                self.add_builtin(host, slots, slot, unit, kind, params, at, engine, bypassed)
             }
             Spec::Plugin(plugin) => {
-                self.add_plugin(host, slots, tones, slot, unit, plugin, at, bypassed, tone_token, sink, open)
+                self.add_plugin(host, slots, tones, slot, unit, plugin, at, engine, bypassed, tone_token, sink, open)
             }
         }
     }
@@ -927,6 +932,7 @@ impl Chains {
         unit: UnitId,
         plugin: PluginRef,
         at: At<'_>,
+        engine: Option<u64>,
         bypassed: bool,
         tone_token: Option<u32>,
         sink: EventSink,
@@ -941,6 +947,7 @@ impl Chains {
         if self.closing.load(Acquire) {
             return Err(refused("the host is closing".to_string()));
         }
+        engine_kept(host, engine)?;
 
         // Lock order: order[slot] -> id_guard -> slots -> host.core.state.
         let unit_host = match self.mint(host, slots, slot, unit, Spec::Plugin(plugin.clone()), at, bypassed)? {
@@ -1134,6 +1141,7 @@ impl Chains {
         kind: UnitKind,
         params: unit_host::Params,
         at: At<'_>,
+        engine: Option<u64>,
         bypassed: bool,
     ) -> Result<AddOk, AddFail> {
         if slot >= SLOT_COUNT {
@@ -1144,6 +1152,7 @@ impl Chains {
         if self.closing.load(Acquire) {
             return Err(refused("the host is closing".to_string()));
         }
+        engine_kept(host, engine)?;
 
         // Lock order: order[slot] -> id_guard -> slots -> host.core.state.
         let unit_host = match self.mint(host, slots, slot, unit, Spec::Builtin { kind, params: params.clone() }, at, bypassed)? {
@@ -2137,6 +2146,17 @@ fn wait_exit(exit: &ExitLatch, bound: Duration) -> bool {
 /// A refusal before the mint (D5's `Host`): no unit, no token, no owner; tried again at the next launch.
 fn refused(why: String) -> AddFail {
     AddFail::Host { why, retry: Retry::Launch, token: None }
+}
+
+/// A host add's engine check under the slot's order lock ([`Chains::add_as_host`]): refused for the device
+/// while an engine other than `engine` runs (or none); `None` checks nothing (the player's add).
+fn engine_kept(host: &EngineHost, engine: Option<u64>) -> Result<(), AddFail> {
+    match engine {
+        Some(gen) if host.device() != Some(gen) => {
+            Err(AddFail::Host { why: "the engine changed since the slot levels were taken".to_string(), retry: Retry::Device, token: None })
+        }
+        _ => Ok(()),
+    }
 }
 
 /// A failed add of the attempt `token`, by its class; `exited` is its owner's latch at the answer.

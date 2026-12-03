@@ -16,8 +16,13 @@
 //!   reservation, so an add that passed the first check as the shutdown began reserves nothing), while
 //!   no device runs, and while the running engine is not the one the barrier last passed (an add the
 //!   driver sent before a rebuild that runs after it: `Retry::Device`, so the restore waits for the
-//!   barrier again), so no failed plate shows for it. A rebuild between that check and the mint is
-//!   not seen (the residual window, as an install already queued across a rebuild is).
+//!   barrier again), so no failed plate shows for it. The engine check is made again under the slot's
+//!   order lock, before the mint (a rebuild while the add waited for that lock); a rebuild between that
+//!   check and the reservation under `state` is not seen (the residual window, as an install already
+//!   queued across a rebuild is).
+//! - **The loader** runs only past the restore's start gate's last step (`restore::load_starts`): a
+//!   plugin add close cancelled before its loader started is refused there (`Host`, `Retry::Launch`),
+//!   before any plugin code, so close's marker names only a load that ran.
 //! - **The latch (D5, D6):** [`RestoreHost::exited`] is `Chains::exit_known`, reading a token the
 //!   chain host never registered as ended: every add registers its attempt's latch at its mint, before
 //!   it answers, so a token the restore follows and the host does not know names no attempt an owner
@@ -40,6 +45,7 @@ use tauri::Emitter;
 #[cfg(windows)]
 use tauri::Manager;
 
+use super::restore::load_starts;
 use super::{lock, Forgot, RestoreHost, RigModel, SeedTaken};
 use super::super::chain::{PluginRef, UnitSpec, WireParams};
 use super::super::chain_cmds::{chain_event, forget_picks, Chains};
@@ -49,7 +55,7 @@ use super::super::unit_host::UnitHost;
 use super::super::EngineHost;
 use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::{ToneBinding, ToneStore};
-use crate::host::unit_owner::{self, Answer, LoadFail, UnitOwner};
+use crate::host::unit_owner::{self, Answer, ExitLatch, FailClass, LoadFail, UnitOwner};
 
 /// The scan's cache and the player's plugin folders in the app-local data folder, as
 /// `plugin_scan_paths` names them (`host/commands.rs`).
@@ -211,13 +217,26 @@ impl RestoreHost for AppHost {
         // Sent once the barrier passed, this add may run after a rebuild whose engine has not taken the
         // seed yet (D1): it waits for the barrier at that engine. Not checked before any barrier passed
         // (an add with no seed).
-        if lock(&self.passed).is_some_and(|gen| gen != running) {
+        // Checked again under the slot's order lock (`add_as_host`'s `engine`): a rebuild while the add
+        // waits for that lock is refused there.
+        let passed = *lock(&self.passed);
+        if passed.is_some_and(|gen| gen != running) {
             return Err(AddFail::Host { why: "the engine changed since the slot levels were taken".to_string(), retry: Retry::Device, token: None });
         }
+        // The loader runs only past the start gate's last step (`restore::load_starts`): an add close
+        // cancelled first is refused here, before any plugin code, as a host refusal its marker never names.
         let open = |format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
+            if !load_starts() {
+                let why = "the app closed before the plugin's load started".to_string();
+                unit.failed(why.clone());
+                unit.release();
+                let exit = ExitLatch::new();
+                exit.end();
+                return Err(LoadFail { why, class: FailClass::Host(Retry::Launch), exit });
+            }
             self.loader.open(format, plugin, unit, sink, tone)
         };
-        let added = self.chains.add_as_host(&self.host, &self.slots, self.tones.as_ref(), slot, id, unit_spec(unit), place, self.loader.sink(id), &open);
+        let added = self.chains.add_as_host(&self.host, &self.slots, self.tones.as_ref(), slot, id, unit_spec(unit), place, passed, self.loader.sink(id), &open);
         self.loader.added(slot, id);
         added
     }

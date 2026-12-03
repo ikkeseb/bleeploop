@@ -43,9 +43,12 @@
 //! plate would read as removed), and each followed attempt's latch ([`RestoreHost::exited`], a read).
 //! It feeds them, in order, before its view, in the same `judge`. An add not started by then is
 //! cancelled: one still in the queue, or one whose `lf-rig-call` thread has not passed its start gate
-//! (one atomic: queued, then started or cancelled, whichever comes first; a scan's too); close answers
-//! it `AddFail::Host` (the restore withdraws its load and holds the unit at its place). An add that
-//! started stays as SEAT-C keeps one in flight. **Once `closing` is set the driver makes no host call
+//! (one atomic: queued, then started or cancelled, whichever comes first; a scan's too), and a plugin
+//! add whose loader has not started (the same atomic moves on once more right before the loader,
+//! [`load_starts`]: the loader runs, or close cancelled it and it never will, so a refusal before the
+//! load that answers after close's inputs leaves no crash marker); close answers it `AddFail::Host`
+//! (the restore withdraws its load and holds the unit at its place). An add whose loader started (a
+//! built-in's once its host call began) stays as SEAT-C keeps one in flight. **Once `closing` is set the driver makes no host call
 //! and feeds nothing:** [`Rig::inputs`] returns at once, [`Rig::drive`] runs no action, and an answer
 //! in hand is fed only under `inner` with `closing` checked there (close's `judge` takes `inner` after
 //! `closing`, so a feed after it, which could queue an add `Closing` never sees, is refused); only
@@ -61,7 +64,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lf_rig::marker::{self, Cleared};
-use lf_rig::{Action, AddFail, AddOk, AddState, Commit, Event, InstallToken, Place, PluginRefView, Refusal, Retry, Store, UnitId, UnitRecord, SETTLE};
+use lf_rig::{Action, AddFail, AddOk, AddState, Commit, Event, InstallToken, Place, PluginRefView, Refusal, Retry, Store, UnitBody, UnitId, UnitRecord, SETTLE};
 
 use super::disk::FileDisk;
 use super::writer::{clear_marker, RigModel};
@@ -158,6 +161,9 @@ pub(super) struct Calls {
     /// Test only: run on the call's thread before its gate.
     #[cfg(test)]
     pub(super) before_gate: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Test only: run on an add's thread right after it passed its gate, before the host call.
+    #[cfg(test)]
+    pub(super) after_add_gate: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Test only: the next call gets no thread, as when the spawn fails.
     #[cfg(test)]
     pub(super) no_thread: bool,
@@ -182,21 +188,50 @@ pub(super) enum Pause {
 struct Out {
     kind: Call,
     answers: Receiver<Event>,
-    /// [`QUEUED`] until the call's thread moves it to [`STARTED`] right before the host call, or close
-    /// moves it to [`CANCELLED`] first, and then nothing is called.
+    /// [`QUEUED`] until the call's thread moves it on right before the host call (to [`STARTED`], a
+    /// plugin add's to [`BEFORE_LOAD`]), or close moves it to [`CANCELLED`] first, and then nothing is
+    /// called. A plugin add's goes on to [`LOADING`] right before its loader runs ([`load_starts`]);
+    /// until then close may still cancel it, and the loader then never runs.
     gate: Arc<AtomicU8>,
 }
 
 const QUEUED: u8 = 0;
 const STARTED: u8 = 1;
 const CANCELLED: u8 = 2;
+/// A plugin add's host call runs and its loader has not started: no plugin code ran for it.
+const BEFORE_LOAD: u8 = 3;
+/// A plugin add's loader started: its load stays in the marker at close (SEAT-C).
+const LOADING: u8 = 4;
+
+thread_local! {
+    /// The start gate of the plugin add this `lf-rig-call` thread runs ([`load_starts`]).
+    static LOAD_GATE: std::cell::RefCell<Option<Arc<AtomicU8>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The restore host's check right before a plugin add's loader runs (`host.rs` `AppHost`): true when it
+/// may run, the gate moved to [`LOADING`]; false when close cancelled the add first (its marker then
+/// names no load: a crash marker survives close only for a loader that ran). True on a thread that runs
+/// no restore add (a direct call: the tests').
+pub(crate) fn load_starts() -> bool {
+    LOAD_GATE.with(|gate| match gate.borrow().as_ref() {
+        None => true,
+        Some(gate) => match gate.compare_exchange(BEFORE_LOAD, LOADING, AcqRel, Acquire) {
+            Ok(_) => true,
+            Err(state) => state != CANCELLED,
+        },
+    })
+}
 
 /// A call queued by [`Rig::drive`], for [`spawn`].
 struct Start {
     answer: Sender<Event>,
     gate: Arc<AtomicU8>,
+    /// What the gate moves to as the thread passes it: [`BEFORE_LOAD`] for a plugin add, else [`STARTED`].
+    passed: u8,
     #[cfg(test)]
     before_gate: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    after_gate: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     no_thread: bool,
 }
@@ -212,7 +247,8 @@ pub(super) struct Turn {
     /// Close's: the answer it took out of `Calls` in its own inputs, before its feed wait and its view.
     /// An answer received after that (by a tick past its `closing` check) is not fed.
     answer: Option<Event>,
-    /// Close's: its inputs cancelled the add behind its start gate (answered `AddFail::Host`).
+    /// Close's: its inputs cancelled the add behind its start gate, or a plugin add whose loader had not
+    /// started (answered `AddFail::Host`).
     cancelled: bool,
     /// The latches set, then the timers due.
     after: Vec<Event>,
@@ -226,7 +262,8 @@ enum Timer {
 #[derive(Clone, Copy)]
 enum Call {
     Scan,
-    Add,
+    /// An add; `plugin`: of a plugin unit, whose loader passes the gate once more ([`load_starts`]).
+    Add { plugin: bool },
 }
 
 impl Rig {
@@ -359,7 +396,7 @@ impl Rig {
             let queued = actions.iter().any(|a| matches!(a, Action::Add { .. }));
             actions.retain(|a| !matches!(a, Action::Add { .. }));
             if turn.cancelled || queued || cancel(&mut calls) {
-                let why = "the app closed before the add started".to_string();
+                let why = "the app closed before the add's load started".to_string();
                 events.push(Event::AddAnswered(Err(AddFail::Host { why, retry: Retry::Launch, token: None })));
             }
         }
@@ -394,7 +431,7 @@ impl Rig {
                 // still queued or behind its gate.
                 let start = match &action {
                     Action::Scan(_) => Some(self.queue(Call::Scan)),
-                    Action::Add { .. } => Some(self.queue(Call::Add)),
+                    Action::Add { spec, .. } => Some(self.queue(Call::Add { plugin: matches!(spec.body, UnitBody::Plugin(_)) })),
                     _ => None,
                 };
                 (action, start)
@@ -453,8 +490,11 @@ impl Rig {
         Start {
             answer,
             gate,
+            passed: if matches!(kind, Call::Add { plugin: true }) { BEFORE_LOAD } else { STARTED },
             #[cfg(test)]
             before_gate: calls.before_gate.clone(),
+            #[cfg(test)]
+            after_gate: if matches!(kind, Call::Add { .. }) { calls.after_add_gate.clone() } else { None },
             #[cfg(test)]
             no_thread: std::mem::take(&mut calls.no_thread),
         }
@@ -555,15 +595,22 @@ fn spawn(host: &Arc<dyn RestoreHost>, start: Option<Start>, work: impl FnOnce(&d
         return;
     }
     let host = host.clone();
-    let Start { answer, gate, .. } = start;
+    let Start { answer, gate, passed, .. } = start;
     #[cfg(test)]
-    let before_gate = start.before_gate;
+    let (before_gate, after_gate) = (start.before_gate, start.after_gate);
     let spawned = std::thread::Builder::new().name("lf-rig-call".into()).spawn(move || {
         #[cfg(test)]
         if let Some(hook) = before_gate {
             hook();
         }
-        if gate.compare_exchange(QUEUED, STARTED, AcqRel, Acquire).is_ok() {
+        if gate.compare_exchange(QUEUED, passed, AcqRel, Acquire).is_ok() {
+            if passed == BEFORE_LOAD {
+                LOAD_GATE.with(|g| *g.borrow_mut() = Some(gate.clone()));
+            }
+            #[cfg(test)]
+            if let Some(hook) = after_gate {
+                hook();
+            }
             let _ = answer.send(work(&*host));
         }
     });
@@ -587,10 +634,11 @@ fn receive(calls: &mut Calls) -> Option<&'static str> {
         Err(TryRecvError::Empty) => return None,
         Err(TryRecvError::Disconnected) => match out.kind {
             Call::Scan => (Some(Event::Scanned(Vec::new())), Some("[rig] the restore's plugin scan ended with no answer; its plugins are held for a later launch")),
-            Call::Add if out.gate.load(Acquire) == STARTED => {
+            Call::Add { .. } if matches!(out.gate.load(Acquire), STARTED | LOADING) => {
                 (None, Some("[rig] a restore add ended with no answer after it started; nothing more is restored this launch, and its load stays in the crash marker"))
             }
-            Call::Add => {
+            // Never started, or a plugin add that ended before its loader: no plugin code ran.
+            Call::Add { .. } => {
                 let why = "the add never started".to_string();
                 let answer = Event::AddAnswered(Err(AddFail::Host { why, retry: Retry::Launch, token: None }));
                 (Some(answer), Some("[rig] a restore add never started; the unit is held at its place"))
@@ -607,15 +655,18 @@ fn receive(calls: &mut Calls) -> Option<&'static str> {
     line
 }
 
-/// Close's cancellation of the call out, if its thread has not passed its start gate: nothing is called
-/// then. True for an add (close answers it `AddFail::Host`); a scan answers nothing (the restore is
-/// closing and waits for no scan).
+/// Close's cancellation of the call out, if its thread has not passed its start gate (nothing is called
+/// then), or if it is a plugin add whose loader has not started (its host call may still answer, a
+/// refusal before the load, which no one feeds; its loader never runs: [`load_starts`]). True for an add
+/// (close answers it `AddFail::Host`); a scan answers nothing (the restore is closing and waits for no
+/// scan).
 fn cancel(calls: &mut Calls) -> bool {
     let Some(out) = &calls.out else { return false };
-    if out.gate.compare_exchange(QUEUED, CANCELLED, AcqRel, Acquire).is_err() {
+    let cancelled = |from: u8| out.gate.compare_exchange(from, CANCELLED, AcqRel, Acquire).is_ok();
+    if !cancelled(QUEUED) && !cancelled(BEFORE_LOAD) {
         return false;
     }
-    let add = matches!(out.kind, Call::Add);
+    let add = matches!(out.kind, Call::Add { .. });
     calls.out = None;
     add
 }

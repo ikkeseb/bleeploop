@@ -995,7 +995,9 @@ fn fill_event_ring(device: &TestDevice) {
 /// block, the feed running: close's first pass frees the ring, the device's next block offers the
 /// `Seat`, and a pass after that block takes it, so the record holds the unit. With the old wait for two
 /// passes, both came inside one period, before any block offered it. The JACK twin is `linux_audio/
-/// rig_tests.rs` `u4_the_exit_keeps_an_edit_the_engine_owes_a_full_ring_at_a_jack_period`.
+/// rig_tests.rs` `u4_the_exit_keeps_an_edit_the_engine_owes_a_full_ring_at_a_jack_period`, whose gates
+/// (the block's entry, its render, the feed's drains) also make it red with close's last pass removed or
+/// one stamp waited for in place of two; this one, ungated, can pass with either.
 #[test]
 fn close_waits_for_a_seat_the_engine_owes_a_full_ring_at_a_large_block() {
     let device = TestDevice::start_with_events(48_000, 4096, Duration::from_millis(85), 16, |_| 0.0);

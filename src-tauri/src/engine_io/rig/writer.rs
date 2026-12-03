@@ -247,6 +247,13 @@ impl Rig {
         lock(&self.calls).before_gate = Some(hook);
     }
 
+    /// Test only: run `hook` on each add's thread right after it passed its start gate, before the host
+    /// call (`Calls::after_add_gate`).
+    #[cfg(all(test, not(windows)))] // the JACK rig's tests (`linux_audio/rig_tests.rs`)
+    pub(crate) fn after_add_gate(&self, hook: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        lock(&self.calls).after_add_gate = Some(hook);
+    }
+
     /// The record the chains stand for now, as [`Rig::judge`] makes it with no other event first.
     #[cfg(all(test, windows))] // the CP2b tests' projection (`tests.rs`); the app's ticks and close judge a turn
     pub(super) fn project(&self, held: Volumes, view: RigView, at_close: bool) -> Option<RigRecord> {
@@ -314,12 +321,14 @@ pub(super) fn clear_marker(store: &mut Store<FileDisk>) -> Cleared {
 /// Close's wait (D7) until the model holds what the engine applied before this call, each step bounded:
 /// 1. a feed pass that began after this call: it takes what the engine published, and frees the event
 ///    ring;
-/// 2. while a device runs, two new stamps of its block clock (`EngineHost::feed_anchor`, one callback at
-///    a time): a whole block began after that pass, and its first offer put in the ring what the engine
-///    owed a full one (the slots' replies go first, `lf_engine::Engine::process_inputs`). A device block
-///    can outlast several feed frames (a 4096-frame JACK period at 48 kHz is 85 ms), so passes alone do
-///    not cover it. With no device the feed's next tick asks the idle engine for it (`publish_if_idle`,
-///    ahead of its drain);
+/// 2. the engine's next offer of what it owed a full ring ([`wait_blocks`]): while a device runs, two
+///    new stamps of its block clock (one callback at a time): a whole block began after that pass, and
+///    its first offer put in the ring what the engine owed (the slots' replies go first,
+///    `lf_engine::Engine::process_inputs`). A device block can outlast several feed frames (a
+///    4096-frame JACK period at 48 kHz is 85 ms), so passes alone do not cover it. With no device, the
+///    idle engine offers it: on JACK close's own read of the clock does that under `run`; on Windows
+///    the feed's next tick does, ahead of its drain (`publish_if_idle`). On JACK an engine neither
+///    running nor idle (a device's stop joining its callback, a start handing it over) is waited out;
 /// 3. a feed pass that began after that, which takes it.
 ///
 /// A step that runs out of time ends the wait (a feed that is gone answers no pass); the close then takes
@@ -349,27 +358,68 @@ fn wait_pass(host: &EngineHost) -> bool {
     true
 }
 
-/// Wait until the running device's block clock shows two new stamps, [`BLOCKS_WAIT`] at most: a block
-/// that began after this call has ended (a stamp is a callback's entry on JACK, its end on the Windows
-/// test device: two new ones cover both). At once with no device running, or once it stops.
+/// The engine's block clock as close's wait reads it ([`wait_blocks`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BlockClock {
+    /// A device runs: the frame of its last stamp, `None` before its first (or a read given up at the
+    /// deadline).
+    Runs(Option<i64>),
+    /// No device runs, and the idle engine's owed answers are in the ring or will be by the feed's next
+    /// tick, or no engine exists.
+    Idle,
+    /// No device runs and no engine is idle, though one exists (JACK only): it is changing hands.
+    #[cfg_attr(windows, allow(dead_code))]
+    Between,
+}
+
+/// Wait until the engine offered again what it owed, [`BLOCKS_WAIT`] at most, the clock's read itself
+/// given up at that deadline: two new stamps of a running device's block clock, counted from the first
+/// read that saw it run (a block that began after this call has ended: a stamp is a callback's entry on
+/// JACK, its end on the Windows test device, so two cover both; a first stamp after a read that saw none
+/// is new too); at once on an idle engine; an engine changing hands is waited for, and a device that
+/// starts after it counts from its own first read.
 fn wait_blocks(host: &EngineHost) {
     let deadline = Instant::now() + BLOCKS_WAIT;
-    let stamp = || host.feed_anchor().map(|(frame, ..)| frame);
-    let Some(mut last) = stamp() else { return };
+    let mut seen: Option<Option<i64>> = None;
     let mut moved = 0;
-    while moved < 2 {
+    loop {
+        match block_clock(host, deadline) {
+            BlockClock::Idle => return,
+            BlockClock::Between => {
+                seen = None;
+                moved = 0;
+            }
+            BlockClock::Runs(stamp) => match seen {
+                Some(last) if last != stamp => {
+                    seen = Some(stamp);
+                    moved += 1;
+                    if moved == 2 {
+                        return;
+                    }
+                }
+                Some(_) => {}
+                None => seen = Some(stamp),
+            },
+        }
         if Instant::now() >= deadline {
-            log::info!("[rig] the device rendered no two blocks within {} ms; the close goes on", BLOCKS_WAIT.as_millis());
+            log::info!("[rig] the engine offered nothing new within {} ms; the close goes on", BLOCKS_WAIT.as_millis());
             return;
         }
         std::thread::sleep(Duration::from_millis(1));
-        match stamp() {
-            None => return,
-            Some(frame) if frame != last => {
-                last = frame;
-                moved += 1;
-            }
-            Some(_) => {}
-        }
+    }
+}
+
+/// The block clock: JACK's own read (`linux_audio/rig_seam.rs` `EngineHost::block_clock`).
+#[cfg(not(windows))]
+fn block_clock(host: &EngineHost, by: Instant) -> BlockClock {
+    host.block_clock(by)
+}
+
+/// The block clock: the feed's anchor, `Idle` with none (the feed's next tick serves the idle engine).
+#[cfg(windows)]
+fn block_clock(host: &EngineHost, _by: Instant) -> BlockClock {
+    match host.feed_anchor() {
+        Some((frame, ..)) => BlockClock::Runs(Some(frame)),
+        None => BlockClock::Idle,
     }
 }
