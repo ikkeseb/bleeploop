@@ -13,13 +13,17 @@ const SIGNAL_RATE = 48000;
  * direct level measured on the `dry` phase, and every later phase is judged against it times `scale`
  * (a linear gain anywhere in the chain, LF Test Gain at 0.5 or 1.5 say; 1 when there is none), within
  * `level` relative (0.025 by default; a caller that knows its gains exactly passes a tighter one).
+ * `repeatLevel` (opt-in; the default keeps chain-probe.mjs's debug comparator as it was) also judges the
+ * echo repeat's own level: its least-squares fit to the predicted repeat shape, against the ECHO level
+ * (0.5; none where no echo sounds) within `repeatLevel` relative. Without it the repeat is judged only by
+ * the shape's RMS allowance, which a repeat 5 % off passes.
  * The 40 ms pulse's central 32 ms spans 48 carrier periods. At the 125 ms delay the carrier advances
  * exactly 187.5 periods: an echo after the ring copies the modulation, one ahead of the ring gets its
  * opposite. Both predictions use the phase actually measured in the direct pulse. Throws an
  * AssertionError naming the channel on a mismatch; answers the channel's measurements as one line, and hands
  * it to `onLine` first, once measured, so a log shows the numbers before the verdict on them.
  */
-export function checkSignalChannel(pcm, ch, phase, dry, scale = 1, { level = 0.025, onLine } = {}) {
+export function checkSignalChannel(pcm, ch, phase, dry, scale = 1, { level = 0.025, repeatLevel, onLine } = {}) {
   const RATE = SIGNAL_RATE;
   assert.equal(pcm.length, RATE * 2 * 4, 'one second of stereo float32');
   const gain = 0.5; // The insert defaults for ring level and echo level, with feedback set to zero.
@@ -47,7 +51,7 @@ export function checkSignalChannel(pcm, ch, phase, dry, scale = 1, { level = 0.0
   }
   const depth = Math.hypot(sin, cos);
   assert(Math.abs(depth - (ring ? gain : 0)) < 0.025, `${phase}: 1500 Hz modulation depth ${depth}`);
-  let directError = 0, repeatError = 0, oppositeError = 0;
+  let directError = 0, repeatError = 0, oppositeError = 0, repeatDot = 0, shapeDot = 0, repeatSquares = 0;
   for (let i = 0; i < n; i++) {
     const angle = i * 2 * Math.PI * 1500 / RATE;
     const modulation = ring ? sin * Math.sin(angle) + cos * Math.cos(angle) : 0;
@@ -56,6 +60,10 @@ export function checkSignalChannel(pcm, ch, phase, dry, scale = 1, { level = 0.0
     const repeat = samples[start + i + 6000] / ref;
     repeatError += (repeat - expectedRepeat) ** 2;
     oppositeError += (repeat - gain * (1 - sign * modulation)) ** 2;
+    const shape = 1 + sign * modulation;
+    repeatDot += repeat * shape;
+    shapeDot += shape * shape;
+    repeatSquares += repeat * repeat;
   }
   const directRms = Math.sqrt(directError / n);
   const repeatRms = Math.sqrt(repeatError / n);
@@ -64,10 +72,16 @@ export function checkSignalChannel(pcm, ch, phase, dry, scale = 1, { level = 0.0
     const inside = (offset) => i >= onset + offset - 96 && i < onset + offset + RATE / 25 + 96;
     return inside(0) || (echo && inside(6000)) ? m : Math.max(m, Math.abs(v));
   }, 0) / ref;
-  const line = `${phase} ch ${ch + 1} dry=${mean.toFixed(5)} depth=${depth.toFixed(4)} directRms=${directRms.toFixed(4)} repeatRms=${repeatRms.toFixed(4)} oppositeRms=${oppositeRms?.toFixed(4) ?? '-'} outsidePeak=${outsidePeak.toFixed(4)}`;
+  // The repeat's level: its fit to the predicted shape where an echo sounds (relative to the ECHO level),
+  // its RMS against the direct where none does (a level of 0 has no relative error).
+  const repeatFit = echo ? repeatDot / shapeDot : Math.sqrt(repeatSquares / n);
+  const repeatOff = echo ? repeatFit / gain - 1 : repeatFit;
+  const line = `${phase} ch ${ch + 1} dry=${mean.toFixed(5)} depth=${depth.toFixed(4)} directRms=${directRms.toFixed(4)} repeatRms=${repeatRms.toFixed(4)} oppositeRms=${oppositeRms?.toFixed(4) ?? '-'} outsidePeak=${outsidePeak.toFixed(4)}${
+    repeatLevel === undefined ? '' : ` repeat=${repeatFit.toFixed(7)} (${echo ? `want ${gain}, relative error` : 'want none, level'} ${repeatOff.toExponential(2)})`}`;
   onLine?.(line);
   if (ring) assert(oppositeRms > 0.30, `${phase}: insufficient separation from the opposite order (${line})`);
   assert(directRms < 0.035 && repeatRms < 0.035 && outsidePeak < 0.025, `${phase}: monitor differs from the predicted waveform (${line})`);
+  if (repeatLevel !== undefined) assert(Math.abs(repeatOff) <= repeatLevel, `${phase}: the echo repeat's level is off by ${repeatOff.toExponential(2)} (within ${repeatLevel}) (${line})`);
   return line;
 }
 

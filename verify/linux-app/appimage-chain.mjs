@@ -5,51 +5,56 @@
 // passes only when APP is an AppImage (type 2), so a bare binary can still run (a debug build's red P0) but
 // never prints PASS. CHAIN_FIXTURES holds the fixtures `sh verify/linux-plugins/build.sh CHAIN_FIXTURES
 // --chain` builds (LF Test Gain and LF Test Tone, CLAP). Needs /usr/bin/WebKitWebDriver (package
-// webkitgtk-6.0), PipeWire with its JACK library (`pw-jack`), Xvfb, dbus-daemon, flock, sqlite3 (--migrate),
-// and cc with the JACK and X11/XTest headers.
+// webkitgtk-6.0), PipeWire with its JACK library (`pw-jack`), dbus-daemon, flock, sqlite3 (--migrate), cc
+// with the JACK and X11/XTest headers, and XVFB in the environment: the absolute path of the machine's
+// guarded Xvfb wrapper (one that refuses a display already live), as appimage-smoke.sh takes it. The run
+// fails before starting any display when XVFB is unset or not an executable file; it never takes `Xvfb`
+// from PATH, and refuses a display below 150 itself.
 //
 // The release-mode chain run: the app's own page at its bundled origin, driven by W3C WebDriver
 // (`webdriver.mjs`), never `window.__lf`, a dev server or a DEV hook. It reads what a release build exposes:
 // the DOM, the profile on disk (`rig.json`, the unit tones, the release log) and the private sink's monitor
 // (`chain-signal.c`, one 0.1 pulse into the app's first JACK input). The chain runs on the ordinary profile
 // with BLEEPLOOP_TEST_CHAIN=1 (`src-tauri/src/lib.rs`). Every check runs on both channels where it measures
-// sound, an exact level within 1e-4 relative; every check is recorded and the run goes on. Two launches on
-// one private profile:
+// sound, an exact level within 1e-4 relative (a waveform's direct pulse and its echo repeat each); every check
+// is recorded and the run goes on. Two launches on one private profile:
 //   P0  a release build at the bundled origin: `tauri://localhost`, no `window.__lf`, Help → About's build
 //       label, Copy diagnostics' "(release build)", the release log's start and scan lines;
 //   P1  RING MOD and ECHO from slot A's `+` menu, set by their faces' knobs, then ECHO dragged ahead: the
 //       plates' order, and the sink against `checkSignal`'s prediction for each order;
 //   P2  LF Test Gain (CLAP) added behind them: the same waveform at half, then the built-ins' lamps off and
 //       the pulse at 0.1 × 0.5 × master;
-//   P3  SYNTH (Lead) at the head, played by a WebDriver key (trusted KeyA): sounding while held at KeyA's C4,
-//       silent 1.5 s after the release;
+//   P3  SYNTH (Lead) at the head from the `+` menu: a fresh profile's keyboard hidden right before the pick
+//       and shown by it; played by a WebDriver key (trusted KeyA): sounding while held at KeyA's C4, silent
+//       1.5 s after the release;
 //   P4  LF Test Tone at the head: a held key gives 0.1 × tone × gain × master × limiter makeup, DC;
 //   P5  a one-bar FIXED take of a held Lead note: the transport's engine-fed LOOP readout says one bar, and it
 //       replays with no key held, at the live level and timbre;
 //   P6  LF Test Gain's own editor clicked by XTEST (`chain-click.c`): its drawer reads GAIN 1.5 and the pulse
 //       is 0.1 × 1.5 × master with the editor still open;
 //   P7  the lamps back on, then a clean exit (`app_confirm_close`: the app gone before its session ends, exit
-//       0, its lock freed, no native shutdown failure logged) and a relaunch on the same profile: after the
-//       exit `rig.json` is the whole chain (units, params, the plugin's identity) and no `rig.dev.json` exists,
-//       the gain's tone decodes to 1.5; after the relaunch the plates return with the same ids and order, the
-//       restored gain still reads 1.5, and the sink gives the same waveform at 1.5.
+//       0, its lock freed, no native shutdown failure in the launch's own driver log, which carries the app's
+//       stdout) and a relaunch on the same profile: after the exit `rig.json` is the whole chain (units,
+//       params, the plugin's identity) and no `rig.dev.json` exists, the gain's tone decodes to 1.5; after the
+//       relaunch the plates return seated with the same ids, names, order and lamps, `rig.json` is still that
+//       whole record, the restored gain still reads 1.5, and the sink gives the same waveform at 1.5.
 // The levels assume the master at 0.5 and the click at 0, set through the transport's own knobs, and slot A's
-// LIVE pressed (it starts off on every launch), the private graph's 48 kHz and the default 120 BPM, 4/4. A fresh
-// profile's keyboard stays hidden after the chain's `+` SYNTH (a known gap): the On-screen keyboard tool shows it.
+// LIVE pressed (it starts off on every launch), the private graph's 48 kHz and the default 120 BPM, 4/4.
 // --migrate BASELINE: the bundled-origin migration test instead (`appimage-migrate.mjs`): a legacy setup built
 // by BASELINE's own UI, upgraded on APP's first launch.
 //
-// CONTROL, each holding only when exactly its named checks (by id) fail, every other check passes and nothing
-// errors:
+// Each mode has a fixed list of the check ids it must report (`EXPECTED`): a PASS or a CONTROL HELD needs every
+// one of them, and nothing else, reported (RUN.complete records it). CONTROL, each holding only when exactly
+// its named checks (by id) fail, every other check passes and nothing errors:
 //   --no-key          no key is pressed: the held notes, KeyA's pitch, the DC, the live take and its replay;
 //   --drop-record     rig.json is deleted before the relaunch: the restored plates, record, tone and sound;
 //   --no-automation   TAURI_WEBVIEW_AUTOMATION is left unset: no WebDriver session within the bound, the
 //                     new-session ended by its own timeout while the app ran in the rig's own driver session
 //                     (and logged its start); nothing after is driven;
 //   --no-legacy       (with --migrate) no legacy setup is built: exactly the upgrade checks fail.
-// --commit SHA: Help → About must name that commit. --out DIR: the run's directory (default: a new one under
-// the system temp dir); it keeps the staged copies, profile, logs, captures (`<step>.f32`), screenshots and
-// results.json.
+// --commit SHA: Help → About must name that commit (the candidate's, with --migrate). --out DIR: the run's
+// directory (default: a new one under the system temp dir); it keeps the staged copies, profile, logs,
+// captures (`<step>.f32`), screenshots and results.json.
 // Exit: 0 every check passed; 1 a check failed (or a CONTROL HELD); 2 a CONTROL DID NOT HOLD; 3 a process or a
 // mount of this run was left, or a session could not be verified empty, after teardown (no verdict then).
 // Every child runs as its own session; each is ended by its session id and confirmed gone, the app first
@@ -57,12 +62,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, rmSync, writeFileSync } from 'node:fs';
+import { accessSync, chmodSync, closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { LIMITER_MAKEUP, channels, pulseError, rms, similarity, spectrum, swings, SAME_INSTRUMENT } from './chain-sources.mjs';
-import { MIGRATE_CONTROLS, migrate } from './appimage-migrate.mjs';
+import { MIGRATE_CONTROLS, MIGRATE_EXPECTED, migrate } from './appimage-migrate.mjs';
 import { checkSignalChannel, toneGain } from './chain-signal-check.mjs';
 import { Driver, KEYS, driverReady, el, freePort, launch } from './webdriver.mjs';
 
@@ -88,6 +93,19 @@ const CONTROLS = baselineArg ? MIGRATE_CONTROLS : {
   '--no-automation': ['L.session-launch-1'],
 };
 assert(control === undefined || CONTROLS[control], `Unknown control ${control}; one of ${Object.keys(CONTROLS).join(', ')}`);
+/** Every check id each mode reports; a missing or an unexpected one fails the run (RUN.complete). */
+const PLAIN = ['APP.appimage', 'L.session-launch-1', 'L.page-launch-1', 'P0.origin', 'P0.no-lf', 'P0.chain', 'P0.about', 'P0.diagnostics', 'P0.log',
+  'SETUP.live', 'SETUP.master', 'SETUP.click', 'P1.dry-pulse', 'P1.dry.ch1', 'P1.dry.ch2', 'P1.knobs', 'P1.added', 'P1.ring-echo.ch1', 'P1.ring-echo.ch2',
+  'P1.dragged', 'P1.echo-ring.ch1', 'P1.echo-ring.ch2', 'P2.added', 'P2.wave.ch1', 'P2.wave.ch2', 'P2.pulse', 'P3.keyboard', 'P3.head', 'P3.sounds',
+  'P3.pitch', 'P3.swings', 'P3.release', 'P3.keys', 'P4.head', 'P4.dc', 'P4.release', 'P5.head', 'P5.fixed', 'P5.live', 'P5.lane', 'P5.length',
+  'P5.replay-sounds', 'P5.replay-is-take', 'P5.stopped', 'P5.stopped-silent', 'P6.live', 'P6.pulse', 'P6.editor', 'P7.before.ch1', 'P7.before.ch2',
+  'P7.saved', 'P7.close', 'P7.record', 'P7.tone', 'L.session-launch-2', 'L.page-launch-2', 'P7.plates', 'P7.record-after', 'P7.master',
+  'P7.after.ch1', 'P7.after.ch2', 'P7.tone-after', 'L.end'];
+const EXPECTED = baselineArg ? MIGRATE_EXPECTED(control) : control === '--no-automation' ? ['APP.appimage', 'L.session-launch-1', 'A.timeout', 'A.alive', 'A.ran'] : PLAIN;
+/** The Xvfb the rig starts: XVFB, required (never `Xvfb` from PATH), checked before any display starts. */
+const XVFB = process.env.XVFB;
+assert(XVFB && isAbsolute(XVFB) && statSync(XVFB, { throwIfNoEntry: false })?.isFile() && (() => { try { accessSync(XVFB, constants.X_OK); return true; } catch { return false; } })(),
+  `XVFB must be the absolute path of the machine's guarded Xvfb wrapper, an executable file (got ${XVFB === undefined ? 'nothing' : JSON.stringify(XVFB)}); no display was started`);
 const repo = resolve(import.meta.dirname, '../..');
 
 // ── What the checks expect ──────────────────────────────────────────────────────────────────────────────
@@ -245,11 +263,12 @@ function capture(tag) {
 }
 const dry = [];
 /** `checkSignal`'s prediction for `phase` at `scale`, one check per channel (`<id>.ch1`, `<id>.ch2`), the
- * level exact (`EXACT`) against `against` (the dry pulse P1 measured, unless given). */
+ * direct level and the echo repeat's level each exact (`EXACT`) against `against` (the dry pulse P1
+ * measured, unless given). */
 function waveform(id, name, pcm, phase, scale = 1, against = dry) {
   for (let ch = 0; ch < 2; ch++) {
     try {
-      record(`${id}.ch${ch + 1}`, `${name}, ch ${ch + 1}`, true, checkSignalChannel(pcm, ch, phase, against, scale, { level: EXACT }));
+      record(`${id}.ch${ch + 1}`, `${name}, ch ${ch + 1}`, true, checkSignalChannel(pcm, ch, phase, against, scale, { level: EXACT, repeatLevel: EXACT }));
     } catch (error) {
       record(`${id}.ch${ch + 1}`, `${name}, ch ${ch + 1}`, false, error.message);
     }
@@ -321,18 +340,18 @@ async function rigUp() {
 `);
   leader('dbus', 'dbus-daemon', [`--config-file=${conf}`, '--nofork', '--nosyslog'], base);
   for (let i = 0; !existsSync(bus); i++) { assert(i < 200, 'Private D-Bus socket missing'); await sleep(25); }
-  // A display from 150 up, named explicitly (a bare -displayfd starts at :0 and can take a live desktop's
-  // abstract socket); Xvfb still writes the number it took to the fd.
+  // XVFB (the guarded wrapper) on a display from 150 up, named explicitly (a bare -displayfd starts at :0
+  // and can take a live desktop's abstract socket); Xvfb still writes the number it took to the fd.
   let n = 150;
   while (existsSync(`/tmp/.X11-unix/X${n}`) || existsSync(`/tmp/.X${n}-lock`)) n++;
   const displayFile = join(run, 'display');
-  const x = leader('xvfb', 'Xvfb', [`:${n}`, '-displayfd', '3', '-screen', '0', '1600x1000x24', '-nolisten', 'tcp'], base, [openSync(displayFile, 'w')]);
+  const x = leader('xvfb', XVFB, [`:${n}`, '-displayfd', '3', '-screen', '0', '1600x1000x24', '-nolisten', 'tcp'], base, [openSync(displayFile, 'w')]);
   for (let i = 0; !readFileSync(displayFile, 'utf8').trim(); i++) { assert(i < 400 && x.exitCode === null, 'No Xvfb display'); await sleep(25); }
   const display = Number(readFileSync(displayFile, 'utf8').trim());
   assert(display >= 150, `Xvfb took :${display}: refused (the desktop's range is below 150)`);
   rig.env = { ...base, DISPLAY: `:${display}`, DBUS_SESSION_BUS_ADDRESS: `unix:path=${bus}`, GDK_BACKEND: 'x11', LIBGL_ALWAYS_SOFTWARE: '1',
     WEBKIT_DISABLE_DMABUF_RENDERER: '1', NO_AT_BRIDGE: '1', LP_NUM_THREADS: '1' };
-  log(`rig up: display :${display}, runtime ${run}`);
+  log(`rig up: display :${display} by ${XVFB}, runtime ${run}`);
 }
 
 // ── A launch: a driver, a session, the app ──────────────────────────────────────────────────────────────
@@ -351,8 +370,9 @@ echo "$?" > "$out/app-$$.status"
 `);
 chmodSync(wrapper, 0o755);
 const DRIVER = '/usr/bin/WebKitWebDriver';
-/** The release log's line for a native shutdown that failed or overran its bound (`linux_audio/mod.rs`
- * `exit_bounded`): the process exits anyway, so its exit status alone cannot tell. */
+/** The log line of a native shutdown that failed or overran its bound (`linux_audio/mod.rs` `exit_bounded`):
+ * the process exits anyway, so its exit status alone cannot tell. Read from the launch's own driver log
+ * (the app's stdout carries every log line), never by slicing the release log, which rotates. */
 const SHUTDOWN_FAILED = /the engine did not shut down within|could not start the engine's shutdown/;
 let wd = null; // the live session's driver
 let current = null; // { tag, driver session, wrapper pid, app pid }
@@ -427,7 +447,7 @@ async function launchApp(tag, { automation = true, binary = app.path, chain = tr
 
 /** The clean end: `app_confirm_close` from the page; the app's pid gone (only then the session is deleted:
  * deleting it with the app alive SIGKILLs it), its profile lock (`lock`: rig.lock unless given) held before
- * and free after, exit status 0, and no native shutdown failure in the release log; then the driver.
+ * and free after, exit status 0, and no native shutdown failure in this launch's driver log; then the driver.
  * Answers what it saw. */
 async function closeApp({ lock = paths.lock } = {}) {
   const c = current;
@@ -450,9 +470,10 @@ async function closeApp({ lock = paths.lock } = {}) {
   wd = null;
   const left = await endSession(c.session);
   current = null;
-  const failed = logLines().slice(c.linesBefore).filter((l) => SHUTDOWN_FAILED.test(l));
+  const driverLog = join(run, `${c.session.name}.log`);
+  const failed = existsSync(driverLog) ? readFileSync(driverLog, 'utf8').split('\n').filter((l) => SHUTDOWN_FAILED.test(l)) : [`no driver log ${driverLog}`];
   return { ok: gone !== null && status === '0' && lockHeld && lockFree() && deleted === 'null' && !failed.length && !left.length,
-    detail: `invoke: ${fired.answered ? `answered ${JSON.stringify(fired.value)}` : fired.value}; app ${c.pid} gone after ${gone} ms, exit status ${status}; ${lockName} held before ${lockHeld}, free after ${lockFree()}; delete-session ${deleted}; shutdown failures in the log ${failed.length ? JSON.stringify(failed) : 'none'}; driver session left ${left.join(',') || 'none'}` };
+    detail: `invoke: ${fired.answered ? `answered ${JSON.stringify(fired.value)}` : fired.value}; app ${c.pid} gone after ${gone} ms, exit status ${status}; ${lockName} held before ${lockHeld}, free after ${lockFree()}; delete-session ${deleted}; shutdown failures in ${c.session.name}.log ${failed.length ? JSON.stringify(failed) : 'none'}; driver session left ${left.join(',') || 'none'}` };
 }
 
 // ── The page through WebDriver ──────────────────────────────────────────────────────────────────────────
@@ -582,6 +603,23 @@ async function buildLabel() {
   return { label, copied };
 }
 const LABEL = /^BleepLoop \d+\.\d+\.\d+\S* · ([0-9a-f]{7,}|unknown)(-dirty)?$/;
+/** The release identity every binary a run drives must show (P0 here, the baseline and the candidate in the
+ * migration): the page at the bundled origin `tauri://localhost`, no `window.__lf`, Help → About naming a
+ * version and a commit (`commit`, when given), and Copy diagnostics' "<label> (release build)" for the Linux
+ * app. Answers the page, the texts and each part. */
+async function releaseIdentity(commit) {
+  const page = await wd.exec('return { origin: location.origin, lf: typeof window.__lf, internals: typeof window.__TAURI_INTERNALS__, chain: window.__LF_TEST_CHAIN__ === true, title: document.title }');
+  const { label, copied } = await buildLabel();
+  const shape = LABEL.exec(label);
+  const parts = {
+    origin: page.origin === 'tauri://localhost',
+    noLf: page.lf === 'undefined',
+    about: !!shape && (!commit || !!shape[1]?.startsWith(commit.slice(0, 7))),
+    diagnostics: copied.split('\n')[0] === `${label} (release build)` && copied.includes('App: Linux app'),
+  };
+  return { page, label, copied, parts, ok: Object.values(parts).every(Boolean),
+    detail: `${JSON.stringify(page)}; About ${JSON.stringify(label)}${commit ? ` (want ${commit})` : ''}; diagnostics ${JSON.stringify(copied.split('\n').slice(0, 2))}; ${Object.entries(parts).map(([k, v]) => `${k} ${v}`).join(', ')}` };
+}
 /** The levels the sound checks assume, set as a player sets them: the master knob to 50 % and the click to 0
  * (the metronome on for its knob, then off again). Answers the readings. */
 async function transportLevels() {
@@ -600,10 +638,10 @@ async function transportLevels() {
 const ids = {};
 let exitCode = 0;
 const api = {
-  home, run, paths, app, baseline, control, rig, MASTER, PULSE, EDITOR_GAIN, EDITOR, KEYS, LABEL, click, sessions,
+  home, run, paths, app, baseline, control, expectCommit, rig, MASTER, PULSE, EDITOR_GAIN, EDITOR, KEYS, LABEL, click, sessions, SOUNDING,
   get wd() { return wd; }, get current() { return current; },
   log, record, step, launchApp, closeApp, leader, endSession, until, sleep, shot, attr, byLabel, blur, dismiss, held,
-  capture, waveform, silent, sounding, peakHz, buildLabel, transportLevels, readRecord, alive,
+  capture, waveform, silent, sounding, peakHz, releaseIdentity, transportLevels, readRecord, alive,
 };
 try {
   await rigUp();
@@ -617,14 +655,12 @@ try {
     record('A.ran', 'launch-1: the app itself ran (its start and scan in the release log)', appRan, JSON.stringify(current.lines.slice(0, 6)));
   } else if (wd) {
     await step('P0', 'build identity', async () => {
-      const page = await wd.exec('return { origin: location.origin, lf: typeof window.__lf, internals: typeof window.__TAURI_INTERNALS__, chain: window.__LF_TEST_CHAIN__ === true, title: document.title }');
-      record('P0.origin', 'the page is at the bundled origin tauri://localhost', page.origin === 'tauri://localhost', `origin ${page.origin}`);
-      record('P0.no-lf', 'window.__lf is undefined (no DEV hook)', page.lf === 'undefined', `typeof window.__lf ${page.lf}`);
+      const { page, label, copied, parts } = await releaseIdentity(expectCommit);
+      record('P0.origin', 'the page is at the bundled origin tauri://localhost', parts.origin, `origin ${page.origin}`);
+      record('P0.no-lf', 'window.__lf is undefined (no DEV hook)', parts.noLf, `typeof window.__lf ${page.lf}`);
       record('P0.chain', 'the chain switch reached the page', page.chain && page.internals === 'object', JSON.stringify(page));
-      const { label, copied } = await buildLabel();
-      const shape = LABEL.exec(label);
-      record('P0.about', `Help → About names a version and a commit${expectCommit ? ` (${expectCommit})` : ''}`, shape && (!expectCommit || shape[1]?.startsWith(expectCommit.slice(0, 7))), JSON.stringify(label));
-      record('P0.diagnostics', 'Copy diagnostics names the release build', copied.split('\n')[0] === `${label} (release build)` && copied.includes('App: Linux app'), JSON.stringify(copied.split('\n').slice(0, 3)));
+      record('P0.about', `Help → About names a version and a commit${expectCommit ? ` (${expectCommit})` : ''}`, parts.about, JSON.stringify(label));
+      record('P0.diagnostics', 'Copy diagnostics names the release build of the Linux app', parts.diagnostics, JSON.stringify(copied.split('\n').slice(0, 3)));
       record('P0.log', "the release log has the app's start and its plugin scan", appRan, JSON.stringify(current.lines.filter((l) => /BleepLoop v|\[scan\]/.test(l))));
     });
     // The levels the checks assume, set as a player sets them: the master to 50 %, the click to 0, and
@@ -674,15 +710,18 @@ try {
     });
     await step('P3', 'note routing', async () => {
       // A fresh profile's keyboard waits hidden (and hidden it plays nothing) until the player picks a synth: the
-      // chain's `+` SYNTH shows it (ChainLine.tsx, `revealKeyboardForSynth`). If it stays hidden, that is recorded
-      // and the On-screen keyboard tool shows it, so the note checks still run.
+      // chain's `+` SYNTH shows it (ChainLine.tsx, `revealKeyboardForSynth`). Hidden right before the pick and
+      // shown after it, so the pick is what showed it. If it stays hidden, that is recorded and the On-screen
+      // keyboard tool shows it, so the note checks still run.
+      const hiddenBefore = !(await wd.exec('return !!document.querySelector(".kb__keys")'));
       ids.synth = await add('Lead');
       let shown = false;
       try {
         await until('the on-screen keyboard', () => wd.exec('return !!document.querySelector(".kb__keys")'), 3000);
         shown = true;
       } catch { /* recorded below */ }
-      record('P3.keyboard', "the + menu's Lead shows a fresh profile's waiting keyboard", shown, shown ? 'shown' : 'still hidden');
+      record('P3.keyboard', "the + menu's Lead shows a fresh profile's waiting keyboard: hidden right before the pick, shown after", hiddenBefore && shown,
+        `${hiddenBefore ? 'hidden' : 'already shown'} before the pick; ${shown ? 'shown' : 'still hidden'} after`);
       if (!shown) {
         await wd.click(await wd.find('.tool--kbd'));
         await until('the on-screen keyboard', () => wd.exec('return !!document.querySelector(".kb__keys")'), 5000);
@@ -805,10 +844,12 @@ try {
       await launchApp('launch-2');
       if (!wd) throw new Error('no session for the relaunch');
       const back = await until('the chain restored', async () => { const p = await plates(); return p.length === before.length && p.every((x) => x.state === 'seated') && p; }, 15000).catch(() => plates());
-      record('P7.plates', 'the plates return with the same ids, order and lamps', JSON.stringify(back.map((p) => [p.kind, p.id, p.on])) === JSON.stringify(before.map((p) => [p.kind, p.id, p.on])), `${show(before)} ⇒ ${show(back)}`);
+      const seen = (list) => JSON.stringify(list.map((p) => [p.kind, p.id, p.name, p.on, p.state]));
+      record('P7.plates', 'the plates return seated with the same ids, names, order and lamps',
+        back.length === before.length && back.every((p) => p.state === 'seated') && seen(back) === seen(before), `${seen(before)} ⇒ ${seen(back)}`);
       const again = readRecord();
-      record('P7.record-after', 'rig.json (and no rig.dev.json) still holds the units after the relaunch', JSON.stringify(units(again)) === JSON.stringify(want) && !existsSync(paths.devRecord),
-        `rig.json ${JSON.stringify(units(again))}, rig.dev.json ${existsSync(paths.devRecord) ? 'present' : 'absent'}`);
+      record('P7.record-after', 'rig.json after the relaunch is still the whole record the exit left (units, params, the plugin\'s identity), no rig.dev.json',
+        exited !== null && JSON.stringify(again) === JSON.stringify(exited) && !existsSync(paths.devRecord), `rig.json ${JSON.stringify(again)}, rig.dev.json ${existsSync(paths.devRecord) ? 'present' : 'absent'}`);
       const master = await attr('Master volume', 'aria-valuenow');
       record('P7.master', 'the master is still 50 % after the relaunch', master === '50', `aria-valuenow ${master}`);
       // LIVE starts off on every launch (seen on a fresh profile and after a relaunch): pressed as a player would.
@@ -849,6 +890,15 @@ try {
 }
 
 // ── The table and the verdict ───────────────────────────────────────────────────────────────────────────
+// Completeness: every id the mode expects reported, and nothing else but an error (a check that never ran
+// says nothing, so a PASS or a CONTROL HELD that missed one would be a false verdict).
+{
+  const reported = checks.map((c) => c.id);
+  const missing = EXPECTED.filter((id) => !reported.includes(id));
+  const unexpected = checks.filter((c) => !c.error && !EXPECTED.includes(c.id)).map((c) => c.id);
+  record('RUN.complete', `every one of the mode's ${EXPECTED.length} expected checks reported, and no other`, !missing.length && !unexpected.length,
+    `missing ${missing.join(', ') || 'none'}; unexpected ${unexpected.join(', ') || 'none'}`);
+}
 writeFileSync(join(dir, 'results.json'), JSON.stringify(checks, null, 1));
 const families = [...new Set(checks.map((c) => c.family))];
 console.log('\nfamily  verdict  checks');
@@ -865,7 +915,7 @@ if (exitCode === 3) {
 } else if (control) {
   const want = CONTROLS[control];
   if (!errors.length && JSON.stringify([...failed].sort()) === JSON.stringify([...want].sort())) {
-    console.log(`CONTROL HELD: ${control} failed exactly ${want.join(', ')}, with no error; the other ${checks.length - want.length} checks passed.`);
+    console.log(`CONTROL HELD: ${control} failed exactly ${want.join(', ')}, with no error; the other ${checks.length - want.length} checks passed, every expected check reported.`);
     exitCode = 1;
   } else {
     const extra = failed.filter((id) => !want.includes(id)), missing = want.filter((id) => !failed.includes(id));
