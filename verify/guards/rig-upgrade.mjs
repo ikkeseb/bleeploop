@@ -162,6 +162,14 @@ check('a SYNTH-headed slot gets only the OTT pending; the input-fed slot all of 
   assert.deepEqual(kinds(r.slots[1].pending), ['ott']);
 });
 
+check('an off OTT with depth 0.8 in a SYNTH-headed slot: pending holds it bypassed with depth 0.8, not the defaults', () => {
+  const sends = { ...quietSends(), ott: send('ott', false, { ottDepth: 0.8 }) };
+  const r = upgradeRig(snap({ sends, slots: [slot({ savedSource: 'off' }), slot({ savedSource: 'bass' })] }), counter());
+  for (const s of r.slots) {
+    assert.deepEqual(s.pending, [{ id: s.pending[0].id, kind: 'ott', params: { ...DEFAULTS.ott, ottDepth: 0.8 }, bypass: true }]);
+  }
+});
+
 check('no bindings report (null): every send counts as bound, all four migrate bypassed', () => {
   const r = upgradeRig(snap({ slots: [slot({ savedSource: 'off' }), slot({ savedSource: 'off' })], bound: boundKinds(null) }), counter());
   assert.deepEqual(r.slots[0].pending.map((u) => [u.kind, u.bypass]), [['ott', true], ['ring', true], ['echo', true], ['reverb', true]]);

@@ -2185,10 +2185,22 @@ fn upgraded() -> RigRecord {
 fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_applied() {
     let folder = Folder::new("u12");
     let mut upgraded = upgraded();
-    let ott = &mut upgraded.slots[1].pending[0];
-    assert!(matches!(ott.body, UnitBody::Builtin { kind: UnitKind::Ott, params: Some(_) }), "the fixture's slot B pending is its OTT, with its values");
-    ott.bypass = Some(true);
-    let ott = ott.clone();
+    // The record as the page writes an OTT that was off with its depth tuned: bypassed from the start,
+    // its four values stored (the depth moved), never an enabled record flipped after the load.
+    let slot_b_ott = &mut upgraded.slots[1].pending[0];
+    assert!(matches!(slot_b_ott.body, UnitBody::Builtin { kind: UnitKind::Ott, params: Some(_) }), "the fixture's slot B pending is its OTT, with its values");
+    *slot_b_ott = UnitRecord {
+        id: slot_b_ott.id,
+        body: UnitBody::Builtin { kind: UnitKind::Ott, params: Some(vec![
+                (UnitParam::Send(InputSendParam::OttDepth), 0.7),
+                (UnitParam::Send(InputSendParam::OttDownward), 1.0),
+                (UnitParam::Send(InputSendParam::OttTime), 0.5),
+                (UnitParam::Send(InputSendParam::OttUpward), 1.0),
+            ]),
+        },
+        bypass: Some(true),
+    };
+    let ott = slot_b_ott.clone();
     let UnitBody::Plugin(head) = &upgraded.slots[0].units[0].body else { panic!("the fixture's slot A head is a plugin") };
     let amp = PluginRef { format: head.plugin.format.clone(), path: head.plugin.path.clone(), id: head.plugin.id.clone() };
     let gate = Gate::new();

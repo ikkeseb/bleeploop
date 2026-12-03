@@ -111,16 +111,14 @@ pub fn placed(pending: &[UnitRecord], role: Role) -> Vec<UnitRecord> {
     }
 }
 
-/// How far an OTT value may sit from the engine's default and still be it: a stored default reads back
-/// exact (D12), this only forgives a value that once passed through an f32.
-const AT_DEFAULT: f64 = 1e-6;
-
 /// Whether an OTT's params hold one of its four values away from the engine's default
-/// ([`lf_engine::InputSendParam::range`]); one it does not list is at the default.
+/// ([`lf_engine::InputSendParam::range`]); one it does not list is at the default. The comparison is
+/// exact: the defaults are exact in f32 and JSON and a stored default reads back exact (D12), so any
+/// difference, however small, is a setting the owner made.
 fn tuned(params: Option<&Params>) -> bool {
     params.is_some_and(|params| {
         params.iter().any(|&(param, value)| match param {
-            UnitParam::Send(p) if p.send() == InputSend::Ott => (value - p.range().2).abs() > AT_DEFAULT,
+            UnitParam::Send(p) if p.send() == InputSend::Ott => value != p.range().2,
             _ => false,
         })
     })

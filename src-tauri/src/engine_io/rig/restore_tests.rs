@@ -726,6 +726,33 @@ fn scan_effect_activates_as_source_places_by_source() {
     assert!(stored.slots[0].pending.is_empty(), "placed");
 }
 
+/// C7b: behind an instrument plugin head (a source), an OTT that is off but tuned stays in `pending`'s
+/// place: placed, still bypassed, its depth as stored; an untouched off OTT is dropped.
+#[test]
+fn scan_effect_as_source_keeps_a_tuned_off_ott() {
+    let folder = Folder::new("source-tuned");
+    let mut rec = record(vec![amp(1, "keys")], Vec::new());
+    let mut tuned = ott_on(10);
+    tuned.bypass = Some(true);
+    tuned.body = UnitBody::Builtin { kind: UnitKind::Ott, params: Some(vec![(UnitParam::Send(InputSendParam::OttDepth), 0.7)]) };
+    let mut untouched = ott_on(11);
+    untouched.bypass = Some(true);
+    rec.slots[0].pending = vec![tuned.clone(), untouched];
+    folder.write(files(), &rec);
+    let l = Launch::new(&folder, &rec);
+    l.fake.script(1, &[Script::Seat { source: true }]);
+    let t0 = Instant::now();
+    l.open();
+    l.until(t0, "the tuned OTT is in", || l.fake.applied(10));
+    l.turns(t0, 10);
+    assert_eq!(l.fake.adds(), [1, 10], "the untouched off OTT is not added");
+    let stored = RigRecord::read(&folder.bytes(files())).expect("a record");
+    assert_eq!(stored.slots[0].units.iter().map(|u| u.id).collect::<Vec<_>>(), vec![1, 10]);
+    assert_eq!(stored.slots[0].units[1], tuned, "bypassed, depth 0.7 as stored");
+    assert!(stored.slots[0].units[1].bypassed());
+    assert!(stored.slots[0].pending.is_empty(), "placed");
+}
+
 /// C12: with no device nothing is added; with one whose engine has not taken the seed (and then was
 /// rebuilt) neither; a refusal for no engine holds the unit until a device runs again, and it is added
 /// again under its id.

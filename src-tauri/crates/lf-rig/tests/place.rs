@@ -72,6 +72,7 @@ fn a_source_takes_an_ott_that_is_on_or_tuned() {
         r#"{"ottDepth":0.5,"ottTime":0.5,"ottUpward":1,"ottDownward":0.25}"#,
         r#"{"ottTime":0.75}"#,
         r#"{"ottUpward":0}"#,
+        r#"{"ottDepth":0.5000005}"#,
     ] {
         let off = ott(1, tuned, true);
         let kept = placed(&[off.clone(), fx(3, UnitKind::Ring)], Role::Source);
