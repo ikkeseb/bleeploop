@@ -28,7 +28,6 @@ use super::builtins::Builtins;
 use super::chain::{PlateState, PluginRef, UnitSpec};
 use super::mode::{engine, EngineApp};
 use super::plugins::EngineSlot;
-use super::rig::Forgot;
 use super::unit_host::{
     self, Activated, At, Back, BuiltinFactory, HostMint, Op, OpState, Removal, Spec, SubmitError, Unit, UnitHost,
 };
@@ -362,6 +361,16 @@ const _: fn() = || {
     assert_send_sync::<Owner>();
     assert_send_sync::<Chains>();
 };
+
+/// [`Chains::forget_files`]'s answer (the restore's `RestoreHost::forget`, which re-exports it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Forgot {
+    /// No unit held the id: its tone files are gone (or there were none).
+    Deleted,
+    /// A unit holds the id (its files are that unit's, and nothing was deleted), the host is closing,
+    /// or a file could not be deleted and is left: the driver asks again at a later turn.
+    Held,
+}
 
 /// Departing owners awaiting instant drop in `sweep` or final stop/join in `join_all`.
 #[derive(Default)]

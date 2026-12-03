@@ -1445,6 +1445,21 @@ impl Model {
         expired
     }
 
+    /// Restart the reseat clock of every plate that reseats (`reseating_since` set) at `now`, for
+    /// [`Model::expire_reseats`]: the first engine after an interval with none
+    /// (`unit_host::begin_first_engine`, which a JACK host takes after a device fault) gives each owner
+    /// its whole deadline from the engine it can resubmit to, not from the rebuild that left none. A
+    /// plate reseats only after an engine of its own, so where the first engine is the process's first
+    /// (Windows) none does and this changes nothing.
+    pub(crate) fn restamp_reseats(&mut self, now: Instant) {
+        let now = self.now(now);
+        for plate in self.slots.iter_mut().flat_map(|s| s.plates.iter_mut()) {
+            if plate.reseating_since.is_some() {
+                plate.reseating_since = Some(now);
+            }
+        }
+    }
+
     /// Whether a plate of `kind` is reseating ([`GateStatus::Reseating`]): a `Toggle::Units(kind)` waits
     /// in the gate until none is, so it switches every unit of its kind once each is back.
     pub(crate) fn kind_reseating(&self, kind: UnitKind) -> bool {

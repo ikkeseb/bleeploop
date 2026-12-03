@@ -126,15 +126,8 @@ pub(crate) enum SeedTaken {
     Pending,
 }
 
-/// [`RestoreHost::forget`]'s answer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Forgot {
-    /// No unit held the id: its tone files are gone (or there were none).
-    Deleted,
-    /// A unit holds the id (its files are that unit's, and nothing was deleted), the host is closing,
-    /// or a file could not be deleted and is left: the driver asks again at a later turn.
-    Held,
-}
+// `RestoreHost::forget`'s answer: the chain host's (`chain_cmds.rs` `Chains::forget_files`), which owns it.
+pub(crate) use super::super::chain_cmds::Forgot;
 
 /// The driver's own state, the rig thread's: taken by a turn's inputs and its actions, never by close.
 #[derive(Default)]

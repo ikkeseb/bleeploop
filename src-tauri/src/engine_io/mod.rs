@@ -189,6 +189,7 @@ mod chain_tests;
 mod tests;
 mod transition;
 pub(crate) mod unit_host;
+pub(crate) use unit_host::drain;
 pub mod wire;
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::{AcqRel, Acquire, Relaxed, Release}};
@@ -201,7 +202,6 @@ use lf_engine::grid::Frame;
 use lf_engine::scope::ScopeBin;
 use lf_engine::tuner::TunerFrame;
 use lf_engine::{Command, Engine, Event, LaneState, Overview, SlotPort, TimedCommand, UnitMeter, SLOT_COUNT, TRACK_COUNT};
-use rtrb::Consumer;
 use serde::{Deserialize, Serialize};
 
 use crate::audio_output::AudioBackend;
@@ -745,63 +745,6 @@ pub trait RebuildHook: Send + Sync {
     fn resume(&self);
 }
 
-/// Pop the event ring of the engine of generation `gen` into `each`. A lane's `Mix`, a `Transport`, a
-/// `Toggled` and a toggle's `Refused` are projected into `settings`, and `Seat`, `Chain` and
-/// `UnitParam` into `state` (and never passed to `each`): drained under `settings`, then `ends`, then
-/// `state` (the order every taker keeps), so no rebuild's replay lands between the pop and the projection.
-pub(crate) fn drain(
-    settings: &mut settings::Settings,
-    state: &mut unit_host::HostState,
-    events: &mut Consumer<Event>,
-    gen: u64,
-    protocol_errors: &AtomicU64,
-    mut each: impl FnMut(Event),
-) {
-    while let Ok(event) = events.pop() {
-        match event {
-            Event::Mix { frame, lane, mix } => _ = settings.mixed(gen, frame, lane, &mix),
-            Event::Transport { bpm, meter, .. } => _ = settings.transported(gen, bpm, meter),
-            Event::Toggled { toggle, on, .. } => _ = settings.toggled(gen, toggle, on),
-            Event::Refused { reason, .. } => settings.refused(gen, reason),
-            _ if project_unit_event(state, &event, gen, protocol_errors) => continue,
-            _ => {}
-        }
-        each(event);
-    }
-}
-
-/// Project a `Seat`, `Chain` or `UnitParam` of the engine of generation `gen` into `state`'s model
-/// (true), or leave any other event (false).
-fn project_unit_event(state: &mut unit_host::HostState, event: &Event, gen: u64, protocol_errors: &AtomicU64) -> bool {
-    match *event {
-        Event::Seat { slot, unit, op, outcome, .. } => {
-            let unit_host::HostState { table, model, .. } = state;
-            model.on_seat(gen, slot, unit, op, outcome, table, protocol_errors);
-        }
-        Event::Chain { slot, len, seats, .. } => {
-            let n = usize::from(len).min(seats.len());
-            state.model.on_chain(gen, slot, &seats[..n]);
-        }
-        Event::UnitParam { unit, param, value, .. } => state.model.on_unit_param(gen, unit, param, value),
-        _ => return false,
-    }
-    true
-}
-
-/// A rebuild's, before the model advances: project the `Seat`, `Chain` and `UnitParam` events the ring
-/// of generation `gen` holds into the model WITHOUT popping them (the engine no longer owes them; they
-/// are the only copy). The ring stays as full as it was, so the old engine's eviction takes no queued
-/// port message it would not have taken; the swap's own `drain` still pops every one into settings
-/// afterwards, and the model, advanced by then, ignores them.
-pub(crate) fn peek_unit_events(state: &mut unit_host::HostState, events: &mut Consumer<Event>, gen: u64, protocol_errors: &AtomicU64) {
-    let Ok(chunk) = events.read_chunk(events.slots()) else { return };
-    let (head, tail) = chunk.as_slices();
-    for event in head.iter().chain(tail) {
-        project_unit_event(state, event, gen, protocol_errors);
-    }
-    // Dropped uncommitted: the events stay in the ring.
-}
-
 impl Core {
     /// The input meter since the last take (`EngineHost::take_meter`): each slot's pair in one swap.
     pub(crate) fn take_meter(&self) -> ([[f32; 2]; SLOT_COUNT], [bool; SLOT_COUNT]) {
@@ -919,6 +862,25 @@ impl Core {
     pub(crate) fn latch_fault(&self, rt: &mut Rt) {
         rt.faulted = true;
         self.fault.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// While no device runs nothing services the slots' ports: do it here, under the engine lock (a
+    /// chain unit's wait, `unit_host::service_if_idle`). A unit that panics here faults the engine as a
+    /// callback panic does (the owner replaces it); a faulted engine is left to that.
+    pub(crate) fn service_slots_if_idle(&self) {
+        if self.running.load(Acquire) {
+            return;
+        }
+        let mut rt = self.rt.lock().unwrap_or_else(|e| e.into_inner());
+        if self.running.load(Acquire) || rt.faulted {
+            return;
+        }
+        let rt = &mut *rt;
+        let Some(engine) = rt.engine.as_mut() else { return };
+        if catch_unwind(AssertUnwindSafe(|| engine.service_slots_idle())).is_err() {
+            self.counters.panics.fetch_add(1, Relaxed);
+            self.latch_fault(rt);
+        }
     }
 
     /// A plain copy of the counters (`EngineHost::diag`; the owner's glitch watch reads it too).
@@ -1177,35 +1139,11 @@ impl EngineHost {
                         self.core.counters.commands_full.fetch_add(1, Relaxed);
                         return Err("the engine's command ring is full".to_string());
                     }
-                    let (unit, kind) = (command.command.unit(), command.command.kind_toggle());
-                    if unit.is_some() || kind.is_some() {
-                        let deadline = state.gate_deadline;
-                        let expired = state.model.expire_reseats(Instant::now(), deadline);
-                        for exp in expired {
-                            let n = state.gate.drop_id(exp);
-                            if n > 0 {
-                                self.core.gate_dropped.fetch_add(n, Relaxed);
-                            }
-                        }
-                        // The gate keeps one send order (`unit_host::Gate`): a unit command waits behind
-                        // its id's held ones and any held kind toggle; a kind toggle behind anything held
-                        // and every plate of its kind reseating.
-                        let hold = match (unit, kind) {
-                            (Some(id), _) => match state.model.unit_gate_status(id) {
-                                chain::GateStatus::Reseating => true,
-                                chain::GateStatus::Gone => {
-                                    let n = state.gate.drop_id(id);
-                                    self.core.gate_dropped.fetch_add(n + 1, Relaxed);
-                                    mark = Some((self.core.engine_gen.load(Acquire), ends.overview.clone(), ends.pushed));
-                                    continue;
-                                }
-                                chain::GateStatus::Seated => state.gate.has(id) || state.gate.holds_kind_toggle(),
-                            },
-                            (None, Some(kind)) => !state.gate.is_empty() || state.model.kind_reseating(kind),
-                            (None, None) => false,
-                        };
-                        if hold {
-                            state.gate.push(command);
+                    // A unit command or a kind toggle the gate holds or drops (`unit_host::admit`) takes
+                    // no ring slot; the batch's mark still moves past it.
+                    match unit_host::admit(&self.core, &mut state, command) {
+                        unit_host::Admit::Pass => {}
+                        unit_host::Admit::Held | unit_host::Admit::Dropped => {
                             mark = Some((self.core.engine_gen.load(Acquire), ends.overview.clone(), ends.pushed));
                             continue;
                         }
