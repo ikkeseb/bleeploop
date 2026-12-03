@@ -874,6 +874,18 @@ impl Model {
         order.seats_among(&order.plates[..ahead])
     }
 
+    /// Whether an install of `id` that takes no seat it holds or replaces finds `slot` full once every
+    /// queued op has applied ([`SlotModel::projected`], the projection its index is counted on): the
+    /// engine refuses it `Full` (`Rack::judge`: a new seat with `MAX_UNITS` seats). A seat whose
+    /// removal is queued ahead counts as gone, as in the engine: a full chain's leaving seat holds the
+    /// slot's messages until it has gone (`Slot::busy`), and under the bound a new seat fits beside it.
+    /// An install queued ahead that the engine then refuses for another reason is counted: the
+    /// refusal here is then one the engine would not have made (the class no index rule closes).
+    pub(crate) fn full_for_new_seat(&self, slot: usize, id: UnitId) -> bool {
+        let order = self.slots[slot].projected();
+        !order.has_seat(id) && order.seats.len() >= lf_engine::MAX_UNITS
+    }
+
     /// Whether `id` currently has a pending install in `slot`'s queue.
     pub(crate) fn has_pending_install(&self, slot: usize, id: UnitId) -> bool {
         self.slots[slot]
@@ -1359,6 +1371,15 @@ impl Model {
         //    asked, whatever index it was sent with.
         for s in 0..SLOT_COUNT {
             let mut order = self.slots[s].order();
+            // Every unit reseats in the role its plate reads now (set at its activation), not the one
+            // its last applied install seated: a former source whose plate now reads an effect (its
+            // reseat as one cut here, or not pushed yet) names no place, so nothing is put behind it.
+            // The live projection keeps the seated role: the old engine holds it until that reseat
+            // applies.
+            {
+                let sm = &self.slots[s];
+                order.placed.retain(|&id| sm.find(id).is_some_and(|i| sm.plates[i].source));
+            }
             // The units whose install this handoff cut (`Rebuilt`): out of this engine, back at their
             // owners' resubmit.
             let mut cut: BTreeSet<UnitId> = BTreeSet::new();

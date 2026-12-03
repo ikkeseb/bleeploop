@@ -139,7 +139,8 @@ pub enum SubmitError {
     /// behind another seat, or behind a newer source now seated, and came back a source is refused its
     /// place (`SeatRefusal::Placement`, `docs/unit-contract.md` §3). The owner parks, as on
     /// [`Back::Refused`]. On a host that seats no source ([`HostState::seats_sources`]) it is that
-    /// refusal of a source ([`SOURCE_REFUSED`]).
+    /// refusal of a source ([`SOURCE_REFUSED`]). Also the engine's `Full`, answered before the push: an
+    /// install that opens a seat where the queued ops leave the slot full ([`Model::full_for_new_seat`]).
     Refused(SeatRefusal),
     /// A host add's unit (the rig's restore, [`EngineHost::host_unit`]) came out a source while the slot
     /// has one (one the player put in: at its head, or holding the role while its seat is out of this
@@ -1819,6 +1820,14 @@ impl UnitHost {
         } else {
             (state.model.engine_index_for_insert(self.slot, self.id), None)
         };
+        // An install that opens a seat in a slot the queued ops leave full is the engine's `Full`,
+        // answered here, judged on the projection that gave `at`: sent, it would be counted in the index
+        // of every move queued behind it and land that move a seat off once refused. A slot seats a
+        // plugin past `MAX_UNITS` plates while its head is a source (`EngineHost::reserve`): the plugin
+        // may replace it, its kind known only now. The owner fails the add or parks, as on the engine's.
+        if replaces.is_none() && state.model.full_for_new_seat(self.slot, self.id) {
+            return Err((unit, SubmitError::Refused(SeatRefusal::Full)));
+        }
 
         if deadline.is_some_and(|d| Instant::now() >= d) {
             return Err((unit, SubmitError::Late));
