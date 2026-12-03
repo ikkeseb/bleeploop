@@ -2030,10 +2030,13 @@ impl UnitHost {
     }
 
     /// No seat: the plate reads `failed`, and the id is free (unless a removal for it is still pending).
-    /// On a host that seats no source, a source refused before it ever seated ([`SOURCE_REFUSED`]) leaves
-    /// no plate: this install's own plate goes under the lock that frees the id, so a same-id add that
-    /// takes the freed id at once (ids are the page's 32 random bits) never loses its plate to that
-    /// refusal's cleanup, as a removal by id after the add answered would take it.
+    /// On a host that seats no source, the player's add of a source refused before it ever seated
+    /// ([`SOURCE_REFUSED`]) leaves no plate: this install's own plate goes under the lock that frees the
+    /// id, so a same-id add that takes the freed id at once (ids are the page's 32 random bits) never
+    /// loses its plate to that refusal's cleanup, as a removal by id after the add answered would take
+    /// it. A host add's (the rig's restore, `Table::host_adds`) keeps its failed plate: the restore holds
+    /// that unit in the record, and a plate it saw go with none left under its id would read to it as
+    /// the player's removal (`lf_rig::Plan::fate`), which drops the unit from the record.
     pub fn failed(&self, why: String) {
         let mut state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(row) = state.table.row(self.install) else { return };
@@ -2055,7 +2058,8 @@ impl UnitHost {
             row.id_freed = true;
         }
         let own_plate = state.model.find_plate(self.id).is_some_and(|(s, p)| s == self.slot && p.added_by == self.install);
-        if !state.seats_sources && why == SOURCE_REFUSED && own_plate {
+        let host_add = state.table.host_adds.contains(&self.install);
+        if !state.seats_sources && why == SOURCE_REFUSED && own_plate && !host_add {
             state.model.remove_plate(self.slot, self.id);
         } else {
             state.model.mark_failed(self.slot, self.id, why);

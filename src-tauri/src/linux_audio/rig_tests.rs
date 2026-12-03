@@ -1003,8 +1003,8 @@ impl U7 {
 /// comes up a source is loaded and refused at its submit, and held (`AddFail::Seat`), its tone kept and
 /// its load gone from the marker. The close writes all seven at their places; the next launch tries the
 /// source again and holds it again. What the page sees of it: a failed plate reading the refusal, which
-/// stays (a restore add's refusal keeps its plate, as on Windows; the player's add removes it,
-/// `mode::drop_refused_source`), and whose removal by the player drops the unit from the record.
+/// stays (a restore add's refusal keeps its plate, as on Windows; the player's add's refusal removes
+/// it, `UnitHost::failed`), and whose removal by the player drops the unit from the record.
 #[test]
 fn u7_the_restore_seats_only_what_the_jack_chain_seats_and_holds_the_rest_at_its_place() {
     let folder = Folder::new("u7");
@@ -1082,6 +1082,52 @@ fn u7_control_the_unwrapped_host_adds_what_the_wrapper_refuses() {
     };
     assert!(minted, "the SYNTH's add got past the mint: {synth:?}");
     launch.quit();
+}
+
+/// U7 with the source's plate shown while it loads, as a real plugin's load lets the rig see it: the
+/// refusal at its submit keeps that plate, failed, so the restore holds the unit (`AddFail::Seat`) and
+/// the record keeps it at its place with its tone. A refusal that took the plate away would read, to
+/// the restore, as the player's removal of a plate it saw (`lf_rig::Plan::fate`: seen, gone and no
+/// plate under its id), and the record would drop the unit.
+#[test]
+fn u7_a_source_whose_plate_the_restore_saw_while_it_loaded_stays_in_the_record() {
+    let folder = Folder::new("u7-seen");
+    let u7 = U7::new();
+    folder.write(&record(Vec::new(), vec![plugin_unit(6, &u7.effect), plugin_unit(7, &u7.source)]));
+    folder.keep_tone(7, &u7.source, b"the source's tone");
+    let scan = scan_of(vec![found(&u7.effect, Some(true)), found(&u7.source, Some(true))]);
+    let go = Arc::new(AtomicBool::new(false));
+    let (source, gate) = (u7.source.clone(), go.clone());
+    let loader = FakeLoader::new(move |p| {
+        let gate = gate.clone();
+        let hold: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let deadline = Instant::now() + PATIENCE;
+            while !gate.load(SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        FakePluginConfig { source: *p == source, on_load: (*p == source).then_some(hold), ..Default::default() }
+    });
+    let mut launch = Launch::running(&folder, scan, loader);
+    launch.rig.open(&launch.host);
+    launch.run_until("the source's plate shows while it loads", |l| l.applied(1) == [6] && l.plate(7).is_some());
+    for _ in 0..TURNS {
+        launch.step();
+    }
+    go.store(true, SeqCst);
+    launch.run_until("the source's add answers and the restore ends", |l| {
+        let answered = lock(&l.host.core.state).model.find_plate(7).is_none_or(|(_, p)| p.state == super::chain::PlateState::Failed);
+        answered && !folder.marker_file()
+    });
+    for _ in 0..TURNS {
+        launch.step();
+    }
+    assert_eq!(folder.ids(1), [6, 7], "the record keeps the source at its place");
+    let source = lock(&launch.host.core.state).model.find_plate(7).map(|(_, p)| (p.state, p.error.clone()));
+    assert_eq!(source, Some((super::chain::PlateState::Failed, Some(SOURCE_REFUSED.to_string()))), "its failed plate reads the refusal");
+    launch.quit();
+    assert_eq!(folder.ids(1), [6, 7], "the close writes it");
+    assert!(folder.tone_files(7), "and keeps its tone");
 }
 
 // ── U8: a plugin missing from the scan ──────────────────────────────────────────────────────────────

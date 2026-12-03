@@ -11,7 +11,9 @@
 //!   and logs it once (`lf_rig::Restore`). A plugin the scan tags an effect that activates as a source
 //!   is refused at its first submit (`unit_host::HostState::effects_only`); its add answers
 //!   `AddFail::Seat`, which the restore holds the same way (the unit owner's class for a seat refused
-//!   before the unit ever seated, `host/unit_owner.rs`), so the wrapper passes it on as it is.
+//!   before the unit ever seated, `host/unit_owner.rs`), so the wrapper passes it on as it is. Its
+//!   failed plate stays (`UnitHost::failed` removes only the player's add's): gone, it would read to the
+//!   restore as the player's removal and drop the unit from the record.
 //! - Everything else (the seed and its barrier, the device, the latch, the forget, what the writer
 //!   reads) is the shared host's.
 
