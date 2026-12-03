@@ -103,43 +103,60 @@ pub(crate) fn plugin_slots(app: &tauri::AppHandle) -> Result<Arc<plugins::Slots>
     Ok(state.plugins.clone())
 }
 
-/// The exit: [`exit_in_order`] on a worker of its own, waited for at most `SHUTDOWN_WAIT` (the Windows
-/// app's bound, `engine_io/mode.rs`): a plugin stuck in its release is left to the process exit, its
-/// unit still in the engine. Then the device closes.
+/// The exit: [`exit_in_order`], the device's close included, on a worker of its own, waited for at most
+/// `SHUTDOWN_WAIT` (the Windows app's bound, `engine_io/mode.rs`; [`exit_bounded`]): a plugin stuck in
+/// its release, or in its process callback while `jack_client_close` waits for that callback under
+/// `device_op`, is left to the process exit, its unit still in the engine.
 pub(crate) fn shutdown(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<App>() else { return };
-    state.host.core.exiting.store(true, Release);
     let host = state.host.clone();
     let feed = state.feed.clone();
     let plugins = state.plugins.clone();
     let chain = mode::engine().ok().filter(|_| host.core.chain);
-    let (done, waited) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new().name("lf-engine-shutdown".into()).spawn(move || {
+    exit_bounded(&state.host, mode::SHUTDOWN_WAIT, move || {
         exit_in_order(&host, chain.map(|app| (&*app.rig, &*app.chains)), || feed.stop(), || {
             plugins.save_tones_on_exit();
             plugins.unload_all();
         });
+    });
+}
+
+/// [`shutdown`] less what needs the `AppHandle`: mark `host` exiting, run `exit` on a worker of its own
+/// and wait for it at most `bound`; true when it finished in time. Past the bound this returns at once
+/// and touches nothing the worker may hold (`device_op` above all, which the worker's device close holds
+/// while JACK joins a stuck callback): the process exits around it.
+fn exit_bounded(host: &EngineHost, bound: std::time::Duration, exit: impl FnOnce() + Send + 'static) -> bool {
+    host.core.exiting.store(true, Release);
+    let (done, waited) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("lf-engine-shutdown".into()).spawn(move || {
+        exit();
         let _ = done.send(());
     });
-    match spawned.map(|_| waited.recv_timeout(mode::SHUTDOWN_WAIT)) {
-        Ok(Ok(())) => {}
-        Ok(Err(_)) => log::error!("[plugin_host] the engine did not shut down within {} s; exiting anyway", mode::SHUTDOWN_WAIT.as_secs()),
-        Err(e) => log::error!("[plugin_host] could not start the engine's shutdown: {e}"),
+    match spawned.map(|_| waited.recv_timeout(bound)) {
+        Ok(Ok(())) => true,
+        Ok(Err(_)) => {
+            log::error!("[plugin_host] the engine did not shut down within {} s; exiting anyway", bound.as_secs());
+            false
+        }
+        Err(e) => {
+            log::error!("[plugin_host] could not start the engine's shutdown: {e}");
+            false
+        }
     }
-    state.host.close();
 }
 
 /// The exit's steps in their order, on the caller's thread (`shutdown`'s worker; a test drives it as it
 /// stands). In the test chain profile (`chain`: its rig and chain host) the rig's close comes first
-/// (`rig::Rig::close`, D7): it waits for two feed passes, so an edit the engine applied and its event
-/// ring still holds reaches the model before the copy it writes (the feed stopped first, it waits
-/// `chain::STASH_AFTER` and writes a model those events never reached), and it reads every unit before
-/// one leaves (after `unload_all` it writes an empty record). Then the feed stops (`stop_feed`), then
-/// the units go while the device plays: the chain's (a held op stops waiting: `set_closing`), the
-/// legacy slots' (`legacy`: each tone kept, then the unload), then, in the chain profile, the close,
-/// the engine a close kept evicted (a unit whose removal was held goes back to its owner before the
-/// owners are joined; `run` is not held here, R5), and the owners joined. One worker under one bound:
-/// the unload never starts while a close that ran out of time may still read the model.
+/// (`rig::Rig::close`, D7): it waits until the feed brought in what the engine applied before it began,
+/// so an edit the engine applied and its event ring still holds (or owes a full ring) reaches the model
+/// before the copy it writes (the feed stopped first, it waits `chain::STASH_AFTER` and writes a model
+/// those events never reached), and it reads every unit before one leaves (after `unload_all` it writes
+/// an empty record). Then the feed stops (`stop_feed`), then the units go while the device plays: the
+/// chain's (a held op stops waiting: `set_closing`), the legacy slots' (`legacy`: each tone kept, then
+/// the unload); then the device closes, and in the chain profile the engine that close kept is evicted
+/// (a unit whose removal was held goes back to its owner before the owners are joined; `run` is not
+/// held here, R5), and the owners joined. One worker under one bound: the unload never starts while a
+/// close that ran out of time may still read the model, and no step waits on one the bound gave up on.
 fn exit_in_order(host: &EngineHost, chain: Option<(&rig::Rig, &chain_cmds::Chains)>, stop_feed: impl FnOnce(), legacy: impl FnOnce()) {
     if let Some((rig, _)) = chain {
         rig.close(host);
@@ -150,8 +167,8 @@ fn exit_in_order(host: &EngineHost, chain: Option<(&rig::Rig, &chain_cmds::Chain
         chains.unload_all(host);
     }
     legacy();
+    host.close();
     if let Some((_, chains)) = chain {
-        host.close();
         host.core.retire_idle();
         chains.join_all();
     }
@@ -202,7 +219,8 @@ pub(crate) struct Core {
     chain_protocol_errors: AtomicU64,
     gate_dropped: AtomicU64,
     /// The feed's completed drains (`EngineHost::drain_feed_taps`), each bumped under `settings` at its
-    /// end, in both profiles: the rig's close waits for two (`rig_seam.rs` `EngineHost::feed_passes`).
+    /// end, in both profiles: the rig's close waits for its passes (`rig_seam.rs` `EngineHost::feed_passes`,
+    /// `rig/writer.rs` `wait_published`).
     feed_passes: AtomicU64,
     counters: Counters,
     /// Test-only: a device counts as running (`EngineHost::device`) while an engine exists, as no unit

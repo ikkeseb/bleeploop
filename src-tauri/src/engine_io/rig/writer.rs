@@ -22,18 +22,16 @@ use super::super::chain::STASH_AFTER;
 use super::super::mode::SHUTDOWN_WAIT;
 use super::super::EngineHost;
 
-/// How many completed feed passes close waits for: two, so an event the engine held back for a full
-/// event ring is taken too. The first pass frees the ring; the engine publishes what it held back at
-/// its next callback (`publish_if_idle` at the feed's next tick when no device runs), and the second
-/// pass takes it. A device block longer than a feed frame can leave it to a later pass, past what close
-/// waits for.
-const FEED_PASSES: u64 = 2;
-
-/// How long close waits for its feed passes, from before its first read of the count: the time after
-/// which the model already calls the feed stopped and drains the ring itself (`chain::STASH_AFTER`).
-/// The feed drains every frame (~17 ms), so a running feed answers within two or three frames; a feed
-/// that is held or gone costs this once, at exit, and the close goes on with the model as it is.
+/// How long close waits for each feed pass it needs, from before its first read of the count: the time
+/// after which the model already calls the feed stopped and drains the ring itself (`chain::STASH_AFTER`).
+/// The feed drains every frame (~17 ms), so a running feed answers within two frames; a feed that is
+/// held or gone costs this once, at exit, and the close goes on with the model as it is.
 const FEED_PASS_WAIT: Duration = STASH_AFTER;
+
+/// How long close waits for the device's next two blocks: two of the longest a device runs (a JACK
+/// period of 8192 frames at 44.1 kHz, 186 ms) fit in it. A device that renders none in it (one stalled)
+/// costs this once, at exit.
+const BLOCKS_WAIT: Duration = Duration::from_millis(500);
 
 /// What the rig reads of the chain model and the settings (D2, D3), and close's wait for the feed. The
 /// app's [`EngineHost`] is one; the restore's host (`restore::RestoreHost`) is one too, so a test's
@@ -43,7 +41,8 @@ pub(crate) trait RigModel {
     fn gains(&self) -> Volumes;
     /// A fresh copy of the chains ([`lf_rig::RigView`]), taken under `state` and released.
     fn view(&self) -> RigView;
-    /// Close's wait, bounded, for the feed to bring what the engine applied into the model (D7).
+    /// Close's wait, bounded, for the feed to bring what the engine applied before it began into the
+    /// model (D7).
     fn wait_feed(&self) {}
 }
 
@@ -57,7 +56,7 @@ impl RigModel for EngineHost {
     }
 
     fn wait_feed(&self) {
-        wait_feed_passes(self);
+        wait_published(self);
     }
 }
 
@@ -155,9 +154,10 @@ impl Rig {
     /// 2. under `disk`, whether there is a record to write: the store's status and record, not
     ///    `inner`'s copy (an import or a first open may have committed and not yet published it), which
     ///    is final now (every commit but this one checks `closing` under `disk`);
-    /// 3. wait, bounded ([`FEED_PASS_WAIT`]), for [`FEED_PASSES`] completed feed passes, so an install
-    ///    or a parameter the engine applied and the event ring still holds (or the engine held back for a
-    ///    full ring) is in the model; the feed thread drains, never this one;
+    /// 3. wait, bounded ([`wait_published`]), until the feed brought in what the engine applied before
+    ///    this step: an install or a parameter the event ring still holds, or one the engine owes a full
+    ///    ring (a pass frees it, a block after that offers it, a pass after that takes it); the feed
+    ///    thread drains, never this one;
     /// 4. a fresh copy (the slot gains, then the chains), the store's record published to `inner`, the
     ///    plan judged at the full view, then projected with a `Leaving` plate dropped (the shutdown
     ///    retires its tone). No tick changes the plan after step 1, so close's view is the last one
@@ -298,17 +298,63 @@ pub(super) fn clear_marker(store: &mut Store<FileDisk>) -> Cleared {
     marker::clear(|| store.borrow_mut().remove_marker(), |bytes| store.borrow_mut().write_marker(bytes))
 }
 
-/// Wait until the feed completes [`FEED_PASSES`] passes that began after this call, [`FEED_PASS_WAIT`]
-/// at most, its deadline taken before the count's first read (which waits for `settings`). The count is
-/// read under `settings`, and polled lock-free after it.
-fn wait_feed_passes(host: &EngineHost) {
+/// Close's wait (D7) until the model holds what the engine applied before this call, each step bounded:
+/// 1. a feed pass that began after this call: it takes what the engine published, and frees the event
+///    ring;
+/// 2. while a device runs, two new stamps of its block clock (`EngineHost::feed_anchor`, one callback at
+///    a time): a whole block began after that pass, and its first offer put in the ring what the engine
+///    owed a full one (the slots' replies go first, `lf_engine::Engine::process_inputs`). A device block
+///    can outlast several feed frames (a 4096-frame JACK period at 48 kHz is 85 ms), so passes alone do
+///    not cover it. With no device the feed's next tick asks the idle engine for it (`publish_if_idle`,
+///    ahead of its drain);
+/// 3. a feed pass that began after that, which takes it.
+///
+/// A step that runs out of time ends the wait (a feed that is gone answers no pass); the close then takes
+/// the chains as the model holds them.
+fn wait_published(host: &EngineHost) {
+    if wait_pass(host) {
+        wait_blocks(host);
+        wait_pass(host);
+    }
+}
+
+/// Wait until the feed completes a pass that began after this call, [`FEED_PASS_WAIT`] at most, its
+/// deadline taken before the count's first read (which waits for `settings`). The count is read under
+/// `settings`, and polled lock-free after it. False when none came in time.
+fn wait_pass(host: &EngineHost) -> bool {
     let deadline = Instant::now() + FEED_PASS_WAIT;
     let since = host.feed_passes();
-    while host.core.feed_passes.load(Acquire).wrapping_sub(since) < FEED_PASSES {
+    while host.core.feed_passes.load(Acquire) == since {
         if Instant::now() >= deadline {
-            log::info!("[rig] no {FEED_PASSES} feed passes within {} ms; the close takes the chains as the model holds them", FEED_PASS_WAIT.as_millis());
-            return;
+            log::info!("[rig] no feed pass within {} ms; the close takes the chains as the model holds them", FEED_PASS_WAIT.as_millis());
+            return false;
         }
         std::thread::sleep(Duration::from_millis(2));
+    }
+    true
+}
+
+/// Wait until the running device's block clock shows two new stamps, [`BLOCKS_WAIT`] at most: a block
+/// that began after this call has ended (a stamp is a callback's entry on JACK, its end on the Windows
+/// test device: two new ones cover both). At once with no device running, or once it stops.
+fn wait_blocks(host: &EngineHost) {
+    let deadline = Instant::now() + BLOCKS_WAIT;
+    let stamp = || host.feed_anchor().map(|(frame, ..)| frame);
+    let Some(mut last) = stamp() else { return };
+    let mut moved = 0;
+    while moved < 2 {
+        if Instant::now() >= deadline {
+            log::info!("[rig] the device rendered no two blocks within {} ms; the close goes on", BLOCKS_WAIT.as_millis());
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        match stamp() {
+            None => return,
+            Some(frame) if frame != last => {
+                last = frame;
+                moved += 1;
+            }
+            Some(_) => {}
+        }
     }
 }

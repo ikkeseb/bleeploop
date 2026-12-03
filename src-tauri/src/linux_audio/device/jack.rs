@@ -148,7 +148,9 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        // The owning Device drops this before freeing its callback pointers.
+        // The owning Device drops this before freeing its callback pointers. The close waits for a
+        // process callback in progress, so a plugin stuck in one holds it (and the caller's `device_op`):
+        // the exit closes the device on its bounded worker (`linux_audio::exit_bounded`).
         unsafe {
             jack_client_close(self.raw());
         }

@@ -496,6 +496,34 @@ fn c8_ott_on_placement_order() {
     assert!(rig.disposition(3).is_none() && rig.m.plan().pending[0].is_empty());
 }
 
+/// A SYNTH head's role is by kind, but its slot is placed only once its add answered: a head the host
+/// seats places its slot's `pending` (a source takes an OTT that is on, and drops one that is off), and
+/// a head the host holds (the JACK chain refuses a SYNTH) keeps `pending` whole for a later launch, an
+/// off, edited OTT too (unit contract §6).
+#[test]
+fn c8_synth_head_places_once_seated_and_keeps_pending_when_held() {
+    let depth = lf_engine::UnitParam::Send(lf_engine::InputSendParam::OttDepth);
+    let ott = UnitRecord { id: 2, body: UnitBody::Builtin { kind: UnitKind::Ott, params: Some(vec![(depth, 0.9)]) }, bypass: Some(true) };
+    let rec = record(slot(vec![fx(1, UnitKind::Synth)], vec![ott.clone()]), slot(vec![], vec![]));
+
+    let mut rig = Rig::new().answer(1, &[Ans::Host(Retry::Launch)]);
+    rig.open(rec.clone(), MarkerRead::None);
+    assert!(rig.held(1));
+    assert_eq!(rig.adds(), [1]);
+    assert_eq!(rig.m.plan().pending[0], [ott], "the held head keeps its slot's pending, the off, edited OTT in it");
+    assert_eq!(rig.m.plan().units[0].iter().map(|u| u.id).collect::<Vec<_>>(), [1]);
+    assert!(rig.disposition(2).is_none());
+    assert!(rig.done());
+
+    let mut rig = Rig::new();
+    rig.open(rec, MarkerRead::None);
+    assert!(rig.pos_add(1) < rig.pos(|a| *a == Action::Commit).expect("the placement"), "the head's add answers before its slot is placed");
+    assert_eq!(rig.adds(), [1], "a source drops an OTT that is off");
+    assert!(rig.m.plan().pending[0].is_empty());
+    assert_eq!(rig.m.plan().units[0].iter().map(|u| u.id).collect::<Vec<_>>(), [1]);
+    assert!(rig.done());
+}
+
 #[test]
 fn c9_off_slot_places_with_no_head() {
     let mut rig = Rig::new();

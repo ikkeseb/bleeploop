@@ -651,7 +651,7 @@ fn applied_edit_in_the_ring(folder: &Folder) -> Launch {
 }
 
 /// U4: the exit keeps both the units and an edit the engine applied that the event ring still holds:
-/// the rig's close waits for two feed passes while the feed runs, before the feed stops and before any
+/// the rig's close waits for the feed's passes while the feed runs, before the feed stops and before any
 /// unit leaves (`exit_in_order`). The two orders it rules out are the controls below.
 #[test]
 fn u4_exit_keeps_the_units_and_an_applied_edit_still_in_the_ring() {
@@ -1339,12 +1339,18 @@ fn upgraded() -> RigRecord {
 /// U12: `rig_import` of the upgrade's text. `absent`, then a stale page's import refused (nothing
 /// stored), then the current page's stored (`present`, the record's levels). Slot A's `pending` is
 /// placed only once its plugin head applied (its load held until then): the JACK chain seats the RING MOD
-/// and the ECHO, and holds the OTT and the REVERB at their places; slot B's SYNTH head and the OTT its
-/// role placed are held. A second import stores nothing.
+/// and the ECHO, and holds the OTT and the REVERB at their places. Slot B's SYNTH head is held (the JACK
+/// chain seats none), so its slot's `pending` stays whole for a later launch: its OTT, switched off here
+/// (the fixture's is on, its depth edited), which a source's placement would have dropped (unit contract
+/// §6). A second import stores nothing.
 #[test]
 fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_applied() {
     let folder = Folder::new("u12");
-    let upgraded = upgraded();
+    let mut upgraded = upgraded();
+    let ott = &mut upgraded.slots[1].pending[0];
+    assert!(matches!(ott.body, UnitBody::Builtin { kind: UnitKind::Ott, params: Some(_) }), "the fixture's slot B pending is its OTT, with its values");
+    ott.bypass = Some(true);
+    let ott = ott.clone();
     let UnitBody::Plugin(head) = &upgraded.slots[0].units[0].body else { panic!("the fixture's slot A head is a plugin") };
     let amp = PluginRef { format: head.plugin.format.clone(), path: head.plugin.path.clone(), id: head.plugin.id.clone() };
     let gate = Gate::new();
@@ -1369,10 +1375,8 @@ fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_a
     let stored = folder.read();
     assert_eq!(folder.ids(0), [1, 2, 3, 4, 5], "placed at the chain's end, the OTT and REVERB held at their places");
     assert!(stored.slots[0].pending.is_empty());
-    // A built-in head gives its slot's role by kind at once (`place::head_role`), so slot B's placement
-    // runs before the SYNTH's add is refused: its active OTT moves to the units, and both are held.
-    assert_eq!(folder.ids(1), [6, 7], "the SYNTH head and its placed OTT, held at their places");
-    assert!(stored.slots[1].pending.is_empty());
+    assert_eq!(folder.ids(1), [6], "the SYNTH head, held at its place");
+    assert_eq!(stored.slots[1].pending, [ott.clone()], "its slot's pending kept whole: the off, edited OTT");
     assert!(launch.plates(1).is_empty(), "nothing built in slot B");
     assert_eq!(launch.plate(3).map(|p| p.bypass), Some(true), "the RING MOD as the upgrade wrote it");
     assert_eq!(launch.model_param(4, ECHO_LEVEL), Some(0.5));
@@ -1386,5 +1390,6 @@ fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_a
     launch.run_until("the restore ends", |_| !folder.marker_file());
     launch.quit();
     assert_eq!(folder.ids(0), [1, 2, 3, 4, 5]);
-    assert_eq!(folder.ids(1), [6, 7]);
+    assert_eq!(folder.ids(1), [6]);
+    assert_eq!(folder.read().slots[1].pending, [ott], "kept by the close too");
 }

@@ -87,3 +87,17 @@ fn a_held_builtin_head_keeps_pending() {
     let d = BTreeMap::from([(1, Disposition::Held { why: String::new(), token: None })]);
     assert_eq!(head_role(&[fx(1, UnitKind::Synth), fx(2, UnitKind::Echo)], &d, &[]), HeadRole::Keep);
 }
+
+/// A SYNTH head is a source once its add answered (seated or matched); until then it waits, as a host
+/// may still hold it. A built-in effect head is known at once, whatever its add's state.
+#[test]
+fn a_synth_head_waits_for_its_add_and_an_effect_head_does_not() {
+    let synth = [fx(1, UnitKind::Synth)];
+    for waiting in [Disposition::Queued, Disposition::Issued { token: None }, Disposition::Issued { token: Some(7) }] {
+        assert_eq!(head_role(&synth, &BTreeMap::from([(1, waiting.clone())]), &[]), HeadRole::Wait, "{waiting:?}");
+    }
+    for answered in [Disposition::Restored { token: 7 }, Disposition::Matched { token: 7 }] {
+        assert_eq!(head_role(&synth, &BTreeMap::from([(1, answered.clone())]), &[]), HeadRole::Known(Role::Source), "{answered:?}");
+    }
+    assert_eq!(head_role(&[fx(1, UnitKind::Reverb)], &BTreeMap::from([(1, Disposition::Queued)]), &[]), HeadRole::Known(Role::Input));
+}

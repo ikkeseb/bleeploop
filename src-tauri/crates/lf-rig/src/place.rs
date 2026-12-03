@@ -3,8 +3,11 @@
 //! the plan and the model's view; the restore machine ([`crate::restore`]) acts on the answers.
 //!
 //! - **The role** of a slot comes from its head, the first unit the record still keeps: a built-in by
-//!   kind at once (SYNTH plays notes, the rest are input-fed), a plugin from its **applied** plate's
-//!   `source` (a plugin's activation says what it is; the scan does not). A head still to add, loading
+//!   kind (SYNTH plays notes, the rest are input-fed), a plugin from its **applied** plate's `source` (a
+//!   plugin's activation says what it is; the scan does not). A built-in effect head is known at once
+//!   (an input-fed chain takes all of `pending`, so a head held later loses nothing of it); a SYNTH head
+//!   once its add answered, seated or matched (a source drops what it does not take, and a host that
+//!   holds the head, as the JACK chain does, must leave `pending` whole). A head still to add, loading
 //!   or `Waiting` waits and is read again at the next view; one `Forgotten`, yielded or removed lets the
 //!   next unit decide; one `Held` (a built-in too) keeps `pending` for the next launch. A slot with no
 //!   record unit reads the first plate the player put in, and an empty chain is input-fed.
@@ -42,8 +45,8 @@ pub enum Role {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HeadRole {
     Known(Role),
-    /// The head's plate has not applied yet (still to add, loading, `Waiting`, `Leaving`): read again
-    /// at the next view.
+    /// The head's plate has not applied yet (still to add, loading, `Waiting`, `Leaving`), or a SYNTH
+    /// head's add has not answered: read again at the next view.
     Wait,
     /// The head is `Held`: `pending` stays for the next launch.
     Keep,
@@ -60,6 +63,9 @@ pub fn head_role(units: &[UnitRecord], dispositions: &BTreeMap<UnitId, Dispositi
     match (dispositions.get(&head.id), &head.body) {
         // A held head keeps `pending` for the next launch, a built-in as much as a plugin.
         (Some(Disposition::Held { .. }), _) => HeadRole::Keep,
+        // A SYNTH waits for its add's answer: a source drops what it does not take, so a host that then
+        // holds the head (the JACK chain seats no SYNTH) would have lost it.
+        (Some(Disposition::Queued | Disposition::Issued { .. }), UnitBody::Builtin { kind: UnitKind::Synth, .. }) => HeadRole::Wait,
         (_, UnitBody::Builtin { kind, .. }) => HeadRole::Known(builtin_role(*kind)),
         (Some(Disposition::Restored { token } | Disposition::Matched { token }), UnitBody::Plugin(_)) => {
             plates.iter().find(|p| p.added_by == *token).map_or(HeadRole::Wait, plate_role)
