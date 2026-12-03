@@ -10,6 +10,10 @@
 //!   stores nothing); its commit is the import's durability. A replaced page's import is refused with
 //!   [`IMPORT_STALE`]; a failed commit is an `Err` with the reason, and nothing is restored.
 //! - `rig_seen(id)`: the page showed the notice [`NoticeId`] `id`; it clears it. Answers nothing.
+//!
+//! And one event to every page, `rig:notice`, carrying a [`Notice`] as the answers do, once per notice as
+//! the restore raises it (`src-tauri/src/engine_io/rig/mod.rs`, the notice): one raised after the open
+//! answered reaches the open page so.
 
 use serde::{Deserialize, Serialize};
 
@@ -46,7 +50,7 @@ pub enum RigStatus {
 }
 
 /// A notice the page shows once and confirms (D6, D13). Every open answers it until `rig_seen(id)`,
-/// so a reply lost to a reload is shown by the next page.
+/// so a reply lost to a reload is shown by the next page; `rig:notice` carries it too (the module doc).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Notice {

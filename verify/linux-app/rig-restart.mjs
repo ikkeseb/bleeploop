@@ -570,31 +570,28 @@ async function main() {
   const marker = readJson(markerFile);
   record(L6[0], json(marker?.units) === json([ids.G]), json(marker));
 
-  // 7. The next start, the knob still at abort: G is forgotten, the notice on the next page.
+  // 7. The next start, the knob still at abort: G is forgotten after the first page's open answered, and the
+  // notice reaches that page as native raises it (`rig:notice`); seen, a reload shows none.
   if (control === '--drop-marker') {
     console.log('Negative control: the crash marker deleted before launch 7');
     await rm(markerFile, { force: true });
   }
-  const L7 = ['L7 the app lives through the restore', 'L7 G is forgotten: the chain is [Q, ECHO]', 'L7 the first page shows no rig notice',
-    'L7 a reload shows the notice naming LF Test Gain', 'L7 a reload after rig_seen shows none', 'L7 the crash marker is gone',
+  const L7 = ['L7 the app lives through the restore', 'L7 G is forgotten: the chain is [Q, ECHO]', 'L7 the first page shows the notice naming LF Test Gain once',
+    'L7 a reload after rig_seen shows none', 'L7 the crash marker is gone',
     "L7 the record and the tones lose G", 'L7 [Q, ECHO] is heard'];
   await launch(7, { extra: { ...chain, BLEEPLOOP_TEST_GAIN_FAULT: 'abort' }, declared: L7, steps: [
-    settle(2), markerGone(L7[5]), snap('forgotten', async (s) => {
+    settle(2), markerGone(L7[4]), snap('forgotten', async (s) => {
       record(L7[0], true, 'settled');
       record(L7[1], json(units(s)) === json([[ids.Q, 'plugin'], [ids.E, 'echo']]) && seatedAll(s), json(units(s)));
-      record(L7[2], !toastsWith(s, NOTICE).length, json(s.toasts));
+      const shown = toastsWith(s, NOTICE);
+      record(L7[2], shown.length === 1 && shown[0].count === 1 && shown[0].detail?.includes('LF Test Gain'), json(s.toasts));
       const t = await tones();
-      record(L7[6], json(recordA()) === json([[ids.Q, 'plugin'], [ids.E, 'echo']]) && unitTone(ids.G) === null, `${json(recordA())}; ${t.join(', ')}`);
+      record(L7[5], json(recordA()) === json([[ids.Q, 'plugin'], [ids.E, 'echo']]) && unitTone(ids.G) === null, `${json(recordA())}; ${t.join(', ')}`);
     }),
     { do: 'live' },
-    sound(L7[7], HEARD.qEcho),
+    sound(L7[6], HEARD.qEcho),
     { do: 'reload' },
-    settle(2), snap('notice', (s) => {
-      const shown = toastsWith(s, NOTICE);
-      record(L7[3], shown.length === 1 && shown[0].detail?.includes('LF Test Gain'), json(s.toasts));
-    }),
-    { do: 'reload' },
-    settle(2), snap('seen', (s) => record(L7[4], !toastsWith(s, NOTICE).length, json(s.toasts))),
+    settle(2), snap('seen', (s) => record(L7[3], !toastsWith(s, NOTICE).length, json(s.toasts))),
     exit,
   ] });
   if (LAST === 7) return;

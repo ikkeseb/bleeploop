@@ -25,7 +25,7 @@ import type {
   ToneImport,
   UpdateProgress,
 } from './host';
-import { decodeRigAnswer, FULL_CHAIN_CAPS, offersBuiltin } from './host';
+import { decodeRigAnswer, FULL_CHAIN_CAPS, offersBuiltin, rigNoticeReader } from './host';
 import { decodeDeviceStatus, decodeFeedFrame, isUnitCommand, type PluginRef, type UnitId } from './engine-wire';
 import { decodeDropped, decodeEpoch, decodeImportReport, decodeMidiEvent } from './midi-wire';
 // notify.ts is a ROOT-level module (src/notify.ts), not an app layer, so importing it from a platform/
@@ -570,10 +570,13 @@ const tauriChainHost: ChainHost = chainNative
 
 const NO_RIG = 'The native rig record is off (enable lf.chainNative in DEV, or BLEEPLOOP_TEST_CHAIN=1 on JACK).';
 
+/** The event native tells every page a restore notice with (`src-tauri/src/engine_io/rig/host.rs` `RIG_NOTICE`). */
+const RIG_NOTICE = 'rig:notice';
+
 /**
- * Chain mode's rig record over Tauri IPC (`rig_open`, `rig_import`, `rig_seen`), on Windows and on the JACK
- * chain profile alike. The import carries this document's epoch (`host_init`), so a replaced page's import is
- * refused (`'stale'`).
+ * Chain mode's rig record over Tauri IPC (`rig_open`, `rig_import`, `rig_seen`, the `rig:notice` event), on
+ * Windows and on the JACK chain profile alike. The import carries this document's epoch (`host_init`), so a
+ * replaced page's import is refused (`'stale'`). `onNotice` resolves once `listen()` registered the listener.
  */
 const tauriRig: RigHost = chainNative
   ? {
@@ -587,12 +590,17 @@ const tauriRig: RigHost = chainNative
       async seen(id) {
         await invoke('rig_seen', { id });
       },
+      onNotice(cb) {
+        const read = rigNoticeReader(cb);
+        return listen<unknown>(RIG_NOTICE, (e) => read(e.payload));
+      },
     }
   : {
       available: false,
       open: () => Promise.reject(new Error(NO_RIG)),
       import: () => Promise.reject(new Error(NO_RIG)),
       seen: () => Promise.reject(new Error(NO_RIG)),
+      onNotice: () => Promise.reject(new Error(NO_RIG)),
     };
 
 /**

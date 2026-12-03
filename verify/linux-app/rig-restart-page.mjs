@@ -28,10 +28,11 @@ async function post(data) {
 }
 const log = (message) => post({ phase: 'log', message });
 
-/** Every toast this page showed, kept past its auto-dismiss. */
+/** Every toast this page showed, kept past its auto-dismiss, with its repeat count (a repeat of the same message
+ * counts on the one toast). */
 const seen = new Map();
 setInterval(() => {
-  for (const t of toasts()) seen.set(t.id, { kind: t.kind, message: t.message, detail: t.detail });
+  for (const t of toasts()) seen.set(t.id, { kind: t.kind, message: t.message, detail: t.detail, count: t.count });
 }, 50);
 
 const device = () => until('JACK with the fixture source and sink', () => {

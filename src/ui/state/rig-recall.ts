@@ -17,11 +17,13 @@
  *   restore and the crash marker are the native host's (`engine_io/rig/`, its rules `src-tauri/crates/lf-rig`),
  *   on Windows (`lf.chainNative`) and on the JACK chain test (`BLEEPLOOP_TEST_CHAIN=1`) alike.
  *   The page hands over the legacy keys' upgrade once (`openRig`, `importRig`; the record's shape and the
- *   upgrade: `rig-record.ts`) and never reads or writes a chain record itself. With no native record
+ *   upgrade: `rig-record.ts`) and never reads or writes a chain record itself. What the restore forgot or held
+ *   back reaches the page in an answer or, raised after the open answered, as native's `rig:notice` event, which
+ *   the page listens for before it opens; it shows each page once (`tellNotice`). With no native record
  *   (`platform.rig.available` off), the browser fake without `__lfRigFake` keeps no rig.
  */
 import { createSignal } from 'solid-js';
-import { NATIVE_WAIT_MS, platform, TimedOut, within, type PluginDescriptor, type RigAnswer, type UnitId } from '../../platform';
+import { NATIVE_WAIT_MS, platform, TimedOut, within, type PluginDescriptor, type RigAnswer, type RigNotice, type UnitId } from '../../platform';
 import { notifyError } from '../../notify';
 import { samePluginDescriptor } from './plugin-descriptor';
 import { isPluginFormat } from './plugin-format';
@@ -272,10 +274,10 @@ const IMPORT_WAIT_MS = 5000;
 /** Whether this page showed a rig notice: one toast per page (a reload's page shows it again until `seen`). */
 let noticeShown = false;
 
-/** Tell the player what the restore forgot or held back (`answer.notice`), once per page, then confirm it to
- * native (`seen`), which answers it to every open until then. */
-function tellNotice(answer: RigAnswer): void {
-  const notice = answer.notice;
+/** Tell the player what the restore forgot or held back (an answer's `notice`, or one `rig:notice` carried),
+ * once per page whichever brings it first, then confirm it to native (`seen`), which answers it to every open
+ * until then. */
+function tellNotice(notice: RigNotice | null): void {
   if (notice === null || noticeShown) return;
   noticeShown = true;
   if (notice.forgotten.length > 0) {
@@ -291,13 +293,27 @@ function tellNotice(answer: RigAnswer): void {
   });
 }
 
+/** Listen for the notices native raises (`rig:notice`), before the open: a notice raised after the open answered
+ * (a leftover crash marker's plugins, forgotten on native's rig thread once its commit answers) reaches the page
+ * only so, and one raised before is in the open's answer; `tellNotice` shows either once. A subscription refused,
+ * or not registered in NATIVE_WAIT_MS, is one log line and the open goes on: a late notice then reaches the next
+ * page's open instead. */
+async function listenNotices(): Promise<void> {
+  try {
+    await within(platform.rig.onNotice(tellNotice), NATIVE_WAIT_MS, 'rig:notice');
+  } catch (e) {
+    console.error('[rig-recall] could not listen for the rig notice; one raised after the open reaches the next page', e);
+  }
+}
+
 /**
  * The handover's first half, before the device opens (SEAT-B: on `present` native seeds the slot levels and
  * the send-off before it answers, so the device that opens next replays them): the DEV cutover (D12: `lf.rig`
- * and `lf.rigInFlight` go, a record never restored natively), then `rig.open()`. Its levels go on the faders
- * (but `absent`'s: the upgrade's stay until the import answers), its notice to the player. A rejection, or no
- * answer in NATIVE_WAIT_MS, is one log line and boot goes on without a record this launch, as `unreadable`
- * (kept, never written over) and `unavailable` (another process owns it) are; an answer that comes after
+ * and `lf.rigInFlight` go, a record never restored natively), the notice's subscription (`listenNotices`), then
+ * `rig.open()`. Its levels go on the faders (but `absent`'s: the upgrade's stay until the import answers), its
+ * notice to the player. A rejection, or no answer in NATIVE_WAIT_MS, is one log line and boot goes on without a
+ * record this launch, as `unreadable` (kept, never written over) and `unavailable` (another process owns it) are;
+ * an answer that comes after
  * NATIVE_WAIT_MS is still taken (its levels at an answer's rank, below a reset frame's and a gesture's, and its
  * notice), though nothing is imported on it. Null when it did not answer in time, or when this page keeps no
  * rig (a DEV native probe's: `KEYS`, so its run never opens the owner's record).
@@ -311,6 +327,7 @@ export async function openRig(d: RigHandoverDeps): Promise<RigAnswer | null> {
       /* no storage: nothing of the old record to drop */
     }
   }
+  await listenNotices();
   const call = platform.rig.open();
   const take = (answer: RigAnswer): RigAnswer => {
     if (answer.status === 'unreadable') {
@@ -319,7 +336,7 @@ export async function openRig(d: RigHandoverDeps): Promise<RigAnswer | null> {
       console.error('[rig-recall] the native rig record is unavailable (another BleepLoop owns it, or no data folder); nothing restored or kept this launch');
     }
     if (answer.status !== 'absent') d.levels(answer.volumes, 'answer');
-    tellNotice(answer);
+    tellNotice(answer.notice);
     return answer;
   };
   try {
@@ -368,7 +385,7 @@ export async function importRig(opened: RigAnswer | null, d: RigImportDeps): Pro
         void call.then(
           (late) => {
             d.levels(late.volumes, 'answer');
-            tellNotice(late);
+            tellNotice(late.notice);
           },
           // Logged only: the faders stay on the upgrade's levels, which no engine took from this import, but
           // which the next launch imports again (D13: a failed commit leaves no record, so it answers `absent`).
@@ -383,7 +400,7 @@ export async function importRig(opened: RigAnswer | null, d: RigImportDeps): Pro
       return;
     }
     d.levels(answer.volumes, 'answer');
-    tellNotice(answer);
+    tellNotice(answer.notice);
   } catch (e) {
     console.error("[rig-recall] the rig record's handover failed", e);
   } finally {

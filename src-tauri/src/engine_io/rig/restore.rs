@@ -66,7 +66,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lf_rig::marker::{self, Cleared};
-use lf_rig::{Action, AddFail, AddOk, AddState, Commit, Event, InstallToken, Place, PluginRefView, Refusal, Retry, Store, UnitBody, UnitId, UnitRecord, SETTLE};
+use lf_rig::{Action, AddFail, AddOk, AddState, Commit, Event, InstallToken, Notice, Place, PluginRefView, Refusal, Retry, Store, UnitBody, UnitId, UnitRecord, SETTLE};
 
 use crate::host::unit_owner::LoadGate;
 
@@ -128,6 +128,12 @@ pub(crate) trait RestoreHost: RigModel + Send + Sync {
     /// waits on more than the reservation and the two deletes (an add holds the reservation only at its
     /// mint, never across a load).
     fn forget(&self, id: UnitId) -> Forgot;
+
+    /// Tell every page `notice`, which the restore raised and the pages were not told of yet (`mod.rs`'s
+    /// notice; the app's emits `rig:notice`). Called once per notice, after an open's start or at the
+    /// end of a tick, never under a rig lock and never once close began; it must not block. Required, so
+    /// a host that wraps another (the JACK host's) cannot drop it.
+    fn told(&self, notice: &Notice);
 }
 
 /// [`RestoreHost::wait_taken`]'s answer.
@@ -272,8 +278,8 @@ enum Call {
 
 impl Rig {
     /// The first actions of a restore an open or the import started (`Opened`, on the caller's thread):
-    /// the seed goes out now, before the page's answer (D1); the rest wait for the rig thread. Without
-    /// a host, or once close began, nothing runs.
+    /// the seed goes out now, before the page's answer (D1); the rest wait for the rig thread. Then a
+    /// notice not told yet is told ([`Rig::tell`]). Without a host, or once close began, nothing runs.
     pub(super) fn start(&self, actions: Vec<Action>) {
         let Some(host) = &self.host else { return };
         for action in actions {
@@ -298,6 +304,7 @@ impl Rig {
             let more = inner.restore.handle(answer);
             inner.actions.extend(more);
         }
+        self.tell();
     }
 
     /// This turn's inputs to the restore (the module doc): empty without a host, and once close began

@@ -39,7 +39,9 @@
  * known after it) until the import answers; a gesture is one plain `SetSlotGain` that outranks a later older
  * reset frame and the import's answer, and stays shown when refused, whole or partly, going again alone until
  * taken; a notice is one toast and one log line per page, the toast before `seen`, shown again by a reload
- * before `seen` answered; a refused or stale import, a refused, unanswered (2 s, no device before) or invalid
+ * before `seen` answered, whether the open's answer carries it, native raises it after the open answered (the
+ * `rig:notice` event, which the page listens for before it opens), or both (the event while the open is held,
+ * then the answer): `seen` once; a refused notice subscription is one log line and the open goes on; a refused or stale import, a refused, unanswered (2 s, no device before) or invalid
  * open, and an import answered other than `present` are one log line each, the device opening anyway, and a
  * late open answer still brings its levels and notice; `lf.rig` and `lf.rigInFlight` are deleted before the
  * open, and no device opens before the open settled, one Audio Settings or an ASIO driver switch asks for
@@ -842,6 +844,44 @@ await probe(async ({ browser, open }) => {
   assert.deepEqual({ calls: r.calls.map(([name, x]) => (name === 'import' ? name : [name, x].filter((v) => v !== undefined).join(' '))), toasts: r.toasts, seenSaw: r.seenSaw },
     { calls: ['open', 'seen 8', 'import'], toasts: ['Could not restore the plugins this time. Restart BleepLoop to bring them back. x1'], seenSaw: 1 },
     'told once, though the import answers it again while seen is on its way');
+
+  // H4, raised later. Native forgets a leftover crash marker's plugins on its rig thread once the record's commit
+  // answers, after the open answered (its answer then names no notice): the restore raises the notice then, as
+  // `rig:notice`, which the page listens for before it opens. One toast, one log line, `seen` once.
+  await chainLaunch({ seed: V089, rig: { status: 'present', volumes: [1, 1], hold: ['seen'] } });
+  r = await rigSettle();
+  assert.deepEqual({ calls: r.calls, toasts: r.toasts, listening: await cp.evaluate(() => window.__lf.native.rig.listening) }, { calls: [['open']], toasts: [], listening: 1 },
+    'the open answered no notice; the page listens');
+  await cp.evaluate((n) => window.__lf.native.rig.raise(n), NOTICE);
+  await cp.waitForFunction(() => window.__lf.notify.toasts().length > 0 && window.__lf.native.rig.calls.length > 1, undefined, { timeout: 5000 });
+  await cp.waitForTimeout(300);
+  r = await rigRead();
+  const raisedLogs = chainApp.consumeConsoleErrors(/^\[rig-recall\]/);
+  console.log(JSON.stringify({ raised: true, calls: r.calls, toasts: r.toasts, seenSaw: r.seenSaw, raisedLogs }));
+  assert.equal(raisedLogs.length, 1, `[rig-recall] lines: ${JSON.stringify(raisedLogs)}`);
+  assert.match(raisedLogs[0], /^\[rig-recall\] the last launch stopped while restoring Fake Amp \(VST3\); its plugins are forgotten/);
+  assert.deepEqual({ calls: r.calls, toasts: r.toasts, seenSaw: r.seenSaw }, { calls: [['open'], ['seen', 7]], toasts: [FORGOT], seenSaw: 1 }, 'a notice raised after the open: one toast, then seen');
+
+  // H4, both. The notice raised while the open is held (the event reaches the page first), then the open's answer
+  // carrying it too: still one toast, one log line, `seen` once.
+  await chainLaunch({
+    seed: V089,
+    rig: { status: 'present', volumes: [1, 1], hold: ['open', 'seen'] },
+    whileBoot: async () => {
+      await cp.waitForFunction(() => '__lf' in window && window.__lf.native.rig.calls.some(([name]) => name === 'open'), undefined, { timeout: 20_000 });
+      await cp.evaluate((n) => window.__lf.native.rig.raise(n), NOTICE);
+      await cp.waitForFunction(() => window.__lf.notify.toasts().length > 0, undefined, { timeout: 1000 });
+      await cp.evaluate(() => window.__lf.native.rig.release('open'));
+    },
+  });
+  r = await rigSettle({ recall: [/^\[rig-recall\] the last launch stopped while restoring Fake Amp/] });
+  assert.deepEqual({ calls: r.calls, toasts: r.toasts, seenSaw: r.seenSaw, notice: r.state.notice }, { calls: [['open'], ['seen', 7]], toasts: [FORGOT], seenSaw: 1, notice: NOTICE },
+    'the event, then the answer naming the same notice: one toast, seen once');
+
+  // H4, unsubscribed. The notice's subscription refused: one log line, and the open goes on as before.
+  await chainLaunch({ seed: V089, rig: { status: 'present', volumes: [1, 1], refuse: { listen: 'rig:notice: not registered' } } });
+  r = await rigSettle({ recall: [/^\[rig-recall\] could not listen for the rig notice/] });
+  assert.deepEqual({ calls: r.calls, faders: r.faders, toasts: r.toasts }, { calls: [['open']], faders: ['1', '1'], toasts: [] }, 'a refused subscription: the open goes on');
 
   // H5. The fader's sources. The amp-sim with no stored level: before the scan the upgrade's level for a plugin
   // of unknown kind (0.1), after it the scanned effect's (0.9), until the import answers (its own levels,

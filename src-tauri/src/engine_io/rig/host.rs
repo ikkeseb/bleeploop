@@ -30,6 +30,8 @@
 //!   chain host never registered as ended: every add registers its attempt's latch at its mint, before
 //!   it answers, so a token the restore follows and the host does not know names no attempt an owner
 //!   ran for.
+//! - **The notice:** [`RestoreHost::told`] goes through the loader, the app's emitting [`RIG_NOTICE`]
+//!   to every page.
 //! - **The forget:** `Chains::forget_files` in the tone store's folder, under the chain host's id
 //!   reservation lock (`id_guard`), never a slot's order lock. [`Forgot::Held`] means a unit holds the
 //!   id, or a file is left (the other may be gone): a delete that fails for any reason but not-found (a
@@ -43,7 +45,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lf_engine::{UnitId, UnitKind, SLOT_COUNT};
-use lf_rig::{AddFail, AddOk, InstallToken, Place, PluginRefView, Retry, RigView, UnitBody, UnitRecord, Volumes};
+use lf_rig::{AddFail, AddOk, InstallToken, Notice, Place, PluginRefView, Retry, RigView, UnitBody, UnitRecord, Volumes};
 use tauri::Emitter;
 #[cfg(windows)]
 use tauri::Manager;
@@ -74,11 +76,18 @@ pub(crate) trait Loader: Send + Sync {
     fn sink(&self, unit: UnitId) -> EventSink;
     /// After an add, whatever its outcome (as `chain_add` does).
     fn added(&self, _slot: usize, _unit: UnitId) {}
+    /// Tell every page the restore's `notice` ([`RestoreHost::told`]).
+    fn notice(&self, notice: &Notice);
 }
 
-/// The app's [`Loader`]: the plugin's editor is parented to the main window, its events go to every
-/// page (the page listens to `chain:*` globally), and native MIDI's router forgets the slot's picks
-/// (`forget_picks`: the slot's seated SYNTH may have changed).
+/// The event that tells every page a notice the restore raised ([`RestoreHost::told`]): its payload is
+/// the [`Notice`] as `rig_open`'s answer carries it (`{ id, forgotten, pluginsHeld }`).
+pub(crate) const RIG_NOTICE: &str = "rig:notice";
+
+/// The app's [`Loader`]: the plugin's editor is parented to the main window, its events and the
+/// restore's notice go to every page (the page listens to `chain:*` and `rig:notice` globally), and
+/// native MIDI's router forgets the slot's picks (`forget_picks`: the slot's seated SYNTH may have
+/// changed).
 pub(crate) struct AppLoader {
     pub(crate) app: tauri::AppHandle,
 }
@@ -105,6 +114,12 @@ impl Loader for AppLoader {
     fn added(&self, slot: usize, unit: UnitId) {
         if let Ok(app) = engine() {
             forget_picks(app, u8::try_from(slot).ok(), unit);
+        }
+    }
+
+    fn notice(&self, notice: &Notice) {
+        if let Err(e) = self.app.emit(RIG_NOTICE, notice) {
+            log::warn!("[rig] the restore's notice {} was not sent to the pages ({e}); the next page's open answers it", notice.id);
         }
     }
 }
@@ -267,5 +282,9 @@ impl RestoreHost for AppHost {
 
     fn forget(&self, id: UnitId) -> Forgot {
         self.chains.forget_files(&self.host, id, self.tones.as_ref().map(ToneStore::dir))
+    }
+
+    fn told(&self, notice: &Notice) {
+        self.loader.notice(notice);
     }
 }

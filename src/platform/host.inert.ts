@@ -81,7 +81,7 @@ const chain: ChainHost = {
 };
 
 // The rig record (`RigHost`): no native host, so no record.
-const rig: RigHost = { available: false, open: absent, import: absent, seen: absent };
+const rig: RigHost = { available: false, open: absent, import: absent, seen: absent, onNotice: absent };
 
 export const inertPlatform: Platform = {
   kind: 'web',

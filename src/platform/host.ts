@@ -472,7 +472,8 @@ export interface ChainHost {
  */
 export type RigStatus = 'present' | 'absent' | 'unreadable' | 'unavailable';
 
-/** What the restore forgot or held back; every `open` answers it until `seen(id)`. */
+/** What the restore forgot or held back; every `open` answers it until `seen(id)`, and native tells every page
+ * of it once more as it raises it (`RigHost.onNotice`). */
 export interface RigNotice {
   id: number;
   /** The display names of the plugin units the crash marker named, now forgotten. */
@@ -508,19 +509,32 @@ export function decodeRigAnswer(raw: unknown, call: 'open' | 'import'): RigAnswe
   if (call === 'import' && status !== 'present') return bad();
   const pair = Array.isArray(volumes) && volumes.length === 2 && volumes.every((v) => typeof v === 'number' && Number.isFinite(v));
   if (status === 'present' ? !pair : volumes !== null) return bad();
-  if (notice !== null) {
-    if (typeof notice !== 'object') return bad();
-    const { id, forgotten, pluginsHeld } = notice as Record<string, unknown>;
-    if (!Number.isSafeInteger(id) || !Array.isArray(forgotten) || !forgotten.every((n) => typeof n === 'string') || typeof pluginsHeld !== 'boolean') return bad();
-  }
+  if (notice !== null && !isRigNotice(notice)) return bad();
   return raw as RigAnswer;
+}
+
+/** Whether `raw` reads as a `RigNotice`, strictly: an answer's `notice` and a `rig:notice` payload alike. */
+function isRigNotice(raw: unknown): raw is RigNotice {
+  if (typeof raw !== 'object' || raw === null) return false;
+  const { id, forgotten, pluginsHeld } = raw as Record<string, unknown>;
+  return Number.isSafeInteger(id) && Array.isArray(forgotten) && forgotten.every((n) => typeof n === 'string') && typeof pluginsHeld === 'boolean';
+}
+
+/** A `rig:notice` payload's reader for `onNotice`'s `cb`, strict as `decodeRigAnswer`: a payload that is not a
+ * notice is one log line, and `cb` never sees it. Both hosts that speak `RigHost` deliver through it. */
+export function rigNoticeReader(cb: (notice: RigNotice) => void): (raw: unknown) => void {
+  return (raw) => {
+    if (isRigNotice(raw)) cb(raw);
+    else console.error(`[rig] rig:notice carried an invalid notice: ${JSON.stringify(raw)}`);
+  };
 }
 
 /**
  * Chain mode's rig record, owned by the native host (`src-tauri/crates/lf-rig`): the page never writes it,
  * and hands over the legacy keys' upgrade once. Natively only where the chain is (a DEV build with
  * `lf.chainNative`, or the JACK chain test; the `rig_*` commands are DEV-only until chains reach players);
- * otherwise every call rejects (`available` false). A chain-mode page's boot is the one caller (`src/ui/state/rig-recall.ts` `openRig`).
+ * otherwise every call rejects (`available` false). A chain-mode page's boot is the one caller (`src/ui/state/rig-recall.ts` `openRig`,
+ * which listens for the notice before it opens).
  */
 export interface RigHost {
   readonly available: boolean;
@@ -533,6 +547,11 @@ export interface RigHost {
   import(text: string): Promise<RigAnswer>;
   /** `rig_seen`: the page showed notice `id`; native clears it. */
   seen(id: number): Promise<void>;
+  /** The `rig:notice` event: `cb` gets each notice the restore raises from now on, also one raised after the open
+   * answered (a leftover crash marker's plugins are forgotten on native's rig thread, after the open). Resolves
+   * once native will deliver (its listener registered) with the unsubscribe; rejects where `available` is
+   * false. A notice raised before it resolved stands until `seen`, so the next `open` answers it. */
+  onNotice(cb: (notice: RigNotice) => void): Promise<() => void>;
 }
 
 /** A session export's one .zip, handed over for keeping. */

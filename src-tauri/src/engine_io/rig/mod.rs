@@ -1,9 +1,9 @@
 //! OWNS: chain mode's rig record on disk, one [`Rig`] per process (in `EngineApp`): its files and their
-//! lock (D8), the page's handover (`rig_open`, `rig_import`, `rig_seen`; D13), the writer's 100 ms tick
-//! and the close at shutdown (D7). The rules are the pure crate `crates/lf-rig` (its crate doc); this is
-//! the Windows glue that does the I/O and drives them. `disk` is the data folder ([`lf_rig::Disk`]),
-//! `writer` the tick and the close, `restore` the restore's driver and the host it drives
-//! ([`RestoreHost`]).
+//! lock (D8), the page's handover (`rig_open`, `rig_import`, `rig_seen`, the `rig:notice` event; D13),
+//! the writer's 100 ms tick and the close at shutdown (D7). The rules are the pure crate `crates/lf-rig`
+//! (its crate doc); this is the Windows glue that does the I/O and drives them. `disk` is the data folder
+//! ([`lf_rig::Disk`]), `writer` the tick and the close, `restore` the restore's driver and the host it
+//! drives ([`RestoreHost`]).
 //!
 //! **Who writes.** Only this `Rig` writes the record, and only the restore's `CommitMarker` the crash
 //! marker; the page writes neither. The record changes in three places: the page's import (once, while
@@ -53,6 +53,16 @@
 //! before it applies, it leaves the unit at its place), and lets an id go to the player's applied unit:
 //! the writer keeps the record and adds what the player applies, and no marker is written.
 //!
+//! **The notice (D13).** What the restore forgot or held back ([`lf_rig::Notice`]) reaches the page
+//! two ways, and the page shows it once: every open's answer carries it until `rig_seen`, and the rig
+//! tells every page of a notice it has not told yet ([`RestoreHost::told`], the app's a `rig:notice`
+//! event), after each [`Rig::start`] and at the end of each tick. A notice raised inside the open's start
+//! (a marker that cannot be read) is in that open's answer; one raised on the rig thread after the open
+//! answered (a leftover marker's units are forgotten once the record's commit answers, a tick or more
+//! later) reaches a page through the event alone, and the page listens before it opens. Which notice was
+//! told is kept under `inner` (`Inner::told`); the host is called after every rig lock is released, and
+//! never once close began. `Rig::new` (no host) tells nothing.
+//!
 //! **What the plan cannot see:** a record id the restore holds with no plate, which the player's unit
 //! takes, applies and leaves between two views, comes back from the plan: no view showed that plate
 //! (the player's ids are random `u32`s, so this needs a collision or a page reusing a record id).
@@ -61,13 +71,13 @@
 //! **Locks.** `inner` (the restore with its plan and notice, the stored record's copy the projection
 //! reads, the restore's actions not yet run) and `disk` (the store, so one write at a time, and
 //! `closed`, the done flag a second close waits on). Neither is held across a `settings` or `state`
-//! take, a scan, an add or a wait (a second close's wait on `closed_cv` releases `disk`), nor are the
-//! two held together; `disk` is held across one `write_atomic` at most (`remove` and a write for the
-//! marker's removal), but by close, the last writer, across two (the record's last write, then the
-//! marker's), every other write being refused once `closing` is set. A record write is never made
-//! under `state` or `settings`. The driver's own state (`driver`) is the rig thread's: taken before
-//! `inner` or `disk`, never by an open, an import or close. `calls` (the driver's blocking call, its
-//! answer and the latches it follows) is taken alone or inside `driver` or `inner`, never across a
+//! take, a scan, an add, a wait or the notice's host call (a second close's wait on `closed_cv` releases
+//! `disk`), nor are the two held together; `disk` is held across one `write_atomic` at most (`remove`
+//! and a write for the marker's removal), but by close, the last writer, across two (the record's last
+//! write, then the marker's), every other write being refused once `closing` is set. A record write is
+//! never made under `state` or `settings`. The driver's own state (`driver`) is the rig thread's: taken
+//! before `inner` or `disk`, never by an open, an import or close. `calls` (the driver's blocking call,
+//! its answer and the latches it follows) is taken alone or inside `driver` or `inner`, never across a
 //! write, nor a host call but a forget's: close reads it without waiting on the driver, and waits at
 //! most for one forget's two file deletes, after which no forget runs (`restore.rs`). The order:
 //! `calls`, then the host's id reservation, then `state`.
@@ -141,6 +151,8 @@ struct Inner {
     restore: Restore,
     /// The restore's actions the driver has not run yet, in order.
     actions: Vec<Action>,
+    /// The last notice id the pages were told of ([`Rig::tell`]; 0: none, the restore's ids start at 1).
+    told: NoticeId,
 }
 
 /// The store, under `disk`.
@@ -267,6 +279,28 @@ impl Rig {
             }
             Commit::Refused(why) => Err(format!("the rig record was not stored ({why:?})")),
         }
+    }
+
+    /// Tell every page the restore's notice when the pages were not told of it yet ([`RestoreHost::told`],
+    /// the module doc's notice): marked told under `inner`, with `closing` checked there, and told once
+    /// every rig lock is released. Without a host, or once close began, nothing is told.
+    pub(super) fn tell(&self) {
+        let Some(host) = &self.host else { return };
+        let notice = {
+            let mut inner = lock(&self.inner);
+            if self.closing.load(Acquire) {
+                return;
+            }
+            match inner.restore.notice() {
+                Some(notice) if notice.id > inner.told => {
+                    let notice = notice.clone();
+                    inner.told = notice.id;
+                    notice
+                }
+                _ => return,
+            }
+        };
+        host.told(&notice);
     }
 
     /// `rig_seen` (D13): the page showed notice `id`; every later open answers none.

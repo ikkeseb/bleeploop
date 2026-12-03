@@ -15,7 +15,7 @@
 //! full event ring at a JACK period), U5 (a rebuild or a same-rate reopen during the
 //! restore, and a rebuild after it), U6 (a fault during and after the restore), U7 (what the JACK chain
 //! seats and holds), U8 (a plugin missing from the scan), U9 (a plugin that fails its load), U10 (a
-//! restore a crash interrupted), U11 (one owner per data folder), U12 (the legacy upgrade's native half),
+//! restore a crash interrupted, and its notice told to the pages), U11 (one owner per data folder), U12 (the legacy upgrade's native half),
 //! U13 (a SYNTH and an instrument plugin restored at their slots' heads, playing). U5 also holds an add
 //! sent before a rebuild until the new engine took the seed.
 
@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use lf_engine::{Command, Engine, InputSendParam, Instrument, NoteTarget, ProcessContext, TimedCommand, UnitKind, UnitParam, SLOT_COUNT};
 use lf_rig::marker::MarkerRead;
-use lf_rig::{AddFail, AddOk, AddState, Disposition, Place, PlateState, PlateView, PluginRecord, PluginRefView, RigRecord, RigStatus, SlotRecord, UnitBody, UnitId, UnitRecord, Version1, IMPORT_STALE, SAVE_QUIET, SETTLE};
+use lf_rig::{AddFail, AddOk, AddState, Disposition, Notice, Place, PlateState, PlateView, PluginRecord, PluginRefView, RigRecord, RigStatus, SlotRecord, UnitBody, UnitId, UnitRecord, Version1, IMPORT_STALE, SAVE_QUIET, SETTLE};
 
 use super::chain::{PluginRef, UnitSpec, WireParams};
 use super::chain_cmds::{Added, Chains};
@@ -253,11 +253,13 @@ pub(super) struct FakeLoader {
     pub(super) loads: Mutex<Vec<Load>>,
     /// Run as the loader is called, before the owner starts ([`FakeLoader::on_open`]).
     opened: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Every notice the restore told the pages through the loader, in order.
+    pub(super) notices: Mutex<Vec<Notice>>,
 }
 
 impl FakeLoader {
     pub(super) fn new(config: impl Fn(&PluginRef) -> FakePluginConfig + Send + Sync + 'static) -> Arc<FakeLoader> {
-        Arc::new(FakeLoader { config: Box::new(config), loads: Mutex::default(), opened: Mutex::default() })
+        Arc::new(FakeLoader { config: Box::new(config), loads: Mutex::default(), opened: Mutex::default(), notices: Mutex::default() })
     }
 
     /// From now on `hook` runs as the loader is called (the load recorded), before its owner starts.
@@ -292,6 +294,10 @@ impl Loader for SharedLoader {
 
     fn sink(&self, _unit: UnitId) -> EventSink {
         Arc::new(|_| {})
+    }
+
+    fn notice(&self, notice: &Notice) {
+        lock(&self.0.notices).push(notice.clone());
     }
 }
 
@@ -1952,6 +1958,33 @@ fn u10_a_restore_a_crash_interrupted_forgets_the_load_it_died_in() {
     launch.run_until("the marker goes", |_| !folder.marker_file());
     launch.quit();
     assert_eq!(folder.ids(0), [2, 3]);
+}
+
+/// U10's handover: G is forgotten on the rig thread once the record's commit answers, after the first
+/// open answered (which then names no notice), and the notice reaches the pages through the JACK restore
+/// host to the shared host's loader (the app's emits `rig:notice`), once, under the id a reload's open
+/// answers; nothing is told again, also after `rig_seen`.
+#[test]
+fn u10_the_notice_raised_after_the_open_reaches_the_loader_once() {
+    let folder = Folder::new("u10-told");
+    let (g, q) = (plugin("crashing"), plugin("healthy"));
+    u10_crash_in_gs_load(&folder, &g, &q);
+    let loader = FakeLoader::new(|_| FakePluginConfig::default());
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&g, Some(true)), found(&q, Some(true))]), loader.clone());
+    assert_eq!(launch.rig.open(&launch.host).notice, None, "the forget commits after the open answered");
+    launch.run_until("the notice is told", |_| !lock(&loader.notices).is_empty());
+    let told = lock(&loader.notices).clone();
+    assert_eq!(told.len(), 1, "told once: {told:?}");
+    assert_eq!(told[0].forgotten, ["crashing.clap".to_string()]);
+    assert_eq!(launch.rig.open(&launch.host).notice, Some(told[0].clone()), "a reload's open answers the notice told");
+    launch.run_until("the rest restored", |l| l.applied(0) == [2, 3]);
+    assert_eq!(lock(&loader.notices).len(), 1, "no later turn tells it again");
+    launch.rig.seen(told[0].id);
+    for _ in 0..10 {
+        launch.tick_rig();
+    }
+    assert_eq!(lock(&loader.notices).len(), 1, "nothing is told after `rig_seen`");
+    launch.quit();
 }
 
 /// U10's control: with the marker deleted, the next launch loads G again.

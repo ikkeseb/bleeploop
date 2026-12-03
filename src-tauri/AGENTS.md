@@ -110,7 +110,7 @@ Who runs where and what each thread owns. The rules are in bold below the table.
   rig record with a JACK restore host that holds what it cannot seat, a VST2, `linux_audio/rig_host.rs`) behind
   `BLEEPLOOP_TEST_CHAIN=1`. DEV on both registers
   the rig record's `rig_open`, `rig_import` (the page's upgrade text and its `frontendEpoch`) and `rig_seen`
-  (a notice id) in `engine_io/rig/`; Windows DEV also registers
+  (a notice id) in `engine_io/rig/`, and emits `rig:notice` (a restore notice, to every page); Windows DEV also registers
   native MIDI's `midi_subscribe_chain` (`engine_io/midi_mode.rs`): `midi_subscribe`'s arguments, for a
   page in chain mode (its IN FX pedals switch the units of their kind).
   `export_save_part` (`export_save.rs`) takes a session export's bytes, a file name, an offset and a

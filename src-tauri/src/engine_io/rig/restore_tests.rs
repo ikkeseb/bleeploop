@@ -106,6 +106,8 @@ struct State {
     view_stop: Option<Arc<Stop>>,
     /// The forget of this unit stops here, before its check, until the test lets it go.
     forget_stop: Option<(UnitId, Arc<Stop>)>,
+    /// Every notice the rig told the pages, in order.
+    told: Vec<Notice>,
 }
 
 struct FakeHost {
@@ -175,6 +177,10 @@ impl FakeHost {
 
     fn forget_asks(&self) -> usize {
         self.st().forget_asks
+    }
+
+    fn notices(&self) -> Vec<Notice> {
+        self.st().told.clone()
     }
 
     fn plate(&self, id: UnitId) -> Option<PlateView> {
@@ -414,6 +420,10 @@ impl RestoreHost for FakeHost {
             let _ = std::fs::remove_file(self.dir.join(name));
         }
         Forgot::Deleted
+    }
+
+    fn told(&self, notice: &Notice) {
+        self.st().told.push(notice.clone());
     }
 }
 
@@ -780,6 +790,35 @@ fn notice_survives_a_lost_reply_until_seen() {
     l.rig.seen(notice.id);
     assert_eq!(l.open(), None, "confirmed");
     assert_eq!(l.fake.adds(), [2]);
+}
+
+/// C5's handover: the leftover marker's plugin is forgotten only once the record's commit answers, on
+/// the rig thread after the first open answered, so that open answers no notice; the rig tells the
+/// pages of it then (`RestoreHost::told`), once, with the id every later open answers, and tells nothing
+/// more, neither at later turns nor after the page confirms it.
+#[test]
+fn a_notice_raised_after_the_open_answered_is_told_once() {
+    let folder = Folder::new("notice-told");
+    let rec = record(vec![amp(1, "crashed"), echo_unit(2)], Vec::new());
+    folder.write(files(), &rec);
+    write_marker(&folder, &[1]);
+    write_tone(&folder, 1);
+    let l = Launch::new(&folder, &rec);
+    let t0 = Instant::now();
+    assert_eq!(l.open(), None, "the forget commits on the rig thread, after the open answered");
+    assert!(l.fake.notices().is_empty(), "nothing to tell yet");
+    l.until(t0, "the notice is told", || !l.fake.notices().is_empty());
+    let told = l.fake.notices();
+    assert_eq!(told.len(), 1, "told once: {told:?}");
+    assert_eq!((told[0].forgotten.clone(), told[0].plugins_held), (vec!["crashed".to_string()], false));
+    assert_eq!(l.open(), Some(told[0].clone()), "a later open answers the notice told, under its id");
+    l.until(t0, "the echo is in", || l.fake.applied(2));
+    l.turns(t0, 10);
+    assert_eq!(l.fake.notices().len(), 1, "no later turn tells it again");
+    l.rig.seen(told[0].id);
+    assert_eq!(l.open(), None, "confirmed");
+    l.turns(t0, 10);
+    assert_eq!(l.fake.notices().len(), 1, "nothing is told after the page confirmed it");
 }
 
 /// C26: a host refusal in A (no plugin code ran) leaves the marker before B loads, so a crash in B's

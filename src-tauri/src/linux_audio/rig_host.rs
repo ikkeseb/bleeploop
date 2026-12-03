@@ -9,13 +9,13 @@
 //!   holds it at its place, keeps it in the record and logs it once (`lf_rig::Restore`). What it seats
 //!   takes Windows' rules from there: a source heads its slot, and an effect that comes back a source
 //!   behind another seat parks on `Placement` (`UnitHost::submit`).
-//! - Everything else (the seed and its barrier, the device, the latch, the forget, what the writer
-//!   reads) is the shared host's.
+//! - Everything else (the seed and its barrier, the device, the latch, the forget, the notice, what
+//!   the writer reads) is the shared host's.
 
 use std::time::Duration;
 
 use lf_engine::UnitKind;
-use lf_rig::{AddFail, AddOk, InstallToken, Place, PluginRefView, Retry, RigView, UnitBody, UnitId, UnitRecord, Volumes};
+use lf_rig::{AddFail, AddOk, InstallToken, Notice, Place, PluginRefView, Retry, RigView, UnitBody, UnitId, UnitRecord, Volumes};
 
 use super::mode::Guarded;
 use super::rig::host::AppHost;
@@ -109,5 +109,9 @@ impl RestoreHost for JackRestore {
 
     fn forget(&self, id: UnitId) -> Forgot {
         self.host.forget(id)
+    }
+
+    fn told(&self, notice: &Notice) {
+        self.host.told(notice);
     }
 }

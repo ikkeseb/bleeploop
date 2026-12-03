@@ -3,7 +3,7 @@
  * This is what `pnpm dev` runs against.
  */
 import type { AppUpdate, AppUpdates, EngineHost, ExportFiles, InputHost, LogFolder, MidiHost, Platform, PluginHost, RigAnswer, RigHost, RigNotice, RigStatus, UpdateProgress } from './host';
-import { decodeRigAnswer } from './host.ts'; // explicit .ts: Node guards import this file
+import { decodeRigAnswer, rigNoticeReader } from './host.ts'; // explicit .ts: Node guards import this file
 import {
   ENGINE_LANES,
   FOUR_FOUR,
@@ -337,19 +337,23 @@ export interface EngineFake extends EngineHost {
   midiEmit(raw: unknown): void;
 }
 
-/** A `RigHost` call's name, for the fake's seams. */
+/** A `RigHost` call's name, for the fake's seams (`listen`: `onNotice`'s subscription, never in `calls`). */
 type RigCall = 'open' | 'import' | 'seen';
+type RigSeam = RigCall | 'listen';
 
 /**
  * The native rig record's handover, scripted (`RigHost`; natively `src-tauri/crates/lf-rig`). It stands for
  * the process's record as `rig_open` reports it: `status`, the `volumes` it answers with `present` and the
  * `notice` every open answers until `seen(id)` clears it. An import while `absent` is stored: the status goes
  * `present` and the volumes are the imported record's (no gesture in the settings memory); while a record
- * exists it answers `present` and stores nothing, as native. Every call is recorded in `calls` as it comes.
- * Its seams: `refuse` (a call of that name rejects with the reason, `'stale'` the replaced page's import),
+ * exists it answers `present` and stores nothing, as native. Every call but `onNotice`'s subscription is
+ * recorded in `calls` as it comes; `listening` counts the subscriptions that stand. Its seams: `refuse` (a call
+ * of that name rejects with the reason, `'stale'` the replaced page's import; `listen`: the subscription),
  * `hold` (a call of that name waits until `release(name)`), `reply` (an `open` or `import` answers this raw
- * reply instead, its state unchanged: a native answer of any shape). Every answer goes through the page's
- * strict reading (`decodeRigAnswer`), as Tauri's does. Seeded from `window.__lfRigFake` (an init script's
+ * reply instead, its state unchanged: a native answer of any shape), `raise(notice)` (the restore raises a
+ * notice as native's rig thread does after its open answered: it becomes the `notice` every later open and
+ * import answer, and every standing subscription gets it as a `rig:notice` payload). Every answer goes through
+ * the page's strict reading (`decodeRigAnswer`, a payload `rigNoticeReader`), as Tauri's does. Seeded from `window.__lfRigFake` (an init script's
  * `{ available?, status?, volumes?, notice?, refuse?, hold?, reply? }`, `hold` a list of names) at its first use; a page reload
  * starts it again, so a probe hands the state on through that script. Nothing else changes with it: no
  * restore, no adds (those are the native host's, CP2-CP3's Rust tests).
@@ -358,10 +362,14 @@ export interface RigFake extends RigHost {
   status: RigStatus;
   volumes: [number, number] | null;
   notice: RigNotice | null;
-  refuse: Partial<Record<RigCall, string>>;
+  refuse: Partial<Record<RigSeam, string>>;
   readonly calls: [RigCall, ...unknown[]][];
+  /** How many `onNotice` subscriptions stand. */
+  readonly listening: number;
   /** Let the held calls of `name` answer, and the later ones go through. */
-  release(name: RigCall): void;
+  release(name: RigSeam): void;
+  /** The restore raises `notice` (the doc above). */
+  raise(notice: RigNotice): void;
 }
 
 interface RigScript {
@@ -370,8 +378,8 @@ interface RigScript {
   status?: RigStatus;
   volumes?: [number, number] | null;
   notice?: RigNotice | null;
-  refuse?: Partial<Record<RigCall, string>>;
-  hold?: RigCall[];
+  refuse?: Partial<Record<RigSeam, string>>;
+  hold?: RigSeam[];
   reply?: { open?: unknown; import?: unknown };
 }
 
@@ -385,21 +393,26 @@ let rigFakeMade: RigFake | null = null;
 function rigFake(): RigFake {
   if (rigFakeMade) return rigFakeMade;
   const script = rigScript() ?? {};
-  const holds = new Map<RigCall, { done: Promise<void>; go: () => void }>();
+  const holds = new Map<RigSeam, { done: Promise<void>; go: () => void }>();
   for (const name of script.hold ?? []) {
     let go!: () => void;
     holds.set(name, { done: new Promise<void>((resolve) => (go = resolve)), go });
   }
-  const call = async (name: RigCall, args: unknown[]): Promise<void> => {
-    fake.calls.push([name, ...args]);
+  const gate = async (name: RigSeam): Promise<void> => {
     await holds.get(name)?.done;
     const why = fake.refuse[name];
     if (why !== undefined) throw why;
   };
+  const call = async (name: RigCall, args: unknown[]): Promise<void> => {
+    fake.calls.push([name, ...args]);
+    await gate(name);
+  };
+  const listeners = new Set<(raw: unknown) => void>();
+  const copy = (notice: RigNotice): RigNotice => ({ ...notice, forgotten: [...notice.forgotten] });
   const answer = (): RigAnswer => ({
     status: fake.status,
     volumes: fake.status === 'present' ? fake.volumes : null,
-    notice: fake.notice && { ...fake.notice, forgotten: [...fake.notice.forgotten] },
+    notice: fake.notice && copy(fake.notice),
   });
   const fake: RigFake = {
     get available() {
@@ -432,6 +445,19 @@ function rigFake(): RigFake {
     async seen(id) {
       await call('seen', [id]);
       if (fake.notice?.id === id) fake.notice = null;
+    },
+    get listening() {
+      return listeners.size;
+    },
+    async onNotice(cb) {
+      await gate('listen');
+      const read = rigNoticeReader(cb);
+      listeners.add(read);
+      return () => void listeners.delete(read);
+    },
+    raise(notice) {
+      fake.notice = copy(notice);
+      for (const read of listeners) read(copy(notice));
     },
   };
   rigFakeMade = fake;

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use lf_engine::dsp::fx::{FxKind, FxParam};
 use lf_engine::grid::Frame;
 use lf_engine::{max_chain_latency, Command, InputSend, ProcessContext, SeatRefusal, SlotEvent, TimedCommand, UnitCx, UnitId, UnitInfo, UnitKind, UnitProcessor, SLOT_COUNT, TRACK_COUNT};
-use lf_rig::{AddFail, AddOk, AddState, Place, PluginRecord, PluginRefView, Retry, RigRecord, RigStatus, UnitBody, UnitRecord, SAVE_QUIET};
+use lf_rig::{AddFail, AddOk, AddState, Notice, Place, PluginRecord, PluginRefView, Retry, RigRecord, RigStatus, UnitBody, UnitRecord, SAVE_QUIET};
 
 use super::host::{AppHost, Loader};
 use super::test_support::{echo_unit, record, wait_until, Folder};
@@ -49,6 +49,8 @@ impl Loader for FakeLoader {
     fn sink(&self, _: UnitId) -> EventSink {
         noop_sink()
     }
+
+    fn notice(&self, _: &Notice) {}
 }
 
 fn noop_sink() -> EventSink {

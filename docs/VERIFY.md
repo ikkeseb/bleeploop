@@ -283,8 +283,8 @@ and each copy's tone are heard.
 6. `BLEEPLOOP_TEST_GAIN_FAULT=abort`: the app aborts inside G's load (status 134); the marker
    names G.
 7. The knob still at `abort`: the app lives, G is forgotten (chain, record and tone), Q and ECHO
-   are heard at 0.024; the first page shows no notice, a reload shows the notice naming LF Test
-   Gain, and the reload after its `rig_seen` none.
+   are heard at 0.024; the first page shows the notice naming LF Test Gain once (raised after its
+   open answered, as `rig:notice`), and the reload after its `rig_seen` none.
 8. G is added again under a fresh id.
 9. The knob at `fail`: G's plate shows its failed load, Q and ECHO restore, and the record and the
    tones lose G.
