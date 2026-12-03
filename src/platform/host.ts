@@ -123,7 +123,9 @@ export interface PluginFolders {
 }
 
 export interface PluginHost {
-  /** False in the browser build — UI then surfaces the six built-in synths in both slots. */
+  /** False in the browser build — UI then surfaces the six built-in synths in both slots — and on the JACK
+   * chain test profile, whose chain host owns its plugins (its shell still answers `scanPlugins` and
+   * `scanPluginPaths`). */
   readonly available: boolean;
   /**
    * Begin this document's session with the native host, which answers the `frontendEpoch` every

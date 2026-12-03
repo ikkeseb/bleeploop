@@ -5,12 +5,15 @@
 // on, off, at its defaults or not, bound to a pedal or not, no bindings report at all; the OTT, which v0.8.9
 // never stored, only when on, changed or bound; a SYNTH-headed slot's pending), ids from an injected mint;
 // the text the import hands over; the fixture native shares (`verify/fixtures/rig-record.json`: a snapshot
-// and the record its upgrade makes, ids minted from 1); the boot's bindings decision (`legacyBound`) on the
-// real Tauri platform's chain profiles under the module hooks: JACK's rig on, and its upgrade binding no send
-// without waiting for a report; Windows waiting for its report as before. The record's rules from then on (its parse, the
-// placement of `pending`, the units from a report) are native's: `src-tauri/crates/lf-rig`'s tests.
-// What it cannot see: the keys' resolvers (`instrument.ts`, `engine-store.ts`, `midi.ts`), the handover's
-// order and answers: verify/probes/rig-recall.mjs's H cases and verify/probes/legacy-storage.mjs.
+// and the record its upgrade makes, ids minted from 1); the bindings decision (`legacyBound`) on the real
+// Tauri platform's chain profiles under the module hooks: JACK's rig on, binding no send without asking for a
+// report; Windows waiting for its report as before; and the JACK chain profile's real `bootEngine` up to its
+// one `rig_import` (the legacy plugin's path scanned without a legacy slot host, its untouched level the
+// effect default, the edited ECHO kept, the untouched RING MOD absent, no bindings wait). The record's rules
+// from then on (its parse, the placement of `pending`, the units from a report) are native's:
+// `src-tauri/crates/lf-rig`'s tests. What it cannot see: Windows' boot (its resolvers and the handover's
+// order and answers there: verify/probes/rig-recall.mjs's H cases and verify/probes/legacy-storage.mjs),
+// and native's side of any answer.
 // Run: node verify/guards/rig-upgrade.mjs
 
 import assert from 'node:assert/strict';
@@ -203,21 +206,22 @@ check('the text: a plugin keeps its name inside plugin; an empty pending is not 
 // ── the boot's bindings decision per chain profile (seat decision on QUESTION 1) ─────────────────────
 // The real Tauri platform under the module hooks: once as the JACK chain profile (`__LF_JACK__` and
 // `__LF_TEST_CHAIN__`, a DEV build), once as Windows DEV with `lf.chainNative`. Its `chain.caps` is what
-// `src/app/boot.ts` hands `legacyBound`; `known` stands in for `midi.ts` `bindingsKnown`, whose report JACK
-// never sends (`linux_audio/input.rs` sends only `held`). What it cannot see: that boot passes these caps
-// (one line), and the native record the import writes (verify/linux-app/'s rig probe).
+// boot hands `legacyBound`; `known` stands in for `midi.ts` `bindingsKnown`, whose report JACK never sends
+// (`linux_audio/input.rs` sends only `held`). The JACK boot itself runs below.
 
 await import('../harness/hooks.ts');
 const { legacyBound } = await import('../../src/ui/state/rig-record.ts');
-const ipc = [];
+/** The IPC the platform sends, `[command, args]`, and what answers it: `answer(command, args)` per stage. */
+let ipc = [];
+let answer = (command) => (command === 'rig_open' ? { status: 'absent', volumes: null, notice: null } : undefined);
 globalThis.window = {
   __TAURI_INTERNALS__: {
     transformCallback: () => 0,
     unregisterCallback: () => {},
     invoke(command, args) {
-      ipc.push(command);
-      if (command === 'rig_open') return Promise.resolve({ status: 'absent', volumes: null, notice: null });
-      return Promise.reject(new Error(`unexpected IPC ${command} ${JSON.stringify(args)}`));
+      ipc.push([command, args]);
+      const a = answer(command, args);
+      return a === undefined ? Promise.reject(new Error(`unexpected IPC ${command} ${JSON.stringify(args)}`)) : a instanceof Promise ? a : Promise.resolve(a);
     },
   },
 };
@@ -245,10 +249,11 @@ async function decide(caps) {
   ]);
   return { bound, asked };
 }
-/** A JACK v0.8.9 profile: both slots input-fed, ECHO on with a changed feedback (a built-in JACK seats),
- * RING MOD untouched (off, at its defaults). */
+/** A JACK v0.8.9 profile's sends: ECHO on with a changed feedback (a built-in JACK seats), RING MOD
+ * untouched (off, at its defaults). */
 const jackSends = () => ({ ...quietSends(), echo: send('echo', true, { echoFeedback: 0.6 }) });
 const inputFed = () => [slot({ savedSource: 'off' }), slot({ savedSource: 'off' })];
+const ECHO_CHANGED = { kind: 'echo', params: { echoTime: 1, echoFeedback: 0.6, echoLevel: 0.5 }, bypass: false };
 
 async function asyncCheck(name, fn) {
   try {
@@ -261,22 +266,19 @@ async function asyncCheck(name, fn) {
 }
 
 await asyncCheck('JACK chain profile: the native rig record is on, over rig_open', async () => {
+  ipc = [];
   assert.equal(jack.chain.available, true, 'the JACK chain test profile');
+  assert.equal(jack.pluginHost.available, false, 'no legacy slot host on the JACK chain profile');
   assert.equal(jack.rig.available, true, 'the rig follows the chain on JACK');
   assert.deepEqual(await jack.rig.open(), { status: 'absent', volumes: null, notice: null });
-  assert.deepEqual(ipc, ['rig_open']);
+  assert.deepEqual(ipc.map(([c]) => c), ['rig_open']);
 });
 
-await asyncCheck('JACK chain profile: no send counts as bound and the upgrade waits for no bindings report', async () => {
+await asyncCheck('JACK chain profile: legacyBound binds no send and asks for no bindings report', async () => {
   const { bound, asked } = await decide(jack.chain.caps);
   assert.notEqual(bound, 'waiting', 'the JACK branch waits for a bindings report that never comes');
   assert.equal(asked, 0, 'the JACK branch asks for a bindings report');
   assert.deepEqual(bound, { ott: false, ring: false, echo: false, reverb: false });
-  const r = upgradeRig(snap({ sends: jackSends(), bound, slots: inputFed() }), counter());
-  const echo = { kind: 'echo', params: { echoTime: 1, echoFeedback: 0.6, echoLevel: 0.5 }, bypass: false };
-  assert.deepEqual(r.slots[0].pending, [{ id: 101, ...echo }], 'slot A: the active ECHO with its value, no RING MOD');
-  assert.deepEqual(r.slots[1].pending, [{ id: 102, ...echo }], 'slot B: the same');
-  assert.equal(JSON.parse(serializeRig(r)).slots.some((s) => s.pending.some((u) => u.kind === 'ring')), false, 'the untouched RING MOD is not in the text');
 });
 
 await asyncCheck('Windows chain mode keeps its path: it waits for the report, and none counts every send as bound', async () => {
@@ -289,6 +291,88 @@ await asyncCheck('Windows chain mode keeps its path: it waits for the report, an
   assert.deepEqual(r.slots[0].pending.map((u) => [u.kind, u.bypass]), [['ott', true], ['ring', true], ['echo', false], ['reverb', true]]);
   const reported = await legacyBound(windows.chain.caps, () => Promise.resolve([{ binding: { action: 'inFxRing' } }]));
   assert.deepEqual(reported, { ott: false, ring: true, echo: false, reverb: false });
+});
+
+// ── the JACK chain profile's boot, as it runs (review: the guard bypassed boot) ─────────────────────────
+// The real `bootEngine` (`src/app/boot.ts`) on the real Tauri platform as the JACK chain profile, its whole
+// module graph one fresh generation, over a v0.8.9 profile in storage read by the real resolvers
+// (`instrument.ts`, `engine-store.ts`): slot A the legacy recall's CLAP effect at its untouched level (no
+// `lf.pluginGain` key), slot B Off, ECHO on with a changed feedback, RING MOD untouched. The IPC stub
+// answers what boot asks up to the import: the feed (never a frame), `rig_open` absent, `host_init`, the
+// device lists, `engine_open` (a JACK device), `plugin_scan_paths` (the effect) and `rig_import`. The
+// bindings report is native MIDI's and JACK sends none, so a boot that asked for it would wait
+// NATIVE_WAIT_MS (2 s) and get none, and every send would migrate: the import's time and its missing RING
+// MOD are the witnesses that boot asked zero times. What it cannot see: native's side of each answer
+// (`src-tauri/src/linux_audio/rig_tests.rs`), and the autosave's IndexedDB (absent in Node: its restore
+// logs one line and boot goes on).
+
+const AMP_JACK = { format: 'clap', path: '/usr/lib/clap/Amp.clap', id: 'amp.id', name: 'Amp' };
+const NATIVE_WAIT_MS = 2000;
+await asyncCheck('JACK boot: the scan of the legacy plugin, then one import: the effect at 0.9, the edited ECHO, no RING MOD, no bindings wait', async () => {
+  const store = new Map(Object.entries({
+    'lf.rigRecall': JSON.stringify([AMP_JACK, null]),
+    'lf.slotSource.1': 'off',
+    'lf.inputSend.echo': '1',
+    'lf.inputSend.echoFeedback': '0.6',
+  }));
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => void store.set(k, String(v)),
+    removeItem: (k) => void store.delete(k),
+  };
+  const DEVICE = { backend: 'Jack', sampleRate: 48000, block: 128, inputName: 'system', outputName: 'system', alignFrames: 0, inputFrames: 0, inputOpen: true };
+  let imported = null;
+  ipc = [];
+  answer = (command, args) => {
+    switch (command) {
+      case 'plugin:event|listen': return 1;
+      case 'engine_feed': return new Promise(() => {});
+      case 'rig_open': return { status: 'absent', volumes: null, notice: null };
+      case 'host_init': return 7;
+      case 'plugin_list_input_devices':
+      case 'plugin_list_output_devices': return [];
+      case 'engine_open': return DEVICE;
+      case 'plugin_scan_paths': return args.paths.includes(AMP_JACK.path) ? [{ ...AMP_JACK, isEffect: true }] : [];
+      case 'rig_import':
+        imported = { text: JSON.parse(args.text), epoch: args.frontendEpoch, at: Date.now() };
+        return { status: 'present', volumes: [0.9, 1], notice: null };
+    }
+    return undefined;
+  };
+  const errors = [];
+  const consoleError = console.error;
+  console.error = (...line) => void errors.push(line.map(String).join(' '));
+  globalThis.isTauri = true;
+  globalThis.__LF_JACK__ = true;
+  globalThis.__LF_TEST_CHAIN__ = true;
+  let dispose = () => {};
+  try {
+    const { bootEngine } = await import('../../src/app/boot.ts?g=3');
+    const { rigRecallDone } = await import('../../src/ui/state/rig-recall.ts?g=3');
+    const began = Date.now();
+    dispose = bootEngine();
+    await Promise.race([rigRecallDone(), new Promise((resolve) => setTimeout(resolve, 3 * NATIVE_WAIT_MS))]);
+    const boot = errors.filter((l) => l.startsWith('[app]') || l.startsWith('[rig-recall]'));
+    assert.deepEqual(boot, [], 'boot and the handover log no failure');
+    assert.ok(imported, `rig_import was sent (IPC: ${ipc.map(([c]) => c).join(', ')})`);
+    assert.equal(imported.epoch, 7, "the import carries host_init's epoch");
+    assert.ok(imported.at - began < NATIVE_WAIT_MS, `the import waited ${imported.at - began} ms: no bindings report is waited for on JACK`);
+    const [a, b] = imported.text.slots;
+    assert.deepEqual([a.units.map((u) => [u.kind, u.plugin]), a.volume], [[['plugin', AMP_JACK]], 0.9], "slot A: the legacy effect, its untouched level the effect default");
+    assert.equal(a.volume, defaultPluginLevel(true));
+    assert.deepEqual(ipc.filter(([c]) => c === 'plugin_scan_paths').map(([, a]) => a.paths), [[AMP_JACK.path]], "the legacy plugin's own path is scanned, once");
+    assert.deepEqual([b.units, b.volume], [[], 1], 'slot B: Off, its input level');
+    for (const s of [a, b]) {
+      assert.deepEqual(s.pending.map(({ id: _id, ...u }) => u), [ECHO_CHANGED], 'the edited ECHO with its value, and no untouched RING MOD (nor any send bound)');
+    }
+  } finally {
+    dispose();
+    console.error = consoleError;
+    delete globalThis.isTauri;
+    delete globalThis.__LF_JACK__;
+    delete globalThis.__LF_TEST_CHAIN__;
+    delete globalThis.localStorage;
+  }
 });
 
 console.log(`=== RESULT: ${passed}/${passed + failed} checks passed, ${failed} failed ===`);

@@ -253,7 +253,8 @@ export interface RigHandoverDeps {
 
 /** What the import needs besides (`src/app/boot.ts` wires them). */
 export interface RigImportDeps extends RigHandoverDeps {
-  /** This launch's scan of `paths` (the legacy recall's plugins), the full scan when it fails. */
+  /** This launch's scan of `paths` (the legacy recall's plugins) on every chain profile, the JACK one's
+   * too; when it fails, the full scan where a plugin host runs one, else nothing (the kind unknown). */
   scan(paths: string[]): Promise<readonly PluginDescriptor[]>;
   /** The old keys through their resolvers, `scan` saying which legacy plugins are found. */
   snapshot(scan: readonly PluginDescriptor[], legacy: SavedRig): Promise<Omit<LegacySnapshot, 'legacyMarker'>>;
