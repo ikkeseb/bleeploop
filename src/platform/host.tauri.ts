@@ -7,6 +7,7 @@ import type {
   AsioStatusReport,
   AudioInputDevice,
   AudioOutputDevice,
+  ChainCaps,
   ChainHost,
   EngineHost,
   ExportFiles,
@@ -24,7 +25,7 @@ import type {
   ToneImport,
   UpdateProgress,
 } from './host';
-import { decodeRigAnswer } from './host';
+import { decodeRigAnswer, FULL_CHAIN_CAPS, offersBuiltin } from './host';
 import { decodeDeviceStatus, decodeFeedFrame, isUnitCommand, type PluginRef, type UnitId } from './engine-wire';
 import { decodeDropped, decodeEpoch, decodeImportReport, decodeMidiEvent } from './midi-wire';
 // notify.ts is a ROOT-level module (src/notify.ts), not an app layer, so importing it from a platform/
@@ -439,30 +440,33 @@ function onChainUnit<T>(unit: UnitId, op: () => Promise<T>): Promise<T> {
   return slot === undefined ? op() : onChainSlot(slot, op);
 }
 
-const noChainPlugins = {
-  reload: noChain,
-  openEditor: noChain,
-  closeEditor: noChain,
-  onEditorClosed: () => () => {},
-  listParams: noChain,
-  setParameter: noChain,
-  takeTone: noChain,
-  importTone: noChain,
-  forgetTone: noChain,
+/** The JACK chain profile: Echo, Ring Mod and CLAP or VST3 effects, without plugin controls or tones. */
+const JACK_CHAIN_CAPS: ChainCaps = {
+  editor: false,
+  params: false,
+  tones: false,
+  sources: false,
+  builtins: ['echo', 'ring'],
+  pluginFormats: ['clap', 'vst3'],
+  pickerScan: 'onOpen',
 };
 
-/** The chain per slot over Tauri IPC (unit contract §2). JACK DEV hosts effects without plugin controls or tones. */
+/** Keyed on the shell, not on the chain's availability: the UI draws the same chain controls either way. */
+const chainCaps = jackHost ? JACK_CHAIN_CAPS : FULL_CHAIN_CAPS;
+
+const noChainEditor = { openEditor: noChain, closeEditor: noChain, onEditorClosed: () => () => {} };
+const noChainParams = { listParams: noChain, setParameter: noChain };
+const noChainTones = { reload: noChain, takeTone: noChain, importTone: noChain, forgetTone: noChain };
+
+/** The chain per slot over Tauri IPC (unit contract §2); a call `chainCaps` leaves out answers `noChain`. */
 const tauriChainHost: ChainHost = chainNative
   ? {
       available: true,
+      caps: chainCaps,
       async add(slot, unit, spec, at, toneToken) {
-        if (jackChainTest) {
-          if (toneToken !== undefined) throw new Error('Plugin tones are unavailable in the Linux chain test.');
-          const external = spec.kind === 'plugin' && (spec.plugin.format === 'clap' || spec.plugin.format === 'vst3');
-          if (spec.kind !== 'echo' && spec.kind !== 'ring' && !external) {
-            throw new Error('The Linux chain test supports Echo, Ring Mod and CLAP or VST3 effects.');
-          }
-        }
+        if (toneToken !== undefined && !chainCaps.tones) throw new Error('Plugin tones are unavailable in the Linux chain test.');
+        const offered = spec.kind === 'plugin' ? chainCaps.pluginFormats.includes(spec.plugin.format) : offersBuiltin(chainCaps, spec.kind);
+        if (!offered) throw new Error('The Linux chain test supports Echo, Ring Mod and CLAP or VST3 effects.');
         const frontendEpoch = requireEpoch();
         return onChainSlot(slot, async () => {
           const res = await invoke<'seated' | 'waiting'>('chain_add', {
@@ -534,14 +538,19 @@ const tauriChainHost: ChainHost = chainNative
       async forgetTone(token) {
         await invoke('chain_tone_forget', { token, frontendEpoch: requireEpoch() });
       },
-      ...(jackChainTest ? noChainPlugins : {}),
+      ...(chainCaps.editor ? {} : noChainEditor),
+      ...(chainCaps.params ? {} : noChainParams),
+      ...(chainCaps.tones ? {} : noChainTones),
     }
   : {
       available: false,
+      caps: chainCaps,
       add: noChain,
       remove: noChain,
       move: noChain,
-      ...noChainPlugins,
+      ...noChainEditor,
+      ...noChainParams,
+      ...noChainTones,
     };
 
 const NO_RIG = 'The native rig record is off (enable lf.chainNative in DEV).';

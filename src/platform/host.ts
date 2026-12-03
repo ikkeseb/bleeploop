@@ -27,7 +27,7 @@
  * Live audio NEVER crosses this boundary as PCM; a session save's snapshot does, once, off the RT path
  * (`EngineHost.snapshot` / `loadSession`).
  */
-import type { DeviceRequest, DeviceStatus, FeedFrame, InputPick, PluginRef, UnitId, UnitSpec } from './engine-wire';
+import type { DeviceRequest, DeviceStatus, FeedFrame, InputPick, PluginRef, UnitId, UnitKindId, UnitSpec } from './engine-wire';
 import type { Dropped, ImportReport, InputItem, MidiActionId, MidiEvent } from './midi-wire';
 
 export type PluginSlot = 0 | 1;
@@ -373,6 +373,43 @@ export interface EngineHost {
 }
 
 /**
+ * What a chain host offers beyond add, remove and move: the UI shows a chain control only where its host
+ * answers it, so a host profile reads here instead of a platform test.
+ */
+export interface ChainCaps {
+  /** `openEditor`, `closeEditor`, `onEditorClosed`: a plugin plate's editor button and menu item. */
+  readonly editor: boolean;
+  /** `listParams`, `setParameter`: a plugin plate's parameter drawer. */
+  readonly params: boolean;
+  /** `takeTone`, `importTone`, `forgetTone`, `reload`: a plugin's tone across sessions and reloads. */
+  readonly tones: boolean;
+  /** Sources (SYNTH and instrument plugins) offered by `+`. */
+  readonly sources: boolean;
+  /** The built-in kinds `+` offers. */
+  readonly builtins: 'all' | readonly Exclude<UnitKindId, 'plugin'>[];
+  /** The plugin formats `+` offers. */
+  readonly pluginFormats: readonly PluginFormat[];
+  /** Where `+` gets its plugins: the boot scan, or a scan when the picker first opens. */
+  readonly pickerScan: 'boot' | 'onOpen';
+}
+
+/** The full chain host: Windows native, the browser fake, and the inert host (which answers nothing anyway). */
+export const FULL_CHAIN_CAPS: ChainCaps = {
+  editor: true,
+  params: true,
+  tones: true,
+  sources: true,
+  builtins: 'all',
+  pluginFormats: ['clap', 'vst3', 'vst2'],
+  pickerScan: 'boot',
+};
+
+/** Whether `caps` lets `+` offer the built-in `kind`. */
+export function offersBuiltin(caps: ChainCaps, kind: Exclude<UnitKindId, 'plugin'>): boolean {
+  return caps.builtins === 'all' || caps.builtins.includes(kind);
+}
+
+/**
  * A slot's chain of units (`docs/unit-contract.md` §2, §3): structure is the host's, on its own path, one
  * call at a time per slot, never items of the `input_send` batch. Each change is answered on the feed's
  * `chains` (the UI draws the chain from that alone, invariant 3); a call settles on the engine's answer.
@@ -385,6 +422,8 @@ export interface ChainHost {
   /** False until the native engine speaks the chain; true on the DEV browser fake when a probe asks for the chain (`__lfChainFake`, with the engine fake on).
    * Natively true only in a DEV build with `lf.chainNative`; for players, only with the activation prerequisites in `src/ui/AGENTS.md` § Open threads. */
   readonly available: boolean;
+  /** What this host answers beyond add, remove and move; read once, it never changes on a page. */
+  readonly caps: ChainCaps;
   /** Reserve `unit` across both slots, build it, hand it over at index `at` (a source goes to the head,
    * replacing a seated one); settles on the engine's answer: `seated`, or `waiting` while a take holds
    * the alignment. Rejects at once for a reserved id or a full chain; rejects on a failed load. */

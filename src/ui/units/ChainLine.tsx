@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createResource, createSignal, on, onCleanup, onMount } from 'solid-js';
-import { jackHost, platform, type PluginParamDesc, type UnitParamId, type UnitState } from '../../platform';
+import { offersBuiltin, platform, type PluginParamDesc, type UnitParamId, type UnitState } from '../../platform';
 import {
   addUnit,
   appliedHead,
@@ -444,13 +444,13 @@ function UnitPlate(props: {
       }),
     );
   });
-  const pluginControls = () => u().kind === 'plugin' && !jackHost;
-  const params = () => pluginControls() || u().kind === 'synth' || face() !== null || u().kind in KIND_SENDS;
+  const pluginEditor = () => u().kind === 'plugin' && platform.chain.caps.editor;
+  const params = () => (u().kind === 'plugin' && platform.chain.caps.params) || u().kind === 'synth' || face() !== null || u().kind in KIND_SENDS;
   const items = (): PlateMenuItem[][] => {
     const i = props.index();
     const gone = u().state === 'leaving';
     const first: PlateMenuItem[] = [];
-    if (pluginControls())
+    if (pluginEditor())
       first.push({ key: 'editor', label: 'Editor', icon: 'win', checked: editorOpen(u().id), disabled: !seated(), onSelect: () => void toggleEditor(u().id) });
     if (params()) first.push({ key: 'params', label: 'Parameters', icon: 'params', checked: isOpen(), disabled: !seated(), onSelect: () => seated() && openParams() });
     return [
@@ -560,7 +560,7 @@ function UnitMark(props: { unit: UnitState; seated: boolean; compact: boolean })
           {u().kind === 'plugin' ? (u() as Extract<UnitState, { kind: 'plugin' }>).plugin.format.toUpperCase() : ''}
         </span>
         {/* compact: the editor stays in the plate's menu */}
-        <Show when={!jackHost && !props.compact}>
+        <Show when={platform.chain.caps.editor && !props.compact}>
         <button
           type="button"
           class="plate__ed"
@@ -747,7 +747,8 @@ function AddBay(props: {
   const pop = createRowPopover(props.returnFocus);
   const letter = slotLetter(props.slot);
   const id = `unit-add-${props.slot}`;
-  const showAllKinds = !jackHost;
+  const caps = platform.chain.caps;
+  const builtin = (kind: Parameters<typeof offersBuiltin>[1]) => offersBuiltin(caps, kind);
   const add = (spec: Parameters<typeof addUnit>[1]) => () => void addUnit(props.slot, spec);
   const item = (label: string, onSelect: () => void, extra?: string) => (
     <button
@@ -776,7 +777,7 @@ function AddBay(props: {
         aria-haspopup="menu"
         aria-expanded={pop.open()}
         aria-controls={id}
-        title={showAllKinds ? 'Add an effect, an instrument or a plugin' : 'Add an effect'}
+        title={caps.sources ? 'Add an effect, an instrument or a plugin' : 'Add an effect'}
         onFocusIn={props.onFocusIn}
         onFocusOut={props.onFocusOut}
         onClick={(e) => {
@@ -788,11 +789,11 @@ function AddBay(props: {
       </button>
       <RowPopoverPanel pop={pop} id={id} label={`Add to slot ${letter}`} role="menu" class="slot-menu unit-add-menu">
         <p class="unit-add-menu__head">Effects</p>
-        {item('ECHO', add({ kind: 'echo' }))}
-        <Show when={showAllKinds}>{item('REVERB', add({ kind: 'reverb' }))}</Show>
-        {item('RING MOD', add({ kind: 'ring' }))}
-        <Show when={showAllKinds}>
-          {item('OTT', add({ kind: 'ott' }))}
+        <Show when={builtin('echo')}>{item('ECHO', add({ kind: 'echo' }))}</Show>
+        <Show when={builtin('reverb')}>{item('REVERB', add({ kind: 'reverb' }))}</Show>
+        <Show when={builtin('ring')}>{item('RING MOD', add({ kind: 'ring' }))}</Show>
+        <Show when={builtin('ott')}>{item('OTT', add({ kind: 'ott' }))}</Show>
+        <Show when={caps.sources && builtin('synth')}>
           <div class="slot-menu__sep" role="separator" />
           <p class="unit-add-menu__head">Instruments</p>
           <For each={SYNTHS}>{(s, i) => item(s.name, () => chooseSynth(props.slot, i()))}</For>

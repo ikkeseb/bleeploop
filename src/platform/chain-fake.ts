@@ -34,6 +34,7 @@
  * Pure of DOM and Solid: a Node guard can import it (no timer starts at module load).
  */
 import type { ChainHost, PluginDescriptor, PluginParamDesc } from './host';
+import { FULL_CHAIN_CAPS } from './host.ts'; // explicit .ts: Node guards import this file
 import {
   MAX_UNITS,
   type BandMeter,
@@ -753,6 +754,7 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
     get available() {
       return deps.forced();
     },
+    caps: FULL_CHAIN_CAPS,
     async add(slot, unit, spec, at, toneToken) {
       fake.calls.push(['add', slot, unit, structuredClone(spec), at, ...(toneToken === undefined ? [] : [toneToken])]);
       guard();

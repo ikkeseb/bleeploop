@@ -64,9 +64,10 @@ export function bootEngine(): () => void {
   if (rigNative) holdDeviceOpens(opening);
   void (async () => {
     try {
-      // The JACK chain profile uses the host's document epoch for built-in edits. Begin it on
-      // every page so a reload retires the previous page's requests, even if no edit follows.
-      if (jackHost && platform.chain.available) await platform.pluginHost.init();
+      // A chain without a plugin host (the JACK chain profile) still carries the host's document epoch on
+      // its edits. Begin it on every page so a reload retires the previous page's requests, even if no edit
+      // follows; with a plugin host, its own init below begins it.
+      if (platform.chain.available && !platform.pluginHost.available) await platform.pluginHost.init();
       if (hasDeviceSettings()) {
         await initAudioDeviceSettings();
         await refreshAndPruneDevices();

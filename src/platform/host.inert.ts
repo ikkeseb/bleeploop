@@ -4,6 +4,7 @@
  * capability says it is absent. The scriptable rig (`host.web.ts`) is DEV-only (`index.ts`).
  */
 import type { ChainHost, LogFolder, MidiHost, Platform, PluginHost, RigHost } from './host';
+import { FULL_CHAIN_CAPS } from './host';
 
 const ABSENT = 'Not available in the browser build.';
 const absent = async (): Promise<never> => {
@@ -62,6 +63,7 @@ const midi: MidiHost = {
 // The chain per slot (`docs/unit-contract.md` §2): no engine, so nothing to chain.
 const chain: ChainHost = {
   available: false,
+  caps: FULL_CHAIN_CAPS,
   add: absent,
   remove: absent,
   reload: absent,
