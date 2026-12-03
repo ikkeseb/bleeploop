@@ -2804,6 +2804,75 @@ fn d2_cr_move_behind_refused_overbudget_install_restores_engine_order_across_reb
     uc.release();
 }
 
+/// A seated `[A, B]` rebuilt: A resubmits, B keeps its box (reseating, no seat in the engine). The
+/// rig, A's and B's hosts, and B's box. For the two tests below (the JACK host's twins:
+/// `linux_audio/chain_tests.rs` `move_past_a_reseating_unit_*`).
+fn a_seated_b_out(device: &TestDevice) -> (super::unit_host::UnitHost, super::unit_host::UnitHost, Unit) {
+    let host = device.host().clone();
+    let stops = Arc::new(AtomicUsize::new(0));
+    let ua = host.unit(0, 10, Spec::Plugin(plugin_ref("a")), 0, false).unwrap();
+    let ub = host.unit(0, 20, Spec::Plugin(plugin_ref("b")), 1, false).unwrap();
+    let t1 = ua.terms().unwrap();
+    for u in [&ua, &ub] {
+        let op = ok_op(u.submit(LatentUnit::new(u.id(), 0, stops.clone()), t1));
+        assert_eq!(host.wait_op(op, Duration::from_secs(2)).unwrap(), OpState::Applied);
+    }
+    device.rebuild_at(44_100, 256);
+    let t2 = ua.terms().unwrap();
+    let Back::Evicted { unit: a, .. } = ua.take_back().expect("evicted") else { panic!("expected Evicted") };
+    let op = ok_op(ua.submit(a, t2));
+    assert_eq!(host.wait_op(op, Duration::from_secs(2)).unwrap(), OpState::Applied);
+    let Back::Evicted { unit: b, .. } = ub.take_back().expect("evicted") else { panic!("expected Evicted") };
+    assert_eq!(engine_chain_ids(device, 0), vec![(10, false)]);
+    (ua, ub, b)
+}
+
+/// A seated, B out of the engine, A moved after B; B resubmits while the move is still queued: its
+/// install, queued behind the move, lands ahead of A (`Model::engine_index_for_insert` reads the plate
+/// order the queued move leaves).
+#[test]
+fn move_past_an_unseated_unit_queued_when_it_resubmits_keeps_engine_order() {
+    let mut device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
+    let host = device.host().clone();
+    let (ua, ub, b) = a_seated_b_out(&device);
+    // Stopped: nothing applies the move or B's install until a wait services the idle engine.
+    device.stop();
+    let op_mv = host.move_unit(10, 1).unwrap();
+    let op_b = ok_op(ub.submit(b, ub.terms().unwrap()));
+    assert_eq!(host.wait_op(op_mv, Duration::from_secs(2)).unwrap(), OpState::Applied);
+    assert_eq!(host.wait_op(op_b, Duration::from_secs(2)).unwrap(), OpState::Applied);
+    assert_eq!(engine_chain_ids(&device, 0), vec![(20, false), (10, false)]);
+    let plates: Vec<UnitId> = host.core.chain_snapshot().chains[0].units.iter().map(|u| u.id).collect();
+    assert_eq!(plates, vec![20, 10]);
+    ua.release();
+    ub.release();
+}
+
+/// A seated, B out of the engine, A moved after B; a rebuild takes the engine before it applied the
+/// move, so the handoff settles it from the boxes: the move reads `Applied` and keeps its plate order
+/// (`Model::settle_rebuild` moves the plate to `to_plate`), and B, resubmitted, lands ahead of A.
+#[test]
+fn move_past_an_unseated_unit_settled_by_a_rebuild_keeps_plate_order() {
+    let mut device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
+    let host = device.host().clone();
+    let (ua, ub, b) = a_seated_b_out(&device);
+    device.stop();
+    let op_mv = host.move_unit(10, 1).unwrap();
+    device.rebuild_at(48_000, 256);
+    assert_eq!(ua.poll(op_mv), OpState::Applied);
+    let plates: Vec<UnitId> = host.core.chain_snapshot().chains[0].units.iter().map(|u| u.id).collect();
+    assert_eq!(plates, vec![20, 10], "the settled move keeps its plate order");
+    let t3 = ua.terms().unwrap();
+    let Back::Evicted { unit: a, .. } = ua.take_back().expect("evicted") else { panic!("expected Evicted") };
+    for (u, unit) in [(&ua, a), (&ub, b)] {
+        let op = ok_op(u.submit(unit, t3));
+        assert_eq!(host.wait_op(op, Duration::from_secs(2)).unwrap(), OpState::Applied);
+    }
+    assert_eq!(engine_chain_ids(&device, 0), vec![(20, false), (10, false)]);
+    ua.release();
+    ub.release();
+}
+
 /// 46. Round D2 / Astra 8: an unowned settled remove outcome survives >256 later completions within
 ///     `UNOWNED_KEEP` (60 s), and may evict once older than `UNOWNED_KEEP`.
 #[test]

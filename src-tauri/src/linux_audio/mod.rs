@@ -16,6 +16,8 @@ pub(crate) mod chain;
 #[allow(dead_code)]
 #[path = "../engine_io/chain_cmds.rs"]
 pub(crate) mod chain_cmds;
+#[cfg(test)]
+mod chain_tests;
 #[cfg_attr(not(debug_assertions), allow(dead_code))]
 #[path = "chain_mode.rs"]
 mod mode;
@@ -232,7 +234,6 @@ impl Core {
 
     /// The test chain profile's core, whatever the environment (`test_chain_enabled` is fixed per process).
     #[cfg(test)]
-    #[allow(dead_code)] // until the chain host's Linux tests land
     pub(super) fn for_chain() -> Core {
         Core { chain: true, ..Core::default() }
     }
