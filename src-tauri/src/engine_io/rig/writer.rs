@@ -47,7 +47,6 @@ pub(crate) trait RigModel {
     fn wait_feed(&self) {}
 }
 
-#[cfg(windows)] // the feed passes: Windows only until the JACK host counts them
 impl RigModel for EngineHost {
     fn gains(&self) -> Volumes {
         slot_gains(self)
@@ -104,7 +103,7 @@ impl Rig {
     /// copy fed to the restore and projected with its plan, handed to the store; then the restore's
     /// actions (`Rig::drive`). False once nothing will ever be written again (closing, or a record this
     /// process never writes: unreadable, unavailable).
-    pub(super) fn tick(&self, model: &(impl RigModel + ?Sized), now: Instant) -> bool {
+    pub(crate) fn tick(&self, model: &(impl RigModel + ?Sized), now: Instant) -> bool {
         let began = Instant::now();
         match self.writable() {
             Some(true) => {}
@@ -236,7 +235,7 @@ impl Rig {
     }
 
     /// The record the chains stand for now, as [`Rig::judge`] makes it with no other event first.
-    #[cfg(test)] // the CP2b tests' projection; the app's ticks and close judge a turn
+    #[cfg(all(test, windows))] // the CP2b tests' projection (`tests.rs`); the app's ticks and close judge a turn
     pub(super) fn project(&self, held: Volumes, view: RigView, at_close: bool) -> Option<RigRecord> {
         self.judge(Turn::default(), held, view, at_close)
     }
@@ -302,7 +301,6 @@ pub(super) fn clear_marker(store: &mut Store<FileDisk>) -> Cleared {
 /// Wait until the feed completes [`FEED_PASSES`] passes that began after this call, [`FEED_PASS_WAIT`]
 /// at most, its deadline taken before the count's first read (which waits for `settings`). The count is
 /// read under `settings`, and polled lock-free after it.
-#[cfg(windows)]
 fn wait_feed_passes(host: &EngineHost) {
     let deadline = Instant::now() + FEED_PASS_WAIT;
     let since = host.feed_passes();

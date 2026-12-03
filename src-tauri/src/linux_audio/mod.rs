@@ -33,11 +33,16 @@ mod feed;
 mod input;
 pub(crate) mod ipc;
 pub(crate) mod plugins;
-// The Windows app's rig record (`engine_io/rig/`, its briefing there), included so it compiles and its
-// restore tests run here; no command reaches it on JACK yet, and what only those would use is unused.
-#[allow(dead_code, unused_imports)]
+// The Windows app's rig record (`engine_io/rig/`, its briefing there) over the test chain profile's
+// `EngineApp` (`chain_mode.rs`): its engine seam is `rig_seam.rs`, its restore host `rig_host.rs`. A
+// release build registers no `rig_*` command, as on Windows.
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
 #[path = "../engine_io/rig/mod.rs"]
-mod rig;
+pub(crate) mod rig;
+mod rig_host;
+mod rig_seam;
+#[cfg(test)]
+mod rig_tests;
 #[allow(dead_code)] // Shared MIDI parsing and hardware-owner routes; JACK currently takes page notes.
 #[path = "../engine_io/midi/parse.rs"]
 mod parse;
@@ -77,16 +82,17 @@ use settings::Settings;
 
 pub(crate) struct App {
     host: EngineHost,
-    feed: FeedThread,
+    /// Shared with the exit's worker (`shutdown`), which stops it after the rig's close.
+    feed: Arc<FeedThread>,
     plugins: Arc<plugins::Slots>,
 }
 
 pub(crate) fn setup(app: &tauri::App) -> std::io::Result<()> {
     let host = EngineHost::default();
-    let feed = FeedThread::spawn(host.clone())?;
+    let feed = Arc::new(FeedThread::spawn(host.clone())?);
     let data = app.path().app_local_data_dir().ok();
     let plugins = Arc::new(plugins::Slots::new(host.clone(), data.as_ref().map(|dir| dir.join("tones"))));
-    mode::EngineApp::setup(host.clone(), plugins.tones(), data);
+    mode::EngineApp::setup(app.handle(), host.clone(), plugins.tones(), data);
     app.manage(App { host, feed, plugins });
     Ok(())
 }
@@ -97,42 +103,57 @@ pub(crate) fn plugin_slots(app: &tauri::AppHandle) -> Result<Arc<plugins::Slots>
     Ok(state.plugins.clone())
 }
 
+/// The exit: [`exit_in_order`] on a worker of its own, waited for at most `SHUTDOWN_WAIT` (the Windows
+/// app's bound, `engine_io/mode.rs`): a plugin stuck in its release is left to the process exit, its
+/// unit still in the engine. Then the device closes.
 pub(crate) fn shutdown(app: &tauri::AppHandle) {
-    if let Some(state) = app.try_state::<App>() {
-        state.host.core.exiting.store(true, Release);
-        state.feed.stop();
-        // While the device still plays: each plugin's tone is kept, then it leaves the engine, on a
-        // thread of its own and within the Windows app's bound (`engine_io::mode::SHUTDOWN_WAIT`): a
-        // plugin stuck in its release is left to the process exit, its unit still in the engine.
-        let plugins = state.plugins.clone();
-        let host = state.host.clone();
-        let chains = mode::engine().ok().filter(|_| host.core.chain);
-        let (done, waited) = std::sync::mpsc::channel();
-        let spawned = std::thread::Builder::new().name("lf-plugins-shutdown".into()).spawn(move || {
-            // The Windows order (`engine_io/mode.rs`): a held chain op stops waiting, and every chain
-            // unit is removed while the device plays.
-            if let Some(app) = chains {
-                host.set_closing();
-                app.chains.unload_all(&host);
-            }
+    let Some(state) = app.try_state::<App>() else { return };
+    state.host.core.exiting.store(true, Release);
+    let host = state.host.clone();
+    let feed = state.feed.clone();
+    let plugins = state.plugins.clone();
+    let chain = mode::engine().ok().filter(|_| host.core.chain);
+    let (done, waited) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("lf-engine-shutdown".into()).spawn(move || {
+        exit_in_order(&host, chain.map(|app| (&*app.rig, &*app.chains)), || feed.stop(), || {
             plugins.save_tones_on_exit();
             plugins.unload_all();
-            // A close keeps a healthy engine for the next open: evict it, so a unit whose removal was
-            // held, refused or timed out goes back to its owner before the owners are joined (each
-            // releases the box it holds). `run` is not held here (R5).
-            if let Some(app) = chains {
-                host.close();
-                host.core.retire_idle();
-                app.chains.join_all();
-            }
-            let _ = done.send(());
         });
-        match spawned.map(|_| waited.recv_timeout(std::time::Duration::from_secs(8))) {
-            Ok(Ok(())) => {}
-            Ok(Err(_)) => log::error!("[plugin_host] the plugins did not unload within 8 s; exiting anyway"),
-            Err(e) => log::error!("[plugin_host] could not start the plugins' shutdown: {e}"),
-        }
-        state.host.close();
+        let _ = done.send(());
+    });
+    match spawned.map(|_| waited.recv_timeout(mode::SHUTDOWN_WAIT)) {
+        Ok(Ok(())) => {}
+        Ok(Err(_)) => log::error!("[plugin_host] the engine did not shut down within {} s; exiting anyway", mode::SHUTDOWN_WAIT.as_secs()),
+        Err(e) => log::error!("[plugin_host] could not start the engine's shutdown: {e}"),
+    }
+    state.host.close();
+}
+
+/// The exit's steps in their order, on the caller's thread (`shutdown`'s worker; a test drives it as it
+/// stands). In the test chain profile (`chain`: its rig and chain host) the rig's close comes first
+/// (`rig::Rig::close`, D7): it waits for two feed passes, so an edit the engine applied and its event
+/// ring still holds reaches the model before the copy it writes (the feed stopped first, it waits
+/// `chain::STASH_AFTER` and writes a model those events never reached), and it reads every unit before
+/// one leaves (after `unload_all` it writes an empty record). Then the feed stops (`stop_feed`), then
+/// the units go while the device plays: the chain's (a held op stops waiting: `set_closing`), the
+/// legacy slots' (`legacy`: each tone kept, then the unload), then, in the chain profile, the close,
+/// the engine a close kept evicted (a unit whose removal was held goes back to its owner before the
+/// owners are joined; `run` is not held here, R5), and the owners joined. One worker under one bound:
+/// the unload never starts while a close that ran out of time may still read the model.
+fn exit_in_order(host: &EngineHost, chain: Option<(&rig::Rig, &chain_cmds::Chains)>, stop_feed: impl FnOnce(), legacy: impl FnOnce()) {
+    if let Some((rig, _)) = chain {
+        rig.close(host);
+    }
+    stop_feed();
+    if let Some((_, chains)) = chain {
+        host.set_closing();
+        chains.unload_all(host);
+    }
+    legacy();
+    if let Some((_, chains)) = chain {
+        host.close();
+        host.core.retire_idle();
+        chains.join_all();
     }
 }
 
@@ -180,7 +201,14 @@ pub(crate) struct Core {
     closing: AtomicBool,
     chain_protocol_errors: AtomicU64,
     gate_dropped: AtomicU64,
+    /// The feed's completed drains (`EngineHost::drain_feed_taps`), each bumped under `settings` at its
+    /// end, in both profiles: the rig's close waits for two (`rig_seam.rs` `EngineHost::feed_passes`).
+    feed_passes: AtomicU64,
     counters: Counters,
+    /// Test-only: a device counts as running (`EngineHost::device`) while an engine exists, as no unit
+    /// test opens a JACK device.
+    #[cfg(test)]
+    test_device: AtomicBool,
     /// Test-only: called once by `retire_engine` after the handoff, before it takes `settings`, where a
     /// test sends through the real path into the window.
     #[cfg(test)]
@@ -212,7 +240,10 @@ impl Default for Core {
             closing: AtomicBool::default(),
             chain_protocol_errors: AtomicU64::default(),
             gate_dropped: AtomicU64::default(),
+            feed_passes: AtomicU64::default(),
             counters: Counters::default(),
+            #[cfg(test)]
+            test_device: AtomicBool::default(),
             #[cfg(test)]
             before_retire_locks: Mutex::default(),
         }
@@ -762,7 +793,12 @@ impl EngineHost {
     }
 
     fn send(&self, cmd: TimedCommand) -> Result<(), ()> {
-        let mut settings = lock(&self.core.settings);
+        self.send_locked(&mut lock(&self.core.settings), cmd)
+    }
+
+    /// [`EngineHost::send`]'s body, under the caller's `settings` (which may decide what to send under
+    /// it: the rig's seed, `rig_seam.rs`); takes `ends`, then `state` in the test chain profile.
+    fn send_locked(&self, settings: &mut Settings, cmd: TimedCommand) -> Result<(), ()> {
         let mut ends = lock(&self.core.ends);
         if let Some(ends) = ends.as_mut() {
             // The test chain profile's gate, as `engine_io::EngineHost::push_locked`: a held entry that may
@@ -770,7 +806,7 @@ impl EngineHost {
             // kind toggle the gate holds or drops takes no ring slot.
             let _state = if self.core.chain {
                 let mut state = lock(&self.core.state);
-                if !state.gate.is_empty() && unit_host::flush_gate_locked(&self.core, &mut settings, ends, &mut state) {
+                if !state.gate.is_empty() && unit_host::flush_gate_locked(&self.core, settings, ends, &mut state) {
                     self.core.counters.commands_full.fetch_add(1, Relaxed);
                     return Err(());
                 }
@@ -886,6 +922,8 @@ impl EngineHost {
                 }
             }
         }
+        // Still under `settings`: the pass is complete (`Core::feed_passes`), with or without an engine.
+        self.core.feed_passes.fetch_add(1, Release);
         batch
     }
 }

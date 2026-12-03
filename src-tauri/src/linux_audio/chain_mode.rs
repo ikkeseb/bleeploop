@@ -7,16 +7,20 @@
 //! CLAP or VST3 audio effects the scan knows. [`Guarded`] refuses the rest before `Chains` builds anything;
 //! a plugin that activates as a source after all never enters the engine (the host's policy,
 //! `unit_host::HostState::effects_only`), and its refused add leaves no plate ([`drop_refused_source`]).
+//! The rig record's restore adds by the same rule ([`Guarded::seats`], in `rig_host.rs`'s `JackRestore`).
 
 use std::ops::Deref;
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use lf_engine::{UnitId, UnitKind, SLOT_COUNT};
 
 use super::chain::{PluginRef, UnitSpec};
 use super::chain_cmds::{Added, Chains, Open, Reloaded};
 use super::plugins::EngineSlot;
+use super::rig::host::{AppHost, AppLoader};
+use super::rig::{self, Rig};
+use super::rig_host::JackRestore;
 use super::EngineHost;
 use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::ToneStore;
@@ -26,35 +30,50 @@ use super::unit_host::SOURCE_REFUSED;
 
 static APP: OnceLock<EngineApp> = OnceLock::new();
 
-/// The exit's bound, the Windows app's (`engine_io/mode.rs`): the rig's second close waits as long for
-/// the first.
+/// The exit's bound, the Windows app's (`engine_io/mode.rs`): `linux_audio::shutdown` waits this long for
+/// its worker, and a second rig close as long for the first.
 pub(super) const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// The chain host's handles, for the `chain_*` commands.
 pub(crate) struct EngineApp {
     host: EngineHost,
     /// The run exclusion with the legacy slots (`Chains` refuses an add beside a loaded one). The test
-    /// chain profile never loads a legacy slot (`Slots::reserve`), so this table stays empty.
-    pub(super) slots: Mutex<[EngineSlot; SLOT_COUNT]>,
+    /// chain profile never loads a legacy slot (`Slots::reserve`), so this table stays empty. Shared with
+    /// the rig's restore host, as are `chains` and `tones`.
+    pub(super) slots: Arc<Mutex<[EngineSlot; SLOT_COUNT]>>,
     pub(super) chains: Guarded,
     /// `None` without an app-local data folder: plugins then load at their defaults and keep nothing.
     /// A clone of the legacy slots' store (clones share their entries).
     pub(super) tones: Option<ToneStore>,
+    /// The chains' rig record (`engine_io/rig`): opened by the page's `rig_open`, closed first at the exit
+    /// (`linux_audio::exit_in_order`).
+    pub(super) rig: Arc<Rig>,
 }
 
 impl EngineApp {
     /// Set the chain host up over `host`: once per process, and only in the test chain profile. A second
     /// call is ignored. `data`: the app-local data folder, where the scan's cache and the player's plugin
-    /// folders live (`Guarded`'s check).
-    pub(super) fn setup(host: EngineHost, tones: Option<ToneStore>, data: Option<PathBuf>) {
+    /// folders live (`Guarded`'s check) and the rig record with them (`rig::files`). `app`: where a
+    /// restored plugin's window events go (`AppLoader`).
+    pub(super) fn setup(app: &tauri::AppHandle, host: EngineHost, tones: Option<ToneStore>, data: Option<PathBuf>) {
         if !host.core.chain {
             return;
         }
+        let slots = Arc::new(Mutex::new(std::array::from_fn(|_| EngineSlot::Empty)));
+        let chains = Arc::new(Chains::new());
+        let loader = Box::new(AppLoader { app: app.clone() });
+        let restore = AppHost::new(host.clone(), chains.clone(), slots.clone(), tones.clone(), data.clone(), loader);
+        let scan = {
+            let data = data.clone();
+            Box::new(move |paths: &[String]| scan_in(data.as_deref(), paths))
+        };
+        let rig = Arc::new(Rig::with_restore(data.clone(), rig::files(), Arc::new(JackRestore::new(restore, scan))));
         let app = EngineApp {
             host,
-            slots: Mutex::new(std::array::from_fn(|_| EngineSlot::Empty)),
-            chains: Guarded { chains: Chains::new(), data },
+            slots,
+            chains: Guarded { chains, data },
             tones,
+            rig,
         };
         if APP.set(app).is_err() {
             log::error!("[engine_io] the JACK chain host was set up twice; the second is ignored");
@@ -87,7 +106,7 @@ pub(crate) fn engine() -> Result<&'static EngineApp, String> {
 /// `Chains` behind the JACK profile's check on what may enter: its own `add` and `reload` (an inherent
 /// method wins over the deref, so the shared wrappers call these), every other call passed through.
 pub(crate) struct Guarded {
-    chains: Chains,
+    chains: Arc<Chains>,
     /// The app-local data folder: the scan's cache and the player's folders (`host/commands.rs`).
     data: Option<PathBuf>,
 }
@@ -117,10 +136,9 @@ impl Guarded {
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<Added, String> {
-        match (spec.kind, &spec.plugin) {
-            (UnitKind::Plugin, Some(plugin)) => self.check_plugin(plugin)?,
-            (UnitKind::Plugin, None) | (UnitKind::Echo | UnitKind::Ring, _) => {}
-            _ => return Err("the JACK chain supports ECHO, RING MOD and external effects".into()),
+        Guarded::seats(spec.kind, spec.plugin.as_ref().map(|p| p.format.as_str()))?;
+        if let (UnitKind::Plugin, Some(plugin)) = (spec.kind, &spec.plugin) {
+            self.check_scanned(plugin)?;
         }
         let added = self.chains.add(host, doc, slots, tones, slot, unit, spec, at, tone_token, sink, open);
         drop_refused_source(&self.chains, host, doc, unit, added)
@@ -141,19 +159,30 @@ impl Guarded {
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<Reloaded, String> {
-        self.check_plugin(&plugin)?;
+        Guarded::seats(UnitKind::Plugin, Some(&plugin.format))?;
+        self.check_scanned(&plugin)?;
         self.chains.reload(host, doc, tones, unit, plugin, since, tone_token, sink, open)
     }
 
-    /// A CLAP or VST3 audio effect, as the scan reads the bundle at `plugin.path` now (from its cache
-    /// where the binary is unchanged, else in a scan child): no foreign code runs in the app for it.
-    fn check_plugin(&self, plugin: &PluginRef) -> Result<(), String> {
-        PluginFormat::from_name(&plugin.format)
-            .filter(|f| matches!(f, PluginFormat::Clap | PluginFormat::Vst3))
-            .ok_or("the JACK chain supports CLAP and VST3 effects")?;
-        let cache = self.data.as_ref().map(|dir| dir.join("plugin-scan.json"));
-        let folders = self.data.as_ref().map(|dir| dir.join(crate::host::FOLDERS_FILE));
-        let found = crate::host::scan_paths(cache.as_deref(), folders.as_deref(), std::slice::from_ref(&plugin.path))?;
+    /// Whether the JACK profile seats a unit of `kind` (a plugin's: of `format`): ECHO, RING MOD, a CLAP
+    /// or a VST3. The one rule of the player's add ([`Guarded::add`]) and the restore's
+    /// (`rig_host::JackRestore`), which adds past `Guarded` (`Chains::add_as_host`). A plugin spec without
+    /// its plugin passes, for `Chains` to refuse as it does on Windows.
+    pub(super) fn seats(kind: UnitKind, format: Option<&str>) -> Result<(), String> {
+        match (kind, format) {
+            (UnitKind::Plugin, Some(format)) => PluginFormat::from_name(format)
+                .filter(|f| matches!(f, PluginFormat::Clap | PluginFormat::Vst3))
+                .map(drop)
+                .ok_or_else(|| "the JACK chain supports CLAP and VST3 effects".to_string()),
+            (UnitKind::Plugin, None) | (UnitKind::Echo | UnitKind::Ring, _) => Ok(()),
+            _ => Err("the JACK chain supports ECHO, RING MOD and external effects".into()),
+        }
+    }
+
+    /// An audio effect, as the scan reads the bundle at `plugin.path` now (from its cache where the
+    /// binary is unchanged, else in a scan child): no foreign code runs in the app for it.
+    fn check_scanned(&self, plugin: &PluginRef) -> Result<(), String> {
+        let found = scan_in(self.data.as_deref(), std::slice::from_ref(&plugin.path))?;
         found
             .iter()
             .any(|p| p.path == plugin.path && p.format == plugin.format && p.id == plugin.id && p.is_effect == Some(true))
@@ -162,8 +191,17 @@ impl Guarded {
     }
 }
 
+/// The plugin scan of `paths` (`host::scan_paths`) with the cache and the player's folders in the
+/// app-local data folder `data`, as `plugin_scan_paths` names them (`host/commands.rs`): the player's
+/// add ([`Guarded`]) and the restore's (`rig_host::JackRestore`) read one scan.
+pub(super) fn scan_in(data: Option<&std::path::Path>, paths: &[String]) -> Result<Vec<crate::host::PluginDescriptor>, String> {
+    let cache = data.map(|dir| dir.join("plugin-scan.json"));
+    let folders = data.map(|dir| dir.join(crate::host::FOLDERS_FILE));
+    crate::host::scan_paths(cache.as_deref(), folders.as_deref(), paths)
+}
+
 /// `chains`' answer to an add of `unit`, with the plate of one refused as a source removed too: the scan's
-/// effect tag ([`Guarded::check_plugin`]) is the bundle's word, while the owner seats by the activated
+/// effect tag ([`Guarded::check_scanned`]) is the bundle's word, while the owner seats by the activated
 /// processor's audio inputs (a CLAP tagged `audio-effect` with none comes up a source), so the host refuses
 /// it at its first submit (`UnitHost::submit`), before any sound, and the add fails with its plate
 /// reading why. The add answers that reason, and leaves nothing behind.

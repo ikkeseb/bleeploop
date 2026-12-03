@@ -138,7 +138,6 @@ fn unit_spec(unit: &UnitRecord) -> UnitSpec {
     }
 }
 
-#[cfg(windows)] // over `RigModel for EngineHost`, Windows only until the JACK host counts the feed passes
 impl RigModel for AppHost {
     fn gains(&self) -> Volumes {
         RigModel::gains(&self.host)
@@ -153,7 +152,6 @@ impl RigModel for AppHost {
     }
 }
 
-#[cfg(windows)] // Windows only until the JACK host carries `seed`, `device` and `wait_taken`
 impl RestoreHost for AppHost {
     fn seed(&self, volumes: [f64; 2]) -> bool {
         match self.host.seed(volumes) {

@@ -95,9 +95,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use lf_rig::marker::{self, MarkerRead};
 use lf_rig::{Action, Commit, Event, Files, ImportError, NoticeId, Opened, Refusal, Restore, RigAnswer, RigRecord, RigStatus, RigView, Store, Volumes, IMPORT_STALE};
 
-#[cfg(windows)]
 use super::mode::{engine, EngineApp};
-#[cfg(windows)]
 use super::EngineHost;
 use crate::host::PluginHostState;
 pub(crate) use disk::files;
@@ -173,6 +171,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Rig {
     /// A rig with no restore: the app's only when the engine did not start (`mode.rs`).
+    #[cfg_attr(not(windows), allow(dead_code))] // the JACK host always starts its engine host
     pub(crate) fn new(dir: Option<PathBuf>, files: Files) -> Rig {
         Rig::build(dir, files, None)
     }
@@ -346,7 +345,6 @@ impl Rig {
 
     /// Start the writer's tick on the rig thread, once per process (the first `rig_open` or
     /// `rig_import`). With a restore host the tick reads the model through it.
-    #[cfg(windows)]
     pub(crate) fn start_writer(self: &Arc<Self>, host: EngineHost) {
         if self.writer.swap(true, AcqRel) {
             return;
@@ -362,16 +360,12 @@ impl Rig {
     }
 }
 
-// Windows only until the JACK host carries the rig's engine seam (`seed`, `device`, `wait_taken`, the feed
-// passes) and its `EngineApp` a rig.
 /// A rig command's work on the runtime's blocking pool (its disk I/O there, D13).
-#[cfg(windows)]
 async fn blocking<T: Send + 'static>(op: &'static str, work: impl FnOnce(&'static EngineApp) -> Result<T, String> + Send + 'static) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(move || work(engine()?)).await.map_err(|e| format!("{op} task: {e}"))?
 }
 
 /// What the native rig record is for this process (D13); the first call opens it and starts the writer.
-#[cfg(windows)]
 #[tauri::command]
 pub async fn rig_open() -> Result<RigAnswer, String> {
     blocking("rig_open", |app| {
@@ -384,7 +378,6 @@ pub async fn rig_open() -> Result<RigAnswer, String> {
 }
 
 /// The page's upgrade of the legacy keys, stored only while no record exists (D12, D13).
-#[cfg(windows)]
 #[tauri::command]
 pub async fn rig_import(text: String, frontend_epoch: u32, app: tauri::AppHandle) -> Result<RigAnswer, String> {
     blocking("rig_import", move |engine_app| {
@@ -398,7 +391,6 @@ pub async fn rig_import(text: String, frontend_epoch: u32, app: tauri::AppHandle
 }
 
 /// The page showed notice `id` (D13).
-#[cfg(windows)]
 #[tauri::command]
 pub async fn rig_seen(id: NoticeId) -> Result<(), String> {
     blocking("rig_seen", move |app| {

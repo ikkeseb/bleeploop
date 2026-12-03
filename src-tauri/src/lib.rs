@@ -16,12 +16,13 @@ mod linux_audio;
 // The shared plugin owners (`host/engine_slot.rs`, `clap_engine.rs`, `vst3_engine.rs`, `unit_owner.rs`)
 // reach a slot's engine handshake as `crate::engine_io::SlotHost` and the chain host as
 // `engine_io::{unit_host, chain, chain_cmds}`: on Linux the JACK host's slot (`linux_audio/plugins.rs`)
-// and the shared chain modules as `linux_audio` includes them.
+// and the shared chain modules as `linux_audio` includes them; the rig record's commands as
+// `engine_io::rig`.
 #[cfg(target_os = "linux")]
 mod engine_io {
     pub(crate) use crate::linux_audio::plugins::SlotHost;
     #[allow(unused_imports)]
-    pub(crate) use crate::linux_audio::{chain, chain_cmds, unit_host};
+    pub(crate) use crate::linux_audio::{chain, chain_cmds, rig, unit_host};
 }
 // DEV: the loopback chirp analysis the spike and the engine probe share.
 #[cfg(all(windows, debug_assertions))]
@@ -500,12 +501,12 @@ pub fn run() {
             #[cfg(debug_assertions)]
             engine_io::chain_cmds::chain_tone_forget,
             // Chain mode's rig record (`engine_io/rig`): the page's handover, DEV only in lockstep with the
-            // `chain_*` commands until chains reach players.
-            #[cfg(all(windows, debug_assertions))]
+            // `chain_*` commands until chains reach players (on JACK, the test chain profile's).
+            #[cfg(debug_assertions)]
             engine_io::rig::rig_open,
-            #[cfg(all(windows, debug_assertions))]
+            #[cfg(debug_assertions)]
             engine_io::rig::rig_import,
-            #[cfg(all(windows, debug_assertions))]
+            #[cfg(debug_assertions)]
             engine_io::rig::rig_seen,
             // Native MIDI (`engine_io/midi_mode.rs`): the UI's one ordered input path (its engine
             // commands and note input, synchronous), its subscription, and the learn UI's calls.
