@@ -1568,6 +1568,7 @@ fn u7_the_restore_seats_reverb_and_ott_at_their_places_and_holds_the_vst2_at_its
         assert_eq!(loaded, plugins, "launch {launch_no}: the CLAPs in the record load, the VST2 never");
         assert_eq!(launch.plates(0), [1, 2, 3, 8], "launch {launch_no}: slot A builds all but the VST2, in record order");
         assert_eq!(launch.model_param(3, REVERB_LEVEL), Some(0.8), "launch {launch_no}: the REVERB's level from the record");
+        assert_eq!(launch.plate(3).map(|p| p.bypass), Some(false), "launch {launch_no}: the REVERB on, as recorded");
         assert_eq!(launch.model_param(8, OTT_DEPTH), Some(0.25), "launch {launch_no}: the OTT's depth from the record");
         assert_eq!(launch.plate(8).map(|p| p.bypass), Some(true), "launch {launch_no}: the OTT bypassed, as recorded");
         for id in [1, 5] {

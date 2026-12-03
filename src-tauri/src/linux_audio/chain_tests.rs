@@ -2773,8 +2773,8 @@ impl Rig {
         out
     }
 
-    /// One block of a 1 kHz burst at 0.5 into slot 0, then the loudest sample over the next 32 blocks
-    /// past the first two (the dry burst gone): what rings on after the input stops.
+    /// One block of a 1 kHz burst at 0.5 into slot 0, then the loudest sample over the 31 blocks after
+    /// the first three (the dry burst gone): what rings on after the input stops.
     fn burst_tail(&mut self) -> f32 {
         let start = self.frame;
         let end = start + BLOCK as i64;
@@ -2874,6 +2874,8 @@ fn page_level_bypass_and_kind_toggle_reach_a_seated_reverb() {
     assert!(rig.burst_tail() < 1e-6, "bypassed by the lamp, a burst rings on no more");
     assert_eq!(rig.input(&page, engine(vec![Command::SetUnitBypass(40, false)])), Ok(None));
     assert_eq!(rig.engine_bypass(40), Some(false), "a bypass set brings it back");
+    let tail = rig.burst_tail();
+    assert!(tail > 1e-3, "back on by a bypass set, it rings on again: {tail}");
     let toggle = Command::Action(Action::Toggle(Toggle::Units(UnitKind::Reverb)));
     assert_eq!(rig.input(&page, engine(vec![toggle])), Ok(None), "the REVERB row's toggle is taken");
     assert_eq!(rig.engine_bypass(40), Some(true), "the kind toggle bypasses the REVERB");
@@ -2881,12 +2883,15 @@ fn page_level_bypass_and_kind_toggle_reach_a_seated_reverb() {
     assert!(rig.burst_tail() < 1e-6, "switched off by its row, a burst rings on no more");
     assert_eq!(rig.input(&page, engine(vec![toggle])), Ok(None));
     assert_eq!(rig.engine_bypass(40), Some(false), "and back on");
+    let tail = rig.burst_tail();
+    assert!(tail > 1e-3, "back on by its row, it rings on again: {tail}");
     rig.shutdown();
 }
 
 /// The page's OTT controls through `input_send` on JACK reach a seated OTT: each of its four params (the
 /// face's knobs) reads back as sent, its depth heard (at 0 the quiet sine's level is the bypassed one, at
-/// the default it is not), its lamp, a bypass set and the IN FX row in chain mode (`Toggle.Units(Ott)`).
+/// the default and at 0.5 it is not), and its lamp, a bypass set and the IN FX row in chain mode
+/// (`Toggle.Units(Ott)`) each heard at depth 0.5: on, the level is not the bypassed one; off, it is.
 #[test]
 fn page_params_bypass_and_kind_toggle_reach_a_seated_ott() {
     let mut rig = Rig::new();
@@ -2901,20 +2906,30 @@ fn page_params_bypass_and_kind_toggle_reach_a_seated_ott() {
         assert_eq!(rig.settle(41, param, value), Some(value), "{param:?} reaches the OTT");
     }
     let flat = rig.quiet_sine_level();
+    assert_eq!(rig.input(&page, engine(vec![Command::SetUnitParam(41, OTT_DEPTH, 0.5)])), Ok(None));
+    assert_eq!(rig.settle(41, OTT_DEPTH, 0.5), Some(0.5));
+    let half = rig.quiet_sine_level();
     assert_eq!(rig.input(&page, engine(vec![Command::Action(Action::ToggleUnit(41))])), Ok(None), "the lamp is taken");
     assert_eq!(rig.engine_bypass(41), Some(true), "the lamp bypasses it");
     let off = rig.quiet_sine_level();
-    assert!((flat / off - 1.0).abs() < 0.05, "at depth 0 the OTT leaves the level as bypassed: {flat} vs {off}");
-    assert!((deep / off - 1.0).abs() > 0.1, "at the default depth it does not: {deep} vs {off}");
+    let same = |level: f32| (level / off - 1.0).abs() < 0.05;
+    let other = |level: f32| (level / off - 1.0).abs() > 0.1;
+    assert!(same(flat), "at depth 0 the OTT leaves the level as bypassed: {flat} vs {off}");
+    assert!(other(deep), "at the default depth it does not: {deep} vs {off}");
+    assert!(other(half), "nor at 0.5, before the lamp bypassed it: {half} vs {off}");
     assert_eq!(rig.input(&page, engine(vec![Command::SetUnitBypass(41, false)])), Ok(None));
     assert_eq!(rig.engine_bypass(41), Some(false), "a bypass set brings it back");
+    let on = rig.quiet_sine_level();
+    assert!(other(on), "back on by a bypass set, it changes the level again: {on} vs {off}");
     let toggle = Command::Action(Action::Toggle(Toggle::Units(UnitKind::Ott)));
     assert_eq!(rig.input(&page, engine(vec![toggle])), Ok(None), "the OTT row's toggle is taken");
     assert_eq!(rig.engine_bypass(41), Some(true), "the kind toggle bypasses the OTT");
+    let row_off = rig.quiet_sine_level();
+    assert!(same(row_off), "switched off by its row, the level is the bypassed one: {row_off} vs {off}");
     assert_eq!(rig.input(&page, engine(vec![toggle])), Ok(None));
     assert_eq!(rig.engine_bypass(41), Some(false), "and back on");
-    assert_eq!(rig.input(&page, engine(vec![Command::SetUnitParam(41, OTT_DEPTH, 0.5)])), Ok(None));
-    assert_eq!(rig.settle(41, OTT_DEPTH, 0.5), Some(0.5));
+    let row_on = rig.quiet_sine_level();
+    assert!(other(row_on), "back on by its row, it changes the level again: {row_on} vs {off}");
     rig.shutdown();
 }
 
