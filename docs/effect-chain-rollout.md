@@ -16,7 +16,8 @@ ordinary slots own one plugin each, and since step 3 its development chain profi
 `chain_cmds::Chains`), with editors, parameter events and tones per unit. Since step 4 that profile
 keeps the shared rig record (`engine_io/rig/`, the JACK side in `src-tauri/src/linux_audio/rig_host.rs`
 and `rig_seam.rs`): it opens and restores it at start, keeps it across a rebuild and writes it at exit.
-A record unit JACK cannot seat yet (SYNTH, REVERB, VST2, an instrument) is held at its place and kept.
+It seats SYNTH and CLAP/VST3 instruments at a slot's head as Windows does; a record unit it cannot seat
+yet (REVERB, OTT, a VST2) is held at its place and kept.
 The browser fake can prove gestures and drawing. Sound and plugin windows need the
 desktop app. The [unit contract](unit-contract.md) defines the wire and migration.
 
@@ -32,7 +33,7 @@ desktop app. The [unit contract](unit-contract.md) defines the wire and migratio
 | 5a | Export chain order and a tone per instance in the v3 archive. Unpack two copies of one plugin in slot A and compare their distinct settings. |
 | 5b | Import tones by instance, then plugin identity within the slot per contract. Cover duplicates, old files, missing plugins and cross-platform tones while retaining the active rig. Replacing the rig on project open is separate work. |
 | 6 | Enable Windows production UI, native commands, rig storage and MIDI together. In the candidate EXE, verify an old profile, drag, pedal, SYNTH, editor, recording and restart. Run the release smoke test. |
-| 7 | Enable the Linux AppImage after the Linux host and archive checks. Verify note routing, built-ins, external editors, recording and restart in the package on private JACK/Xvfb, then the EVO 4 and compositor at a jam. Steps 6 and 7 can land independently. Waits on `STATUS.md` D34: the JACK chain seats no SYNTH, instrument plugin, REVERB or OTT, which the ordinary Linux app plays today, and keeps its own data folder. The package checks need a release-safe way to drive the app: every `verify/linux-app` probe needs a debug binary and the DEV-only `window.__lf`, and only `appimage-smoke.sh` runs on the AppImage. |
+| 7 | Enable the Linux AppImage after the Linux host and archive checks. Verify note routing, built-ins, external editors, recording and restart in the package on private JACK/Xvfb, then the EVO 4 and compositor at a jam. Steps 6 and 7 can land independently. The owner's answer (D34): the JACK chain first learns to play what the ordinary Linux app plays today, then takes over its profile. Waits on: REVERB and OTT as JACK chain units; the ordinary profile's data folder (the chain profile keeps its own) and the migration of its setup; the chain's DEV-only gates lifted for a release build; a release-safe way to drive the package (every `verify/linux-app` probe needs a debug binary and the DEV-only `window.__lf`, and only `appimage-smoke.sh` runs on the AppImage). |
 | 8a | Once both apps use chains, retire legacy synth target/gain. Compare notes, synth selection and level from an old profile. |
 | 8b | Retire the parallel input sends, retaining the DSP and migration reader. Compare single-effect recordings and pedal routing. Listen to ECHO with REVERB as well: serial reverb receives the repeats that previously bypassed its input. |
 | 9 | Add DELAY with free or synced time, independent tap tempo, feedback, dry/wet, bypass and per-instance recall. Measure repeat time and level at two rates, with two instances and after restart. |

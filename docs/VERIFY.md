@@ -142,7 +142,7 @@ It sets `BLEEPLOOP_TEST_CHAIN=1` for the debug process serving the development f
 This mode appends `.chain-test` to the app identifier, so native data, WebView storage and
 autosave have their own directory even on a manual launch. A build with the frontend
 bundled keeps its ordinary profile and plugin slots, including `tauri build --debug`.
-The test picker offers ECHO, RING MOD and scanned CLAP/VST3 effects. The probe changes their parameters, drags ECHO across RING MOD and
+The test picker offers ECHO, RING MOD, SYNTH and scanned CLAP/VST3 plugins, not REVERB, OTT or VST2. This mode changes the two effects' parameters, drags ECHO across RING MOD and
 bypasses each effect. It checks the reported order against the visible plates and
 records both channels of the sink monitor. At 120 BPM, a sixteenth-note echo arrives
 125 ms later, half a 1500 Hz carrier cycle out of phase after 187 full cycles.
@@ -172,6 +172,43 @@ a same-engine reopen keeps every unit; a rate change re-activates each at the ne
 the rebuild handoff, with the same IDs and order. Its lifecycle edges (a fault, a reopen after a
 long engineless gap, a move racing a rebuild, shutdown) are `cargo test --lib linux_audio::chain_tests`.
 Its rig record across restarts: § The rig record across restarts on private JACK below.
+
+### A SYNTH and an instrument plugin at a slot's head on private JACK
+
+```sh
+node verify/linux-app/chain-probe.mjs src-tauri/target/debug/app "$fixtures" --sources [CONTROL]
+```
+
+The same rig and fixtures (only LF Test Gain and LF Test Tone are copied in); the phases, checks and
+controls are `verify/linux-app/chain-sources.mjs`. Keys come from the PC keyboard (`KeyA`) through the
+page's input router. With a 0.1 input pulse, the master at 0.5 and both fixtures at their default GAIN
+0.5: a source-headed slot plays onto the bus through the master limiter, whose makeup far below its
+threshold is ×1.0678 (+0.57 dB, `LIMITER_MAKEUP`); the live input monitor skips the limiter, so a pulse
+reads exact. Every check is recorded and the run goes on (about 40 s), both channels equal:
+
+- 1, 2: dry, then behind the gain: pulses 0.05 and 0.025, max error 0.
+- 3 to 5: a SYNTH added at the chain's end lands at the head ([synth, gain]); its plate reads a source,
+  GO LIVE hides, slot A takes the keys; no key, silence. A held key plays Lead (RMS about 0.020); released,
+  it is silent within 1.5 s.
+- 6, 7: a pick of Organ: the feed reads instrument 4 and the timbre changes (the cosine similarity of the
+  two captures' square-root magnitude spectra, over their steadiest 2^14 frames, is 0.62; one instrument
+  reads above 0.9). Organ's level at 0.5 halves the RMS (ratio 0.5000).
+- 7b: the SYNTH that played Organ removed and a fresh one added under a new id: picking Organ again
+  reaches it (similarity to the first Organ 1.0000), so the chain's pick invalidation reaches the router.
+- 8: LF Test Tone at the head ([tone, gain]): a held key gives DC 0.1 × 0.5 × 0.5 × 0.5 × 1.0678 =
+  0.013348, max error 0 from frame 1024 (a capture's first JACK cycle can be empty while its links come
+  up); released, 0.
+- 9: 48 → 44.1 kHz and a reopen: the ids and order return, and the key gives the same DC after a 1.5 s
+  wait (`src-tauri/OPEN-THREADS.md`, a key right after a rate-change reopen).
+- 10: the tone removed: [gain], GO LIVE back and still on, the pulse 0.025.
+- 11: Lead added again; a one-bar FIXED take of a held note replays with no key held at the live level
+  and timbre (ratio 1.0078, similarity 0.9998), and the stopped lane is silent. The note fills the bar,
+  so this does not place it inside the bar.
+
+`CONTROL` skips one gesture and prints `CONTROL HELD` only when exactly its phases fail: `--no-key` (no
+key held: 4, 6, 7, 7b, 8, 9, 11), `--no-pick` (no Organ pick: 6, 7, 7b), `--no-level` (no level change:
+7). `LF_CHAIN_REOPEN_KEYS=N` adds N rate-change reopens, each with a
+key at once and one 1.5 s later, and prints each capture's level (`REOPEN-KEY` lines), checking nothing.
 
 ### Two copies of one plugin on private JACK
 
@@ -207,7 +244,7 @@ Each must fail its copy's value, level, archive tone and post-import value, leve
 node verify/linux-app/rig-restart.mjs src-tauri/target/debug/app "$fixtures" [CONTROL]
 ```
 
-The same rig and fixtures, ten launches on one private profile. The page
+The same rig and fixtures, twelve launches on one private profile. The page
 (`verify/linux-app/rig-restart-page.mjs`) asks the runner for each step and reports what it sees;
 the runner keeps the disk side (the rig record and its crash marker, `lf_rig::DEV_FILES`, and
 `tones/` in the profile's `com.bleeploop.app.chain-test` folder), the sound at the sink and the app's own exit status (the
@@ -243,6 +280,13 @@ and each copy's tone are heard.
 8. G is added again under a fresh id.
 9. The knob at `fail`: G's plate shows its failed load, Q and ECHO restore, and the record and the
    tones lose G.
+10. Source heads: slot A emptied, then LF Test Tone (T, GAIN 1.5 through its drawer) and a fresh gain
+    (G3, 0.5); slot B gets a SYNTH (S) on Organ, its level 0.5 from its popover. Slot A chosen, a key: DC
+    0.048052 (0.1 × 1.5 × 0.5 × fader 1.2 × master 0.5 × 1.0678); slot B chosen, a key: S sounds. After
+    the exit the record holds both chains, the pick and the level, and T's tone decodes to 1.5.
+11. The restart: both chains back under their ids, T at GAIN 1.5 from its own tone, S on Organ at 0.5;
+    slot A's key gives the same DC, slot B's plays S as in launch 10 (RMS ratio 1 ± 5 %, the same
+    spectrum).
 
 `CONTROL` is one negative control: the launches before its scenario run as usual (they must pass),
 its scenario runs with the fault and the run stops there, printing `CONTROL HELD` only when every
@@ -252,7 +296,9 @@ it), `--no-legacy` (no keys injected: the upgrade's plugin, level and sound),
 `--drop-record` (the record deleted before launch 2: the ids and order), `--swap-tones` (G's and
 G2's tones swapped: their gains and the sound), `--keep-file` (Q's bundle stays: the held chain and
 its sound), `--drop-marker` (the marker deleted before launch 7: the app aborts again),
-`--no-fault` (no knob in launch 9: the failed plate and the lost record entry).
+`--no-fault` (no knob in launch 9: the failed plate and the lost record entry),
+`--drop-sources-record` (the record deleted before launch 11: both chains, T's GAIN, S's pick and level,
+and both keys' sound).
 
 ## Linux plugin hosting
 

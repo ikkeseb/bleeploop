@@ -215,9 +215,9 @@ async function sources(lf) {
   await soft('the feed at 44.1 kHz', () => engineDevice()?.sampleRate === 44100);
   await soft('[tone, gain] seated after the reopen', () => row().map((u) => u.id).join() === [tone, gain].join() && row().every((u) => u.state === 'seated'));
   // A key pressed right after a rate change's reopen answers is held on the feed but the re-activated
-  // tone never hears it, in most tries (an open finding; `LF_CHAIN_REOPEN_KEYS` below reproduces it).
-  // Nothing on the feed tells when the re-activation is done, so the phase waits a bound that held in
-  // every try (12 of 12 at 1.5 s).
+  // tone never hears it, in most tries (src-tauri/OPEN-THREADS.md, a key within ~30 ms of a rate-change
+  // reopen; `LF_CHAIN_REOPEN_KEYS` below reproduces it). Nothing on the feed tells when the re-activation
+  // is done, so the phase waits a bound that held in every try (12 of 12 at 1.5 s).
   await sleep(1500);
   await note(lf, 'tone-44k', 200);
   // `LF_CHAIN_REOPEN_KEYS=N`: N rate changes (48 ↔ 44.1 kHz), each a key at once after the reopen and one

@@ -109,6 +109,11 @@
   removal holds its id; whether a departing owner can still write `unit-<id>.tone` after its row is released
   is unread. Next check: read the order of `ToneKeeper`'s last write and the row's release in
   `unit_owner.rs` and `serve_builtin`.
+- A unit the rig restore yields to the player's source (`lf_rig::Disposition::Yielded`, D9) leaves the
+  record, but its `unit-<id>.tone` (or `.pin`) stays on disk: the yield emits no `Forget`, as a plugin's own
+  failure does (`crates/lf-rig/src/restore.rs`; read from source, shared, so Windows too). Not understood:
+  whether a later unit minted under that id starts from the stale file. Next check: a `rig/host_tests.rs`
+  case that yields a unit with a tone, then adds a fresh unit under its id and reads the tone it loads.
 - A restore add's source while the player's source hides its role in the projection: a parked source
   that reported itself an effect at its re-activation, or a same-id reload to an effect still queued. The projection (`chain.rs` `projected_engine_ids`) shows an effect at the head,
   and the engine protects the place (a source goes only at the head: `SeatRefusal::Placement`). The host
@@ -346,3 +351,18 @@
   G held over a sustained C, applies G's `NoteOff` alone in one block and C's with the switch in the next, and
   reads whether the first block carries a new C attack; if it does, a jam settles whether one block of it is
   heard. A fix sends a switch's or a pick's batch to the ring whole or not at all.
+- A key pressed within ~30 ms of a rate-change reopen on the JACK chain is lost on an instrument plugin head
+  (LF Test Tone, `chain-probe.mjs --sources`): the feed lists it held, the capture stays silent for 1.3 s and
+  more; 11 of 15 tries at once, 0 of 12 tries 1.5 s later. Not understood; the untested reading: the
+  `NoteOn` reaches the unit while the rebuild handoff re-activates it bypassed (invariant 4) and nothing
+  sends the held note again. Unknown whether a SYNTH head or Windows loses it too, and nothing on the feed
+  says when the re-activation is done, so the probe's phase 9 waits 1.5 s until this is understood.
+  `LF_CHAIN_REOPEN_KEYS=N` on `chain-probe.mjs --sources` reproduces it (`REOPEN-KEY` lines). Next check: an
+  offline `linux_audio::chain_tests` render that sends a `NoteOn` in the rebuild handoff right after the
+  re-activation, for a fake note-level plugin (`FakePluginConfig::note_level`) and for a SYNTH, reading
+  whether the held note sounds.
+- The shared CLAP owner sends notes only as CLAP note events (`host/clap_engine.rs`, the `NoteOnEvent` /
+  `NoteOffEvent` arms): a CLAP instrument whose note port takes only MIDI would seat and stay silent, on
+  Windows, the ordinary Linux slots and the chain alike (read from source, never met). Next check: a
+  MIDI-only build of the LF Test Tone fixture played through a slot, or a look at which real CLAP
+  instruments declare a MIDI-only note port.

@@ -125,7 +125,8 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
 ## Open threads (non-gate)
 
 - **Chain mode's activation.** Without its platform's DEV opt-in, `tauriChainHost` rejects chain calls before IPC.
-  The JACK test switch enables ECHO and RING MOD. Both DEV hosts support contract §6's durable migration
+  The JACK test switch enables ECHO, RING MOD, SYNTH and CLAP/VST3 plugins of any role (not REVERB, OTT or
+  VST2). Both DEV hosts support contract §6's durable migration
   (the record, its restore and its crash marker native, `engine_io/rig/` with its rules in
   `src-tauri/crates/lf-rig`, on JACK with no send counted as pedal-bound and what it cannot seat held;
   the page's one-time handover of the legacy keys' upgrade, `state/rig-recall.ts`
@@ -136,7 +137,8 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   `input_fx.rs`' retirement (contract §9, E3). Chain mode
   already routes notes to the slot (`{ Slot: n }`) and sends the slot's level as `SetSlotGain`, never the
   legacy `Builtin` target or `SetInstrumentGain`; a synth choice on a slot a seated SYNTH heads is a pick on
-  it through the note router (§4, `state/chain.ts` `pickSynth`). Next check: a native restore on the PC
+  it through the note router (§4, `state/chain.ts` `pickSynth`), and a source applied at a chain's head takes
+  the keys (§4, `keysFollowSources`). Next check: a native restore on the PC
   (`tauri dev` with `lf.chainNative`, a v0.8.9 profile: the upgrade, a restart bringing each unit back
   under its id with its tone, a learned IN FX pedal on `Toggle.Units`).
 

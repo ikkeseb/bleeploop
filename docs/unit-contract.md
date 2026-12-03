@@ -267,6 +267,10 @@ rings out. Two synth slots are two banks.
 - **Placement:** a source goes to index 0 whatever `at` asked, replacing a seated source (§3). The kind is
   known only at activation, so `+` on a nonempty chain resolves there, in the one install; the plate moves
   to the head on the feed's answer. An effect never moves ahead of a source.
+- **The keys follow a source** (the page's rule, `src/ui/state/chain.ts` `keysFollowSources`): a source
+  newly applied at a chain's head makes its slot the keys slot; the player's own add always, a restored one
+  only while the player has chosen nothing this launch and the keys slot's head is no sounding source (a
+  parked one is silent). The role is known only once the unit applies, so the feed decides.
 - **Changes:** `instruments.rs` behind the unit trait; `SelectInstrument` and the router's target lose
   `Builtin`; `instrument.ts` maps a synth pick to a SYNTH unit; `tests/synth.rs`, `voices.rs`,
   `note_ownership.rs` and the router's tests drive the unit, with a same-slot synth pick and a source
@@ -319,8 +323,8 @@ below reads an old key through the resolver that reads it today, so a missing ke
   slot's `pending` once that slot's head (the first record unit it still holds) has a known role: one record
   commit moves them to the chain and clears its `pending`, and their adds come after that commit; a restart
   between places them again under the same ids, none lost or doubled. No head or a built-in effect head is
-  known at once; a SYNTH head once its add answered (a host that holds it, as the JACK chain does, keeps
-  the slot's `pending`); a plugin head once its plate applied (its `source` from the activation, never the
+  known at once; a SYNTH head once its add answered (a host that refuses and holds it keeps the slot's
+  `pending`); a plugin head once its plate applied (its `source` from the activation, never the
   scan). A plugin head missing from the scan, still loading or waiting, or refused by the host keeps the
   slot's `pending` for a later launch, and so does a built-in head held at its place; a plugin head whose own
   load failed is forgotten, and the next unit decides. The placement, appended at each input-fed chain's
@@ -353,13 +357,11 @@ below reads an old key through the resolver that reads it today, so a missing ke
   before it that the chain holds then (else at the head, behind a source). A unit the chain already holds
   (same slot, id, kind and plugin, applied) is not added twice; the restore never replaces a source the
   player put in, and a forgotten unit's tone files go only while no unit holds its id.
-- **The JACK exception:** no source seats on JACK (`unit_host::HostState::effects_only`), and its chain
-  profile seats ECHO, RING MOD and CLAP/VST3 effects only. A record unit outside that (a SYNTH, REVERB, a
-  VST2, a plugin the scan does not tag an effect) is held at its place and kept in the record; so
-  is a restored plugin that activates as a source (its failed plate stays), and a saved
-  effect whose restart brings it back a source parks at its place, its plate never reading a source (GO
-  LIVE stays). Each keeps its record entry and its tone (`src-tauri/src/linux_audio/rig_host.rs`,
-  `chain_mode.rs`). A player's own add of a source is refused and leaves no plate.
+- **The JACK exception:** the JACK chain profile seats what Windows seats but REVERB, OTT and VST2
+  (`src-tauri/src/linux_audio/chain_mode.rs` `Guarded::seats`, one arm per kind). The player's add of one
+  of those is refused before anything is built; a record unit of one is held at its place and keeps its
+  record entry and its tone (`src-tauri/src/linux_audio/rig_host.rs`). What it seats takes Windows' rules:
+  a source heads its slot, and an effect that comes back a source behind another seat parks on `Placement`.
 - **Tones:** a migrated plugin unit's first load starts from its slot and plugin's v0.8.9 file (§1).
 - **Slot volume:** a plugin slot takes `savedPluginLevel` (`lf.pluginGain.*`, else 0.9 for a scanned
   effect, 0.1 otherwise or when the scan did not find it, `instrument.ts`); an empty input-fed slot
