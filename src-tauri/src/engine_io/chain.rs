@@ -120,9 +120,27 @@ pub(crate) enum PendingKind {
     },
     Withdraw,
     Move {
-        to_plate: usize,
+        to_plate: PlateTarget,
         to_engine: usize,
     },
+}
+
+/// Where a queued move puts its plate: behind the plates it was asked to follow, not at an index. Until
+/// it applies, the plate list it is replayed against changes under it (a queued removal ahead of it
+/// lands, a queued move ahead of it applies, a reseating plate's removal takes that plate at once), and
+/// an index would then point a plate off; the plates it follows stay the ones the player asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PlateTarget {
+    /// The plates ahead of the moved one, in the order the queued ops leave them.
+    ahead: Vec<UnitId>,
+}
+
+impl PlateTarget {
+    /// The index in `rest` (a plate order without the moved unit) right behind the last plate of `ahead`
+    /// still there; the head if none is (every plate it followed has left).
+    fn index_in(&self, rest: &[UnitId]) -> usize {
+        self.ahead.iter().rev().find_map(|a| rest.iter().position(|x| x == a)).map_or(0, |i| i + 1)
+    }
 }
 
 /// One in-flight port message in push order for a slot.
@@ -154,6 +172,38 @@ impl SlotModel {
         self.pending
             .iter()
             .any(|p| p.state == OpState::Held && self.find(p.unit).is_some_and(|i| !self.plates[i].legacy))
+    }
+
+    /// Plate order once every queued op has applied: a queued removal takes its plate, a queued move puts
+    /// its plate at its target (as `on_seat` and `settle_rebuild` will). An install changes no plate
+    /// order: an add's plate is placed when it is made.
+    fn projected_plate_order(&self) -> Vec<UnitId> {
+        let mut order: Vec<UnitId> = self.plates.iter().map(|p| p.id).collect();
+        for p in &self.pending {
+            match &p.kind {
+                PendingKind::Remove { .. } => order.retain(|&x| x != p.unit),
+                PendingKind::Move { to_plate, .. } => {
+                    if let Some(pos) = order.iter().position(|&x| x == p.unit) {
+                        let moved = order.remove(pos);
+                        order.insert(to_plate.index_in(&order), moved);
+                    }
+                }
+                PendingKind::Install { .. } | PendingKind::Withdraw => {}
+            }
+        }
+        order
+    }
+
+    /// Put `id`'s plate where its applied move asked ([`PlateTarget`]), its hold over. Whether it is a
+    /// chain plate (not legacy); `None` if it is gone.
+    fn apply_move(&mut self, id: UnitId, to_plate: &PlateTarget) -> Option<bool> {
+        let pos = self.find(id)?;
+        let mut plate = self.plates.remove(pos);
+        plate.held = false;
+        let chain = !plate.legacy;
+        let rest: Vec<UnitId> = self.plates.iter().map(|p| p.id).collect();
+        self.plates.insert(to_plate.index_in(&rest), plate);
+        Some(chain)
     }
 
     fn retarget_pending_remove(&mut self, id: UnitId, new_owner: InstallToken) -> bool {
@@ -715,26 +765,13 @@ impl Model {
 
     /// Compute the engine index at which `id` should be inserted in `slot`, counting every plate
     /// ahead of `id` in plate order that will occupy a seat in the engine when this install runs.
-    /// The plate order is the one the queued ops leave (a queued removal takes its plate, a queued
-    /// move puts its plate at `to_plate`, as `on_seat` will): this install runs after them, so a unit
-    /// that resubmits while a move past it is queued still lands where that move put the plates.
+    /// The plate order is the one the queued ops leave (`SlotModel::projected_plate_order`): this
+    /// install runs after them, so a unit that resubmits while a move past it is queued still lands
+    /// where that move put the plates.
     pub(crate) fn engine_index_for_insert(&self, slot: usize, id: UnitId) -> usize {
         let s = &self.slots[slot];
         let projected: BTreeSet<UnitId> = s.projected_engine_ids().into_iter().map(|(x, _)| x).collect();
-        let mut order: Vec<UnitId> = s.plates.iter().map(|p| p.id).collect();
-        for p in &s.pending {
-            match p.kind {
-                PendingKind::Remove { .. } => order.retain(|&x| x != p.unit),
-                PendingKind::Move { to_plate, .. } => {
-                    if let Some(pos) = order.iter().position(|&x| x == p.unit) {
-                        let moved = order.remove(pos);
-                        order.insert(to_plate.min(order.len()), moved);
-                    }
-                }
-                PendingKind::Install { .. } | PendingKind::Withdraw => {}
-            }
-        }
-        order.iter().take_while(|&&x| x != id).filter(|x| projected.contains(x)).count()
+        s.projected_plate_order().iter().take_while(|&&x| x != id).filter(|x| projected.contains(x)).count()
     }
 
     /// Whether `id` currently has a pending install in `slot`'s queue.
@@ -788,21 +825,25 @@ impl Model {
             .any(|p| p.unit == id && matches!(p.kind, PendingKind::Withdraw))
     }
 
-    /// Translate plate index `to_plate` for moving `id` within `slot` into the engine index when
-    /// the pushed `Move` executes (accounting for failed plates and pending removals/installs ahead).
-    pub(crate) fn translate_move(&self, slot: usize, id: UnitId, to_plate: usize) -> Result<(usize, usize), String> {
-        let projected: Vec<(UnitId, bool)> = self.slots[slot].projected_engine_ids();
-        if !projected.iter().any(|&(x, _)| x == id) {
+    /// Translate plate index `to` for moving `id` within `slot` into the plates it goes behind and the
+    /// engine index when the pushed `Move` executes. `to` indexes the chain as it stands (as the UI
+    /// draws it: a plate whose removal is queued still on it, a queued move not yet shown), while the
+    /// move applies after every op queued ahead of it: the plates the player put ahead of `id` are found
+    /// in the order those ops leave, and `id` goes right behind the last of them there. Its engine index
+    /// counts the plates ahead of it there that will hold a seat when the move runs (a failed or
+    /// reseating plate holds none).
+    pub(crate) fn translate_move(&self, slot: usize, id: UnitId, to: usize) -> Result<(PlateTarget, usize), String> {
+        let s = &self.slots[slot];
+        let projected: BTreeSet<UnitId> = s.projected_engine_ids().into_iter().map(|(x, _)| x).collect();
+        if !projected.contains(&id) {
             return Err(format!("unit {id} is not seated in slot {slot}"));
         }
-        let projected_set: BTreeSet<UnitId> = projected.iter().map(|&(x, _)| x).collect();
-        let without: Vec<UnitId> = self.slots[slot].plates.iter().map(|p| p.id).filter(|&x| x != id).collect();
-        let clamped_plate = to_plate.min(without.len());
-        let engine_to = without[..clamped_plate]
-            .iter()
-            .filter(|x| projected_set.contains(x))
-            .count();
-        Ok((clamped_plate, engine_to))
+        let shown: Vec<UnitId> = s.plates.iter().map(|p| p.id).filter(|&x| x != id).collect();
+        let put_ahead: BTreeSet<UnitId> = shown[..to.min(shown.len())].iter().copied().collect();
+        let order: Vec<UnitId> = s.projected_plate_order().into_iter().filter(|&x| x != id).collect();
+        let at = order.iter().rposition(|x| put_ahead.contains(x)).map_or(0, |i| i + 1);
+        let to_engine = order[..at].iter().filter(|x| projected.contains(x)).count();
+        Ok((PlateTarget { ahead: order[..at].to_vec() }, to_engine))
     }
 
     /// Project an `Event::Seat` into the model and table.
@@ -940,13 +981,7 @@ impl Model {
                         }
                     }
                     PendingKind::Move { to_plate, .. } => {
-                        if let Some(pos) = self.slots[s].find(unit) {
-                            let mut plate = self.slots[s].plates.remove(pos);
-                            plate.held = false;
-                            rev_bump |= !plate.legacy;
-                            let idx = to_plate.min(self.slots[s].plates.len());
-                            self.slots[s].plates.insert(idx, plate);
-                        }
+                        rev_bump |= self.slots[s].apply_move(unit, &to_plate).unwrap_or(false);
                     }
                 }
                 if rev_bump {
@@ -1209,6 +1244,9 @@ impl Model {
                 .filter(|p| p.seated_in_engine)
                 .map(|p| (p.id, p.source))
                 .collect();
+            // The units whose install this handoff cut (`Rebuilt`): out of this engine, back at their
+            // owners' resubmit.
+            let mut cut: BTreeSet<UnitId> = BTreeSet::new();
             while let Some(head) = self.slots[s].pending.pop_front() {
                 match head.kind {
                     PendingKind::Install { token, is_reload, replaces, at, source } => {
@@ -1236,6 +1274,7 @@ impl Model {
                             }
                             Some((Left::Unsent, _)) | None => {
                                 self.record_settled(table, head.op, OpState::Rebuilt);
+                                cut.insert(head.unit);
                             }
                             Some((Left::Evicted | Left::Removed | Left::Withdrawn | Left::Replaced, bypassed)) => {
                                 self.record_settled(table, head.op, OpState::Applied);
@@ -1323,11 +1362,16 @@ impl Model {
                     PendingKind::Withdraw => {
                         self.record_settled(table, head.op, OpState::Applied);
                     }
-                    PendingKind::Move { to_plate, to_engine } => {
+                    PendingKind::Move { to_plate, .. } => {
+                        // Its seat index here counts the seats ahead of its plate's target, not its
+                        // `to_engine`: that index counted an install queued ahead of it, which this
+                        // handoff may have cut (`Rebuilt`, never seated here).
+                        let rest: Vec<UnitId> = self.slots[s].plates.iter().map(|p| p.id).filter(|&x| x != head.unit).collect();
+                        let ahead: BTreeSet<UnitId> = rest[..to_plate.index_in(&rest)].iter().copied().collect();
+                        let to = engine_order.iter().filter(|&&(x, _)| ahead.contains(&x)).count();
+                        let role = engine_order.first().is_some_and(|&(_, src)| src);
                         let mut applied = false;
                         if let Some(pos) = engine_order.iter().position(|&(x, _)| x == head.unit) {
-                            let to = to_engine.min(engine_order.len() - 1);
-                            let role = engine_order.first().is_some_and(|&(_, src)| src);
                             if pos != to && (engine_order[pos].1 || (to == 0 && role)) {
                                 self.record_settled(table, head.op, OpState::Refused(lf_engine::SeatRefusal::Placement));
                             } else {
@@ -1336,19 +1380,31 @@ impl Model {
                                 self.record_settled(table, head.op, OpState::Applied);
                                 applied = true;
                             }
+                        } else if cut.contains(&head.unit) {
+                            // Its install, queued ahead of it, was cut by this handoff: the engine would
+                            // have seated it and then moved it, and it reseats where its plate stands, so
+                            // the move holds by its plate alone. One the engine would refuse still is: a
+                            // source off the head, an effect ahead of a source.
+                            let source = self.slots[s].find(head.unit).is_some_and(|i| self.slots[s].plates[i].source);
+                            if (source && to != 0) || (!source && to == 0 && role) {
+                                self.record_settled(table, head.op, OpState::Refused(lf_engine::SeatRefusal::Placement));
+                            } else {
+                                self.record_settled(table, head.op, OpState::Applied);
+                                applied = true;
+                            }
                         } else {
                             self.record_settled(table, head.op, OpState::Refused(lf_engine::SeatRefusal::Unknown));
                         }
-                        if let Some(pos) = self.slots[s].find(head.unit) {
+                        if applied {
                             // An applied move takes its plate to `to_plate`, as its `Seat` would (`on_seat`):
                             // the engine order alone (`reorder_plates` below) cannot place it among plates
                             // with no seat in this engine (one reseating, parked or failed), so a move past
                             // such a plate would read `Applied` and lose its place in the plate order.
-                            let mut plate = self.slots[s].plates.remove(pos);
+                            rev_bump |= self.slots[s].apply_move(head.unit, &to_plate).unwrap_or(false);
+                        } else if let Some(pos) = self.slots[s].find(head.unit) {
+                            let plate = &mut self.slots[s].plates[pos];
                             plate.held = false;
                             rev_bump |= !plate.legacy;
-                            let at = if applied { to_plate.min(self.slots[s].plates.len()) } else { pos };
-                            self.slots[s].plates.insert(at, plate);
                         }
                     }
                 }

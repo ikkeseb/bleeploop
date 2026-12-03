@@ -2873,6 +2873,54 @@ fn move_past_an_unseated_unit_settled_by_a_rebuild_keeps_plate_order() {
     ub.release();
 }
 
+/// A seated `[R, A, C, B]` rebuilt: R, A and C resubmit, B keeps its box (no seat in the engine). R's
+/// removal queued, then A moved to plate index 2 (between C and B, on the chain as it stands with R on
+/// it): the order asked for is `[C, A, B]`. The move keeps the plates it follows (`chain::PlateTarget`),
+/// so R's removal landing ahead of it shifts nothing, and B, resubmitted, lands behind A. The JACK host's
+/// twin: `linux_audio/chain_tests.rs` `move_behind_a_queued_removal_keeps_its_target_past_a_reseating_unit`.
+#[test]
+fn move_behind_a_queued_removal_keeps_its_target_past_an_unseated_unit() {
+    let mut device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
+    let host = device.host().clone();
+    let stops = Arc::new(AtomicUsize::new(0));
+    let ur = host.unit(0, 5, Spec::Plugin(plugin_ref("r")), 0, false).unwrap();
+    let ua = host.unit(0, 10, Spec::Plugin(plugin_ref("a")), 1, false).unwrap();
+    let uc = host.unit(0, 15, Spec::Plugin(plugin_ref("c")), 2, false).unwrap();
+    let ub = host.unit(0, 20, Spec::Plugin(plugin_ref("b")), 3, false).unwrap();
+    let t1 = ua.terms().unwrap();
+    for u in [&ur, &ua, &uc, &ub] {
+        let op = ok_op(u.submit(LatentUnit::new(u.id(), 0, stops.clone()), t1));
+        assert_eq!(host.wait_op(op, Duration::from_secs(2)).unwrap(), OpState::Applied);
+    }
+    device.rebuild_at(44_100, 256);
+    let t2 = ua.terms().unwrap();
+    for u in [&ur, &ua, &uc] {
+        let Back::Evicted { unit, .. } = u.take_back().expect("evicted") else { panic!("expected Evicted") };
+        let op = ok_op(u.submit(unit, t2));
+        assert_eq!(host.wait_op(op, Duration::from_secs(2)).unwrap(), OpState::Applied);
+    }
+    let Back::Evicted { unit: b, .. } = ub.take_back().expect("evicted") else { panic!("expected Evicted") };
+    assert_eq!(engine_chain_ids(&device, 0), vec![(5, false), (10, false), (15, false)]);
+
+    // Stopped: nothing applies the removal or the move until a wait services the idle engine.
+    device.stop();
+    let Removal::Sent(op_rem) = host.remove_unit(5).unwrap() else { panic!("expected Sent") };
+    let op_mv = host.move_unit(10, 2).unwrap();
+    assert_eq!(host.wait_op(op_rem, Duration::from_secs(2)).unwrap(), OpState::Applied);
+    assert_eq!(host.wait_op(op_mv, Duration::from_secs(2)).unwrap(), OpState::Applied);
+    let ids = |host: &EngineHost| host.core.chain_snapshot().chains[0].units.iter().map(|u| u.id).collect::<Vec<_>>();
+    assert_eq!(ids(&host), vec![15, 10, 20], "the plate order asked for");
+
+    let op_b = ok_op(ub.submit(b, ub.terms().unwrap()));
+    assert_eq!(host.wait_op(op_b, Duration::from_secs(2)).unwrap(), OpState::Applied);
+    assert_eq!(engine_chain_ids(&device, 0), vec![(15, false), (10, false), (20, false)], "engine order follows plate order");
+    assert_eq!(ids(&host), vec![15, 10, 20]);
+    ur.release();
+    ua.release();
+    uc.release();
+    ub.release();
+}
+
 /// 46. Round D2 / Astra 8: an unowned settled remove outcome survives >256 later completions within
 ///     `UNOWNED_KEEP` (60 s), and may evict once older than `UNOWNED_KEEP`.
 #[test]

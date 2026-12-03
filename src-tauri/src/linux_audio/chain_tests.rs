@@ -845,3 +845,487 @@ fn reload_whose_fresh_instance_activates_as_a_source_fails_and_keeps_the_effect(
     finish(rig, &exited[..1]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Plugins `[R, A, C, B]`: R, A and C seated; B's owner held in its re-activation by a rebuild, so B
+/// reseats only once the caller releases its hold. The rig, the hold, and each owner's exit flag.
+fn r_a_c_seated_b_reseating() -> (Rig, Arc<Hold>, [Arc<AtomicBool>; 4]) {
+    let rig = Rig::new();
+    let hold = Arc::new(Hold::default());
+    let exited: [Arc<AtomicBool>; 4] = std::array::from_fn(|_| Arc::new(AtomicBool::new(false)));
+    for (at, id) in [5, 10, 15].into_iter().enumerate() {
+        assert_eq!(rig.add(id, at, exits(&exited[at])), Ok(Added::Seated));
+    }
+    let b = FakePluginConfig { on_reactivate: Some(hold.hook()), ..exits(&exited[3]) };
+    assert_eq!(rig.add(20, 3, b), Ok(Added::Seated));
+    hold.arm();
+    rig.engine_at(OTHER);
+    hold.wait_inside();
+    rig.until("R, A and C reseat while B is held", |r| r.seat_ids() == [5, 10, 15]);
+    assert_eq!(rig.plates(), [5, 10, 15, 20]);
+    (rig, hold, exited)
+}
+
+/// `[R, A, C, B]` with B reseating: R's removal queued, then A moved to plate index 2 (between C and B, as
+/// the chain stands with R still on it). The surviving order asked for is `[C, A, B]`: the move's target
+/// is kept against the plates it was asked on, so R's removal landing ahead of it shifts nothing, and B,
+/// reseating after both, lands behind A.
+#[test]
+fn move_behind_a_queued_removal_keeps_its_target_past_a_reseating_unit() {
+    let (rig, hold, exited) = r_a_c_seated_b_reseating();
+    let (removal, mv) = {
+        // No idle pass while `run` is held: the removal and the move wait on the port, in that order.
+        let _run = lock(&rig.host.core.run);
+        let unit_host::Removal::Sent(removal) = rig.host.remove_unit(5).expect("the removal is queued") else {
+            panic!("R is seated: its removal is sent")
+        };
+        (removal, rig.host.move_unit(10, 2).expect("the move is queued"))
+    };
+    assert_eq!(rig.host.wait_op(removal, PATIENCE), Ok(OpState::Applied));
+    assert_eq!(rig.host.wait_op(mv, PATIENCE), Ok(OpState::Applied));
+    rig.until("the chain settles", |r| r.seat_ids() == [15, 10]);
+    assert_eq!(rig.plates(), [15, 10, 20], "the plate order asked for");
+    hold.release();
+    rig.until("B reseats", |r| r.seated(20));
+    assert_eq!(rig.seat_ids(), [15, 10, 20], "engine order follows plate order");
+    assert_eq!(rig.plates(), [15, 10, 20]);
+    finish(rig, &exited);
+}
+
+/// The chain model's order arithmetic (`chain::Model`, shared with Windows) against a plain reference,
+/// over random scripts from fixed seeds: adds, removals, moves, takes that hold the latent edits, rebuilds
+/// and reseats, over 2 to 8 units. The reference is the order the player asked for, each op applied at
+/// once; once everything settles, the plates and the engine's seats must both read it. The engine is
+/// slot 0's seat list, judged as `lf_engine::slots` does, cut to order (a whole engine per case would
+/// hold hundreds of MB); the host's steps are `EngineHost`'s (`unit_host.rs`), cut to the model's calls.
+mod order_property {
+    use std::collections::{BTreeSet, VecDeque};
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    use std::time::Instant;
+
+    use lf_engine::{ChainSeat, SeatOp, SeatOutcome, SeatRefusal, UnitId, UnitKind, SLOT_COUNT};
+
+    use super::super::chain::{Model, PendingKind, PendingOp, PlateState};
+    use super::super::unit_host::{Op, OpState, Spec, Table};
+
+    /// Cases per run; each a fresh model, its seed its index.
+    const CASES: u64 = 4000;
+    /// Plates on the slot at most (leaving ones included): `lf_engine::MAX_UNITS` seats.
+    const MAX_PLATES: usize = 8;
+
+    /// splitmix64: deterministic, no crate.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    #[derive(Debug)]
+    enum Msg {
+        Install { id: UnitId, at: usize },
+        Remove(UnitId),
+        Move { id: UnitId, to: usize },
+    }
+
+    impl Msg {
+        fn id(&self) -> UnitId {
+            match *self {
+                Msg::Install { id, .. } | Msg::Remove(id) | Msg::Move { id, .. } => id,
+            }
+        }
+
+        fn op(&self) -> SeatOp {
+            match self {
+                Msg::Install { .. } => SeatOp::Install,
+                Msg::Remove(_) => SeatOp::Remove,
+                Msg::Move { .. } => SeatOp::Move,
+            }
+        }
+    }
+
+    enum Ev {
+        Seat(UnitId, SeatOp, SeatOutcome),
+        Chain(Vec<UnitId>),
+    }
+
+    /// Slot 0 of an engine, cut to its order. Every unit is latent, so during a take an install or a
+    /// removal waits at the port's head (answered `waiting` once) with everything behind it; a move does
+    /// not wait for the take.
+    #[derive(Default)]
+    struct Engine {
+        seats: Vec<UnitId>,
+        port: VecDeque<(Msg, bool)>,
+        events: VecDeque<Ev>,
+        take: bool,
+    }
+
+    impl Engine {
+        /// Judge the port's head message as a block start does: whether it left the port.
+        fn step(&mut self) -> bool {
+            let Some((msg, answered)) = self.port.front_mut() else { return false };
+            if self.take && !matches!(msg, Msg::Move { .. }) {
+                if !*answered {
+                    *answered = true;
+                    self.events.push_back(Ev::Seat(msg.id(), msg.op(), SeatOutcome::Waiting));
+                }
+                return false;
+            }
+            let (msg, _) = self.port.pop_front().expect("a head message");
+            let seat = self.seats.iter().position(|&x| x == msg.id());
+            let outcome = match (&msg, seat) {
+                (&Msg::Install { id, at }, None) => {
+                    self.seats.insert(at.min(self.seats.len()), id);
+                    SeatOutcome::Applied
+                }
+                (Msg::Install { .. }, Some(_)) => SeatOutcome::Refused(SeatRefusal::Id),
+                (Msg::Remove(_), Some(k)) => {
+                    self.seats.remove(k);
+                    SeatOutcome::Applied
+                }
+                (&Msg::Move { id, to }, Some(k)) => {
+                    self.seats.remove(k);
+                    self.seats.insert(to.min(self.seats.len()), id);
+                    SeatOutcome::Applied
+                }
+                (Msg::Remove(_) | Msg::Move { .. }, None) => SeatOutcome::Refused(SeatRefusal::Unknown),
+            };
+            self.events.push_back(Ev::Seat(msg.id(), msg.op(), outcome));
+            if outcome == SeatOutcome::Applied {
+                self.events.push_back(Ev::Chain(self.seats.clone()));
+            }
+            true
+        }
+    }
+
+    fn chain_seats(ids: &[UnitId]) -> Vec<ChainSeat> {
+        ids.iter().map(|&unit| ChainSeat { unit, kind: UnitKind::Echo, bypassed: false, latency: 64 }).collect()
+    }
+
+    struct Sim {
+        rng: Rng,
+        model: Model,
+        table: Table,
+        engine: Engine,
+        errors: AtomicU64,
+        /// The order the player asked for, each op applied at once.
+        asked: Vec<UnitId>,
+        /// The player's ops a chain call may still wait on.
+        calls: Vec<Op>,
+        next_id: UnitId,
+        log: Vec<String>,
+    }
+
+    impl Sim {
+        fn new(seed: u64) -> Sim {
+            Sim {
+                rng: Rng(seed),
+                model: Model::new(),
+                table: Table::new(),
+                engine: Engine::default(),
+                errors: AtomicU64::new(0),
+                asked: Vec::new(),
+                calls: Vec::new(),
+                next_id: 1,
+                log: Vec::new(),
+            }
+        }
+
+        /// Slot 0's plates as the feed draws them.
+        fn plates(&mut self) -> Vec<UnitId> {
+            self.model.snapshot().chains[0].units.iter().map(|u| u.id).collect()
+        }
+
+        fn push(&mut self, unit: UnitId, seat_op: SeatOp, kind: PendingKind, msg: Msg) -> Op {
+            let token = match kind {
+                PendingKind::Install { token, .. } => token,
+                _ => 0,
+            };
+            let op = self.model.mint_op(token, self.model.generation, 0);
+            self.model.push_pending(0, PendingOp { op, unit, seat_op, state: OpState::Pending, kind });
+            self.engine.port.push_back((msg, false));
+            op
+        }
+
+        /// `UnitHost::submit` of an effect: at the engine index the queued ops leave.
+        fn submit(&mut self, id: UnitId) -> Op {
+            let at = self.model.engine_index_for_insert(0, id);
+            self.log.push(format!("install {id} at {at}"));
+            let kind = PendingKind::Install { token: u64::from(id), is_reload: false, replaces: None, at, source: false };
+            self.push(id, SeatOp::Install, kind, Msg::Install { id, at })
+        }
+
+        /// Whether a chain call may start: the slot's order lock is free once the last call's op settled,
+        /// or the slot holds (`chain_cmds::wait_ordered`).
+        fn order_free(&mut self) -> bool {
+            let (model, table) = (&self.model, &self.table);
+            self.calls.retain(|&op| model.poll(table, op) == OpState::Pending);
+            self.calls.is_empty() || self.model.slot_held(0)
+        }
+
+        /// The player's add: a plate at the chain's end (as the UI adds), its install at once.
+        fn add(&mut self) {
+            let id = self.next_id;
+            self.next_id += 1;
+            let at = self.plates().len();
+            self.log.push(format!("add {id} at plate {at}"));
+            self.model.add_plate(0, id, &Spec::Builtin { kind: UnitKind::Echo, params: Vec::new() }, at, false, u64::from(id));
+            self.asked.push(id);
+            let op = self.submit(id);
+            self.calls.push(op);
+        }
+
+        /// `EngineHost::remove`: a plate with no seat and no install queued goes at once; else its
+        /// removal queues and the plate reads leaving until it applies.
+        fn remove(&mut self, id: UnitId) {
+            self.asked.retain(|&x| x != id);
+            let seated = self.model.find_plate(id).expect("a plate").1.seated_in_engine;
+            if !seated && !self.model.has_pending_install(0, id) {
+                self.log.push(format!("remove {id} at once"));
+                self.model.remove_plate(0, id);
+            } else {
+                self.log.push(format!("remove {id} queued"));
+                self.model.mark_leaving(0, id);
+                let op = self.push(id, SeatOp::Remove, PendingKind::Remove { owner_token: None }, Msg::Remove(id));
+                self.calls.push(op);
+            }
+        }
+
+        /// The player's move of `id` to index `to` of the order asked for, sent as the UI sends it: an
+        /// index on the chain as the feed draws it (a plate whose removal is queued still on it) with
+        /// the same plates ahead of it. A queued move still draws its plate where it was, so some targets
+        /// have no such index while one is queued: those are skipped.
+        fn move_to(&mut self, id: UnitId, to: usize) {
+            let rest: Vec<UnitId> = self.asked.iter().copied().filter(|&x| x != id).collect();
+            let ahead: BTreeSet<UnitId> = rest[..to].iter().copied().collect();
+            let asked: BTreeSet<UnitId> = rest.iter().copied().collect();
+            let shown: Vec<UnitId> = self.plates().into_iter().filter(|&x| x != id).collect();
+            let fits: Vec<usize> = (0..=shown.len())
+                .filter(|&i| shown[..i].iter().filter(|x| asked.contains(x)).copied().collect::<BTreeSet<_>>() == ahead)
+                .collect();
+            if fits.is_empty() {
+                return;
+            }
+            let i = fits[self.rng.below(fits.len())];
+            let Ok((to_plate, to_engine)) = self.model.translate_move(0, id, i) else { return };
+            self.log.push(format!("move {id} to {to} asked, plate {i} sent, engine {to_engine}; plates {shown:?}"));
+            let mut next = rest;
+            next.insert(to, id);
+            self.asked = next;
+            let op = self.push(id, SeatOp::Move, PendingKind::Move { to_plate, to_engine }, Msg::Move { id, to: to_engine });
+            self.calls.push(op);
+        }
+
+        /// The plates out of the engine with nothing queued for them: a rebuild's reseats still owed.
+        fn reseats(&mut self) -> Vec<UnitId> {
+            let asked = self.asked.clone();
+            asked
+                .into_iter()
+                .filter(|&id| {
+                    let (_, p) = self.model.find_plate(id).expect("an asked unit has a plate");
+                    !p.seated_in_engine && p.state != PlateState::Leaving && !self.model.has_pending_install(0, id)
+                })
+                .collect()
+        }
+
+        /// The feed drains up to `n` events.
+        fn deliver(&mut self, n: usize) {
+            for _ in 0..n {
+                let Some(ev) = self.engine.events.pop_front() else { break };
+                let gen = self.model.generation;
+                match ev {
+                    Ev::Seat(unit, op, outcome) => self.model.on_seat(gen, 0, unit, op, outcome, &mut self.table, &self.errors),
+                    Ev::Chain(ids) => self.model.on_chain(gen, 0, &chain_seats(&ids)),
+                }
+            }
+        }
+
+        /// The rebuild handoff (`unit_host::rebuild_handoff`): the old engine's events first, the model
+        /// into the next generation with the old engine's chain, every queued op settled from no boxes
+        /// (the old engine applied none of what it still held), a new empty engine.
+        fn rebuild(&mut self) {
+            self.log.push("rebuild".into());
+            self.deliver(usize::MAX);
+            let old: [Vec<ChainSeat>; SLOT_COUNT] = std::array::from_fn(|s| if s == 0 { chain_seats(&self.engine.seats) } else { Vec::new() });
+            let next = self.model.generation + 1;
+            self.model.begin_rebuild(next, &old, &[]);
+            self.model.settle_rebuild(Vec::new(), &mut self.table, Instant::now());
+            self.engine = Engine { take: self.engine.take, ..Engine::default() };
+        }
+
+        /// The engine takes every message it can and the feed drains every event.
+        fn drain(&mut self) {
+            while self.engine.step() {}
+            self.deliver(usize::MAX);
+        }
+
+        fn quiet(&self) -> bool {
+            self.engine.port.is_empty() && self.engine.events.is_empty() && self.model.queued(0) == 0
+        }
+
+        /// The take ends; the engine, the feed and every owed reseat run until nothing is left.
+        fn settle(&mut self) -> Result<(), String> {
+            self.engine.take = false;
+            for _ in 0..64 {
+                self.drain();
+                for id in self.reseats() {
+                    self.submit(id);
+                }
+                if self.quiet() && self.reseats().is_empty() {
+                    return Ok(());
+                }
+            }
+            Err("never settled".into())
+        }
+
+        /// With nothing queued, the seated plates in plate order are the engine's seats.
+        fn check_quiet(&mut self) -> Result<(), String> {
+            if !self.quiet() {
+                return Ok(());
+            }
+            let seated: Vec<UnitId> =
+                self.plates().into_iter().filter(|&id| self.model.find_plate(id).is_some_and(|(_, p)| p.seated_in_engine)).collect();
+            if seated != self.engine.seats {
+                return Err(format!("quiet: seated plates {seated:?}, engine {:?}", self.engine.seats));
+            }
+            Ok(())
+        }
+
+        fn run(&mut self) -> Result<(), String> {
+            for _ in 0..2 + self.rng.below(3) {
+                self.add();
+            }
+            self.settle()?;
+            for _ in 0..10 + self.rng.below(50) {
+                match self.rng.below(100) {
+                    0..=11 => {
+                        if self.plates().len() < MAX_PLATES && self.order_free() {
+                            self.add();
+                        }
+                    }
+                    12..=23 => {
+                        if !self.asked.is_empty() && self.order_free() {
+                            let id = self.asked[self.rng.below(self.asked.len())];
+                            self.remove(id);
+                        }
+                    }
+                    24..=53 => {
+                        if self.asked.len() >= 2 && self.order_free() {
+                            let id = self.asked[self.rng.below(self.asked.len())];
+                            let to = self.rng.below(self.asked.len());
+                            self.move_to(id, to);
+                        }
+                    }
+                    54..=61 => {
+                        self.engine.take = !self.engine.take;
+                        self.log.push(format!("take {}", self.engine.take));
+                    }
+                    62..=65 => self.rebuild(),
+                    66..=77 => {
+                        let owed = self.reseats();
+                        if !owed.is_empty() {
+                            let id = owed[self.rng.below(owed.len())];
+                            self.submit(id);
+                        }
+                    }
+                    78..=88 => {
+                        for _ in 0..1 + self.rng.below(3) {
+                            self.engine.step();
+                        }
+                    }
+                    _ => {
+                        let n = 1 + self.rng.below(4);
+                        self.deliver(n);
+                    }
+                }
+                self.check_quiet()?;
+            }
+            self.settle()?;
+            let plates = self.plates();
+            if plates != self.asked {
+                return Err(format!("plates {plates:?}, asked {:?}", self.asked));
+            }
+            if self.engine.seats != self.asked {
+                return Err(format!("engine {:?}, asked {:?}", self.engine.seats, self.asked));
+            }
+            let errors = self.errors.load(Relaxed);
+            if errors != 0 {
+                return Err(format!("{errors} protocol errors"));
+            }
+            Ok(())
+        }
+    }
+
+    /// `[A, B, C]` rebuilt; B and C reseat, A's reseat held by a take. The sim, its queue empty but for
+    /// A's install, the take still on.
+    fn a_held_b_c_reseated() -> Sim {
+        let mut sim = Sim::new(0);
+        for _ in 0..3 {
+            sim.add();
+        }
+        sim.settle().expect("the three seat");
+        sim.rebuild();
+        for id in [2, 3] {
+            sim.submit(id);
+        }
+        sim.drain();
+        sim.engine.take = true;
+        sim.submit(1);
+        sim.drain();
+        assert!(sim.model.slot_held(0), "A's reseat waits for the take");
+        assert_eq!(sim.engine.seats, [2, 3]);
+        sim
+    }
+
+    /// A's held reseat, then A moved behind C; a rebuild cuts both (the install `Rebuilt`): A has no seat
+    /// in the old engine for the move to find, and its move holds by its plate (it reseats there).
+    #[test]
+    fn a_move_behind_a_reseat_cut_by_a_rebuild_keeps_its_plate() {
+        let mut sim = a_held_b_c_reseated();
+        sim.move_to(1, 2);
+        let mv = *sim.calls.last().expect("the move is queued");
+        sim.rebuild();
+        assert_eq!(sim.model.poll(&sim.table, mv), OpState::Applied, "the move settles applied");
+        assert_eq!(sim.plates(), [2, 3, 1], "the plate order asked for");
+        sim.settle().expect("all reseat");
+        assert_eq!(sim.engine.seats, [2, 3, 1], "engine order follows plate order");
+    }
+
+    /// A's held reseat, then C moved behind A (ahead of B): its engine index counted A's queued install.
+    /// A rebuild cuts that install, so the old engine's order has no A, and the move, replayed there,
+    /// counts only the seats ahead of its plate's target (none): C ahead of B.
+    #[test]
+    fn a_move_past_a_reseat_cut_by_a_rebuild_counts_only_the_seats_left() {
+        let mut sim = a_held_b_c_reseated();
+        sim.move_to(3, 1);
+        let mv = *sim.calls.last().expect("the move is queued");
+        sim.rebuild();
+        assert_eq!(sim.model.poll(&sim.table, mv), OpState::Applied, "the move settles applied");
+        assert_eq!(sim.plates(), [1, 3, 2], "the plate order asked for");
+        sim.settle().expect("all reseat");
+        assert_eq!(sim.engine.seats, [1, 3, 2], "engine order follows plate order");
+    }
+
+    #[test]
+    fn random_scripts_settle_on_the_order_asked_for() {
+        let mut failed = Vec::new();
+        for seed in 0..CASES {
+            let mut sim = Sim::new(seed);
+            if let Err(why) = sim.run() {
+                if failed.is_empty() {
+                    eprintln!("seed {seed}: {why}\n  {}", sim.log.join("\n  "));
+                }
+                failed.push(seed);
+            }
+        }
+        assert!(failed.is_empty(), "{} of {CASES} scripts failed, first seeds {:?}", failed.len(), &failed[..failed.len().min(12)]);
+    }
+}
