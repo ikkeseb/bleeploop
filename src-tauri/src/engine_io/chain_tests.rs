@@ -2806,27 +2806,50 @@ fn d2_astra5_two_queued_moves_restore_engine_order_across_rebuild() {
 ///     move applies, and the model and the rebuilt engine agree on `[C, A, B]`. The old engine applied
 ///     the move by its index, which counted X (`[A, C, B]`); a handoff replays by the plates
 ///     (`chain::Replay::Plates`), where C was put behind X's plate as asked, and every unit reseats by
-///     its plate.
+///     its plate. The handoff applies both ops and evicts in one step, so the old engine's order is read
+///     on a twin of the script serviced before any rebuild (serviced first, the answers are heard as
+///     the engine's and the plates follow its seats, a different case).
 #[test]
 fn d2_cr_move_behind_refused_overbudget_install_restores_engine_order_across_rebuild() {
-    let mut device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
-    let host = device.host().clone();
-    let stops = Arc::new(AtomicUsize::new(0));
+    use super::unit_host::UnitHost;
+    // The script up to the rebuild: `[A, B, C]` seated, the device stopped, X's install at index 0 and
+    // `C->1` queued behind it, neither applied. A, B, C, X, X's op, the move's op.
+    fn queue(device: &mut TestDevice) -> (UnitHost, UnitHost, UnitHost, UnitHost, Op, Op) {
+        let host = device.host().clone();
+        let stops = Arc::new(AtomicUsize::new(0));
+        let ua = host.unit(0, 10, Spec::Plugin(plugin_ref("a")), 0, false).unwrap();
+        let ub = host.unit(0, 20, Spec::Plugin(plugin_ref("b")), 1, false).unwrap();
+        let uc = host.unit(0, 30, Spec::Plugin(plugin_ref("c")), 2, false).unwrap();
+        let t1 = ua.terms().unwrap();
+        for u in [&ua, &ub, &uc] {
+            let op = ok_op(u.submit(LatentUnit::new(u.id(), 0, stops.clone()), t1));
+            assert_eq!(host.wait_op(op, Duration::from_secs(2)).unwrap(), OpState::Applied);
+        }
 
-    let ua = host.unit(0, 10, Spec::Plugin(plugin_ref("a")), 0, false).unwrap();
-    let ub = host.unit(0, 20, Spec::Plugin(plugin_ref("b")), 1, false).unwrap();
-    let uc = host.unit(0, 30, Spec::Plugin(plugin_ref("c")), 2, false).unwrap();
-    let t1 = ua.terms().unwrap();
-    for u in [&ua, &ub, &uc] {
-        let op = ok_op(u.submit(LatentUnit::new(u.id(), 0, stops.clone()), t1));
-        assert_eq!(host.wait_op(op, Duration::from_secs(2)).unwrap(), OpState::Applied);
+        device.stop();
+        let ux = host.unit(0, 40, Spec::Plugin(plugin_ref("x")), 0, false).unwrap();
+        let past = max_chain_latency(48_000) + 1;
+        let op_x = ok_op(ux.submit(Unforeseen::new(LatentUnit::new(40, past, stops.clone())), t1));
+        let op_mv = host.move_unit(30, 1).unwrap();
+        (ua, ub, uc, ux, op_x, op_mv)
     }
 
-    device.stop();
-    let ux = host.unit(0, 40, Spec::Plugin(plugin_ref("x")), 0, false).unwrap();
-    let past = max_chain_latency(48_000) + 1;
-    let op_x = ok_op(ux.submit(Unforeseen::new(LatentUnit::new(40, past, stops.clone())), t1));
-    let op_mv = host.move_unit(30, 1).unwrap();
+    let mut twin = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
+    let (ua, ub, uc, ux, _, _) = queue(&mut twin);
+    twin.host().core.service_slots_if_idle();
+    assert_eq!(
+        engine_chain_ids(&twin, 0),
+        vec![(10, false), (30, false), (20, false)],
+        "the old engine moves C by the index that counted X, X refused: [A, C, B]"
+    );
+    for u in [ua, ub, uc, ux] {
+        u.release();
+    }
+    drop(twin);
+
+    let mut device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
+    let host = device.host().clone();
+    let (ua, ub, uc, ux, op_x, op_mv) = queue(&mut device);
 
     device.rebuild_at(44_100, 256);
     assert_eq!(ux.poll(op_x), OpState::Refused(SeatRefusal::Latency));

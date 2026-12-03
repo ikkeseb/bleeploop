@@ -746,16 +746,35 @@ fn plugin_that_activates_as_a_source_is_refused_and_leaves_no_plate() {
 /// An effect the JACK chain seated that re-activates as a source at a rebuild (a rate change) never
 /// reaches the next engine, not even for a block: the host refuses it at its submit, and it is held at
 /// its place (parked, reading the refusal, never a source; its owner keeps it), as a restored source the
-/// host refuses is (`rig_tests.rs`, U7). The effect behind it reseats.
+/// host refuses is (`rig_tests.rs`, U7). The effect behind it reseats. Its plate never reads a source,
+/// not even between its re-activation and its submit, when the rebuild has left it no seat (held here on
+/// the slot's port lock, as a full port would hold it; `UnitHost::activated`): the page would otherwise
+/// show an applied source head and hide GO LIVE.
 #[test]
 fn effect_that_reactivates_as_a_source_at_a_rebuild_never_reaches_the_next_engine() {
     let rig = Rig::new();
     let exited = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
-    let turns = FakePluginConfig { source_after_reactivate: Some(true), ..exits(&exited[0]) };
+    let hold = Arc::new(Hold::default());
+    let turns = FakePluginConfig { source_after_reactivate: Some(true), on_reactivate: Some(hold.hook()), ..exits(&exited[0]) };
     assert_eq!(rig.add(10, 0, turns), Ok(Added::Seated));
     assert_eq!(rig.add(20, 1, exits(&exited[1])), Ok(Added::Seated));
     assert_eq!(rig.seat_ids(), [10, 20]);
+    hold.arm();
     rig.engine_at(OTHER);
+    // 10's owner is held inside its re-activation, its seat gone with the old engine; 20 reseats.
+    rig.until("20 reseats while 10 is held", |r| hold.inside.load(SeqCst) && r.seated(20));
+    assert!(!lock(&rig.host.core.state).model.find_plate(10).is_some_and(|(_, p)| p.seated_in_engine), "10 has no seat");
+    let rev = || lock(&rig.host.core.state).model.snapshot().rev;
+    let before = rev();
+    {
+        // The owner re-activates, publishes, then waits on the port's lock for its submit.
+        let _port = lock(&rig.host.core.ports[0]);
+        hold.release();
+        wait_for("10's re-activation publishes", || rev() != before);
+        assert!(!rig.plate(10).is_some_and(|p| p.source), "between its re-activation and its submit: {:?}", rig.plate(10));
+        let chains = lock(&rig.host.core.state).model.snapshot().chains;
+        assert!(chains[0].units.iter().all(|u| !u.source), "the page reads no source: {:?}", chains[0].units);
+    }
     // Every idle pass applies what the ports hold: a source submitted even once would show here.
     let held = |p: &Plate| p.state == PlateState::Failed && p.parked && p.error.as_deref() == Some(unit_host::SOURCE_REFUSED);
     let deadline = Instant::now() + PATIENCE;
@@ -1235,9 +1254,12 @@ mod order_property {
         /// over the slot's source; one past the latency budget refused there (`Latency`), sending
         /// nothing: its owner fails the add, and the player removes the failed plate it leaves.
         fn submit(&mut self, id: UnitId) -> Option<Op> {
-            let replaces = if self.is_source(id) { self.model.head_source_id(0, Some(id)) } else { None };
+            let source = self.is_source(id);
+            let (at, replaces) =
+                if source { (0, self.model.head_source_id(0, Some(id))) } else { (self.model.engine_index_for_insert(0, id), None) };
             let refused = self.refusing.contains(&id);
-            if self.model.latency_over_budget(0, id, replaces, self.latency(id), BUDGET) {
+            let info = lf_engine::UnitInfo { kind: UnitKind::Plugin, source, latency: self.latency(id) };
+            if self.model.latency_over_budget(0, id, at, replaces, info, BUDGET) {
                 self.log.push(format!("install {id} refused Latency at submit: its failed plate removed"));
                 if !refused && self.wrong.is_none() {
                     self.wrong = Some(format!("install {id} refused Latency at submit inside the budget"));
@@ -2030,5 +2052,112 @@ fn a_reseat_inside_the_budget_beside_a_seat_whose_new_activation_is_past_it_is_n
     assert_eq!(submit_latent(&ub, max), Err(SubmitError::Refused(lf_engine::SeatRefusal::Latency)), "B's reseat is past the budget");
     assert_eq!(lock(&rig.host.core.state).model.queued(0), queued, "nothing was sent for B");
     assert_eq!(rig.seat_ids(), [1, 2], "B's withdrawn seat keeps its place");
+    drop((ua, ub));
+}
+
+/// A source with a latency and no owner: it plays silence.
+struct LatentSource(Frame);
+
+impl UnitProcessor for LatentSource {
+    fn info(&self) -> UnitInfo {
+        UnitInfo { kind: UnitKind::Plugin, source: true, latency: self.0 }
+    }
+    fn process(&mut self, _cx: &UnitCx, _input: [&[f32]; 2], _events: &[SlotEvent], out: [&mut [f32]; 2]) {
+        for o in out {
+            o.fill(0.0);
+        }
+    }
+    fn stop(&mut self) {}
+    fn into_any(self: Box<Self>) -> Box<dyn Any + Send> {
+        self
+    }
+}
+
+/// Effects `[A, B, C]` seated; a source S reporting the whole budget plus a frame is added and submitted
+/// through the host as its owner does, on the Windows host's rule (a chain seats a source; the JACK
+/// profile refuses one `Placement` first). The host judges a source's `Latency` at submit as it does an
+/// effect's (`Model::latency_over_budget`), so nothing of S is sent; then C is moved behind A, and the
+/// order asked for (`[A, C, B]`) is what the engine seats. Sent, S's install was counted at the head in
+/// the move's engine index (2), the engine refused it `Latency`, and the move named C's own seat.
+#[test]
+fn source_past_the_budget_is_refused_latency_at_submit_and_a_later_move_keeps_its_place() {
+    use super::unit_host::{Activated, Spec, SubmitError};
+    let rig = Rig::new();
+    lock(&rig.host.core.state).seats_sources = true;
+    let max = max_chain_latency(RATE);
+    let (a, b, c, s) = (1, 2, 3, 4);
+    let hosts: Vec<UnitHost> = [a, b, c].iter().enumerate().map(|(i, &id)| latent_host(&rig, id, i, 0)).collect();
+    for u in &hosts {
+        assert!(submit_latent(u, 0).is_ok());
+    }
+    rig.until("A, B and C seated", |r| r.seat_ids() == [a, b, c] && [a, b, c].iter().all(|&id| r.seated(id)));
+
+    let plugin = PluginRef { format: "clap".into(), path: "/tmp/lf-chain-test-latent-source.clap".into(), id: "test.latent.source".into() };
+    let us = rig.host.unit(0, s, Spec::Plugin(plugin), 3, false).expect("a seat is free");
+    us.activated(Activated { name: "S".into(), source: true, latency: max + 1 });
+    let sent = us.submit(Box::new(LatentSource(max + 1)), us.terms().expect("an engine")).map_err(|(_, why)| why);
+    let refused = sent.as_ref().err().copied();
+    if refused.is_some() {
+        us.failed("Latency".into());
+    }
+    let queued = lock(&rig.host.core.state).model.queued(0);
+
+    let mv = rig.host.move_unit(c, 1).expect("the move is queued");
+    rig.until("the move is answered", |r| !matches!(lock(&r.host.core.state).poll(mv), OpState::Pending | OpState::Held));
+    rig.until("the port is quiet", |r| lock(&r.host.core.state).model.queued(0) == 0);
+
+    assert_eq!(refused, Some(SubmitError::Refused(lf_engine::SeatRefusal::Latency)), "S refused Latency at submit");
+    assert_eq!(queued, 0, "nothing was sent for S");
+    assert_eq!(rig.seat_ids(), [a, c, b], "C behind A in the engine");
+    let seated: Vec<UnitId> = rig.plates().into_iter().filter(|&id| rig.seated(id)).collect();
+    assert_eq!(seated, [a, c, b], "the seated plates read the engine's order");
+    drop(us);
+    drop(hosts);
+}
+
+/// The host answers the engine's `Latency` at submit only where the engine would: it judges first that a
+/// reload keeps its seat's role and that a source sits only at the head (`Rack::judge`'s `Placement`),
+/// so an install it refuses for that is left to the engine, and the reason the owner reads is the
+/// engine's. On the Windows host's rule (a chain seats a source), `[A, B]` seated effects:
+/// 1. A reloads, its fresh instance a source past the whole budget: sent, refused `Placement`, A seated.
+/// 2. B restarts (its seat withdrawn behind A) and comes back a source past the budget: its reseat is
+///    sent, refused `Placement`, and its seat keeps its place.
+#[test]
+fn an_install_the_engine_refuses_placement_is_never_answered_latency_at_submit() {
+    use super::unit_host::Activated;
+    let rig = Rig::new();
+    lock(&rig.host.core.state).seats_sources = true;
+    let max = max_chain_latency(RATE);
+    let (a, b) = (1, 2);
+    let ua = latent_host(&rig, a, 0, 0);
+    assert!(submit_latent(&ua, 0).is_ok());
+    let ub = latent_host(&rig, b, 1, 0);
+    assert!(submit_latent(&ub, 0).is_ok());
+    rig.until("A and B seated", |r| r.seat_ids() == [a, b] && r.seated(a) && r.seated(b));
+    let answered = |op: unit_host::Op| {
+        rig.until("the install is answered", |r| !matches!(lock(&r.host.core.state).poll(op), OpState::Pending | OpState::Held));
+        lock(&rig.host.core.state).poll(op)
+    };
+    let placement = OpState::Refused(lf_engine::SeatRefusal::Placement);
+
+    // 1. The reload.
+    rig.until("A's plate reads seated", |r| r.plate(a).is_some_and(|p| p.state == PlateState::Seated));
+    let plugin = PluginRef { format: "clap".into(), path: format!("/tmp/lf-chain-test-latent-{a}.clap"), id: format!("test.latent.{a}") };
+    let cand = rig.host.reload_unit(a, plugin).expect("A reloads");
+    cand.activated(Activated { name: "unit 1".into(), source: true, latency: max + 1 });
+    let op = cand.submit(Box::new(LatentSource(max + 1)), cand.terms().expect("an engine")).map_err(|(_, why)| why);
+    let op = op.expect("the reload is sent: the engine refuses its role before its latency");
+    assert_eq!(answered(op), placement, "the engine's reason: a reload keeps its seat's role");
+    assert_eq!(rig.seat_ids(), [a, b], "A keeps its seat");
+    drop(cand);
+
+    // 2. The reseat behind the head.
+    let w = ub.withdraw().expect("the withdrawal is queued");
+    rig.until("the withdrawal applies", |r| lock(&r.host.core.state).poll(w) == OpState::Applied);
+    ub.activated(Activated { name: "unit 2".into(), source: true, latency: max + 1 });
+    let op = ub.submit(Box::new(LatentSource(max + 1)), ub.terms().expect("an engine")).map_err(|(_, why)| why);
+    let op = op.expect("the reseat is sent: the engine refuses a source behind the head before its latency");
+    assert_eq!(answered(op), placement, "the engine's reason: a source only at the head");
+    assert_eq!(rig.seat_ids(), [a, b], "B's withdrawn seat keeps its place");
     drop((ua, ub));
 }

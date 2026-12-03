@@ -1816,11 +1816,15 @@ impl UnitHost {
             return Err((unit, SubmitError::Refused(SeatRefusal::Full)));
         }
         // And one that takes the chain past its latency budget is the engine's `Latency`, judged on the
-        // same projection by the engine's comparison, for the same reason. Its unit's latency is read
-        // here as the engine reads it (once, at its judge: a field the box holds). The owner fails the
-        // add or parks, as on the engine's.
-        let latency = unit.info().latency.max(0);
-        if state.model.latency_over_budget(self.slot, self.id, replaces, latency, lf_engine::max_chain_latency(cur_rate)) {
+        // same projection by the engine's comparison, for the same reason. Its unit's info (role and
+        // latency) is read here once, as the engine reads it (once, at its judge: a field the box
+        // holds). Where the engine refuses the install for a reason it judges first (`Placement`: a
+        // reload in another role than its seat's, a source behind the head), the engine answers, so
+        // the reason the owner reads is the engine's. The owner fails the add or parks, as on the
+        // engine's.
+        let info = unit.info();
+        let max = lf_engine::max_chain_latency(cur_rate);
+        if state.model.latency_over_budget(self.slot, self.id, at, replaces, info, max) {
             return Err((unit, SubmitError::Refused(SeatRefusal::Latency)));
         }
 
@@ -1872,7 +1876,7 @@ impl UnitHost {
                     source: is_source,
                 },
             },
-            latency,
+            info.latency.max(0),
         );
         Ok(op)
     }

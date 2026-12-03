@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use lf_engine::grid::Frame;
 use lf_engine::{
-    ChainSeat, Event, InstallToken, Left, Returned, SeatOp, SeatOutcome, UnitId,
+    ChainSeat, Event, InstallToken, Left, Returned, SeatOp, SeatOutcome, UnitId, UnitInfo,
     UnitKind, UnitParam, SLOT_COUNT,
 };
 use super::unit_host::{Activated, Op, OpState, Params, Spec, Table};
@@ -915,26 +915,64 @@ impl Model {
         !order.has_seat(id) && order.seats.len() >= lf_engine::MAX_UNITS
     }
 
-    /// Whether an install of `id` reporting `latency` (`UnitInfo::latency`, never under 0), in the seat
+    /// Whether an install of `id` sent at `at` (an effect's index; a source's is the head) whose unit
+    /// reports `info` (as the engine reads it: `UnitInfo::latency` never under 0), in the seat
     /// `replaces` names or the one `id` holds or else a new one, takes `slot`'s chain past `max` (the
     /// engine's `max_chain_latency` at its rate) once every queued op has applied ([`SlotModel::
     /// projected`], the projection its index is counted on): the engine refuses it `Latency`, by the
     /// same comparison (`Rack::judge`: `latency > max - (sum - before)`, the seat it takes subtracting
     /// its unit's). Each seat sums its engine's latency, never its plate's activation (a reseat queued
     /// or not sent yet: [`Plate::engine_latency`]), and each queued install its unit's. Where the
-    /// engine refuses for another reason first (`Unknown`, `Id`: a seat `replaces` names that the
-    /// projection does not hold, or one beside `id`'s own) it is left to the engine. An install queued
-    /// ahead that the engine then refuses is counted, as for `Full`.
-    pub(crate) fn latency_over_budget(&self, slot: usize, id: UnitId, replaces: Option<UnitId>, latency: Frame, max: Frame) -> bool {
-        let order = self.slots[slot].projected();
+    /// engine refuses for a reason it judges first, it is left to the engine, so the host never
+    /// answers `Latency` for an install the engine answers otherwise: `Unknown` and `Id` (a seat
+    /// `replaces` names that the projection does not hold, or one beside `id`'s own) and `Placement`
+    /// (a replacement in another role than its seat's, a source behind the head or beside a source
+    /// head it does not replace, an effect ahead of a source), judged by `Rack::judge`'s rules on each
+    /// seat's role in the engine (its last applied install's, [`Plate::seated_source`], never its
+    /// plate's activation; a queued install's its own). An install queued ahead that the engine then
+    /// refuses is counted, as for `Full`.
+    pub(crate) fn latency_over_budget(
+        &self,
+        slot: usize,
+        id: UnitId,
+        at: usize,
+        replaces: Option<UnitId>,
+        info: UnitInfo,
+        max: Frame,
+    ) -> bool {
+        let sm = &self.slots[slot];
+        let order = sm.projected();
         let into = match replaces {
             Some(r) if !order.has_seat(r) || (r != id && order.has_seat(id)) => return false,
             Some(r) => Some(r),
             None => order.has_seat(id).then_some(id),
         };
+        let role_of = |k: usize| {
+            let (x, projected) = order.seats[k];
+            let queued = sm.pending.iter().any(|p| p.unit == x && matches!(p.kind, PendingKind::Install { .. }));
+            if queued {
+                projected
+            } else {
+                sm.find(x).and_then(|i| sm.plates[i].seated_source).unwrap_or(projected)
+            }
+        };
+        let k = into.and_then(|x| order.seat(x));
+        let role = !order.seats.is_empty() && role_of(0);
+        let t = match k {
+            Some(k) => k,
+            None if info.source => 0,
+            None => at.min(order.seats.len()),
+        };
+        if replaces.is_some() && k.is_some_and(|k| role_of(k) != info.source) {
+            return false;
+        }
+        let head_source = role && k != Some(0);
+        if (info.source && t > 0) || (info.source && k.is_none() && role) || (!info.source && t == 0 && head_source) {
+            return false;
+        }
         let sum: Frame = order.seats.iter().map(|&(x, _)| order.seat_latency(x)).sum();
         let before = into.map_or(0, |k| order.seat_latency(k));
-        latency.max(0) > max - (sum - before)
+        info.latency.max(0) > max - (sum - before)
     }
 
     /// Whether `id` currently has a pending install in `slot`'s queue.
