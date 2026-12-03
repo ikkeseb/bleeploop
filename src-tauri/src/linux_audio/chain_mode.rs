@@ -22,7 +22,7 @@ use super::chain_cmds::{Added, Chains, Open, Reloaded};
 use super::plugins::EngineSlot;
 use super::rig::host::{AppHost, AppLoader};
 use super::rig::{self, Rig};
-use super::rig_host::JackRestore;
+use super::rig_host::{JackRestore, Scan};
 use super::EngineHost;
 use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::ToneStore;
@@ -64,15 +64,12 @@ impl EngineApp {
         let chains = Arc::new(Chains::new());
         let loader = Box::new(AppLoader { app: app.clone() });
         let restore = AppHost::new(host.clone(), chains.clone(), slots.clone(), tones.clone(), data.clone(), loader);
-        let scan = {
-            let data = data.clone();
-            Box::new(move |paths: &[String]| scan_in(data.as_deref(), paths))
-        };
-        let rig = Arc::new(Rig::with_restore(data.clone(), rig::files(), Arc::new(JackRestore::new(restore, scan))));
+        let scan = |data: Option<PathBuf>| -> Scan { Box::new(move |paths: &[String]| scan_in(data.as_deref(), paths)) };
+        let rig = Arc::new(Rig::with_restore(data.clone(), rig::files(), Arc::new(JackRestore::new(restore, scan(data.clone())))));
         let app = EngineApp {
             host,
             slots,
-            chains: Guarded { chains, data },
+            chains: Guarded::new(chains, scan(data)),
             tones,
             rig,
         };
@@ -108,8 +105,9 @@ pub(crate) fn engine() -> Result<&'static EngineApp, String> {
 /// method wins over the deref, so the shared wrappers call these), every other call passed through.
 pub(crate) struct Guarded {
     chains: Arc<Chains>,
-    /// The app-local data folder: the scan's cache and the player's folders (`host/commands.rs`).
-    data: Option<PathBuf>,
+    /// The plugin scan [`Guarded::check_scanned`] reads: [`scan_in`] over the app-local data folder in
+    /// the app, a list in a test.
+    scan: Scan,
 }
 
 impl Deref for Guarded {
@@ -120,6 +118,10 @@ impl Deref for Guarded {
 }
 
 impl Guarded {
+    pub(super) fn new(chains: Arc<Chains>, scan: Scan) -> Guarded {
+        Guarded { chains, scan }
+    }
+
     /// [`Chains::add`] for a unit the JACK profile seats. A plugin spec without its plugin passes on, for
     /// `Chains` to refuse as it does on Windows. The scan's effect tag ([`Guarded::check_scanned`]) is the
     /// bundle's word, while the owner seats by the activated processor's audio inputs (a CLAP tagged
@@ -185,7 +187,7 @@ impl Guarded {
     /// An audio effect, as the scan reads the bundle at `plugin.path` now (from its cache where the
     /// binary is unchanged, else in a scan child): no foreign code runs in the app for it.
     fn check_scanned(&self, plugin: &PluginRef) -> Result<(), String> {
-        let found = scan_in(self.data.as_deref(), std::slice::from_ref(&plugin.path))?;
+        let found = (self.scan)(std::slice::from_ref(&plugin.path))?;
         found
             .iter()
             .any(|p| p.path == plugin.path && p.format == plugin.format && p.id == plugin.id && p.is_effect == Some(true))

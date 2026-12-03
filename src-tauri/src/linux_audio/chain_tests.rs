@@ -21,6 +21,7 @@ use tauri::ipc::Channel;
 use super::chain::{GateStatus, PlateState, Plate, PluginRef, UnitSpec, WireParams};
 use super::chain_cmds::{Added, Chains, Reloaded};
 use super::ends::FeedDrain;
+use super::mode;
 use super::plugins::EngineSlot;
 use super::unit_host::{self, Admit, BuiltinFactory, OpState, Params, Terms, Unit, UnitHost};
 use super::wire::{InputItem, WireCommand};
@@ -46,7 +47,8 @@ static ONE_RIG: Mutex<()> = Mutex::new(());
 struct Rig {
     _one: MutexGuard<'static, ()>,
     host: EngineHost,
-    chains: Chains,
+    /// Shared, so a test can reach it through the JACK profile's [`mode::Guarded`] as the app does.
+    chains: Arc<Chains>,
     doc: PluginHostState,
     epoch: u32,
     slots: Mutex<[EngineSlot; SLOT_COUNT]>,
@@ -68,7 +70,7 @@ impl Rig {
         let rig = Rig {
             _one: lock(&ONE_RIG),
             host: EngineHost { core: Arc::new(Core::for_chain()) },
-            chains,
+            chains: Arc::new(chains),
             doc,
             epoch,
             slots: Mutex::new(std::array::from_fn(|_| EngineSlot::Empty)),
@@ -768,10 +770,13 @@ fn effect_that_reactivates_as_a_source_at_a_rebuild_never_reaches_the_next_engin
 /// `settings` and `ends`, with the gate empty and no plate of its kind reseating: the gate lets it into the
 /// old ring (nothing of its kind to wait for). The retirement reads that ring under both locks, as the
 /// Windows host and the JACK rebuild do, so the toggle goes to the gate in send order and on to the next
-/// engine (invariant 2), never lost with the old one. Sent through the real path (`EngineHost::send`).
+/// engine (invariant 2), never lost with the old one. Sent through the real path (`EngineHost::send`). An
+/// ECHO seated in the next engine before it renders (an add needs an engine; a seat at the fault would
+/// have held the toggle in the gate) comes out bypassed: that engine applied the toggle, which with no
+/// ECHO seated would do nothing.
 #[test]
 fn kind_toggle_sent_while_a_fault_retires_the_engine_reaches_the_next_one() {
-    let rig = Rig::new();
+    let mut rig = Rig::new();
     let exited = Arc::new(AtomicBool::new(false));
     assert_eq!(rig.add(10, 0, exits(&exited)), Ok(Added::Seated));
     let toggle = TimedCommand { frame: None, command: Command::Action(Action::Toggle(Toggle::Units(UnitKind::Echo))) };
@@ -797,7 +802,10 @@ fn kind_toggle_sent_while_a_fault_retires_the_engine_reaches_the_next_one() {
     assert!(lock(&rig.host.core.run).idle.is_none());
     assert!(lock(&rig.host.core.state).gate.holds_kind_toggle(), "the retirement kept the toggle for the next engine");
     rig.engine_at(RATE);
-    rig.until("the plugin reseats and the toggle goes", |r| r.seated(10) && lock(&r.host.core.state).gate.is_empty());
+    assert_eq!(rig.add_echo(20, 1, 0.5), Ok(Added::Seated));
+    rig.until("both reseat and the toggle goes", |r| r.seated(10) && r.seated(20) && lock(&r.host.core.state).gate.is_empty());
+    rig.render(4);
+    assert_eq!(rig.seats(), [(10, false), (20, true)], "the next engine applied the toggle: its ECHO is bypassed");
     rig.shutdown();
     assert!(exited.load(SeqCst));
 }
@@ -1612,7 +1620,8 @@ mod order_property {
 /// A refused source frees its id ([`UnitHost::failed`]), and another add may take that id at once (ids are
 /// the page's 32 random bits: a reuse is rare, never impossible). A same-id add in slot 1, made the moment
 /// the refused owner frees the id (`ON_ID_FREED`), still stands once the refused add has answered: the
-/// refusal's cleanup is its own install's, never the id's.
+/// refusal's cleanup is its own install's, never the id's. Both adds are the player's, through
+/// [`mode::Guarded::add`] (its scan a list that tags the plugin an effect), so a cleanup there runs too.
 #[test]
 fn refused_sources_cleanup_leaves_a_same_id_add_made_as_its_id_is_freed() {
     use super::unit_host::ON_ID_FREED;
@@ -1626,14 +1635,23 @@ fn refused_sources_cleanup_leaves_a_same_id_add_made_as_its_id_is_freed() {
             spawn_fake_unit(host, sink, tone, cfg.clone())
         }
     };
+    let spec = plugin_spec(ID);
+    let plugin = spec.plugin.clone().expect("a plugin spec");
+    let scanned = crate::host::PluginDescriptor {
+        id: plugin.id,
+        name: "test effect".into(),
+        format: plugin.format,
+        path: plugin.path,
+        is_effect: Some(true),
+    };
+    let guarded = mode::Guarded::new(rig.chains.clone(), Box::new(move |_: &[String]| Ok(vec![scanned.clone()])));
     let add_in = |slot: usize, cfg: FakePluginConfig| {
-        rig.chains.add(&rig.host, doc, &rig.slots, None, slot, ID, plugin_spec(ID), 0, None, Arc::new(|_| {}), &opener(cfg))
+        guarded.add(&rig.host, doc, &rig.slots, None, slot, ID, spec.clone(), 0, None, Arc::new(|_| {}), &opener(cfg))
     };
     hold.arm();
     lock(&ON_ID_FREED).push((ID, hold.hook()));
     rig.tick();
     let (refused, during) = std::thread::scope(|s| {
-        // The player's add on the JACK chain (`mode::Guarded::add`, past its checks).
         let refused = s.spawn(|| add_in(0, FakePluginConfig { source: true, ..exits(&exited[0]) }));
         hold.wait_inside();
         let during = add_in(1, exits(&exited[1]));

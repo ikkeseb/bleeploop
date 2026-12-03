@@ -15,7 +15,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { copyFile, cp, mkdtemp, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -24,6 +24,11 @@ import { createServer } from 'vite';
 
 /** Each control: the launch it changes and the checks it must fail there. */
 const CONTROLS = {
+  // The runner SIGKILLs the app where launch 1 exits, right after G2's last change: the app's own exit-time
+  // save stands in removed (its quiet save is 2 s off), so G2's tone keeps the change before.
+  '--kill-at-exit': { launch: 1, fails: ["L1 each CLAP unit's tone is its own", "L1 the exit saves G2's last change before its quiet save could"] },
+  // The exit waits past G2's quiet save: the tone on disk is right, written by that save, not the exit's.
+  '--late-exit': { launch: 1, fails: ["L1 the exit saves G2's last change before its quiet save could"] },
   '--no-legacy': { launch: 1, fails: ['L1 slot A is [G, ECHO] after the upgrade', 'L1 G reads GAIN 1.5 from its legacy tone',
     'L1 slot A shows the legacy level 0.8', 'L1 rig.dev.json holds the upgrade', 'L1 the upgrade is heard: G 1.5 at level 0.8'] },
   '--drop-record': { launch: 2, fails: ['L2 the chain is back: ids, kinds, order'] },
@@ -37,6 +42,10 @@ assert(app && existsSync(app) && fixtures, 'Arguments: APP (a debug binary built
 assert(control === undefined || CONTROLS[control], `Unknown control ${control}; one of ${Object.keys(CONTROLS).join(', ')}`);
 const LAST = control ? CONTROLS[control].launch : 9;
 const MASTER = 0.5, PULSE = 0.1, G_GAIN = 1.5, G2_GAIN = 0.25, LEGACY_LEVEL = 0.8, LEVELS = [1.2, 0.7];
+/** G2's GAIN for a moment in launch 1, saved by its quiet save before G2_GAIN comes back right before the exit. */
+const G2_BEFORE = 0.5;
+/** A plugin's tone is saved this long after its last change (`host/tone.rs` `SAVE_QUIET`, `lf_rig::SAVE_QUIET`). */
+const SAVE_QUIET_MS = 2000;
 const dir = await mkdtemp(join(tmpdir(), 'bleeploop-rig-restart-'));
 console.log('Probe files:', dir, control ? `(negative control ${control})` : '');
 const signal = join(dir, 'chain-signal');
@@ -304,6 +313,15 @@ const rate = (r, count, name) => [
   }),
 ];
 const exit = { do: 'exit' };
+/** SIGKILL to launch `n`'s app: its own PID (the wrapper's child is pw-jack, which execs it), never the
+ * dbus-run-session wrapper. */
+function killApp(n) {
+  const pid = Number(readFileSync(join(dir, `pid-${n}`), 'utf8'));
+  const exe = execFileSync('readlink', [`/proc/${pid}/exe`], { encoding: 'utf8' }).trim();
+  assert.equal(exe, resolve(app), 'the PID is the app');
+  console.log(`SIGKILL to the app, PID ${pid}`);
+  process.kill(pid, 'SIGKILL');
+}
 
 async function main() {
   const graph = start('pipewire', []);
@@ -339,8 +357,14 @@ async function main() {
   const L1 = ['L1 rig_open answers absent, the import present', 'L1 slot A is [G, ECHO] after the upgrade', 'L1 G reads GAIN 1.5 from its legacy tone',
     'L1 slot A shows the legacy level 0.8', 'L1 the active ECHO send migrates with its value; the untouched RING MOD send is absent',
     'L1 rig.dev.json holds the upgrade', 'L1 the upgrade is heard: G 1.5 at level 0.8', 'L1 the chain is built: [G, Q, ECHO, G2]',
-    'L1 the built chain is heard', 'L1 the record after the exit: [G, Q, ECHO, G2], levels 1.2 and 0.7', "L1 each CLAP unit's tone is its own"];
-  await launch(1, { extra: chain, declared: L1.slice(0, 9), steps: [
+    'L1 the built chain is heard', 'L1 the record after the exit: [G, Q, ECHO, G2], levels 1.2 and 0.7', "L1 each CLAP unit's tone is its own",
+    "L1 G2's change goes to its tone once it goes quiet", "L1 the exit saves G2's last change before its quiet save could"];
+  // The exit-time tone save: G2 is changed, its quiet save writes it, then G2 changes back and the app
+  // exits at once, so only the exit's own save can put G2_GAIN on disk within SAVE_QUIET_MS of that change.
+  if (control === '--kill-at-exit') console.log('Negative control: SIGKILL where launch 1 exits');
+  if (control === '--late-exit') console.log(`Negative control: launch 1 exits ${SAVE_QUIET_MS + 1000} ms after G2's last change`);
+  let lastChange = null;
+  await launch(1, { extra: chain, expect: control === '--kill-at-exit' ? 'kill' : 'exit', declared: [...L1.slice(0, 9), L1[11]], steps: [
     settle(2), snap('upgrade', (s) => {
       record(L1[0], json(rigAnswer(s, 'rig_open')) === json(['absent']) && json(rigAnswer(s, 'rig_import')) === json(['present']),
         `open ${json(rigAnswer(s, 'rig_open'))}, import ${json(rigAnswer(s, 'rig_import'))}`);
@@ -372,7 +396,15 @@ async function main() {
         gainOf(s, ids.G) === G_GAIN && gainOf(s, ids.G2) === G2_GAIN && json(s.levels) === json(LEVELS), `ids ${json(ids)}`);
     }),
     sound(L1[8], HEARD.built),
-    exit,
+    { do: 'param', who: 'G2', value: G2_BEFORE },
+    { do: 'hold', after: async () => {
+      const saved = await until("G2's changed tone on disk", async () => (await toneOf(unitTone(ids.G2))) === G2_BEFORE);
+      record(L1[11], saved, `${unitTone(ids.G2) ?? 'no tone or pin'}: ${await toneOf(unitTone(ids.G2))}`);
+      lastChange = Date.now();
+    } },
+    { do: 'param', who: 'G2', value: G2_GAIN },
+    ...(control === '--late-exit' ? [{ do: 'hold', after: () => sleep(SAVE_QUIET_MS + 1000) }] : []),
+    control === '--kill-at-exit' ? { do: 'hold', after: () => killApp(1) } : exit,
   ] });
   {
     const r = readRecord();
@@ -381,6 +413,10 @@ async function main() {
     const [g, g2] = [await toneOf(unitTone(ids.G)), await toneOf(unitTone(ids.G2))];
     record(L1[10], g === G_GAIN && g2 === G2_GAIN && unitTone(ids.Q) !== null,
       `G ${g}, G2 ${g2}, tones ${(await tones()).join(', ')}`);
+    // The change is noted on the owner's turn after `lastChange`, so its quiet save cannot land sooner.
+    const after = unitTone(ids.G2) && lastChange !== null ? Math.round(statSync(unitTone(ids.G2)).mtimeMs - lastChange) : null;
+    record(L1[12], g2 === G2_GAIN && after !== null && after < SAVE_QUIET_MS,
+      `G2 ${g2}, written ${after ?? '?'} ms after its last change (its quiet save waits ${SAVE_QUIET_MS})`);
   }
   if (LAST === 1) return;
 
@@ -432,12 +468,7 @@ async function main() {
     { do: 'hold', after: async () => {
       const out = await until('RING MOD out of the record', () => json(recordA()) === json(chain4()));
       record(L2[12], snaps.ringIn && out, `in ${!!snaps.ringIn}, out ${!!out}: ${json(recordA())}`);
-      // The app's own PID (the wrapper's child is pw-jack, which execs it), never the dbus-run-session wrapper.
-      const pid = Number(readFileSync(join(dir, 'pid-2'), 'utf8'));
-      const exe = execFileSync('readlink', [`/proc/${pid}/exe`], { encoding: 'utf8' }).trim();
-      assert.equal(exe, resolve(app), 'the PID is the app');
-      console.log(`SIGKILL to the app, PID ${pid}`);
-      process.kill(pid, 'SIGKILL');
+      killApp(2);
     } },
   ] });
   if (LAST === 2) return;
