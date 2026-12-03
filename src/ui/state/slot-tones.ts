@@ -12,11 +12,11 @@
  *   tones, each tone goes to a live unit of its plugin (`docs/unit-contract.md` §8 "Tones on import"): the
  *   v3 rig's tones by unit, else the `plugins` list's one per slot; a match reloads with its tone, a tone
  *   with no match becomes the slot's file for the next add of that plugin there (`restoreUnitTones`).
- *   Otherwise (the fixed slots, or the JACK chain profile until its chain tones land) each `plugins` tone is
- *   stored under its slot and plugin, and a slot that holds that plugin now is reloaded in place so the load
- *   applies it, keeping its level and GO LIVE, unless the player picked another plugin for it, or loaded it
- *   again, while the import ran; a slot that holds another plugin or none is left alone. A toast names the
- *   plugin to load or add, or explains why the Linux host cannot restore its tone (`restoreSlotTones`).
+ *   Otherwise (the fixed slots) each `plugins` tone is stored under its slot and plugin, and a slot that
+ *   holds that plugin now is reloaded in place so the load applies it, keeping its level and GO LIVE,
+ *   unless the player picked another plugin for it, or loaded it again, while the import ran; a slot that
+ *   holds another plugin or none is left alone (`restoreSlotTones`). On either path a toast names the plugin
+ *   to load or add, or explains why the Linux host cannot restore its tone (`linuxCannotRestore`).
  */
 import { jackHost, platform, type PluginFormat, type PluginRef, type ToneImport, type UnitId } from '../../platform';
 import { notifyError, notifyNote } from '../../notify';
@@ -127,8 +127,8 @@ export async function takeChainRig(): Promise<{ slots: [RigSlotInput, RigSlotInp
  * With the chain drawn and its host taking tones (`ChainCaps.tones`), the per-unit import
  * (`restoreUnitTones`): the rig's unit tones when the session has any (the `plugins` list mirrors one of
  * them per slot, so it is not read then), else each `plugins` tone as its slot's one plugin unit. Otherwise
- * today's per-slot import over `plugins` (`restoreSlotTones`): the fixed slots, and the JACK chain profile
- * until its chain tones land (its host refuses `importTone`, and this path keeps its Linux toasts).
+ * today's per-slot import over `plugins` (`restoreSlotTones`): the fixed slots. Both paths say on Linux why a
+ * tone of a VST2 or of a Windows installation cannot come back (`linuxCannotRestore`).
  */
 export async function restoreSessionTones(tones: SessionTones): Promise<void> {
   if (platform.chain.available && platform.chain.caps.tones) {
@@ -148,7 +148,9 @@ const groupKey = (t: SlotTone): string => JSON.stringify([t.slot, t.plugin.forma
  * in chain order). Then two passes: a tone whose own unit came back first takes it; then each other tone,
  * in archive order, takes the first of its matches no tone took. Each match reloads with its token
  * (`reload`, judged against the chain report read before the first park); every token no reload took is
- * forgotten. A tone with no live unit of its plugin in its slot is stored as the slot-and-plugin file, so
+ * forgotten. A reload that throws or answers `failed` leaves that unit on its old settings and gets one error
+ * toast naming its plugin and slot; `moved` (the player changed the unit meanwhile) stays silent. A tone
+ * with no live unit of its plugin in its slot is stored as the slot-and-plugin file, so
  * the next add of that plugin there starts from it: the first such tone wins it (a later one of the same
  * slot and plugin is not sent, so it never overwrites the file), one toast per slot and plugin. A tone left
  * over because the session had more instances of a plugin in a slot than this rig holds is dropped, one
@@ -181,9 +183,9 @@ async function restoreUnitTones(tones: readonly (SlotTone & { unit?: UnitId })[]
   }
   for (const { tone, name, left } of unheld.values()) {
     const letter = slotLetter(tone.slot);
-    notifyNote(left === 0
+    notifyNote(linuxCannotRestore(letter, name, tone.plugin) ?? (left === 0
       ? `This session used ${name} in slot ${letter}. Add it there to hear the session's tone.`
-      : `This session used ${left + 1} instances of ${name} in slot ${letter}. Add it there to hear the first one's tone; the settings of the other ${left === 1 ? 'one were' : `${left} were`} left out.`);
+      : `This session used ${left + 1} instances of ${name} in slot ${letter}. Add it there to hear the first one's tone; the settings of the other ${left === 1 ? 'one were' : `${left} were`} left out.`));
   }
 
   // Pass 1: a tone whose own unit is seated with its identity takes it. Pass 2: each other tone, in archive
@@ -206,17 +208,23 @@ async function restoreUnitTones(tones: readonly (SlotTone & { unit?: UnitId })[]
   for (const p of parked) {
     const unit = placed.get(p);
     if (unit === undefined) continue;
-    const where = `slot ${slotLetter(p.tone.slot)}, unit ${unit}`;
+    const letter = slotLetter(p.tone.slot);
+    const where = `slot ${letter}, unit ${unit}`;
+    const failed = `Could not apply the session's settings for ${p.name} in slot ${letter}. Set it up again by hand.`;
     let answer: 'reloaded' | 'moved' | 'failed';
     try {
       answer = await chain.reload(unit, pluginRef(p.tone.plugin), since, p.token);
     } catch (e) {
       console.error(`[slot-tones] ${where}: ${p.name} could not reload to take the session's tone`, e);
+      notifyError(failed, e);
       continue;
     }
     if (answer === 'reloaded') reloaded.add(p.token);
     else if (answer === 'moved') console.info(`[slot-tones] ${where}: ${p.name} changed before it took the session's tone; dropped`);
-    else console.error(`[slot-tones] ${where}: ${p.name} did not come back after taking the session's tone`);
+    else {
+      console.error(`[slot-tones] ${where}: ${p.name} did not come back after taking the session's tone`);
+      notifyError(failed);
+    }
   }
 
   // More instances in the session than this rig holds: per slot and plugin, the tones no unit took.
@@ -241,6 +249,17 @@ async function restoreUnitTones(tones: readonly (SlotTone & { unit?: UnitId })[]
       console.error(`[slot-tones] slot ${slotLetter(p.tone.slot)}: the parked tone for ${p.name} could not be dropped`, e);
     });
   }
+}
+
+/**
+ * On Linux, why a tone no plugin here took cannot come back by loading or adding the plugin (`null`: it can).
+ * A native Linux installation has a different store key from the Windows export, and Linux hosts no VST2.
+ */
+function linuxCannotRestore(letter: string, name: string, plugin: { format: string; path: string }): string | null {
+  if (!jackHost) return null;
+  if (plugin.format === 'vst2') return `Slot ${letter}: ${name} uses VST2. BleepLoop on Linux supports CLAP and VST3.`;
+  if (/^(?:[a-z]:[\\/]|\\\\)/i.test(plugin.path)) return `Slot ${letter}: the settings for ${name} are tied to its Windows installation. Set up its tone again on Linux.`;
+  return null;
 }
 
 /** A tone's plugin as the chain host names it: its identity, without the display name. */
@@ -269,14 +288,7 @@ async function restoreSlotTones(tones: readonly SlotTone[]): Promise<void> {
     }
     const token = stored.reloadToken;
     if (token === null) {
-      // A native Linux installation has a different store key from the Windows export.
-      if (jackHost && stored.format === 'vst2') {
-        notifyNote(`Slot ${letter}: ${stored.name} uses VST2. BleepLoop on Linux supports CLAP and VST3.`);
-      } else if (jackHost && /^(?:[a-z]:[\\/]|\\\\)/i.test(stored.path)) {
-        notifyNote(`Slot ${letter}: the settings for ${stored.name} are tied to its Windows installation. Set up its tone again on Linux.`);
-      } else {
-        notifyNote(`This session used ${stored.name} in slot ${letter}. Load it there to hear the session's tone.`);
-      }
+      notifyNote(linuxCannotRestore(letter, stored.name, stored) ?? `This session used ${stored.name} in slot ${letter}. Load it there to hear the session's tone.`);
       continue;
     }
     const reload = await reloadPlugin(tone.slot, tone.plugin, since, token);

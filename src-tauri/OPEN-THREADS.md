@@ -33,6 +33,16 @@
   plugin or an edit at a quit: the release log's `[rig]` lines for that exit, then (a) close waiting,
   within its bound, for every add whose loader gate passed, (b) a `try_lock` with deadline on `settings`
   in the last pass.
+- A session import's chain reload that fails after its tone is redeemed leaves the imported tone on disk
+  under a unit that still plays its old one (read from the code, 2026-12-03, not reproduced; both chain
+  hosts). `Chains::reload` (`engine_io/chain_cmds.rs`) redeems before it opens the fresh instance, and the
+  redeem writes `unit-<id>.tone` and counts the import (`ToneStore::redeem`, `host/tone.rs`); when the open
+  then fails (a load error, or on JACK a fresh instance that activates as a source), the old instance stays
+  seated but its saves are refused as superseded, so its later edits are not kept and the next launch loads
+  the session's tone. Next check: in `linux_audio/chain_tests.rs`
+  `reload_whose_fresh_instance_activates_as_a_source_fails_and_keeps_the_effect`, read the unit's file
+  after the failed reload and make an edit on the old instance save; if both show it, redeem only once the
+  fresh instance seats, or restore the file and count on a failed open.
 
 - A DEV session shares the release profile's tones and scan cache. `tauri dev` and the release share the
   app's data folder: the rig record is split by build kind (a DEV build keeps its own record and lock), but

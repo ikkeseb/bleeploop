@@ -469,9 +469,9 @@ implement it for plugins (`host/clap_engine.rs`, `vst3_engine.rs`, `vst2_engine.
   `takeChainRig`): `rig` as below, each slot's units as the feed last reported them, `bypass` always, a
   built-in's `params`, a plugin's identity and display name, and `noteTarget`, the slot the notes go to. A
   unit `leaving` and a failed add (no seat) are left out; a parked unit stays, without a tone. Each seated
-  plugin unit's tone is taken fresh (`takeTone`, where `ChainCaps.exportTones`: not on the JACK profile
-  yet) into its own entry, `<base>-unit-<id>.tone`; a take that fails, or a unit the feed showed gone,
-  reloading or another plugin meanwhile, is left out with a toast and a log line. `plugins` mirrors, per
+  plugin unit's tone is taken fresh (`takeTone`, where `ChainCaps.exportTones`) into its own entry,
+  `<base>-unit-<id>.tone`; a take that fails, or a unit the feed showed gone, reloading or another plugin
+  meanwhile, is left out with a toast and a log line. `plugins` mirrors, per
   slot, the first plugin unit in chain order with a tone, its `file` that unit's entry (no bytes twice), so
   an import that reads one tone per slot (v0.9.0, this build's fixed slots) restores that one; whether it
   retires is the owner's call. `verify/guards/rig-archive.mjs` holds it.
@@ -489,9 +489,11 @@ implement it for plugins (`host/clap_engine.rs`, `vst3_engine.rs`, `vst2_engine.
   plugin added there starts from it; the first such tone of a slot and plugin wins the file (a later one is
   not sent), with one toast saying how many were left out. Tones left over because the session had more
   instances of a plugin in a slot than the rig holds get one toast per slot and plugin; every token no
-  reload took (`moved`, `failed`, unassigned) is forgotten. Otherwise (the fixed slots, and the JACK profile
-  until its chain tones land) today's per-slot import reads `plugins`. `pnpm probe session-tones` holds it
-  on the chain fake.
+  reload took (`moved`, `failed`, unassigned) is forgotten; a reload that fails or throws leaves its unit on
+  its old settings and gets one error toast per unit (`moved`, the player's own change, stays silent). On
+  Linux, a tone left without a match because it names a VST2 or a Windows installation says so instead. Otherwise (the fixed slots) today's per-slot
+  import reads `plugins`. `pnpm probe session-tones` holds it on the chain fake; the JACK chain host's take,
+  import and reload per unit, `src-tauri/src/linux_audio/chain_tests.rs`.
 - **The import limits fit a full v3 archive:** `maxImportArchiveBytes` budgets five stereo Float32 stems,
   the PCM16 master and `SLOT_COUNT × MAX_UNITS` tones; `parseZip`'s entry cap is `TRACK_COUNT + 2 +
   SLOT_COUNT × MAX_UNITS` (`src/session/archive-limits.ts`, `MAX_UNITS` mirrored, changed together). The

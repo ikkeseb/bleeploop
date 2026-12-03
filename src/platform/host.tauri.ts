@@ -423,7 +423,7 @@ const tauriUpdates: AppUpdates = {
 
 const NO_CHAIN = 'The native chain host is off (enable lf.chainNative in DEV).';
 const noChain = async (): Promise<never> => {
-  throw new Error(jackChainTest ? 'Plugin tones are unavailable in the Linux chain test.' : NO_CHAIN);
+  throw new Error(NO_CHAIN);
 };
 
 // Tauri does not guarantee two async commands start in the order sent, so structural calls on one
@@ -440,16 +440,15 @@ function onChainUnit<T>(unit: UnitId, op: () => Promise<T>): Promise<T> {
   return slot === undefined ? op() : onChainSlot(slot, op);
 }
 
-/** The JACK chain profile: Echo, Ring Mod and CLAP or VST3 effects with their editors and parameters, by
- * unit; no tones in the UI yet (session export and import), though the native commands answer. An export's
- * per-unit take waits for a Rust test of `chain_tone_take` on the JACK chain host (`src-tauri/src/linux_audio/chain_tests.rs`
- * has none; the shared chain command tests run on Windows only); `verify/linux-app/chain-instances.mjs`
- * calls the command on the real app. */
+/** The JACK chain profile: Echo, Ring Mod and CLAP or VST3 effects with their editors, parameters and tones,
+ * by unit (a session export takes one tone per instance, an import reloads each unit with its own). The
+ * shared tone commands are proven on the JACK chain host in `src-tauri/src/linux_audio/chain_tests.rs`
+ * (fake owners) and called on the real app by `verify/linux-app/chain-instances.mjs`. */
 const JACK_CHAIN_CAPS: ChainCaps = {
   editor: true,
   params: true,
-  tones: false,
-  exportTones: false,
+  tones: true,
+  exportTones: true,
   sources: false,
   builtins: ['echo', 'ring'],
   pluginFormats: ['clap', 'vst3'],
@@ -472,7 +471,6 @@ const tauriChainHost: ChainHost = chainNative
       available: true,
       caps: chainCaps,
       async add(slot, unit, spec, at, toneToken) {
-        if (toneToken !== undefined && !chainCaps.tones) throw new Error('Plugin tones are unavailable in the Linux chain test.');
         const offered = spec.kind === 'plugin' ? chainCaps.pluginFormats.includes(spec.plugin.format) : offersBuiltin(chainCaps, spec.kind);
         if (!offered) throw new Error('The Linux chain test supports Echo, Ring Mod and CLAP or VST3 effects.');
         const frontendEpoch = requireEpoch();

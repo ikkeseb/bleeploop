@@ -12,7 +12,9 @@
  * live meanwhile (its unload included) stays live beside it: both slots may be live. An archive whose tone
  * entry is past the tone limit is refused before anything is handed to the host. The plugin host is a
  * stand-in that records its calls and treats a tone as opaque bytes, as the frontend does. Cannot see
- * the native store, a real plugin or the Rust side: `pnpm native:tone-recall` does.
+ * the native store, a real plugin or the Rust side: `pnpm native:tone-recall` does. On Linux (`__LF_JACK__`),
+ * a tone of a VST2 or of a Windows installation says why it cannot come back, on the per-slot and the
+ * per-unit path alike.
  *
  * With the chain drawn (the chain fake, `__lfChainFake`; `src/session/rig-archive.ts`): slot A holds two
  * instances of one plugin with different tones around an ECHO, slot B a plugin and a REVERB; the export
@@ -31,9 +33,9 @@
  * tone's park and its reload answers `moved`, keeps its tone, its token is forgotten, the rest lands;
  * d) no unit of the plugin in the slot: the first instance's tone becomes the slot's file (the second is
  * never sent), one toast, and the next add starts from it; e) a v2-style archive (`plugins`, no rig) gives
- * the slot's one unit the list's tone, no unit hint; h) the JACK chain profile, stood in for by the fake
- * with `caps.tones` off and the plugin host's `importTone` stubbed: today's per-slot path, the chain host
- * untouched. Cannot see the native `importTone` or `reload` (`src-tauri/src/engine_io/chain_cmds.rs`).
+ * the slot's one unit the list's tone, no unit hint; h) a chain host without tones (`caps.tones` off, the
+ * plugin host's `importTone` stubbed): today's per-slot path, the chain host untouched. Cannot see the
+ * native `importTone` or `reload` (`src-tauri/src/engine_io/chain_cmds.rs`).
  * Run: pnpm probe session-tones
  */
 import assert from 'node:assert/strict';
@@ -483,23 +485,33 @@ await probe(async ({ open }) => {
     const { restoreSessionTones } = await import('/src/ui/state/slot-tones.ts');
     const { dismissToast, toasts } = await import('/src/notify.ts');
     platform.pluginHost.importTone = async (_slot, _bytes, plugin) => ({ ...plugin, reloadToken: null });
-    const messages = [];
-    for (const [format, path] of [
+    const plugins = [
       ['clap', 'C:\\Plugins\\Amp.clap'],
       ['clap', '\\\\server\\share\\Amp.clap'],
       ['clap', '/usr/lib/clap/Amp.clap'],
       ['vst2', 'C:\\Plugins\\Amp.dll'],
-    ]) {
+    ].map(([format, path]) => ({ name: 'Amp', format, id: 'amp', path }));
+    const noteOf = async (tones) => {
       for (const notice of toasts()) dismissToast(notice.id);
-      await restoreSessionTones({ slots: [{ slot: 0, plugin: { name: 'Amp', format, id: 'amp', path }, bytes: Uint8Array.of(1) }], units: [] });
-      messages.push(toasts().at(-1)?.message);
-    }
-    return messages;
+      await restoreSessionTones(tones);
+      return toasts().at(-1)?.message;
+    };
+    const slots = [];
+    for (const plugin of plugins) slots.push(await noteOf({ slots: [{ slot: 0, plugin, bytes: Uint8Array.of(1) }], units: [] }));
+    // The JACK chain profile's per-unit import: no unit holds the plugin, so the host stores it as the slot's file.
+    Object.defineProperty(platform.chain, 'available', { get: () => true, configurable: true });
+    platform.chain.importTone = async () => ({ token: null, name: 'Amp', matches: [] });
+    const units = [];
+    for (const plugin of plugins) units.push(await noteOf({ slots: [], units: [{ slot: 0, unit: 7, plugin, bytes: Uint8Array.of(1) }] }));
+    return { slots, units };
   });
-  assert.match(notices[0], /settings for Amp are tied to its Windows installation/);
-  assert.equal(notices[1], notices[0], 'a Windows network share has the same limitation');
-  assert.match(notices[2], /Load it there to hear the session's tone/, 'a local path still works on the next load');
-  assert.equal(notices[3], 'Slot A: Amp uses VST2. BleepLoop on Linux supports CLAP and VST3.');
+  for (const [path, n] of [['per-slot', notices.slots], ['per-unit', notices.units]]) {
+    assert.match(n[0], /settings for Amp are tied to its Windows installation/, `${path}: a Windows path`);
+    assert.equal(n[1], n[0], `${path}: a Windows network share has the same limitation`);
+    assert.equal(n[3], 'Slot A: Amp uses VST2. BleepLoop on Linux supports CLAP and VST3.', `${path}: a VST2`);
+  }
+  assert.match(notices.slots[2], /Load it there to hear the session's tone/, 'a local path still works on the next load');
+  assert.match(notices.units[2], /Add it there to hear the session's tone/, 'per-unit: a local path still works on the next add');
 
   // ── With the chain drawn: the rig and a tone per plugin unit ──────────────────────────────────────────
   const AMP = { format: 'vst3', path: 'C:\\Fake\\FakeAmp.vst3', id: 'fake.amp' };
@@ -879,6 +891,13 @@ await probe(async ({ open }) => {
         chain.importTone = importTone;
       }
 
+      // f) A reload that fails (the native host refuses a plugin whose bundle moved): one error toast names
+      // the plugin and slot, its token is dropped, the unit keeps its old tone, and the other units still
+      // take theirs.
+      await setTone(0, 0x205, AMP, tones.lead);
+      native.chain.failures.set(0x207, 'the plugin bundle moved');
+      out.f = { ...(await importOf(bundle.zipBytes)), kinds: toasts().map((t) => t.kind), after: await live(0x205, 0x207, 0x301), ids: ids() };
+
       // d) No Fake Amp left in A: the first instance's tone becomes the slot's file (the last removed held
       // `lead`), the second is not sent; one toast; the next Fake Amp added there starts from it.
       await remove(0, 0x205);
@@ -906,7 +925,7 @@ await probe(async ({ open }) => {
       const v2 = makeZip(entries);
       out.e = { plugins: json.plugins.map((p) => [p.slot, p.id]), ...(await importOf(v2)), after: await live(0x208, 0x301) };
 
-      // h) The JACK chain profile (chain tones off): today's per-slot path over `plugins`, the chain untouched.
+      // h) A chain host without tones: today's per-slot path over `plugins`, the chain untouched.
       await setTone(0, 0x208, AMP, tones.lead);
       const caps = chain.caps;
       const slotImports = [];
@@ -960,6 +979,14 @@ await probe(async ({ open }) => {
   assert.equal(forgets(back.g).length, 1, 'g) the moved token is dropped');
   assert.deepEqual(back.g.toasts, [], 'g) no toast');
   assert.deepEqual(back.g.ids, [[0x202, 0x205, 0x207], [0x301]], 'g) nothing else disturbed');
+  // f) a reload that fails
+  assert.deepEqual(reloads(back.f), [0x205, 0x207, 0x301], 'f) every reload was asked');
+  assert.deepEqual(back.f.toasts, ['Could not apply the session\'s settings for Fake Amp in slot A. Set it up again by hand.'], 'f) one toast names the plugin and slot whose reload failed');
+  assert.deepEqual(back.f.kinds, ['error'], 'f) as an error');
+  assert.deepEqual(back.f.after, { 0x205: CRUNCH, 0x207: LEADED, 0x301: LOOKED }, 'f) the failed unit keeps its old tone; the others take theirs');
+  assert.deepEqual(forgets(back.f), [back.f.calls.find((c) => c[0] === 'reload' && c[1] === 0x207)[3]], 'f) the failed reload\'s token is dropped, and only it');
+  assert.deepEqual(back.f.ids, [[0x202, 0x205, 0x207], [0x301]], 'f) nothing else disturbed');
+  assert.equal(importErrors(/\[slot-tones\] slot A, unit 519: Fake Amp did not come back/).length, 1, 'f) the failure is logged');
   // d) missing plugin
   assert.deepEqual(parks(back.d).map((c) => [c[1], c[2], c[3]]), [[0, 'fake.amp', 0x201], [1, 'fake.lookahead', 0x301]], 'd) the first instance is stored as the slot file, the second never sent');
   assert.deepEqual(reloads(back.d), [0x301], 'd) slot B still takes its tone');
@@ -969,7 +996,7 @@ await probe(async ({ open }) => {
   assert.deepEqual(back.e.plugins, [['A', 'fake.amp'], ['B', 'fake.lookahead']]);
   assert.deepEqual(parks(back.e).map((c) => c.length), [3, 3], 'e) the list\'s tones are parked with no unit hint');
   assert.deepEqual(back.e.after, { 0x208: CRUNCH, 0x301: LOOKED }, 'e) the slot\'s one Fake Amp gets the list\'s tone');
-  // h) the JACK chain profile
+  // h) a chain host without tones
   assert.deepEqual(back.h.slotImports, [[0, 'fake.amp'], [1, 'fake.lookahead']], 'h) chain tones off: today\'s per-slot import over the plugins list');
   assert.deepEqual(parks(back.h), [], 'h) and nothing reaches the chain host\'s importTone');
   assert.deepEqual(back.h.after, { 0x208: LEADED }, 'h) the chain\'s unit is untouched');

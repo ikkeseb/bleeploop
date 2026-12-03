@@ -1596,6 +1596,10 @@ pub(crate) mod test_support {
         /// When set, the load reads its tone as a real plugin's load does (`ToneKeeper::stored`) and
         /// records the state it would restore (`None`: nothing stored or unreadable).
         pub(crate) restores: Option<Arc<Mutex<Vec<Option<Vec<u8>>>>>>,
+        /// When set, the load restores its tone as a real plugin's does: the state it reads
+        /// (`ToneKeeper::stored`: a reload's imported tone, else the store's) replaces `state_bytes`, so a
+        /// later save answers it. Nothing stored keeps `state_bytes`.
+        pub(crate) adopt_tone: bool,
         /// When set, the load fails with this reason (after `on_load`), as a plugin's own setup does.
         pub(crate) fail_load: Option<String>,
         /// Set by a test: the plugin asks for a restart at the owner's next look (`take_restart`), once
@@ -1619,6 +1623,7 @@ pub(crate) mod test_support {
                 released_count: None,
                 exited_flag: None,
                 restores: None,
+                adopt_tone: false,
                 fail_load: None,
                 restart: None,
             }
@@ -1757,9 +1762,14 @@ pub(crate) mod test_support {
         let exited = cfg.exited_flag.clone();
         let run = move |ctx: UnitCtx| {
             let res = serve_unit(ctx, move |setup: Setup<'_>| {
+                let mut cfg = cfg;
+                // One read: a reload's imported tone is handed over once (`ToneKeeper::stored`).
+                let stored = (cfg.restores.is_some() || cfg.adopt_tone).then(|| setup.tone.stored().ok().flatten()).flatten();
                 if let Some(restores) = &cfg.restores {
-                    let stored = setup.tone.stored().ok().flatten();
-                    restores.lock().unwrap_or_else(|e| e.into_inner()).push(stored);
+                    restores.lock().unwrap_or_else(|e| e.into_inner()).push(stored.clone());
+                }
+                if let (true, Some(state)) = (cfg.adopt_tone, stored) {
+                    cfg.state_bytes = state;
                 }
                 if let Some(cb) = &cfg.on_load {
                     cb();

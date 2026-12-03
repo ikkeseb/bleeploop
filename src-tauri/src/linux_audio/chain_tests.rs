@@ -27,7 +27,7 @@ use super::unit_host::{self, Admit, BuiltinFactory, OpState, Params, Terms, Unit
 use super::wire::{InputItem, WireCommand};
 use super::{lock, Core, DeviceEvent, EngineHost};
 use crate::host::engine_slot::{EventSink, PluginFormat};
-use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneStore};
+use crate::host::tone::{decode as decode_tone, encode as encode_tone, Tone, ToneBinding, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit, FakePluginConfig};
 use crate::host::unit_owner::{Answer, UnitOwner};
 use crate::host::PluginHostState;
@@ -877,6 +877,147 @@ fn reload_whose_fresh_instance_activates_as_a_source_fails_and_keeps_the_effect(
     assert_eq!(rig.seat_ids(), [10]);
     finish(rig, &exited[..1]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Two instances of one plugin in slot A, each with a tone store binding as the app's add gives it: units 10
+/// and 11 under one identity, their fakes holding `dialed[0]` and `dialed[1]` and restoring the tone a load
+/// reads (`adopt_tone`). The rig, the store, the shared identity, and each owner's exit flag.
+struct Twins {
+    rig: Rig,
+    store: ToneStore,
+    dir: std::path::PathBuf,
+    plugin: PluginRef,
+    exited: Vec<Arc<AtomicBool>>,
+}
+
+impl Twins {
+    const IDS: [UnitId; 2] = [10, 11];
+
+    fn new(name: &str, dialed: [&[u8]; 2]) -> Twins {
+        let rig = Rig::new();
+        let dir = std::env::temp_dir().join(format!("bleeploop-jack-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ToneStore::new(dir.clone());
+        let plugin = PluginRef { format: "clap".into(), path: "/tmp/lf-chain-test-twin.clap".into(), id: "test.twin".into() };
+        let mut twins = Twins { rig, store, dir, plugin, exited: Vec::new() };
+        for (at, (id, state)) in Twins::IDS.into_iter().zip(dialed).enumerate() {
+            let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(twins.plugin.clone()), params: None, bypass: false };
+            let cfg = FakePluginConfig { state_bytes: state.to_vec(), ..twins.fake() };
+            let open = Twins::opener(cfg);
+            let doc = (&twins.rig.doc, twins.rig.epoch);
+            let added = twins.rig.chains.add(&twins.rig.host, doc, &twins.rig.slots, Some(&twins.store), 0, id, spec, at, None, Arc::new(|_| {}), &open);
+            assert_eq!(added, Ok(Added::Seated), "unit {id} seats");
+        }
+        assert_eq!(twins.rig.seat_ids(), Twins::IDS);
+        twins
+    }
+
+    /// A fake that restores the tone its load reads, with an exit flag of its own.
+    fn fake(&mut self) -> FakePluginConfig {
+        let exited = Arc::new(AtomicBool::new(false));
+        self.exited.push(exited.clone());
+        FakePluginConfig { adopt_tone: true, ..exits(&exited) }
+    }
+
+    fn opener(cfg: FakePluginConfig) -> impl Fn(PluginFormat, &PluginRef, UnitHost, EventSink, Option<ToneBinding>) -> Result<(UnitOwner, Answer), String> {
+        move |_: PluginFormat, _: &PluginRef, host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| spawn_fake_unit(host, sink, tone, cfg.clone())
+    }
+
+    fn doc(&self) -> (&PluginHostState, u32) {
+        (&self.rig.doc, self.rig.epoch)
+    }
+
+    /// `chain_tone_take` of `unit`, decoded: the tone file as an export writes it.
+    fn take(&self, unit: UnitId) -> (Vec<u8>, Tone) {
+        let bytes = self.rig.chains.tone_take(&self.rig.host, self.doc(), unit).unwrap_or_else(|e| panic!("unit {unit} answers a take: {e}"));
+        let tone = decode_tone(&bytes).unwrap_or_else(|e| panic!("unit {unit}'s take decodes: {e}"));
+        (bytes, tone)
+    }
+
+    fn finish(self) {
+        let dir = self.dir.clone();
+        finish(self.rig, &self.exited);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// An export on the JACK chain takes one tone per seated plugin unit (`takeChainRig`): two instances of one
+/// plugin in a slot each answer their own state under the shared identity, never the other's.
+#[test]
+fn two_instances_of_one_plugin_each_answer_their_own_tone() {
+    let twins = Twins::new("twin-take", [b"ten-dialed", b"eleven-dialed"]);
+    let (_, ten) = twins.take(10);
+    let (_, eleven) = twins.take(11);
+    assert_eq!(ten.identity, twins.plugin, "unit 10's tone names the shared plugin");
+    assert_eq!(eleven.identity, twins.plugin, "unit 11's tone names the shared plugin");
+    assert_eq!(ten.state, b"ten-dialed", "unit 10 answers its own state");
+    assert_eq!(eleven.state, b"eleven-dialed", "unit 11 answers its own state");
+    assert_ne!(ten.state, eleven.state, "neither instance answers the other's state");
+    twins.finish();
+}
+
+/// A session import on the JACK chain as `restoreUnitTones` drives it: every tone parked with its own unit
+/// as the hint (`chain_tone_import`), then each unit reloaded with its token (`chain_reload`). The export's
+/// tones go to the instances crosswise (unit 10's to 11, 11's to 10), so a reload that kept its old state,
+/// or a token redeemed by the other unit, fails: after the reloads each unit answers the tone imported for it.
+#[test]
+fn session_tones_reloaded_per_unit_each_land_on_their_own_instance() {
+    let mut twins = Twins::new("twin-import", [b"ten-dialed", b"eleven-dialed"]);
+    let (ten_bytes, _) = twins.take(10);
+    let (eleven_bytes, _) = twins.take(11);
+    let rev = lock(&twins.rig.host.core.state).model.snapshot().rev;
+    twins.rig.host.chain_told(rev, 1);
+    let since = 1;
+
+    // The session's tones in archive order: unit 11's entry holds what 10 exported, 10's what 11 exported.
+    let session: [(UnitId, Vec<u8>, &[u8]); 2] = [(11, ten_bytes, b"ten-dialed"), (10, eleven_bytes, b"eleven-dialed")];
+    let mut parked = Vec::new();
+    for (unit, bytes, _) in &session {
+        let imported = twins
+            .rig
+            .chains
+            .tone_import(&twins.rig.host, twins.doc(), Some(&twins.store), 0, bytes, &twins.plugin, Some(*unit))
+            .unwrap_or_else(|e| panic!("the tone for unit {unit} imports: {e}"));
+        let other = if *unit == 10 { 11 } else { 10 };
+        assert_eq!(imported.matches, [*unit, other], "unit {unit}'s tone matches its own unit first, then the slot's other instance");
+        parked.push((*unit, imported.token.unwrap_or_else(|| panic!("a token for unit {unit}, seated with the tone's plugin"))));
+    }
+    twins.rig.tick();
+
+    for (unit, token) in parked {
+        let fresh = Twins::opener(twins.fake());
+        let reloaded = twins.rig.chains.reload(&twins.rig.host, twins.doc(), Some(&twins.store), unit, twins.plugin.clone(), since, token, Arc::new(|_| {}), &fresh);
+        assert_eq!(reloaded, Ok(Reloaded::Reloaded), "unit {unit} reloads with its token");
+    }
+    twins.rig.until("both instances seated again", |r| r.seated(10) && r.seated(11));
+    assert_eq!(twins.rig.seat_ids(), Twins::IDS, "the reloads keep the chain's order");
+
+    for (unit, _, state) in &session {
+        let (_, tone) = twins.take(*unit);
+        assert_eq!(tone.identity, twins.plugin);
+        assert_eq!(tone.state.as_slice(), *state, "unit {unit} answers the tone imported for it");
+    }
+    twins.finish();
+}
+
+/// A session's tone for a plugin no unit in its slot holds is stored as the slot's file for that plugin
+/// (token `None`, no matches), so the next add of the plugin there starts from it.
+#[test]
+fn tone_for_a_plugin_no_unit_holds_is_stored_as_the_slot_file() {
+    let twins = Twins::new("twin-unheld", [b"ten-dialed", b"eleven-dialed"]);
+    let absent = PluginRef { format: "clap".into(), path: "/tmp/lf-chain-test-absent.clap".into(), id: "test.absent".into() };
+    let bytes = encode_tone(&Tone { identity: absent.clone(), name: "Absent".into(), state: b"absent-session".to_vec() });
+    assert_eq!(twins.store.load(0, &absent).expect("the store reads"), None, "no slot file before the import");
+    let imported = twins
+        .rig
+        .chains
+        .tone_import(&twins.rig.host, twins.doc(), Some(&twins.store), 0, &bytes, &absent, Some(10))
+        .expect("the tone imports");
+    assert_eq!(imported.token, None, "no unit holds the plugin: nothing is parked");
+    assert!(imported.matches.is_empty());
+    let slot_file = twins.store.load(0, &absent).expect("the store reads").expect("the slot's file for the plugin");
+    assert_eq!(slot_file.state, b"absent-session");
+    twins.finish();
 }
 
 /// Plugins `[R, A, C, B]`: R, A and C seated; B's owner held in its re-activation by a rebuild, so B

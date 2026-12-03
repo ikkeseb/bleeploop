@@ -5,11 +5,14 @@
 // Copy A is set through its editor (an XTEST click at 75 % of its view: GAIN 1.5), its own parameter
 // drawer open through the click and following it live, copy B through its parameter drawer (GAIN 0.25,
 // not the passthrough 1.0), and copy B's editor is refused (D29). Then the
-// real sink monitor per instance (the other bypassed) and both, at 48 kHz, 44.1 kHz and 48 kHz again;
-// each copy's `chain_tone_take`; and after a graceful exit (the window's close, so Tauri's exit event
-// runs the Linux teardown) the profile's `unit-<id>.tone` files, each against its own copy's gain.
-// Every check is recorded and the run goes on: `--skip-click` and `--skip-drawer` are the negative
-// controls, and must fail A's checks and B's checks respectively.
+// real sink monitor per instance (the other bypassed) and both, at 48 kHz, 44.1 kHz and 48 kHz again.
+// Then the session round trip through the app's own buttons: a silent one-bar take, EXPORT (its zip lands
+// in the private Downloads; this runner reads session.json's v3 `rig` and each copy's tone entry), the
+// copies moved to other gains and B moved ahead of A, CLEAR ALL, IMPORT of that zip: each copy must read,
+// sound and `chain_tone_take` its own exported gain again. After a graceful exit (the window's close, so
+// Tauri's exit event runs the Linux teardown) the profile's `unit-<id>.tone` files, each against its own
+// copy's gain. Every check is recorded and the run goes on: `--skip-click` and `--skip-drawer` are the
+// negative controls, and must fail A's checks and B's checks respectively.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -19,6 +22,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createServer } from 'vite';
+import { parseZip } from '../../src/session/unzip.ts';
 
 const [app, fixtures, flag] = process.argv.slice(2);
 assert(app && existsSync(app) && fixtures, 'Arguments: APP (a debug binary built for http://127.0.0.1:14937) CHAIN_FIXTURES');
@@ -48,6 +52,10 @@ for (const root of ['/usr/lib/clap', '/usr/local/lib/clap', '/usr/lib/vst3', '/u
   const entries = await readdir(root).catch((error) => (error.code === 'ENOENT' ? [] : Promise.reject(error)));
   assert.equal(entries.length, 0, `The private probe requires an empty system plugin root: ${root}`);
 }
+// The export lands in the Downloads folder XDG names (`src-tauri/src/export_save.rs`); a bare HOME names none.
+await mkdir(join(home, 'config'));
+await mkdir(join(home, 'Downloads'));
+await writeFile(join(home, 'config/user-dirs.dirs'), 'XDG_DOWNLOAD_DIR="$HOME/Downloads"\n');
 await mkdir(join(home, '.clap'));
 await copyFile(join(fixtures, 'clap/LfTestGain.clap'), join(home, '.clap/LfTestGain.clap'));
 
@@ -137,6 +145,37 @@ function toneCheck(name, bytes, want) {
     got = String(error.message);
   }
   record(`${name} decodes to GAIN ${want}`, got === want, `decoded ${got}`);
+  return got;
+}
+
+// The zip EXPORT saved (the page names it from its toast): session.json's v3 rig must list slot A's two
+// copies in their chain order as exported (A, B), each with its own tone entry, decoding to its own gain.
+// Answers the bytes for the page's IMPORT, or null when there is no such file.
+async function archiveChecks(name) {
+  const downloads = join(home, 'Downloads');
+  const zips = (await readdir(downloads)).filter((n) => n.endsWith('.zip'));
+  record('EXPORT saved one zip in the private Downloads, the one its toast named', zips.length === 1 && zips[0] === name,
+    `toast ${name}, folder ${zips.join(', ') || 'empty'}`);
+  if (!name || !zips.includes(name)) return null;
+  const bytes = await readFile(join(downloads, name));
+  const entries = new Map(parseZip(bytes).map((e) => [e.name, Buffer.from(e.data)]));
+  const sessionName = [...entries.keys()].find((n) => n.endsWith('-session.json'));
+  const session = sessionName ? JSON.parse(entries.get(sessionName).toString('utf8')) : {};
+  const slot = (letter) => session.rig?.slots?.find((s) => s.slot === letter);
+  const units = slot('A')?.units ?? [];
+  record("the archive's rig lists slot A as copy A then copy B, slot B empty",
+    units.length === 2 && units[0].id === ids.a && units[1].id === ids.b && slot('B')?.units?.length === 0 &&
+      units.every((u) => u.kind === 'plugin' && u.plugin?.format === 'clap' && u.plugin?.id === 'dev.bleeploop.test-gain'),
+    `slot A ${JSON.stringify(units.map((u) => [u.id, u.kind, u.plugin?.id]))}, slot B ${JSON.stringify(slot('B')?.units)}`);
+  const got = {};
+  for (const [which, id, want] of [['A', ids.a, A_GAIN], ['B', ids.b, B_GAIN]]) {
+    const state = units.find((u) => u.id === id)?.state;
+    // Its own entry: named for its own unit (`rig-archive.ts` `unitToneEntry`), present in the zip.
+    const entry = state?.endsWith(`-unit-${id}.tone`) ? entries.get(state) : null;
+    got[which] = toneCheck(`the archive's tone of ${which} (state ${JSON.stringify(state ?? null)})`, entry, want);
+  }
+  record('the two archived tones differ', typeof got.A === 'number' && got.A !== got.B, `A ${got.A}, B ${got.B}`);
+  return bytes;
 }
 
 const route = '/__chain_instances/' + randomUUID();
@@ -144,7 +183,7 @@ const verdict = Promise.withResolvers();
 const exited = Promise.withResolvers();
 const ids = {};
 const phases = ['dry', 'ids', 'click', ...[48000, 'change-rate', 44100, 'change-rate', 48000].flatMap((r) =>
-  r === 'change-rate' ? [r] : ['a-only', 'b-only', 'both']), 'tone', 'tone', 'exit'];
+  r === 'change-rate' ? [r] : ['a-only', 'b-only', 'both']), 'archive', 'a-only', 'b-only', 'both', 'tone', 'tone', 'exit'];
 let index = 0;
 let leaving = false;
 let server;
@@ -168,14 +207,6 @@ try {
         { tag: 'script', injectTo: 'head-prepend', children: `
           window.__chainProbeUrl = ${JSON.stringify(route)};
           window.__chainSkipDrawer = ${flag === '--skip-drawer'};
-          // The page's epoch (host_init), for the one command the JACK caps leave out (chain_tone_take).
-          // Tauri's invoke is read-only; its answer arrives over the ipc custom protocol, a fetch.
-          const fetch0 = window.fetch.bind(window);
-          window.fetch = async (input, init) => {
-            const response = await fetch0(input, init);
-            if (String(input?.url ?? input).endsWith('/host_init')) void response.clone().json().then((epoch) => { window.__chainProbeEpoch = epoch; });
-            return response;
-          };
           localStorage.setItem('lf.guitarFirst', '1');
           localStorage.setItem('lf.clickVolume', '0');
           localStorage.setItem('lf.masterVolume', '${MASTER}');
@@ -208,7 +239,16 @@ try {
                   { env: { ...env, DISPLAY: display[0], XAUTHORITY: display[1] }, timeout: 8000, encoding: 'utf8' }).trim());
               }
             } else if (phase === 'change-rate') await setRate(data.rate);
-            else if (phase === 'tone') toneCheck(`chain_tone_take of ${data.which}`, data.tone && Buffer.from(data.tone, 'base64'), data.which === 'A' ? A_GAIN : B_GAIN);
+            else if (phase === 'archive') {
+              let bytes = null;
+              try {
+                bytes = await archiveChecks(data.name);
+              } catch (error) {
+                record("the export's archive", false, String(error?.message ?? error));
+              }
+              res.end(bytes ?? '');
+              return;
+            } else if (phase === 'tone') toneCheck(`chain_tone_take of ${data.which} after the import`, data.tone && Buffer.from(data.tone, 'base64'), data.which === 'A' ? A_GAIN : B_GAIN);
             else if (phase === 'exit') leaving = true;
             else {
               const pcm = execFileSync('pw-jack', [signal, String(data.rate)], { env, timeout: 8000, maxBuffer: 2e6, stdio: ['ignore', 'pipe', 'inherit'] });
@@ -235,7 +275,7 @@ try {
     if (leaving) exited.resolve(code ?? signal);
     else verdict.reject(Error(`App exited (${code ?? signal}) before verdict`));
   });
-  timer = setTimeout(() => verdict.reject(Error('No WebView verdict within 150 seconds')), 150000);
+  timer = setTimeout(() => verdict.reject(Error('No WebView verdict within 240 seconds')), 240000);
   await verdict.promise;
   clearTimeout(timer);
   timer = setTimeout(() => exited.reject(Error('The app did not exit within 20 seconds of its window closing')), 20000);
@@ -265,5 +305,5 @@ if (failed.length) {
   for (const c of failed) console.log(`  ${c.name}`);
   process.exitCode = 1;
 } else {
-  console.log(`PASS: ${checks.length} checks. Two copies of LF Test Gain: A by its editor, B by its drawer, B's editor refused; each heard alone and together at 48, 44.1 and 48 kHz; each tone its own.`);
+  console.log(`PASS: ${checks.length} checks. Two copies of LF Test Gain: A by its editor, B by its drawer, B's editor refused; each heard alone and together at 48, 44.1 and 48 kHz; each tone its own in the export, and each back to its own after the import.`);
 }

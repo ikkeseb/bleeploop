@@ -185,9 +185,21 @@ press at x to GAIN = 2x/300); its drawer must follow the click; the second copy 
 through its parameter drawer, and its editor is refused (the copy loaded second in a chain has
 none, D29). With a 0.1 pulse and the master at 0.5, the monitor reads 0.075 with the second
 bypassed, 0.0125 with the first bypassed and 0.01875 with both, at 48, 44.1 and 48 kHz again.
-Each copy's tone decodes to its own gain, and after a graceful exit the profile holds
-`unit-<id>.tone` per copy, each decoded against its own copy. `--skip-click` and `--skip-drawer`
-are the negative controls: each must fail on its copy's value, level and tone.
+
+Then the session round trip through the app's own buttons. A silent one-bar take gives EXPORT
+something to save; the runner points the private profile's XDG Downloads folder at its own
+directory, so the zip lands where it can read it. In session.json's v3 `rig`, slot A must list
+both copies in chain order, each with its own `unit-<id>.tone` entry, decoding to its own gain
+(1.5 and 0.25, which differ). The copies then move to 0.75 and 1.25 through their drawers, the
+second moves ahead of the first, and CLEAR ALL empties the looper. The exported zip goes into
+IMPORT's file input. If the WebView refuses a scripted file list, the page calls the same
+`importSession` and `restoreSessionTones` as the input's handler, and the check says so. The
+import must raise no toast and keep the order and ids. Each copy must come back to its own
+exported gain in `listParams`, its drawer, its level at 48 kHz and a fresh `chain_tone_take`.
+This covers `chain_tone_import` and `chain_reload` on the JACK host, matching each copy by its
+id and not its place. After a graceful exit the profile holds `unit-<id>.tone` per copy, each
+decoded against its own copy. `--skip-click` and `--skip-drawer` are the negative controls.
+Each must fail its copy's value, level, archive tone and post-import value, level and tone.
 
 ### The rig record across restarts on private JACK
 
