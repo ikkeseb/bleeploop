@@ -56,6 +56,8 @@ const BRIEF: Duration = Duration::from_millis(20);
 /// but the one held back.
 const TURNS: usize = 40;
 const ECHO_LEVEL: UnitParam = UnitParam::Send(InputSendParam::EchoLevel);
+const REVERB_LEVEL: UnitParam = UnitParam::Send(InputSendParam::ReverbLevel);
+const OTT_DEPTH: UnitParam = UnitParam::Send(InputSendParam::OttDepth);
 
 /// One launch at a time: an engine at its default loop length holds a few hundred MB, and a rebuild holds
 /// two.
@@ -209,6 +211,14 @@ fn plugin_unit(id: UnitId, plugin: &PluginRef) -> UnitRecord {
 
 fn builtin(id: UnitId, kind: UnitKind) -> UnitRecord {
     UnitRecord { id, body: UnitBody::Builtin { kind, params: None }, bypass: Some(false) }
+}
+
+fn reverb_unit(id: UnitId, level: f64) -> UnitRecord {
+    UnitRecord { id, body: UnitBody::Builtin { kind: UnitKind::Reverb, params: Some(vec![(REVERB_LEVEL, level)]) }, bypass: Some(false) }
+}
+
+fn ott_unit(id: UnitId, depth: f64, bypassed: bool) -> UnitRecord {
+    UnitRecord { id, body: UnitBody::Builtin { kind: UnitKind::Ott, params: Some(vec![(OTT_DEPTH, depth)]) }, bypass: Some(bypassed) }
 }
 
 fn echo_unit(id: UnitId, level: f64) -> UnitRecord {
@@ -1494,7 +1504,8 @@ fn u6_a_close_with_no_engine_keeps_every_unit() {
 // ── U7: what the JACK chain seats ────────────────────────────────────────────────────────────────────
 
 /// U7's plugins: an instrument the scan tags so, an audio effect, an "effect" that activates with no
-/// audio input (a source), and a VST2 effect.
+/// audio input (a source), and a VST2 effect (a `.dll`, a path the shared host takes: only the JACK rule
+/// refuses it).
 struct U7 {
     instrument: PluginRef,
     effect: PluginRef,
@@ -1504,15 +1515,15 @@ struct U7 {
 
 impl U7 {
     fn new() -> U7 {
-        let vst2 = PluginRef { format: "vst2".into(), path: "/plugins/old.so".into(), id: "test.vst2".into() };
+        let vst2 = PluginRef { format: "vst2".into(), path: "/plugins/old.dll".into(), id: "test.vst2".into() };
         U7 { instrument: plugin("instrument"), effect: plugin("effect"), source: plugin("source"), vst2 }
     }
 
-    /// Slot A: SYNTH 1 (the head), ECHO 2, REVERB 3, the VST2 4; slot B: the instrument 5, the effect 6,
-    /// the source 7.
+    /// Slot A: SYNTH 1 (the head), ECHO 2, REVERB 3 (level 0.8), the VST2 4, OTT 8 (depth 0.25,
+    /// bypassed); slot B: the instrument 5, the effect 6, the source 7.
     fn record(&self) -> RigRecord {
         record(
-            vec![builtin(1, UnitKind::Synth), echo_unit(2, 0.4), builtin(3, UnitKind::Reverb), plugin_unit(4, &self.vst2)],
+            vec![builtin(1, UnitKind::Synth), echo_unit(2, 0.4), reverb_unit(3, 0.8), plugin_unit(4, &self.vst2), ott_unit(8, 0.25, true)],
             vec![plugin_unit(5, &self.instrument), plugin_unit(6, &self.effect), plugin_unit(7, &self.source)],
         )
     }
@@ -1525,15 +1536,17 @@ impl U7 {
     }
 }
 
-/// U7: the restore seats what the player's add may on JACK. Of a record with a SYNTH head, an ECHO, a
-/// REVERB and a VST2 plugin in slot A, and an instrument head, an effect and an "effect" that comes up a
-/// source in slot B: the SYNTH, the ECHO, the instrument and the effect apply; the REVERB and the VST2
-/// are held at their places (refused before any build or load), kept in the record. The source behind
-/// the instrument head is loaded and yields to that head, as on Windows (`AddFail::SourceTaken`, D9: a
-/// restore never replaces a slot's source): its plate reads the failure, and the record drops it. The
-/// next launch restores the same, the held units held again, and loads nothing the record dropped.
+/// U7: the restore seats what the player's add may on JACK, which is the Windows chain's rule but the
+/// VST2. Of a record with a SYNTH head, an ECHO, a REVERB, a VST2 plugin and an OTT in slot A, and an
+/// instrument head, an effect and an "effect" that comes up a source in slot B: the SYNTH, the ECHO, the
+/// REVERB, the OTT (behind the held VST2, at its place), the instrument and the effect apply, each
+/// built-in with its record's values and bypass; the VST2 is held at its place (refused before any load),
+/// kept in the record. The source behind the instrument head is loaded and yields to that head, as on
+/// Windows (`AddFail::SourceTaken`, D9: a restore never replaces a slot's source): its plate reads the
+/// failure, and the record drops it. The next launch restores the same, the VST2 held again, and loads
+/// nothing the record dropped.
 #[test]
-fn u7_the_restore_seats_what_the_jack_chain_seats_and_holds_reverb_and_the_vst2_at_their_places() {
+fn u7_the_restore_seats_reverb_and_ott_at_their_places_and_holds_the_vst2_at_its_place() {
     let folder = Folder::new("u7");
     let u7 = U7::new();
     folder.write(&u7.record());
@@ -1542,7 +1555,7 @@ fn u7_the_restore_seats_what_the_jack_chain_seats_and_holds_reverb_and_the_vst2_
         assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
         let yielded = |l: &Launch| l.plate(7).is_some_and(|p| p.failed_add);
         launch.run_until("the restore ends", |l| {
-            l.applied(0) == [1, 2] && l.applied(1) == [5, 6] && (launch_no == 1 || yielded(l)) && !folder.marker_file()
+            l.applied(0) == [1, 2, 3, 8] && l.applied(1) == [5, 6] && (launch_no == 1 || yielded(l)) && !folder.marker_file()
         });
         for _ in 0..TURNS {
             launch.step();
@@ -1553,7 +1566,10 @@ fn u7_the_restore_seats_what_the_jack_chain_seats_and_holds_reverb_and_the_vst2_
             plugins.push(u7.source.id.clone());
         }
         assert_eq!(loaded, plugins, "launch {launch_no}: the CLAPs in the record load, the VST2 never");
-        assert_eq!(launch.plates(0), [1, 2], "launch {launch_no}: nothing else built in slot A");
+        assert_eq!(launch.plates(0), [1, 2, 3, 8], "launch {launch_no}: slot A builds all but the VST2, in record order");
+        assert_eq!(launch.model_param(3, REVERB_LEVEL), Some(0.8), "launch {launch_no}: the REVERB's level from the record");
+        assert_eq!(launch.model_param(8, OTT_DEPTH), Some(0.25), "launch {launch_no}: the OTT's depth from the record");
+        assert_eq!(launch.plate(8).map(|p| p.bypass), Some(true), "launch {launch_no}: the OTT bypassed, as recorded");
         for id in [1, 5] {
             assert!(launch.plate(id).is_some_and(|p| p.source), "launch {launch_no}: unit {id} heads its slot a source");
         }
@@ -1567,10 +1583,10 @@ fn u7_the_restore_seats_what_the_jack_chain_seats_and_holds_reverb_and_the_vst2_
         } else {
             assert_eq!(launch.plates(1), [5, 6], "launch {launch_no}: the dropped source is not tried again");
         }
-        assert_eq!(folder.ids(0), [1, 2, 3, 4], "launch {launch_no}: slot A held at its places");
+        assert_eq!(folder.ids(0), [1, 2, 3, 4, 8], "launch {launch_no}: slot A at its places, the VST2 held among them");
         assert_eq!(folder.ids(1), [5, 6], "launch {launch_no}: slot B without the yielded source");
         launch.quit();
-        assert_eq!((folder.ids(0), folder.ids(1)), (vec![1, 2, 3, 4], vec![5, 6]), "launch {launch_no}: the close writes them");
+        assert_eq!((folder.ids(0), folder.ids(1)), (vec![1, 2, 3, 4, 8], vec![5, 6]), "launch {launch_no}: the close writes them");
         assert!(!folder.marker_file());
     }
 }
@@ -1592,24 +1608,26 @@ fn u7_a_source_behind_the_restored_instrument_answers_source_taken_through_the_r
     launch.quit();
 }
 
-/// U7's control: the shared host the JACK restore host wraps, unwrapped, builds what the wrapper refuses
-/// before any build. The wrapper refuses REVERB and OTT before the mint and passes the SYNTH (it seats);
-/// the unwrapped host seats the REVERB.
+/// U7's control: the shared host the JACK restore host wraps, unwrapped, adds what the wrapper refuses
+/// before any load. The wrapper refuses the VST2 before the mint, nothing loaded, and passes REVERB, OTT
+/// and the SYNTH (each seats); the unwrapped host loads and seats the VST2.
 #[test]
 fn u7_control_the_unwrapped_host_adds_what_the_wrapper_refuses() {
     let folder = Folder::new("u7-control");
     let u7 = U7::new();
-    let (launch, _) = u7.launch(&folder);
-    let guarded = |slot: usize, id: UnitId, kind: UnitKind| launch.restore.add(slot, id, &builtin(id, kind), &Place::End);
-    for (id, kind) in [(3, UnitKind::Reverb), (8, UnitKind::Ott)] {
-        assert!(matches!(guarded(0, id, kind), Err(AddFail::Host { token: None, .. })), "the wrapper refuses {kind:?} before the mint");
-    }
+    let (launch, loader) = u7.launch(&folder);
+    let vst2 = plugin_unit(4, &u7.vst2);
+    assert!(matches!(launch.restore.add(0, 4, &vst2, &Place::End), Err(AddFail::Host { token: None, .. })), "the wrapper refuses the VST2 before the mint");
     assert!(launch.plates(0).is_empty());
-    let synth = guarded(1, 1, UnitKind::Synth);
-    assert!(matches!(synth, Ok(AddOk { state: AddState::Seated, .. })), "the wrapper passes the SYNTH: {synth:?}");
+    assert!(lock(&loader.loads).is_empty(), "nothing loaded");
+    for (slot, unit) in [(0, reverb_unit(3, 0.8)), (0, ott_unit(8, 0.25, false)), (1, builtin(1, UnitKind::Synth))] {
+        let added = launch.restore.add(slot, unit.id, &unit, &Place::End);
+        assert!(matches!(added, Ok(AddOk { state: AddState::Seated, .. })), "the wrapper passes unit {}: {added:?}", unit.id);
+    }
     let shared = launch.unwrapped();
-    let reverb = shared.add(0, 3, &builtin(3, UnitKind::Reverb), &Place::End);
-    assert!(matches!(reverb, Ok(AddOk { state: AddState::Seated, .. })), "the REVERB seats: {reverb:?}");
+    let added = shared.add(0, 4, &vst2, &Place::End);
+    assert!(matches!(added, Ok(AddOk { state: AddState::Seated, .. })), "the VST2 seats: {added:?}");
+    assert_eq!(lock(&loader.loads).iter().map(|l| l.plugin.clone()).collect::<Vec<_>>(), [u7.vst2.id.clone()]);
     launch.quit();
 }
 
@@ -2122,8 +2140,9 @@ fn upgraded() -> RigRecord {
 
 /// U12: `rig_import` of the upgrade's text. `absent`, then a stale page's import refused (nothing
 /// stored), then the current page's stored (`present`, the record's levels). Slot A's `pending` is
-/// placed only once its plugin head applied (its load held until then): the JACK chain seats the RING MOD
-/// and the ECHO, and holds the OTT and the REVERB at their places. Slot B's SYNTH head seats, so its
+/// placed only once its plugin head applied (its load held until then): the JACK chain seats all four
+/// (the OTT, the RING MOD, the ECHO and the REVERB, in that order, each as the upgrade wrote it), as the
+/// Windows chain does. Slot B's SYNTH head seats, so its
 /// slot's `pending` is placed by a source's rule (unit contract §6, as on Windows): only an OTT that is
 /// on goes in, and its OTT, switched off here (the fixture's is on, its depth edited), is dropped. A
 /// second import stores nothing.
@@ -2155,11 +2174,11 @@ fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_a
     }
     assert_eq!(folder.read().slots[0].pending.len(), 4, "nothing placed before the head applied");
     gate.open();
-    launch.run_until("the heads and the placed sends the JACK chain seats", |l| {
-        l.applied(0) == [1, 3, 4] && l.applied(1) == [6] && folder.read().slots[1].pending.is_empty()
+    launch.run_until("the heads and the placed sends", |l| {
+        l.applied(0) == [1, 2, 3, 4, 5] && l.applied(1) == [6] && folder.read().slots[1].pending.is_empty()
     });
     let stored = folder.read();
-    assert_eq!(folder.ids(0), [1, 2, 3, 4, 5], "placed at the chain's end, the OTT and REVERB held at their places");
+    assert_eq!(folder.ids(0), [1, 2, 3, 4, 5], "placed at the chain's end, in the upgrade's order");
     assert!(stored.slots[0].pending.is_empty());
     assert_eq!(folder.ids(1), [6], "the SYNTH head alone: the off OTT is not placed behind a source");
     assert!(!stored.slots.iter().flat_map(|s| &s.units).any(|u| u.id == ott.id), "the off OTT is dropped");
@@ -2167,6 +2186,8 @@ fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_a
     assert!(launch.plate(6).is_some_and(|p| p.source), "a source head");
     assert_eq!(launch.plate(3).map(|p| p.bypass), Some(true), "the RING MOD as the upgrade wrote it");
     assert_eq!(launch.model_param(4, ECHO_LEVEL), Some(0.5));
+    assert_eq!((launch.plate(2).map(|p| p.bypass), launch.model_param(2, OTT_DEPTH)), (Some(false), Some(0.7)), "the OTT as the upgrade wrote it");
+    assert_eq!((launch.plate(5).map(|p| p.bypass), launch.model_param(5, REVERB_LEVEL)), (Some(true), Some(0.5)), "the REVERB as the upgrade wrote it");
 
     let watch = folder.watch();
     let again = launch.rig.import(&launch.host, (&launch.doc, launch.epoch), &text(&record(vec![echo_unit(99, 0.5)], Vec::new()))).expect("answered");
@@ -2179,6 +2200,31 @@ fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_a
     assert_eq!(folder.ids(0), [1, 2, 3, 4, 5]);
     assert_eq!(folder.ids(1), [6]);
     assert!(folder.read().slots[1].pending.is_empty(), "nothing left to place after the close");
+}
+
+/// U12 with the fixture's slot B as the upgrade writes it, its OTT on: a source's rule places it behind
+/// the SYNTH head (unit contract §6: an OTT that is on reached the slot's output, so it stays), and the
+/// JACK chain seats it there with its values, as on Windows; the record writes `[SYNTH, OTT]`.
+#[test]
+fn u12_an_ott_that_is_on_in_a_synth_slots_pending_is_placed_behind_the_head_and_seats() {
+    let folder = Folder::new("u12-ott-on");
+    let upgraded = upgraded();
+    let ott = &upgraded.slots[1].pending[0];
+    assert!(matches!(ott.body, UnitBody::Builtin { kind: UnitKind::Ott, .. }) && !ott.bypassed(), "the fixture's slot B pending is its OTT, on");
+    let UnitBody::Plugin(head) = &upgraded.slots[0].units[0].body else { panic!("the fixture's slot A head is a plugin") };
+    let amp = PluginRef { format: head.plugin.format.clone(), path: head.plugin.path.clone(), id: head.plugin.id.clone() };
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&amp, Some(true))]), FakeLoader::new(|_| FakePluginConfig::default()));
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Absent);
+    launch.rig.import(&launch.host, (&launch.doc, launch.epoch), &text(&upgraded)).expect("stored");
+    launch.run_until("both slots placed and applied", |l| {
+        l.applied(0) == [1, 2, 3, 4, 5] && l.applied(1) == [6, 7] && folder.read().slots.iter().all(|s| s.pending.is_empty())
+    });
+    assert!(launch.plate(6).is_some_and(|p| p.source), "the SYNTH heads slot B");
+    assert_eq!((launch.plate(7).map(|p| p.bypass), launch.model_param(7, OTT_DEPTH)), (Some(false), Some(0.7)), "the OTT on, its depth as the upgrade wrote it");
+    launch.later(SETTLE + Duration::from_millis(100));
+    launch.run_until("the restore ends", |_| !folder.marker_file());
+    launch.quit();
+    assert_eq!((folder.ids(0), folder.ids(1)), (vec![1, 2, 3, 4, 5], vec![6, 7]), "the close writes both slots");
 }
 
 // ── U13: sources at the head of the JACK chain ───────────────────────────────────────────────────────

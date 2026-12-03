@@ -3,8 +3,8 @@
 //! only in the test chain profile (`Core::chain`), as the Windows app's is in engine mode
 //! (`engine_io/mode.rs`). The legacy slots keep their own table (`plugins::Slots`).
 //!
-//! The JACK chain profile seats what the Windows chain seats but REVERB, OTT and VST2: ECHO, RING MOD
-//! and SYNTH among the built-ins, and CLAP or VST3 plugins the scan knows, effects and instruments alike.
+//! The JACK chain profile seats what the Windows chain seats but VST2: every built-in (ECHO, REVERB, RING
+//! MOD, OTT and SYNTH), and CLAP or VST3 plugins the scan knows, effects and instruments alike.
 //! [`Guarded`] refuses the rest before `Chains` builds anything. A plugin's role is its activation's, as
 //! on Windows: a source goes to the slot's head (replacing a seated one), and one that comes back a
 //! source behind another seat at a restart or a rebuild parks on `Placement` (`UnitHost::submit`).
@@ -179,8 +179,8 @@ impl Guarded {
         self.chains.reload(host, doc, tones, unit, plugin, since, tone_token, sink, open)
     }
 
-    /// Whether the JACK profile seats a unit of `kind` (a plugin's: of `format`): ECHO, RING MOD, SYNTH,
-    /// a CLAP or a VST3 (not yet REVERB, OTT or a VST2). The one rule of the player's add
+    /// Whether the JACK profile seats a unit of `kind` (a plugin's: of `format`): every built-in, a CLAP
+    /// or a VST3 (not a VST2), one arm per kind. The one rule of the player's add
     /// ([`Guarded::add`]) and the restore's (`rig_host::JackRestore`), which adds past `Guarded`
     /// (`Chains::add_as_host`). A plugin spec without its plugin passes, for `Chains` to refuse as it does
     /// on Windows.
@@ -192,10 +192,10 @@ impl Guarded {
                 .ok_or_else(|| "the JACK chain supports CLAP and VST3 plugins, not VST2".to_string()),
             (UnitKind::Plugin, None) => Ok(()),
             (UnitKind::Echo, _) => Ok(()),
+            (UnitKind::Reverb, _) => Ok(()),
             (UnitKind::Ring, _) => Ok(()),
+            (UnitKind::Ott, _) => Ok(()),
             (UnitKind::Synth, _) => Ok(()),
-            (UnitKind::Reverb, _) => Err("the JACK chain does not seat REVERB yet".into()),
-            (UnitKind::Ott, _) => Err("the JACK chain does not seat OTT yet".into()),
         }
     }
 

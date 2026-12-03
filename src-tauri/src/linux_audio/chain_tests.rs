@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use lf_engine::grid::Frame;
 use lf_engine::{
-    max_chain_latency, Action, Command, InputSendParam, Instrument, LaneState, NoteTarget, ProcessContext, SlotEvent,
+    max_chain_latency, Action, Command, InputSend, InputSendParam, Instrument, LaneState, NoteTarget, ProcessContext, SlotEvent,
     TimedCommand, Toggle, UnitCx, UnitId, UnitInfo, UnitKind, UnitParam, UnitProcessor, SLOT_COUNT,
 };
 use tauri::ipc::Channel;
@@ -2716,5 +2716,230 @@ fn synth_level_from_the_page_reaches_its_unit() {
     assert_eq!(rig.settle(20, organ, 0.5), Some(0.5), "the SYNTH's Organ level reads 0.5");
     let (_, half) = rig.silent_then_note(60, 32);
     assert!((half / full - 0.5).abs() < 0.005, "Organ's note at half its level: {half} of {full}");
+    rig.shutdown();
+}
+
+// ── REVERB and OTT on the JACK chain: seated through its door, played by the slot's input ──────────
+
+const REVERB_LEVEL: UnitParam = UnitParam::Send(InputSendParam::ReverbLevel);
+const OTT_DEPTH: UnitParam = UnitParam::Send(InputSendParam::OttDepth);
+
+/// A built-in effect's spec with `params` (none: the build's defaults).
+fn effect_spec(kind: UnitKind, params: Vec<(UnitParam, f64)>) -> UnitSpec {
+    UnitSpec { kind, plugin: None, params: (!params.is_empty()).then_some(WireParams(params)), bypass: false }
+}
+
+/// A page batch of engine commands, as the outbox sends them through `input_send`.
+fn engine(commands: Vec<Command>) -> Vec<InputItem> {
+    commands.into_iter().map(|c| InputItem::Engine(WireCommand(c))).collect()
+}
+
+impl Rig {
+    /// A built-in added to slot 0 past the JACK door (`Chains::add`, as the Windows chain's door is),
+    /// seated: so a page test fails for the page's path, not the door's.
+    fn seat_builtin(&self, id: UnitId, spec: UnitSpec) {
+        let open = |_: PluginFormat, _: &PluginRef, _: UnitHost, _: EventSink, _: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
+            Err("a built-in opens no plugin".into())
+        };
+        let added = self.chains.add(&self.host, (&self.doc, self.epoch), &self.slots, None, 0, id, spec, 0, None, Arc::new(|_| {}), &open);
+        assert_eq!(added, Ok(Added::Seated));
+        self.until("the unit seats", |r| r.seated(id));
+    }
+
+    /// Slot 0 goes live, as GO LIVE makes it: its chain hears the slot's input.
+    fn go_live(&mut self) {
+        self.send_now(Command::SetSlotLive(0, true));
+        self.render(8);
+    }
+
+    /// Render `blocks` blocks with `input(frame)` in both channels of slot 0's input (slot 1's silent);
+    /// answers the master's left channel.
+    fn render_input(&mut self, blocks: usize, input: impl Fn(i64) -> f32) -> Vec<f32> {
+        let silent = [0.0f32; BLOCK];
+        let (mut l, mut r) = ([0.0; BLOCK], [0.0; BLOCK]);
+        let mut out = Vec::with_capacity(blocks * BLOCK);
+        for _ in 0..blocks {
+            let frame = self.frame;
+            let x: [f32; BLOCK] = std::array::from_fn(|i| input(frame + i as i64));
+            {
+                let mut run = lock(&self.host.core.run);
+                let engine = run.idle.as_mut().expect("an idle engine");
+                let cx = ProcessContext { frame, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
+                engine.process_inputs(&cx, [[&x, &x], [&silent, &silent]], &mut l, &mut r);
+            }
+            out.extend_from_slice(&l);
+            self.frame += BLOCK as i64;
+        }
+        out
+    }
+
+    /// One block of a 1 kHz burst at 0.5 into slot 0, then the loudest sample over the next 32 blocks
+    /// past the first two (the dry burst gone): what rings on after the input stops.
+    fn burst_tail(&mut self) -> f32 {
+        let start = self.frame;
+        let end = start + BLOCK as i64;
+        let out = self.render_input(34, |f| if f < end { 0.5 * (std::f32::consts::TAU * 1000.0 * (f - start) as f32 / RATE as f32).sin() } else { 0.0 });
+        out[3 * BLOCK..].iter().fold(0.0f32, |p, x| p.max(x.abs()))
+    }
+
+    /// A steady 1 kHz sine at 0.02 into slot 0 for 0.75 s, then the loudest sample over its last 0.1 s.
+    fn quiet_sine_level(&mut self) -> f32 {
+        let blocks = (RATE as usize * 3 / 4).div_ceil(BLOCK);
+        let out = self.render_input(blocks, |f| 0.02 * (std::f32::consts::TAU * 1000.0 * f as f32 / RATE as f32).sin());
+        out[out.len() - RATE as usize / 10..].iter().fold(0.0f32, |p, x| p.max(x.abs()))
+    }
+
+    /// What a bypassed REVERB still rings out: its bypass shuts what goes in, not its tail (`input_fx.rs`
+    /// § Off, and idle), and its convolver falls silent once the IR's length (2.6 s plus its pre-delay)
+    /// has passed without input. Renders 3 s.
+    fn ring_out(&mut self) {
+        self.render((RATE as usize * 3).div_ceil(BLOCK));
+    }
+
+    /// Slot 0's seat `id`'s bypass in the engine, after a few blocks have applied what was sent.
+    fn engine_bypass(&mut self, id: UnitId) -> Option<bool> {
+        self.host.publish_if_idle();
+        self.render(4);
+        self.seats().into_iter().find(|(u, _)| *u == id).map(|(_, b)| b)
+    }
+}
+
+/// The player's REVERB through the JACK door seats in slot 0 as the Windows chain seats it (an effect),
+/// takes the add's level, and changes the slot's sound as its unit does: a burst
+/// into the live slot rings on after the input stops. Bypassed (its tail rung out), the burst stops with
+/// its input.
+#[test]
+fn reverb_added_through_the_jack_door_seats_and_rings_past_the_input_unless_bypassed() {
+    let mut rig = Rig::new();
+    let door = rig.door(Vec::new());
+    rig.go_live();
+    let added = rig.add_through(&door, 0, 40, effect_spec(UnitKind::Reverb, vec![(REVERB_LEVEL, 0.8)]), 0, FakePluginConfig::default());
+    assert_eq!(added, Ok(Added::Seated), "the JACK door seats REVERB");
+    rig.until("the REVERB seats", |r| r.seated(40));
+    assert_eq!(rig.seat_ids(), [40]);
+    assert!(rig.plate(40).is_some_and(|p| !p.source), "an effect, not a source");
+    assert_eq!(rig.param(40, REVERB_LEVEL), Some(0.8), "the add's level");
+    let tail = rig.burst_tail();
+    assert!(tail > 1e-3, "the REVERB rings on after the burst: {tail}");
+    rig.send_now(Command::SetUnitBypass(40, true));
+    assert_eq!(rig.engine_bypass(40), Some(true));
+    rig.ring_out();
+    let dry = rig.burst_tail();
+    assert!(dry < 1e-6, "bypassed, the burst rings on no more: {dry}");
+    rig.shutdown();
+}
+
+/// The player's OTT through the JACK door seats in slot 0 and changes the slot's sound as its unit does:
+/// a quiet steady sine comes out at another level than with the OTT bypassed (its upward band gain).
+#[test]
+fn ott_added_through_the_jack_door_seats_and_changes_a_quiet_inputs_level() {
+    let mut rig = Rig::new();
+    let door = rig.door(Vec::new());
+    rig.go_live();
+    let added = rig.add_through(&door, 0, 41, effect_spec(UnitKind::Ott, Vec::new()), 0, FakePluginConfig::default());
+    assert_eq!(added, Ok(Added::Seated), "the JACK door seats OTT");
+    rig.until("the OTT seats", |r| r.seated(41));
+    assert_eq!(rig.seat_ids(), [41]);
+    assert!(rig.plate(41).is_some_and(|p| !p.source), "an effect, not a source");
+    let on = rig.quiet_sine_level();
+    rig.send_now(Command::SetUnitBypass(41, true));
+    assert_eq!(rig.engine_bypass(41), Some(true));
+    let off = rig.quiet_sine_level();
+    assert!(off > 1e-3, "bypassed, the sine passes: {off}");
+    assert!((on / off - 1.0).abs() > 0.1, "the OTT changes the quiet sine's level: {on} on, {off} bypassed");
+    rig.shutdown();
+}
+
+/// The page's REVERB controls through `input_send` on JACK reach a seated REVERB: its level (0 silences
+/// what rang on, 0.8 brings it back), its lamp (`ToggleUnit`), a bypass set (`SetUnitBypass`) and the
+/// on-screen IN FX row in chain mode (`Toggle.Units(Reverb)`, every seated REVERB), each taken and
+/// heard.
+#[test]
+fn page_level_bypass_and_kind_toggle_reach_a_seated_reverb() {
+    let mut rig = Rig::new();
+    rig.go_live();
+    rig.seat_builtin(40, effect_spec(UnitKind::Reverb, vec![(REVERB_LEVEL, 0.8)]));
+    let page = rig.page();
+    assert_eq!(rig.input(&page, engine(vec![Command::SetUnitParam(40, REVERB_LEVEL, 0.0)])), Ok(None), "the level is taken");
+    assert_eq!(rig.settle(40, REVERB_LEVEL, 0.0), Some(0.0));
+    rig.render(16);
+    assert!(rig.burst_tail() < 1e-6, "at level 0 nothing rings on");
+    assert_eq!(rig.input(&page, engine(vec![Command::SetUnitParam(40, REVERB_LEVEL, 0.8)])), Ok(None));
+    assert_eq!(rig.settle(40, REVERB_LEVEL, 0.8), Some(0.8));
+    rig.render(16);
+    assert!(rig.burst_tail() > 1e-3, "at 0.8 it rings on again");
+    assert_eq!(rig.input(&page, engine(vec![Command::Action(Action::ToggleUnit(40))])), Ok(None), "the lamp is taken");
+    assert_eq!(rig.engine_bypass(40), Some(true), "the lamp bypasses it");
+    rig.ring_out();
+    assert!(rig.burst_tail() < 1e-6, "bypassed by the lamp, a burst rings on no more");
+    assert_eq!(rig.input(&page, engine(vec![Command::SetUnitBypass(40, false)])), Ok(None));
+    assert_eq!(rig.engine_bypass(40), Some(false), "a bypass set brings it back");
+    let toggle = Command::Action(Action::Toggle(Toggle::Units(UnitKind::Reverb)));
+    assert_eq!(rig.input(&page, engine(vec![toggle])), Ok(None), "the REVERB row's toggle is taken");
+    assert_eq!(rig.engine_bypass(40), Some(true), "the kind toggle bypasses the REVERB");
+    rig.ring_out();
+    assert!(rig.burst_tail() < 1e-6, "switched off by its row, a burst rings on no more");
+    assert_eq!(rig.input(&page, engine(vec![toggle])), Ok(None));
+    assert_eq!(rig.engine_bypass(40), Some(false), "and back on");
+    rig.shutdown();
+}
+
+/// The page's OTT controls through `input_send` on JACK reach a seated OTT: each of its four params (the
+/// face's knobs) reads back as sent, its depth heard (at 0 the quiet sine's level is the bypassed one, at
+/// the default it is not), its lamp, a bypass set and the IN FX row in chain mode (`Toggle.Units(Ott)`).
+#[test]
+fn page_params_bypass_and_kind_toggle_reach_a_seated_ott() {
+    let mut rig = Rig::new();
+    rig.go_live();
+    rig.seat_builtin(41, effect_spec(UnitKind::Ott, Vec::new()));
+    let page = rig.page();
+    let deep = rig.quiet_sine_level();
+    let knobs = [(InputSendParam::OttTime, 0.7), (InputSendParam::OttUpward, 0.3), (InputSendParam::OttDownward, 0.6), (InputSendParam::OttDepth, 0.0)];
+    for (param, value) in knobs {
+        let param = UnitParam::Send(param);
+        assert_eq!(rig.input(&page, engine(vec![Command::SetUnitParam(41, param, value)])), Ok(None), "{param:?} is taken");
+        assert_eq!(rig.settle(41, param, value), Some(value), "{param:?} reaches the OTT");
+    }
+    let flat = rig.quiet_sine_level();
+    assert_eq!(rig.input(&page, engine(vec![Command::Action(Action::ToggleUnit(41))])), Ok(None), "the lamp is taken");
+    assert_eq!(rig.engine_bypass(41), Some(true), "the lamp bypasses it");
+    let off = rig.quiet_sine_level();
+    assert!((flat / off - 1.0).abs() < 0.05, "at depth 0 the OTT leaves the level as bypassed: {flat} vs {off}");
+    assert!((deep / off - 1.0).abs() > 0.1, "at the default depth it does not: {deep} vs {off}");
+    assert_eq!(rig.input(&page, engine(vec![Command::SetUnitBypass(41, false)])), Ok(None));
+    assert_eq!(rig.engine_bypass(41), Some(false), "a bypass set brings it back");
+    let toggle = Command::Action(Action::Toggle(Toggle::Units(UnitKind::Ott)));
+    assert_eq!(rig.input(&page, engine(vec![toggle])), Ok(None), "the OTT row's toggle is taken");
+    assert_eq!(rig.engine_bypass(41), Some(true), "the kind toggle bypasses the OTT");
+    assert_eq!(rig.input(&page, engine(vec![toggle])), Ok(None));
+    assert_eq!(rig.engine_bypass(41), Some(false), "and back on");
+    assert_eq!(rig.input(&page, engine(vec![Command::SetUnitParam(41, OTT_DEPTH, 0.5)])), Ok(None));
+    assert_eq!(rig.settle(41, OTT_DEPTH, 0.5), Some(0.5));
+    rig.shutdown();
+}
+
+/// The chain page's reset frame turns every legacy input send off (`engine-store.ts`, unit contract §6:
+/// their values are units now): its batch of the four `SetInputSend(_, false)` through `input_send` is
+/// taken on JACK and leaves each of them off in the engine, so a seated REVERB or OTT is never doubled
+/// by the legacy send of its kind.
+#[test]
+fn the_chain_pages_send_off_turns_all_four_legacy_sends_off() {
+    let mut rig = Rig::new();
+    let sends = |rig: &Rig| lock(&rig.host.core.run).idle.as_ref().expect("an idle engine").toggles();
+    for send in InputSend::ALL {
+        rig.send_now(Command::SetInputSend(send, true));
+    }
+    rig.render(4);
+    for send in InputSend::ALL {
+        assert!(sends(&rig)[Toggle::Send(send).index()], "{send:?} on before the reset frame");
+    }
+    let page = rig.page();
+    let off = InputSend::ALL.into_iter().map(|send| Command::SetInputSend(send, false)).collect();
+    assert_eq!(rig.input(&page, engine(off)), Ok(None), "the send-off is taken");
+    rig.host.publish_if_idle();
+    rig.render(4);
+    for send in InputSend::ALL {
+        assert!(!sends(&rig)[Toggle::Send(send).index()], "{send:?} off after the reset frame");
+    }
     rig.shutdown();
 }

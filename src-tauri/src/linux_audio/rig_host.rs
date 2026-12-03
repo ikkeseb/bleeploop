@@ -4,7 +4,7 @@
 //!
 //! - **The scan** answers a CLAP or a VST3 of any role (effect or instrument): anything else then reads
 //!   "not in this launch's plugin scan" in the shared restore, held at its place and kept in the record.
-//! - **The add** refuses, before the mint, a unit the profile does not seat (REVERB, OTT, a VST2:
+//! - **The add** refuses, before the mint, a unit the profile does not seat (a VST2:
 //!   `mode::Guarded::seats`, the player's rule): `AddFail::Host` with `Retry::Launch`, so the restore
 //!   holds it at its place, keeps it in the record and logs it once (`lf_rig::Restore`). What it seats
 //!   takes Windows' rules from there: a source heads its slot, and an effect that comes back a source

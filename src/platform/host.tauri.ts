@@ -440,7 +440,7 @@ function onChainUnit<T>(unit: UnitId, op: () => Promise<T>): Promise<T> {
   return slot === undefined ? op() : onChainSlot(slot, op);
 }
 
-/** The JACK chain profile: SYNTH, Echo, Ring Mod and CLAP or VST3 plugins (an instrument heads its chain, effects
+/** The JACK chain profile: every built-in and CLAP or VST3 plugins (an instrument heads its chain, effects
  * follow) with their editors, parameters and tones, by unit (a session export takes one tone per instance, an
  * import reloads each unit with its own). The shared tone commands are proven on the JACK chain host in
  * `src-tauri/src/linux_audio/chain_tests.rs` (fake owners) and called on the real app by
@@ -451,7 +451,7 @@ const JACK_CHAIN_CAPS: ChainCaps = {
   tones: true,
   exportTones: true,
   sources: true,
-  builtins: ['echo', 'ring', 'synth'],
+  builtins: 'all',
   pluginFormats: ['clap', 'vst3'],
   pickerScan: 'onOpen',
   // JACK has no hardware MIDI bindings (`importLegacy` above): no `bindings` report ever comes.
@@ -473,7 +473,7 @@ const tauriChainHost: ChainHost = chainNative
       caps: chainCaps,
       async add(slot, unit, spec, at, toneToken) {
         const offered = spec.kind === 'plugin' ? chainCaps.pluginFormats.includes(spec.plugin.format) : offersBuiltin(chainCaps, spec.kind);
-        if (!offered) throw new Error('The Linux chain test supports SYNTH, Echo, Ring Mod and CLAP or VST3 plugins.');
+        if (!offered) throw new Error('The Linux chain test supports the built-ins and CLAP or VST3 plugins.');
         const frontendEpoch = requireEpoch();
         return onChainSlot(slot, async () => {
           const res = await invoke<'seated' | 'waiting'>('chain_add', {

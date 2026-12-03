@@ -122,6 +122,8 @@ impl Input {
                 InputItem::Engine(WireCommand(c))
                     if c.unit().is_some() || c.kind_toggle().is_some() =>
                 {
+                    // DEV chain profile: what the page sends a seated unit on Windows passes (a built-in's
+                    // params, a SYNTH's levels, bypass, the lamp, and each kind's IN FX row: one arm per kind).
                     #[cfg(debug_assertions)]
                     if host.core.chain
                         && (matches!(
@@ -131,9 +133,15 @@ impl Input {
                                 | Command::SetUnitParam(_, lf_engine::UnitParam::Gain(_), _)
                                 | Command::Action(lf_engine::Action::ToggleUnit(_))
                                 | Command::ActionOn(_, lf_engine::Action::ToggleUnit(_))
-                        ) || c
-                            .kind_toggle()
-                            .is_some_and(|k| matches!(k, lf_engine::UnitKind::Echo | lf_engine::UnitKind::Ring)))
+                        ) || c.kind_toggle().is_some_and(|k| {
+                            matches!(
+                                k,
+                                lf_engine::UnitKind::Echo
+                                    | lf_engine::UnitKind::Reverb
+                                    | lf_engine::UnitKind::Ring
+                                    | lf_engine::UnitKind::Ott
+                            )
+                        }))
                     {
                         continue;
                     }
