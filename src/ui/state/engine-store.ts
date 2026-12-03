@@ -953,7 +953,7 @@ function applyFrameNow(f: FeedFrame): void {
   // the units' meters into their plain mirror only, as the scope's columns (invariant 6). Only while the
   // row draws the chain (`chainShown`): otherwise the row is the fixed topology and a report is no state of it.
   if (chainShown()) {
-    if (f.chains) applyChains(f.chains);
+    if (f.chains) applyChains(f.chains, f.seq);
     if (f.unitMeters) applyUnitMeters(f.unitMeters);
   }
   // After the frame's events: a reading in the frame that turned the tuner on is shown, one in the frame

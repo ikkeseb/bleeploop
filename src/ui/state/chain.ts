@@ -44,9 +44,10 @@ export const chainShown = (): boolean => platform.chain.available;
 /** Slot `slot`'s chain as last reported. */
 export const slotChain = (slot: 0 | 1): ChainState => chains()[slot];
 
-/** The feed's `chains` (the engine store's frame path, inside its batch; natively every reset frame carries
- * them). */
-export function applyChains(next: [ChainState, ChainState]): void {
+/** The feed's `chains` from the frame numbered `seq` (the engine store's frame path, inside its batch;
+ * natively every reset frame carries them). */
+export function applyChains(next: [ChainState, ChainState], seq: number): void {
+  chainsSeq = seq;
   countInstanceChanges(chains(), next);
   setChains(next);
   forgetShownPicks(next);
@@ -56,6 +57,12 @@ export function applyChains(next: [ChainState, ChainState]): void {
   const live = new Set(next.flatMap((c) => c.units.filter((u) => u.state === 'seated' || u.state === 'leaving').map((u) => u.id)));
   if ([...editors()].some((id) => !live.has(id))) setEditors(new Set([...editors()].filter((id) => live.has(id))));
 }
+
+// The feed `seq` of the last frame that carried `chains`: plain, read by a call, never drawn.
+let chainsSeq = 0;
+/** The feed `seq` of the chain report the UI last applied: the `since` a `reload` passes (unit contract §2),
+ * so a unit added after the report it was judged on answers `moved` (`slot-tones.ts` `restoreSessionTones`). */
+export const chainsSeen = (): number => chainsSeq;
 
 // Per unit, the count of the last report that showed it other than seated as the same instance (gone, not
 // seated, reloading, another kind or plugin): what an export's tone take compares across its wait

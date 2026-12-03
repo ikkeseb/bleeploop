@@ -473,14 +473,25 @@ implement it for plugins (`host/clap_engine.rs`, `vst3_engine.rs`, `vst2_engine.
   yet) into its own entry, `<base>-unit-<id>.tone`; a take that fails, or a unit the feed showed gone,
   reloading or another plugin meanwhile, is left out with a toast and a log line. `plugins` mirrors, per
   slot, the first plugin unit in chain order with a tone, its `file` that unit's entry (no bytes twice), so
-  an import that reads one tone per slot (v0.9.0, this build until the per-unit import lands) restores
-  that one; the per-unit import may retire it. `verify/guards/rig-archive.mjs` holds it.
-- **Tones on import** (`src/ui/state/slot-tones.ts`) go through `importTone`, parked under a token, in two
-  passes: every v3 tone whose unit is seated with its identity takes it first; then each other tone takes
-  the first unit of its identity in its slot, in chain order, that no tone took. A match goes through
-  `reload` (§2; `add` refuses a seated id). A tone with no match is stored as its slot-and-plugin file
-  (§1), so the next unit of that plugin added there starts from it (today's toast says so); every token
-  no reload took is forgotten.
+  an import that reads one tone per slot (v0.9.0, this build's fixed slots) restores that one; whether it
+  retires is the owner's call. `verify/guards/rig-archive.mjs` holds it.
+- **Tones on import** (`src/ui/state/slot-tones.ts` `restoreSessionTones`; read by `archive-read.ts`, the
+  rig checked by `session-schema.ts` `validateSessionRig` and `checkPluginsMirror`, which refuse a malformed
+  rig, a slot of more than `MAX_UNITS` units and a `plugins` entry that is not a toned unit of its plugin in
+  its slot; a v3 file's rig only is read; a unit taken while it loaded is named by its path's file name; a
+  unit of an unknown kind is skipped, logged once). With the chain drawn and `ChainCaps.tones`, the rig's
+  unit tones go in archive order (without a rig, each `plugins` tone as its slot's one plugin unit, no unit
+  hint; with one, the mirror is not read) through `importTone`, parked under a token, then two passes: every
+  v3 tone whose unit is seated with its identity takes it first; then each other tone takes the first unit
+  of its identity in its slot, in chain order, that no tone took. A match goes through `reload` (§2; `add`
+  refuses a seated id), judged against the `chains` report read before the first park (`chain.ts`
+  `chainsSeen`). A tone with no match is stored as its slot-and-plugin file (§1), so the next unit of that
+  plugin added there starts from it; the first such tone of a slot and plugin wins the file (a later one is
+  not sent), with one toast saying how many were left out. Tones left over because the session had more
+  instances of a plugin in a slot than the rig holds get one toast per slot and plugin; every token no
+  reload took (`moved`, `failed`, unassigned) is forgotten. Otherwise (the fixed slots, and the JACK profile
+  until its chain tones land) today's per-slot import reads `plugins`. `pnpm probe session-tones` holds it
+  on the chain fake.
 - **The import limits fit a full v3 archive:** `maxImportArchiveBytes` budgets five stereo Float32 stems,
   the PCM16 master and `SLOT_COUNT × MAX_UNITS` tones; `parseZip`'s entry cap is `TRACK_COUNT + 2 +
   SLOT_COUNT × MAX_UNITS` (`src/session/archive-limits.ts`, `MAX_UNITS` mirrored, changed together). The

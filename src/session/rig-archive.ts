@@ -1,7 +1,8 @@
 // src/session/rig-archive.ts
 // OWNS: what an export writes of the rig when the chain is drawn (`docs/unit-contract.md` §8): session.json's
 // `rig` (per slot its input pick, its volume and its units in chain order), one tone entry per plugin unit
-// that kept one, and the `plugins` mirror today's import reads. PURE, explicit .ts imports and type-only
+// that kept one, and the `plugins` mirror (one tone per slot: what v0.9.0 and the fixed slots' import read;
+// the per-unit import reads the rig, `slot-tones.ts` `restoreSessionTones`). PURE, explicit .ts imports and type-only
 // platform imports, so `verify/guards/rig-archive.mjs` runs it in plain Node; the live values come from
 // `takeChainRig` (`src/ui/state/slot-tones.ts`), the assembly is `buildExportBundle`'s (`export.ts`).
 import type { InputPick, PluginRef, UnitId, UnitKindId, UnitParamId, UnitState } from '../platform'; // type-only: erased, so Node runs this file
@@ -58,8 +59,9 @@ export const unitToneEntry = (base: string, id: UnitId): string => `${base}-unit
  * answered: a unit absent from it kept none, or its take was left out). Each kept unit in chain order; a
  * toned plugin unit's `state` names its own entry, which carries its bytes as given. The `plugins` mirror
  * names, per slot, the first plugin unit in chain order that has a tone, its `file` that unit's entry (no
- * bytes twice, so the entries stay within `MAX_ARCHIVE_ENTRIES`): today's import, which reads one tone per
- * slot, restores that one. A mirror the per-unit import (build step 5b) may retire.
+ * bytes twice, so the entries stay within `MAX_ARCHIVE_ENTRIES`): an import that reads one tone per slot
+ * (v0.9.0, and this build's fixed slots) restores that one. Kept for those; whether it retires is the
+ * owner's call (the per-unit import ignores it when the rig carries unit tones).
  */
 export function prepareRigArchive(
   base: string,
