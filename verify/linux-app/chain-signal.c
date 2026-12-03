@@ -1,5 +1,5 @@
 // One 40 ms DC pulse to the app's first JACK input, and stereo from the private sink's monitor.
-// Called only by chain-probe.mjs with its private graph. stdout is interleaved native float32.
+// Called by chain-probe.mjs and appimage-chain.mjs on their private graph. stdout is interleaved native float32.
 #include <jack/jack.h>
 #include <stdatomic.h>
 #include <stdio.h>

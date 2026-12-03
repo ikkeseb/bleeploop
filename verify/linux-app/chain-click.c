@@ -1,4 +1,4 @@
-// One XTEST left click inside a plugin editor, on the private Xvfb display chain-instances.mjs runs.
+// One XTEST left click inside a plugin editor, on a runner's private Xvfb display (chain-instances.mjs, appimage-chain.mjs).
 // Arguments: the plugin view's width and height, and the click's x in that view. It waits up to 5 s for
 // exactly one innermost viewable window of that size anywhere on the display (the plugin's view, inside
 // the host's editor window of the same size; the WebView has none), then presses and releases button 1 at (x, height / 2) in
