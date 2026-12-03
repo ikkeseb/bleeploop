@@ -501,11 +501,42 @@ startup and plugin scan. A second launch sharing its profile must exit successfu
 leaving the first launch running. The test then closes the first app.
 It clears `BLEEPLOOP_TEST_CHAIN`, so it tests the player who never opts in.
 
-The JACK chain runs in the AppImage with `BLEEPLOOP_TEST_CHAIN=1`. Without a page drive in a release build, its
-evidence is on disk: an empty profile's first chain launch writes the release record, rig.json, in the
-`com.bleeploop.app` data folder (a debug build keeps rig.dev.json), and `rig.lock` is free after exit. A launch without the switch on that profile
-leaves rig.json byte-identical. The release log (`com.bleeploop.app/logs/bleeploop.log`) names neither mode: a clean
-rig open logs nothing.
+The JACK chain runs in the AppImage with `BLEEPLOOP_TEST_CHAIN=1`. On disk, an empty profile's first chain launch
+writes the release record, rig.json, in the `com.bleeploop.app` data folder (a debug build keeps rig.dev.json), and
+`rig.lock` is free after exit; a launch without the switch on that profile leaves rig.json byte-identical. The
+release log (`com.bleeploop.app/logs/bleeploop.log`) names neither mode: a clean rig open logs nothing.
+
+### The package driven: `appimage-chain.mjs`
+
+`verify/linux-app/appimage-chain.mjs` drives the release AppImage itself, as a player gets it: WebKitWebDriver
+(`/usr/bin/WebKitWebDriver`, Arch package `webkitgtk-6.0`) attaches to the app's own webview, which Tauri opens to
+automation only when `TAURI_WEBVIEW_AUTOMATION=true` is in its environment (upstream, in every Tauri Linux build; a
+player's launch never sets it). No tauri-driver, no npm dependency, no DEV hook: the runner reads the page at
+`tauri://localhost`, the profile on disk, the release log and the private sink, and plays through trusted WebDriver
+keys and pointer actions (`webdriver.mjs`, the W3C client, names the driver's quirks). It runs a staged, hashed copy
+of APP on a private PipeWire graph, Xvfb (display 150 or above, through the guard) and HOME, and only an AppImage
+can PASS. Checks P0 to P7: release identity (origin, no `window.__lf`, About's build label, Copy diagnostics'
+"(release build)"), RING MOD and ECHO with a drag, a CLAP effect, SYNTH by a trusted key with its pitch, LF Test
+Tone's exact level, a one-bar FIXED take that replays, the CLAP's own editor clicked by XTEST with the sound changed
+while it is open, and a clean exit and relaunch (rig.json, the unit tone, the same ids, order and sound). Controls,
+each holding only when exactly its named checks fail: `--no-key`, `--drop-record`, `--no-automation`.
+
+`--migrate BASELINE` is the bundled-origin migration: the legacy BASELINE AppImage builds a setup through its own UI
+on a fresh private profile (a CLAP in slot A at GAIN 1.5, level 0.8, the input ECHO send moved off its defaults;
+Organ in slot B), and APP's first chain launch on that profile must upgrade it in place (rig.json, the unit tone,
+the plates, the fader, the sound, the legacy keys kept), refuse a second launch and reopen the same. No 0.9.0 Linux
+package exists, so BASELINE is a copy of an AppImage built before the chain took the ordinary profile (the
+installed one, copied; never run in place). The baseline run as APP is the red case (it has no chain); the control
+`--no-legacy` fails exactly the upgrade checks. A green run takes about 40 s, a migrate run about 20 s.
+
+```sh
+node verify/linux-app/appimage-chain.mjs APP CHAIN_FIXTURES [--no-key|--drop-record|--no-automation] [--commit SHA]
+node verify/linux-app/appimage-chain.mjs APP CHAIN_FIXTURES --migrate BASELINE [--no-legacy]
+```
+
+CHAIN_FIXTURES is what `sh verify/linux-plugins/build.sh CHAIN_FIXTURES --chain` builds. What stays debug-only (the
+full tables of `chain-probe.mjs`, `rig-restart.mjs` and `chain-instances.mjs`, the IN FX kind toggle, the rate
+reopens) is proven on the debug binary; the package gets one check per step-7 item.
 
 ```sh
 XVFB=/path/to/Xvfb sh verify/linux-app/appimage-smoke.sh \

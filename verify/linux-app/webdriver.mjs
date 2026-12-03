@@ -6,13 +6,15 @@
 // - The driver adds no argv; to the app's environment it adds only WEBKIT_INSPECTOR_SERVER (a 127.0.0.1 port)
 //   and GTK_OVERLAY_SCROLLING. Everything else the app sees is the driver's own environment, so the caller
 //   puts HOME/XDG, DISPLAY, the audio server and TAURI_WEBVIEW_AUTOMATION on the driver process, started
-//   with `--host=127.0.0.1 --port=<free>`.
+//   by its absolute path with `--host=127.0.0.1 --port=<free>`; `driverReady` accepts only that process's
+//   own listener (the port is free when chosen, not held until the driver binds it).
 // - A launch whose automation is off never answers new-session, nor fails it: bound it (`newSession`).
 // - The element key below (not the one some clients guess); `execute` runs under the page's CSP but is not
 //   blocked by it, and a Promise returned from sync execute is awaited.
 // - Never delete the session while the app lives: the driver SIGKILLs its child (no native shutdown).
 //   End the app first from the page (`fireAndLose`), wait for its pid to go, then delete the session.
 // - The driver spawns without setsid: the app and its WebKit children stay in the driver's session.
+import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -105,15 +107,48 @@ export function freePort() {
   });
 }
 
-/** Wait until a driver at `base` answers /status (it listens a moment after its start). */
-export async function driverReady(base, child, bound = 5000) {
+/**
+ * The inode of the socket listening on 127.0.0.1:`port` (TCP, state LISTEN), from /proc/net/tcp; null when
+ * none listens there yet.
+ */
+function listenerInode(port) {
+  const local = `0100007F:${port.toString(16).toUpperCase().padStart(4, '0')}`;
+  for (const line of readFileSync('/proc/net/tcp', 'utf8').split('\n').slice(1)) {
+    const f = line.trim().split(/\s+/);
+    if (f[1] === local && f[3] === '0A') return f[9];
+  }
+  return null;
+}
+/** Whether `pid` holds the socket `inode` among its open files. */
+function holdsSocket(pid, inode) {
+  try {
+    return readdirSync(`/proc/${pid}/fd`).some((fd) => {
+      try { return readlinkSync(`/proc/${pid}/fd/${fd}`) === `socket:[${inode}]`; } catch { return false; }
+    });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Wait until the driver `child` (spawned with `--host=127.0.0.1 --port=<port>`) itself listens on `port` and
+ * answers /status. The port is free when chosen but not held until the driver binds it: a listener there that
+ * `child` does not hold is someone else's (another driver that won the bind would launch the app outside the
+ * caller's rig), so it throws rather than answer; so does a child that exits first (its bind failed). The
+ * caller retries on another port.
+ */
+export async function driverReady(base, child, port, bound = 5000) {
   for (const end = Date.now() + bound; ;) {
-    try {
-      await fetch(base + '/status', { signal: AbortSignal.timeout(1000) });
-      return;
-    } catch {
-      if (Date.now() > end || child.exitCode !== null) throw new Error(`WebKitWebDriver at ${base} did not listen`);
-      await sleep(50);
+    if (child.exitCode !== null || child.signalCode !== null) throw new Error(`WebKitWebDriver for port ${port} exited (${child.exitCode ?? child.signalCode}) before it listened`);
+    const inode = listenerInode(port);
+    if (inode !== null) {
+      if (!holdsSocket(child.pid, inode)) throw new Error(`127.0.0.1:${port} is held by another process, not the driver ${child.pid}`);
+      try {
+        await fetch(base + '/status', { signal: AbortSignal.timeout(1000) });
+        return;
+      } catch {}
     }
+    if (Date.now() > end) throw new Error(`WebKitWebDriver at ${base} did not listen`);
+    await sleep(50);
   }
 }

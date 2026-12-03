@@ -11,13 +11,15 @@ const SIGNAL_RATE = 48000;
  * (1/16 at 120 BPM = 125 ms, feedback 0, level 0.5) in either order. `phase` is `dry`, `ring-echo`,
  * `echo-ring`, `ring-bypassed` or `both-bypassed`; `dry` (an array, one entry per channel) keeps the
  * direct level measured on the `dry` phase, and every later phase is judged against it times `scale`
- * (a linear gain anywhere in the chain, LF Test Gain at 0.5 or 1.5 say; 1 when there is none).
+ * (a linear gain anywhere in the chain, LF Test Gain at 0.5 or 1.5 say; 1 when there is none), within
+ * `level` relative (0.025 by default; a caller that knows its gains exactly passes a tighter one).
  * The 40 ms pulse's central 32 ms spans 48 carrier periods. At the 125 ms delay the carrier advances
  * exactly 187.5 periods: an echo after the ring copies the modulation, one ahead of the ring gets its
  * opposite. Both predictions use the phase actually measured in the direct pulse. Throws an
- * AssertionError naming the channel on a mismatch; answers the channel's measurements as one line.
+ * AssertionError naming the channel on a mismatch; answers the channel's measurements as one line, and hands
+ * it to `onLine` first, once measured, so a log shows the numbers before the verdict on them.
  */
-export function checkSignalChannel(pcm, ch, phase, dry, scale = 1) {
+export function checkSignalChannel(pcm, ch, phase, dry, scale = 1, { level = 0.025, onLine } = {}) {
   const RATE = SIGNAL_RATE;
   assert.equal(pcm.length, RATE * 2 * 4, 'one second of stereo float32');
   const gain = 0.5; // The insert defaults for ring level and echo level, with feedback set to zero.
@@ -35,7 +37,8 @@ export function checkSignalChannel(pcm, ch, phase, dry, scale = 1) {
   const mean = direct.reduce((sum, v) => sum + v, 0) / n;
   if (phase === 'dry') dry[ch] = mean;
   const ref = dry[ch] * scale;
-  assert(dry[ch] > 0.0001 && Math.abs(mean / ref - 1) < 0.025, `dry gain changed: ${mean} vs ${ref}${scale === 1 ? '' : ` (${dry[ch]} × ${scale})`}`);
+  assert(dry[ch] > 0.0001 && Math.abs(mean / ref - 1) < level,
+    `dry gain changed: ${mean} vs ${ref}${scale === 1 ? '' : ` (${dry[ch]} × ${scale})`}, relative error ${(mean / ref - 1).toExponential(2)} (within ${level})`);
   let sin = 0, cos = 0;
   for (let i = 0; i < n; i++) {
     const angle = i * 2 * Math.PI * 1500 / RATE;
@@ -62,14 +65,16 @@ export function checkSignalChannel(pcm, ch, phase, dry, scale = 1) {
     return inside(0) || (echo && inside(6000)) ? m : Math.max(m, Math.abs(v));
   }, 0) / ref;
   const line = `${phase} ch ${ch + 1} dry=${mean.toFixed(5)} depth=${depth.toFixed(4)} directRms=${directRms.toFixed(4)} repeatRms=${repeatRms.toFixed(4)} oppositeRms=${oppositeRms?.toFixed(4) ?? '-'} outsidePeak=${outsidePeak.toFixed(4)}`;
+  onLine?.(line);
   if (ring) assert(oppositeRms > 0.30, `${phase}: insufficient separation from the opposite order (${line})`);
   assert(directRms < 0.035 && repeatRms < 0.035 && outsidePeak < 0.025, `${phase}: monitor differs from the predicted waveform (${line})`);
   return line;
 }
 
-/** Both channels in turn, each line logged; the first mismatch throws. */
+/** Both channels in turn, each one's numbers logged before its verdict (chain-probe.mjs's log); the first
+ * mismatch throws. */
 export function checkSignal(pcm, phase, dry, scale = 1) {
-  for (let ch = 0; ch < 2; ch++) console.log(checkSignalChannel(pcm, ch, phase, dry, scale));
+  for (let ch = 0; ch < 2; ch++) checkSignalChannel(pcm, ch, phase, dry, scale, { onLine: console.log });
 }
 
 /**

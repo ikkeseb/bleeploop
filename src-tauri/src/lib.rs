@@ -330,6 +330,7 @@ pub fn run() {
     // The page's chain marker, in every Linux build while the chain's switch is on (`test_chain_enabled`).
     // The chain shares the ordinary profile (the identifier selects native app data, WebKit storage and the
     // autosave): its first launch upgrades the legacy setup in place, and the legacy keys stay (unit-contract §6).
+    // The release AppImage's chain and that upgrade are driven by `verify/linux-app/appimage-chain.mjs`.
     #[cfg(target_os = "linux")]
     let builder = if linux_audio::test_chain_enabled() {
         builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_TEST_CHAIN__', {value:true});")
