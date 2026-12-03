@@ -353,24 +353,30 @@ impl UnitProcessor for ClapUnit {
         };
         let n = out_l.len();
         let (mut at, mut next) = (0, 0);
+        // The ring's params this call read, taken off the ring only once the call that applies them
+        // returned: until then the unit's handle lists them as still queued (`UnitOwner::list_params`).
+        let mut read = 0;
         // A call longer than the plugin's max frames goes in slices; each note lands in its own.
         while at < n {
             let len = (n - at).min(*max_frames);
             buf.clear();
             if at == 0 {
                 // Params from the ring apply at the block start, ahead of every note (time order);
-                // more than the cap wait in the ring for the next call.
-                for _ in 0..MAX_EVENTS_PER_BLOCK {
-                    let Ok(event) = params.pop() else { break };
-                    let ParamEvent { id, value } = event;
-                    match ClapId::from_raw(id) {
-                        Some(id) => {
-                            buf.push(&ParamValueEvent::new(0, id, Pckn::match_all(), value, Cookie::empty()))
-                        }
-                        None => {
-                            faults.fetch_or(FAULT_PARAM, Relaxed);
+                // more than the cap wait in the ring for the next call. A chunk dropped uncommitted
+                // leaves its events in the ring (no allocation either way: `ParamEvent` is `Copy`).
+                if let Ok(chunk) = params.read_chunk(params.slots().min(MAX_EVENTS_PER_BLOCK)) {
+                    let (head, tail) = chunk.as_slices();
+                    for &ParamEvent { id, value } in head.iter().chain(tail) {
+                        match ClapId::from_raw(id) {
+                            Some(id) => {
+                                buf.push(&ParamValueEvent::new(0, id, Pckn::match_all(), value, Cookie::empty()))
+                            }
+                            None => {
+                                faults.fetch_or(FAULT_PARAM, Relaxed);
+                            }
                         }
                     }
+                    read = chunk.len();
                 }
             }
             while let Some(e) = events.get(next).filter(|e| (e.offset as usize) < at + len) {
@@ -424,6 +430,12 @@ impl UnitProcessor for ClapUnit {
             }
             *steady = steady.wrapping_add(len as u64);
             at += len;
+            if read > 0 {
+                if let Ok(chunk) = params.read_chunk(read) {
+                    chunk.commit_all();
+                }
+                read = 0;
+            }
         }
         if std::mem::take(&mut edits.seen) {
             edited.store(true, Release);
