@@ -13,7 +13,10 @@ slot, with stable IDs, engine-confirmed moves, per-unit plugin control and rig r
 An instrument goes first. Linux JACK drives the same engine and hosts CLAP and VST3: its
 ordinary slots own one plugin each, and since step 3 its development chain profile
 (`BLEEPLOOP_TEST_CHAIN=1`) runs the shared chain host (`chain::Model`, `unit_host::Table`,
-`chain_cmds::Chains`), with editors, parameter events and tones per unit.
+`chain_cmds::Chains`), with editors, parameter events and tones per unit. Since step 4 that profile
+keeps the shared rig record (`engine_io/rig/`, the JACK side in `src-tauri/src/linux_audio/rig_host.rs`
+and `rig_seam.rs`): it opens and restores it at start, keeps it across a rebuild and writes it at exit.
+A record unit JACK cannot seat yet (SYNTH, REVERB, VST2, an instrument) is held at its place and kept.
 The browser fake can prove gestures and drawing. Sound and plugin windows need the
 desktop app. The [unit contract](unit-contract.md) defines the wire and migration.
 
@@ -24,8 +27,8 @@ desktop app. The [unit contract](unit-contract.md) defines the wire and migratio
 | 1 | Linux development profile, ECHO and RING MOD. Seat both on JACK's actual slot ports. Send parameter, bypass and move commands, show the applied order, and compare captured audio with the calculated result in both orders on a private graph. |
 | 2 | Host two external effects in one Linux slot. Own each CLAP/VST3 instance by unit ID. Verify add, reorder, removal and return after a sample-rate change using effects whose order changes the signal. |
 | 3 | Run the Linux chain profile on the shared `chain::Model`, `unit_host::Table` and `chain_cmds::Chains` over the Linux `Core`, and route its editors, parameter events and tones by instance. Set two copies of one plugin differently through the first's editor and the second's parameter list; check each value, sound and tone (`verify/linux-app/chain-instances.mjs`). |
-| 4 | Connect rig persistence to JACK start, rebuild and exit. Exercise legacy upgrade, ordinary restart, and interrupted restore with a missing or failing plugin. |
-| Next Windows boot | Run the outstanding `pnpm rust:check` on integrated `dev` with the ASIO SDK for steps 1 to 3 (CI checks no `--features asio`, and step 3 moved shared `engine_io` code). On an isolated EVO 4 profile, run the rig-recall probe from the separate probe bundle twice plus its missing-tone negative control. Cover migration, reload during restore, final fader value, restart and crash. Check the physical pedal separately and repeat on the integrated candidate. |
+| 4 | Built: the JACK chain profile opens, restores and writes the rig record at start, rebuild and exit. Legacy upgrade, ordinary restart, a crash, and interrupted restore with a missing or failing plugin over ten launches (`verify/linux-app/rig-restart.mjs`, `docs/VERIFY.md` § The rig record across restarts on private JACK). |
+| Next Windows boot | Run the outstanding `pnpm rust:check` on integrated `dev` with the ASIO SDK for steps 1 to 4 (CI checks no `--features asio`; steps 3 and 4 moved shared `engine_io` code, and step 4 changed the shared rig's close and `AppHost::add`). On an isolated EVO 4 profile, run the rig-recall probe from the separate probe bundle twice plus its missing-tone negative control. Cover migration, reload during restore, final fader value, restart and crash. Check the physical pedal separately and repeat on the integrated candidate. |
 | 5a | Export chain order and a tone per instance in the v3 archive. Unpack two copies of one plugin in slot A and compare their distinct settings. |
 | 5b | Import tones by instance, then plugin identity within the slot per contract. Cover duplicates, old files, missing plugins and cross-platform tones while retaining the active rig. Replacing the rig on project open is separate work. |
 | 6 | Enable Windows production UI, native commands, rig storage and MIDI together. In the candidate EXE, verify an old profile, drag, pedal, SYNTH, editor, recording and restart. Run the release smoke test. |

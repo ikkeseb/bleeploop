@@ -119,9 +119,10 @@ export function addRefusal(slot: 0 | 1, spec: UnitSpec): string | null {
 
 /** Why moving `unit` to index `to` of its chain is refused for certain (unit contract §4: a source only
  * heads its chain, an effect never goes ahead of one), or that it is no move at all. `null`: send it.
- * Judged as the host judges a move: against the chain as it will be once the edits already sent apply
- * (a move waits behind them, then is judged again, §7): a unit on its way out is gone by then, a source
- * waiting for its add heads it; what only an unanswered load could settle is the host's. */
+ * Judged against the chain as it will be once the edits already sent apply (a move waits behind them, then
+ * is judged again, §7): a unit on its way out is gone by then, a source waiting for its add heads it. That
+ * last is stricter than the native host, which puts an effect dropped ahead of a queued source behind it
+ * (`engine_io/chain.rs` `translate_move`); what only an unanswered load could settle is the host's. */
 export function moveRefusal(unit: UnitId, to: number): string | null {
   const slot = slotOf(unit);
   if (slot === null) return 'the unit is no longer in the chain';

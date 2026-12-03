@@ -106,10 +106,11 @@ Who runs where and what each thread owns. The rules are in bold below the table.
   `plugin_tone_take` / `plugin_tone_import` (raw bytes both ways) and `plugin_tone_forget`.
   The `chain_*` commands are debug-only until chains reach players: on Windows `engine_io/chain_cmds.rs`
   behind the DEV flag `lf.chainNative`, on JACK DEV the same commands over the Linux `Core`
-  (`linux_audio/chain_mode.rs`, ECHO, RING MOD and CLAP/VST3 effects, no rig yet) behind
-  `BLEEPLOOP_TEST_CHAIN=1`. Windows DEV also registers
+  (`linux_audio/chain_mode.rs`, ECHO, RING MOD and CLAP/VST3 effects, the shared rig record with a
+  JACK restore host that holds what it cannot seat, `linux_audio/rig_host.rs`) behind
+  `BLEEPLOOP_TEST_CHAIN=1`. DEV on both registers
   the rig record's `rig_open`, `rig_import` (the page's upgrade text and its `frontendEpoch`) and `rig_seen`
-  (a notice id) in `engine_io/rig/`, and
+  (a notice id) in `engine_io/rig/`; Windows DEV also registers
   native MIDI's `midi_subscribe_chain` (`engine_io/midi_mode.rs`): `midi_subscribe`'s arguments, for a
   page in chain mode (its IN FX pedals switch the units of their kind).
   `export_save_part` (`export_save.rs`) takes a session export's bytes, a file name, an offset and a

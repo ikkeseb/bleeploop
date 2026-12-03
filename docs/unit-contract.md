@@ -37,7 +37,10 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
 - **The rig record is the native host's** (decided 2026-11-25: the record, its writer, the restore and the
   crash marker; their rules in `src-tauri/crates/lf-rig`, the glue in `src-tauri/src/engine_io/rig/`). The
   page keeps only the one-time upgrade of the WebView's old record and hands it over (§6). The record, its
-  writer and the shutdown's close are wired into the app, DEV only with chain mode. The restore and the crash
+  writer and the shutdown's close are wired into the app, DEV only with chain mode: on Windows behind
+  `lf.chainNative`, on Linux in the JACK chain profile (`BLEEPLOOP_TEST_CHAIN=1`, its own app data folder
+  `com.bleeploop.app.chain-test`), whose restore host (`src-tauri/src/linux_audio/rig_host.rs`) holds
+  what JACK does not seat (§6). The restore and the crash
   marker run behind a host interface (`RestoreHost`, `engine_io/rig/restore.rs`) the app provides
   (`engine_io/rig/host.rs`); with no engine started, no restore runs. `rig.json` in the app-local data folder (`rig.dev.json`
   in a DEV build), the same JSON as `lf.rig`. One process owns
@@ -322,7 +325,9 @@ below reads an old key through the resolver that reads it today, so a missing ke
   saved values; a send that was on goes on into every input-fed chain (it sounded on both slots' sum), one
   that was off goes bypassed, so its pedal reaches either input. One off, at its defaults and bound to no
   pedal is not migrated (boot stores every send's key, `legacy-storage.mjs` header); "bound" reads native
-  MIDI's first `bindings` report, and none within `NATIVE_WAIT_MS` counts every send as bound. The OTT
+  MIDI's first `bindings` report, and none within `NATIVE_WAIT_MS` counts every send as bound. On JACK
+  no report can come (`ChainCaps.pedalBindings` false, `src/ui/state/rig-record.ts` `legacyBound`): no send
+  counts as bound and none is waited for, so a fresh profile starts empty. The OTT
   follows the same rule through its resolvers: v0.8.9 stored no OTT key, so it migrates only when bound; a
   dev profile's on, changed or bound OTT migrates even without its switch key. The upgrade puts only the
   OTT in a SYNTH-headed slot's `pending`, every migrating send in the others'; a source-headed slot (a
@@ -345,6 +350,13 @@ below reads an old key through the resolver that reads it today, so a missing ke
   before it that the chain holds then (else at the head, behind a source). A unit the chain already holds
   (same slot, id, kind and plugin, applied) is not added twice; the restore never replaces a source the
   player put in, and a forgotten unit's tone files go only while no unit holds its id.
+- **The JACK exception:** no source seats on JACK (`unit_host::HostState::effects_only`), and its chain
+  profile seats ECHO, RING MOD and CLAP/VST3 effects only. A record unit outside that (a SYNTH, REVERB, a
+  VST2, a plugin the scan does not tag an effect) is held at its place and kept in the record; so
+  is a restored plugin that activates as a source (its failed plate stays), and a saved
+  effect whose restart brings it back a source parks at its place, its plate never reading a source (GO
+  LIVE stays). Each keeps its record entry and its tone (`src-tauri/src/linux_audio/rig_host.rs`,
+  `chain_mode.rs`). A player's own add of a source is refused and leaves no plate.
 - **Tones:** a migrated plugin unit's first load starts from its slot and plugin's v0.8.9 file (§1).
 - **Slot volume:** a plugin slot takes `savedPluginLevel` (`lf.pluginGain.*`, else 0.9 for a scanned
   effect, 0.1 otherwise or when the scan did not find it, `instrument.ts`); an empty input-fed slot

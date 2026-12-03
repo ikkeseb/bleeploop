@@ -125,12 +125,13 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
 ## Open threads (non-gate)
 
 - **Chain mode's activation.** Without its platform's DEV opt-in, `tauriChainHost` rejects chain calls before IPC.
-  The JACK test switch enables ECHO and RING MOD. Windows DEV also supports contract §6's durable migration
+  The JACK test switch enables ECHO and RING MOD. Both DEV hosts support contract §6's durable migration
   (the record, its restore and its crash marker native, `engine_io/rig/` with its rules in
-  `src-tauri/crates/lf-rig`; the page's one-time handover of the legacy keys' upgrade, `state/rig-recall.ts`
-  `openRig` and `importRig`, the upgrade in `state/rig-record.ts`), the named pedal actions on
-  `Toggle.Units` (native MIDI through `midi_subscribe_chain`, the UI's own press in `src/app/actions.ts`) and
-  the legacy sends kept silent with their keys untouched (`state/engine-store.ts`). Not built: the activation itself (the flag
+  `src-tauri/crates/lf-rig`, on JACK with no send counted as pedal-bound and what it cannot seat held;
+  the page's one-time handover of the legacy keys' upgrade, `state/rig-recall.ts`
+  `openRig` and `importRig`, the upgrade in `state/rig-record.ts`), the legacy sends kept silent with their
+  keys untouched (`state/engine-store.ts`), and the input effects on `Toggle.Units` (the UI's own press,
+  `src/app/actions.ts`; a learned pedal through native MIDI's `midi_subscribe_chain`, Windows only). Not built: the activation itself (the flag
   and the legacy arms go), step 1b (`Builtin`, `SetInstrumentGain` and `Instruments` leave the engine) and
   `input_fx.rs`' retirement (contract §9, E3). Chain mode
   already routes notes to the slot (`{ Slot: n }`) and sends the slot's level as `SetSlotGain`, never the
@@ -144,13 +145,15 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   a drag whose chain shrinks to one plate ends without swallowing its release, so a release on the name can
   open Parameters (`units/ChainLine.tsx`, the unseat/alone effect); a fold with the focus in the `+` menu's
   portal loses it (the hand-off's `owned` flag sees plate portals only; its 1 s `lostAt` window is also
-  fragile); `moveRefusal` (`state/chain.ts`) assumes the queued edits apply, while a scripted report clears the
-  fake's queue, so a scripted waiting or leaving source makes the row and the fake disagree; a failed reload
+  fragile); `moveRefusal` (`state/chain.ts`) judges against the chain the queued edits leave, while a scripted
+  report clears the fake's queue, so a scripted waiting or leaving source makes the row and the fake disagree; a failed reload
   with the editor open leaves the UI thinking it closed (the fake keeps it open: the next press sends Open);
   the fake can emit `leaving` with `reloading` set, which contract §2 does not allow and the decoder accepts.
-  The contract question beside them: a move's `to` indexes the chain as it stands, while the host applies
-  it after the held edits ahead, so a held removal ahead shifts a target past 0 by one (translate in the UI,
-  or index against the chain to come). Next check: a chain-ui case per edge on the engine step's fake.
+  The contract question beside them is settled natively: a move's `to` indexes the chain as the row draws
+  it, and the host puts the unit behind the plates the player put ahead of it once the queued edits apply
+  (`engine_io/chain.rs` `translate_move`, one order rule: the engine's chain is the plate order cut to the
+  plates that hold a seat). The fake still applies `to` as an index when a held move runs, so a held removal
+  ahead shifts it by one there. Next check: a chain-ui case per edge on the engine step's fake.
 
 - **HORIZON's ridges against the grid, and what its probe cannot see** (left at its third review).
   Known limit: a lane's span is 84 ridges (`stage/horizon-gl.ts` `SLATS`), so a downbeat on the seam between

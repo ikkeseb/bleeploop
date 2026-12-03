@@ -171,7 +171,7 @@ The test profile runs the shared chain host (`engine_io/chain_cmds.rs` over the 
 a same-engine reopen keeps every unit; a rate change re-activates each at the new rate through
 the rebuild handoff, with the same IDs and order. Its lifecycle edges (a fault, a reopen after a
 long engineless gap, a move racing a rebuild, shutdown) are `cargo test --lib linux_audio::chain_tests`.
-Rig persistence follows in the [rollout](effect-chain-rollout.md).
+Its rig record across restarts: § The rig record across restarts on private JACK below.
 
 ### Two copies of one plugin on private JACK
 
@@ -211,8 +211,11 @@ and each copy's tone are heard.
 1. The upgrade: `rig_open` answers `absent`, the import `present`; slot A is G (1.5 from the legacy
    tone, fader 0.8) and ECHO with its value; no RING MOD, on the page or on disk; heard at 0.06.
    Then Q and G2 (0.25) are added, Q moved behind G, the levels set to 1.2 and 0.7: heard at
-   0.0135. After the exit the record holds the four in order and each CLAP copy's tone (its
-   `unit-<id>.tone`, else the `unit-<id>.pin` it started from) decodes to its own gain.
+   0.0135. Then G2 goes to 0.5 until its quiet save writes it, back to 0.25 and the app exits at
+   once. After the exit the record holds the four in order and each CLAP copy's tone (its
+   `unit-<id>.tone`, else the `unit-<id>.pin` it started from) decodes to its own gain; G2's reads
+   0.25, written within 2 s of that change (`SAVE_QUIET`), so only the exit's own save can have
+   written it.
 2. The restart: the same ids, order, values, faders and sound; the crash marker gone after the
    settle; a reload adds nothing; 48 → 44.1 → 48 kHz keeps the chain and the record, heard at each.
    A RING MOD enters the record and leaves it, then the app's own PID gets SIGKILL (status 137).
@@ -231,7 +234,9 @@ and each copy's tone are heard.
 
 `CONTROL` is one negative control: the launches before its scenario run as usual (they must pass),
 its scenario runs with the fault and the run stops there, printing `CONTROL HELD` only when every
-check it names failed. `--no-legacy` (no keys injected: the upgrade's plugin, level and sound),
+check it names failed. `--kill-at-exit` (SIGKILL where launch 1 exits: G2's tone and the exit's
+save), `--late-exit` (the exit 3 s after G2's change: the exit's save, the quiet save having written
+it), `--no-legacy` (no keys injected: the upgrade's plugin, level and sound),
 `--drop-record` (the record deleted before launch 2: the ids and order), `--swap-tones` (G's and
 G2's tones swapped: their gains and the sound), `--keep-file` (Q's bundle stays: the held chain and
 its sound), `--drop-marker` (the marker deleted before launch 7: the app aborts again),
