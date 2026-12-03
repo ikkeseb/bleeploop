@@ -33,6 +33,11 @@ mod feed;
 mod input;
 pub(crate) mod ipc;
 pub(crate) mod plugins;
+// The Windows app's rig record (`engine_io/rig/`, its briefing there), included so it compiles and its
+// restore tests run here; no command reaches it on JACK yet, and what only those would use is unused.
+#[allow(dead_code, unused_imports)]
+#[path = "../engine_io/rig/mod.rs"]
+mod rig;
 #[allow(dead_code)] // Shared MIDI parsing and hardware-owner routes; JACK currently takes page notes.
 #[path = "../engine_io/midi/parse.rs"]
 mod parse;

@@ -19,8 +19,7 @@ use lf_rig::{
     RigStatus, RigView, UnitBody, UnitId, UnitKind, UnitParam, UnitRecord, Volumes, SETTLE,
 };
 
-use super::tests::{echo_unit, record, wait_until, Folder};
-use crate::engine_io::test_rig::PATIENCE;
+use super::test_support::{echo_unit, record, wait_until, Folder, PATIENCE};
 use super::restore::Pause;
 use super::{files, lock, Forgot, RestoreHost, Rig, RigModel, SeedTaken};
 

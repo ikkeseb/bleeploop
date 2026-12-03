@@ -26,6 +26,10 @@ use super::unit_host::SOURCE_REFUSED;
 
 static APP: OnceLock<EngineApp> = OnceLock::new();
 
+/// The exit's bound, the Windows app's (`engine_io/mode.rs`): the rig's second close waits as long for
+/// the first.
+pub(super) const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
 /// The chain host's handles, for the `chain_*` commands.
 pub(crate) struct EngineApp {
     host: EngineHost,

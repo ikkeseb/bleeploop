@@ -18,9 +18,9 @@ use lf_rig::{Action, Commit, Event, PlateState, RigRecord, RigStatus, RigView, S
 use super::disk::FileDisk;
 use super::restore::Turn;
 use super::{lock, Rig};
-use crate::engine_io::chain::STASH_AFTER;
-use crate::engine_io::mode::SHUTDOWN_WAIT;
-use crate::engine_io::EngineHost;
+use super::super::chain::STASH_AFTER;
+use super::super::mode::SHUTDOWN_WAIT;
+use super::super::EngineHost;
 
 /// How many completed feed passes close waits for: two, so an event the engine held back for a full
 /// event ring is taken too. The first pass frees the ring; the engine publishes what it held back at
@@ -47,6 +47,7 @@ pub(crate) trait RigModel {
     fn wait_feed(&self) {}
 }
 
+#[cfg(windows)] // the feed passes: Windows only until the JACK host counts them
 impl RigModel for EngineHost {
     fn gains(&self) -> Volumes {
         slot_gains(self)
@@ -301,6 +302,7 @@ pub(super) fn clear_marker(store: &mut Store<FileDisk>) -> Cleared {
 /// Wait until the feed completes [`FEED_PASSES`] passes that began after this call, [`FEED_PASS_WAIT`]
 /// at most, its deadline taken before the count's first read (which waits for `settings`). The count is
 /// read under `settings`, and polled lock-free after it.
+#[cfg(windows)]
 fn wait_feed_passes(host: &EngineHost) {
     let deadline = Instant::now() + FEED_PASS_WAIT;
     let since = host.feed_passes();
