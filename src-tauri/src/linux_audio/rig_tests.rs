@@ -1088,7 +1088,9 @@ fn u4_close_gives_up_its_clock_read_at_its_deadline_while_run_is_held() {
     launch.rig.close(&launch.host);
     let took = began.elapsed();
     assert!(held.load(SeqCst), "the stall took `run` at close's second clock read");
-    assert!(took < Duration::from_millis(2000), "close took {took:?} while `run` was held 3 s");
+    // Its first pass, the 500 ms offer and its last pass (each pass 250 ms at most), with room for a
+    // loaded machine: a longer offer (one second) fails here.
+    assert!(took < Duration::from_millis(1100), "close took {took:?} while `run` was held 3 s");
     let stall = lock(&stalled).take().expect("the stall");
     stall.join().expect("the stall's thread");
     *lock(&launch.host.core.feed_hook) = None;

@@ -1824,9 +1824,14 @@ impl UnitHost {
         // engine's.
         let info = unit.info();
         let max = lf_engine::max_chain_latency(cur_rate);
-        if state.model.latency_over_budget(self.slot, self.id, at, replaces, info, max) {
+        let judged = state.model.latency_over_budget(self.slot, self.id, at, replaces, info, max);
+        if judged == Some(true) {
             return Err((unit, SubmitError::Refused(SeatRefusal::Latency)));
         }
+        // One the engine refuses for an earlier reason counts no latency in the projection: it never
+        // seats, so an install behind it is judged without it (should it seat after all, the host
+        // under-counts and the engine judges).
+        let counted = if judged.is_some() { info.latency.max(0) } else { 0 };
 
         if deadline.is_some_and(|d| Instant::now() >= d) {
             return Err((unit, SubmitError::Late));
@@ -1876,7 +1881,7 @@ impl UnitHost {
                     source: is_source,
                 },
             },
-            info.latency.max(0),
+            counted,
         );
         Ok(op)
     }

@@ -930,7 +930,8 @@ impl Model {
     /// head it does not replace, an effect ahead of a source), judged by `Rack::judge`'s rules on each
     /// seat's role in the engine (its last applied install's, [`Plate::seated_source`], never its
     /// plate's activation; a queued install's its own). An install queued ahead that the engine then
-    /// refuses is counted, as for `Full`.
+    /// refuses is counted, as for `Full`. `None`: the engine judges a reason first; `Some(over)`: the
+    /// budget is the engine's first question for it.
     pub(crate) fn latency_over_budget(
         &self,
         slot: usize,
@@ -939,11 +940,11 @@ impl Model {
         replaces: Option<UnitId>,
         info: UnitInfo,
         max: Frame,
-    ) -> bool {
+    ) -> Option<bool> {
         let sm = &self.slots[slot];
         let order = sm.projected();
         let into = match replaces {
-            Some(r) if !order.has_seat(r) || (r != id && order.has_seat(id)) => return false,
+            Some(r) if !order.has_seat(r) || (r != id && order.has_seat(id)) => return None,
             Some(r) => Some(r),
             None => order.has_seat(id).then_some(id),
         };
@@ -964,15 +965,15 @@ impl Model {
             None => at.min(order.seats.len()),
         };
         if replaces.is_some() && k.is_some_and(|k| role_of(k) != info.source) {
-            return false;
+            return None;
         }
         let head_source = role && k != Some(0);
         if (info.source && t > 0) || (info.source && k.is_none() && role) || (!info.source && t == 0 && head_source) {
-            return false;
+            return None;
         }
         let sum: Frame = order.seats.iter().map(|&(x, _)| order.seat_latency(x)).sum();
         let before = into.map_or(0, |k| order.seat_latency(k));
-        info.latency.max(0) > max - (sum - before)
+        Some(info.latency.max(0) > max - (sum - before))
     }
 
     /// Whether `id` currently has a pending install in `slot`'s queue.

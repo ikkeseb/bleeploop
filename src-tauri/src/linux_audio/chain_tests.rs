@@ -1259,7 +1259,7 @@ mod order_property {
                 if source { (0, self.model.head_source_id(0, Some(id))) } else { (self.model.engine_index_for_insert(0, id), None) };
             let refused = self.refusing.contains(&id);
             let info = lf_engine::UnitInfo { kind: UnitKind::Plugin, source, latency: self.latency(id) };
-            if self.model.latency_over_budget(0, id, at, replaces, info, BUDGET) {
+            if self.model.latency_over_budget(0, id, at, replaces, info, BUDGET) == Some(true) {
                 self.log.push(format!("install {id} refused Latency at submit: its failed plate removed"));
                 if !refused && self.wrong.is_none() {
                     self.wrong = Some(format!("install {id} refused Latency at submit inside the budget"));
@@ -2122,6 +2122,8 @@ fn source_past_the_budget_is_refused_latency_at_submit_and_a_later_move_keeps_it
 /// 1. A reloads, its fresh instance a source past the whole budget: sent, refused `Placement`, A seated.
 /// 2. B restarts (its seat withdrawn behind A) and comes back a source past the budget: its reseat is
 ///    sent, refused `Placement`, and its seat keeps its place.
+/// 3. C, an effect inside the budget submitted while B's reseat is queued, is sent and seats: an install
+///    the engine refuses first counts no latency in the projection.
 #[test]
 fn an_install_the_engine_refuses_placement_is_never_answered_latency_at_submit() {
     use super::unit_host::Activated;
@@ -2157,7 +2159,13 @@ fn an_install_the_engine_refuses_placement_is_never_answered_latency_at_submit()
     ub.activated(Activated { name: "unit 2".into(), source: true, latency: max + 1 });
     let op = ub.submit(Box::new(LatentSource(max + 1)), ub.terms().expect("an engine")).map_err(|(_, why)| why);
     let op = op.expect("the reseat is sent: the engine refuses a source behind the head before its latency");
+    // 3. An effect inside the budget, submitted while B's reseat is still queued: B never seats, so its
+    //    latency is not counted against C.
+    let c = 3;
+    let uc = latent_host(&rig, c, 2, 0);
+    let c_op = submit_latent(&uc, 0).expect("C is sent: a refused reseat ahead counts no latency");
     assert_eq!(answered(op), placement, "the engine's reason: a source only at the head");
-    assert_eq!(rig.seat_ids(), [a, b], "B's withdrawn seat keeps its place");
-    drop((ua, ub));
+    rig.until("C seated", |r| lock(&r.host.core.state).poll(c_op) == OpState::Applied);
+    assert_eq!(rig.seat_ids(), [a, b, c], "B's withdrawn seat keeps its place; C behind it");
+    drop((ua, ub, uc));
 }

@@ -20,6 +20,19 @@
   `closing` and the driver starting the next forget, or the test's ticks. Next check: loop the test a few
   hundred times on Windows under a parallel build; on a red, read the driver's forget start against the
   `closing` check under `inner` and `calls` (`rig/restore.rs`, `rig/mod.rs`).
+- Rig close, residual races a cross-family review left after three rounds (2026-12-03; read from the code,
+  none reproduced, each needs a quit mid-restore): (a) a VST3 bundle removed between a restore load's last
+  gate step (`LoadGate`, `serve_unit`) and the loader's own resolve refuses before plugin code; an answer
+  after close's input read keeps the crash marker, and the next launch forgets the plugin and deletes its
+  tone (the marker cannot tell a crash from a refusal close never read). (b) A rate rebuild stalled in a
+  plugin's eviction holds `run` and `settings`; close's clock read gives up on `run`, but its last feed-pass
+  read takes `settings` unbounded, so the 8 s exit bound can end the process before the final write (the
+  record keeps the last autosave). (c) Tests: U4's one-stamp mutation still passes if the fake callback
+  pauses between its `armed` read and its stamp; the two-line `shutdown` shell around `exit_app` is
+  untested; the Windows owed-edit twin (`rig/tests.rs`) is ungated. Next check, only if a player loses a
+  plugin or an edit at a quit: the release log's `[rig]` lines for that exit, then (a) close waiting,
+  within its bound, for every add whose loader gate passed, (b) a `try_lock` with deadline on `settings`
+  in the last pass.
 
 - A DEV session shares the release profile's tones and scan cache. `tauri dev` and the release share the
   app's data folder: the rig record is split by build kind (a DEV build keeps its own record and lock), but
