@@ -188,14 +188,16 @@ impl Vst2Unit {
     }
 
     /// The ring's parameter edits, at the block start: more than the cap wait in the ring. An index
-    /// the plugin never declared and a value that is no number are dropped and latched.
+    /// the plugin never declared and a value that is no number are dropped and latched. Each leaves the
+    /// ring only after its `setParameter` returned: until then the unit's handle lists it as still
+    /// queued (`UnitOwner::list_params`).
     fn drain_params(&mut self) {
         for _ in 0..MAX_EVENTS_PER_BLOCK {
             // `setParameter` may itself report a layout change: nothing is sent after that.
             if self.ctx.halted() {
                 return;
             }
-            let Ok(event) = self.params.pop() else { return };
+            let Ok(&event) = self.params.peek() else { return };
             let ParamEvent { id, value } = event;
             let value = value as f32;
             match self.set_parameter.filter(|_| (id as usize) < self.param_count && value.is_finite()) {
@@ -206,6 +208,7 @@ impl Vst2Unit {
                     self.faults.fetch_or(FAULT_PARAM, Relaxed);
                 }
             }
+            let _ = self.params.pop();
         }
     }
 

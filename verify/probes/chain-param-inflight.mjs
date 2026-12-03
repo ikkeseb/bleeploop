@@ -2,17 +2,21 @@
  * A plugin plate's parameter drawer (`PluginParamRows` in `src/ui/units/ChainLine.tsx`) while a set is in
  * flight, on the browser fake's chain (`src/platform/chain-fake.ts`): the probe gives the Fake Amp one
  * listed param (`params`), holds each `setParameter` before its value applies (`holdParam`, as a set the
- * plugin has not taken yet; the fake echoes no set, as a CLAP plugin need not) and reports a wholesale
- * change (`paramsChanged`, as a preset load).
+ * plugin has not taken yet; the fake echoes no set, as a CLAP plugin need not), or lets it settle and holds
+ * only its value (`holdParamApply`, as native answers once the set is queued for the next audio block), and
+ * reports a wholesale change (`paramsChanged`, as a preset load).
  *
  * Proves: (1) a relist begun while the player's set is in flight, which lists the value from before it,
- * leaves the slider on the player's value, then and once the set lands; (2) a value dragged while an
- * earlier one is in flight is still sent after Parameters closes (the unit stays seated), and a drawer
- * opened meanwhile shows it; (3) a unit removed meanwhile drops what still waits; (4) no console error
- * and no uncaught page error (`probe` fails on any).
+ * leaves the slider on the player's value, then and once the set lands; (2) a relist after the set
+ * settled and before a block applied it leaves the slider on that value, as the fake follows the native
+ * listing contract (`UnitOwner::list_params`), and a value the plugin then takes on its own shows; (3) a
+ * value dragged while an earlier one is in flight is still sent after Parameters closes (the unit stays
+ * seated), and a drawer opened meanwhile shows it; (4) a unit removed meanwhile drops what still waits;
+ * (5) no console error and no uncaught page error (`probe` fails on any).
  *
  * Each check is soft: a run reports every red one, then fails. Cannot see the native host's set or
- * listing (their real timing, `src-tauri/src/host/unit_owner.rs`), a plugin's echo or WebView2.
+ * listing (their real timing and the contract itself: `unit_owner.rs` `accepted_set_tests`), a plugin's
+ * echo or WebView2.
  * Run: pnpm probe chain-param-inflight
  */
 import assert from 'node:assert/strict';
@@ -33,7 +37,9 @@ async function check(name, fn) {
     // a red check leaves no set held and no popover open for the next one
     await current?.evaluate(() => {
       window.__lf.native.chain.holdParam = null;
+      window.__lf.native.chain.holdParamApply = null;
       window.__releaseParam?.();
+      window.__applyParam?.();
     });
     await current?.keyboard.press('Escape').catch(() => {});
     await current?.waitForTimeout(150);
@@ -68,6 +74,24 @@ await probe(async ({ open }) => {
       window.__lf.native.chain.holdParam = null;
       window.__releaseParam();
     });
+    await settle();
+  };
+  // the set settles at once and its value waits for the block that applies it (`holdParamApply`)
+  const holdApply = () =>
+    page.evaluate(() => {
+      window.__lf.native.chain.holdParamApply = new Promise((r) => (window.__applyParam = r));
+    });
+  const applyBlock = async () => {
+    await page.evaluate(() => {
+      window.__lf.native.chain.holdParamApply = null;
+      window.__applyParam();
+    });
+    await settle();
+  };
+  const relist = async (unit) => {
+    const before = await listings(unit);
+    await page.evaluate((u) => window.__lf.native.chain.paramsChanged(u), unit);
+    await page.waitForFunction(([u, n]) => window.__lf.native.chain.calls.filter((c) => c[0] === 'listParams' && c[1] === u).length > n, [unit, before]);
     await settle();
   };
 
@@ -115,6 +139,26 @@ await probe(async ({ open }) => {
     assert.equal(await listed(amp), 0.8, 'the set landed');
     assert.equal(during, 0.8, 'the relist that listed the old value left the slider on the player’s value');
     assert.equal(after, 0.8, 'the slider ends on the value the plugin holds');
+    await closeParams();
+  });
+
+  await check('a relist after the set settled, before a block applied it, keeps the slider on the player’s value', async () => {
+    await openParams();
+    await holdApply();
+    await drag(0.35);
+    const plugin = await listed(amp);
+    assert.equal((await sets(amp)).at(-1), 0.35, 'the set went out and settled');
+    await relist(amp);
+    const during = await value();
+    await applyBlock();
+    // the plugin moves it on its own (a preset), echoing nothing: the listing is the plugin's again
+    await page.evaluate((u) => (window.__lf.native.chain.params.get(u)[0].value = 0.1), amp);
+    await relist(amp);
+    const preset = await value();
+    console.log(`     the plugin held ${plugin} before its block; slider ${during} after the relist, ${preset} after the preset`);
+    assert.equal(plugin, 0.8, 'no block had applied the set');
+    assert.equal(during, 0.35, 'the relist left the slider on the accepted set');
+    assert.equal(preset, 0.1, 'once applied, a later preset value shows');
     await closeParams();
   });
 
