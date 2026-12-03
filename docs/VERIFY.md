@@ -499,6 +499,13 @@ without FUSE 2 and prints its version (`--version`, before Tauri starts). The sm
 click would, on a private graph and display with a temporary HOME. The first launch must log its
 startup and plugin scan. A second launch sharing its profile must exit successfully before startup,
 leaving the first launch running. The test then closes the first app.
+It clears `BLEEPLOOP_TEST_CHAIN`, so it tests the player who never opts in.
+
+The JACK chain runs in the AppImage with `BLEEPLOOP_TEST_CHAIN=1`. Without a page drive in a release build, its
+evidence is on disk: an empty profile's first chain launch writes `com.bleeploop.app/rig.json` (the release record;
+a debug build keeps `rig.dev.json`), and `rig.lock` is free after exit. A launch without the switch on that profile
+leaves `rig.json` byte-identical. The release log (`com.bleeploop.app/logs/bleeploop.log`) names neither mode: a clean
+rig open logs nothing.
 
 ```sh
 XVFB=/path/to/Xvfb sh verify/linux-app/appimage-smoke.sh \
