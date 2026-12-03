@@ -18,14 +18,11 @@ use lf_engine::{InputSend, UnitCx, UnitKind, UnitParam};
 type Unit = Box<dyn lf_engine::UnitProcessor>;
 type Params = Vec<(UnitParam, f64)>;
 
-#[cfg(windows)]
 use super::unit_host::{BuiltinFactory, Terms};
 
 /// The production [`BuiltinFactory`] (the module doc).
-#[cfg(windows)]
 pub(crate) struct Builtins;
 
-#[cfg(windows)]
 impl BuiltinFactory for Builtins {
     fn build(&self, kind: UnitKind, params: &Params, terms: Terms) -> Result<(Unit, Params), String> {
         build_builtin(kind, params, terms.rate)

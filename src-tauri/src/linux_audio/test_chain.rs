@@ -10,8 +10,7 @@ use std::sync::{atomic::Ordering::Acquire, mpsc, Arc};
 use std::time::Duration;
 use tauri::Manager;
 
-use super::chain::ChainRev;
-use super::chain_wire::{ChainState, PlateState, PluginRef, UnitSpec, UnitState, WireParams};
+use super::chain::{ChainRev, ChainState, PlateState, PluginRef, UnitSpec, UnitState, WireParams};
 use super::{builtins, lock, plugins, test_chain_enabled, App};
 use crate::host::engine_slot::{self, EngineSlotHandle, PluginFormat};
 use crate::host::PluginHostState;
@@ -69,8 +68,10 @@ pub(super) struct Rack {
 }
 
 impl Rack {
+    /// The rack as the feed sends it; the caller stamps the generation it drained.
     pub(super) fn snapshot(&self) -> ChainRev {
         ChainRev {
+            generation: 0,
             rev: self.rev,
             chains: self.chains.clone(),
         }
@@ -716,8 +717,11 @@ impl Owners {
     }
 }
 
-#[tauri::command]
-pub(crate) async fn chain_add(
+// Each command keeps its IPC name under a Rust name of its own: a `pub` command's hidden macros are
+// exported at the crate root, where the shared `engine_io/chain_cmds.rs` (included, dormant) defines
+// the same three names.
+#[tauri::command(rename = "chain_add")]
+pub(crate) async fn jack_chain_add(
     slot: usize,
     unit: UnitId,
     spec: UnitSpec,
@@ -757,13 +761,13 @@ pub(crate) async fn chain_add(
     .await
 }
 
-#[tauri::command]
-pub(crate) async fn chain_remove(unit: UnitId, frontend_epoch: u32, app: tauri::AppHandle) -> Result<(), String> {
+#[tauri::command(rename = "chain_remove")]
+pub(crate) async fn jack_chain_remove(unit: UnitId, frontend_epoch: u32, app: tauri::AppHandle) -> Result<(), String> {
     edit(app, frontend_epoch, unit, |_| Ok(Edit::Remove)).await.map(drop)
 }
 
-#[tauri::command]
-pub(crate) async fn chain_move(
+#[tauri::command(rename = "chain_move")]
+pub(crate) async fn jack_chain_move(
     unit: UnitId,
     to: usize,
     frontend_epoch: u32,

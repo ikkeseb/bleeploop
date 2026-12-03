@@ -13,7 +13,7 @@ use super::super::engine_slot::{
     own, restore_tone, serve, slot_terms, Editor, EngineSlotEvent, EventSink, Loaded, OwnedPlugin, OwnerCtx, Reported,
     Restore, Setup, FAULT_PROCESS, FAULT_START,
 };
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 use super::super::unit_owner::{serve_unit, UnitCtx};
 use super::super::super::tone;
 use super::*;
@@ -407,7 +407,7 @@ pub(in super::super) fn run(ctx: OwnerCtx, path: String, id: &str) -> Result<(),
 }
 
 /// The chain-unit production owner: load the bundle at `path`.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(in super::super) fn run_unit(ctx: UnitCtx, path: String, id: &str) -> Result<(), String> {
     run_unit_with(ctx, id, move || open_bundle(path))
 }
@@ -530,7 +530,7 @@ pub(super) fn run_with(
 }
 
 /// The chain-unit VST3 owner (`unit_owner::serve_unit`). `open` yields the module and factory.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) fn run_unit_with(
     ctx: UnitCtx,
     id: &str,

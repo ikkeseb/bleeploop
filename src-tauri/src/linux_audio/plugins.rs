@@ -11,8 +11,8 @@
 //! the engine services the ports at each block start; while none does, the host services them at once
 //! on the idle engine. A load waits for a device: the unit is activated at the engine's rate.
 //!
-//! Lock order (`mod.rs`): `run` → `settings` → `ports` → `ends`; `SlotHost` never holds `ports` while it
-//! takes `run`.
+//! Lock order (`mod.rs`): `run` → `settings` → `legacy_ports` → `ends`; `SlotHost` never holds
+//! `legacy_ports` while it takes `run`.
 
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering::{Acquire, Relaxed};
@@ -26,14 +26,6 @@ use super::{lock, Core, EngineHost};
 use crate::host::engine_slot::{self, EngineSlotEvent, EngineSlotHandle, EventSink, PluginFormat};
 use crate::host::tone::{ToneBinding, ToneHandoff, ToneIdentity, ToneKey, ToneStore};
 use crate::host::{ParamDesc, PluginDescriptor, PluginHostState, PluginInfo, ToneImport};
-
-/// The engine terms a unit is activated at (`engine_io::unit_host::Terms` on Windows).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Terms {
-    pub generation: u64,
-    pub rate: u32,
-    pub max_block: usize,
-}
 
 type Unit = Box<dyn UnitProcessor>;
 
@@ -152,7 +144,7 @@ impl SlotPorts {
 /// The ports' lock: taken before `Core::ends` wherever both are held (a rebuild publishes the new
 /// rate and the new ports under it), after `Core::run`.
 pub(super) fn ports(core: &Core) -> MutexGuard<'_, SlotPorts> {
-    lock(&core.ports)
+    lock(&core.legacy_ports)
 }
 
 /// A new engine replaces `old` (another sample rate, or a fault): its units go back to their owners,
@@ -218,25 +210,10 @@ impl SlotHost {
         MAX_BLOCK
     }
 
-    /// While no device runs, apply the ports' messages on the idle engine at once. An engine that
-    /// panics there is faulted as a callback's would be: its units go back to their owners.
+    /// While no device runs, apply the ports' messages on the idle engine at once
+    /// (`Core::service_slots_if_idle`).
     fn service_if_idle(&self) {
-        let mut run = lock(&self.core.run);
-        if run.device.is_some() {
-            return;
-        }
-        let Some(engine) = run.idle.as_mut() else { return };
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.service_slots_idle())).is_ok() {
-            return;
-        }
-        log::error!("[plugin_host] the idle engine panicked while it serviced its slots");
-        let engine = run.idle.take();
-        run.events.push(super::DeviceEvent::EngineFaulted);
-        run.frame = 0;
-        let mut ports = ports(&self.core);
-        *lock(&self.core.ends) = None;
-        self.core.engine_gen.fetch_add(1, std::sync::atomic::Ordering::Release);
-        ports.replace(engine, None);
+        self.core.service_slots_if_idle();
     }
 
     fn placement(&self, ports: &mut SlotPorts, _unit: &dyn UnitProcessor) -> Result<(UnitId, usize, bool), String> {

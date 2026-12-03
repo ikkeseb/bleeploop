@@ -13,15 +13,15 @@ mod audio_output;
 mod engine_io;
 #[cfg(target_os = "linux")]
 mod linux_audio;
-// The shared plugin owners (`host/engine_slot.rs`, `clap_engine.rs`, `vst3_engine.rs`) reach a slot's
-// engine handshake as `crate::engine_io::SlotHost` and its terms as `engine_io::unit_host::Terms`: on
-// Linux those are the JACK host's (`linux_audio/plugins.rs`).
+// The shared plugin owners (`host/engine_slot.rs`, `clap_engine.rs`, `vst3_engine.rs`, `unit_owner.rs`)
+// reach a slot's engine handshake as `crate::engine_io::SlotHost` and the chain host as
+// `engine_io::{unit_host, chain, chain_cmds}`: on Linux the JACK host's slot (`linux_audio/plugins.rs`)
+// and the shared chain modules as `linux_audio` includes them.
 #[cfg(target_os = "linux")]
 mod engine_io {
     pub(crate) use crate::linux_audio::plugins::SlotHost;
-    pub(crate) mod unit_host {
-        pub(crate) use crate::linux_audio::plugins::Terms;
-    }
+    #[allow(unused_imports)]
+    pub(crate) use crate::linux_audio::{chain, chain_cmds, unit_host};
 }
 // DEV: the loopback chirp analysis the spike and the engine probe share.
 #[cfg(all(windows, debug_assertions))]
@@ -477,11 +477,11 @@ pub fn run() {
             engine_io::mode::engine_load_session,
             // The DEV ChainHost uses lf.chainNative on Windows and BLEEPLOOP_TEST_CHAIN=1 on JACK.
             #[cfg(all(target_os = "linux", debug_assertions))]
-            linux_audio::test_chain::chain_add,
+            linux_audio::test_chain::jack_chain_add,
             #[cfg(all(target_os = "linux", debug_assertions))]
-            linux_audio::test_chain::chain_remove,
+            linux_audio::test_chain::jack_chain_remove,
             #[cfg(all(target_os = "linux", debug_assertions))]
-            linux_audio::test_chain::chain_move,
+            linux_audio::test_chain::jack_chain_move,
             #[cfg(all(windows, debug_assertions))]
             engine_io::chain_cmds::chain_add,
             #[cfg(all(windows, debug_assertions))]

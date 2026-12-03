@@ -1178,7 +1178,14 @@ pub(crate) fn load_unit(
             })
         })),
         PluginFormat::Vst3 => spawn(Box::new(move |ctx| super::vst3_host::engine::run_unit(ctx, path, &id))),
+        #[cfg(windows)]
         PluginFormat::Vst2 => spawn(Box::new(move |ctx| super::vst2_engine::run_unit(ctx, path, &id))),
+        // Linux hosts no VST2 (`host/mod.rs`): refused before any of the plugin's code, as an unloadable
+        // binary is.
+        #[cfg(not(windows))]
+        PluginFormat::Vst2 => spawn(Box::new(move |ctx| {
+            refuse_unloaded(ctx, FailClass::Host(Retry::Launch), "VST2 plugins are not hosted on Linux".to_string())
+        })),
     }
 }
 
@@ -1712,7 +1719,8 @@ pub(crate) mod test_support {
     }
 }
 
-#[cfg(test)]
+// The tests run on the Windows device fake (`engine_io::test_rig`).
+#[cfg(all(test, windows))]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;

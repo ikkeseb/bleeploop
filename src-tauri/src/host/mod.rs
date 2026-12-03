@@ -22,8 +22,8 @@
 //! `vst2.rs` (the VST2 binary interface, module loader and host callback) and `pe.rs` (which `.dll` is a VST2 plugin, read
 //! from its headers).
 
-// Linux builds the Windows host's CLAP and VST3 half without VST2 or chains: the items only those reach
-// are dead there, and the Windows build keeps linting them.
+// Linux builds the Windows host's CLAP and VST3 half without VST2: the items only it reaches are dead
+// there, and the Windows build keeps linting them.
 #![cfg_attr(target_os = "linux", allow(dead_code, unused_imports))]
 
 // The CLAP and VST3 hosts run on Windows and Linux (clack and the `vst3` crate are portable); VST2,
@@ -67,7 +67,7 @@ pub(crate) use scan::scan_paths;
 #[cfg(any(windows, target_os = "linux"))]
 #[allow(unused_imports)] // the native engine's plugin slots (the `plugin_*` commands)
 pub(crate) use clap::engine_slot;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[allow(unused_imports)] // chain unit owners (E2 P4)
 pub(crate) use clap::unit_owner;
 

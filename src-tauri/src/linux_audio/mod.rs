@@ -2,12 +2,23 @@
 //! between devices of the same sample rate, so closing or changing a route preserves the loops.
 //! Session bytes, feed frames, note ownership and persisted engine settings share the Windows code.
 
-#[cfg(debug_assertions)]
 #[path = "../engine_io/builtins.rs"]
 mod builtins;
-#[cfg(debug_assertions)]
-#[path = "../engine_io/chain_wire.rs"]
-mod chain_wire;
+// The Windows app's chain host (its model, install table, command gate, unit owners and `chain_*`
+// commands), included like the files below: each resolves `super::Core` and `super::EngineHost` to this
+// host's, which carries the members they read. Dormant: nothing on JACK calls it yet (`Core::ports`
+// stay `None`, and the test chain runs on `test_chain::Rack`).
+#[allow(dead_code)]
+#[path = "../engine_io/chain.rs"]
+pub(crate) mod chain;
+#[allow(dead_code)]
+#[path = "../engine_io/chain_cmds.rs"]
+pub(crate) mod chain_cmds;
+#[allow(dead_code)]
+#[path = "chain_mode.rs"]
+mod mode;
+#[path = "../engine_io/unit_host.rs"]
+pub(crate) mod unit_host;
 #[cfg(debug_assertions)]
 pub(crate) mod test_chain;
 mod device;
@@ -40,15 +51,15 @@ mod wire;
 
 use lf_engine::{scope::ScopeBin, tuner::TunerFrame};
 use lf_engine::{
-    Command, Engine, EngineConfig, EngineHandle, Event, LaneState, TimedCommand, UnitMeter,
+    Command, Engine, EngineConfig, EngineHandle, Event, LaneState, SlotPort, TimedCommand, UnitMeter,
     SLOT_COUNT, TRACK_COUNT,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{
-    AtomicBool, AtomicI64, AtomicU64,
+    AtomicBool, AtomicI64, AtomicU32, AtomicU64,
     Ordering::{Acquire, Relaxed, Release},
 };
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LockResult, Mutex, MutexGuard};
 use tauri::Manager;
 
 use device::{Device, DeviceRequest, DeviceStatus, Prepared};
@@ -119,17 +130,16 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 #[derive(Clone, Default)]
-struct EngineHost {
+pub(crate) struct EngineHost {
     core: Arc<Core>,
 }
 
 // Only open, close, fault teardown and channel changes take device_op. The controls and feed
 // keep reading the previous device while a silent candidate negotiates with JACK. Lock order
-// in a transition is device_op → session_busy (only across a rate change) → run → settings → ports
-// (`plugins::ports`) → ends.
+// in a transition is device_op → session_busy (only across a rate change) → run → settings →
+// legacy_ports (`plugins::ports`) → ends.
 // No audio callback takes these locks.
-#[derive(Default)]
-struct Core {
+pub(crate) struct Core {
     device_op: Mutex<()>,
     exiting: AtomicBool,
     run: Mutex<Run>,
@@ -141,13 +151,95 @@ struct Core {
     tuner_fence: AtomicI64,
     tuner_breaks: AtomicU64,
     chains: Arc<[chain::ChainState; SLOT_COUNT]>,
-    /// The engine's slot ports and the plugin units seated through them (`plugins.rs`).
-    ports: Mutex<plugins::SlotPorts>,
+    /// The legacy slots' engine ports and the plugin units seated through them (`plugins.rs`).
+    legacy_ports: Mutex<plugins::SlotPorts>,
+    // The shared chain host's members, under the names `unit_host.rs` reads (`engine_io::Core` documents
+    // each). A port has one producer, so a run gives the engine's ports to this table or to
+    // `legacy_ports`, never both: these stay `None` until the test chain profile hands them its engine.
+    ports: [Mutex<Option<SlotPort>>; SLOT_COUNT],
+    state: Mutex<unit_host::HostState>,
+    stash: Mutex<chain::Stash>,
+    /// The engine's terms for the chain units, published with every port held (0 before an engine).
+    rate: AtomicU32,
+    max_block: AtomicU32,
+    closing: AtomicBool,
+    chain_protocol_errors: AtomicU64,
+    gate_dropped: AtomicU64,
+    counters: Counters,
+}
+
+impl Default for Core {
+    fn default() -> Core {
+        Core {
+            device_op: Mutex::default(),
+            exiting: AtomicBool::default(),
+            run: Mutex::default(),
+            settings: Mutex::default(),
+            ends: Mutex::default(),
+            session_busy: Mutex::default(),
+            master_render: Mutex::default(),
+            engine_gen: AtomicU64::default(),
+            tuner_fence: AtomicI64::default(),
+            tuner_breaks: AtomicU64::default(),
+            chains: Arc::default(),
+            legacy_ports: Mutex::default(),
+            ports: Default::default(),
+            state: Mutex::new(unit_host::HostState::new()),
+            stash: Mutex::new(chain::Stash::new()),
+            rate: AtomicU32::default(),
+            max_block: AtomicU32::default(),
+            closing: AtomicBool::default(),
+            chain_protocol_errors: AtomicU64::default(),
+            gate_dropped: AtomicU64::default(),
+            counters: Counters::default(),
+        }
+    }
+}
+
+/// The two of the Windows device counters (`engine_io::IoCounters`) the chain host bumps.
+#[derive(Default)]
+struct Counters {
+    commands_full: AtomicU64,
+    panics: AtomicU64,
+}
+
+/// Who takes `settings` or `ends` (`engine_io::LockSite`): the names the shared chain host passes. JACK
+/// times no lock wait, so every site locks alike.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum LockSite {
+    Settings,
+    Ends,
+}
+
+/// Take `mutex` for `site`, as `engine_io::lock_at` does in a release build.
+fn lock_at<T>(mutex: &Mutex<T>, _site: LockSite) -> LockResult<MutexGuard<'_, T>> {
+    mutex.lock()
 }
 
 impl Core {
     fn rate(&self) -> Option<u32> {
         lock(&self.ends).as_ref().map(|e| e.rate)
+    }
+
+    /// While no device runs, apply the ports' messages on the idle engine at once. An engine that
+    /// panics there is faulted as a callback's would be: its units go back to their owners.
+    fn service_slots_if_idle(&self) {
+        let mut run = lock(&self.run);
+        if run.device.is_some() {
+            return;
+        }
+        let Some(engine) = run.idle.as_mut() else { return };
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.service_slots_idle())).is_ok() {
+            return;
+        }
+        log::error!("[plugin_host] the idle engine panicked while it serviced its slots");
+        let engine = run.idle.take();
+        run.events.push(DeviceEvent::EngineFaulted);
+        run.frame = 0;
+        let mut ports = plugins::ports(self);
+        *lock(&self.ends) = None;
+        self.engine_gen.fetch_add(1, Release);
+        ports.replace(engine, None);
     }
 }
 
@@ -197,25 +289,7 @@ pub(crate) fn test_chain_enabled() -> bool {
     { false }
 }
 
-mod chain {
-    use super::*;
-    #[cfg(debug_assertions)]
-    pub use super::chain_wire::ChainState;
-    #[cfg(not(debug_assertions))]
-    #[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct ChainState {
-        units: [(); 0],
-        latency: i64,
-        held: bool,
-    }
-
-    pub struct ChainRev {
-        pub rev: u64,
-        pub chains: Arc<[ChainState; SLOT_COUNT]>,
-    }
-}
-
-fn engine_ends(handle: EngineHandle, rate: u32) -> (Ends, [lf_engine::SlotPort; SLOT_COUNT]) {
+fn engine_ends(handle: EngineHandle, rate: u32) -> (Ends, [SlotPort; SLOT_COUNT]) {
     let ends = Ends {
         commands: handle.commands,
         pushed: 0,
@@ -509,7 +583,6 @@ impl EngineHost {
     fn take_device_events(&self) -> Vec<DeviceEvent> {
         std::mem::take(&mut lock(&self.core.run).events)
     }
-    fn chain_told(&self, _rev: u64, _seq: u64) {}
     fn take_meter(&self) -> ([[f32; 2]; SLOT_COUNT], [bool; SLOT_COUNT]) {
         lock(&self.core.run)
             .device
@@ -553,6 +626,7 @@ impl EngineHost {
             rate: 0,
             scope_bin: 0,
             chains: chain::ChainRev {
+                generation: gen,
                 rev: 0,
                 chains: self.core.chains.clone(),
             },
@@ -619,7 +693,7 @@ impl EngineHost {
             }
             ports.reap();
             if let Some(rack) = &ports.rack {
-                batch.chains = rack.snapshot();
+                batch.chains = chain::ChainRev { generation: gen, ..rack.snapshot() };
             }
         }
         batch

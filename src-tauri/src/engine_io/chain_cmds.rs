@@ -37,7 +37,8 @@ use crate::host::tone::{Tone, ToneBinding, ToneKey, ToneStore, ToneTokens};
 use crate::host::unit_owner::{self, Answer, ExitLatch, FailClass, LoadFail, UnitOwner};
 use crate::host::{ParamDesc, PluginHostState};
 
-#[cfg(test)]
+// The tests run on the Windows device fake (`engine_io::test_rig`).
+#[cfg(all(test, windows))]
 #[path = "chain_cmds_tests.rs"]
 pub(crate) mod tests;
 
@@ -2712,7 +2713,12 @@ pub async fn chain_add(
 ) -> Result<Added, String> {
     blocking(app, "chain_add", move |app, state| {
         let host = app.host()?;
+        // The main window's handle (a floating CLAP editor's transient parent); Linux passes none, as its
+        // slot path does (`linux_audio/plugins.rs`).
+        #[cfg(windows)]
         let parent = window.hwnd().map(|h| h.0 as usize).unwrap_or(0);
+        #[cfg(not(windows))]
+        let parent = 0;
         let sink = window_sink(window, unit);
         let open = |format: PluginFormat, plugin: &PluginRef, unit_host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
             unit_owner::load_unit(format, plugin.path.clone(), plugin.id.clone(), unit_host, parent, sink, tone)
@@ -2776,7 +2782,12 @@ pub async fn chain_reload(
 ) -> Result<Reloaded, String> {
     blocking(app, "chain_reload", move |app, state| {
         let host = app.host()?;
+        // The main window's handle (a floating CLAP editor's transient parent); Linux passes none, as its
+        // slot path does (`linux_audio/plugins.rs`).
+        #[cfg(windows)]
         let parent = window.hwnd().map(|h| h.0 as usize).unwrap_or(0);
+        #[cfg(not(windows))]
+        let parent = 0;
         let sink = window_sink(window, unit);
         let open = |format: PluginFormat, plugin: &PluginRef, unit_host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
             unit_owner::load_unit(format, plugin.path.clone(), plugin.id.clone(), unit_host, parent, sink, tone)

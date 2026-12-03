@@ -1003,8 +1003,8 @@ mod vst3_host;
 // engine's callback, each with its own owner thread (`engine_io/plugins.rs` routes to them).
 #[path = "engine_slot.rs"]
 pub(crate) mod engine_slot;
-// Chain units and VST2 are Windows-only: Linux hosts a slot's one plugin (`linux_audio/plugins.rs`).
-#[cfg(windows)]
+// Chain units run on Windows and Linux; VST2 is Windows-only.
+#[cfg(any(windows, target_os = "linux"))]
 #[path = "unit_owner.rs"]
 pub(crate) mod unit_owner;
 #[path = "clap_engine.rs"]
