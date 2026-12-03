@@ -221,6 +221,7 @@ struct Signals {
     rate: AtomicU32,
     prepared_rate: AtomicU32,
     rate_period: AtomicU64,
+    rate_changes: AtomicU64,
     block: AtomicU32,
     xrun: AtomicBool,
     xruns: AtomicU64,
@@ -234,6 +235,13 @@ struct Signals {
     stamp_frame: AtomicI64,
     stamp_us: AtomicU64,
 }
+/// Readiness's view of provisional rate changes: the period count at linking, and the change count
+/// its last period check was made under.
+#[derive(Clone, Copy)]
+struct RateWatch {
+    linked: u64,
+    seen: u64,
+}
 impl Signals {
     fn picks(&self, picks: [InputPick; SLOT_COUNT]) {
         let [a, b] = picks.map(InputPick::sides);
@@ -244,6 +252,35 @@ impl Signals {
     }
     fn fail(&self, code: u8) {
         let _ = self.fault.compare_exchange(0, code, Release, Relaxed);
+    }
+    fn rate_watch(&self, linked: u64) -> RateWatch {
+        RateWatch {
+            linked,
+            seen: self.rate_changes.load(SeqCst),
+        }
+    }
+    /// Three periods since the later of linking and the last rate change. The change count is read
+    /// before `rate_period`, which changed_rate stores before it counts, so the base is never older
+    /// than the change recorded in `seen`.
+    fn rate_settled(&self, watch: &Cell<RateWatch>) -> bool {
+        let seen = self.rate_changes.load(SeqCst);
+        let linked = watch.get().linked;
+        watch.set(RateWatch { linked, seen });
+        let base = linked.max(self.rate_period.load(Acquire));
+        self.block.load(Acquire) > 0 && self.periods.load(Acquire).wrapping_sub(base) >= 3
+    }
+    /// Pins the rate the settled periods ran at, or `None` when a change landed after the last
+    /// period check: the caller then waits three periods at the new rate. Pairs with changed_rate,
+    /// which counts a change before it publishes the rate and reads `prepared_rate` after: a change
+    /// either shows in the count read here, or finds the pin and faults the device.
+    fn pin_rate(&self, watch: &Cell<RateWatch>) -> Option<u32> {
+        let rate = self.rate.load(SeqCst);
+        self.prepared_rate.store(rate, SeqCst);
+        if self.rate_changes.load(SeqCst) != watch.get().seen {
+            self.prepared_rate.store(0, SeqCst);
+            return None;
+        }
+        Some(rate)
     }
     fn failure(&self) -> Option<&'static str> {
         match self.fault.load(Acquire) {
@@ -390,6 +427,7 @@ impl Prepared {
             rate: unsafe { jack::jack_get_sample_rate(raw) }.into(),
             prepared_rate: 0.into(),
             rate_period: 0.into(),
+            rate_changes: 0.into(),
             block: 0.into(),
             xrun: false.into(),
             xruns: 0.into(),
@@ -457,29 +495,24 @@ impl Prepared {
         // A newly activated PipeWire client can render silence at the provisional rate before
         // its links join the driver at the graph rate. Wait until links connect, then require
         // three callback periods after the later of link connection and the last provisional rate
-        // change before pinning the graph rate.
+        // change before pinning the graph rate; a change landing between that count and the pin
+        // starts the wait again.
         wait_ready(
             &run,
             || run.routes_connected(),
             "JACK did not connect the requested audio routes",
         )?;
-        let linked = run.signals.periods.load(Acquire);
-        wait_ready(
-            &run,
-            || {
-                let base = linked.max(run.signals.rate_period.load(Acquire));
-                run.routes_connected()
-                    && run.signals.block.load(Acquire) > 0
-                    && run.signals.periods.load(Acquire).wrapping_sub(base) >= 3
-            },
-            "JACK did not start the requested audio routes",
-        )?;
-        let rate = run.signals.rate.load(SeqCst);
-        // Pair with changed_rate: a change across this handoff is seen here or by the callback.
-        run.signals.prepared_rate.store(rate, SeqCst);
-        if run.signals.rate.load(SeqCst) != rate {
-            return Err("The JACK sample rate changed; reopen the device".into());
-        }
+        let watch = Cell::new(run.signals.rate_watch(run.signals.periods.load(Acquire)));
+        let rate = loop {
+            wait_ready(
+                &run,
+                || run.routes_connected() && run.signals.rate_settled(&watch),
+                "JACK did not start the requested audio routes",
+            )?;
+            if let Some(rate) = run.signals.pin_rate(&watch) {
+                break rate;
+            }
+        };
         if !(8000..=192000).contains(&rate) {
             return Err(format!("Unsupported JACK sample rate: {rate} Hz"));
         }
@@ -716,12 +749,16 @@ extern "C" fn changed_graph(_: u32, _: u32, _: c_int, arg: *mut c_void) {
 }
 extern "C" fn changed_rate(rate: u32, arg: *mut c_void) -> c_int {
     let s = unsafe { &*arg.cast::<Signals>() };
-    let old = s.rate.swap(rate, SeqCst);
+    // This callback alone writes `rate`. Record the period, then count the change, then publish
+    // the rate: readiness that reads the new rate also reads the count (see Signals::pin_rate).
+    if s.rate.load(SeqCst) != rate {
+        s.rate_period.store(s.periods.load(Acquire), SeqCst);
+        s.rate_changes.fetch_add(1, SeqCst);
+    }
+    s.rate.store(rate, SeqCst);
     let prepared = s.prepared_rate.load(SeqCst);
     if prepared != 0 && prepared != rate {
         s.fail(2);
-    } else if prepared == 0 && old != rate {
-        s.rate_period.store(s.periods.load(Acquire), Release);
     }
     0
 }
@@ -940,4 +977,86 @@ extern "C" fn process(frames: u32, arg: *mut c_void) -> c_int {
     cb.capture_last_period = activity.routed;
     *next_frame = frame + n as i64;
     0
+}
+
+/// Readiness against a provisional rate change, stepped by hand: the JACK rate notification can land
+/// between readiness counting its three periods and pinning the rate.
+#[cfg(test)]
+mod rate_test {
+    use super::*;
+
+    fn signals(rate: u32) -> Signals {
+        Signals {
+            input: Vec::new(),
+            output: Vec::new(),
+            picks: 0.into(),
+            peak: Default::default(),
+            capture_latency: 0.into(),
+            playback_latency: 0.into(),
+            rate: rate.into(),
+            prepared_rate: 0.into(),
+            rate_period: 0.into(),
+            rate_changes: 0.into(),
+            block: 256.into(),
+            xrun: false.into(),
+            xruns: 0.into(),
+            missing_frames: 0.into(),
+            fault: 0.into(),
+            graph_changed: false.into(),
+            epoch: Instant::now(),
+            periods: 0.into(),
+            latency_dirty: false.into(),
+            stamp_seq: 0.into(),
+            stamp_frame: 0.into(),
+            stamp_us: 0.into(),
+        }
+    }
+    fn notify_rate(s: &Signals, rate: u32) {
+        changed_rate(rate, std::ptr::from_ref(s).cast_mut().cast());
+    }
+    fn run_periods(s: &Signals, n: u64) {
+        s.periods.fetch_add(n, Release);
+    }
+
+    #[test]
+    fn a_rate_change_between_readiness_and_the_pin_restarts_the_wait() {
+        let s = signals(44_100);
+        run_periods(&s, 2);
+        let watch = Cell::new(s.rate_watch(s.periods.load(Acquire)));
+        run_periods(&s, 3);
+        assert!(
+            s.rate_settled(&watch),
+            "three periods after linking are ready"
+        );
+        // The provisional rate is replaced after readiness counted its periods, before the pin.
+        notify_rate(&s, 48_000);
+        assert_eq!(
+            s.pin_rate(&watch),
+            None,
+            "the pin took the new rate with no period run at it"
+        );
+        assert!(!s.rate_settled(&watch));
+        run_periods(&s, 2);
+        assert!(!s.rate_settled(&watch));
+        run_periods(&s, 1);
+        assert!(s.rate_settled(&watch));
+        assert_eq!(s.pin_rate(&watch), Some(48_000));
+        assert_eq!(s.failure(), None);
+        // Once pinned, any change is a fault for the running device.
+        notify_rate(&s, 44_100);
+        assert!(s.failure().is_some());
+    }
+
+    #[test]
+    fn a_change_before_readiness_counts_from_the_change() {
+        let s = signals(44_100);
+        let watch = Cell::new(s.rate_watch(0));
+        run_periods(&s, 2);
+        notify_rate(&s, 48_000);
+        run_periods(&s, 2);
+        assert!(!s.rate_settled(&watch));
+        run_periods(&s, 1);
+        assert!(s.rate_settled(&watch));
+        assert_eq!(s.pin_rate(&watch), Some(48_000));
+    }
 }
