@@ -14,7 +14,8 @@
 // session.json's size and each stem's header before a sample is decoded, which v3 files the build before
 // v3 refuses as too large rather than as newer, the v3 rig's plugin-unit tones read back by unit in archive
 // order (a unit without `state` none, an unknown kind skipped and reported, a malformed rig, a missing,
-// oversize or shared entry refused: section O), every malformed shape throws descriptively, and
+// oversize or shared entry refused: section O; a loading unit's empty name, a v1/v2 file's rig ignored, a
+// slot past MAX_UNITS, a `plugins` mirror that disagrees with the rig: section P), every malformed shape throws descriptively, and
 // volume clamp + legacy muted/state values normalize (a missing dubFeedback reads as 1, a missing pan as
 // the centre), while invalid shapes reject. This is what SESSION IMPORT relies on to never hand looper.loadSession a payload that
 // could corrupt the master grid.
@@ -23,6 +24,7 @@ import { validateSession as validateWith, validateSessionPlugins, validateSessio
 import { prepareStemArchive, snapshotBars } from '../../src/session/stem-archive.ts';
 import { MAX_ARCHIVE_ENTRIES, MAX_SESSION_JSON_BYTES, MAX_TONE_BYTES, MAX_UNITS, maxImportArchiveBytes } from '../../src/session/archive-limits.ts';
 import { readSessionArchive } from '../../src/session/archive-read.ts';
+import { prepareRigArchive } from '../../src/session/rig-archive.ts';
 import { parseZip } from '../../src/session/unzip.ts';
 import { makeZip } from '../../src/session/zip.ts';
 import { decodeWav, encodeWav, readWavHeader } from '../../src/session/wav.ts';
@@ -876,12 +878,84 @@ function smallArchive({ edit = (s) => s, stems = null, pad = 0, rate = 48000, ex
   rigThrows('a unit kind missing throws', (r) => (delete r.slots[0].units[0].kind, r), 'kind missing');
   rigThrows('a plugin unit without plugin throws', (r) => (delete r.slots[0].units[1].plugin, r), 'plugin is not an object');
   rigThrows('a plugin format other than clap/vst3/vst2 throws', (r) => (r.slots[0].units[1].plugin = { ...AMP, format: 'au' }, r), '"clap", "vst3" or "vst2"');
-  for (const key of ['path', 'id', 'name']) {
+  for (const key of ['path', 'id']) {
     rigThrows(`a plugin ${key} empty throws`, (r) => (r.slots[0].units[1].plugin = { ...AMP, [key]: '' }, r), `plugin.${key} missing`);
   }
+  rigThrows('a plugin name that is not a string throws', (r) => (r.slots[0].units[1].plugin = { ...AMP, name: 7 }, r), 'plugin.name must be a string');
   rigThrows('a plugin without state that is malformed still throws', (r) => (r.slots[1].units[1].plugin = { ...SYN, id: 5 }, r), 'plugin.id missing');
   rigThrows('an empty state throws', (r) => (r.slots[0].units[1].state = '', r), 'state must be a non-empty string');
   rigThrows('a state that is not a string throws', (r) => (r.slots[0].units[1].state = 7, r), 'state must be a non-empty string');
+}
+
+// ---- P. the reader against what an export can write: a unit taken while it loads names no plugin yet
+// (the name falls back to the path's file name); only a v3 file's rig is read; a slot holds at most
+// MAX_UNITS units; with unit tones, each `plugins` mirror entry names a toned unit of its plugin in its slot ----
+{
+  const AMP = { format: 'vst3', path: 'C:\\VST3\\Amp.vst3', id: 'amp' };
+  const SYN = { format: 'clap', path: '/usr/lib/clap/Syn.clap', id: 'syn' };
+  /** A unit as the feed reports it (`UnitState`). */
+  const live = (id, ref, name, extra = {}) => ({ id, kind: 'plugin', plugin: { ...ref }, source: false, name, latency: 0, state: 'seated', ...extra });
+  const text = (s) => new TextEncoder().encode(s);
+  /** The real writer's rig, entries and mirror for slots `a` and `b`, read back by the real reader. */
+  const written = (a, b, tones) => prepareRigArchive('lf', [{ input: null, volume: 1, units: a }, { input: null, volume: 1, units: b }], tones);
+  const readWritten = (out, edit = (s) => s) => readSessionArchive(smallArchive({ extra: out.entries, edit: (s) => edit({ ...s, rig: out.rig, ...(out.plugins.length ? { plugins: out.plugins } : {}) }) }).zip, 48000, TIME_SIGNATURES);
+
+  // 1. A unit still loading carries the chain's empty name; the export writes it (without a tone).
+  const loading = written([live(4, AMP, 'Amp'), live(5, AMP, '', { state: 'loading' })], [live(6, SYN, '', { state: 'loading' })], new Map([[4, text('amp 4')]]));
+  ok('P.the writer writes a loading unit\'s empty name', loading.rig.slots[0].units[1].plugin.name === '' && loading.rig.slots[1].units[0].plugin.name === '', JSON.stringify(loading.rig.slots[0].units[1]));
+  let back = null;
+  try {
+    back = readWritten(loading);
+  } catch (e) {
+    back = e instanceof Error ? e.message : String(e);
+  }
+  ok('P.the reader takes an export taken while a plugin loads', typeof back === 'object' && back.unitTones.length === 1 && back.unitTones[0].unit === 4 && back.payload.tracks.length === 2, typeof back === 'string' ? back : '');
+  /** `validateSessionRig` of `rig`, a refusal read as no tones (its message in `error`). */
+  const rigOf = (rig) => {
+    try {
+      return validateSessionRig({ rig });
+    } catch (e) {
+      return { tones: [], skipped: [], error: e instanceof Error ? e.message : String(e) };
+    }
+  };
+  const nameless = (name) => rigOf({ slots: [{ slot: 'A', units: [{ id: 2, kind: 'plugin', bypass: false, state: 'lf-unit-2.tone', plugin: { ...SYN, ...(name === undefined ? {} : { name }) } }] }] });
+  ok('P.a toned unit with an empty name reads, named by its file', nameless('').tones[0]?.name === 'Syn', JSON.stringify(nameless('')));
+  ok('P.a missing name reads the same', nameless(undefined).tones[0]?.name === 'Syn');
+  ok('P.a Windows path\'s file name too', rigOf({ slots: [{ slot: 'B', units: [{ id: 2, kind: 'plugin', state: 'x.tone', plugin: { ...AMP, name: '' } }] }] }).tones[0]?.name === 'Amp');
+  ok('P.a name given is kept', nameless('Synth One').tones[0]?.name === 'Synth One');
+
+  // 2. A v1/v2 file's `rig` is not read, whatever its shape.
+  const v2 = (rig) => (s) => ({ ...s, formatVersion: 2, tracks: s.tracks.map((t) => ({ ...t, channels: 1 })), rig });
+  const monoStems = (k, t) => encodeWav([t.pcm[0]], 48000);
+  let v2null = null;
+  try {
+    v2null = readSessionArchive(smallArchive({ stems: monoStems, edit: v2(null) }).zip, 48000, TIME_SIGNATURES);
+  } catch (e) {
+    v2null = e instanceof Error ? e.message : String(e);
+  }
+  ok('P.a v2 file with rig: null imports as v2 did', typeof v2null === 'object' && v2null.unitTones.length === 0 && v2null.payload.tracks.length === 2, typeof v2null === 'string' ? v2null : '');
+  const shaped = written([live(4, AMP, 'Amp')], [], new Map([[4, text('amp 4')]]));
+  const v2rig = readSessionArchive(smallArchive({ stems: monoStems, extra: shaped.entries, edit: v2(shaped.rig) }).zip, 48000, TIME_SIGNATURES);
+  ok('P.a v2 file with a well-shaped rig: no unit tones', v2rig.unitTones.length === 0 && v2rig.skippedKinds.length === 0 && v2rig.payload.tracks.length === 2);
+
+  // 3. At most MAX_UNITS units in one slot.
+  const many = (n) => ({ rig: { slots: [{ slot: 'A', units: Array.from({ length: n }, (_, j) => ({ id: j + 1, kind: 'ott', bypass: false })) }] } });
+  throws(`P.${MAX_UNITS + 1} units in one slot throw`, () => validateSessionRig(many(MAX_UNITS + 1)), `more than ${MAX_UNITS} units`);
+  let full = null;
+  try {
+    full = validateSessionRig(many(MAX_UNITS)).tones.length;
+  } catch (e) {
+    full = e instanceof Error ? e.message : String(e);
+  }
+  ok(`P.${MAX_UNITS} units in one slot read`, full === 0, String(full));
+
+  // 4. With unit tones, the mirror agrees with the rig.
+  const both = written([live(4, AMP, 'Amp')], [live(8, AMP, 'Amp')], new Map([[4, text('amp in A')], [8, text('amp in B')]]));
+  const real = readWritten(both);
+  ok('P.the real writer\'s mirror reads', real.tones.length === 2 && real.unitTones.length === 2 && new TextDecoder().decode(real.tones[0].bytes) === 'amp in A', JSON.stringify(both.plugins));
+  throws('P.A\'s mirror entry naming B\'s unit of the same plugin throws', () => readWritten(both, (s) => ({ ...s, plugins: [{ ...s.plugins[0], file: 'lf-unit-8.tone' }, { ...s.plugins[1], file: 'lf-unit-4.tone' }] })), 'plugins[0]');
+  throws('P.a mirror entry naming a unit of another plugin throws', () => readWritten(both, (s) => ({ ...s, plugins: [{ ...s.plugins[0], ...SYN }] })), 'plugins[0]');
+  throws('P.a mirror entry naming an entry no unit holds throws', () => readWritten({ ...both, entries: [...both.entries, { name: 'lf-other.tone', data: text('x') }] }, (s) => ({ ...s, plugins: [{ ...s.plugins[0], file: 'lf-other.tone' }] })), 'plugins[0]');
 }
 
 console.log(`\n=== RESULT: ${checks - fails}/${checks} checks passed, ${fails} failed ===`);

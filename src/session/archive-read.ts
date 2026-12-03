@@ -12,7 +12,7 @@ import type { TimeSignature } from '../platform';
 import type { SlotTone, UnitTone } from '../ui/state/slot-tones';
 import type { LoadSessionPayload } from '../ui/state/looper-types';
 import { MAX_ARCHIVE_ENTRIES, MAX_SESSION_JSON_BYTES, MAX_TONE_BYTES, maxImportArchiveBytes } from './archive-limits.ts';
-import { validateSession, validateSessionPlugins, validateSessionRig } from './session-schema.ts';
+import { checkPluginsMirror, validateSession, validateSessionPlugins, validateSessionRig } from './session-schema.ts';
 import { parseZip } from './unzip.ts';
 import { decodeWav, readWavHeader } from './wav.ts';
 
@@ -23,7 +23,7 @@ import { decodeWav, readWavHeader } from './wav.ts';
  * tones it carries against session.json. Throws a descriptive Error on any problem; nothing is decoded
  * past a check that failed. Returns the payload for `loadSession` and the tones, not yet stored anywhere:
  * `tones` the `plugins` list's (one per slot), `unitTones` the v3 rig's (one per toned plugin unit, in
- * archive order; none without a `rig`), and `skippedKinds` the rig's unit kinds this build does not know,
+ * archive order; none without a `rig`, and none from a v1/v2 file, whose `rig` is not read), and `skippedKinds` the rig's unit kinds this build does not know,
  * skipped, for the caller to report.
  */
 export function readSessionArchive(
@@ -76,11 +76,14 @@ export function readSessionArchive(
     return entry.data;
   };
   const stems = session.tracks.map((t) => t.file);
-  const tones: SlotTone[] = validateSessionPlugins(parsed, stems).map(({ slot, format, path, id, name, file }) => (
+  const plugins = validateSessionPlugins(parsed, stems);
+  // The mirror names the same entries as the rig's units (no bytes twice), so each list is checked on its
+  // own, then the mirror against the rig. Only a v3 file carries a rig.
+  const rig = session.formatVersion >= 3 ? validateSessionRig(parsed, [...stems, sessions[0].name]) : { tones: [], skipped: [] };
+  checkPluginsMirror(plugins, rig.tones);
+  const tones: SlotTone[] = plugins.map(({ slot, format, path, id, name, file }) => (
     { slot, plugin: { format, path, id, name }, bytes: toneBytes(file) }
   ));
-  // The mirror names the same entries as the rig's units (no bytes twice), so each list is checked on its own.
-  const rig = validateSessionRig(parsed, [...stems, sessions[0].name]);
   const unitTones: UnitTone[] = rig.tones.map(({ slot, unit, format, path, id, name, file }) => (
     { slot, unit, plugin: { format, path, id, name }, bytes: toneBytes(file) }
   ));

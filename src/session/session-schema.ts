@@ -7,6 +7,7 @@ import { validateFxStates, type FxState } from '../ui/state/fx-metadata.ts';
 import { framesPerBar } from '../ui/state/quantize.ts';
 import { isPluginFormat } from '../ui/state/plugin-format.ts';
 import { MAX_LOOP_SECONDS } from '../ui/state/looper-types.ts';
+import { MAX_UNITS } from './archive-limits.ts';
 import type { PluginFormat, TimeSignature, UnitKindId } from '../platform';
 
 export type ParsedSessionTrackState = 'PLAYING' | 'STOPPED';
@@ -126,17 +127,22 @@ export interface ParsedRigTone {
   file: string;
 }
 
+/** A plugin's readable name from its path: the file name without its extension (or the path itself). */
+const nameFromPath = (path: string): string => path.split(/[\\/]/).filter(Boolean).pop()?.replace(/\.[^.]*$/, '') || path;
+
 /** The unit kinds this build reads; typed on the union, so a kind added there fails to compile until listed. */
 const KNOWN_KINDS: Record<UnitKindId, true> = { plugin: true, ott: true, echo: true, reverb: true, ring: true, synth: true };
 
 /**
  * Read the plugin units' tones out of session.json's optional v3 `rig` (what `src/session/rig-archive.ts`
  * writes): per toned plugin unit, in archive order (A's units in chain order, then B's), its slot, unit id,
- * plugin and tone entry. Missing means none (v1, v2, a recovery that left it out). PURE — safe under Node.
+ * plugin and tone entry. Missing means none (a recovery that left it out); the caller reads it from a v3
+ * file only (a v1/v2 file's `rig` is ignored). PURE — safe under Node.
  * Throws a descriptive Error on a rig an export never writes: `rig` not an object, `slots` not an array, a
- * slot not an object or other than "A"/"B" or repeated, `units` not an array, a unit not an object, its id
- * not a positive u32 integer or used twice in the rig, its kind not a string, a plugin unit's `plugin`
- * without a format clap/vst3/vst2 or a non-empty path, id and name, and a `state` that is not a non-empty
+ * slot not an object or other than "A"/"B" or repeated, `units` not an array or longer than `MAX_UNITS`, a
+ * unit not an object, its id not a positive u32 integer or used twice in the rig, its kind not a string, a
+ * plugin unit's `plugin` without a format clap/vst3/vst2 or a non-empty path and id (an empty or missing
+ * name, a unit taken while it loaded, reads as the path's file name), and a `state` that is not a non-empty
  * string, names another unit's entry, or one of `taken` (the stems and session.json). A unit of a kind this
  * build does not know is skipped, its kind returned in `skipped` (once each) for the caller to report.
  * Built-ins' params, inputs, volumes and the note target are not read here. Unknown keys are ignored.
@@ -161,6 +167,7 @@ export function validateSessionRig(json: unknown, taken: readonly string[] = [])
     letters.add(s.slot);
     const slot = s.slot === 'A' ? 0 : 1;
     if (!Array.isArray(s.units)) throw new Error(`session.json: ${at}.units must be an array`);
+    if (s.units.length > MAX_UNITS) throw new Error(`session.json: ${at} holds ${s.units.length} units; a slot holds no more than ${MAX_UNITS} units`);
     s.units.forEach((item: unknown, j: number) => {
       const where = `${at}.units[${j}]`;
       if (typeof item !== 'object' || item === null) throw new Error(`session.json: ${where} is not an object`);
@@ -182,12 +189,14 @@ export function validateSessionRig(json: unknown, taken: readonly string[] = [])
       if (!isPluginFormat(p.format)) {
         throw new Error(`session.json: ${where}.plugin.format must be "clap", "vst3" or "vst2", got ${JSON.stringify(p.format)}`);
       }
-      const text = (key: 'path' | 'id' | 'name'): string => {
+      const text = (key: 'path' | 'id'): string => {
         const v = p[key];
         if (typeof v !== 'string' || v.length === 0) throw new Error(`session.json: ${where}.plugin.${key} missing or not a string`);
         return v;
       };
-      const plugin = { format: p.format, path: text('path'), id: text('id'), name: text('name') };
+      if (p.name !== undefined && typeof p.name !== 'string') throw new Error(`session.json: ${where}.plugin.name must be a string`);
+      const path = text('path');
+      const plugin = { format: p.format, path, id: text('id'), name: p.name || nameFromPath(path) };
       if (u.state === undefined) return;
       if (typeof u.state !== 'string' || u.state.length === 0) throw new Error(`session.json: ${where}.state must be a non-empty string`);
       if (files.has(u.state)) throw new Error(`session.json: ${where}.state "${u.state}" is already another entry's`);
@@ -196,6 +205,22 @@ export function validateSessionRig(json: unknown, taken: readonly string[] = [])
     });
   });
   return { tones, skipped: [...skipped] };
+}
+
+/**
+ * With unit tones read from the rig, hold the `plugins` mirror to it: each entry's `file` must be the
+ * `state` of a toned plugin unit in the same slot with the same format, path and id (what an export
+ * writes; a forged entry would put one slot's settings on the other through the fixed-slot import).
+ * PURE. Throws a descriptive Error on an entry that does not agree.
+ */
+export function checkPluginsMirror(plugins: readonly ParsedSessionPlugin[], tones: readonly ParsedRigTone[]): void {
+  if (tones.length === 0) return;
+  plugins.forEach((p, i) => {
+    const unit = tones.find((t) => t.file === p.file);
+    if (!unit || unit.slot !== p.slot || unit.format !== p.format || unit.path !== p.path || unit.id !== p.id) {
+      throw new Error(`session.json: plugins[${i}].file "${p.file}" is not the tone of a ${p.format} unit of ${p.name} in slot ${p.slot === 0 ? 'A' : 'B'} in rig`);
+    }
+  });
 }
 
 /**
