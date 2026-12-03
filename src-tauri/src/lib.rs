@@ -329,12 +329,14 @@ pub fn run() {
     let builder = builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_JACK__', {value:true});");
     // The page's chain marker, in every Linux build while the chain's switch is on (`test_chain_enabled`).
     #[cfg(target_os = "linux")]
-    let builder = if linux_audio::test_chain_enabled() {
-        // The chain runs on the ordinary profile (its identifier selects WebKit storage, autosave and native
-        // data): its first launch upgrades the legacy setup in place (`rig-recall.ts` `importRig`).
-        builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_TEST_CHAIN__', {value:true});")
+    let (builder, context) = if linux_audio::test_chain_enabled() {
+        // The identifier selects both WebKit storage (including autosave) and native app data: the chain keeps
+        // its own profile until the `verify/linux-app` probes move to the ordinary one (rollout step 7).
+        let mut context = context;
+        context.config_mut().identifier.push_str(".chain-test");
+        (builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_TEST_CHAIN__', {value:true});"), context)
     } else {
-        builder
+        (builder, context)
     };
     builder
         // Shared host state: the WebView document epoch (`host_init`).
