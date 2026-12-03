@@ -31,10 +31,10 @@ import { serializeRig, upgradeRig, type LegacySnapshot } from './rig-record';
 // Where the record and the marker live; null turns rig recall off. A DEV native probe (`VITE_LF_PROBE`)
 // starts from empty slots and stores nothing: a run killed mid-probe would hand its next run the
 // plugin that wedged it. Only the recall's own probes (`src/debug/recall-restart.ts`,
-// `src/debug/tone-recall.ts`) recall, each from keys of its own, so an agent's run never touches the rig
+// `src/debug/tone-recall.ts`, `src/debug/rig-recall.ts`) recall, each from keys of its own, so an agent's run never touches the rig
 // the owner's dev sessions restore.
 const PROBE = import.meta.env.VITE_LF_PROBE as string | undefined;
-const RECALL_PROBES = ['recall-restart', 'tone-recall'];
+const RECALL_PROBES = ['recall-restart', 'tone-recall', 'rig-recall'];
 const PREFIX = !PROBE ? 'lf.' : RECALL_PROBES.includes(PROBE) ? `lf.probe.${PROBE}.` : null;
 const KEYS = PREFIX === null ? null : { record: `${PREFIX}rigRecall`, marker: `${PREFIX}rigRecallInFlight` };
 /** The WebView's own chain record and its crash marker, from before the native record (D12: deleted by the

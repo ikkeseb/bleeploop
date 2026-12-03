@@ -198,9 +198,18 @@ impl Rig {
         let mut disk = lock(&self.disk);
         if let Some(mut store) = disk.store.take() {
             if let Some(last) = last {
+                #[cfg(debug_assertions)]
+                let before_fader = store.stored().filter(|_| super::is_recall_probe_after_kill()).map(|stored| stored.slots[0].volume);
                 match store.close(&last) {
                     Commit::Failed { why, .. } => log::warn!("[rig] the rig record's last write failed at close ({why}); the file keeps the last one stored"),
-                    Commit::Committed | Commit::Refused(_) => {}
+                    Commit::Committed => {
+                        #[cfg(debug_assertions)]
+                        if let Some(before) = before_fader {
+                            // The probe checks the old fader value was still on disk at shutdown.
+                            log::info!("[rig-probe] close fader: {before} -> {}", last.slots[0].volume);
+                        }
+                    }
+                    Commit::Refused(_) => {}
                 }
             }
             close_marker(&mut store, marker);

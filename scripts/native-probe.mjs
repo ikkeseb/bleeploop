@@ -11,6 +11,8 @@
 //     (src/debug/engine-loopback.ts): needs an output cabled into input 2 (`--channel=` is 0-based)
 //   pnpm native:tone-recall  a plugin's tone across a restart, a session export and import, and a kill
 //     (src/debug/tone-recall.ts): one launch per phase, on WASAPI
+//   pnpm native:rig-recall  chain mode's rig record across a restart, a kill and a crash mid-restore
+//     (src/debug/rig-recall.ts): one launch per phase, on ASIO 128, the master muted
 //   pnpm native:export-master  the export's wet master rendered by the engine, beside its stem
 //     (src/debug/export-master.ts): one launch, on WASAPI
 //   pnpm native:midi  the UI's note sources through native MIDI's router, a WebView reload included
@@ -33,9 +35,11 @@
 // full log lands in logs/native-<probe>.log. Windows node only: the app windows open on the PC desktop.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { createWriteStream, mkdirSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { createWriteStream, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { rigFiles } from './rig-probe-files.mjs';
+import { closeEditProblem, closeReceiptProblem, redProofLine, removalProblem, restoreAddsProblem } from './rig-probe-rule.mjs';
 import { appRunning, assertWindows, closeAppWindow, killNative, nativeRunning } from './native-kill.mjs';
 
 // Every probe runs in a profile of its own: `config` is a Tauri config overlay whose identifier gives the
@@ -99,6 +103,23 @@ const PROBES = {
       { name: 'save', end: /^(saved: .*|FAIL.*)$/, pass: /^saved: /, exit: 'close' },
       { name: 'check', end: /^(set: .*|FAIL.*)$/, pass: /^set: /, exit: 'crash' },
       { name: 'after', end: /^(restored: .*|FAIL.*)$/, pass: /^restored: /, exit: 'close' },
+    ],
+  },
+  // The page drives the rig; its runner reads the files and kills only its own app process.
+  'rig-recall': {
+    tag: 'rig-probe',
+    config: 'scripts/rig-probe.tauri.json',
+    cleanLog: true,
+    rustErrors: true,
+    rig: true,
+    failLine: /^FAIL/,
+    phases: [
+      { name: 'save', end: /^(saved: .*|FAIL.*)$/, pass: /^saved: /, exit: 'os-close', recallLines: 0 },
+      { name: 'check', end: /^(set: .*|FAIL.*)$/, pass: /^set: /, exit: 'crash', recallLines: 0 },
+      { name: 'after-kill', end: /^(set: .*|FAIL.*)$/, pass: /^set: /, exit: 'os-close', recallLines: 0 },
+      { name: 'crash', end: /^(held: .*|FAIL.*)$/, pass: /^held: /, exit: 'crash', recallLines: 0 },
+      { name: 'skip', end: /^(skipped: .*|FAIL.*)$/, pass: /^skipped: /, exit: 'os-close', recallLines: 1, known: /\[rig-recall\] the last launch stopped while restoring / },
+      { name: 'after', end: /^(clean: .*|FAIL.*)$/, pass: /^clean: /, exit: 'os-close', recallLines: 0 },
     ],
   },
   // A profile of its own (its output moves to the virtual cable); one launch, closed through its window.
@@ -167,13 +188,13 @@ if (!spec) {
 }
 assertWindows(`native probe ${name}`);
 
-const env = { ...process.env, VITE_LF_PROBE: name };
+const env = { ...process.env, VITE_LF_PROBE: name, ...spec.env };
 let stallMin = 3;
 for (const arg of args) {
   const m = arg.match(/^--([\w-]+)=(.*)$/);
   if (m?.[1] === 'stall-min') stallMin = Number(m[2]) || stallMin;
   else if (m) env[`VITE_LF_PROBE_${m[1].toUpperCase().replace(/-/g, '_')}`] = m[2];
-  else if (arg !== '--asio') {
+  else if (arg !== '--asio' && !(spec.rig && arg === '--red-proof')) {
     console.error(`unknown argument ${arg}`);
     process.exit(1);
   }
@@ -205,12 +226,62 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** Stop the dev run and whatever it left; returns the "name pid" lines `killNative` stopped. The tree
  * kill takes the run's own cargo; the sweep leaves any other cargo alone (someone else's build). */
 function stopRun(child) {
+  if (spec.rig && child.exitCode !== null) return [];
   try {
     execFileSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore' });
   } catch {
     // already gone
   }
-  return killNative({ cargo: false });
+  return spec.rig ? [] : killNative({ cargo: false });
+}
+
+const disk = spec.rig ? rigFiles(process.env.LOCALAPPDATA, identifier) : null;
+const redProof = spec.rig && args.includes('--red-proof');
+// Vite serves these files on the page's own origin and ignores node_modules changes for HMR.
+const ackDir = disk ? mkdtempSync(join(root, 'node_modules', 'rig-probe-')) : null;
+const acknowledge = (stage) => writeFileSync(join(ackDir, `${stage}.txt`), '1', { flag: 'r+' });
+if (disk) {
+  process.once('exit', () => rmSync(ackDir, { force: true, recursive: true }));
+  for (const stage of ['upgraded', 'before-reload', 'after-reload', 'settled', 'removed']) {
+    writeFileSync(join(ackDir, `${stage}.txt`), '0');
+  }
+  env.VITE_LF_PROBE_ACK = `/node_modules/${basename(ackDir)}`;
+  delete env.LF_RIG_HOLD_LOAD; // the controlled stall belongs to the crash launch only
+  disk.reset();
+}
+
+// Identify the one app in this launch's process tree. A second app on the machine belongs to someone else.
+function rigAppPid(rootPid) {
+  const ps = `
+    $tree = @(Get-CimInstance Win32_Process)
+    $parents = @(${rootPid})
+    $seen = $parents
+    while ($parents.Count) {
+      $next = @($tree | Where-Object { $_.ParentProcessId -in $parents -and $_.ProcessId -notin $seen })
+      $apps = @($next | Where-Object Name -eq 'app.exe')
+      if ($apps.Count) { $apps | ForEach-Object ProcessId; break }
+      $parents = @($next | ForEach-Object ProcessId)
+      $seen += $parents
+    }
+  `;
+  const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8' }).trim();
+  if (!/^\d+$/.test(output)) throw Error('could not identify exactly one app.exe belonging to this launch');
+  return Number(output);
+}
+
+function closeRigWindow(pid) {
+  const ps = `(Get-Process -Id ${pid} -ErrorAction Stop).CloseMainWindow()`;
+  return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8' }).trim() === 'True';
+}
+
+function rigAppRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    if (e.code === 'ESRCH') return false;
+    throw e;
+  }
 }
 
 /** How many msedgewebview2.exe processes run on this profile's user data folder (its command line names
@@ -243,13 +314,17 @@ async function webviewCensus() {
  * One launch: resolves `{ line, reason, recallLines }` — `line` is the verdict line (null when there
  * was none), `reason` says why not, `recallLines` counts the launch's `[rig-recall]` lines.
  */
-function launch(phase, phaseEnv) {
+function launch(phase, phaseEnv, requireLine) {
   return new Promise((resolve) => {
     if (phase.name) log.write(`\n===== phase ${phase.name} =====\n`);
     const child = spawn(`pnpm ${devScript} --config ${spec.config}`, { cwd: root, env: phaseEnv, shell: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let lastLine = Date.now();
     let seen = false;
-    let partial = '';
+    let ownedPid;
+    let upgraded = false;
+    let beforeFader = null;
+    let reloadStage = 0;
+    let reloadIds = [];
     let recallLines = 0;
     let requiredSeen = false;
     let killLag = null;
@@ -261,26 +336,57 @@ function launch(phase, phaseEnv) {
     let verdict;
     let settled = false;
 
-    const done = (line, reason) => {
+    let drained = false;
+    const closed = new Promise((finish) => child.once('close', () => { drained = true; finish(); }));
+    const done = async (line, reason) => {
       if (settled) return;
       settled = true;
       clearInterval(watchdog);
-      resolve({ line, reason, recallLines, requiredSeen, lines, killLag, census, failLines, webviewErrors, rustErrors, stopped: stopRun(child) });
+      const stopped = stopRun(child);
+      if (spec.rig && !drained) {
+        let timer;
+        await Promise.race([closed, new Promise((finish) => { timer = setTimeout(finish, 5000); })]);
+        clearTimeout(timer);
+        if (!drained) {
+          child.stdout.destroy();
+          child.stderr.destroy();
+          line = null;
+          const cleanup = 'owned dev process pipes did not close within 5 seconds of cleanup';
+          reason = reason ? `${reason}; ${cleanup}` : cleanup;
+        }
+      }
+      resolve({ line, reason, recallLines, requiredSeen, lines, killLag, census, failLines, webviewErrors, rustErrors, stopped });
     };
     // After the verdict line: `close` waits for the app to quit by itself, `os-close` closes its window
     // first, `crash` kills app.exe alone at once (no tree kill: the WebView2 processes are left to
     // notice, as after a real crash).
     const afterVerdict = async (line) => {
       verdict = line;
-      if (phase.exit === 'os-close') {
+      if (spec.rig) ownedPid ??= rigAppPid(child.pid);
+      const failed = spec.rig && line.startsWith('FAIL');
+      if (phase.exit === 'os-close' || failed) {
+        if (spec.rig && phase.name === 'after-kill' && !failed) {
+          if (!beforeFader) throw Error('no structural save observed before the final fader gesture');
+          const after = JSON.parse(line.slice('set: '.length));
+          if (beforeFader.slots.some((s, i) => JSON.stringify(s.units) !== JSON.stringify(after.slots[i].units))) throw Error('the final fader gesture changed the removal snapshot');
+          disk.check(beforeFader);
+          console.log('  fader: old value still on disk before WM_CLOSE');
+        }
         const t0 = Date.now();
-        if (!closeAppWindow()) return done(null, `no app window to close after: ${line}`);
+        if (!(spec.rig ? closeRigWindow(ownedPid) : closeAppWindow())) return done(null, `no app window to close after: ${line}`);
         console.log(`  sent the app window its close ${Date.now() - t0} ms after the verdict line`);
       }
-      if (phase.exit === 'crash') {
+      if (phase.exit === 'crash' && !failed) {
+        if (spec.rig && phase.name === 'crash') {
+          const held = /^held: (\d+) pid (\d+)$/.exec(line);
+          const target = Number(phaseEnv.LF_RIG_HOLD_LOAD);
+          if (!held || Number(held[1]) !== target || Number(held[2]) !== ownedPid) throw Error('the native hold did not name the requested unit and owned app PID');
+          disk.marker(target);
+          console.log(`  crash: marker exactly [${target}] on disk before external kill`);
+        }
         const t0 = Date.now();
         try {
-          execFileSync('taskkill', ['/F', '/IM', 'app.exe'], { stdio: 'ignore' });
+          execFileSync('taskkill', spec.rig ? ['/F', '/PID', String(ownedPid)] : ['/F', '/IM', 'app.exe'], { stdio: 'ignore' });
         } catch {
           return done(null, 'app.exe was already gone at the crash line');
         }
@@ -295,7 +401,7 @@ function launch(phase, phaseEnv) {
       }
       if (phase.exit !== 'kill') {
         const deadline = Date.now() + EXIT_WAIT_MS;
-        while (appRunning()) {
+        while (spec.rig ? rigAppRunning(ownedPid) : appRunning()) {
           if (Date.now() > deadline) return done(null, `app.exe did not quit within ${EXIT_WAIT_MS / 1000} s after: ${line}`);
           await sleep(500);
         }
@@ -305,16 +411,16 @@ function launch(phase, phaseEnv) {
       done(line);
     };
 
-    function onChunk(chunk) {
+    function onChunk(chunk, stream) {
       log.write(chunk);
-      const lines = (partial + chunk).split(/\r?\n/);
-      partial = lines.pop();
-      for (const raw of lines) {
+      const complete = (stream.partial + chunk).split(/\r?\n/);
+      stream.partial = complete.pop();
+      for (const raw of complete) {
         // eslint-disable-next-line no-control-regex
         const clean = raw.replace(/\x1b\[[0-9;]*m/g, '');
         if (clean.includes('[rig-recall]')) recallLines++;
-        if (spec.requireLine?.test(clean)) requiredSeen = true;
-        if (spec.cleanLog && clean.includes('[webview][ERROR]') && !clean.includes(`[${spec.tag}]`)) webviewErrors.push(clean);
+        if (requireLine?.test(clean)) requiredSeen = true;
+        if (spec.cleanLog && clean.includes('[webview][ERROR]') && !clean.includes(`[${spec.tag}]`) && !phase.known?.test(clean)) webviewErrors.push(clean);
         if (spec.rustErrors && /\]\[ERROR\]/.test(clean) && !clean.includes('[webview]')) rustErrors.push(clean);
         const msg = clean.match(tagged)?.[1]?.trimEnd();
         if (msg === undefined) continue;
@@ -323,11 +429,76 @@ function launch(phase, phaseEnv) {
         lines.push(msg);
         if (spec.failLine?.test(msg)) failLines.push(msg);
         if (!/^\s/.test(msg)) console.log(`  [${spec.tag}]${phase.name ? ` ${phase.name}:` : ''} ${msg}`);
-        if (verdict === undefined && phase.end.test(msg)) void afterVerdict(msg);
+        if (!settled && spec.rig && phase.name === 'save' && msg.startsWith('upgraded: ')) {
+          try {
+            if (upgraded) throw Error('duplicate upgrade');
+            disk.check(JSON.parse(msg.slice('upgraded: '.length)));
+            upgraded = true;
+            acknowledge('upgraded');
+            console.log('  upgrade: imported units and levels verified on disk before further edits');
+          } catch (e) {
+            return done(null, `save: ${e.message}`);
+          }
+        }
+        if (!settled && spec.rig && phase.name === 'after-kill' && /^(before reload: |after reload: |settled: marker due clear$)/.test(msg)) {
+          try {
+            const expected = JSON.parse(phaseEnv.VITE_LF_PROBE_EXPECT);
+            const plugins = expected.slots.flatMap((s) => s.units).filter((u) => u.kind === 'plugin').map((u) => u.id);
+            if (reloadStage < 2) {
+              const prefix = reloadStage === 0 ? 'before reload: ' : 'after reload: ';
+              if (!msg.startsWith(prefix) || JSON.stringify(plugins) !== JSON.stringify(JSON.parse(msg.slice(prefix.length)))) throw Error('missing or inconsistent reload evidence from the page');
+              reloadIds = disk.marker(reloadStage === 0 ? plugins : reloadIds);
+              if (!reloadIds.includes(plugins.at(-1))) throw Error('the marker no longer names the last restored plugin during reload');
+              console.log(`  ${prefix}marker on disk ${JSON.stringify(reloadIds)}`);
+            } else {
+              if (reloadStage !== 2 || msg !== 'settled: marker due clear') throw Error('out-of-order reload evidence');
+              disk.marker(null);
+              console.log('  settled: marker absent on disk while the app is running');
+            }
+            acknowledge(['before-reload', 'after-reload', 'settled'][reloadStage]);
+            reloadStage++;
+            if (reloadStage === 2) ownedPid = rigAppPid(child.pid); // before the final edits and their timed close
+          } catch (e) {
+            return done(null, `after-kill: ${e.message}`);
+          }
+        }
+        if (!settled && spec.rig && phase.name === 'after-kill' && msg.startsWith('removed: ')) {
+          const waitForRemoval = async () => {
+            if (reloadStage !== 3 || beforeFader) throw Error('removal checkpoint out of order');
+            const next = JSON.parse(msg.slice('removed: '.length));
+            const old = JSON.parse(phaseEnv.VITE_LF_PROBE_EXPECT);
+            const problem = removalProblem(old, next);
+            if (problem) throw Error(problem);
+            if (next.slots.length !== 2 || next.slots.some((s, i) => s.volume !== old.slots[i].volume)) throw Error('removal changed the expected fader before its gesture');
+            const deadline = Date.now() + 5000;
+            for (;;) {
+              if (settled) return;
+              try {
+                disk.check(next);
+                break;
+              } catch (e) {
+                if (Date.now() >= deadline) throw e;
+                await sleep(25);
+              }
+            }
+            beforeFader = next;
+            acknowledge('removed');
+            console.log('  removed: structural edit on disk at the previous fader value');
+          };
+          void waitForRemoval().catch((e) => done(null, `after-kill: ${e.message}`));
+        }
+        if (!settled && verdict === undefined && phase.end.test(msg)) {
+          if (spec.rig && phase.name === 'save' && phase.pass.test(msg) && !upgraded) return done(null, 'no upgrade record observed before edits');
+          if (spec.rig && phase.name === 'after-kill' && phase.pass.test(msg) && reloadStage !== 3) return done(null, 'missing live reload marker checks');
+          void afterVerdict(msg).catch((e) => done(null, e.message));
+        }
       }
     }
-    child.stdout.on('data', onChunk);
-    child.stderr.on('data', onChunk);
+    for (const pipe of [child.stdout, child.stderr]) {
+      const stream = { partial: '' };
+      pipe.setEncoding('utf8');
+      pipe.on('data', (chunk) => onChunk(chunk, stream));
+    }
     child.on('close', () => {
       if (verdict === undefined) done(null, 'the dev run exited before a verdict line');
     });
@@ -338,19 +509,25 @@ function launch(phase, phaseEnv) {
       if (!seen && idle > BOOT_MIN) done(null, `no [${spec.tag}] line within ${BOOT_MIN} min of launch`);
       else if (seen && idle > stallMin) done(null, `stalled: no [${spec.tag}] line for ${stallMin} min`);
     }, 5000);
-    process.once('SIGINT', () => done(null, 'interrupted'));
+    const interrupted = () => done(null, 'interrupted');
+    process.once('SIGINT', interrupted);
+    child.once('close', () => process.off('SIGINT', interrupted));
   });
 }
 
 const phases = spec.phases ?? [{ ...spec, name: null, exit: 'kill' }];
 let handover = null;
+let target = null;
 let result = { line: null, reason: 'no phase ran' };
 let ok = true;
 const ran = [];
 for (const phase of phases) {
   const phaseEnv = { ...env, ...(phase.name ? { VITE_LF_PROBE_PHASE: phase.name } : {}) };
   if (handover) phaseEnv.VITE_LF_PROBE_EXPECT = handover;
-  result = await launch(phase, phaseEnv);
+  if (spec.rig && phase.name === 'crash') phaseEnv.LF_RIG_HOLD_LOAD = String(target.id);
+  if (spec.rig && ['skip', 'after'].includes(phase.name)) phaseEnv.VITE_LF_PROBE_MARKER = JSON.stringify([target.id]);
+  const requireLine = spec.rig && phase.exit === 'os-close' ? /\[engine_io\] engine mode shut down$/ : spec.requireLine;
+  result = await launch(phase, phaseEnv, requireLine);
   ran.push({ phase, result });
   if (result.stopped.length) console.log(`  stopped ${result.stopped.join(', ')}`);
   ok = result.line !== null && phase.pass.test(result.line);
@@ -373,15 +550,49 @@ for (const phase of phases) {
     result.line = null;
   }
   if (ok && spec.rustErrors) console.log(`  [${spec.tag}] log: no Rust ERROR line`);
-  if (ok && spec.requireLine && !result.requiredSeen) {
+  if (ok && requireLine && !result.requiredSeen) {
     ok = false;
-    result.reason = `the log has no line matching ${spec.requireLine}`;
+    result.reason = `the log has no line matching ${requireLine}`;
     result.line = null;
   }
   if (ok && phase.recallLines !== undefined && result.recallLines !== phase.recallLines) {
     ok = false;
     result.reason = `${phase.name}: ${result.recallLines} [rig-recall] line(s), expected ${phase.recallLines}`;
     result.line = null;
+  }
+  if (spec.rig) {
+    try {
+      disk.checkRelease();
+      if (redProof && phase.name === 'check') {
+        if (result.webviewErrors.length || result.rustErrors.length || result.recallLines || result.failLines.length !== 1 || !redProofLine(result.line, target)) {
+          throw Error(`red-proof invalid: expected the deleted tone's parameter mismatch; got ${result.line ?? result.reason}`);
+        }
+        console.log(`  red-proof confirmed: deleted unit-${target.id}.tone; restart detected the measured parameter mismatch`);
+      } else if (ok) {
+        const previous = handover && JSON.parse(handover);
+        const expected = /^(saved|set): /.test(result.line) ? JSON.parse(result.line.replace(/^\w+: /, '')) : previous;
+        if (phase.name === 'after-kill') {
+          const problem = restoreAddsProblem(result.lines, previous.slots) ?? closeEditProblem(previous, expected);
+          if (problem) throw Error(problem);
+          const receipt = closeReceiptProblem(result.lines, previous.slots[0].volume, expected.slots[0].volume);
+          if (receipt) throw Error(receipt);
+          const delays = result.lines.filter((l) => /^close delay: \d+ ms$/.test(l));
+          if (delays.length !== 1 || Number(delays[0].match(/\d+/)[0]) >= 2000) throw Error(`normal close missed the save debounce: ${delays.join(', ') || 'no close receipt'}`);
+        }
+        const forgotten = ['skip', 'after'].includes(phase.name) ? target.id : null;
+        disk.check(expected, phase.name === 'crash' ? target.id : null, forgotten);
+        if (phase.name === 'save') {
+          target = expected.slots[0].units.find((unit) => unit.kind === 'plugin');
+          if (!target || !Number.isSafeInteger(target.id) || target.id <= 0) throw Error('no valid slot A plugin ID in the saved rig');
+          if (redProof) console.log(`  red-proof: deleted ${disk.deleteTone(target)} before check`);
+        }
+        console.log(`  ${phase.name}: rig.dev.json and marker verified; release rig files unchanged`);
+      }
+    } catch (e) {
+      ok = false;
+      result.line = null;
+      result.reason = `${phase.name}: ${e.message}`;
+    }
   }
   if (ok && /^(saved|set|armed): /.test(result.line)) handover = result.line.replace(/^\w+: /, '');
   if (!ok) {

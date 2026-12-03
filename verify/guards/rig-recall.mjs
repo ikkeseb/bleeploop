@@ -1,12 +1,14 @@
 // verify/guards/rig-recall.mjs — the REAL src/ui/state/rig-recall.ts under the verify hooks: which build
 // recalls, and from which keys. The owner's build (no `VITE_LF_PROBE`) uses the `lf.` keys; the
-// recall's own native probes (`recall-restart`, `tone-recall`) keys of their own, never the owner's nor
+// recall's own native probes (`recall-restart`, `tone-recall`, `rig-recall`) keys of their own, never the owner's nor
 // each other's; every other DEV native probe neither restores nor stores, so a run killed with a
 // plugin loaded never hands that plugin to its next run. Each case loads a fresh generation (`?g=N`) under its own env.
 // The record, the marker and the skip rules across launches: verify/probes/rig-recall.mjs.
 
 import assert from 'node:assert';
 import '../harness/hooks.ts';
+import { FX_PARAM_DEFS } from '../../src/ui/state/fx-metadata.ts';
+import { chooseRigParamValue } from '../../src/debug/rig-param-value.ts';
 
 const store = new Map();
 globalThis.localStorage = {
@@ -48,6 +50,13 @@ async function check(name, fn) {
   }
 }
 
+await check('ECHO time can move twice on its actual division scale, including zero', () => {
+  const def = FX_PARAM_DEFS.delay[0];
+  assert.equal(chooseRigParamValue(def, 2), 0);
+  assert.equal(chooseRigParamValue(def, 0), 2);
+  assert.throws(() => chooseRigParamValue({ ...def, max: 1 }, 0), /no distinct value/);
+});
+
 await check("the owner's build restores from the lf. keys", async () => {
   const { m, loads } = await launch(undefined, { 'lf.rigRecall': record(FX, null), 'lf.probe.recall-restart.rigRecall': record(null, SYN) });
   assert.deepEqual(loads, [[0, 'probe.fx']]);
@@ -68,7 +77,7 @@ await check('a saved vst2 plugin is restored, a saved format nobody knows is not
   assert.deepEqual(unknown.loads, [[1, 'probe.fx']], 'the entry with an unknown format is dropped, the other stays');
 });
 
-for (const [probe, other] of [['recall-restart', 'tone-recall'], ['tone-recall', 'recall-restart']]) {
+for (const [probe, other] of [['recall-restart', 'tone-recall'], ['tone-recall', 'recall-restart'], ['rig-recall', 'tone-recall']]) {
   await check(`the ${probe} probe restores from its own keys, never the owner's`, async () => {
     const owner = record(SYN, null);
     const others = record(null, FX);

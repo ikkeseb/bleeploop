@@ -32,6 +32,7 @@
     "native:engine-recovery": "node scripts/native-probe.mjs engine-recovery --asio",
     "native:engine-loopback": "node scripts/native-probe.mjs engine-loopback --asio",
     "native:tone-recall": "node scripts/native-probe.mjs tone-recall",
+    "native:rig-recall": "node scripts/native-probe.mjs rig-recall --asio",
     "native:export-master": "node scripts/native-probe.mjs export-master",
     "native:midi": "node scripts/native-probe.mjs midi-switch",
     "native:storage-kill": "node scripts/native-probe.mjs storage-kill",

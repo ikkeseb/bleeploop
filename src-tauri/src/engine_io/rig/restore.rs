@@ -511,7 +511,24 @@ impl Rig {
             Action::WaitTaken => d.want_taken = true,
             Action::WaitDevice => d.want_device = true,
             Action::Scan(paths) => spawn(host, start, move |host, _| Event::Scanned(host.scan(&paths))),
-            Action::Add { slot, id, spec, place } => spawn(host, start, move |host, gate| Event::AddAnswered(host.add_gated(slot, id, &spec, &place, gate))),
+            Action::Add { slot, id, spec, place } => spawn(host, start, move |host, gate| {
+                #[cfg(debug_assertions)]
+                if matches!(spec.body, lf_rig::UnitBody::Plugin(_))
+                    && std::env::var("LF_RIG_HOLD_LOAD").ok().and_then(|id| id.parse::<UnitId>().ok()) == Some(id)
+                {
+                    // The restore issues the add only after committing this plugin's crash marker.
+                    // Keep the call in flight until the probe kills the process.
+                    log::info!("[rig-probe] held: {id} pid {}", std::process::id());
+                    loop {
+                        std::thread::park();
+                    }
+                }
+                #[cfg(debug_assertions)]
+                if super::is_recall_probe_after_kill() {
+                    log::info!("[rig-probe] restore add: {id}");
+                }
+                Event::AddAnswered(host.add_gated(slot, id, &spec, &place, gate))
+            }),
             Action::Commit => return self.commit(model),
             Action::CommitMarker(ids) => return self.write(|store| store.write_marker(&marker::text(&ids))),
             Action::RemoveMarker => {
