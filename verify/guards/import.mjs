@@ -1,5 +1,6 @@
 // verify/guards/import.mjs — deterministic guard for src/session/session-schema.ts (validateSession,
-// and validateSessionPlugins: the slot tones engine mode's export names).
+// validateSessionPlugins: the slot tones engine mode's export names, and validateSessionRig: the v3 rig's
+// per-unit tones).
 // Imports the REAL session validator from the PURE schema module (Node TS type-stripping — import.ts
 // itself statically imports engine/looper and is browser-only) so it cannot drift from the source.
 // Asserts the export.ts session.json schema gate: a golden session round-trips, the formatVersion gate
@@ -11,12 +12,14 @@
 // hand-off to the looper) under the import's
 // limits (`archive-limits.ts`, its `MAX_UNITS` held equal to the engine's), the importer's checks of
 // session.json's size and each stem's header before a sample is decoded, which v3 files the build before
-// v3 refuses as too large rather than as newer, every malformed shape throws descriptively, and
+// v3 refuses as too large rather than as newer, the v3 rig's plugin-unit tones read back by unit in archive
+// order (a unit without `state` none, an unknown kind skipped and reported, a malformed rig, a missing,
+// oversize or shared entry refused: section O), every malformed shape throws descriptively, and
 // volume clamp + legacy muted/state values normalize (a missing dubFeedback reads as 1, a missing pan as
 // the centre), while invalid shapes reject. This is what SESSION IMPORT relies on to never hand looper.loadSession a payload that
 // could corrupt the master grid.
 // Run: node verify/guards/import.mjs
-import { validateSession as validateWith, validateSessionPlugins } from '../../src/session/session-schema.ts';
+import { validateSession as validateWith, validateSessionPlugins, validateSessionRig } from '../../src/session/session-schema.ts';
 import { prepareStemArchive, snapshotBars } from '../../src/session/stem-archive.ts';
 import { MAX_ARCHIVE_ENTRIES, MAX_SESSION_JSON_BYTES, MAX_TONE_BYTES, MAX_UNITS, maxImportArchiveBytes } from '../../src/session/archive-limits.ts';
 import { readSessionArchive } from '../../src/session/archive-read.ts';
@@ -62,11 +65,12 @@ function fakeSource(rate) {
   return { loaded, sampleRate: () => rate, loadSession: async (payload) => void loaded.push(payload) };
 }
 /** `importSession` (`src/session/import.ts`) as it runs: the archive read by its real reading half at the
- * source's rate, the payload handed to the source's loadSession, the tones returned. */
+ * source's rate, the payload handed to the source's loadSession, the tones returned (here the `plugins`
+ * list's; `unitTones` beside it on the result's `units`). */
 async function importSession(bytes, source) {
-  const { payload, tones } = readSessionArchive(bytes, source.sampleRate(), TIME_SIGNATURES);
+  const { payload, tones, unitTones } = readSessionArchive(bytes, source.sampleRate(), TIME_SIGNATURES);
   await source.loadSession(payload);
-  return tones;
+  return Object.assign(tones, { units: unitTones });
 }
 /** Assert fn throws, optionally requiring `msgPart` in the error message. */
 function throws(name, fn, msgPart = '') {
@@ -662,7 +666,14 @@ let largestV3 = 0;
   toneNames.forEach((name, k) => entries.push({ name, data: toneOf(k) }));
   const plugin = (slot, file) => ({ slot, format: 'vst3', path: `C:\\VST3\\${slot}.vst3`, id: slot, name: slot, file });
   const plugins = [plugin('A', toneNames[0]), plugin('B', toneNames[MAX_UNITS])];
-  entries.push({ name: 'lf-session.json', data: new TextEncoder().encode(JSON.stringify({ ...session, master: { file: 'lf-master.wav', kind: 'wet-engine', level: 1 }, plugins }, null, 2)) });
+  // The rig names every tone, one plugin unit each (unit k + 1); the mirror shares two of its entries.
+  const rigUnits = (s) => Array.from({ length: MAX_UNITS }, (_, j) => {
+    const k = s * MAX_UNITS + j;
+    const { format, path, id, name } = plugin(s === 0 ? 'A' : 'B', '');
+    return { id: k + 1, kind: 'plugin', bypass: false, state: toneNames[k], plugin: { format, path, id, name } };
+  });
+  const rig = { noteTarget: 'A', slots: [{ slot: 'A', input: null, volume: 1, units: rigUnits(0) }, { slot: 'B', input: null, volume: 1, units: rigUnits(1) }] };
+  entries.push({ name: 'lf-session.json', data: new TextEncoder().encode(JSON.stringify({ ...session, master: { file: 'lf-master.wav', kind: 'wet-engine', level: 1 }, plugins, rig }, null, 2)) });
   const zip = makeZip(entries);
   largestV3 = zip.byteLength;
   const limit = maxImportArchiveBytes(rate);
@@ -686,6 +697,10 @@ let largestV3 = 0;
   ok('L.the slots\' tones come back, each its own bytes', tones.length === 2
     && tones[0].slot === 0 && sameBits(tones[0].bytes, toneOf(0)) && tones[1].slot === 1 && sameBits(tones[1].bytes, toneOf(MAX_UNITS)),
     JSON.stringify(tones.map((t) => [t.slot, t.bytes.byteLength, t.bytes[0]])));
+  const units = tones.units ?? [];
+  ok('L.the rig\'s sixteen unit tones come back by unit, in archive order, each its own bytes', units.length === 2 * MAX_UNITS
+    && units.every((t, k) => t.unit === k + 1 && t.slot === (k < MAX_UNITS ? 0 : 1) && sameBits(t.bytes, toneOf(k))),
+    JSON.stringify(units.map((t) => [t.slot, t.unit, t.bytes.byteLength, t.bytes[0]])));
   const back = parseZip(zip, MAX_ARCHIVE_ENTRIES);
   ok('L.every entry reads back', back.length === entries.length, String(back.length));
   const backTones = back.filter((e) => e.name.endsWith('.tone'));
@@ -703,13 +718,14 @@ let largestV3 = 0;
 /** A small archive as export writes it: one bar at 120 BPM / 48 kHz, two stereo stems; `edit` changes its
  * session.json, `stems` replaces the stems' bytes, and `pad` pads session.json with whitespace to exactly
  * that many bytes (still valid JSON). */
-function smallArchive({ edit = (s) => s, stems = null, pad = 0, rate = 48000 } = {}) {
+function smallArchive({ edit = (s) => s, stems = null, pad = 0, rate = 48000, extra = [] } = {}) {
   const frames = framesPerBar(120, rate);
   const pcm = (k) => [Float32Array.from({ length: frames }, (_, f) => 0.25 * Math.sin((f + 1) * (0.01 + k * 0.003))),
     Float32Array.from({ length: frames }, (_, f) => -0.25 * Math.sin((f + 1) * (0.01 + k * 0.003)))];
   const tracks = [0, 1].map((k) => ({ index: k, pcm: pcm(k), volume: 1, muted: false, reversed: false, state: 'PLAYING', fx: defaultFxStates() }));
   const { entries, session } = prepareStemArchive({ sampleRate: rate, masterLengthFrames: frames, bpm: 120, meter: meterOf(4, 4), tracks }, { bpm: 120, bars: 1 }, 'lf');
   if (stems) entries.forEach((e, k) => (e.data = stems(k, tracks[k]) ?? e.data));
+  entries.push(...extra);
   const json = JSON.stringify(edit(session));
   entries.push({ name: 'lf-session.json', data: new TextEncoder().encode(json + ' '.repeat(Math.max(0, pad - json.length))) });
   return { zip: makeZip(entries), tracks, frames };
@@ -797,6 +813,75 @@ function smallArchive({ edit = (s) => s, stems = null, pad = 0, rate = 48000 } =
   ok('N.five full stereo stems and the master alone are 126,720,000 bytes of audio', (5 * 2 * 4 + 2 * 2) * 60 * 48000 === 126_720_000);
   ok('N.a small v3 export is under it (the previous build reads its version)', smallArchive().zip.byteLength < PREVIOUS_LIMIT_48K);
   ok('N.the largest v3 archive is past it (the previous build refuses its size)', largestV3 > PREVIOUS_LIMIT_48K, String(largestV3));
+}
+
+// ---- O. the v3 rig's tones (`docs/unit-contract.md` §8): per plugin unit with a `state`, its slot, unit id,
+// plugin and bytes, in archive order (A's units in chain order, then B's); a unit of an unknown kind skipped
+// and reported; a rig an export never writes refused, as the `plugins` list's checks are ----
+{
+  const AMP = { format: 'vst3', path: 'C:\\VST3\\Amp.vst3', id: 'amp', name: 'Amp' };
+  const SYN = { format: 'clap', path: 'C:\\CLAP\\Syn.clap', id: 'syn', name: 'Syn' };
+  const tone = (id) => ({ name: `lf-unit-${id}.tone`, data: new TextEncoder().encode(`tone of unit ${id}`) });
+  const pluginUnit = (id, plugin, state = `lf-unit-${id}.tone`) => ({ id, kind: 'plugin', bypass: false, ...(state ? { state } : {}), plugin });
+  /** A rig of two Amps in A after an OTT, a Syn in B with a tone and one without, as an export writes it. */
+  const rigOf = () => ({ noteTarget: 'A', slots: [
+    { slot: 'A', input: 0, volume: 1, units: [{ id: 3, kind: 'ott', bypass: false, params: { ottDepth: 0.5 } }, pluginUnit(7, AMP), pluginUnit(9, AMP)] },
+    { slot: 'B', input: [2, 3], volume: 0.5, units: [pluginUnit(12, SYN), pluginUnit(13, SYN, null)] },
+  ] });
+  const tones = [tone(7), tone(9), tone(12)];
+  /** `readSessionArchive` of a small archive whose session.json carries `rig` (edited by `edit`) and `extra` entries. */
+  const readRig = (edit = (r) => r, extra = tones) => readSessionArchive(smallArchive({ extra, edit: (s) => ({ ...s, rig: edit(rigOf()) }) }).zip, 48000, TIME_SIGNATURES);
+  const read = readRig();
+  const got = read.unitTones.map((t) => [t.slot, t.unit, t.plugin.id, t.plugin.name, new TextDecoder().decode(t.bytes)]);
+  ok('O.two instances of one plugin come back with their own ids and bytes, in archive order, then B\'s',
+    JSON.stringify(got) === JSON.stringify([[0, 7, 'amp', 'Amp', 'tone of unit 7'], [0, 9, 'amp', 'Amp', 'tone of unit 9'], [1, 12, 'syn', 'Syn', 'tone of unit 12']]), JSON.stringify(got));
+  ok('O.the plugin identity comes through whole', read.unitTones[0].plugin.format === 'vst3' && read.unitTones[0].plugin.path === AMP.path && read.unitTones[2].plugin.format === 'clap');
+  ok('O.a plugin unit without state has no tone, a built-in none', !read.unitTones.some((t) => t.unit === 13 || t.unit === 3));
+  ok('O.nothing skipped, no plugins list: no slot tones', read.skippedKinds.length === 0 && read.tones.length === 0);
+  const v2 = readSessionArchive(smallArchive().zip, 48000, TIME_SIGNATURES);
+  ok('O.no rig (v2, a recovery): no unit tones', v2.unitTones.length === 0 && v2.skippedKinds.length === 0);
+  // The mirror names a unit's own entry (no bytes twice): both lists read it.
+  const mirrored = readSessionArchive(smallArchive({ extra: tones, edit: (s) => ({ ...s, rig: rigOf(), plugins: [{ slot: 'A', ...AMP, file: 'lf-unit-7.tone' }] }) }).zip, 48000, TIME_SIGNATURES);
+  ok('O.the plugins mirror shares a unit\'s entry', mirrored.tones.length === 1 && mirrored.unitTones.length === 3 && mirrored.tones[0].bytes === mirrored.unitTones[0].bytes);
+  // A later kind: skipped and said once, the rest read.
+  const later = readRig((r) => (r.slots[0].units.splice(1, 0, { id: 4, kind: 'chorus', bypass: false }, { id: 5, kind: 'chorus' }), r.slots[1].units.push({ id: 14, kind: 'tape' }), r));
+  ok('O.a unit of an unknown kind is skipped, its kind reported once', JSON.stringify(later.skippedKinds) === '["chorus","tape"]', JSON.stringify(later.skippedKinds));
+  ok('O.and the units around it still read', JSON.stringify(later.unitTones.map((t) => t.unit)) === '[7,9,12]');
+
+  throws('O.a unit id used twice in one slot throws', () => readRig((r) => (r.slots[0].units[2].id = 7, r)), 'unit 7 is listed twice in rig');
+  throws('O.a unit id used in both slots throws', () => readRig((r) => (r.slots[1].units[1].id = 3, r)), 'unit 3 is listed twice in rig');
+  throws('O.a tone entry missing from the archive throws', () => readRig((r) => r, [tone(7), tone(12)]), '"lf-unit-9.tone" but the archive has no entry');
+  throws('O.an oversize tone throws', () => readRig((r) => r, [tone(7), { name: 'lf-unit-9.tone', data: new Uint8Array(MAX_TONE_BYTES + 1) }, tone(12)]), 'the largest a tone can be is');
+  ok('O.a tone of exactly the limit reads', readRig((r) => r, [tone(7), { name: 'lf-unit-9.tone', data: new Uint8Array(MAX_TONE_BYTES) }, tone(12)]).unitTones[1].bytes.byteLength === MAX_TONE_BYTES);
+  throws('O.a state naming a stem throws', () => readRig((r) => (r.slots[0].units[1].state = 'lf-track1.wav', r)), 'already another entry');
+  throws('O.a state naming session.json throws', () => readRig((r) => (r.slots[0].units[1].state = 'lf-session.json', r)), 'already another entry');
+  throws('O.two units naming one state throw', () => readRig((r) => (r.slots[0].units[2].state = 'lf-unit-7.tone', r)), 'already another entry');
+
+  const rig = (r) => ({ ...golden(), rig: r });
+  const files = golden().tracks.map((t) => t.file);
+  const rigThrows = (name, edit, msg) => throws(`O.${name}`, () => validateSessionRig(rig(edit(rigOf())), files), msg);
+  ok('O.validateSession ignores the rig (an older build imports the loops)', validateSession(rig(rigOf())).tracks.length === 2);
+  throws('O.a rig that is not an object throws', () => validateSessionRig(rig([]), files), 'rig is not an object');
+  throws('O.a null rig throws', () => validateSessionRig(rig(null), files), 'rig is not an object');
+  rigThrows('slots not an array throws', (r) => ({ ...r, slots: {} }), 'rig.slots must be an array');
+  rigThrows('a slot that is not an object throws', (r) => (r.slots[0] = 'A', r), 'rig.slots[0] is not an object');
+  rigThrows('a slot other than A/B throws', (r) => (r.slots[1].slot = 'C', r), '"A" or "B"');
+  rigThrows('a slot listed twice throws', (r) => (r.slots[1].slot = 'A', r), 'listed twice in rig.slots');
+  rigThrows('units not an array throws', (r) => (r.slots[0].units = null, r), 'units must be an array');
+  rigThrows('a unit that is not an object throws', (r) => (r.slots[0].units[0] = 3, r), 'is not an object');
+  for (const [what, id] of [['0', 0], ['negative', -1], ['past u32', 2 ** 32], ['fractional', 1.5], ['a string', '7'], ['missing', undefined]]) {
+    rigThrows(`a unit id ${what} throws`, (r) => (r.slots[0].units[1].id = id, r), 'positive 32-bit integer');
+  }
+  ok('O.the largest u32 id reads', validateSessionRig(rig((() => { const r = rigOf(); r.slots[0].units[1].id = 0xffff_ffff; return r; })()), files).tones[0].unit === 0xffff_ffff);
+  rigThrows('a unit kind missing throws', (r) => (delete r.slots[0].units[0].kind, r), 'kind missing');
+  rigThrows('a plugin unit without plugin throws', (r) => (delete r.slots[0].units[1].plugin, r), 'plugin is not an object');
+  rigThrows('a plugin format other than clap/vst3/vst2 throws', (r) => (r.slots[0].units[1].plugin = { ...AMP, format: 'au' }, r), '"clap", "vst3" or "vst2"');
+  for (const key of ['path', 'id', 'name']) {
+    rigThrows(`a plugin ${key} empty throws`, (r) => (r.slots[0].units[1].plugin = { ...AMP, [key]: '' }, r), `plugin.${key} missing`);
+  }
+  rigThrows('a plugin without state that is malformed still throws', (r) => (r.slots[1].units[1].plugin = { ...SYN, id: 5 }, r), 'plugin.id missing');
+  rigThrows('an empty state throws', (r) => (r.slots[0].units[1].state = '', r), 'state must be a non-empty string');
+  rigThrows('a state that is not a string throws', (r) => (r.slots[0].units[1].state = 7, r), 'state must be a non-empty string');
 }
 
 console.log(`\n=== RESULT: ${checks - fails}/${checks} checks passed, ${fails} failed ===`);

@@ -1,32 +1,36 @@
 // src/session/archive-read.ts
 // The session import's reading half, PURE (explicit .ts imports, no engine, looper or platform runtime):
-// an exported BleepLoop .zip's bytes to the payload the engine loads and the slot tones it carries, every
-// limit and check applied first. `import.ts` hands the payload to the looper; `verify/guards/import.mjs`
-// runs this under Node.
+// an exported BleepLoop .zip's bytes to the payload the engine loads and the tones it carries (the
+// `plugins` list's one per slot, and the v3 `rig`'s one per toned plugin unit), every limit and check
+// applied first. `import.ts` hands the payload to the looper; `verify/guards/import.mjs` runs this under
+// Node.
 //
 // DELIBERATE v0 CONSTRAINT — no resampling: a session exported at a different sample rate than the
 // running engine is rejected with a friendly error naming both rates. Loading 44.1k PCM into a 48k
 // context (or vice versa) would silently detune + shift tempo AND break the integer-frame grid math.
 import type { TimeSignature } from '../platform';
-import type { SlotTone } from '../ui/state/slot-tones';
+import type { SlotTone, UnitTone } from '../ui/state/slot-tones';
 import type { LoadSessionPayload } from '../ui/state/looper-types';
 import { MAX_ARCHIVE_ENTRIES, MAX_SESSION_JSON_BYTES, MAX_TONE_BYTES, maxImportArchiveBytes } from './archive-limits.ts';
-import { validateSession, validateSessionPlugins } from './session-schema.ts';
+import { validateSession, validateSessionPlugins, validateSessionRig } from './session-schema.ts';
 import { parseZip } from './unzip.ts';
 import { decodeWav, readWavHeader } from './wav.ts';
 
 /**
  * Read a BleepLoop export archive for an engine running at `engineRate` that offers `meters`: parse the
  * zip, validate its single session.json, decode each stem WAV it references (found BY NAME via the
- * per-track `file` field) once its header holds the dimensions session.json gives it, and check the slot
+ * per-track `file` field) once its header holds the dimensions session.json gives it, and check the
  * tones it carries against session.json. Throws a descriptive Error on any problem; nothing is decoded
- * past a check that failed. Returns the payload for `loadSession` and the tones, not yet stored anywhere.
+ * past a check that failed. Returns the payload for `loadSession` and the tones, not yet stored anywhere:
+ * `tones` the `plugins` list's (one per slot), `unitTones` the v3 rig's (one per toned plugin unit, in
+ * archive order; none without a `rig`), and `skippedKinds` the rig's unit kinds this build does not know,
+ * skipped, for the caller to report.
  */
 export function readSessionArchive(
   bytes: Uint8Array | ArrayBuffer,
   engineRate: number,
   meters: readonly TimeSignature[],
-): { payload: LoadSessionPayload; tones: SlotTone[] } {
+): { payload: LoadSessionPayload; tones: SlotTone[]; unitTones: UnitTone[]; skippedKinds: string[] } {
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   const limit = maxImportArchiveBytes(engineRate);
   if (u8.byteLength > limit) {
@@ -61,17 +65,25 @@ export function readSessionArchive(
     throw new Error(`could not parse ${sessions[0].name}: ${err instanceof Error ? err.message : String(err)}`);
   }
   const session = validateSession(parsed, meters);
-  const tones: SlotTone[] = validateSessionPlugins(parsed, session.tracks.map((t) => t.file)).map((p) => {
-    const entry = byName.get(p.file);
-    if (!entry) throw new Error(`session.json lists "${p.file}" but the archive has no entry with that name`);
+  const toneBytes = (file: string): Uint8Array => {
+    const entry = byName.get(file);
+    if (!entry) throw new Error(`session.json lists "${file}" but the archive has no entry with that name`);
     // Checked here, before anything reaches the host: the archive limit alone would pass one tone the
     // size the stems are allowed.
     if (entry.data.byteLength > MAX_TONE_BYTES) {
-      throw new Error(`"${p.file}": a tone of ${entry.data.byteLength} bytes; the largest a tone can be is ${MAX_TONE_BYTES}`);
+      throw new Error(`"${file}": a tone of ${entry.data.byteLength} bytes; the largest a tone can be is ${MAX_TONE_BYTES}`);
     }
-    const { slot, format, path, id, name } = p;
-    return { slot, plugin: { format, path, id, name }, bytes: entry.data };
-  });
+    return entry.data;
+  };
+  const stems = session.tracks.map((t) => t.file);
+  const tones: SlotTone[] = validateSessionPlugins(parsed, stems).map(({ slot, format, path, id, name, file }) => (
+    { slot, plugin: { format, path, id, name }, bytes: toneBytes(file) }
+  ));
+  // The mirror names the same entries as the rig's units (no bytes twice), so each list is checked on its own.
+  const rig = validateSessionRig(parsed, [...stems, sessions[0].name]);
+  const unitTones: UnitTone[] = rig.tones.map(({ slot, unit, format, path, id, name, file }) => (
+    { slot, unit, plugin: { format, path, id, name }, bytes: toneBytes(file) }
+  ));
 
   if (session.sampleRate !== engineRate) {
     // Deliberate v0 constraint: no resampling (see the header comment).
@@ -122,5 +134,7 @@ export function readSessionArchive(
       tracks,
     },
     tones,
+    unitTones,
+    skippedKinds: rig.skipped,
   };
 }

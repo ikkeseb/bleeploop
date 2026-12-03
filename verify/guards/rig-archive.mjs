@@ -8,8 +8,8 @@
 // the `plugins` mirror naming per slot the first plugin unit in chain order that has a tone, its file that
 // unit's entry (no bytes twice), absent when no unit has one; and the whole archive (`prepareStemArchive`'s
 // stems, a master, the rig, session.json) read by today's import (`readSessionArchive`,
-// `validateSessionPlugins`) without error, its tones the mirror's, at a full 2×8 rig within
-// `MAX_ARCHIVE_ENTRIES`. Cannot see the live takes (`slot-tones.ts` `takeChainRig`: `pnpm probe session-tones`).
+// `validateSessionPlugins`) without error, its tones the mirror's, and by the per-unit import (`unitTones`)
+// as every unit's own, at a full 2×8 rig within `MAX_ARCHIVE_ENTRIES`. Cannot see the live takes (`slot-tones.ts` `takeChainRig`: `pnpm probe session-tones`).
 // Run: node verify/guards/rig-archive.mjs
 import { addRigToArchive, prepareRigArchive, unitToneEntry } from '../../src/session/rig-archive.ts';
 import { prepareStemArchive, snapshotBars } from '../../src/session/stem-archive.ts';
@@ -152,6 +152,8 @@ try {
   ok('C.today\'s import reads the archive', false, e instanceof Error ? e.message : String(e));
 }
 ok('C.its loops load', read?.payload.tracks.length === TRACK_COUNT, String(read?.payload.tracks.length));
+ok('C.the per-unit import reads every unit\'s tone back under its id, in chain order', same(read?.unitTones.map((t) => [t.slot, t.unit, new TextDecoder().decode(t.bytes)]),
+  [...full(0), ...full(1)].map((u) => [u.id < 200 ? 0 : 1, u.id, `tone of unit ${u.id}`])), JSON.stringify(read?.unitTones.map((t) => t.unit)));
 ok('C.its tones are the mirror\'s: the first unit per slot', same(read?.tones.map((t) => [t.slot, t.plugin.id, new TextDecoder().decode(t.bytes)]), [[0, 'amp', 'tone of unit 100'], [1, 'syn', 'tone of unit 200']]), JSON.stringify(read?.tones.map((t) => [t.slot, t.plugin.id])));
 const json = JSON.parse(new TextDecoder().decode(parsed.find((p) => p.name.endsWith('-session.json')).data));
 ok('C.session.json carries the rig, sixteen units', json.rig?.slots.flatMap((s) => s.units).length === 2 * MAX_UNITS);
