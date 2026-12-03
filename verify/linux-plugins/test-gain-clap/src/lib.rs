@@ -24,6 +24,12 @@
 //! GESTURE_END for GAIN to its output events. Between `gui.create` and `gui.destroy` its X
 //! connection's fd is registered through `posix-fd-support` (an `on_fd` for it is this instance's
 //! own), and the 10 ms timer drains the connection too, for events x11rb already read off the socket.
+//!
+//! **Fault knob** (the rig-restart probe's failing and crashing plugin): `init` reads the environment
+//! variable `BLEEPLOOP_TEST_GAIN_FAULT`. Unset or empty: the behaviour above. `fail`: `init` returns
+//! false before it registers anything. `abort`: `init` aborts the process. Any other value is
+//! ignored (one stderr line). Only `init` reads it: a host scan reads the descriptor alone, so a faulty
+//! plugin still lists as an effect, and every instance of it fails alike.
 
 use std::ffi::{c_char, c_void, CStr};
 use std::io::{Read, Write};
@@ -144,7 +150,16 @@ unsafe fn host_ext<T>(host: *const clap_host, id: &CStr) -> Option<&'static T> {
     }
 }
 
+/// The variable `init` reads for an injected fault (the header's fault knob).
+const FAULT_VAR: &str = "BLEEPLOOP_TEST_GAIN_FAULT";
+
 unsafe extern "C" fn init(plugin: *const clap_plugin) -> bool {
+    match std::env::var(FAULT_VAR).as_deref() {
+        Ok("fail") => return false,
+        Ok("abort") => std::process::abort(),
+        Ok("") | Err(_) => {}
+        Ok(other) => eprintln!("LF Test Gain: {FAULT_VAR}={other:?} is not `fail` or `abort`; ignored"),
+    }
     unsafe {
         let me = Gain::of(plugin);
         if let Some(timers) = host_ext::<clap_host_timer_support>(me.host, CLAP_EXT_TIMER_SUPPORT) {
@@ -478,3 +493,67 @@ pub static clap_entry: clap_plugin_entry = clap_plugin_entry {
     deinit: Some(entry_deinit),
     get_factory: Some(entry_factory),
 };
+
+#[cfg(test)]
+mod tests {
+    //! The fault knob, host-free: a child run of this test binary per mode (the variable is
+    //! process-wide, and `abort` must end a process that is not the harness).
+    use super::*;
+    use std::process::Command;
+
+    unsafe extern "C" fn no_extension(_: *const clap_host, _: *const c_char) -> *const c_void {
+        ptr::null()
+    }
+    unsafe extern "C" fn no_op(_: *const clap_host) {}
+
+    /// Not a check on its own: what each child runs. Creates one instance through the entry, calls
+    /// its `init` and prints the result.
+    #[test]
+    #[ignore]
+    fn init_child() {
+        let host = clap_host {
+            clap_version: CLAP_VERSION,
+            host_data: ptr::null_mut(),
+            name: c"test".as_ptr(),
+            vendor: c"".as_ptr(),
+            url: c"".as_ptr(),
+            version: c"0".as_ptr(),
+            get_extension: Some(no_extension),
+            request_restart: Some(no_op),
+            request_process: Some(no_op),
+            request_callback: Some(no_op),
+        };
+        unsafe {
+            assert!((clap_entry.init.unwrap())(c"".as_ptr()));
+            let factory = (clap_entry.get_factory.unwrap())(CLAP_PLUGIN_FACTORY_ID.as_ptr()) as *const clap_plugin_factory;
+            let plugin = ((*factory).create_plugin.unwrap())(factory, &host, PLUGIN_ID.as_ptr());
+            assert!(!plugin.is_null());
+            let ok = ((*plugin).init.unwrap())(plugin);
+            println!("INIT={ok}");
+            ((*plugin).destroy.unwrap())(plugin);
+        }
+    }
+
+    fn run(fault: Option<&str>) -> std::process::Output {
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args(["--exact", "tests::init_child", "--ignored", "--nocapture", "--test-threads=1"]);
+        match fault {
+            Some(value) => cmd.env(FAULT_VAR, value),
+            None => cmd.env_remove(FAULT_VAR),
+        };
+        cmd.output().unwrap()
+    }
+
+    #[test]
+    fn fault_knob_modes() {
+        use std::os::unix::process::ExitStatusExt;
+        let said = |o: &std::process::Output| String::from_utf8_lossy(&o.stdout).into_owned();
+        let unset = run(None);
+        assert!(unset.status.success() && said(&unset).contains("INIT=true"), "unset: {unset:?}");
+        let fail = run(Some("fail"));
+        assert!(fail.status.success() && said(&fail).contains("INIT=false"), "fail: {fail:?}");
+        let abort = run(Some("abort"));
+        assert_eq!(abort.status.signal(), Some(6), "abort: {abort:?}");
+        assert!(!said(&abort).contains("INIT="), "abort returned from init: {abort:?}");
+    }
+}
