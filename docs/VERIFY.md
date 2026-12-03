@@ -189,6 +189,54 @@ Each copy's tone decodes to its own gain, and after a graceful exit the profile 
 `unit-<id>.tone` per copy, each decoded against its own copy. `--skip-click` and `--skip-drawer`
 are the negative controls: each must fail on its copy's value, level and tone.
 
+### The rig record across restarts on private JACK
+
+```sh
+node verify/linux-app/rig-restart.mjs src-tauri/target/debug/app "$fixtures" [CONTROL]
+```
+
+The same rig and fixtures, ten launches on one private profile. The page
+(`verify/linux-app/rig-restart-page.mjs`) asks the runner for each step and reports what it sees;
+the runner keeps the disk side (the rig record and its crash marker, `lf_rig::DEV_FILES`, and
+`tones/` in the profile's `com.bleeploop.app.chain-test` folder), the sound at the sink and the app's own exit status (the
+wrapper shell records the status of the app it ran, so an abort in the app is never a wrapper
+failure). With a 0.1 pulse and the master at 0.5, the CLAP gain at 1.5 (G) and at 0.25 (G2), the
+VST3 signed square (Q, whose place changes the level) and ECHO at level 0 (no repeat), the order
+and each copy's tone are heard.
+
+0. The same binary without `BLEEPLOOP_TEST_CHAIN`: G into slot A through its picker, GAIN 1.5, level
+   0.8, a graceful exit: `lf.rigRecall` names G and `slot0-*.tone` holds 1.5. The runner carries
+   the keys and the tones into the chain profile, with ECHO's send on at level 0 and RING MOD's
+   untouched.
+1. The upgrade: `rig_open` answers `absent`, the import `present`; slot A is G (1.5 from the legacy
+   tone, fader 0.8) and ECHO with its value; no RING MOD, on the page or on disk; heard at 0.06.
+   Then Q and G2 (0.25) are added, Q moved behind G, the levels set to 1.2 and 0.7: heard at
+   0.0135. After the exit the record holds the four in order and each CLAP copy's tone (its
+   `unit-<id>.tone`, else the `unit-<id>.pin` it started from) decodes to its own gain.
+2. The restart: the same ids, order, values, faders and sound; the crash marker gone after the
+   settle; a reload adds nothing; 48 → 44.1 → 48 kHz keeps the chain and the record, heard at each.
+   A RING MOD enters the record and leaves it, then the app's own PID gets SIGKILL (status 137).
+3. `present` again (the lock went with the process), no RING MOD, no notice.
+4. Q's bundle moved away: Q is held, the chain is G, ECHO, G2 (heard at 0.0225), and after the
+   exit the record still holds Q at its place, its tone unchanged.
+5. Q's bundle back: Q at its place under its id. G2 is removed.
+6. `BLEEPLOOP_TEST_GAIN_FAULT=abort`: the app aborts inside G's load (status 134); the marker
+   names G.
+7. The knob still at `abort`: the app lives, G is forgotten (chain, record and tone), Q and ECHO
+   are heard at 0.024; the first page shows no notice, a reload shows the notice naming LF Test
+   Gain, and the reload after its `rig_seen` none.
+8. G is added again under a fresh id.
+9. The knob at `fail`: G's plate shows its failed load, Q and ECHO restore, and the record and the
+   tones lose G.
+
+`CONTROL` is one negative control: the launches before its scenario run as usual (they must pass),
+its scenario runs with the fault and the run stops there, printing `CONTROL HELD` only when every
+check it names failed. `--no-legacy` (no keys injected: the upgrade's plugin, level and sound),
+`--drop-record` (the record deleted before launch 2: the ids and order), `--swap-tones` (G's and
+G2's tones swapped: their gains and the sound), `--keep-file` (Q's bundle stays: the held chain and
+its sound), `--drop-marker` (the marker deleted before launch 7: the app aborts again),
+`--no-fault` (no knob in launch 9: the failed plate and the lost record entry).
+
 ## Linux plugin hosting
 
 The Linux app hosts CLAP and VST3 plugins in its slots with the Windows host's owners
