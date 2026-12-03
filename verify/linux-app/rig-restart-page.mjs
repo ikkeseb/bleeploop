@@ -143,6 +143,7 @@ async function step(lf, action) {
     case 'hold':
       return {};
     case 'live': {
+      shown(0); // a narrow row may fold slot A's line, its GO LIVE with it
       const live = await until('the slot A LIVE button', () => label('Live input for slot A'));
       if (live.getAttribute('aria-pressed') !== 'true') live.click();
       await until('input live', () => label('Live input for slot A').getAttribute('aria-pressed') === 'true');
@@ -187,6 +188,20 @@ async function step(lf, action) {
     case 'settleB':
       await until(`slot B: at least ${action.count} seated`, () => row(1).filter((u) => u.state === 'seated').length >= action.count && !row(1).some(busy), 20000).catch(() => {});
       return {};
+    case 'knob': {
+      // A built-in's face knob (`UnitFace.tsx` FaceKnob) as the keyboard turns it: the face opened by the plate's
+      // name, the key on the knob (End or Home: an exact value), the value on the feed, the face closed.
+      shown(action.slot);
+      if (!label(`${action.name} ${action.knob}`)) label(`${action.name}: parameters`).click();
+      const knob = await until(`the ${action.name} face's ${action.knob} knob`, () => label(`${action.name} ${action.knob}`), 3000);
+      knob.focus();
+      knob.dispatchEvent(new KeyboardEvent('keydown', { key: action.key, bubbles: true }));
+      await until(`${action.param} ${action.value} on the feed`, () => row(action.slot).find((u) => u.id === action.id)?.params?.[action.param] === action.value);
+      label(`Close the ${action.name}`).click();
+      await until(`the ${action.name} face closed`, () => !label(`${action.name} ${action.knob}`), 3000);
+      document.activeElement?.blur();
+      return {};
+    }
     case 'param':
       await lf.platform.chain.setParameter(action.id, GAIN, action.value);
       await until(`unit ${action.id} GAIN ${action.value}`, async () =>

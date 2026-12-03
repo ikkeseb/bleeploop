@@ -218,6 +218,46 @@ one 1.5 s later, and prints each capture's level (`REOPEN-KEY` lines), checking 
 once more, so the phases after it find the graph at 44.1 kHz. At the end every process group the probe
 started gets SIGTERM, then SIGKILL after 3 s, and must be gone (exit 3 if one is not).
 
+### REVERB and OTT as chain units on private JACK
+
+```sh
+node verify/linux-app/chain-probe.mjs src-tauri/target/debug/app "$fixtures" --reverb-ott [CONTROL]
+```
+
+The same rig (only LF Test Tone is copied in); the phases, checks and controls are
+`verify/linux-app/chain-fx.mjs`. Each unit comes from its slot's `+` menu and is driven by the page's own
+controls: its face's knobs (End and Home, exact values), its plate's lamp and its IN FX row. The chain page
+draws no IN FX row, so the row's toggle is `runAction('inFxReverb' | 'inFxOtt')` (`src/app/actions.ts`), the
+action a learned pedal or key runs (`Toggle.Units` of the kind in both chains). Each input makes its checks
+exact. REVERB sits in slot A, live, on the 0.1 input pulse: the dry signal is exact zero after the pulse, so
+whatever is there is the tail, and a level is a linear gain on the wet. OTT sits in slot B behind LF Test
+Tone's held key, a steady DC of 0.05 (−26 dBFS) that comes out at the low band's static gain (the pulse's
+−20 dBFS would not do: there the default curve's cut and makeup cancel). A DC is read over the capture's first
+quarter second, before the pulse reaches slot A, and every capture after a REVERB pulse waits 3 s, past the
+IR's 2.62 s. With the master at 0.5, both channels (about 90 s, 41 checks):
+
+- 1, 2: the dry pulse 0.05, max error 0. REVERB seats ([reverb] on the feed and the plates, an effect, level
+  0.5) and the pulse rings past itself: tail RMS 2.9e-3 and 3.3e-3 (left, right) after the pulse.
+- 3, 4: the face's LEVEL to 1 doubles the tail (ratio 2.0000 on both channels); to 0, the dry pulse alone and
+  exact zeros after it.
+- 5: back at 1, a capture, the plate's lamp at once, a capture: the feed and the lamp read bypassed, the first
+  pulse's tail still rings before the second pulse (RMS 2.2e-4), and after the second only that tail goes on
+  decaying (1.3e-4, against 1.4e-2 for a fresh tail there). Rung out, exact zeros after the pulse.
+- 6: LF Test Tone, then OTT, from slot B's `+` ([tone, ott]; the keys follow the tone to slot B). The held key
+  reads 0.031595 through the OTT at its defaults (×1.1844 its bypassed level by `ottGain`, the engine's curve);
+  the lamp bypasses it: 0.026695, the tone alone (0.05 × master × the limiter's makeup), max error 0.
+- 7: the face's DEPTH to 0 gives the bypassed level back (ratio 1.0000); DEPTH 1, TIME 1, UP 0, DOWN 0 leave
+  the makeup alone, ×1.4125: 0.037708.
+- 8, 9: the REVERB row bypasses the REVERB and leaves the OTT on (the dry pulse alone after a ring-out); the
+  row again brings it back, and the OTT row bypasses the OTT (the tone alone).
+- 10: 48 → 44.1 kHz and a reopen: the ids, slot B's order, every param and lamp return. The tail's RMS is
+  1.057 and 1.011 of phase 3's (the IR is rebuilt at the new rate: the same hall, not the same samples; a level
+  lost to the default would read 0.5), and the OTT's DC is the 48 kHz one (ratio 1.00000).
+
+`CONTROL` skips one gesture class and prints `CONTROL HELD` only when exactly its phases fail: `--no-add`
+(OTT's `+` item: 6, 7, 8, 9, 10), `--no-knob` (no knob turned: 3, 4, 5, 7, 10), `--no-lamp` (5, 6, and 7, whose DEPTH 0 is compared with 6's bypassed capture),
+`--no-row` (8, 9).
+
 ### Two copies of one plugin on private JACK
 
 ```sh
@@ -252,7 +292,7 @@ Each must fail its copy's value, level, archive tone and post-import value, leve
 node verify/linux-app/rig-restart.mjs src-tauri/target/debug/app "$fixtures" [CONTROL]
 ```
 
-The same rig and fixtures, thirteen launches on one private profile. The page
+The same rig and fixtures, fourteen launches on one private profile (about 2 min, 90 checks). The page
 (`verify/linux-app/rig-restart-page.mjs`) asks the runner for each step and reports what it sees;
 the runner keeps the disk side (the rig record and its crash marker, `lf_rig::DEV_FILES`, and
 `tones/` in the profile's `com.bleeploop.app.chain-test` folder), the sound at the sink and the app's own exit status (the
@@ -300,7 +340,17 @@ and each copy's tone are heard.
     them with A, whose T sounds; so the first key, no slot chosen, gives T's exact DC. Slot B chosen by
     its card plays S as in launch 10 (a note, RMS ratio 1 ± 5 %, the same spectrum). Then T goes.
 12. The restart with slot A [G3], no source: S, restored in slot B, takes the keys, and the first key,
-    no slot chosen, plays S as in launch 10.
+    no slot chosen, plays S as in launch 10. Then GO LIVE, and OTT (O) and REVERB (R) from slot A's `+`:
+    [G3, O, R]. The pulse is heard at their defaults, then with R's LEVEL and O's DEPTH at 1 by their face
+    knobs (End). The plateau 5 to 19 ms into the pulse (O's gain on G3's 0.05, before R's 20 ms
+    pre-delay) goes 0.03428 → 0.04061, ×1.1845 (`ottGain`'s ×1.4125 against ×1.1844 is 1.193). The
+    tail's RMS from 60 ms goes ×2.376 and ×2.375 (left, right): R's ×2 on O's ×1.18. The tail starts 20 ms
+    after the pulse's 40 ms end, because O's crossovers delay its lows and its own dry output runs about
+    8 ms past the end. A tail read from 41 ms gave ×1.71 and ×1.77. After the exit the record holds
+    [G3, O, R] with O's depth and R's level.
+13. The restart: O and R back at their place under their ids, R at level 1 and O at depth 1, both on.
+    The pulse through them is as in launch 12 (plateau and tail ratio 1.0000 on both channels; the
+    bounds are 2 % and 5 %).
 
 `CONTROL` is one negative control: the launches before its scenario run as usual (they must pass),
 its scenario runs with the fault and the run stops there, printing `CONTROL HELD` only when every
@@ -313,7 +363,8 @@ its sound), `--drop-marker` (the marker deleted before launch 7: the app aborts 
 `--no-fault` (no knob in launch 9: the failed plate and the lost record entry),
 `--drop-sources-record` (the record deleted before launch 11: both chains, T's GAIN, S's pick and level,
 and both keys' sound; it holds only once launch 11 took its first snapshot and measured each, none
-"not reached"). At the end every process group the runner started gets SIGTERM, then SIGKILL after 3 s,
+"not reached"), `--drop-fx-params` (O's and R's params deleted from the record before launch 13: their
+params and the sound, back at the defaults: plateau ×0.844, tail ×0.421; reached as `--drop-sources-record`). At the end every process group the runner started gets SIGTERM, then SIGKILL after 3 s,
 and must be gone (a failed check if one is not).
 
 ## Linux plugin hosting

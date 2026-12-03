@@ -1,4 +1,4 @@
-// From the repo root: node verify/linux-app/chain-probe.mjs APP [CHAIN_FIXTURES [--sources [CONTROL]]]
+// From the repo root: node verify/linux-app/chain-probe.mjs APP [CHAIN_FIXTURES [--sources|--reverb-ott [CONTROL]]]
 // Build the optional fixtures with: sh verify/linux-plugins/build.sh CHAIN_FIXTURES --chain
 // APP is a Tauri debug binary built with build.devUrl http://127.0.0.1:14937 (docs/VERIFY.md).
 // Private PipeWire source and sink, Xvfb, D-Bus session and profile. Measures the real sink monitor;
@@ -6,6 +6,9 @@
 // `--sources`: SYNTH and LF Test Tone at slot A's head, played from the PC keyboard, the keys following a
 // SYNTH the player adds to slot B, and a one-bar looper take of a held SYNTH note (`chain-sources.mjs`
 // holds its phases, checks and the negative controls CONTROL).
+// `--reverb-ott`: REVERB in slot A on the input pulse and OTT in slot B behind LF Test Tone's held key, each
+// added from its `+` menu and driven by its face's knobs, its plate's lamp and its IN FX row's toggle, then a
+// 48 → 44.1 kHz reopen (`chain-fx.mjs` holds its phases, checks and negative controls).
 // With `LF_CHAIN_REOPEN_KEYS=N` it also plays a key at once after each of N rate-change reopens
 // (`REOPEN-KEY` lines: the level each capture heard; no check).
 // Every process group it started is ended (SIGTERM, then SIGKILL) and confirmed gone; then the profile,
@@ -19,13 +22,16 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createServer } from 'vite';
+import * as fx from './chain-fx.mjs';
 import * as sources from './chain-sources.mjs';
 
 const [app, fixtures, mode, control] = process.argv.slice(2);
 assert(app && existsSync(app), 'Arguments: APP (a debug binary built for http://127.0.0.1:14937)');
+// A table mode: its phases, checks and controls in their own file; every check recorded, the run going on.
+const table = { '--sources': sources, '--reverb-ott': fx }[mode] ?? null;
 const withSources = mode === '--sources';
-assert(mode === undefined || (withSources && fixtures), 'The third argument is --sources, after CHAIN_FIXTURES');
-assert(control === undefined || sources.CONTROLS[control], `Unknown control ${control}; one of ${Object.keys(sources.CONTROLS).join(', ')}`);
+assert(mode === undefined || (table && fixtures), 'The third argument is --sources or --reverb-ott, after CHAIN_FIXTURES');
+assert(control === undefined || table?.CONTROLS[control], `Unknown control ${control}; one of ${Object.keys(table?.CONTROLS ?? {}).join(', ')}`);
 const dir = await mkdtemp(join(tmpdir(), 'bleeploop-chain-probe-'));
 console.log('Probe files:', dir);
 const helper = join(dir, 'chain-signal');
@@ -55,9 +61,9 @@ for (const prefix of ['/usr/lib', '/usr/local/lib']) {
     assert.equal(entries.length, 0, `The private probe requires an empty system plugin root: ${root}`);
   }
 }
-if (withSources) {
+if (table) {
   await mkdir(join(home, '.clap'));
-  for (const name of ['LfTestGain.clap', 'LfTestTone.clap']) await copyFile(join(fixtures, 'clap', name), join(home, '.clap', name));
+  for (const name of withSources ? ['LfTestGain.clap', 'LfTestTone.clap'] : ['LfTestTone.clap']) await copyFile(join(fixtures, 'clap', name), join(home, '.clap', name));
 } else if (fixtures) {
   const vst = 'LfTestSquare.vst3/Contents/x86_64-linux';
   await mkdir(join(home, '.clap'));
@@ -77,7 +83,7 @@ process.on('SIGTERM', () => process.exit(143));
 process.on('SIGINT', () => process.exit(130));
 
 const RATE = 48000;
-const phases = withSources ? sources.PHASES.map((p) => p.name) : fixtures
+const phases = table ? table.PHASES.map((p) => p.name) : fixtures
   ? ['dry', 'gain', 'gain-square', 'square-gain', 'change-rate', 'restored', 'survivor', 'empty']
   : ['dry', 'ring-echo', 'echo-ring', 'ring-bypassed', 'both-bypassed'];
 // The 40 ms pulse's central 32 ms spans 48 carrier periods. At the 125 ms delay the carrier
@@ -170,14 +176,14 @@ async function changeRate() {
   throw new Error('The private JACK graph did not switch to 44100 Hz');
 }
 
-// The sources mode records every check and goes on (`chain-sources.mjs`); a fatal page error still ends it.
+// A table mode records every check and goes on (`chain-sources.mjs`, `chain-fx.mjs`); a fatal page error still ends it.
 const checks = [];
 const memo = {};
 function record(name, ok, detail) {
   checks.push({ name, ok: !!ok });
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`);
 }
-async function sourcesPhase(phase, seen) {
+async function tablePhase(phase, seen) {
   console.log(`${phase.n} ${phase.name}: page saw ${JSON.stringify(seen)}`);
   if (phase.name === 'change-rate') {
     await changeRate();
@@ -192,7 +198,7 @@ async function sourcesPhase(phase, seen) {
     return;
   }
   try {
-    sources.check(phase, pcm, seen, memo, record);
+    table.check(phase, pcm, seen, memo, record);
   } catch (error) {
     record(`${phase.n} ${phase.name}: the checks ran`, false, String(error.stack ?? error));
   }
@@ -223,6 +229,7 @@ try {
           window.__chainProbeUrl = ${JSON.stringify(route)};
           window.__chainExternal = ${!!fixtures};
           window.__chainSources = ${withSources};
+          window.__chainFx = ${mode === '--reverb-ott'};
           window.__chainReopenKeys = ${Number(process.env.LF_CHAIN_REOPEN_KEYS ?? 0)};
           window.__chainControl = ${JSON.stringify(control ?? '')};
           localStorage.setItem('lf.guitarFirst', '1');
@@ -269,8 +276,8 @@ try {
               return;
             }
             assert.equal(phase, phases[index]);
-            if (withSources) {
-              await sourcesPhase(sources.PHASES[index], seen);
+            if (table) {
+              await tablePhase(table.PHASES[index], seen);
               index++;
               res.end('ok');
               return;
@@ -300,16 +307,16 @@ try {
   const child = start('dbus-run-session', ['--', 'xvfb-run', '-a', '-n', '160', '-s', '-screen 0 1600x1000x24 -nolisten tcp', 'pw-jack', resolve(app)]);
   child.on('error', verdict.reject);
   child.on('exit', (code, signal) => verdict.reject(Error(`App exited (${code ?? signal}) before verdict`)));
-  const bound = withSources ? 240 : 90;
+  const bound = table ? 240 : 90;
   timer = setTimeout(() => verdict.reject(Error(`No WebView verdict within ${bound} seconds`)), bound * 1000);
   await verdict.promise;
-  if (withSources) {
-    const order = sources.PHASES.map((p) => String(p.n));
+  if (table) {
+    const order = table.PHASES.map((p) => String(p.n));
     const failed = [...new Set(checks.filter((c) => !c.ok).map((c) => c.name.split(' ')[0]))].sort((a, b) => order.indexOf(a) - order.indexOf(b));
-    const ran = sources.PHASES.length === index;
-    console.log(`Sources: ${checks.length} checks over ${index} of ${sources.PHASES.length} phases; failed phases: ${failed.join(', ') || 'none'}`);
+    const ran = table.PHASES.length === index;
+    console.log(`${mode}: ${checks.length} checks over ${index} of ${table.PHASES.length} phases; failed phases: ${failed.join(', ') || 'none'}`);
     if (control) {
-      const want = sources.CONTROLS[control];
+      const want = table.CONTROLS[control];
       if (ran && JSON.stringify(failed) === JSON.stringify(want)) {
         console.log(`CONTROL HELD: ${control} failed exactly phases ${want.join(', ')}.`);
         process.exitCode = 1;
@@ -320,6 +327,8 @@ try {
     } else if (failed.length) {
       for (const c of checks.filter((c) => !c.ok)) console.log(`  FAIL ${c.name}`);
       process.exitCode = 1;
+    } else if (!withSources) {
+      console.log('PASS: REVERB (slot A, the input pulse) and OTT (slot B, LF Test Tone\'s held key) added from their + menus, their knobs, lamps and IN FX rows heard on both channels, and kept with their params and sound through a 48 → 44.1 kHz reopen.');
     } else {
       console.log('PASS: SYNTH (Lead, Organ, its level) and LF Test Tone at slot A\'s head from the PC keyboard, at 48 and 44.1 kHz, the keys following a SYNTH added to slot B, the input back after, and a one-bar looper take of a held SYNTH note replaying.');
     }

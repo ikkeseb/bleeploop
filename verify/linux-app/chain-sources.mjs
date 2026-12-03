@@ -108,7 +108,7 @@ export function killGroups(children) {
   for (const child of children.splice(0)) try { process.kill(-child.pid, 'SIGKILL'); } catch {}
 }
 
-function channels(pcm, rate) {
+export function channels(pcm, rate) {
   if (pcm.length !== rate * 2 * 4) throw new Error(`expected one second of stereo float32 at ${rate} Hz, got ${pcm.length} bytes`);
   return [0, 1].map((ch) => Float32Array.from({ length: rate }, (_, i) => pcm.readFloatLE((2 * i + ch) * 4)));
 }
@@ -116,7 +116,7 @@ const peak = (s) => s.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
 export const rms = (s) => Math.sqrt(s.reduce((sum, v) => sum + v * v, 0) / s.length);
 
 /** A 0.1 × `gain` × master pulse at 0.25 s for 40 ms and nothing else; the limiter may round its edges. */
-function pulseError(s, rate, expected) {
+export function pulseError(s, rate, expected) {
   const onset = s.findIndex((v) => v > expected / 2);
   const end = onset + rate / 25;
   if (!(onset > rate / 5 && end < rate / 2)) return { onset, error: Infinity };

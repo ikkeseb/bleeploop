@@ -1,6 +1,8 @@
 // Loaded by the private Vite server in the real Tauri WebView. Only the runner supplies audio.
 // `--sources` (`sources` below): every wait is bounded and reports what it found instead of throwing,
 // so the runner's checks (`chain-sources.mjs`) fail, not the page; a negative control skips one gesture.
+// `--reverb-ott` (`fx` below) the same way, its checks in `chain-fx.mjs`.
+import { runAction } from '../../src/app/actions';
 import { engineDevice } from '../../src/ui/state/engine-store';
 import { slotLevel } from '../../src/ui/state/instrument';
 
@@ -311,6 +313,137 @@ async function sources(lf) {
   await request('loop-stopped', { seen: seen(lf) });
 }
 
+// ── --reverb-ott ────────────────────────────────────────────────────────────────────────────────────
+/** The convolver goes silent once the IR's 2.62 s (decay 2.6 s, pre-delay 0.02 s) pass with no input: a
+ * capture after this wait (the last pulse ended 0.7 s before the last capture's answer) hears no older tail. */
+const RING_OUT = 3000;
+/** Each unit and plate as the runner checks it: plates carry their lamp (pressed: seated and on). A narrow row
+ * folds one slot's line (`row-fit.ts`), so each slot is shown by its fold's own press (it chooses no slot) before
+ * its plates are read. */
+async function fxSeen(lf, extra = {}) {
+  const units = (slot) => row(slot).map((u) => ({ id: u.id, kind: u.kind, state: u.state, bypass: u.bypass, source: u.source ?? null, params: u.params ?? null }));
+  const platesOf = async (slot) => {
+    await show(slot);
+    return [...document.querySelectorAll(`.slot--${'ab'[slot]} .unit`)].map((el) =>
+      [el.dataset.kind, Number(el.dataset.unit), el.querySelector('.plate__lamp')?.getAttribute('aria-pressed') === 'true']);
+  };
+  return { units: units(0), unitsB: units(1), plates: await platesOf(0), platesB: await platesOf(1), held: [...lf.midi.heldNotes()], active: lf.activeSlot(),
+    rate: engineDevice()?.sampleRate, levelB: slotLevel(1), ...extra };
+}
+/** A face knob (`UnitFace.tsx` FaceKnob) as the keyboard turns it: its face opened by the plate's name, the key on
+ * the knob, the value on the feed, the face closed by its own close button. Skipped under `--no-knob`. */
+async function faceKnob(slot, name, id, knob, key, param, value) {
+  if (control === '--no-knob') return log2(`negative control: ${name} ${knob} not turned`);
+  await show(slot);
+  if (!label(`${name} ${knob}`)) label(`${name}: parameters`)?.click();
+  const el = await soft(`the ${name} face's ${knob} knob`, () => label(`${name} ${knob}`), 3000);
+  if (!el) return;
+  el.focus();
+  el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+  await soft(`${param} ${value} on the feed`, () => row(slot).find((u) => u.id === id)?.params?.[param] === value);
+  label(`Close the ${name}`)?.click();
+  await soft(`the ${name} face closed`, () => !label(`${name} ${knob}`), 3000);
+  document.activeElement?.blur();
+}
+/** A plate's lamp (`ChainLine.tsx`), then its bypass on the feed. Skipped under `--no-lamp`. */
+async function lamp(slot, name, id, bypass) {
+  if (control === '--no-lamp') return log2(`negative control: the ${name} lamp not pressed`);
+  await show(slot);
+  label(`${name} on`)?.click();
+  await soft(`${name} bypass ${bypass} on the feed`, () => row(slot).find((u) => u.id === id)?.bypass === bypass);
+}
+/** An IN FX row's toggle: in chain mode the page draws no IN FX row (`engine-store.ts` `engineInputSends`), so its
+ * entry is the action a learned pedal or key runs (`actions.ts` `runAction`, `Toggle.Units` of the kind in both
+ * chains). Skipped under `--no-row`. */
+async function inFxRow(id, kind, slot, unit, bypass) {
+  if (control === '--no-row') return log2(`negative control: ${id} not run`);
+  runAction(id);
+  await soft(`${kind} bypass ${bypass} on the feed`, () => row(slot).find((u) => u.id === unit)?.bypass === bypass);
+}
+/** A held key (C4, PC key A) over the phase's capture, then up. */
+async function heldFx(lf, phase) {
+  await keyDown(lf);
+  await request(phase, { seen: await fxSeen(lf) });
+  await keyUp(lf);
+}
+
+async function fx(lf) {
+  const scanned = await lf.platform.pluginHost.scanPlugins(false);
+  const names = scanned.map((p) => `${p.name} (${p.format.toUpperCase()})`).sort();
+  if (JSON.stringify(names) !== JSON.stringify(['LF Test Tone (CLAP)'])) throw new Error(`Unexpected private scan: ${JSON.stringify(scanned)}`);
+  log(`Private scan: ${names.join(', ')}`);
+  lf.layoutStore.setKeyboardPlacement('bottom');
+  await until('the on-screen keyboard (its PC keys)', () => document.querySelector('.kb__keys'));
+
+  // 2-4: REVERB from slot A's + on the live input; its face's LEVEL to 1, then 0.
+  const reverb = await addNew('REVERB', 0);
+  await request('reverb-added', { seen: await fxSeen(lf) });
+  await faceKnob(0, 'REVERB', reverb, 'level', 'End', 'reverbLevel', 1);
+  await sleep(RING_OUT);
+  await request('reverb-level-1', { seen: await fxSeen(lf) });
+  await faceKnob(0, 'REVERB', reverb, 'level', 'Home', 'reverbLevel', 0);
+  await sleep(RING_OUT);
+  await request('reverb-level-0', { seen: await fxSeen(lf) });
+
+  // 5: back to 1; a capture, the lamp at once (its tail still ringing), a capture, and one after the ring-out.
+  await faceKnob(0, 'REVERB', reverb, 'level', 'End', 'reverbLevel', 1);
+  await sleep(RING_OUT);
+  await request('reverb-lamp-before', { seen: await fxSeen(lf) });
+  await lamp(0, 'REVERB', reverb, true);
+  await request('reverb-lamp', { seen: await fxSeen(lf) });
+  await sleep(RING_OUT);
+  await request('reverb-lamp-rung', { seen: await fxSeen(lf) });
+  await lamp(0, 'REVERB', reverb, false);
+
+  // 6: LF Test Tone, then OTT, from slot B's + (the keys follow the tone's add to slot B); on, then its lamp.
+  const tone = await addNew(names[0], 1);
+  await soft('the keys slot B', () => lf.activeSlot() === 1, 3000);
+  let ott = null;
+  if (control === '--no-add') await log2("negative control: OTT's + item not pressed");
+  else ott = await addNew('OTT', 1);
+  await soft('[tone, ott] seated in slot B', () => row(1).map((u) => u.id).join() === [tone, ott].join() && row(1).every((u) => u.state === 'seated'));
+  await sleep(RING_OUT);
+  await heldFx(lf, 'ott-on');
+  await lamp(1, 'OTT', ott, true);
+  await sleep(RING_OUT);
+  await heldFx(lf, 'ott-lamp');
+  await lamp(1, 'OTT', ott, false);
+
+  // 7: the face's DEPTH to 0; then DEPTH 1, TIME 1, UP 0, DOWN 0.
+  await faceKnob(1, 'OTT', ott, 'depth', 'Home', 'ottDepth', 0);
+  await sleep(RING_OUT);
+  await heldFx(lf, 'ott-depth-0');
+  for (const [knob, key, param] of [['depth', 'End', 'ottDepth'], ['time', 'End', 'ottTime'], ['upward', 'Home', 'ottUpward'], ['downward', 'Home', 'ottDownward']]) {
+    await faceKnob(1, 'OTT', ott, knob, key, param, key === 'End' ? 1 : 0);
+  }
+  await sleep(RING_OUT);
+  await heldFx(lf, 'ott-set');
+
+  // 8, 9: the IN FX rows: REVERB off (the OTT stays on), back on; OTT off, back on.
+  await inFxRow('inFxReverb', 'REVERB', 0, reverb, true);
+  await sleep(RING_OUT);
+  await request('row-reverb', { seen: await fxSeen(lf) });
+  await inFxRow('inFxReverb', 'REVERB', 0, reverb, false);
+  await inFxRow('inFxOtt', 'OTT', 1, ott, true);
+  await sleep(RING_OUT);
+  await heldFx(lf, 'row-ott');
+  await inFxRow('inFxOtt', 'OTT', 1, ott, false);
+
+  // 10: 44.1 kHz and a reopen; the REVERB's tail, then the OTT's level.
+  await lf.platform.engine.close();
+  await request('change-rate', { seen: await fxSeen(lf) });
+  const device = await lf.platform.engine.open({ backend: 'Jack', input: null, output: null, inputChannels: [0, 1], buffer: 512, sampleRate: 44100 });
+  if (device.sampleRate !== 44100 || device.inputName !== 'fixture_src' || device.outputName !== 'fixture_out') {
+    throw new Error(`Unexpected reopened device: ${JSON.stringify(device)}`);
+  }
+  await soft('the feed at 44.1 kHz', () => engineDevice()?.sampleRate === 44100);
+  await soft('both chains seated after the reopen', () => row(0).length === 1 && row(1).length === 2 && [...row(0), ...row(1)].every((u) => u.state === 'seated'));
+  await sleep(1500); // a key at once after a rate-change reopen is lost (`src-tauri/OPEN-THREADS.md`; phase 9 of --sources)
+  await request('reopen-reverb', { seen: await fxSeen(lf) });
+  await sleep(RING_OUT);
+  await heldFx(lf, 'reopen-ott');
+}
+
 async function external(lf) {
   const scanned = await lf.platform.pluginHost.scanPlugins(false);
   const names = scanned.map((p) => `${p.name} (${p.format.toUpperCase()})`).sort();
@@ -370,6 +503,7 @@ try {
     throw new Error(`Native chain unavailable in the row; direct chain_add answered: ${JSON.stringify(answer)}`);
   }
   if (window.__chainSources) await sources(lf);
+  else if (window.__chainFx) await fx(lf);
   else if (window.__chainExternal) await external(lf);
   else await builtins();
   await request('done');

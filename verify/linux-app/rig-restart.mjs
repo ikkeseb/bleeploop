@@ -1,14 +1,16 @@
 // From the repo root: node verify/linux-app/rig-restart.mjs APP CHAIN_FIXTURES [CONTROL]
 // Build the fixtures with: sh verify/linux-plugins/build.sh CHAIN_FIXTURES --chain
 // APP is a Tauri debug binary built with build.devUrl http://127.0.0.1:14937 (docs/VERIFY.md).
-// The JACK chain profile's native rig record across thirteen launches of the app on one private profile, on
+// The JACK chain profile's native rig record across fourteen launches of the app on one private profile, on
 // chain-instances.mjs's private PipeWire/JACK/Xvfb rig: a real legacy (ordinary Linux) profile and its
 // upgrade, an ordinary restart with a reload and a rebuild at 44.1 kHz, a SIGKILL, a missing plugin and
 // its return, a crash inside a plugin's load and the next start, a plugin that fails its load, and two
 // source heads (LF Test Tone in slot A, a SYNTH on Organ in slot B) built, played and restored, the PC keys
-// following each source by the app's rule (a slot chosen by hand only where the rule keeps them). The
+// following each source by the app's rule (a slot chosen by hand only where the rule keeps them), and an OTT
+// and a REVERB with their knobs turned, restored with their params and their sound. The
 // fixtures: the CLAP gain twice (G at 1.5, G2 at 0.25: each from its own tone), the VST3 signed square Q
-// (its place changes the level), ECHO, a disposable RING MOD, LF Test Tone (T) and the SYNTH (S). The page (`rig-restart-page.mjs`) asks
+// (its place changes the level), ECHO, a disposable RING MOD, LF Test Tone (T), the SYNTH (S), OTT (O) and REVERB
+// (R). The page (`rig-restart-page.mjs`) asks
 // the runner for each step (`next`) and reports what it sees; the runner keeps the disk side (the
 // record, the crash marker, the tones), the sound at the sink and the app's own exit status.
 // Every check is recorded and the run goes on (the chain-instances.mjs convention). CONTROL is one
@@ -46,11 +48,15 @@ const CONTROLS = {
   '--drop-sources-record': { launch: 11, reached: 'sources-restart', fails: ['L11 both chains are back under their ids', "L11 T reads GAIN 1.5 from its own tone",
     "L11 S keeps its pick (Organ) and its level", "L11 the first key, no slot chosen, gives T's exact level: the keys stay with slot A's source, restored first",
     "L11 slot B's key plays S as before the restart"] },
+  // Launch 13's O and R stripped of their params in the record (each then starts at its defaults): the params and
+  // the sound. `reached` as above.
+  '--drop-fx-params': { launch: 13, reached: 'fx-restart', fails: ['L13 O and R keep their params: R at level 1, O at depth 1, both on',
+    'L13 the pulse through them sounds as before the restart'] },
 };
 const [app, fixtures, control] = process.argv.slice(2);
 assert(app && existsSync(app) && fixtures, 'Arguments: APP (a debug binary built for http://127.0.0.1:14937) CHAIN_FIXTURES [CONTROL]');
 assert(control === undefined || CONTROLS[control], `Unknown control ${control}; one of ${Object.keys(CONTROLS).join(', ')}`);
-const LAST = control ? CONTROLS[control].launch : 12;
+const LAST = control ? CONTROLS[control].launch : 13;
 const MASTER = 0.5, PULSE = 0.1, G_GAIN = 1.5, G2_GAIN = 0.25, LEGACY_LEVEL = 0.8, LEVELS = [1.2, 0.7];
 /** G2's GAIN for a moment in launch 1, saved by its quiet save before G2_GAIN comes back right before the exit. */
 const G2_BEFORE = 0.5;
@@ -60,6 +66,10 @@ const SAVE_QUIET_MS = 2000;
 const T_GAIN = 1.5;
 /** The SYNTH's pick (Organ, an index in `SYNTHS`) and its level for it. */
 const S_PICK = 4, S_LEVEL = 0.5;
+/** Launch 12's REVERB level and OTT depth, each its face knob's End (the defaults are 0.5). */
+const FX_SET = { reverbLevel: 1, ottDepth: 1 };
+/** A REVERB tail rings out within its IR's 2.62 s; a capture after this wait hears no earlier pulse's tail. */
+const RING_OUT = 3000;
 const dir = await mkdtemp(join(tmpdir(), 'bleeploop-rig-restart-'));
 console.log('Probe files:', dir, control ? `(negative control ${control})` : '');
 const signal = join(dir, 'chain-signal');
@@ -228,6 +238,23 @@ async function hearNote(name, before, rate = 48000) {
   record(name, ok, `${note.map((x, ch) => `ch ${ch + 1} ${x.detail}`).join(', ')}${before ? `; ratio to launch 10 ${ratio.map((v) => v.toFixed(4)).join(', ')} (want 1 ± 5 %), spectral similarity ${sim.map((v) => v.toFixed(4)).join(', ')}` : ''}`);
   return now;
 }
+/**
+ * The pulse through slot A [G3, O, R]: per channel its onset, the plateau's mean from 5 to 19 ms into it (the
+ * OTT's gain on G3's 0.05, before R's 20 ms pre-delay brings its wet) and the RMS of the tail from 60 ms on (R's
+ * wet on what O made of the pulse: it scales with R's level and O's gain). Not from the pulse's 40 ms end: O's
+ * crossovers delay its lows, so its own dry output runs about 8 ms past it (measured: a tail from 41 ms read
+ * ×1.71/×1.77 for R's level ×2 on O's ×1.18; from 50, 60, 80 or 150 ms, ×2.37 on both channels).
+ */
+async function hearFx(rate = 48000) {
+  const s = await capture(rate);
+  return s.map((c) => {
+    const onset = c.findIndex((v) => v > 0.01);
+    if (!(onset > rate / 5 && onset < rate / 2)) return { onset, plateau: NaN, tail: NaN };
+    const mid = c.subarray(onset + Math.round(rate * 0.005), onset + Math.round(rate * 0.019));
+    return { onset, plateau: mid.reduce((a, v) => a + v, 0) / mid.length, tail: rms(c.subarray(onset + Math.round(rate * 0.06))) };
+  });
+}
+const fxText = (f) => f.map((x, ch) => `ch ${ch + 1} onset ${x.onset}, plateau ${x.plateau.toFixed(5)}, tail RMS ${x.tail.toExponential(3)}`).join('; ');
 // The levels, from the chain as built (never from what the page reports): G and G2 scale, Q squares
 // (8 × |x| × x × 0.5), ECHO at level 0 adds no repeat.
 const square = (x) => 8 * Math.abs(x) * x * 0.5;
@@ -703,9 +730,13 @@ async function main() {
 
   // 12. A restored source takes the keys while nothing is chosen and the keys slot plays none: slot A is
   // [G3] (no source, its input not live), so S, restored in slot B, takes them; the first key plays S.
+  // Then O and R from slot A's +, live, heard at their defaults and again with R's level and O's depth at 1
+  // (each by its face knob), and a graceful exit.
   const L12 = ['L12 slot A is [G3], slot B [S, …] restored', 'L12 the restored S takes the keys: slot B is the keys slot',
-    "L12 the first key, no slot chosen, plays S as in launch 10"];
-  await launch(12, { extra: chain, declared: L12, steps: [
+    "L12 the first key, no slot chosen, plays S as in launch 10", 'L12 slot A is [G3, O, R], R at level 1 and O at depth 1 by their knobs, both on',
+    'L12 the knobs change the sound: the OTT lifts the plateau, the tail grows', 'L12 the record after the exit holds [G3, O, R] with their params'];
+  const fxSound = {};
+  await launch(12, { extra: chain, declared: L12.slice(0, LAST > 12 ? 5 : 3), steps: [
     settle(1), { do: 'settleB', count: 1 + (snaps.bBefore?.length ?? 0) },
     snap('source-b-restart', (s) => {
       record(L12[0], json(units(s)) === json([[ids.G3, 'plugin']]) && seatedAll(s) &&
@@ -714,6 +745,65 @@ async function main() {
     }),
     { do: 'keys' },
     ...keyed(L12[2], async () => { await hearNote(L12[2], organ ?? NONE); }),
+    ...(LAST > 12 ? [
+      { do: 'live' },
+      { do: 'add', name: 'OTT', after: (r) => { ids.O = r.id; } },
+      { do: 'add', name: 'REVERB', after: (r) => { ids.R = r.id; } },
+      settle(3),
+      { do: 'hold', after: async () => { await sleep(RING_OUT); fxSound.defaults = await hearFx(); } },
+      { do: 'knob', slot: 0, name: 'REVERB', who: 'R', knob: 'level', key: 'End', param: 'reverbLevel', value: FX_SET.reverbLevel },
+      { do: 'knob', slot: 0, name: 'OTT', who: 'O', knob: 'depth', key: 'End', param: 'ottDepth', value: FX_SET.ottDepth },
+      snap('fx', (s) => {
+        const [o, r] = [ids.O, ids.R].map((id) => s.units.find((u) => u.id === id));
+        record(L12[3], json(units(s)) === json([[ids.G3, 'plugin'], [ids.O, 'ott'], [ids.R, 'reverb']]) && seatedAll(s) &&
+          r?.params?.reverbLevel === FX_SET.reverbLevel && o?.params?.ottDepth === FX_SET.ottDepth && o.bypass === false && r.bypass === false, json(s.units));
+      }),
+      { do: 'hold', after: async () => {
+        await sleep(RING_OUT);
+        const set = (fxSound.set = await hearFx());
+        const d = fxSound.defaults;
+        const lift = set.map((x, ch) => x.plateau / d[ch].plateau), grow = set.map((x, ch) => x.tail / d[ch].tail);
+        // O's DEPTH 1 against 0.5 on G3's steady 0.05: ×1.40 against ×1.18 (chain-fx.mjs `ottGain`); R's level 1
+        // against 0.5 doubles its wet, on O's larger output: about 2.4 (measured: plateau 1.1845, tail 2.37).
+        record(L12[4], lift.every((v) => v > 1.1 && v < 1.3) && grow.every((v) => v > 2 && v < 3),
+          `at the defaults ${fxText(d)}; set ${fxText(set)}; plateau ratio ${lift.map((v) => v.toFixed(4)).join(', ')} (want 1.1..1.3), tail ratio ${grow.map((v) => v.toFixed(4)).join(', ')} (want 2..3)`);
+      } },
+    ] : []),
+    exit,
+  ] });
+  if (LAST === 12) return;
+  {
+    const r = readRecord();
+    const [o, rv] = [1, 2].map((i) => r?.slots?.[0]?.units?.[i]);
+    record(L12[5], json(recordA(r)) === json([[ids.G3, 'plugin'], [ids.O, 'ott'], [ids.R, 'reverb']]) && o?.params?.ottDepth === FX_SET.ottDepth &&
+      rv?.params?.reverbLevel === FX_SET.reverbLevel, json(r?.slots?.[0]));
+  }
+  if (control === '--drop-fx-params') {
+    console.log("Negative control: O's and R's params deleted from rig.dev.json before launch 13");
+    const r = readRecord();
+    for (const u of r.slots[0].units) if (u.id === ids.O || u.id === ids.R) delete u.params;
+    await writeFile(recordFile, json(r));
+  }
+
+  // 13. The restart: O and R back at their place under their ids with their params, and the pulse through slot A
+  // as before the exit (the plateau within 2 %, the tail within 5 %).
+  const L13 = ['L13 O and R are back at their place under their ids: [G3, O, R]', ...CONTROLS['--drop-fx-params'].fails];
+  await launch(13, { extra: chain, declared: L13, steps: [
+    settle(3), { do: 'settleB', count: 1 + (snaps.bBefore?.length ?? 0) },
+    snap('fx-restart', (s) => {
+      const [o, r] = [ids.O, ids.R].map((id) => s.units.find((u) => u.id === id));
+      record(L13[0], json(units(s)) === json([[ids.G3, 'plugin'], [ids.O, 'ott'], [ids.R, 'reverb']]) && seatedAll(s), json(units(s)));
+      record(L13[1], r?.params?.reverbLevel === FX_SET.reverbLevel && o?.params?.ottDepth === FX_SET.ottDepth && o.bypass === false && r.bypass === false,
+        `O ${json(o)}, R ${json(r)}`);
+    }),
+    { do: 'live' },
+    { do: 'hold', after: async () => {
+      await sleep(1000);
+      const now = await hearFx(), set = fxSound.set ?? [{}, {}];
+      const plateau = now.map((x, ch) => x.plateau / set[ch].plateau), tail = now.map((x, ch) => x.tail / set[ch].tail);
+      record(L13[2], plateau.every((v) => Math.abs(v - 1) <= 0.02) && tail.every((v) => Math.abs(v - 1) <= 0.05),
+        `${fxText(now)}; to launch 12's: plateau ${plateau.map((v) => v.toFixed(4)).join(', ')} (want 1 ± 2 %), tail ${tail.map((v) => v.toFixed(4)).join(', ')} (want 1 ± 5 %)`);
+    } },
     exit,
   ] });
 }
@@ -818,5 +908,5 @@ if (control) {
   for (const c of failed) console.log(`  ${c.name}`);
   process.exitCode = 1;
 } else {
-  console.log(`PASS: ${checks.length} checks over thirteen launches: the legacy upgrade, the restart, a reload, 48 → 44.1 → 48 kHz, a SIGKILL, a missing plugin and its return, an aborted restore and the next start, a failing plugin, source heads built, played and restored, the keys following each by the rule.`);
+  console.log(`PASS: ${checks.length} checks over fourteen launches: the legacy upgrade, the restart, a reload, 48 → 44.1 → 48 kHz, a SIGKILL, a missing plugin and its return, an aborted restore and the next start, a failing plugin, source heads built, played and restored, the keys following each by the rule, and an OTT and a REVERB restored with their params and sound.`);
 }
