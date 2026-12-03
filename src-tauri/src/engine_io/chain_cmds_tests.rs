@@ -2143,7 +2143,7 @@ fn p4f2_1a_join_all_waits_for_plugin_owner_even_with_held_arc() {
                     if !p_once.swap(true, Ordering::AcqRel) {
                         let _ = in_tx.try_send(());
                         if let Some(rx) = res_rx.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                            let _ = rx.recv_timeout(Duration::from_secs(10));
+                            let _ = rx.recv(); // until the test lets go, however slow the machine
                         }
                     }
                 })),
@@ -2400,7 +2400,7 @@ fn p4f2_2_readd_failed_plugin_id_never_blocks_registry_and_releases_affinity() {
                 on_release: Some(Arc::new(move || {
                     let _ = in_tx.try_send(());
                     if let Some(rx) = res_rx.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                        let _ = rx.recv_timeout(Duration::from_secs(10));
+                        let _ = rx.recv(); // until the test lets go, however slow the machine
                     }
                 })),
                 exited_flag: Some(oe.clone()),
@@ -2523,7 +2523,9 @@ fn p4f2_4_cancelled_waiting_reload_answers_failed_even_if_later_reload_seats_and
     {
         *chains.before_reload_poll_hook.lock().unwrap() = Some(Box::new(move || {
             let _ = in_poll_tx.try_send(());
-            let _ = resume_poll_rx.recv_timeout(Duration::from_secs(10));
+            // Held until the test lets go (or drops the sender in a panic): a timeout here let reload 1
+            // poll early on a loaded machine, before the rebuild it must answer `Failed` to.
+            let _ = resume_poll_rx.recv();
         }));
     }
 

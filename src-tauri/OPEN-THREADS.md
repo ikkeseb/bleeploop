@@ -374,3 +374,10 @@
   (rust-test at 6cabe48: "timed out: the device plays on", its `PATIENCE` bound). Next check: whether
   `a_cut_b_c_reseated` lets the old engine take A's install before `engine_at` (a render or a drain in
   between), and each test's count over the next CI runs.
+- On the dev PC, `pnpm rust:check`'s full `cargo test` (10 test binaries at once, `TEST_JOBS`, each with
+  libtest's 16 threads) failed 3 of 3 runs on 2026-12-03 on wall-clock bounds alone, a different test each
+  time; every one passes alone. One cause is fixed: `chain_cmds_tests.rs`'s hooks waited 10 s where the
+  steps they hold for take up to `PATIENCE` (30 s), so `p4f2_4` resumed reload 1 early (red with the hook
+  released at once, green with `recv()`). Still open: three `asio_startup::tests` cases timed out once on
+  the fake driver's 2 s bound ("the ASIO driver did not respond within 2 s"). Next check: those three alone
+  under a parallel `cargo test` load, and whether `TEST_JOBS` 10 oversubscribes 16 logical processors.
