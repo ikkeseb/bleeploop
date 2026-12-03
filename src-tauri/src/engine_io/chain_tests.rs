@@ -57,6 +57,54 @@ impl UnitProcessor for LatentUnit {
     }
 }
 
+/// A unit whose latency the host's count cannot foresee: its first `info()` read, the host's at submit
+/// (`UnitHost::submit_locked` reads it once, for `Model::latency_over_budget`), reports latency 0; every
+/// later read, the engine's at its judge (`Rack::judge`, once per install), the unit's own. So an install
+/// past the chain's budget is queued, and the engine refuses it `Latency`: for a test that needs the
+/// engine's own refusal (its `Seat`, its op, its box on the return ring), which the host otherwise
+/// answers at submit. A box handed back keeps the wrapper, already read: resubmitted, the host counts its
+/// latency. `into_any` hands out the wrapped unit, so a test downcasts it as before.
+pub(super) struct Unforeseen<U> {
+    unit: Box<U>,
+    read: std::sync::atomic::AtomicBool,
+}
+
+impl<U: UnitProcessor + 'static> Unforeseen<U> {
+    pub(super) fn new(unit: Box<U>) -> Box<Self> {
+        Box::new(Unforeseen { unit, read: std::sync::atomic::AtomicBool::new(false) })
+    }
+}
+
+impl<U: UnitProcessor + 'static> UnitProcessor for Unforeseen<U> {
+    fn info(&self) -> UnitInfo {
+        let info = self.unit.info();
+        if self.read.swap(true, SeqCst) {
+            info
+        } else {
+            UnitInfo { latency: 0, ..info }
+        }
+    }
+    fn process(&mut self, cx: &UnitCx, input: [&[f32]; 2], events: &[SlotEvent], out: [&mut [f32]; 2]) {
+        self.unit.process(cx, input, events, out);
+    }
+    fn set_param(&mut self, cx: &UnitCx, param: UnitParam, value: f64) -> Option<f64> {
+        self.unit.set_param(cx, param, value)
+    }
+    fn set_bypass(&mut self, cx: &UnitCx, bypassed: bool) -> bool {
+        self.unit.set_bypass(cx, bypassed)
+    }
+    fn take_meter(&mut self, bands: &mut [lf_engine::BandMeter; 3]) -> bool {
+        self.unit.take_meter(bands)
+    }
+    fn stop(&mut self) {
+        self.unit.stop();
+    }
+    fn into_any(self: Box<Self>) -> Box<dyn Any + Send> {
+        let this = *self;
+        this.unit.into_any()
+    }
+}
+
 const MAX_RECORDED_PARAMS: usize = 32;
 
 /// Preallocated, lock-free recorder for `ClampEcho::set_param` on the audio thread (invariant 5).
@@ -493,7 +541,8 @@ fn open_thread_refusal_after_settle_bound_reaches_owner() {
     }
 
     // Part B: chain `UnitHost` receives `Back::Refused { why: SeatRefusal::Latency }` even if a
-    // wait timed out first.
+    // wait timed out first. The engine's own refusal: a latency the host's count misses
+    // ([`Unforeseen`]); one it counts it refuses at submit, and nothing reaches the engine.
     {
         let device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
         let host = device.host();
@@ -502,7 +551,7 @@ fn open_thread_refusal_after_settle_bound_reaches_owner() {
         let past = max_chain_latency(48_000) + 1;
         let op = {
             let _held = host.core.rt.lock().unwrap();
-            let op = ok_op(u.submit(LatentUnit::new(88, past, Arc::new(AtomicUsize::new(0))), terms));
+            let op = ok_op(u.submit(Unforeseen::new(LatentUnit::new(88, past, Arc::new(AtomicUsize::new(0)))), terms));
             assert!(host.wait_op(op, Duration::from_millis(50)).is_err(), "stalled engine times out short wait");
             op
         };
@@ -1383,7 +1432,7 @@ fn refused_install_reaped_before_a_rebuild_settles_refused_once() {
     let u = host.unit(0, 10, Spec::Plugin(plugin_ref("late")), 0, false).unwrap();
     let terms = u.terms().unwrap();
     let past = max_chain_latency(48_000) + 1;
-    let op = ok_op(u.submit(LatentUnit::new(88, past, Arc::new(AtomicUsize::new(0))), terms));
+    let op = ok_op(u.submit(Unforeseen::new(LatentUnit::new(88, past, Arc::new(AtomicUsize::new(0)))), terms));
 
     // Another reader of the port (here the test) files the refused box into the row's mailbox; its
     // `Seat` is owed behind the full ring, so the op is still pending in the model.
@@ -1723,7 +1772,7 @@ fn poll_remains_idempotent_past_1024_completions() {
     assert_eq!(host.wait_op(op_applied, Duration::from_secs(2)).unwrap(), OpState::Applied);
 
     let past = max_chain_latency(48_000) + 1;
-    let op_refused = ok_op(ub.submit(LatentUnit::new(2, past, stops.clone()), t));
+    let op_refused = ok_op(ub.submit(Unforeseen::new(LatentUnit::new(2, past, stops.clone())), t));
     assert_eq!(host.wait_op(op_refused, Duration::from_secs(2)).unwrap(), OpState::Refused(SeatRefusal::Latency));
     assert!(matches!(ub.take_back(), Some(Back::Refused { why: SeatRefusal::Latency, .. })));
 
@@ -2169,7 +2218,7 @@ fn d1_cr1_removal_behind_refused_reload_retires_original_not_candidate() {
         let b = host.reload_unit(10, plugin_ref("v2")).unwrap();
         device.stop();
         let past = max_chain_latency(48_000) + 1;
-        let op_b = ok_op(b.submit(LatentUnit::new(2, past, stops.clone()), t));
+        let op_b = ok_op(b.submit(Unforeseen::new(LatentUnit::new(2, past, stops.clone())), t));
         let Removal::Sent(op_rem) = host.remove_unit(10).unwrap() else { panic!("expected Sent") };
 
         // Service idle without draining Event::Seat: engine refuses B (latency) then removes A.
@@ -2304,7 +2353,7 @@ fn d1_cr3_pending_held_adopts_unclaimed_refused_box_and_retry_reuses_op() {
         let t = u.terms().unwrap();
         device.stop();
         let past = max_chain_latency(48_000) + 1;
-        let op_in = ok_op(u.submit(LatentUnit::new(10, past, stops.clone()), t));
+        let op_in = ok_op(u.submit(Unforeseen::new(LatentUnit::new(10, past, stops.clone())), t));
         // Service idle so engine refuses the install and puts the Refused box on the return ring,
         // WITHOUT draining Event::Seat (so has_pending_install is still true).
         super::unit_host::service_if_idle(&host.core);
@@ -2657,7 +2706,7 @@ fn d2_astra4_rebuild_settles_refused_and_applied_installs_of_same_row_separately
     let u = host.unit(0, 10, Spec::Plugin(plugin_ref("retry")), 0, false).unwrap();
     let t = u.terms().unwrap();
     let past = max_chain_latency(48_000) + 1;
-    let op1 = ok_op(u.submit(LatentUnit::new(1, past, stops.clone()), t));
+    let op1 = ok_op(u.submit(Unforeseen::new(LatentUnit::new(1, past, stops.clone())), t));
 
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
@@ -2691,7 +2740,7 @@ fn d2_cr_refused_install_receipt_survives_release_across_rebuild() {
     let u = host.unit(0, 10, Spec::Plugin(plugin_ref("rel")), 0, false).unwrap();
     let t = u.terms().unwrap();
     let past = max_chain_latency(48_000) + 1;
-    let op1 = ok_op(u.submit(LatentUnit::new(1, past, stops), t));
+    let op1 = ok_op(u.submit(Unforeseen::new(LatentUnit::new(1, past, stops)), t));
 
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
@@ -2751,8 +2800,13 @@ fn d2_astra5_two_queued_moves_restore_engine_order_across_rebuild() {
     uc.release();
 }
 
-/// 45. Round D2 / counter-read sharpening 2 (moves): queueing an over-budget install X at index 0
-///     ahead of `C->1` leaves `[A, C, B]` when idle service refuses X across a rebuild.
+/// 45. Round D2 / counter-read sharpening 2 (moves): an install X at index 0 that the engine refuses
+///     for its latency (one the host's count misses, [`Unforeseen`]: the host refuses one it counts at
+///     submit), with `C->1` queued behind it, both settled by the idle service across a rebuild: the
+///     move applies, and the model and the rebuilt engine agree on `[C, A, B]`. The old engine applied
+///     the move by its index, which counted X (`[A, C, B]`); a handoff replays by the plates
+///     (`chain::Replay::Plates`), where C was put behind X's plate as asked, and every unit reseats by
+///     its plate.
 #[test]
 fn d2_cr_move_behind_refused_overbudget_install_restores_engine_order_across_rebuild() {
     let mut device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
@@ -2771,7 +2825,7 @@ fn d2_cr_move_behind_refused_overbudget_install_restores_engine_order_across_reb
     device.stop();
     let ux = host.unit(0, 40, Spec::Plugin(plugin_ref("x")), 0, false).unwrap();
     let past = max_chain_latency(48_000) + 1;
-    let op_x = ok_op(ux.submit(LatentUnit::new(40, past, stops.clone()), t1));
+    let op_x = ok_op(ux.submit(Unforeseen::new(LatentUnit::new(40, past, stops.clone())), t1));
     let op_mv = host.move_unit(30, 1).unwrap();
 
     device.rebuild_at(44_100, 256);
@@ -2790,7 +2844,7 @@ fn d2_cr_move_behind_refused_overbudget_install_restores_engine_order_across_reb
         .filter(|u| u.id != 40)
         .map(|u| u.id)
         .collect();
-    assert_eq!(survivors, vec![10, 30, 20], "survivor order must match engine [A, C, B]");
+    assert_eq!(survivors, vec![30, 10, 20], "the plates put C behind X's, ahead of A: [C, A, B]");
 
     let t2 = ua.terms().unwrap();
     for u in [&ua, &ub, &uc] {
@@ -2798,7 +2852,7 @@ fn d2_cr_move_behind_refused_overbudget_install_restores_engine_order_across_reb
         let op = ok_op(u.submit(unit, t2));
         assert_eq!(host.wait_op(op, Duration::from_secs(2)).unwrap(), OpState::Applied);
     }
-    assert_eq!(engine_chain_ids(&device, 0), vec![(10, false), (30, false), (20, false)]);
+    assert_eq!(engine_chain_ids(&device, 0), vec![(30, false), (10, false), (20, false)], "the rebuilt engine follows the plates");
     ua.release();
     ub.release();
     uc.release();
@@ -3105,7 +3159,7 @@ fn d2_d1r1_failed_and_release_during_pending_remove_keeps_id_reserved() {
     let u = host.unit(0, 10, Spec::Plugin(plugin_ref("lat")), 0, false).unwrap();
     let t = u.terms().unwrap();
     let past = max_chain_latency(48_000) + 1;
-    let _op_in = ok_op(u.submit(LatentUnit::new(1, past, stops), t));
+    let _op_in = ok_op(u.submit(Unforeseen::new(LatentUnit::new(1, past, stops)), t));
 
     // Reap Back::Refused before Event::Seat(Install, Refused) drains.
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -3376,7 +3430,7 @@ fn d4_f1_different_id_replace_ahead_of_submitted_reload_delivers_removed() {
         device.stop();
         let c = host.unit(0, 20, Spec::Plugin(plugin_ref("src_c")), 0, false).unwrap();
         c.activated(Activated { name: "src_c".into(), source: true, latency: past });
-        let op_c = ok_op(c.submit(Box::new(LatentUnit { tag: 2, latency: past, source: true, stops: stops.clone() }), t));
+        let op_c = ok_op(c.submit(Unforeseen::new(Box::new(LatentUnit { tag: 2, latency: past, source: true, stops: stops.clone() })), t));
         let op_b = ok_op(b.submit(Box::new(LatentUnit { tag: 3, latency: 0, source: true, stops }), t));
 
         super::unit_host::service_if_idle(&host.core);
@@ -3428,7 +3482,7 @@ fn d4_f2_refused_remove_after_rebuild_settles_and_delivers_terminal() {
     // takes the refused box, parks, and remove_unit runs.
     device.stop();
     let past = max_chain_latency(44_100) + 1;
-    let op_reseat = ok_op(a.submit(LatentUnit::new(2, past, stops), t2));
+    let op_reseat = ok_op(a.submit(Unforeseen::new(LatentUnit::new(2, past, stops)), t2));
     super::unit_host::service_if_idle(&host.core);
 
     // Owner takes the refused box and parks before the install refusal event drains.
@@ -3619,7 +3673,7 @@ fn edge_a_evicted_source_waits_for_a_queued_newer_source_and_seats_when_the_engi
     u_b.activated(Activated { name: "SynthB".into(), source: true, latency: past });
     let mut box_b = LatentUnit::new(2, past, stops.clone());
     box_b.source = true;
-    let op_b = ok_op(u_b.submit(box_b, t2));
+    let op_b = ok_op(u_b.submit(Unforeseen::new(box_b), t2));
 
     // `Behind` is the one answer both owners keep their unit on and retry (named by its Debug form, so
     // this compiles on the enum before it): `Replaced` and `Superseded` end A in a real owner.
@@ -3698,7 +3752,7 @@ fn edge_b_a_newer_source_seating_dismisses_an_older_source_parked_out_of_the_eng
     u_r.activated(Activated { name: "SynthR".into(), source: true, latency: past });
     let mut box_r = LatentUnit::new(3, past, stops.clone());
     box_r.source = true;
-    let op_r = ok_op(u_r.submit(box_r, u_r.terms().unwrap()));
+    let op_r = ok_op(u_r.submit(Unforeseen::new(box_r), u_r.terms().unwrap()));
     assert!(u_a.take_back().is_none(), "a newer source only queued ends nothing of A's");
     assert_eq!(host.wait_op(op_r, Duration::from_secs(2)).unwrap(), OpState::Refused(SeatRefusal::Latency));
     assert!(matches!(u_r.take_back(), Some(Back::Refused { why: SeatRefusal::Latency, .. })));
@@ -4254,7 +4308,7 @@ fn edge_b_a_source_parked_after_coming_back_an_effect_ends_when_a_newer_source_s
     let mut box_a = evicted_a.into_any().downcast::<LatentUnit>().unwrap();
     box_a.source = false;
     box_a.latency = past;
-    let op_a2 = ok_op(u_a.submit(box_a, t2));
+    let op_a2 = ok_op(u_a.submit(Unforeseen::new(box_a), t2));
     assert_eq!(host.wait_op(op_a2, Duration::from_secs(2)).unwrap(), OpState::Refused(SeatRefusal::Latency));
     let Some(Back::Refused { unit: parked_a, .. }) = u_a.take_back() else { panic!("expected A refused") };
     u_a.parked("latency".into());

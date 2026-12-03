@@ -21,6 +21,7 @@ use crate::engine_io::builtins::Builtins;
 use crate::engine_io::chain::{PlateState, PluginRef, UnitSpec};
 use crate::engine_io::chain_cmds::tests::{empty_slots, ClampingBuiltinFactory};
 use crate::engine_io::chain_cmds::Chains;
+use crate::engine_io::chain_tests::Unforeseen;
 use crate::engine_io::plugins::EngineSlot;
 use crate::engine_io::test_rig::{start_take, TestDevice, PATIENCE};
 use crate::engine_io::unit_host::{Activated, Back, BuiltinFactory, OpState, Params, Removal, Spec, Terms, Unit, UnitHost, BEFORE_RESERVE_STATE};
@@ -370,8 +371,9 @@ fn restore_never_replaces_a_source_awaiting_its_reseat() {
 /// The player's source, back from a rebuild, re-activated as an effect with a latency past the most a
 /// slot compensates, queues its reseat in that role: the projection shows an effect at the head, and
 /// its row has an op queued. It keeps the source role until an install in another role applies, so a
-/// restore SYNTH added meanwhile is `SourceTaken`. The engine refuses the reseat (`Latency`) and the
-/// player's source keeps its plate: had the SYNTH queued behind the reseat, it would have applied at
+/// restore SYNTH added meanwhile is `SourceTaken`. The engine refuses the reseat (`Latency`: one the
+/// host's count misses, [`Unforeseen`], since one it counts is refused at submit and never queues) and
+/// the player's source keeps its plate: had the SYNTH queued behind the reseat, it would have applied at
 /// the head and taken the source out as replaced (`Model::take_older_sources_out_of_engine`). Once
 /// its reseat as an effect applies, it is no source: a restore SYNTH heads the slot ahead of it.
 #[test]
@@ -394,7 +396,10 @@ fn restore_never_replaces_a_source_whose_reseat_as_an_effect_is_refused() {
     let past = max_chain_latency(48_000) + 1;
     player.activated(Activated { name: "player".into(), source: false, latency: past });
     let terms = player.terms().expect("the new engine's terms");
-    let reseat = player.submit(Box::new(Thru { source: false, latency: past }), terms).map_err(|(_, e)| e).expect("reseat as an effect");
+    let reseat = player
+        .submit(Unforeseen::new(Box::new(Thru { source: false, latency: past })), terms)
+        .map_err(|(_, e)| e)
+        .expect("reseat as an effect");
     {
         let state = host.core.state.lock().unwrap();
         assert!(state.model.has_pending_install(0, 9), "its reseat is queued");
