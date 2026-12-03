@@ -143,7 +143,8 @@ The chain runs in any Linux build with that variable, a bundled one included, on
 profile (`com.bleeploop.app`: native data, WebView storage and autosave). Its first launch on a
 profile upgrades the legacy setup in place, and the legacy keys stay (`docs/unit-contract.md` §6),
 so a chain launch on a real profile migrates it: an opt-in developer act. A debug build keeps its
-own record (`lf_rig::DEV_FILES`), and its page reads only the dev server origin's keys. Never run two
+own record (`lf_rig::DEV_FILES`). A build against the dev server reads only that origin's keys; a
+bundled `tauri build --debug` reads the bundled origin's, with the debug record. Never run two
 launches on one profile at once in a debug build: debug takes no profile lock.
 The test picker offers every built-in and scanned CLAP/VST3 plugins, not VST2. This mode changes the two effects' parameters, drags ECHO across RING MOD and
 bypasses each effect. It checks the reported order against the visible plates and
@@ -326,13 +327,15 @@ and each copy's tone are heard.
    `unit-<id>.tone`, else the `unit-<id>.pin` it started from) decodes to its own gain; G2's reads
    0.25, written within 2 s of that change (`SAVE_QUIET`), so only the exit's own save can have
    written it. The record is in `com.bleeploop.app`, no `.chain-test` folder exists, and every
-   `lf.*` key but the probe's own is as launch 0 left it (read by the next launch's first page).
+   `lf.*` key but the probe's own is as launch 0's own snapshot holds it, the seeded send by value
+   (read by the next launch's first page).
 
 - T1, a legacy launch (no flag) after the chain's: G is back in slot A from `lf.rigRecall`, its tone
   restored from the slot file (GAIN 1.5), at level 0.8, heard at 0.06; the record and every
   `unit-*` file are byte-identical after it.
-- T2, a chain launch after it: `rig_open` answers `present`, no import; launch 1's chain is back
-  with its gains and faders, and the legacy launch's keys are as it left them (read by launch 2).
+- T2, a chain launch after it: `rig_open` answers `present`, no import call leaves the page; launch
+  1's chain is back with its gains and faders, and the legacy launch's keys are as its own last
+  snapshot holds them (read by launch 2).
 
 2. The restart: the same ids, order, values, faders and sound; the crash marker gone after the
    settle; a reload adds nothing; 48 → 44.1 → 48 kHz keeps the chain and the record, heard at each.
@@ -381,7 +384,8 @@ save), `--late-exit` (the exit 3 s after G2's change: the exit's save, the quiet
 it), `--no-legacy` (no launch 0 and no seed, an empty profile: the upgrade's plugin, level and sound),
 `--drop-record` (the record deleted before launch 2: the ids and order), `--swap-tones` (G's and
 G2's tones swapped: their gains and the sound), `--keep-file` (Q's bundle stays: the held chain and
-its sound), `--drop-marker` (the marker deleted before launch 7: the app aborts again),
+its sound), `--drop-marker` (the marker deleted before launch 7: the app aborts again; it holds only on the app's
+own SIGABRT and a marker written anew naming G),
 `--no-fault` (no knob in launch 9: the failed plate and the lost record entry),
 `--drop-sources-record` (the record deleted before launch 11: both chains, T's GAIN, S's pick and level,
 and both keys' sound; it holds only once launch 11 took its first snapshot and measured each, none

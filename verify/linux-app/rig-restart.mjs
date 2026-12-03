@@ -54,7 +54,9 @@ const CONTROLS = {
     'L2 the chain is heard at 44100 Hz', 'L2 the chain is heard at 48000 Hz again'] },
   '--keep-file': { launch: 4, fails: ['L4 Q is held: the chain is [G, ECHO, G2]', 'L4 the chain without Q is heard'] },
   // The app aborts again inside the restore: its exit and every launch 7 check fail (most "not reached").
-  '--drop-marker': { launch: 7, fails: ['L7 the app ends by exit (its own status 0)', 'L7 the app lives through the restore',
+  // `fault`: it holds only on its own fault, the app's own SIGABRT (134) and a marker it wrote anew naming G; a
+  // launch that never started (Xvfb, the app) fails the same checks and proves nothing.
+  '--drop-marker': { launch: 7, fault: true, fails: ['L7 the app ends by exit (its own status 0)', 'L7 the app lives through the restore',
     'L7 G is forgotten: the chain is [Q, ECHO]', 'L7 the first page shows the notice naming LF Test Gain once',
     'L7 a reload after rig_seen shows none', 'L7 the crash marker is gone', 'L7 the record and the tones lose G', 'L7 [Q, ECHO] is heard'] },
   // G loads, so the chain is [Q, ECHO, G], not [Q, ECHO].
@@ -304,9 +306,11 @@ const route = '/__rig_restart/' + randomUUID();
 const inject = { chain: true, seed: false };
 let current = null;
 let displays = 0;
-/** The keys the probe itself writes (its seed, its marker, the head script's settings on every page): every other
- * `lf.*` key is the profile's own setup, which a chain launch must leave as it found it (unit-contract §6). */
-const PROBE_KEYS = new Set(['lf.inputSend.echo', 'lf.inputSend.echoLevel', 'lf.guitarFirst', 'lf.clickVolume', 'lf.masterVolume', 'lf.audioDevices']);
+/** The keys the probe itself writes on every page (its marker, the head script's settings): every other `lf.*` key
+ * is the profile's own setup, which a chain launch must leave as it found it (unit-contract §6). The seeded ECHO
+ * send (`SEED`) is the profile's setup from then on, compared by value: the upgrade reads it and must keep it. */
+const PROBE_KEYS = new Set(['lf.guitarFirst', 'lf.clickVolume', 'lf.masterVolume', 'lf.audioDevices']);
+const SEED = { 'lf.inputSend.echo': '1', 'lf.inputSend.echoLevel': '0' };
 const setupKeys = (storage) => storage ? Object.fromEntries(Object.entries(storage).filter(([k]) => !k.startsWith('lf.probe.') && !PROBE_KEYS.has(k)).sort(([a], [b]) => a.localeCompare(b))) : null;
 
 /**
@@ -382,11 +386,15 @@ async function next(data) {
 // ── the steps ───────────────────────────────────────────────────────────────────────────────────────
 const ids = {};
 let snaps = {};
+/** A control with `fault`: whether its own fault was seen (set where its launch ends). */
+let faultSeen = false;
 const units = (snap) => snap?.units?.map((u) => [u.id, u.kind]) ?? [];
 const seatedAll = (snap) => snap?.units?.every((u) => u.state === 'seated');
 const gainOf = (snap, id) => snap?.units?.find((u) => u.id === id)?.gain;
 const toastsWith = (snap, text) => (snap?.toasts ?? []).filter((t) => `${t.message} ${t.detail ?? ''}`.includes(text));
 const NOTICE = 'Could not restore the plugins';
+/** The rig commands the page sent, counted as they leave (a call that never answers counts too). */
+const rigCalls = (snap, cmd) => snap?.calls?.filter((c) => c === cmd).length ?? NaN;
 const rigAnswer = (snap, cmd) => snap?.answers?.filter((a) => a.cmd === cmd).map((a) => a.ok ? a.body?.status : `error ${json(a.body)}`);
 const settle = (count, extra) => ({ do: 'settle', count, ...extra });
 /** The page's snapshot, then `check(snap)`. */
@@ -433,6 +441,9 @@ async function main() {
   }
   const chain = { BLEEPLOOP_TEST_CHAIN: '1' };
 
+  /** The profile's setup keys as launch 0's own snapshot holds them, with the seed L1's first page adds. */
+  let keysL0 = null;
+
   // 0. A real legacy profile: the same binary without the chain flag, G in slot A through its picker. The chain
   // launches after it run on this profile as it is: nothing is copied or injected but the probe's own ECHO send.
   if (control === '--no-legacy') console.log('Negative control: no launch 0 and no seed; the chain starts on an empty profile');
@@ -449,9 +460,9 @@ async function main() {
     const slot0Gain = slot0 ? await toneOf(join(tonesDir, slot0)) : 'none';
     record('L0 slot0-*.tone holds GAIN 1.5', slot0Gain === G_GAIN, `${legacyTones.join(', ') || 'no tones'}: ${slot0Gain}`);
     inject.seed = true;
+    keysL0 = setupKeys({ ...legacyKeys, ...SEED });
+    console.log(`launch 0's setup keys with the seed: ${json(keysL0)}`);
   }
-  /** The profile's setup keys as launch 0 left them: launch 1's first page, before the seed. */
-  let keysL0 = null;
 
   // 1. The legacy upgrade, then the chain built on it.
   const L1 = ['L1 rig_open answers absent, the import present', 'L1 slot A is [G, ECHO] after the upgrade', 'L1 G reads GAIN 1.5 from its legacy tone',
@@ -466,8 +477,6 @@ async function main() {
   let lastChange = null;
   await launch(1, { extra: chain, expect: control === '--kill-at-exit' ? 'kill' : 'exit', declared: [...L1.slice(0, 9), L1[11]], steps: [
     settle(2), snap('upgrade', (s) => {
-      keysL0 = setupKeys(current.storage);
-      console.log(`launch 0's setup keys: ${json(keysL0)}`);
       record(L1[0], json(rigAnswer(s, 'rig_open')) === json(['absent']) && json(rigAnswer(s, 'rig_import')) === json(['present']),
         `open ${json(rigAnswer(s, 'rig_open'))}, import ${json(rigAnswer(s, 'rig_import'))}`);
       const [g, e] = s.units;
@@ -539,28 +548,27 @@ async function main() {
   const sameBytes = (a, b) => json(Object.keys(a)) === json(Object.keys(b)) && Object.keys(a).every((k) => a[k] && b[k]?.equals(a[k]));
   const T1 = ['T1 G is back in slot A from lf.rigRecall at GAIN 1.5 and level 0.8', 'T1 the legacy setup is heard: G 1.5 at level 0.8'];
   const diskBefore = await diskSide();
-  let keysL1 = null;
+  /** The profile's setup keys as the legacy launch left them: its own snapshot at its last step. */
+  let keysT1 = null;
   await launch('T1', { extra: {}, declared: ['L1 every legacy lf.* key is as launch 0 left it', ...T1], steps: [
     { do: 'legacyCheck', level: LEGACY_LEVEL, after: (r) => {
-      keysL1 = setupKeys(current.storage);
-      sameKeys('L1 every legacy lf.* key is as launch 0 left it', keysL1, keysL0);
+      sameKeys('L1 every legacy lf.* key is as launch 0 left it', setupKeys(current.storage), keysL0);
       record(T1[0], r.plugin?.format === 'clap' && r.plugin.id === 'dev.bleeploop.test-gain' && r.tone === 'restored' && r.gain === G_GAIN &&
         r.level === LEGACY_LEVEL, json(r));
     } },
     { do: 'live' },
     sound(T1[1], HEARD.upgrade),
+    { do: 'storage', after: (r) => { keysT1 = setupKeys(r.storage); } },
     exit,
   ] });
   const diskAfter = await diskSide();
   record('T1 rig.dev.json and every unit-* file are byte-identical after it', sameBytes(diskBefore, diskAfter),
     `before ${Object.keys(diskBefore).join(', ')}; after ${Object.keys(diskAfter).join(', ')}`);
   const T2 = ['T2 rig_open answers present, no import', "T2 the chain is launch 1's: [G, Q, ECHO, G2], G 1.5 and G2 0.25, faders 1.2 and 0.7"];
-  let keysT1 = null;
   await launch('T2', { extra: chain, declared: T2, steps: [
     settle(4), snap('toggle', (s) => {
-      keysT1 = setupKeys(current.storage);
-      record(T2[0], json(rigAnswer(s, 'rig_open')) === json(['present']) && !rigAnswer(s, 'rig_import').length,
-        `open ${json(rigAnswer(s, 'rig_open'))}, import ${json(rigAnswer(s, 'rig_import'))}`);
+      record(T2[0], json(rigAnswer(s, 'rig_open')) === json(['present']) && rigCalls(s, 'rig_import') === 0,
+        `open ${json(rigAnswer(s, 'rig_open'))}, import calls ${rigCalls(s, 'rig_import')}, answers ${json(rigAnswer(s, 'rig_import'))}`);
       record(T2[1], json(units(s)) === json([[ids.G, 'plugin'], [ids.Q, 'plugin'], [ids.E, 'echo'], [ids.G2, 'plugin']]) && seatedAll(s) &&
         gainOf(s, ids.G) === G_GAIN && gainOf(s, ids.G2) === G2_GAIN && json(s.levels) === json(LEVELS),
         `${json(units(s))}, G ${gainOf(s, ids.G)}, G2 ${gainOf(s, ids.G2)}, levels ${json(s.levels)}`);
@@ -592,8 +600,8 @@ async function main() {
     settle(4), markerGone(L2[6]), snap('restart', (s) => {
       sameKeys(keysT2, setupKeys(current.storage), keysT1);
       snaps.restartRecord = readRecord();
-      record(L2[0], json(rigAnswer(s, 'rig_open')) === json(['present']) && !rigAnswer(s, 'rig_import').length,
-        `open ${json(rigAnswer(s, 'rig_open'))}, import ${json(rigAnswer(s, 'rig_import'))}`);
+      record(L2[0], json(rigAnswer(s, 'rig_open')) === json(['present']) && rigCalls(s, 'rig_import') === 0,
+        `open ${json(rigAnswer(s, 'rig_open'))}, import calls ${rigCalls(s, 'rig_import')}, answers ${json(rigAnswer(s, 'rig_import'))}`);
       record(L2[1], json(units(s)) === json(chain4()) && seatedAll(s), json(units(s)));
       record(L2[2], gainOf(s, ids.G) === G_GAIN && gainOf(s, ids.G2) === G2_GAIN, `G ${gainOf(s, ids.G)}, G2 ${gainOf(s, ids.G2)}`);
       const e = s.units.find((u) => u.id === ids.E);
@@ -681,10 +689,11 @@ async function main() {
     console.log('Negative control: the crash marker deleted before launch 7');
     await rm(markerFile, { force: true });
   }
+  const startL7 = Date.now();
   const L7 = ['L7 the app lives through the restore', 'L7 G is forgotten: the chain is [Q, ECHO]', 'L7 the first page shows the notice naming LF Test Gain once',
     'L7 a reload after rig_seen shows none', 'L7 the crash marker is gone',
     "L7 the record and the tones lose G", 'L7 [Q, ECHO] is heard'];
-  await launch(7, { extra: { ...chain, BLEEPLOOP_TEST_GAIN_FAULT: 'abort' }, declared: L7, steps: [
+  const statusL7 = await launch(7, { extra: { ...chain, BLEEPLOOP_TEST_GAIN_FAULT: 'abort' }, declared: L7, steps: [
     settle(2), markerGone(L7[4]), snap('forgotten', async (s) => {
       record(L7[0], true, 'settled');
       record(L7[1], json(units(s)) === json([[ids.Q, 'plugin'], [ids.E, 'echo']]) && seatedAll(s), json(units(s)));
@@ -699,6 +708,12 @@ async function main() {
     settle(2), snap('seen', (s) => record(L7[3], !toastsWith(s, NOTICE).length, json(s.toasts))),
     exit,
   ] });
+  if (control === '--drop-marker') {
+    const m = readJson(markerFile);
+    const fresh = existsSync(markerFile) && statSync(markerFile).mtimeMs >= startL7;
+    faultSeen = statusL7 === 134 && fresh && json(m?.units) === json([ids.G]);
+    console.log(`The control's own fault: app status ${statusL7}, marker ${fresh ? 'written in launch 7' : 'not written in launch 7'} ${json(m)}`);
+  }
   if (LAST === 7) return;
 
   // 8. G again, under a fresh id.
@@ -898,11 +913,14 @@ try {
           window.__rigProbeUrl = ${json(route)};
           window.__rigProbeChain = ${inject.chain};
           // The rig commands' answers: Tauri's invoke answers over the ipc custom protocol, a fetch.
+          // Each call is counted as it leaves (\`__rigCalls\`), before its reply is awaited.
           window.__rigAnswers = [];
+          window.__rigCalls = [];
           const fetch0 = window.fetch.bind(window);
           window.fetch = async (input, init) => {
-            const response = await fetch0(input, init);
             const cmd = String(input?.url ?? input).split('/').pop();
+            if (cmd === 'rig_open' || cmd === 'rig_import') window.__rigCalls.push(cmd);
+            const response = await fetch0(input, init);
             if (cmd === 'rig_open' || cmd === 'rig_import') {
               void response.clone().text().then((text) => {
                 let body = text;
@@ -915,8 +933,7 @@ try {
           // Every lf.* key as the page found it, before anything below writes one (the runner's \`storage\`).
           window.__rigProbeStorage = Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('lf.')).map((k) => [k, localStorage.getItem(k)]));
           ${inject.seed ? `if (!localStorage.getItem('lf.probe.rigRestartSeeded')) {
-            localStorage.setItem('lf.inputSend.echo', '1');
-            localStorage.setItem('lf.inputSend.echoLevel', '0');
+            ${Object.entries(SEED).map(([k, v]) => `localStorage.setItem(${json(k)}, ${json(v)});`).join('\n            ')}
             localStorage.setItem('lf.probe.rigRestartSeeded', '1');
           }` : ''}
           localStorage.setItem('lf.guitarFirst', '1');
@@ -968,12 +985,13 @@ try {
 }
 const failed = checks.filter((c) => !c.ok);
 if (control) {
-  const { fails: want, reached } = CONTROLS[control];
+  const { fails: want, reached, fault } = CONTROLS[control];
   const missed = want.filter((name) => !failed.some((c) => c.name === name));
   // A control with `reached` holds only on its fault measured: the launch took that snapshot, and no named
   // check failed for never being reached (a crash before it fails them all, and proves nothing).
   const unmeasured = reached ? want.filter((name) => failed.some((c) => c.name === name && c.detail === 'not reached')) : [];
   const short = reached && !snaps[reached] ? [`launch ${LAST} never took its snapshot ${reached}`] : [];
+  if (fault && !faultSeen) short.push(`launch ${LAST} never showed the control's own fault`);
   // Exactly the named checks: any other failure, in its launch (its exit among them), before it, or in the
   // run and its teardown (`the run`, `the teardown`), means the control proves nothing.
   const setup = failed.filter((c) => !c.name.startsWith(`L${LAST} `));

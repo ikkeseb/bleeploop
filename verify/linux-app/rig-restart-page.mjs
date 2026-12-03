@@ -74,7 +74,8 @@ async function snapshot(lf) {
   }
   const plates = [...document.querySelectorAll('.slot--a .unit')].map((el) => ({ id: Number(el.dataset.unit), state: el.dataset.state }));
   const unitsB = row(1).map((u) => ({ id: u.id, kind: u.kind, state: u.state, params: u.params ?? null }));
-  return { units, unitsB, plates, levels: [slotLevel(0), slotLevel(1)], active: lf.activeSlot(), toasts: [...seen.values()], answers: window.__rigAnswers };
+  return { units, unitsB, plates, levels: [slotLevel(0), slotLevel(1)], active: lf.activeSlot(), toasts: [...seen.values()], answers: window.__rigAnswers,
+    calls: window.__rigCalls };
 }
 /** The slot's line shown, if the row folded it. */
 function shown(slot) {
@@ -105,6 +106,9 @@ async function closePopover(range) {
   document.activeElement?.blur();
 }
 
+/** Every lf.* key as it is now. */
+const storage = () => ({ storage: Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('lf.')).map((k) => [k, localStorage.getItem(k)])) });
+
 /** Launch 0: G into slot A of the ordinary profile through the slot's own picker, its GAIN and level. */
 async function legacy(gain, level) {
   const select = () => document.querySelector('select[aria-label="Source for slot A"]');
@@ -127,7 +131,7 @@ async function legacy(gain, level) {
   await until(`the slot level ${level} stored`, () =>
     Object.keys(localStorage).some((k) => k.startsWith('lf.pluginGain.0.') && Number(localStorage.getItem(k)) === level) &&
     localStorage.getItem('lf.rigRecall'));
-  return { storage: Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('lf.')).map((k) => [k, localStorage.getItem(k)])) };
+  return storage();
 }
 
 /** A legacy launch after chain launches: what slot A's own recall brought back (no picker, no change), its plugin,
@@ -153,6 +157,8 @@ async function step(lf, action) {
       return settle(action.count);
     case 'snap':
       return snapshot(lf);
+    case 'storage':
+      return storage();
     case 'hold':
       return {};
     case 'live': {
