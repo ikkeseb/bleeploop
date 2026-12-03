@@ -28,6 +28,8 @@
  * - the keys slot follows a source once it applies at a chain's head: the player's add of a SYNTH or of an
  *   instrument plugin (an effect's add moves nothing), a restored one (a scripted report, no call) only while
  *   the player has chosen nothing this launch;
+ * - on a guitar-first install (a first launch), the keyboard waits hidden through an effect's add, and the
+ *   `+` menu's built-in instrument shows it where it returns and spends the wait (the stored layout);
  * - the slot's level and the note target in chain mode: `SetSlotGain`, `{ Slot: n }`, never
  *   `SetInstrumentGain`; a plugin's editor window closed by its own close clears the plate's editor press;
  * - a synth choice on a slot a seated SYNTH heads (the `+` menu's instrument, `selectSynth`) is one
@@ -1369,6 +1371,45 @@ await probe(async ({ open }) => {
       await emit({ chains: [{ units: [parked], latency: 0, held: false }, { units: [synth(0x922, 1)], latency: 0, held: false }] });
       await page.waitForTimeout(150);
       assert.equal(await page.evaluate(() => window.__lf.activeSlot()), 1, 'B, which sounds, takes the keys');
+    });
+    await page.close();
+  }
+
+  // ── a guitar-first install: the keyboard waits hidden, and the player's first SYNTH from `+` shows it ──
+  {
+    const { page } = await open({
+      viewport: { width: 1920, height: 1080 },
+      firstLaunch: true,
+      init: (p) =>
+        p.addInitScript(() => {
+          window.__lfEngineFake = true;
+          window.__lfChainFake = true;
+        }),
+    });
+    current = page;
+    page.setDefaultTimeout(4000);
+    const emit = (frame) => page.evaluate((f) => window.__lf.native.emit(f), { seq: 11, reset: false, events: [], ...frame });
+    await emit({ reset: true, settings: [], events: emptyLanes() });
+    const add = async (label) => {
+      await page.locator('.slot--a .unit-add').click();
+      await page.getByRole('menuitem', { name: new RegExp(`^${label}`) }).first().click();
+      await page.waitForTimeout(150);
+    };
+    /** The keyboard's placement, its tool's press, and the stored layout's wait (`null`: no layout stored
+     * yet, the fresh install's in-memory wait; a stored layout carries `keyboardWaits` only while true). */
+    const kbd = () =>
+      page.evaluate(() => ({
+        placement: window.__lf.layoutStore.keyboardPlacement(),
+        tool: document.querySelector('.tool--kbd')?.getAttribute('aria-pressed'),
+        waits: localStorage.getItem('lf.layout') === null ? null : JSON.parse(localStorage.getItem('lf.layout')).keyboardWaits === true,
+      }));
+    await check("guitar-first: the + menu's ECHO leaves the keyboard waiting; its Lead shows it, the wait spent", async () => {
+      assert.deepEqual(await kbd(), { placement: 'hidden', tool: 'false', waits: null }, 'a fresh install starts with the keyboard hidden and waiting');
+      await add('ECHO');
+      assert.deepEqual(await kbd(), { placement: 'hidden', tool: 'false', waits: null }, 'an effect is no synth: the keyboard still waits');
+      await add('Lead');
+      assert.equal((await page.evaluate(() => window.__lf.native.chain.chains()[0].units[0]?.kind)), 'synth', 'a SYNTH heads A');
+      assert.deepEqual(await kbd(), { placement: 'bottom', tool: 'true', waits: false }, 'the picked SYNTH shows the keyboard where it returns and spends the wait');
     });
     await page.close();
   }

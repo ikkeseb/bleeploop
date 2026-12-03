@@ -28,6 +28,7 @@ import { Icon } from '../instrument/icons';
 import { PlateMenu, type PlateMenuItem } from '../instrument/PlateMenu';
 import { RowPopoverPanel, createRowPopover } from '../instrument/RowPopover';
 import { chainCompact, chainScroll } from '../instrument/row-fit';
+import { revealKeyboardForSynth } from '../layout/layout-store';
 import { faceOpen, registerPlate, toggleFace, type FaceKind } from './face-store';
 import { registerOttMini } from './ott-loop';
 import '../looper/fxpanel.css';
@@ -897,7 +898,17 @@ function AddBay(props: {
         <Show when={caps.sources && builtin('synth')}>
           <div class="slot-menu__sep" role="separator" />
           <p class="unit-add-menu__head">Instruments</p>
-          <For each={SYNTHS}>{(s, i) => item(s.name, () => chooseSynth(props.slot, i()))}</For>
+          {/* The player's pick, as the fixed slot picker's: on a guitar-first install it shows the waiting
+              keyboard, whose PC keys play the synth (`revealKeyboardForSynth`). Here, never in `chooseSynth`:
+              a restored or default SYNTH reveals nothing. */}
+          <For each={SYNTHS}>
+            {(s, i) =>
+              item(s.name, () => {
+                revealKeyboardForSynth();
+                chooseSynth(props.slot, i());
+              })
+            }
+          </For>
         </Show>
         <Show when={pickerPlugins().length > 0}>
           <div class="slot-menu__sep" role="separator" />
