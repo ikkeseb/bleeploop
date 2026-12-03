@@ -4,7 +4,8 @@
 //! (`engine_io/mode.rs`). The legacy slots keep their own table (`plugins::Slots`).
 //!
 //! The JACK chain profile seats less than the Windows chain: ECHO and RING MOD among the built-ins, and
-//! CLAP or VST3 audio effects the scan knows. [`Guarded`] refuses the rest before `Chains` builds anything.
+//! CLAP or VST3 audio effects the scan knows. [`Guarded`] refuses the rest before `Chains` builds anything,
+//! and removes a plugin that activated as a source after all ([`effects_only`]).
 
 use std::ops::Deref;
 use std::path::PathBuf;
@@ -115,7 +116,8 @@ impl Guarded {
             (UnitKind::Plugin, None) | (UnitKind::Echo | UnitKind::Ring, _) => {}
             _ => return Err("the JACK chain supports ECHO, RING MOD and external effects".into()),
         }
-        self.chains.add(host, doc, slots, tones, slot, unit, spec, at, tone_token, sink, open)
+        let added = self.chains.add(host, doc, slots, tones, slot, unit, spec, at, tone_token, sink, open);
+        effects_only(&self.chains, host, doc, unit, added)
     }
 
     /// [`Chains::reload`] for a plugin the JACK profile seats.
@@ -133,7 +135,8 @@ impl Guarded {
         open: Open<'_, E>,
     ) -> Result<Reloaded, String> {
         self.check_plugin(&plugin)?;
-        self.chains.reload(host, doc, tones, unit, plugin, since, tone_token, sink, open)
+        let reloaded = self.chains.reload(host, doc, tones, unit, plugin, since, tone_token, sink, open);
+        effects_only(&self.chains, host, doc, unit, reloaded)
     }
 
     /// A CLAP or VST3 audio effect, as the scan reads the bundle at `plugin.path` now (from its cache
@@ -150,5 +153,29 @@ impl Guarded {
             .any(|p| p.path == plugin.path && p.format == plugin.format && p.id == plugin.id && p.is_effect == Some(true))
             .then_some(())
             .ok_or_else(|| "the plugin is not a scanned audio effect".to_string())
+    }
+}
+
+/// What the JACK chain answers a plugin that activated as a source.
+const SOURCE_REFUSED: &str = "the plugin activates as an instrument (no audio input); the JACK chain seats effects only";
+
+/// `chains`' answer to an add or a reload of `unit`, refused when the plugin activated as a source: the
+/// scan's effect tag ([`Guarded::check_plugin`]) is the bundle's word, while the owner seats by the
+/// activated processor's audio inputs (a CLAP tagged `audio-effect` with none comes up a source). The
+/// role is known only once the owner has activated and submitted it, so the unit is removed again
+/// (its plate and its owner go with it) and the add answers why.
+pub(super) fn effects_only<T>(chains: &Chains, host: &EngineHost, doc: (&PluginHostState, u32), unit: UnitId, answer: Result<T, String>) -> Result<T, String> {
+    let answer = answer?;
+    let source = {
+        let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.model.find_plate(unit).is_some_and(|(_, p)| p.source || p.reload_activated.as_ref().is_some_and(|a| a.source))
+    };
+    if !source {
+        return Ok(answer);
+    }
+    log::warn!("[plugin_host] unit {unit}: {SOURCE_REFUSED}");
+    match chains.remove(host, doc, unit) {
+        Ok(()) => Err(SOURCE_REFUSED.into()),
+        Err(why) => Err(format!("{SOURCE_REFUSED}, and its removal failed: {why}")),
     }
 }

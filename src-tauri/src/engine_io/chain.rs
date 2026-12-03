@@ -1461,16 +1461,17 @@ impl Model {
         expired
     }
 
-    /// Restart the reseat clock of every plate that reseats (`reseating_since` set) at `now`, for
-    /// [`Model::expire_reseats`]: the first engine after an interval with none
-    /// (`unit_host::begin_first_engine`, which a JACK host takes after a device fault) gives each owner
-    /// its whole deadline from the engine it can resubmit to, not from the rebuild that left none. A
-    /// plate reseats only after an engine of its own, so where the first engine is the process's first
+    /// Restart the reseat clock at `now` of every plate that reseats (`reseating_since` set) and whose
+    /// owner has its box (`returned`), for [`Model::expire_reseats`]: the first engine after an interval
+    /// with none (`unit_host::begin_first_engine`, which a JACK host takes after a device fault) gives each
+    /// owner its whole deadline from the engine it can resubmit to, not from the rebuild that left none. A
+    /// plate whose box stayed in a leaked engine keeps its deadline: nothing will resubmit it. A plate
+    /// reseats only after an engine of its own, so where the first engine is the process's first
     /// (Windows) none does and this changes nothing.
-    pub(crate) fn restamp_reseats(&mut self, now: Instant) {
+    pub(crate) fn restamp_reseats(&mut self, now: Instant, returned: impl Fn(UnitId) -> bool) {
         let now = self.now(now);
         for plate in self.slots.iter_mut().flat_map(|s| s.plates.iter_mut()) {
-            if plate.reseating_since.is_some() {
+            if plate.reseating_since.is_some() && returned(plate.id) {
                 plate.reseating_since = Some(now);
             }
         }

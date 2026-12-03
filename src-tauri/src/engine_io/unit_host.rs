@@ -524,6 +524,13 @@ impl Table {
             .find(|r| r.id == id && !r.released && !r.superseded && !r.is_reload && !r.id_freed)
     }
 
+    /// Whether `id`'s row has its box out of every engine, with its owner or in its mailbox: what a first
+    /// engine after an interval with none can expect back ([`begin_first_engine`]). A box an eviction
+    /// never returned stays in the engine it leaked, and its row in that engine's generation.
+    pub(crate) fn box_returned(&self, id: UnitId) -> bool {
+        self.active_row_for_id(id).is_some_and(|r| !r.abandoned && r.in_engine == RowEngineState::Out)
+    }
+
     /// Row `token` was submitted to the engine of generation `gen` as `op_n`: it awaits a new answer.
     pub(crate) fn mark_queued(&mut self, token: InstallToken, gen: u64, op_n: u64) {
         if let Some(row) = self.row_mut(token) {
@@ -1320,11 +1327,14 @@ pub(crate) fn admit(core: &Core, state: &mut HostState, command: TimedCommand) -
 }
 
 /// First engine (no old engine to evict): advance the model's generation to `next`, and restart the
-/// reseat clock of every plate still reseating from the last engine there was (`Model::restamp_reseats`).
+/// reseat clock of every plate still reseating from the last engine there was whose owner has its box
+/// back (`Model::restamp_reseats`). A box the last eviction never returned leaked with its engine: no
+/// owner can resubmit it, so its plate keeps the deadline it had and fails there.
 pub(crate) fn begin_first_engine(core: &Core, next: u64) {
     let mut state = core.state.lock().unwrap_or_else(|e| e.into_inner());
-    state.model.advance(next);
-    state.model.restamp_reseats(Instant::now());
+    let HostState { table, model, .. } = &mut *state;
+    model.advance(next);
+    model.restamp_reseats(Instant::now(), |id| table.box_returned(id));
 }
 
 /// The rebuild handoff, in `owner.rs` `swap_engine` with every port held (P2 replaces `evict` with it):

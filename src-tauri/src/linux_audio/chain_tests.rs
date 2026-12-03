@@ -13,16 +13,16 @@ use std::time::{Duration, Instant};
 
 use lf_engine::grid::Frame;
 use lf_engine::{
-    max_chain_latency, Command, InputSendParam, LaneState, ProcessContext, SlotEvent, TimedCommand, UnitCx,
-    UnitId, UnitInfo, UnitKind, UnitParam, UnitProcessor, SLOT_COUNT,
+    max_chain_latency, Action, Command, InputSendParam, LaneState, ProcessContext, SlotEvent, TimedCommand, Toggle,
+    UnitCx, UnitId, UnitInfo, UnitKind, UnitParam, UnitProcessor, SLOT_COUNT,
 };
 use tauri::ipc::Channel;
 
-use super::chain::{PlateState, Plate, PluginRef, UnitSpec, WireParams};
+use super::chain::{GateStatus, PlateState, Plate, PluginRef, UnitSpec, WireParams};
 use super::chain_cmds::{Added, Chains};
 use super::ends::FeedDrain;
 use super::plugins::EngineSlot;
-use super::unit_host::{BuiltinFactory, OpState, Params, Terms, Unit, UnitHost};
+use super::unit_host::{self, Admit, BuiltinFactory, OpState, Params, Terms, Unit, UnitHost};
 use super::wire::{InputItem, WireCommand};
 use super::{lock, Core, DeviceEvent, EngineHost};
 use crate::host::engine_slot::{EventSink, PluginFormat};
@@ -144,11 +144,15 @@ impl Rig {
     }
 
     fn add_echo(&self, id: UnitId, at: usize, level: f64) -> Result<Added, String> {
+        self.add_echo_in(0, id, at, level)
+    }
+
+    fn add_echo_in(&self, slot: usize, id: UnitId, at: usize, level: f64) -> Result<Added, String> {
         let spec = UnitSpec { kind: UnitKind::Echo, plugin: None, params: Some(WireParams(vec![(ECHO_LEVEL, level)])), bypass: false };
         let open = |_: PluginFormat, _: &PluginRef, _: UnitHost, _: EventSink, _: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
             Err("a built-in opens no plugin".into())
         };
-        self.chains.add(&self.host, (&self.doc, self.epoch), &self.slots, None, 0, id, spec, at, None, Arc::new(|_| {}), &open)
+        self.chains.add(&self.host, (&self.doc, self.epoch), &self.slots, None, slot, id, spec, at, None, Arc::new(|_| {}), &open)
     }
 
     fn remove(&self, id: UnitId) -> Result<(), String> {
@@ -623,4 +627,108 @@ fn shutdown_with_a_retained_engine_and_a_held_unload_joins_every_owner() {
     assert!(took < Duration::from_secs(8), "the shutdown took {took:?}");
     assert!(exited.iter().all(|e| e.load(SeqCst)), "every owner joined");
     assert_eq!(released.load(SeqCst), 2, "each owner released its plugin");
+}
+
+/// A fault's retirement reads the old engine's unapplied unit commands right after the handoff, before
+/// it takes `settings` and `ends` (`Core::retire_engine`); Windows reads them under both. A feed tick or
+/// a send that wins `settings` in between would lose a command it let into the old ring. None can: the
+/// handoff has already settled every plate out of the engine (none `Seated`) and every kind that has a
+/// plate reseating, so the gate lets nothing go and a unit command is held. Staged here in that window,
+/// with the test holding `settings` while the fault runs, then the held commands reach the next engine.
+#[test]
+fn fault_window_before_the_ends_go_lets_no_unit_command_into_the_old_ring() {
+    let (mut rig, hold, exited) = a_seated_b_reseating();
+    let bypass = |id| TimedCommand { frame: None, command: Command::SetUnitBypass(id, true) };
+    rig.host.send(bypass(20)).expect("the gate takes B's bypass");
+    assert!(lock(&rig.host.core.state).gate.has(20), "B reseats: its bypass is held");
+    let settled = |r: &Rig| {
+        let state = lock(&r.host.core.state);
+        [10, 20].iter().all(|&id| state.model.find_plate(id).is_some_and(|(_, p)| !p.seated_in_engine && p.reseating_since.is_some()))
+    };
+    std::thread::scope(|s| {
+        let mut settings = lock(&rig.host.core.settings);
+        let fault = s.spawn(|| rig.fault());
+        // The handoff takes no `settings`: it settles the plates while the fault waits for it.
+        wait_for("the fault's handoff settles the plates", || settled(&rig));
+        {
+            let mut ends = lock(&rig.host.core.ends);
+            let ends = ends.as_mut().expect("the old ends are still there");
+            let mut state = lock(&rig.host.core.state);
+            for id in [10, 20] {
+                assert_ne!(state.model.unit_gate_status(id), GateStatus::Seated, "unit {id} is out of the engine");
+            }
+            // What a feed tick or a stale drain does here: its flush lets nothing go into the old ring.
+            let pushed = ends.pushed;
+            assert!(!unit_host::flush_gate_locked(&rig.host.core, &mut settings, ends, &mut state));
+            assert_eq!(ends.pushed, pushed, "the flush sent nothing into the old ring");
+            assert!(state.gate.has(20), "B's bypass is still held");
+            // What a send does here: A's bypass is held, not pushed.
+            assert_eq!(unit_host::admit(&rig.host.core, &mut state, bypass(10)), Admit::Held);
+        }
+        drop(settings);
+        fault.join().unwrap();
+    });
+    assert!(lock(&rig.host.core.run).idle.is_none());
+    rig.engine_at(RATE);
+    hold.release();
+    rig.until("both reseat", |r| r.seated(10) && r.seated(20));
+    rig.until("the held bypasses are sent", |r| lock(&r.host.core.state).gate.is_empty());
+    rig.render(4);
+    assert_eq!(rig.seats(), [(10, true), (20, true)], "both bypasses reached the next engine");
+    finish(rig, &exited);
+}
+
+/// A fault whose eviction panics leaves a unit in the engine it leaks: its plate still reseats, with no
+/// box for its owner to resubmit. The first engine after the interval restarts the reseat clock only for
+/// the units their owners have back, so past the deadline a kind toggle waits for those alone: the
+/// stranded plate fails, and the toggle goes once the returned unit reseats.
+#[test]
+fn reopen_after_a_failed_eviction_restamps_only_the_units_that_came_back() {
+    let applied = Applied::new();
+    let rig = Rig::with_factory(Arc::new(EchoFactory { applied }));
+    // Slot 0 is evicted before slot 1, whose echo panics in its stop: 30 comes back, 20 stays.
+    assert_eq!(rig.add_echo_in(0, 30, 0, 0.5), Ok(Added::Seated));
+    assert_eq!(rig.add_echo_in(1, 20, 0, PANICKY), Ok(Added::Seated));
+    let t0 = Instant::now();
+    lock(&rig.host.core.state).model.set_clock(t0);
+    rig.fault();
+    let since = |id| rig.plate(id).and_then(|p| p.reseating_since);
+    assert_eq!((since(30), since(20)), (Some(t0), Some(t0)), "both plates reseat from the fault");
+    let returned = |id| lock(&rig.host.core.state).table.box_returned(id);
+    assert!(returned(30) && !returned(20), "the eviction returned 30 only");
+
+    lock(&rig.host.core.state).model.advance_clock(Duration::from_secs(20));
+    rig.engine_at(RATE);
+    assert_eq!(since(20), Some(t0), "the stranded unit keeps the fault's deadline");
+    assert!(rig.seated(30) || since(30) == Some(t0 + Duration::from_secs(20)), "the returned unit's clock restarts at the reopen");
+
+    let toggle = TimedCommand { frame: None, command: Command::Action(Action::Toggle(Toggle::Units(UnitKind::Echo))) };
+    rig.host.send(toggle).expect("the gate takes the toggle");
+    let stranded = rig.plate(20).expect("its plate stays");
+    assert_eq!(stranded.state, PlateState::Failed, "the stranded unit failed at its deadline");
+    let mut rig = rig;
+    rig.until("the returned echo reseats and the toggle goes", |r| r.seated(30) && lock(&r.host.core.state).gate.is_empty());
+    rig.render(4);
+    assert_eq!(rig.seats(), [(30, true)], "the toggle reached the returned echo");
+    rig.shutdown();
+}
+
+/// The JACK chain seats effects only, and a scanned "audio effect" can still activate as a source (no
+/// audio input): the guard refuses it once its role is known, and no plate stays. An effect passes.
+#[test]
+fn plugin_that_activates_as_a_source_is_refused_and_leaves_no_plate() {
+    let rig = Rig::new();
+    let exited = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
+    let doc = (&rig.doc, rig.epoch);
+    let added = rig.add(10, 0, FakePluginConfig { source: true, ..exits(&exited[0]) });
+    let refused = super::mode::effects_only(&rig.chains, &rig.host, doc, 10, added);
+    assert!(refused.as_ref().is_err_and(|e| e.contains("instrument")), "refused as a source: {refused:?}");
+    assert!(rig.plates().is_empty(), "no plate stays");
+    assert!(rig.seat_ids().is_empty(), "no seat stays");
+    wait_for("the source's owner ends", || exited[0].load(SeqCst));
+
+    let added = rig.add(20, 0, exits(&exited[1]));
+    assert_eq!(super::mode::effects_only(&rig.chains, &rig.host, doc, 20, added), Ok(Added::Seated));
+    assert_eq!(rig.plates(), [20]);
+    finish(rig, &exited[1..]);
 }
