@@ -383,8 +383,10 @@ export interface ChainCaps {
   readonly editor: boolean;
   /** `listParams`, `setParameter`, `onParamChanged`, `onParamsChanged`: a plugin plate's parameter drawer. */
   readonly params: boolean;
-  /** `takeTone`, `importTone`, `forgetTone`, `reload`: a plugin's tone across sessions and reloads. */
+  /** `importTone`, `forgetTone`, `reload`: a session's tone into a unit, and a unit's reload. */
   readonly tones: boolean;
+  /** `takeTone`: a unit's tone saved fresh, one per instance, for an export (`slot-tones.ts` `takeChainRig`). */
+  readonly exportTones: boolean;
   /** Sources (SYNTH and instrument plugins) offered by `+`. */
   readonly sources: boolean;
   /** The built-in kinds `+` offers. */
@@ -404,6 +406,7 @@ export const FULL_CHAIN_CAPS: ChainCaps = {
   editor: true,
   params: true,
   tones: true,
+  exportTones: true,
   sources: true,
   builtins: 'all',
   pluginFormats: ['clap', 'vst3', 'vst2'],

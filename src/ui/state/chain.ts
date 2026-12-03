@@ -13,6 +13,7 @@ import {
 } from '../../platform';
 import { availablePlugins, setActiveSlot } from './instrument';
 import { withAt } from './instrument-slots';
+import { samePluginDescriptor } from './plugin-descriptor';
 import { keepUnitMeters } from '../units/unit-meters';
 
 /**
@@ -46,6 +47,7 @@ export const slotChain = (slot: 0 | 1): ChainState => chains()[slot];
 /** The feed's `chains` (the engine store's frame path, inside its batch; natively every reset frame carries
  * them). */
 export function applyChains(next: [ChainState, ChainState]): void {
+  countInstanceChanges(chains(), next);
   setChains(next);
   forgetShownPicks(next);
   const ids = new Set(next.flatMap((c) => c.units.map((u) => u.id)));
@@ -54,6 +56,26 @@ export function applyChains(next: [ChainState, ChainState]): void {
   const live = new Set(next.flatMap((c) => c.units.filter((u) => u.state === 'seated' || u.state === 'leaving').map((u) => u.id)));
   if ([...editors()].some((id) => !live.has(id))) setEditors(new Set([...editors()].filter((id) => live.has(id))));
 }
+
+// Per unit, the count of the last report that showed it other than seated as the same instance (gone, not
+// seated, reloading, another kind or plugin): what an export's tone take compares across its wait
+// (`unitGeneration`). Kept for every id that ever changed (a few per session), so an id that went and came
+// back never reads as unchanged.
+const instanceChanges = new Map<UnitId, number>();
+let instanceChangeCount = 0;
+function countInstanceChanges(prev: readonly ChainState[], next: readonly ChainState[]): void {
+  const now = new Map(next.flatMap((c) => c.units.map((u) => [u.id, u] as const)));
+  for (const u of prev.flatMap((c) => c.units)) {
+    const v = now.get(u.id);
+    const same =
+      v !== undefined && v.state === 'seated' && v.reloading !== true && v.kind === u.kind &&
+      (v.kind !== 'plugin' || (u.kind === 'plugin' && samePluginDescriptor(v.plugin, u.plugin)));
+    if (!same) instanceChanges.set(u.id, ++instanceChangeCount);
+  }
+}
+/** Unit `unit`'s instance generation: it differs from an earlier reading once a report showed the unit gone,
+ * unseated, reloading or holding another plugin since. */
+export const unitGeneration = (unit: UnitId): number => instanceChanges.get(unit) ?? 0;
 
 // The player closed a plugin's window by its own close (or it went with its unit): the plate's editor
 // press reads closed again (unit contract §2, `plugin:editor-closed` by unit).

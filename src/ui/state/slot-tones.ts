@@ -5,7 +5,9 @@
  * module moves tones across a session export and import:
  *
  * - export takes each loaded slot's tone fresh, through the slot's owner, and names the plugin the slot
- *   held throughout the take (`takeSlotTones`);
+ *   held throughout the take (`takeSlotTones`); with the chain drawn, it takes each seated plugin unit's
+ *   tone instead, one per instance, and hands the rig as it stands to `src/session/rig-archive.ts`
+ *   (`takeChainRig`);
  * - import stores each tone under its slot and the plugin session.json names for it (the host refuses
  *   a tone file of another plugin). A slot that holds that plugin now is reloaded in place so the load applies it,
  *   keeping its level and GO LIVE, unless the player picked another plugin for it, or loaded it again,
@@ -14,10 +16,13 @@
  *   explains why the Linux host cannot restore its tone. The player's rig is never swapped
  *   (`restoreSessionTones`).
  */
-import { jackHost, platform, type PluginFormat, type ToneImport } from '../../platform';
+import { jackHost, platform, type PluginFormat, type ToneImport, type UnitId } from '../../platform';
 import { notifyError, notifyNote } from '../../notify';
-import { slotPlugins } from './instrument-slots';
-import { reloadPlugin, slotSourceGeneration } from './instrument';
+import { keptInRig, takesTone, type RigSlotInput } from '../../session/rig-archive';
+import { slotInputChannels } from './audio-devices';
+import { slotChain, unitGeneration } from './chain';
+import { activeSlot, slotPlugins } from './instrument-slots';
+import { reloadPlugin, slotLevel, slotSourceGeneration } from './instrument';
 
 /** A slot's tone as a session carries it: the plugin it belongs to and the tone file's bytes. */
 export interface SlotTone {
@@ -58,6 +63,49 @@ export async function takeSlotTones(): Promise<SlotTone[]> {
     }
   }
   return tones;
+}
+
+/**
+ * The rig as an export writes it with the chain drawn (`src/session/rig-archive.ts` `prepareRigArchive`):
+ * each slot's input pick, its level and its chain as the feed last reported them when the export began,
+ * the slot the notes go to, and each seated plugin unit's tone, saved fresh through the chain host, one per
+ * instance (only where the host offers it, `ChainCaps.exportTones`; else the rig carries no tones). As
+ * `takeSlotTones`: a unit whose save fails is left out of the tones, logged and toasted once, and the export
+ * goes on; so is a unit the feed showed gone, reloading or holding another plugin at any point after the
+ * export began and before its own take ended (`unitGeneration`, read for every unit with the chain), since the
+ * bytes may be another instance's than the one its entry would name.
+ */
+export async function takeChainRig(): Promise<{ slots: [RigSlotInput, RigSlotInput]; tones: Map<UnitId, Uint8Array>; noteTarget: 0 | 1 }> {
+  // One synchronous step: the rig, the note target and each unit's instance generation as the export began.
+  const picks = slotInputChannels();
+  // The level is never null with the chain drawn (`instrument.ts` `chainGains`); unity stands in for the type.
+  const slotAt = (slot: 0 | 1): RigSlotInput => ({ input: picks[slot], volume: slotLevel(slot) ?? 1, units: slotChain(slot).units });
+  const slots: [RigSlotInput, RigSlotInput] = [slotAt(0), slotAt(1)];
+  const noteTarget = activeSlot();
+  const since = new Map(slots.flatMap((s) => s.units.map((u) => [u.id, unitGeneration(u.id)] as const)));
+  const tones = new Map<UnitId, Uint8Array>();
+  if (platform.chain.caps.exportTones) {
+    for (const slot of [0, 1] as const) {
+      for (const u of slots[slot].units) {
+        if (!keptInRig(u) || !takesTone(u)) continue;
+        const where = `slot ${slotLetter(slot)}, unit ${u.id}`;
+        try {
+          const bytes = await platform.chain.takeTone(u.id);
+          // Changed since the export began, during this take or an earlier unit's: the bytes may be another instance's.
+          if (unitGeneration(u.id) !== since.get(u.id)) {
+            console.error(`[slot-tones] ${where}: ${u.name} changed while its tone was taken for the export; left out`);
+            notifyError('Could not export the tone. The plugin changed while exporting; try again.', `Slot ${slotLetter(slot)} held ${u.name} when the export began.`);
+            continue;
+          }
+          if (bytes) tones.set(u.id, bytes);
+        } catch (e) {
+          console.error(`[slot-tones] ${where}: ${u.name}'s tone could not be saved for the export`, e);
+          notifyError(`Could not add the settings of ${u.name} to the export. Export again to retry.`, e);
+        }
+      }
+    }
+  }
+  return { slots, tones, noteTarget };
 }
 
 /**

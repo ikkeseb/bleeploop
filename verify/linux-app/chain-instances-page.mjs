@@ -158,7 +158,7 @@ try {
   await reopen(lf, 48000);
   await levels(lf, a, b, 48000);
 
-  // 5. The tone per id (`caps.tones` is off on JACK, so the command is called as the host would).
+  // 5. The tone per id (`caps.exportTones` is off on JACK, so the command is called as the host would).
   const epoch = window.__chainProbeEpoch;
   if (!epoch) throw new Error('The page never saw host_init answer');
   for (const [unit, which] of [[a, 'A'], [b, 'B']]) {

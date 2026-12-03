@@ -13,6 +13,15 @@
  * entry is past the tone limit is refused before anything is handed to the host. The plugin host is a
  * stand-in that records its calls and treats a tone as opaque bytes, as the frontend does. Cannot see
  * the native store, a real plugin or the Rust side: `pnpm native:tone-recall` does.
+ *
+ * With the chain drawn (the chain fake, `__lfChainFake`; `src/session/rig-archive.ts`): slot A holds two
+ * instances of one plugin with different tones around an ECHO, slot B a plugin and a REVERB; the export
+ * writes session.json's `rig` in each chain's order, with each slot's input pick (a channel, a pair), level and
+ * the note target, and a tone entry per plugin unit equal to the tone that unit was seeded with (A's two
+ * differ), named by its unit's `state`; its `plugins` mirror names the first toned unit per slot, and today's
+ * `importSession` accepts the archive with those two tones. A unit whose take throws, one parked while its
+ * tone was taken, and one replaced by another plugin under its id while an earlier unit's tone was taken,
+ * are left out of the tones (and the mirror) with a toast and a log line each, the export going on.
  * Run: pnpm probe session-tones
  */
 import assert from 'node:assert/strict';
@@ -20,6 +29,18 @@ import { probe } from '../harness/probe.ts';
 
 const RATE = 48000;
 const MASTER = 2 * RATE; // one bar at 120 BPM
+
+/** A tone file as `src-tauri/src/host/tone.rs` `encode` writes one, as a plain array (it crosses `evaluate`). */
+function tone(plugin, name, state) {
+  const out = [0x42, 0x4c, 0x54, 0x4e, 1, 0];
+  const put = (b) => out.push(b.length & 0xff, (b.length >> 8) & 0xff, (b.length >> 16) & 0xff, b.length >>> 24, ...b);
+  for (const field of [plugin.format, plugin.path, plugin.id, name]) put([...new TextEncoder().encode(field)]);
+  put([...new TextEncoder().encode(state)]);
+  let h = 0xcbf29ce484222325n;
+  for (const b of out) h = BigInt.asUintN(64, (h ^ BigInt(b)) * 0x100000001b3n);
+  for (let k = 0n; k < 8n; k++) out.push(Number((h >> (8n * k)) & 0xffn));
+  return out;
+}
 
 await probe(async ({ open }) => {
   const { page, consumeConsoleErrors } = await open({
@@ -467,4 +488,235 @@ await probe(async ({ open }) => {
   assert.equal(notices[1], notices[0], 'a Windows network share has the same limitation');
   assert.match(notices[2], /Load it there to hear the session's tone/, 'a local path still works on the next load');
   assert.equal(notices[3], 'Slot A: Amp uses VST2. BleepLoop on Linux supports CLAP and VST3.');
+
+  // ── With the chain drawn: the rig and a tone per plugin unit ──────────────────────────────────────────
+  const AMP = { format: 'vst3', path: 'C:\\Fake\\FakeAmp.vst3', id: 'fake.amp' };
+  const LOOK = { format: 'vst2', path: 'C:\\Fake\\FakeLookahead.dll', id: 'fake.lookahead' };
+  const SEEDED = { crunch: tone(AMP, 'Fake Amp', 'crunch, gain 8'), clean: tone(AMP, 'Fake Amp', 'clean, gain 2'), look: tone(LOOK, 'Fake Lookahead', 'look 64') };
+  const { page: chainPage, consumeConsoleErrors: chainErrors } = await open({
+    init: (p) =>
+      p.addInitScript(() => {
+        window.__lfEngineFake = true;
+        window.__lfChainFake = true;
+      }),
+  });
+  const rigOut = await chainPage.evaluate(
+    async ({ RATE, MASTER, AMP, LOOK, tones }) => {
+      const { platform, encodeSessionBytes } = await import('/src/platform/index.ts');
+      const { buildExportBundle } = await import('/src/session/export.ts');
+      const { importSession } = await import('/src/session/import.ts');
+      const { parseZip } = await import('/src/session/unzip.ts');
+      const { slotChain } = await import('/src/ui/state/chain.ts');
+      const { setActiveSlot, setSlotLevel, slotLevel } = await import('/src/ui/state/instrument.ts');
+      const { setEngineSlotInputChannel } = await import('/src/ui/state/engine-store.ts');
+      const { activeSlot } = await import('/src/ui/state/instrument-slots.ts');
+      const { slotInputChannels } = await import('/src/ui/state/audio-devices.ts');
+      const { toasts } = await import('/src/notify.ts');
+      const { session } = await import('/src/ui/state/audio.ts');
+      const native = window.__lf.native;
+      const chain = platform.chain;
+      const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const until = async (what, predicate) => {
+        for (let i = 0; i < 100; i++) {
+          if (predicate()) return;
+          await pause(20);
+        }
+        throw new Error(`timed out waiting for ${what}`);
+      };
+      const lane = (i, state) => ({
+        Lane: { frame: 0, lane: i, info: { state: i === 0 ? state : 'Empty', length: i === 0 && state !== 'Empty' ? MASTER : 0, armed: false, autoArmed: false, canUndo: false, canReverse: false, reversed: false, stopAt: null, fading: false, retakePass: 0 } },
+      });
+      let seq = 0;
+      const feed = (state) =>
+        native.emit({
+          seq: ++seq,
+          reset: true,
+          events: [{ Transport: { frame: 0, master: state === 'Empty' ? 0 : MASTER, bpm: 120, locked: state !== 'Empty' } }, ...[0, 1, 2, 3, 4].map((i) => lane(i, state))],
+          anchor: { frame: 0, atMs: Date.now(), rate: RATE, grid: 0 },
+          meter: { peak: [0, 0], clip: [false, false] },
+        });
+      feed('Playing');
+      const pcm = Float32Array.from({ length: MASTER }, (_, i) => 0.25 * Math.sin((2 * Math.PI * 220 * i) / RATE));
+      native.snapshotBytes = encodeSessionBytes(
+        { rate: RATE, masterLengthFrames: MASTER, bpm: 120, tracks: [{ index: 0, frames: MASTER, reversed: false, state: 'Playing' }] },
+        [pcm],
+      ).buffer;
+
+      // Each plugin unit loads with its own tone: the slot's file an import stored when no unit matched it,
+      // else the token it parked under (the second amp's tone matches the first amp).
+      const seat = async (slot, unit, spec, toneBytes) => {
+        const stored = toneBytes ? await chain.importTone(slot, Uint8Array.from(toneBytes), spec.plugin) : null;
+        await chain.add(slot, unit, spec, slotChain(slot).units.length, stored?.token ?? undefined);
+      };
+      await seat(0, 0x201, { kind: 'plugin', plugin: AMP }, tones.crunch);
+      await seat(0, 0x202, { kind: 'echo', params: { echoLevel: 0.4 }, bypass: true });
+      await seat(0, 0x203, { kind: 'plugin', plugin: AMP }, tones.clean);
+      await seat(1, 0x301, { kind: 'plugin', plugin: LOOK }, tones.look);
+      await seat(1, 0x302, { kind: 'reverb' });
+      await until('both chains seated', () => slotChain(0).units.length === 3 && slotChain(1).units.length === 2 &&
+        [...slotChain(0).units, ...slotChain(1).units].every((u) => u.state === 'seated'));
+      // The player's level on slot A, the notes on slot B, and a non-default input pick on each.
+      setSlotLevel(0, 0.7);
+      setActiveSlot(1);
+      await setEngineSlotInputChannel(0, 0);
+      await setEngineSlotInputChannel(1, [2, 3]);
+      await pause(50);
+
+      const hex = (b) => (b ? [...b].map((x) => x.toString(16).padStart(2, '0')).join('') : null);
+      const unpack = (zipBytes) => {
+        const entries = parseZip(zipBytes);
+        const json = JSON.parse(new TextDecoder().decode(entries.find((e) => e.name.endsWith('-session.json')).data));
+        return { entries, json, byName: (name) => hex(entries.find((e) => e.name === name)?.data) };
+      };
+      native.chain.calls.length = 0;
+      const bundle = await buildExportBundle(session);
+      const { entries, json, byName } = unpack(bundle.zipBytes);
+      const units = json.rig.slots.flatMap((s) => s.units);
+      const exported = {
+        calls: native.chain.calls.filter((c) => c[0] === 'takeTone').map((c) => c[1]),
+        names: entries.map((e) => e.name.replace(bundle.base, '<base>')),
+        rig: json.rig,
+        plugins: json.plugins,
+        chainIds: [slotChain(0).units.map((u) => u.id), slotChain(1).units.map((u) => u.id)],
+        picks: slotInputChannels().slice(),
+        levels: [slotLevel(0), slotLevel(1)],
+        active: activeSlot(),
+        states: Object.fromEntries(units.filter((u) => u.state).map((u) => [u.id, u.state.replace(bundle.base, '<base>')])),
+        stored: Object.fromEntries(units.filter((u) => u.state).map((u) => [u.id, byName(u.state)])),
+        mirrorBytes: (json.plugins ?? []).map((p) => byName(p.file)),
+      };
+
+      // Today's import takes the archive: its loops and the mirror's one tone per slot.
+      feed('Empty');
+      await pause(50);
+      const imported = (await importSession(bundle.zipBytes, session)).map((t) => [t.slot, t.plugin.id, hex(t.bytes)]);
+
+      // A take that throws, and a unit parked while its tone is taken: both left out, the export goes on.
+      feed('Playing');
+      await pause(50);
+      const toastsBefore = new Set(toasts().map((t) => t.message));
+      const take = chain.takeTone;
+      chain.takeTone = async (unit) => {
+        if (unit === 0x201) throw new Error('the plugin would not save');
+        if (unit === 0x203) {
+          const bytes = await take(unit);
+          native.chain.park(unit, 'probe park');
+          await until('the park reported', () => slotChain(0).units.find((u) => u.id === unit)?.state === 'failed');
+          return bytes;
+        }
+        return take(unit);
+      };
+      const second = unpack((await buildExportBundle(session)).zipBytes);
+      chain.takeTone = take;
+      const failed = {
+        states: second.json.rig.slots.flatMap((s) => s.units).filter((u) => u.state).map((u) => u.id),
+        ids: second.json.rig.slots.map((s) => s.units.map((u) => u.id)),
+        tones: second.entries.filter((e) => e.name.endsWith('.tone')).length,
+        plugins: (second.json.plugins ?? []).map((p) => [p.slot, p.id]),
+        newToasts: toasts().map((t) => t.message).filter((m) => !toastsBefore.has(m)),
+      };
+      return { exported, imported, failed };
+    },
+    {
+      RATE, MASTER, AMP, LOOK,
+      tones: SEEDED,
+    },
+  );
+  const { exported, imported, failed } = rigOut;
+  // What each unit was seeded with, independent of the `takeTone` the export calls.
+  const hex = (b) => b.map((x) => x.toString(16).padStart(2, '0')).join('');
+  const seeded = { 0x201: hex(SEEDED.crunch), 0x203: hex(SEEDED.clean), 0x301: hex(SEEDED.look) };
+  console.log('chain export', JSON.stringify({ names: exported.names, rig: exported.rig, plugins: exported.plugins }));
+  assert.deepEqual(exported.calls, [0x201, 0x203, 0x301], 'the export takes each plugin unit\'s tone fresh, in chain order');
+  assert.deepEqual(exported.rig.slots.map((s) => s.units.map((u) => u.id)), exported.chainIds, 'the rig keeps each chain\'s order');
+  assert.deepEqual(exported.picks, [0, [2, 3]], 'the picks the app\'s setter made');
+  assert.deepEqual(exported.rig.slots.map((s) => [s.slot, s.input, s.volume]), [['A', 0, exported.levels[0]], ['B', [2, 3], exported.levels[1]]], 'each slot\'s input pick and level');
+  assert.equal(exported.levels[0], 0.7, "slot A's level is the player's");
+  assert.equal(exported.rig.noteTarget, 'B', 'the note target');
+  assert.equal(exported.active, 1);
+  const echo = exported.rig.slots[0].units[1];
+  assert.deepEqual([echo.kind, echo.bypass, echo.params.echoLevel], ['echo', true, 0.4], 'a built-in with its bypass and params');
+  assert.deepEqual(exported.states, { 0x201: '<base>-unit-513.tone', 0x203: '<base>-unit-515.tone', 0x301: '<base>-unit-769.tone' }, 'each plugin unit names its own entry');
+  for (const id of [0x201, 0x203, 0x301]) assert.equal(exported.stored[id], seeded[id], `unit ${id}'s entry is the tone it was seeded with`);
+  assert.notEqual(exported.stored[0x201], exported.stored[0x203], 'two instances of one plugin, two different tones');
+  assert.ok(exported.stored[0x201] && exported.stored[0x203], 'both carry a tone');
+  assert.equal(exported.names.filter((n) => n.endsWith('.tone')).length, 3, 'one entry per toned unit, no bytes twice');
+  assert.deepEqual(exported.plugins.map((p) => [p.slot, p.id, p.name, p.file.replace(/^.*-unit-/, '')]),
+    [['A', 'fake.amp', 'Fake Amp', '513.tone'], ['B', 'fake.lookahead', 'Fake Lookahead', '769.tone']], 'the mirror: the first toned unit per slot');
+  assert.deepEqual(exported.mirrorBytes, [seeded[0x201], seeded[0x301]], 'pointing at that unit\'s entry');
+  assert.deepEqual(imported, [[0, 'fake.amp', seeded[0x201]], [1, 'fake.lookahead', seeded[0x301]]], 'today\'s import accepts the archive, one tone per slot');
+
+  assert.deepEqual(failed.ids, [[0x201, 0x202, 0x203], [0x301, 0x302]], 'a failed take keeps its unit in the rig, a parked one too');
+  assert.deepEqual(failed.states, [0x301], 'only the untroubled unit carries a tone');
+  assert.equal(failed.tones, 1, 'and only its entry is written');
+  assert.deepEqual(failed.plugins, [['B', 'fake.lookahead']], 'the mirror names only what has a tone');
+  assert.deepEqual(failed.newToasts, [
+    'Could not add the settings of Fake Amp to the export. Export again to retry.',
+    'Could not export the tone. The plugin changed while exporting; try again.',
+  ], 'a toast for each');
+  assert.equal(chainErrors(/\[slot-tones\] slot A, unit 513: Fake Amp's tone could not be saved/).length, 1, 'the failed take is logged');
+  assert.equal(chainErrors(/\[slot-tones\] slot A, unit 515: Fake Amp changed while its tone was taken/).length, 1, 'the parked unit is logged');
+
+  // A LATER unit replaced under its id (another plugin) while an EARLIER unit's tone is taken: the export
+  // began with it as Fake Amp, so its take (Fake Lookahead's bytes) is left out, not stored under that identity.
+  const replaced = await chainPage.evaluate(
+    async ({ LOOK, look }) => {
+      const { platform } = await import('/src/platform/index.ts');
+      const { buildExportBundle } = await import('/src/session/export.ts');
+      const { parseZip } = await import('/src/session/unzip.ts');
+      const { slotChain } = await import('/src/ui/state/chain.ts');
+      const { dismissToast, toasts } = await import('/src/notify.ts');
+      const { session } = await import('/src/ui/state/audio.ts');
+      const native = window.__lf.native;
+      const chain = platform.chain;
+      const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const until = async (what, predicate) => {
+        for (let i = 0; i < 100; i++) {
+          if (predicate()) return;
+          await pause(20);
+        }
+        throw new Error(`timed out waiting for ${what}`);
+      };
+      const unitAt = (id) => slotChain(0).units.find((u) => u.id === id);
+      native.chain.reseat(0x203);
+      await until('the parked unit reseated', () => unitAt(0x203)?.state === 'seated');
+      // Slot A's file for Fake Lookahead (no unit of it there): the replacement starts from it.
+      await chain.importTone(0, Uint8Array.from(look), LOOK);
+      // The same message stood from the case before, and a repeat only counts up on it: start clear.
+      for (const t of toasts()) dismissToast(t.id);
+      const take = chain.takeTone;
+      chain.takeTone = async (unit) => {
+        const bytes = await take(unit);
+        if (unit === 0x201) {
+          await chain.remove(0x203);
+          await chain.add(0, 0x203, { kind: 'plugin', plugin: LOOK }, 2);
+          await until('the replacement seated', () => unitAt(0x203)?.state === 'seated' && unitAt(0x203)?.plugin?.id === LOOK.id);
+        }
+        return bytes;
+      };
+      let zip;
+      try {
+        zip = (await buildExportBundle(session)).zipBytes;
+      } finally {
+        chain.takeTone = take;
+      }
+      const entries = parseZip(zip);
+      const json = JSON.parse(new TextDecoder().decode(entries.find((e) => e.name.endsWith('-session.json')).data));
+      return {
+        ids: json.rig.slots.map((s) => s.units.map((u) => u.id)),
+        states: json.rig.slots.flatMap((s) => s.units).filter((u) => u.state).map((u) => u.id),
+        tones: entries.filter((e) => e.name.endsWith('.tone')).length,
+        plugins: (json.plugins ?? []).map((p) => [p.slot, p.id, p.file.replace(/^.*-unit-/, '')]),
+        newToasts: toasts().map((t) => t.message),
+      };
+    },
+    { LOOK, look: SEEDED.look },
+  );
+  console.log('replaced during an earlier take', JSON.stringify(replaced));
+  assert.deepEqual(replaced.ids, [[0x201, 0x202, 0x203], [0x301, 0x302]], 'the rig is the chain as the export began');
+  assert.deepEqual(replaced.states, [0x201, 0x301], 'the unit replaced during an earlier take carries no tone');
+  assert.equal(replaced.tones, 2, 'and no entry is written for it');
+  assert.deepEqual(replaced.plugins, [['A', 'fake.amp', '513.tone'], ['B', 'fake.lookahead', '769.tone']], 'the mirror names only the untroubled units');
+  assert.deepEqual(replaced.newToasts, ['Could not export the tone. The plugin changed while exporting; try again.'], 'one toast');
+  assert.equal(chainErrors(/\[slot-tones\] slot A, unit 515: Fake Amp changed while its tone was taken/).length, 1, 'the replaced unit is logged');
 });
