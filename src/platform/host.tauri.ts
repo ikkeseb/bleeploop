@@ -423,7 +423,7 @@ const tauriUpdates: AppUpdates = {
 
 const NO_CHAIN = 'The native chain host is off (enable lf.chainNative in DEV).';
 const noChain = async (): Promise<never> => {
-  throw new Error(jackChainTest ? 'Plugin controls and tones are unavailable in the Linux chain test.' : NO_CHAIN);
+  throw new Error(jackChainTest ? 'Plugin tones are unavailable in the Linux chain test.' : NO_CHAIN);
 };
 
 // Tauri does not guarantee two async commands start in the order sent, so structural calls on one
@@ -440,10 +440,11 @@ function onChainUnit<T>(unit: UnitId, op: () => Promise<T>): Promise<T> {
   return slot === undefined ? op() : onChainSlot(slot, op);
 }
 
-/** The JACK chain profile: Echo, Ring Mod and CLAP or VST3 effects, without plugin controls or tones. */
+/** The JACK chain profile: Echo, Ring Mod and CLAP or VST3 effects with their editors and parameters, by
+ * unit; no tones in the UI yet (session export and import), though the native commands answer. */
 const JACK_CHAIN_CAPS: ChainCaps = {
-  editor: false,
-  params: false,
+  editor: true,
+  params: true,
   tones: false,
   sources: false,
   builtins: ['echo', 'ring'],
