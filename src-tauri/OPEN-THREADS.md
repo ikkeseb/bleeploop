@@ -371,9 +371,10 @@
   (linux-audio-probe at 0e610b6: A's install read `Applied`, not `Rebuilt`, at "the rebuild cut A's
   install"; 11 of 11 green on Linux alone and under `--test-threads 32`), which needs A's install still
   untaken when the rebuild runs, and the Windows `engine_io::tests::wasapi_joins_the_input_across_a_400_ppm_skew_without_starving`
-  (rust-test at 6cabe48: "timed out: the device plays on", its `PATIENCE` bound). Next check: whether
-  `a_cut_b_c_reseated` lets the old engine take A's install before `engine_at` (a render or a drain in
-  between), and each test's count over the next CI runs.
+  (rust-test at 6cabe48: "timed out: the device plays on", its `PATIENCE` bound). Count since: each green
+  on its next two CI runs (the WASAPI test at 0e610b6 and 78bdf0d, the JACK test at 78bdf0d). Next check,
+  only on a repeat: whether `a_cut_b_c_reseated` lets the old engine take A's install before `engine_at`
+  (a render or a drain in between); for WASAPI, the failing run's load against `PATIENCE`.
 - On the dev PC, `pnpm rust:check`'s full `cargo test` (10 test binaries at once, `TEST_JOBS`, each with
   libtest's 16 threads) failed 3 of 3 runs on 2026-12-03 on wall-clock bounds alone, a different test each
   time; every one passes alone. One cause is fixed: `chain_cmds_tests.rs`'s hooks waited 10 s where the
