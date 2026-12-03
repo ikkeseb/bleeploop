@@ -1,0 +1,1390 @@
+//! The rig record on the JACK chain profile: its engine seam (`rig_seam.rs`), its restore host
+//! (`rig_host.rs`) and its place in the exit (`exit_in_order`), on the JACK host as `chain_tests.rs`
+//! drives it: an idle engine serviced and rendered by hand (no device; [`EngineHost::device`] counts one
+//! as running only once a test says so), a new engine only through the real handoff
+//! (`EngineHost::new_engine`), a fault only through `Core::retire_engine`, fake plugin owners
+//! (`unit_owner::test_support`) behind a fake [`Loader`], a scan that answers a list, real files in a
+//! data folder of its own (the record, the crash marker, the lock file, and the tone store's `tones/`),
+//! and the rig ticked by hand ([`Launch::tick_rig`]) on a clock a test moves on ([`Launch::later`]), so
+//! the writer's quiet (`lf_rig::SAVE_QUIET`) and a plugin load's settle (`lf_rig::SETTLE`) cost no wait.
+//!
+//! A launch ([`Launch`]) is a new core, chain host and rig on one data folder ([`Folder`]); a crash drops
+//! the rig with no close ([`Launch::crash`]), an exit runs [`exit_in_order`] ([`Launch::exit`]). The
+//! plan's scenarios: U1 (the seed with no engine), U2 (the device and the barrier across generations),
+//! U3 (an ordinary restart), U4 (the exit's order), U5 (a rebuild or a same-rate reopen during the
+//! restore, and a rebuild after it), U6 (a fault during and after the restore), U7 (the JACK guard),
+//! U8 (a plugin missing from the scan), U9 (a plugin that fails its load), U10 (a restore a crash
+//! interrupted), U11 (one owner per data folder), U12 (the legacy upgrade's native half).
+
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, SeqCst}};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use lf_engine::{Command, InputSendParam, ProcessContext, TimedCommand, UnitKind, UnitParam, SLOT_COUNT};
+use lf_rig::marker::MarkerRead;
+use lf_rig::{AddFail, AddOk, AddState, Place, PlateState, PlateView, PluginRecord, PluginRefView, RigRecord, RigStatus, SlotRecord, UnitBody, UnitId, UnitRecord, Version1, IMPORT_STALE, SAVE_QUIET, SETTLE};
+
+use super::chain::{PluginRef, UnitSpec, WireParams};
+use super::chain_cmds::{Added, Chains};
+use super::feed::FeedThread;
+use super::plugins::EngineSlot;
+use super::rig::host::{AppHost, Loader};
+use super::rig::{files, RestoreHost, Rig, RigModel, SeedTaken};
+use super::rig_host::{JackRestore, Scan};
+use super::unit_host::{UnitHost, SOURCE_REFUSED};
+use super::{exit_in_order, lock, Core, DeviceEvent, EngineHost};
+use crate::host::engine_slot::{EventSink, PluginFormat};
+use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneIdentity, ToneKey, ToneStore};
+use crate::host::unit_owner::test_support::{spawn_fake_unit_typed, FakePluginConfig};
+use crate::host::unit_owner::{Answer, LoadFail, UnitOwner};
+use crate::host::{PluginDescriptor, PluginHostState};
+
+const RATE: u32 = 48_000;
+const OTHER: u32 = 44_100;
+const BLOCK: usize = 256;
+/// How long a wait for something that must happen may take before the test fails.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// A barrier's wait that must answer `Pending`: nothing renders meanwhile.
+const BRIEF: Duration = Duration::from_millis(20);
+/// How many rig turns a test lets pass to show that something does not happen: each turn waits up to
+/// the driver's own barrier wait (20 ms), so this is about a second of turns with every input they need
+/// but the one held back.
+const TURNS: usize = 40;
+const ECHO_LEVEL: UnitParam = UnitParam::Send(InputSendParam::EchoLevel);
+
+/// One launch at a time: an engine at its default loop length holds a few hundred MB, and a rebuild holds
+/// two.
+static ONE_LAUNCH: Mutex<()> = Mutex::new(());
+
+/// A data folder of its own under the system temp dir, with the tone store's `tones/` in it (as
+/// `linux_audio::setup` names them), removed on drop: declare it before the launches over it, so their
+/// rigs (and lock files) go first.
+pub(super) struct Folder(PathBuf);
+
+impl Folder {
+    pub(super) fn new(tag: &str) -> Folder {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("bleeploop-jack-rig-{tag}-{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed)));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("tones")).expect("a temp data folder");
+        Folder(dir)
+    }
+
+    pub(super) fn write(&self, record: &RigRecord) {
+        std::fs::write(self.0.join(files().record), serde_json::to_vec(record).expect("a record serializes")).expect("write the record");
+    }
+
+    pub(super) fn read(&self) -> RigRecord {
+        RigRecord::read(&std::fs::read(self.0.join(files().record)).expect("the record file")).expect("a readable record")
+    }
+
+    /// The record's unit ids in `slot`, in order.
+    pub(super) fn ids(&self, slot: usize) -> Vec<UnitId> {
+        self.read().slots[slot].units.iter().map(|u| u.id).collect()
+    }
+
+    /// Built-in unit `id`'s value of `param` in the record.
+    pub(super) fn param(&self, id: UnitId, param: UnitParam) -> Option<f64> {
+        let record = self.read();
+        let unit = record.slots.iter().flat_map(|s| &s.units).find(|u| u.id == id)?;
+        match &unit.body {
+            UnitBody::Builtin { params: Some(params), .. } => params.iter().find(|(p, _)| *p == param).map(|&(_, v)| v),
+            _ => None,
+        }
+    }
+
+    /// The crash marker as the next launch's open would read it.
+    pub(super) fn marker(&self) -> MarkerRead {
+        lf_rig::marker::read(std::fs::read(self.0.join(files().marker)).ok().as_deref())
+    }
+
+    pub(super) fn marker_file(&self) -> bool {
+        self.0.join(files().marker).exists()
+    }
+
+    /// Unit `id`'s tone as its own save leaves it (`unit-<id>.tone`, `ToneStore`'s encoding): a fake owner
+    /// keeps no tone of its own, so a test writes the one a real plugin's save would have.
+    pub(super) fn keep_tone(&self, id: UnitId, plugin: &PluginRef, state: &[u8]) {
+        let tone = Tone { identity: plugin.clone(), name: "a saved tone".into(), state: state.to_vec() };
+        std::fs::write(self.0.join("tones").join(ToneIdentity::unit_file_name(id)), encode_tone(&tone)).expect("write a unit tone");
+    }
+
+    /// Whether unit `id` has a tone file left: its own (`unit-<id>.tone`) or its pin (`unit-<id>.pin`).
+    pub(super) fn tone_files(&self, id: UnitId) -> bool {
+        let tones = self.0.join("tones");
+        tones.join(ToneIdentity::unit_file_name(id)).exists() || tones.join(ToneIdentity::unit_pin_name(id)).exists()
+    }
+
+    /// From now on, whether the record file is written: a hard link holds the record's inode, so no write
+    /// (each a new file renamed over the record, `write_atomic`) can reuse it. Equal bytes prove the
+    /// contents only; this proves that no write happened.
+    pub(super) fn watch(&self) -> Watch {
+        let record = self.0.join(files().record);
+        let link = self.0.join("rig.watch");
+        std::fs::hard_link(&record, &link).expect("a hard link to the record");
+        Watch { record, link }
+    }
+
+    /// Whether this system's permissions refuse a write in a read-only folder (not as root): the one
+    /// discriminating step of U9 needs it.
+    fn permissions_bind(&self) -> bool {
+        let probe = self.0.join("probe");
+        std::fs::create_dir(&probe).expect("a probe folder");
+        set_writable(&probe, false);
+        let refused = std::fs::write(probe.join("x"), b"x").is_err();
+        set_writable(&probe, true);
+        let _ = std::fs::remove_dir_all(&probe);
+        refused
+    }
+
+    /// The data folder read-only, or writable again: the record and the marker cannot be written while
+    /// it is read-only (each a new file in the folder); `tones/` stays writable.
+    fn writable(&self, yes: bool) {
+        set_writable(&self.0, yes);
+    }
+}
+
+fn set_writable(dir: &std::path::Path, yes: bool) {
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(if yes { 0o755 } else { 0o555 })).expect("set the folder's mode");
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        set_writable(&self.0, true);
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// [`Folder::watch`]'s link.
+pub(super) struct Watch {
+    record: PathBuf,
+    link: PathBuf,
+}
+
+impl Watch {
+    pub(super) fn written(&self) -> bool {
+        let ino = |path: &PathBuf| std::fs::metadata(path).expect("the record and its link").ino();
+        ino(&self.record) != ino(&self.link)
+    }
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.link);
+    }
+}
+
+pub(super) fn empty_record() -> RigRecord {
+    let slot = || SlotRecord { volume: 1.0, units: Vec::new(), pending: Vec::new() };
+    RigRecord { version: Version1, slots: [slot(), slot()] }
+}
+
+/// A record of these units in slot A and slot B, each slot at unity.
+fn record(a: Vec<UnitRecord>, b: Vec<UnitRecord>) -> RigRecord {
+    let mut record = empty_record();
+    record.slots[0].units = a;
+    record.slots[1].units = b;
+    record
+}
+
+/// A CLAP plugin by `tag`, at a path its format check accepts.
+fn plugin(tag: &str) -> PluginRef {
+    PluginRef { format: "clap".into(), path: format!("/plugins/{tag}.clap"), id: format!("test.{tag}") }
+}
+
+/// What the scan answers for `plugin`, tagged an audio effect (`Some(true)`), an instrument or neither.
+fn found(plugin: &PluginRef, effect: Option<bool>) -> PluginDescriptor {
+    PluginDescriptor { id: plugin.id.clone(), name: plugin.id.clone(), format: plugin.format.clone(), path: plugin.path.clone(), is_effect: effect }
+}
+
+fn plugin_unit(id: UnitId, plugin: &PluginRef) -> UnitRecord {
+    let plugin = PluginRefView { format: plugin.format.clone(), path: plugin.path.clone(), id: plugin.id.clone() };
+    UnitRecord { id, body: UnitBody::Plugin(PluginRecord { plugin, name: None }), bypass: Some(false) }
+}
+
+fn builtin(id: UnitId, kind: UnitKind) -> UnitRecord {
+    UnitRecord { id, body: UnitBody::Builtin { kind, params: None }, bypass: Some(false) }
+}
+
+fn echo_unit(id: UnitId, level: f64) -> UnitRecord {
+    UnitRecord { id, body: UnitBody::Builtin { kind: UnitKind::Echo, params: Some(vec![(ECHO_LEVEL, level)]) }, bypass: Some(false) }
+}
+
+/// The text the page's upgrade hands `rig_import`.
+fn text(record: &RigRecord) -> String {
+    serde_json::to_string(record).expect("a record serializes")
+}
+
+/// One plugin load the restore (or the player's add) asked of the fake loader: the plugin, the unit its
+/// tone binding names, and the state its load read from the tone store.
+#[derive(Clone)]
+pub(super) struct Load {
+    pub(super) plugin: String,
+    pub(super) unit: Option<UnitId>,
+    restored: Arc<Mutex<Vec<Option<Vec<u8>>>>>,
+}
+
+impl Load {
+    /// The state the load restored (`None`: none stored, or no load got that far).
+    pub(super) fn restored(&self) -> Option<Vec<u8>> {
+        lock(&self.restored).first().cloned().flatten()
+    }
+}
+
+/// The restore's plugin loads: each a fake owner (`spawn_fake_unit_typed`) as `config` makes it for the
+/// plugin, each recorded ([`Load`]) as it starts.
+pub(super) struct FakeLoader {
+    config: Box<dyn Fn(&PluginRef) -> FakePluginConfig + Send + Sync>,
+    pub(super) loads: Mutex<Vec<Load>>,
+}
+
+impl FakeLoader {
+    pub(super) fn new(config: impl Fn(&PluginRef) -> FakePluginConfig + Send + Sync + 'static) -> Arc<FakeLoader> {
+        Arc::new(FakeLoader { config: Box::new(config), loads: Mutex::default() })
+    }
+
+    /// The loads of `plugin` so far.
+    pub(super) fn of(&self, plugin: &PluginRef) -> Vec<Load> {
+        lock(&self.loads).iter().filter(|l| l.plugin == plugin.id).cloned().collect()
+    }
+}
+
+struct SharedLoader(Arc<FakeLoader>);
+
+impl Loader for SharedLoader {
+    fn open(&self, _format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>) -> Result<(UnitOwner, Answer), LoadFail> {
+        let mut config = (self.0.config)(plugin);
+        let restored = Arc::new(Mutex::new(Vec::new()));
+        config.restores = Some(restored.clone());
+        let named = tone.as_ref().and_then(|b| match b.key {
+            ToneKey::Unit { unit, .. } => Some(unit),
+            ToneKey::Slot { .. } => None,
+        });
+        lock(&self.0.loads).push(Load { plugin: plugin.id.clone(), unit: named, restored });
+        spawn_fake_unit_typed(unit, sink, tone, config)
+    }
+
+    fn sink(&self, _unit: UnitId) -> EventSink {
+        Arc::new(|_| {})
+    }
+}
+
+/// A scan that finds exactly `found` (of the paths asked for).
+pub(super) fn scan_of(found: Vec<PluginDescriptor>) -> Scan {
+    Box::new(move |paths: &[String]| Ok(found.iter().filter(|d| paths.contains(&d.path)).cloned().collect()))
+}
+
+/// Holds a fake plugin's load inside it (its `on_load`) until opened, at most [`PATIENCE`].
+#[derive(Default)]
+pub(super) struct Gate {
+    entered: AtomicUsize,
+    open: AtomicBool,
+}
+
+impl Gate {
+    pub(super) fn new() -> Arc<Gate> {
+        Arc::new(Gate::default())
+    }
+
+    pub(super) fn hook(self: &Arc<Self>) -> Arc<dyn Fn() + Send + Sync> {
+        let gate = self.clone();
+        Arc::new(move || {
+            gate.entered.fetch_add(1, SeqCst);
+            let until = Instant::now() + PATIENCE;
+            while !gate.open.load(SeqCst) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })
+    }
+
+    pub(super) fn entered(&self) -> bool {
+        self.entered.load(SeqCst) > 0
+    }
+
+    pub(super) fn open(&self) {
+        self.open.store(true, SeqCst);
+    }
+}
+
+/// One process's rig over the JACK chain host: its core (test chain profile), chain host, tone store,
+/// restore host and rig on `folder`, as `chain_mode::EngineApp::setup` wires them.
+pub(super) struct Launch {
+    pub(super) rig: Arc<Rig>,
+    pub(super) restore: Arc<JackRestore>,
+    pub(super) host: EngineHost,
+    pub(super) chains: Arc<Chains>,
+    pub(super) slots: Arc<Mutex<[EngineSlot; SLOT_COUNT]>>,
+    pub(super) tones: ToneStore,
+    /// The restore's loads (the plugin scenarios read it).
+    pub(super) loader: Arc<FakeLoader>,
+    dir: PathBuf,
+    doc: PluginHostState,
+    epoch: u32,
+    frame: i64,
+    /// How far the rig's clock runs ahead of the real one ([`Launch::later`]).
+    skew: Mutex<Duration>,
+    _one: MutexGuard<'static, ()>,
+}
+
+impl Launch {
+    /// A launch with no engine yet (before the page's first device open), no plugin in its scan and
+    /// healthy fake plugins.
+    pub(super) fn new(folder: &Folder) -> Launch {
+        Launch::with(folder, scan_of(Vec::new()), FakeLoader::new(|_| FakePluginConfig::default()))
+    }
+
+    pub(super) fn with(folder: &Folder, scan: Scan, loader: Arc<FakeLoader>) -> Launch {
+        let one = lock(&ONE_LAUNCH);
+        let host = EngineHost { core: Arc::new(Core::for_chain()) };
+        let slots = Arc::new(Mutex::new(std::array::from_fn(|_| EngineSlot::Empty)));
+        let chains = Arc::new(Chains::new());
+        let tones = ToneStore::new(folder.0.join("tones"));
+        let app = AppHost::new(host.clone(), chains.clone(), slots.clone(), Some(tones.clone()), Some(folder.0.clone()), Box::new(SharedLoader(loader.clone())));
+        let restore = Arc::new(JackRestore::new(app, scan));
+        let rig = Arc::new(Rig::with_restore(Some(folder.0.clone()), files(), restore.clone()));
+        let doc = PluginHostState::default();
+        let epoch = doc.begin_frontend_session();
+        Launch { rig, restore, host, chains, slots, tones, loader, dir: folder.0.clone(), doc, epoch, frame: 0, skew: Mutex::default(), _one: one }
+    }
+
+    /// A launch whose engine runs at [`RATE`] with a device, as after the page's first device open.
+    fn running(folder: &Folder, scan: Scan, loader: Arc<FakeLoader>) -> Launch {
+        let launch = Launch::with(folder, scan, loader);
+        launch.engine_at(RATE);
+        launch.device_runs(true);
+        launch
+    }
+
+    /// The shared host this launch's restore host wraps, unwrapped: the JACK guard's control.
+    fn unwrapped(&self) -> AppHost {
+        AppHost::new(self.host.clone(), self.chains.clone(), self.slots.clone(), Some(self.tones.clone()), Some(self.dir.clone()), Box::new(SharedLoader(self.loader.clone())))
+    }
+
+    /// A new engine at `rate` through the device open's handoff; it stays idle (no device).
+    pub(super) fn engine_at(&self, rate: u32) {
+        self.host
+            .new_engine(rate, |run, engine| {
+                run.idle = Some(engine);
+                Ok(())
+            })
+            .expect("the new engine starts");
+    }
+
+    /// The idle engine faults as a callback's would (`stop_device`'s faulted branch): no engine is left.
+    pub(super) fn fault(&self) {
+        let mut run = lock(&self.host.core.run);
+        run.events.push(DeviceEvent::EngineFaulted);
+        let engine = run.idle.take();
+        run.frame = 0;
+        self.host.core.retire_engine(&mut run, engine);
+    }
+
+    /// From now on a device counts as running while an engine exists (`EngineHost::device`); `false` is a
+    /// close that keeps its engine idle, as a same-rate route change's does until its reopen.
+    pub(super) fn device_runs(&self, runs: bool) {
+        self.host.set_test_device(runs);
+    }
+
+    fn has_engine(&self) -> bool {
+        lock(&self.host.core.run).idle.is_some()
+    }
+
+    /// One feed pass by hand: the idle service, then the drain (`Feed::tick`'s order).
+    pub(super) fn feed(&self) {
+        self.host.publish_if_idle();
+        self.host.drain_feed_taps(&mut Vec::new(), None, None, None);
+    }
+
+    /// Render `blocks` silent blocks on the idle engine: it takes its command ring.
+    pub(super) fn render(&mut self, blocks: usize) {
+        let silent = [0.0f32; BLOCK];
+        let (mut l, mut r) = ([0.0; BLOCK], [0.0; BLOCK]);
+        for _ in 0..blocks {
+            {
+                let mut run = lock(&self.host.core.run);
+                let engine = run.idle.as_mut().expect("an idle engine");
+                let cx = ProcessContext { frame: self.frame, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
+                engine.process_inputs(&cx, [[&silent, &silent], [&silent, &silent]], &mut l, &mut r);
+            }
+            self.frame += BLOCK as i64;
+        }
+    }
+
+    /// The rig's clock: the real one, run ahead by [`Launch::later`].
+    fn now(&self) -> Instant {
+        Instant::now() + *lock(&self.skew)
+    }
+
+    /// Run the rig's clock `by` ahead (the writer's quiet, a load's settle) without waiting for it.
+    fn later(&self, by: Duration) {
+        *lock(&self.skew) += by;
+    }
+
+    /// One turn of the rig thread (`writer::run`'s): the restore's inputs, the projection, its actions.
+    pub(super) fn tick_rig(&self) -> bool {
+        self.rig.tick(&*self.restore, self.now())
+    }
+
+    /// One turn of everything a running app turns: the rig, the feed, and a block when an engine exists.
+    fn step(&mut self) {
+        self.tick_rig();
+        self.feed();
+        if self.has_engine() {
+            self.render(1);
+        }
+    }
+
+    /// [`Launch::step`]s until `done` holds, at most [`PATIENCE`]; else fail with `what`.
+    fn run_until(&mut self, what: &str, mut done: impl FnMut(&Launch) -> bool) {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            self.step();
+            if done(self) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for: {what}; view {:?}", RigModel::view(&self.host).slots);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Feed passes until `done` holds, at most [`PATIENCE`]; else fail with `what`.
+    pub(super) fn until(&self, what: &str, mut done: impl FnMut(&Launch) -> bool) {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            self.feed();
+            if done(self) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for: {what}; view {:?}", RigModel::view(&self.host).slots);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// The player's add of an ECHO at `level` (`chain_add`'s path, past `Guarded`'s rule, which seats it).
+    pub(super) fn add_echo(&self, slot: usize, id: UnitId, at: usize, level: f64) -> Result<Added, String> {
+        let spec = UnitSpec { kind: UnitKind::Echo, plugin: None, params: Some(WireParams(vec![(ECHO_LEVEL, level)])), bypass: false };
+        let open = |_: PluginFormat, _: &PluginRef, _: UnitHost, _: EventSink, _: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
+            Err("a built-in opens no plugin".into())
+        };
+        self.chains.add(&self.host, (&self.doc, self.epoch), &self.slots, None, slot, id, spec, at, None, Arc::new(|_| {}), &open)
+    }
+
+    /// The player's add of `plugin` (`chain_add`'s path, past `Guarded`'s rule and scan), loaded by this
+    /// launch's fake loader with this launch's tone store.
+    fn add_plugin(&self, slot: usize, id: UnitId, plugin: &PluginRef, at: usize) -> Result<Added, String> {
+        let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(plugin.clone()), params: None, bypass: false };
+        let loader = SharedLoader(self.loader.clone());
+        let open = |format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>| loader.open(format, plugin, unit, sink, tone);
+        self.chains.add(&self.host, (&self.doc, self.epoch), &self.slots, Some(&self.tones), slot, id, spec, at, None, Arc::new(|_| {}), &open)
+    }
+
+    /// A gesture through the settings memory and the ring (`input_send`'s path).
+    fn send(&self, command: Command) {
+        self.host.send(TimedCommand { frame: None, command }).expect("the ring takes it");
+    }
+
+    /// Built-in unit `id`'s value of `param` as the model holds it (the rig's view).
+    pub(super) fn model_param(&self, id: UnitId, param: UnitParam) -> Option<f64> {
+        let plate = self.plate(id)?;
+        plate.params.as_ref()?.iter().find(|(p, _)| *p == param).map(|&(_, v)| v)
+    }
+
+    fn plate(&self, id: UnitId) -> Option<PlateView> {
+        RigModel::view(&self.host).slots.iter().flatten().find(|p| p.id == id).cloned()
+    }
+
+    /// Slot `slot`'s plates the engine applied, in chain order.
+    fn applied(&self, slot: usize) -> Vec<UnitId> {
+        RigModel::view(&self.host).slots[slot].iter().filter(|p| p.applied).map(|p| p.id).collect()
+    }
+
+    /// Slot `slot`'s plates, whatever their state, in chain order.
+    fn plates(&self, slot: usize) -> Vec<UnitId> {
+        RigModel::view(&self.host).slots[slot].iter().map(|p| p.id).collect()
+    }
+
+    /// The settings memory's replay, as a new engine takes it.
+    pub(super) fn replay(&self) -> Vec<Command> {
+        self.host.settings()
+    }
+
+    /// The exit as the app runs it, with the real feed thread stopped in its place.
+    pub(super) fn exit(&self, feed: FeedThread) {
+        exit_in_order(&self.host, Some((&self.rig, &self.chains)), || feed.stop(), || {});
+    }
+
+    /// [`Launch::exit`] with a feed thread of its own, as the app's runs.
+    fn quit(self) {
+        let feed = FeedThread::spawn(self.host.clone()).expect("the feed thread");
+        self.exit(feed);
+    }
+
+    /// The process dies: the rig is gone with no close (its lock file released with it, as the kernel
+    /// releases a dead process's), so the record and the marker stay as the last turn left them. The
+    /// chain host is then taken down only so the test's owner threads end; the rig is no longer there
+    /// to see it, and a fake owner keeps no tone.
+    fn crash(self) {
+        let Launch { rig, host, chains, .. } = self;
+        drop(rig);
+        host.set_closing();
+        chains.unload_all(&host);
+        host.close();
+        host.core.retire_idle();
+        chains.join_all();
+    }
+}
+
+/// The seed's commands in the replay: each slot gain, and whether all four input sends are off.
+fn seeded(replay: &[Command]) -> ([Option<f32>; 2], bool) {
+    let mut gains = [None; 2];
+    let mut sends_off = 0;
+    for command in replay {
+        match *command {
+            Command::SetSlotGain(slot, gain) => gains[usize::from(slot)] = Some(gain),
+            Command::SetInputSend(_, false) => sends_off += 1,
+            _ => {}
+        }
+    }
+    (gains, sends_off == lf_engine::InputSend::ALL.len())
+}
+
+/// U1: a seed sent before any engine is kept in the settings memory, replayed into the first engine's
+/// ring ahead of its first block, and its barrier answers `Taken` for that engine only once a rendered
+/// block took the replay (an idle engine's service takes no command). A slot whose gain a gesture set
+/// first keeps the gesture's value. Control: without the held-slot rule, slot B reads the record's 0.9.
+#[test]
+fn u1_seed_with_no_engine_is_replayed_and_taken_by_the_first_engine() {
+    let folder = Folder::new("u1");
+    let mut launch = Launch::new(&folder);
+    // The player's fader on slot B before the restore's seed.
+    launch.host.send(TimedCommand { frame: None, command: Command::SetSlotGain(1, 0.3) }).expect("the settings memory keeps a gesture with no engine");
+    assert!(launch.restore.seed([0.8, 0.9]), "with no engine the settings memory takes the seed whole");
+    assert_eq!(launch.restore.wait_taken(BRIEF), SeedTaken::Pending, "no engine takes it yet");
+    let (gains, sends_off) = seeded(&launch.replay());
+    assert_eq!(gains, [Some(0.8), Some(0.3)], "slot A takes the record's level, slot B keeps the gesture's");
+    assert!(sends_off, "the four input sends go off with the seed");
+    assert_eq!(RigModel::gains(&*launch.restore), [Some(f64::from(0.8f32)), Some(f64::from(0.3f32))]);
+
+    launch.engine_at(RATE);
+    let gen = launch.host.core.engine_gen.load(Acquire);
+    {
+        let ends = lock(&launch.host.core.ends);
+        assert_eq!(ends.as_ref().map(|e| e.pushed), Some(launch.replay().len() as u64), "the first engine's ring holds the replay, the seed in it");
+    }
+    assert_eq!(launch.restore.wait_taken(BRIEF), SeedTaken::Pending, "the replay waits for a block");
+    launch.feed();
+    assert_eq!(launch.restore.wait_taken(BRIEF), SeedTaken::Pending, "the idle service and the feed take no command");
+    launch.render(1);
+    assert_eq!(launch.restore.wait_taken(BRIEF), SeedTaken::Taken { gen });
+
+    // A seed while that engine exists: its mark is the batch's, taken by the next block.
+    assert!(launch.restore.seed([0.5, 0.5]));
+    assert_eq!(seeded(&launch.replay()).0, [Some(0.8), Some(0.3)], "both slots are held now: no level moves");
+    assert_eq!(launch.restore.wait_taken(BRIEF), SeedTaken::Pending);
+    launch.render(1);
+    assert_eq!(launch.restore.wait_taken(BRIEF), SeedTaken::Taken { gen });
+}
+
+/// U2: `device()` reads `None` with no engine, with an idle engine (a close that kept it), and in the
+/// interval a fault leaves with no engine, even while a device counts as running; `Some` of the running
+/// engine's generation otherwise. A new generation moves the barrier (`Moved`) at once, and the new
+/// engine's block takes the seed again (`Taken` at that generation). The feed's passes count with no
+/// engine too.
+#[test]
+fn u2_device_reads_none_idle_and_after_a_fault_and_a_new_generation_moves_the_barrier() {
+    let folder = Folder::new("u2");
+    let mut launch = Launch::new(&folder);
+    assert_eq!(launch.restore.device(), None, "no engine");
+    launch.engine_at(RATE);
+    assert_eq!(launch.restore.device(), None, "an idle engine: no device runs");
+    launch.device_runs(true);
+    let first = launch.host.core.engine_gen.load(Acquire);
+    assert_eq!(launch.restore.device(), Some(first));
+
+    assert!(launch.restore.seed([1.0, 1.0]));
+    launch.render(1);
+    assert_eq!(launch.restore.wait_taken(BRIEF), SeedTaken::Taken { gen: first });
+
+    launch.engine_at(OTHER);
+    let second = launch.host.core.engine_gen.load(Acquire);
+    assert_ne!(second, first);
+    assert_eq!(launch.restore.device(), Some(second), "a rebuild: the new generation runs");
+    assert_eq!(launch.restore.wait_taken(BRIEF), SeedTaken::Moved { gen: second }, "the mark moves with the engine");
+    assert_eq!(launch.restore.wait_taken(BRIEF), SeedTaken::Pending, "the new engine's replay waits for its block");
+    launch.render(1);
+    assert_eq!(launch.restore.wait_taken(BRIEF), SeedTaken::Taken { gen: second });
+
+    launch.fault();
+    assert_eq!(launch.restore.device(), None, "after a fault no engine runs, whatever the device");
+    assert_eq!(launch.restore.wait_taken(BRIEF), SeedTaken::Pending, "no engine answers");
+    let passes = launch.host.feed_passes();
+    launch.feed();
+    assert_eq!(launch.host.feed_passes(), passes + 1, "a pass with no engine is complete");
+
+    launch.engine_at(RATE);
+    let third = launch.host.core.engine_gen.load(Acquire);
+    assert_eq!(launch.restore.device(), Some(third));
+    assert_eq!(launch.restore.wait_taken(BRIEF), SeedTaken::Moved { gen: third }, "the reopen is a new generation");
+    launch.render(1);
+    assert_eq!(launch.restore.wait_taken(BRIEF), SeedTaken::Taken { gen: third });
+}
+
+/// U4's start: a launch over an empty record with two ECHOs in slot A that the record holds (written by
+/// a tick), and then a level the engine applied that its event ring still holds: the model has not
+/// seen it.
+fn applied_edit_in_the_ring(folder: &Folder) -> Launch {
+    folder.write(&empty_record());
+    let mut launch = Launch::new(folder);
+    launch.engine_at(RATE);
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+    assert_eq!(launch.add_echo(0, 10, 0, 0.5), Ok(Added::Seated));
+    assert_eq!(launch.add_echo(0, 20, 1, 0.5), Ok(Added::Seated));
+    launch.until("both plates applied", |l| RigModel::view(&l.host).slots[0].iter().filter(|p| p.applied).count() == 2);
+    assert!(launch.tick_rig());
+    assert_eq!(folder.ids(0), [10, 20], "a tick writes the structure at once");
+    launch.host.send(TimedCommand { frame: None, command: Command::SetUnitParam(20, ECHO_LEVEL, 0.3) }).expect("the ring takes the level");
+    launch.render(2);
+    assert_eq!(launch.model_param(20, ECHO_LEVEL), Some(0.5), "the applied level is in the event ring, not the model");
+    launch
+}
+
+/// U4: the exit keeps both the units and an edit the engine applied that the event ring still holds:
+/// the rig's close waits for two feed passes while the feed runs, before the feed stops and before any
+/// unit leaves (`exit_in_order`). The two orders it rules out are the controls below.
+#[test]
+fn u4_exit_keeps_the_units_and_an_applied_edit_still_in_the_ring() {
+    let folder = Folder::new("u4");
+    let launch = applied_edit_in_the_ring(&folder);
+    let feed = FeedThread::spawn(launch.host.clone()).expect("the feed thread");
+    launch.exit(feed);
+    assert_eq!(folder.ids(0), [10, 20], "every unit is in the record");
+    assert_eq!(folder.param(20, ECHO_LEVEL), Some(0.3), "the level the engine applied is in the record");
+}
+
+/// U4's control, the feed stopped first: the close waits for passes that never come
+/// (`writer::FEED_PASS_WAIT`) and writes a model the ring's last events never reached.
+#[test]
+fn u4_control_a_close_after_the_feed_stopped_loses_the_applied_edit() {
+    let folder = Folder::new("u4-feed");
+    let launch = applied_edit_in_the_ring(&folder);
+    // No feed runs: its last pass came before the engine's last block published the edit, as with a
+    // feed stopped ahead of the close.
+    launch.rig.close(&launch.host);
+    assert_eq!(folder.ids(0), [10, 20]);
+    assert_eq!(folder.param(20, ECHO_LEVEL), Some(0.5), "the edit is lost");
+    launch.host.set_closing();
+    launch.chains.unload_all(&launch.host);
+    launch.host.close();
+    launch.host.core.retire_idle();
+    launch.chains.join_all();
+}
+
+/// U4's control, the units unloaded first: the close writes the chain as it stands then, empty.
+#[test]
+fn u4_control_a_close_after_the_unload_writes_an_empty_record() {
+    let folder = Folder::new("u4-unload");
+    let launch = applied_edit_in_the_ring(&folder);
+    let feed = FeedThread::spawn(launch.host.clone()).expect("the feed thread");
+    launch.host.set_closing();
+    launch.chains.unload_all(&launch.host);
+    launch.rig.close(&launch.host);
+    feed.stop();
+    assert_eq!(folder.ids(0), Vec::<UnitId>::new(), "the units are lost");
+    launch.host.close();
+    launch.host.core.retire_idle();
+    launch.chains.join_all();
+}
+
+// ── U3: an ordinary restart ──────────────────────────────────────────────────────────────────────────
+
+/// How U3's first launch ends.
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    /// The app's exit (`exit_in_order`): the rig closes first.
+    Exit,
+    /// The process dies: no close.
+    Crash,
+}
+
+/// The tones the two instances of `g` save as theirs (U3).
+const TONE_10: &[u8] = b"the tone of unit 10";
+const TONE_30: &[u8] = b"the tone of unit 30";
+
+/// U3's first launch on a fresh JACK chain profile: `absent`, the page's upgrade (nothing legacy on JACK:
+/// an empty record), then the player builds slot A `[G 10, ECHO 20, G2 30]` (two instances of plugin
+/// `g`) and slot B `[ECHO 40]`, moves G2 to the head, bypasses G, sets both slot levels, and waits out
+/// the writer's quiet: the record holds all of that. Last, inside the quiet, ECHO 20's level moves to
+/// 0.35: the file still holds 0.5, so only the close can store it. Then it ends as `end` says.
+fn u3_first_launch(folder: &Folder, g: &PluginRef, end: End) {
+    let mut launch = Launch::running(folder, scan_of(vec![found(g, Some(true))]), FakeLoader::new(|_| FakePluginConfig::default()));
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Absent, "a fresh profile");
+    let answer = launch.rig.import(&launch.host, (&launch.doc, launch.epoch), &text(&empty_record())).expect("the upgrade is stored");
+    assert_eq!(answer.status, RigStatus::Present);
+    assert_eq!(launch.add_plugin(0, 10, g, 0), Ok(Added::Seated));
+    assert_eq!(launch.add_echo(0, 20, 1, 0.5), Ok(Added::Seated));
+    assert_eq!(launch.add_plugin(0, 30, g, 2), Ok(Added::Seated));
+    assert_eq!(launch.add_echo(1, 40, 0, 0.5), Ok(Added::Seated));
+    launch.chains.move_unit(&launch.host, (&launch.doc, launch.epoch), 30, 0).expect("the move");
+    launch.send(Command::SetUnitBypass(10, true));
+    launch.send(Command::SetSlotGain(0, 0.6));
+    launch.send(Command::SetSlotGain(1, 1.2));
+    launch.run_until("the chain as built", |l| l.applied(0) == [30, 10, 20] && l.applied(1) == [40] && l.plate(10).is_some_and(|p| p.bypass));
+    launch.later(SAVE_QUIET + Duration::from_millis(100));
+    launch.run_until("the record holds the chain, the bypass and the levels", |_| {
+        let record = folder.read();
+        folder.ids(0) == [30, 10, 20] && record.slots[0].units[1].bypass == Some(true) && record.slots[1].volume == f64::from(1.2f32)
+    });
+
+    launch.send(Command::SetUnitParam(20, ECHO_LEVEL, 0.35));
+    launch.run_until("the engine applied the level", |l| l.model_param(20, ECHO_LEVEL) == Some(0.35));
+    for _ in 0..3 {
+        launch.step();
+    }
+    assert_eq!(folder.param(20, ECHO_LEVEL), Some(0.5), "a value inside the writer's quiet is not stored yet");
+    match end {
+        End::Exit => launch.quit(),
+        End::Crash => launch.crash(),
+    }
+}
+
+/// U3's second launch over what the first left: `present` with the stored levels (seeded), every unit
+/// back under its id at its place, with its bypass and built-in values; each instance of `g` loads under
+/// a tone binding that names its own unit and restores its own tone; the crash marker goes once both
+/// loads settled. Answers ECHO 20's level as the restore brought it back.
+fn u3_second_launch(folder: &Folder, g: &PluginRef) -> Option<f64> {
+    folder.keep_tone(10, g, TONE_10);
+    folder.keep_tone(30, g, TONE_30);
+    let loader = FakeLoader::new(|_| FakePluginConfig::default());
+    let mut launch = Launch::running(folder, scan_of(vec![found(g, Some(true))]), loader.clone());
+    let answer = launch.rig.open(&launch.host);
+    assert_eq!(answer.status, RigStatus::Present);
+    assert_eq!(answer.volumes, Some([f64::from(0.6f32), f64::from(1.2f32)]), "the stored levels");
+    assert_eq!(RigModel::gains(&launch.host), [Some(f64::from(0.6f32)), Some(f64::from(1.2f32))], "and seeded");
+    launch.run_until("every unit back", |l| l.applied(0) == [30, 10, 20] && l.applied(1) == [40]);
+    assert_eq!(launch.plate(10).map(|p| p.bypass), Some(true), "G's bypass");
+    assert_eq!(launch.plate(30).map(|p| p.bypass), Some(false));
+    assert_eq!(launch.model_param(40, ECHO_LEVEL), Some(0.5));
+    let mut loads: Vec<_> = loader.of(g).iter().map(|l| (l.unit, l.restored())).collect();
+    loads.sort();
+    assert_eq!(loads, [(Some(10), Some(TONE_10.to_vec())), (Some(30), Some(TONE_30.to_vec()))], "each instance under its own unit's tone");
+    assert!(folder.marker_file(), "both loads are inside their settle");
+    launch.later(SETTLE + Duration::from_millis(100));
+    launch.run_until("the marker goes after the settle", |_| !folder.marker_file());
+    let level = launch.model_param(20, ECHO_LEVEL);
+    launch.quit();
+    assert_eq!(folder.ids(0), [30, 10, 20]);
+    assert_eq!(folder.ids(1), [40]);
+    level
+}
+
+/// U3: an ordinary restart. The first launch exits through the app's exit sequence; the second brings
+/// every unit back, and ECHO 20's last level, set inside the writer's quiet, with it: the exit's close
+/// stored it ([`u3_control_a_value_changed_inside_the_quiet_before_a_crash_is_lost`]).
+#[test]
+fn u3_an_ordinary_restart_brings_every_unit_back_under_its_id_at_its_place() {
+    let folder = Folder::new("u3");
+    let g = plugin("gain");
+    u3_first_launch(&folder, &g, End::Exit);
+    assert_eq!(folder.param(20, ECHO_LEVEL), Some(0.35), "the close stored the last level");
+    assert!(!folder.marker_file(), "no load was issued: no marker");
+    assert_eq!(u3_second_launch(&folder, &g), Some(0.35));
+}
+
+/// U3's control: the same first launch dies instead of exiting. Everything the writer stored comes back,
+/// but the level set inside its quiet does not: the exit hook is what stores it.
+#[test]
+fn u3_control_a_value_changed_inside_the_quiet_before_a_crash_is_lost() {
+    let folder = Folder::new("u3-crash");
+    let g = plugin("gain");
+    u3_first_launch(&folder, &g, End::Crash);
+    assert_eq!(folder.param(20, ECHO_LEVEL), Some(0.5));
+    assert_eq!(u3_second_launch(&folder, &g), Some(0.5), "the level from before the quiet");
+}
+
+// ── U5: a rebuild or a reopen during the restore, a rebuild after it ─────────────────────────────────
+
+/// U5's record (written unless the folder holds one): plugin P 1, ECHO 2, ECHO 3 in slot A; P's load
+/// held at `gate` (it enters at once and waits for the test).
+fn u5_launch(folder: &Folder, p: &PluginRef, gate: &Arc<Gate>) -> Launch {
+    if !folder.0.join(files().record).exists() {
+        folder.write(&record(vec![plugin_unit(1, p), echo_unit(2, 0.4), echo_unit(3, 0.6)], Vec::new()));
+    }
+    let hook = gate.hook();
+    let launch = Launch::running(folder, scan_of(vec![found(p, Some(true))]), FakeLoader::new(move |_| FakePluginConfig { on_load: Some(hook.clone()), ..Default::default() }));
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+    launch
+}
+
+/// `turns` rig turns with the feed and no block: whatever waits for a block stays out.
+fn turns_without_a_block(launch: &Launch, turns: usize) {
+    for _ in 0..turns {
+        launch.tick_rig();
+        launch.feed();
+    }
+}
+
+/// U5: a rebuild (a new engine at 44.1 kHz) while the first add is out. The first unit seats in the new
+/// engine; the next add waits for the seed's barrier at the new generation, which only a block of that
+/// engine passes: with the first block held, ECHO 2 stays out for every turn; one block, and the rest
+/// seat in record order.
+#[test]
+fn u5_a_rebuild_during_the_restore_holds_the_next_add_until_the_new_engine_takes_the_seed() {
+    let folder = Folder::new("u5-rebuild");
+    let p = plugin("u5");
+    let gate = Gate::new();
+    let mut launch = u5_launch(&folder, &p, &gate);
+    launch.run_until("P's load is out", |_| gate.entered());
+    let before = launch.host.core.engine_gen.load(Acquire);
+    launch.engine_at(OTHER);
+    assert_ne!(launch.host.core.engine_gen.load(Acquire), before, "a new generation");
+    gate.open();
+    launch.until("P seats in the new engine", |l| l.applied(0) == [1]);
+    turns_without_a_block(&launch, TURNS);
+    assert_eq!(launch.plates(0), [1], "no add before the new engine takes the seed");
+    launch.render(1);
+    launch.run_until("the rest seat in order", |l| l.applied(0) == [1, 2, 3]);
+    launch.later(SETTLE + Duration::from_millis(100));
+    launch.run_until("the restore ends", |_| !folder.marker_file());
+    launch.quit();
+    assert_eq!(folder.ids(0), [1, 2, 3]);
+}
+
+/// U5: a same-rate close and reopen while the first add is out (the engine kept idle, its generation
+/// unmoved; no device runs between). The next add is refused for no device, before its mint (no plate),
+/// and held for it; the reopen tries it again under its id, and the rest seat in record order.
+#[test]
+fn u5_a_same_rate_reopen_during_the_restore_retries_the_next_add_under_its_id() {
+    let folder = Folder::new("u5-reopen");
+    let p = plugin("u5");
+    let gate = Gate::new();
+    let mut launch = u5_launch(&folder, &p, &gate);
+    launch.run_until("P's load is out", |_| gate.entered());
+    let gen = launch.host.core.engine_gen.load(Acquire);
+    launch.device_runs(false);
+    gate.open();
+    for _ in 0..TURNS {
+        launch.step();
+    }
+    assert_eq!(launch.host.core.engine_gen.load(Acquire), gen, "the engine was kept");
+    assert_eq!(launch.plates(0), [1], "the next add left no plate");
+    assert_eq!(folder.ids(0), [1, 2, 3], "and is held at its place");
+    launch.device_runs(true);
+    launch.run_until("the reopen: the rest seat in order", |l| l.applied(0) == [1, 2, 3]);
+    launch.later(SETTLE + Duration::from_millis(100));
+    launch.run_until("the restore ends", |_| !folder.marker_file());
+    launch.quit();
+    assert_eq!(folder.ids(0), [1, 2, 3]);
+}
+
+/// U5: a rate change after the restore ended (a rebuild: every unit reseats, no projection moves) writes
+/// nothing: not a byte, and not a write of the same bytes.
+#[test]
+fn u5_a_rate_change_after_the_restore_writes_nothing() {
+    let folder = Folder::new("u5-after");
+    let p = plugin("u5");
+    let gate = Gate::new();
+    gate.open();
+    let mut launch = u5_launch(&folder, &p, &gate);
+    launch.run_until("restored", |l| l.applied(0) == [1, 2, 3]);
+    launch.later(SETTLE + Duration::from_millis(100));
+    launch.run_until("the restore ends", |_| !folder.marker_file());
+    launch.later(SAVE_QUIET + Duration::from_millis(100));
+    for _ in 0..3 {
+        launch.step();
+    }
+    let bytes = std::fs::read(folder.0.join(files().record)).expect("the record");
+    let watch = folder.watch();
+    launch.engine_at(OTHER);
+    launch.run_until("every unit reseats in the new engine", |l| {
+        RigModel::view(&l.host).slots[0].iter().all(|p| p.state == PlateState::Seated) && l.applied(0) == [1, 2, 3]
+    });
+    launch.later(SAVE_QUIET + Duration::from_millis(100));
+    for _ in 0..TURNS {
+        launch.step();
+    }
+    assert!(!watch.written(), "no write");
+    assert_eq!(std::fs::read(folder.0.join(files().record)).expect("the record"), bytes);
+    drop(watch);
+    launch.quit();
+}
+
+// ── U6: a fault ──────────────────────────────────────────────────────────────────────────────────────
+
+/// U6 (a): the engine faults while the first add's plugin is held in its load, and no engine follows for
+/// a while; the load is let go inside that interval and its attempt answers there. The reopen (a first
+/// engine again) seats it and the rest in record order, and the marker goes after the settle.
+#[test]
+fn u6_a_fault_while_an_add_is_held_in_its_load_restores_everything_at_the_reopen() {
+    let folder = Folder::new("u6-held");
+    let p = plugin("u6");
+    let gate = Gate::new();
+    let mut launch = u5_launch(&folder, &p, &gate);
+    launch.run_until("P's load is out", |_| gate.entered());
+    launch.fault();
+    for _ in 0..TURNS {
+        launch.step();
+    }
+    gate.open();
+    launch.run_until("the old attempt answers with no engine", |l| l.plate(1).is_some_and(|p| p.state != PlateState::Loading));
+    for _ in 0..TURNS {
+        launch.step();
+    }
+    let interval = RigModel::view(&launch.host).slots[0].clone();
+    assert_eq!(interval.iter().map(|p| p.id).collect::<Vec<_>>(), [1], "no add with no engine: {interval:?}");
+    assert_eq!(folder.ids(0), [1, 2, 3], "the record keeps every unit at its place");
+    launch.engine_at(RATE);
+    launch.run_until("the reopen restores everything in order", |l| l.applied(0) == [1, 2, 3]);
+    launch.later(SETTLE + Duration::from_millis(100));
+    launch.run_until("the marker goes", |_| !folder.marker_file());
+    launch.quit();
+    assert_eq!(folder.ids(0), [1, 2, 3]);
+}
+
+/// U6 (b): after the restore, a fault leaves no engine; the exit's close then keeps every unit (their
+/// plates stay, applied), and the next launch restores them.
+#[test]
+fn u6_a_close_with_no_engine_keeps_every_unit() {
+    let folder = Folder::new("u6-close");
+    let p = plugin("u6");
+    let gate = Gate::new();
+    gate.open();
+    {
+        let mut launch = u5_launch(&folder, &p, &gate);
+        launch.run_until("restored", |l| l.applied(0) == [1, 2, 3]);
+        launch.fault();
+        launch.step();
+        launch.quit();
+    }
+    assert_eq!(folder.ids(0), [1, 2, 3]);
+    let mut launch = u5_launch(&folder, &p, &gate);
+    launch.run_until("the next launch restores them", |l| l.applied(0) == [1, 2, 3]);
+    launch.quit();
+}
+
+// ── U7: the JACK guard ───────────────────────────────────────────────────────────────────────────────
+
+/// U7's plugins: an instrument the scan tags so, an audio effect, an "effect" that activates with no
+/// audio input (a source), and a VST2 effect.
+struct U7 {
+    instrument: PluginRef,
+    effect: PluginRef,
+    source: PluginRef,
+    vst2: PluginRef,
+}
+
+impl U7 {
+    fn new() -> U7 {
+        let vst2 = PluginRef { format: "vst2".into(), path: "/plugins/old.so".into(), id: "test.vst2".into() };
+        U7 { instrument: plugin("instrument"), effect: plugin("effect"), source: plugin("source"), vst2 }
+    }
+
+    /// Slot A: SYNTH 1 (the head), ECHO 2, REVERB 3, the VST2 4; slot B: the instrument 5, the effect 6,
+    /// the source 7.
+    fn record(&self) -> RigRecord {
+        record(
+            vec![builtin(1, UnitKind::Synth), echo_unit(2, 0.4), builtin(3, UnitKind::Reverb), plugin_unit(4, &self.vst2)],
+            vec![plugin_unit(5, &self.instrument), plugin_unit(6, &self.effect), plugin_unit(7, &self.source)],
+        )
+    }
+
+    fn launch(&self, folder: &Folder) -> (Launch, Arc<FakeLoader>) {
+        let scan = scan_of(vec![found(&self.instrument, Some(false)), found(&self.effect, Some(true)), found(&self.source, Some(true)), found(&self.vst2, Some(true))]);
+        let source = self.source.clone();
+        let loader = FakeLoader::new(move |p| FakePluginConfig { source: *p == source, ..Default::default() });
+        (Launch::running(folder, scan, loader.clone()), loader)
+    }
+}
+
+/// U7: the restore seats only what the player's add may on JACK. Of a record with a SYNTH head, a REVERB,
+/// a VST2 plugin and an instrument-tagged CLAP beside an ECHO and an effect, only the ECHO and the effect
+/// are added (the rest held: refused before any build or load, or not in the scan); the effect that
+/// comes up a source is loaded and refused at its submit, and held (`AddFail::Seat`), its tone kept and
+/// its load gone from the marker. The close writes all seven at their places; the next launch tries the
+/// source again and holds it again. What the page sees of it: a failed plate reading the refusal, which
+/// stays (a restore add's refusal keeps its plate, as on Windows; the player's add's refusal removes
+/// it, `UnitHost::failed`), and whose removal by the player drops the unit from the record.
+#[test]
+fn u7_the_restore_seats_only_what_the_jack_chain_seats_and_holds_the_rest_at_its_place() {
+    let folder = Folder::new("u7");
+    let u7 = U7::new();
+    folder.write(&u7.record());
+    folder.keep_tone(7, &u7.source, b"the source's tone");
+    for launch_no in 0..2 {
+        let (mut launch, loader) = u7.launch(&folder);
+        assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+        launch.run_until("the restore ends", |l| {
+            l.applied(0) == [2] && l.applied(1) == [6] && l.plate(7).is_some_and(|p| p.failed_add) && !folder.marker_file()
+        });
+        for _ in 0..TURNS {
+            launch.step();
+        }
+        let loaded: Vec<String> = lock(&loader.loads).iter().map(|l| l.plugin.clone()).collect();
+        assert_eq!(loaded, [u7.effect.id.clone(), u7.source.id.clone()], "launch {launch_no}: only the two effects load");
+        assert_eq!(launch.plates(0), [2], "launch {launch_no}: nothing else built in slot A");
+        assert_eq!(launch.plates(1), [6, 7], "launch {launch_no}: the source's failed plate stays");
+        let source = lock(&launch.host.core.state).model.find_plate(7).map(|(_, p)| (p.state, p.error.clone()));
+        assert_eq!(source, Some((super::chain::PlateState::Failed, Some(SOURCE_REFUSED.to_string()))), "launch {launch_no}: it reads the refusal");
+        assert_eq!(folder.ids(0), [1, 2, 3, 4], "launch {launch_no}: slot A held at its places");
+        assert_eq!(folder.ids(1), [5, 6, 7], "launch {launch_no}: slot B held at its places");
+        assert!(folder.tone_files(7), "launch {launch_no}: the source's tone is kept");
+        launch.quit();
+        assert_eq!((folder.ids(0), folder.ids(1)), (vec![1, 2, 3, 4], vec![5, 6, 7]), "launch {launch_no}: the close writes all seven");
+        assert!(!folder.marker_file());
+    }
+    let (mut launch, _) = u7.launch(&folder);
+    launch.rig.open(&launch.host);
+    launch.run_until("the source's plate is back", |l| l.plate(7).is_some_and(|p| p.failed_add) && !folder.marker_file());
+    launch.chains.remove(&launch.host, (&launch.doc, launch.epoch), 7).expect("the player removes the failed plate");
+    launch.run_until("its removal drops it from the record", |_| folder.ids(1) == [5, 6]);
+    launch.quit();
+    assert_eq!(folder.ids(1), [5, 6]);
+}
+
+/// U7's typed refusal on this base: the restore host answers an effect that comes up a source with
+/// `AddFail::Seat` (held: kept in the record with its tone), not `AddFail::Plugin` (forgotten: the
+/// record drops it and its tone files go).
+#[test]
+fn u7_a_source_refused_at_its_submit_answers_seat_through_the_restore_host() {
+    let folder = Folder::new("u7-seat");
+    let u7 = U7::new();
+    let (launch, _) = u7.launch(&folder);
+    let added = launch.restore.add(1, 7, &plugin_unit(7, &u7.source), &Place::End);
+    match added {
+        Err(AddFail::Seat { why, .. }) => assert_eq!(why, SOURCE_REFUSED),
+        other => panic!("the source's add answered {other:?}, not a seat refusal"),
+    }
+    launch.quit();
+}
+
+/// U7's control: the shared host the JACK restore host wraps, unwrapped, builds what the wrapper
+/// refuses before any build: it seats the REVERB, and mints an attempt for the SYNTH (whose answer is
+/// then the engine host's: a source on a host that seats none).
+#[test]
+fn u7_control_the_unwrapped_host_adds_what_the_wrapper_refuses() {
+    let folder = Folder::new("u7-control");
+    let u7 = U7::new();
+    let (launch, _) = u7.launch(&folder);
+    let guarded = |id: UnitId, kind: UnitKind| launch.restore.add(0, id, &builtin(id, kind), &Place::End);
+    for (id, kind) in [(1, UnitKind::Synth), (3, UnitKind::Reverb)] {
+        assert!(matches!(guarded(id, kind), Err(AddFail::Host { token: None, .. })), "the wrapper refuses {kind:?} before the mint");
+    }
+    assert!(launch.plates(0).is_empty());
+    let shared = launch.unwrapped();
+    let reverb = shared.add(0, 3, &builtin(3, UnitKind::Reverb), &Place::End);
+    assert!(matches!(reverb, Ok(AddOk { state: AddState::Seated, .. })), "the REVERB seats: {reverb:?}");
+    let synth = shared.add(0, 1, &builtin(1, UnitKind::Synth), &Place::End);
+    let minted = match &synth {
+        Ok(AddOk { .. }) => true,
+        Err(AddFail::Host { token, .. }) => token.is_some(),
+        Err(AddFail::Seat { .. } | AddFail::Plugin { .. } | AddFail::Unresolved { .. } | AddFail::SourceTaken { .. }) => true,
+    };
+    assert!(minted, "the SYNTH's add got past the mint: {synth:?}");
+    launch.quit();
+}
+
+/// U7 with the source's plate shown while it loads, as a real plugin's load lets the rig see it: the
+/// refusal at its submit keeps that plate, failed, so the restore holds the unit (`AddFail::Seat`) and
+/// the record keeps it at its place with its tone. A refusal that took the plate away would read, to
+/// the restore, as the player's removal of a plate it saw (`lf_rig::Plan::fate`: seen, gone and no
+/// plate under its id), and the record would drop the unit.
+#[test]
+fn u7_a_source_whose_plate_the_restore_saw_while_it_loaded_stays_in_the_record() {
+    let folder = Folder::new("u7-seen");
+    let u7 = U7::new();
+    folder.write(&record(Vec::new(), vec![plugin_unit(6, &u7.effect), plugin_unit(7, &u7.source)]));
+    folder.keep_tone(7, &u7.source, b"the source's tone");
+    let scan = scan_of(vec![found(&u7.effect, Some(true)), found(&u7.source, Some(true))]);
+    let go = Arc::new(AtomicBool::new(false));
+    let (source, gate) = (u7.source.clone(), go.clone());
+    let loader = FakeLoader::new(move |p| {
+        let gate = gate.clone();
+        let hold: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let deadline = Instant::now() + PATIENCE;
+            while !gate.load(SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        FakePluginConfig { source: *p == source, on_load: (*p == source).then_some(hold), ..Default::default() }
+    });
+    let mut launch = Launch::running(&folder, scan, loader);
+    launch.rig.open(&launch.host);
+    launch.run_until("the source's plate shows while it loads", |l| l.applied(1) == [6] && l.plate(7).is_some());
+    for _ in 0..TURNS {
+        launch.step();
+    }
+    go.store(true, SeqCst);
+    launch.run_until("the source's add answers and the restore ends", |l| {
+        let answered = lock(&l.host.core.state).model.find_plate(7).is_none_or(|(_, p)| p.state == super::chain::PlateState::Failed);
+        answered && !folder.marker_file()
+    });
+    for _ in 0..TURNS {
+        launch.step();
+    }
+    assert_eq!(folder.ids(1), [6, 7], "the record keeps the source at its place");
+    let source = lock(&launch.host.core.state).model.find_plate(7).map(|(_, p)| (p.state, p.error.clone()));
+    assert_eq!(source, Some((super::chain::PlateState::Failed, Some(SOURCE_REFUSED.to_string()))), "its failed plate reads the refusal");
+    launch.quit();
+    assert_eq!(folder.ids(1), [6, 7], "the close writes it");
+    assert!(folder.tone_files(7), "and keeps its tone");
+}
+
+// ── U8: a plugin missing from the scan ──────────────────────────────────────────────────────────────
+
+/// U8: a plugin the scan does not find (its file moved away) is held: nothing loads it, the record keeps
+/// it between its neighbours and its tone stays. The next launch's scan finds it, and it comes back under
+/// its id at its place, with its own tone.
+#[test]
+fn u8_a_plugin_missing_from_the_scan_is_held_and_restored_when_it_is_back() {
+    let folder = Folder::new("u8");
+    let q = plugin("missing");
+    folder.write(&record(vec![echo_unit(1, 0.4), plugin_unit(2, &q), echo_unit(3, 0.6)], Vec::new()));
+    folder.keep_tone(2, &q, b"Q's tone");
+    {
+        let loader = FakeLoader::new(|_| FakePluginConfig::default());
+        let mut launch = Launch::running(&folder, scan_of(Vec::new()), loader.clone());
+        launch.rig.open(&launch.host);
+        launch.run_until("the rest restored", |l| l.applied(0) == [1, 3] && !folder.marker_file());
+        for _ in 0..TURNS {
+            launch.step();
+        }
+        assert!(lock(&loader.loads).is_empty(), "nothing loads Q");
+        assert_eq!(launch.plates(0), [1, 3]);
+        launch.quit();
+    }
+    assert_eq!(folder.ids(0), [1, 2, 3], "the record keeps Q between its neighbours");
+    assert!(folder.tone_files(2), "and its tone");
+    let loader = FakeLoader::new(|_| FakePluginConfig::default());
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&q, Some(true))]), loader.clone());
+    launch.rig.open(&launch.host);
+    launch.run_until("Q is back at its place", |l| l.applied(0) == [1, 2, 3]);
+    let loads: Vec<_> = loader.of(&q).iter().map(|l| (l.unit, l.restored())).collect();
+    assert_eq!(loads, [(Some(2), Some(b"Q's tone".to_vec()))], "under its id, with its own tone");
+    launch.quit();
+}
+
+// ── U9: a plugin that fails its load ────────────────────────────────────────────────────────────────
+
+/// U9's launch: ECHO 1, plugin F 2, ECHO 3 in slot A, F's tone kept; `config` makes F's fake.
+fn u9_launch(folder: &Folder, f: &PluginRef, config: impl Fn() -> FakePluginConfig + Send + Sync + 'static) -> (Launch, Arc<FakeLoader>) {
+    folder.write(&record(vec![echo_unit(1, 0.4), plugin_unit(2, f), echo_unit(3, 0.6)], Vec::new()));
+    folder.keep_tone(2, f, b"F's tone");
+    let loader = FakeLoader::new(move |_| config());
+    let launch = Launch::running(folder, scan_of(vec![found(f, Some(true))]), loader.clone());
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+    (launch, loader)
+}
+
+/// U9: the plugin's own load fails: it is forgotten, durably before its effects. While the record
+/// cannot be written (the data folder read-only from inside the load on: the commit fails and is tried
+/// again on its backoff), its tone stays and the file still holds it; once the folder is writable, the
+/// record without it is committed and only then its tone goes. The rest restore, the marker goes.
+#[test]
+fn u9_a_plugin_that_fails_its_load_is_forgotten_after_the_record_without_it_is_stored() {
+    let folder = Arc::new(Folder::new("u9"));
+    let f = plugin("failing");
+    let binding = folder.permissions_bind();
+    let read_only = {
+        let folder = folder.clone();
+        Arc::new(move || folder.writable(false)) as Arc<dyn Fn() + Send + Sync>
+    };
+    let (mut launch, loader) = u9_launch(&folder, &f, move || FakePluginConfig {
+        on_load: binding.then(|| read_only.clone()),
+        fail_load: Some("the plugin's own setup failed".into()),
+        ..Default::default()
+    });
+    launch.run_until("F's load failed and the rest seated", |l| l.applied(0) == [1, 3] && l.plate(2).is_some_and(|p| p.failed_add));
+    if binding {
+        for _ in 0..TURNS {
+            launch.step();
+            assert!(folder.tone_files(2), "its tone stays while the record without it is not stored");
+        }
+        assert_eq!(folder.ids(0), [1, 2, 3], "the file still holds it");
+        folder.writable(true);
+    } else {
+        eprintln!("u9: this system writes into a read-only folder (root?); only the end state is checked");
+    }
+    launch.run_until("the record without F, then its tone gone", |_| {
+        let gone = !folder.tone_files(2);
+        if gone {
+            assert_eq!(folder.ids(0), [1, 3], "the record without it came first");
+        }
+        gone && !folder.marker_file()
+    });
+    assert_eq!(loader.of(&f).len(), 1);
+    launch.quit();
+    assert_eq!(folder.ids(0), [1, 3]);
+}
+
+/// U9's control: the same record with a healthy plugin restores it at its place, its tone kept.
+#[test]
+fn u9_control_a_healthy_load_restores_it() {
+    let folder = Folder::new("u9-control");
+    let f = plugin("failing");
+    let (mut launch, _) = u9_launch(&folder, &f, FakePluginConfig::default);
+    launch.run_until("restored", |l| l.applied(0) == [1, 2, 3]);
+    launch.later(SETTLE + Duration::from_millis(100));
+    launch.run_until("the marker goes", |_| !folder.marker_file());
+    assert!(folder.tone_files(2));
+    launch.quit();
+    assert_eq!(folder.ids(0), [1, 2, 3]);
+}
+
+// ── U10: a restore a crash interrupted ──────────────────────────────────────────────────────────────
+
+/// U10's record: plugin G 1, ECHO 2, plugin Q 3 in slot A, each plugin's tone kept. The first launch dies
+/// inside G's load: the marker names G.
+fn u10_crash_in_gs_load(folder: &Folder, g: &PluginRef, q: &PluginRef) {
+    folder.write(&record(vec![plugin_unit(1, g), echo_unit(2, 0.4), plugin_unit(3, q)], Vec::new()));
+    folder.keep_tone(1, g, b"G's tone");
+    folder.keep_tone(3, q, b"Q's tone");
+    let gate = Gate::new();
+    let hook = gate.hook();
+    let mut launch = Launch::running(folder, scan_of(vec![found(g, Some(true)), found(q, Some(true))]), FakeLoader::new(move |_| FakePluginConfig { on_load: Some(hook.clone()), ..Default::default() }));
+    launch.rig.open(&launch.host);
+    launch.run_until("G's load is out", |_| gate.entered());
+    assert_eq!(folder.marker(), MarkerRead::Names(vec![1]), "the marker names G before its load");
+    // The process dies inside the load. The owner is let go only so the test's threads end: no rig
+    // turn runs after it, and the crash drops the rig before the teardown.
+    gate.open();
+    launch.crash();
+    assert_eq!(folder.marker(), MarkerRead::Names(vec![1]));
+}
+
+/// U10: the next launch after a crash inside G's load: G is never loaded again, the record and its tone
+/// files lose it, the page's notice names it until `rig_seen`, the rest restore, the marker goes.
+#[test]
+fn u10_a_restore_a_crash_interrupted_forgets_the_load_it_died_in() {
+    let folder = Folder::new("u10");
+    let (g, q) = (plugin("crashing"), plugin("healthy"));
+    u10_crash_in_gs_load(&folder, &g, &q);
+    let loader = FakeLoader::new(|_| FakePluginConfig::default());
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&g, Some(true)), found(&q, Some(true))]), loader.clone());
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+    launch.run_until("the rest restored", |l| l.applied(0) == [2, 3]);
+    assert!(loader.of(&g).is_empty(), "G's loader is never called");
+    assert_eq!(folder.ids(0), [2, 3], "the record loses G");
+    assert!(!folder.tone_files(1), "and its tone files");
+    assert!(folder.tone_files(3));
+    let notice = launch.rig.open(&launch.host).notice.expect("a reload is told");
+    assert_eq!(notice.forgotten, ["crashing.clap".to_string()]);
+    launch.rig.seen(notice.id);
+    assert_eq!(launch.rig.open(&launch.host).notice, None, "seen: no more");
+    launch.later(SETTLE + Duration::from_millis(100));
+    launch.run_until("the marker goes", |_| !folder.marker_file());
+    launch.quit();
+    assert_eq!(folder.ids(0), [2, 3]);
+}
+
+/// U10's control: with the marker deleted, the next launch loads G again.
+#[test]
+fn u10_control_with_no_marker_the_next_launch_loads_g_again() {
+    let folder = Folder::new("u10-control");
+    let (g, q) = (plugin("crashing"), plugin("healthy"));
+    u10_crash_in_gs_load(&folder, &g, &q);
+    std::fs::remove_file(folder.0.join(files().marker)).expect("the marker");
+    let loader = FakeLoader::new(|_| FakePluginConfig::default());
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&g, Some(true)), found(&q, Some(true))]), loader.clone());
+    assert_eq!(launch.rig.open(&launch.host).notice, None);
+    launch.run_until("everything restored", |l| l.applied(0) == [1, 2, 3]);
+    assert_eq!(loader.of(&g).len(), 1, "G loads again");
+    launch.quit();
+}
+
+// ── U11: one owner per data folder ──────────────────────────────────────────────────────────────────
+
+/// U11 (the Linux twin of `engine_io/rig/tests.rs` `second_rig_on_the_folder_is_unavailable`): the lock
+/// file is an exclusive `flock` per open file description, so a second rig on the folder, even in the
+/// same process, answers `unavailable` and never writes; once the first is gone with no close (its lock
+/// released as a dead process's is), a third answers `present`.
+#[test]
+fn u11_a_second_rig_on_the_folder_is_unavailable_until_the_first_is_gone() {
+    let folder = Folder::new("u11");
+    folder.write(&record(vec![echo_unit(1, 0.4)], Vec::new()));
+    {
+        let mut first = Launch::running(&folder, scan_of(Vec::new()), FakeLoader::new(|_| FakePluginConfig::default()));
+        assert_eq!(first.rig.open(&first.host).status, RigStatus::Present);
+        first.run_until("restored", |l| l.applied(0) == [1]);
+        let second = Rig::with_restore(Some(folder.0.clone()), files(), first.restore.clone());
+        assert_eq!(second.open(&first.host).status, RigStatus::Unavailable);
+        let watch = folder.watch();
+        assert_eq!(first.add_echo(0, 5, 1, 0.5), Ok(Added::Seated));
+        first.until("the player's echo applied", |l| l.applied(0) == [1, 5]);
+        assert!(!second.tick(&*first.restore, first.now()), "the second rig never writes");
+        assert!(!watch.written());
+        assert!(first.tick_rig());
+        assert!(watch.written(), "the first writes");
+        assert_eq!(folder.ids(0), [1, 5]);
+        drop(watch);
+        drop(second);
+        first.crash();
+    }
+    let third = Launch::new(&folder);
+    assert_eq!(third.rig.open(&third.host).status, RigStatus::Present, "the dead owner's lock is released");
+    third.quit();
+}
+
+// ── U12: the legacy upgrade's native half ───────────────────────────────────────────────────────────
+
+/// The record the page's upgrade makes of the legacy fixture (`verify/fixtures/rig-record.json`, the
+/// shape `verify/guards/rig-upgrade.mjs` and `lf-rig`'s `tests/fixture.rs` hold the page and the crate
+/// to): slot A a VST3 effect head with the OTT, RING MOD, ECHO and REVERB still to place; slot B a SYNTH
+/// head with the OTT.
+fn upgraded() -> RigRecord {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../verify/fixtures/rig-record.json")).expect("the fixture is JSON");
+    serde_json::from_value(fixture["record"].clone()).expect("the fixture's record")
+}
+
+/// U12: `rig_import` of the upgrade's text. `absent`, then a stale page's import refused (nothing
+/// stored), then the current page's stored (`present`, the record's levels). Slot A's `pending` is
+/// placed only once its plugin head applied (its load held until then): the JACK chain seats the RING MOD
+/// and the ECHO, and holds the OTT and the REVERB at their places; slot B's SYNTH head and the OTT its
+/// role placed are held. A second import stores nothing.
+#[test]
+fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_applied() {
+    let folder = Folder::new("u12");
+    let upgraded = upgraded();
+    let UnitBody::Plugin(head) = &upgraded.slots[0].units[0].body else { panic!("the fixture's slot A head is a plugin") };
+    let amp = PluginRef { format: head.plugin.format.clone(), path: head.plugin.path.clone(), id: head.plugin.id.clone() };
+    let gate = Gate::new();
+    let hook = gate.hook();
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&amp, Some(true))]), FakeLoader::new(move |_| FakePluginConfig { on_load: Some(hook.clone()), ..Default::default() }));
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Absent);
+    let stale = launch.epoch;
+    launch.epoch = launch.doc.begin_frontend_session();
+    assert_eq!(launch.rig.import(&launch.host, (&launch.doc, stale), &text(&upgraded)), Err(IMPORT_STALE.to_string()));
+    assert!(!folder.0.join(files().record).exists(), "a stale page stores nothing");
+    let answer = launch.rig.import(&launch.host, (&launch.doc, launch.epoch), &text(&upgraded)).expect("stored");
+    assert_eq!((answer.status, answer.volumes), (RigStatus::Present, Some([0.7, 1.0])));
+    assert_eq!(folder.read(), upgraded, "the import's record as the page made it");
+
+    launch.run_until("the head's load is out", |_| gate.entered());
+    for _ in 0..TURNS {
+        launch.step();
+    }
+    assert_eq!(folder.read().slots[0].pending.len(), 4, "nothing placed before the head applied");
+    gate.open();
+    launch.run_until("the head and the placed sends the JACK chain seats", |l| l.applied(0) == [1, 3, 4]);
+    let stored = folder.read();
+    assert_eq!(folder.ids(0), [1, 2, 3, 4, 5], "placed at the chain's end, the OTT and REVERB held at their places");
+    assert!(stored.slots[0].pending.is_empty());
+    // A built-in head gives its slot's role by kind at once (`place::head_role`), so slot B's placement
+    // runs before the SYNTH's add is refused: its active OTT moves to the units, and both are held.
+    assert_eq!(folder.ids(1), [6, 7], "the SYNTH head and its placed OTT, held at their places");
+    assert!(stored.slots[1].pending.is_empty());
+    assert!(launch.plates(1).is_empty(), "nothing built in slot B");
+    assert_eq!(launch.plate(3).map(|p| p.bypass), Some(true), "the RING MOD as the upgrade wrote it");
+    assert_eq!(launch.model_param(4, ECHO_LEVEL), Some(0.5));
+
+    let watch = folder.watch();
+    let again = launch.rig.import(&launch.host, (&launch.doc, launch.epoch), &text(&record(vec![echo_unit(99, 0.5)], Vec::new()))).expect("answered");
+    assert_eq!(again.status, RigStatus::Present);
+    assert!(!watch.written(), "a second import stores nothing");
+    drop(watch);
+    launch.later(SETTLE + Duration::from_millis(100));
+    launch.run_until("the restore ends", |_| !folder.marker_file());
+    launch.quit();
+    assert_eq!(folder.ids(0), [1, 2, 3, 4, 5]);
+    assert_eq!(folder.ids(1), [6, 7]);
+}

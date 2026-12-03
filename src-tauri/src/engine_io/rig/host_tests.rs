@@ -15,7 +15,7 @@ use lf_engine::{max_chain_latency, Command, InputSend, ProcessContext, SeatRefus
 use lf_rig::{AddFail, AddOk, AddState, Place, PluginRecord, PluginRefView, Retry, RigRecord, RigStatus, UnitBody, UnitRecord, SAVE_QUIET};
 
 use super::host::{AppHost, Loader};
-use super::tests::{echo_unit, record, wait_until, Folder};
+use super::test_support::{echo_unit, record, wait_until, Folder};
 use super::{files, writer, Forgot, RestoreHost, Rig, SeedTaken};
 use crate::engine_io::builtins::Builtins;
 use crate::engine_io::chain::{PlateState, PluginRef, UnitSpec};

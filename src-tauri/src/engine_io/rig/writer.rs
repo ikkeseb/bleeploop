@@ -18,9 +18,9 @@ use lf_rig::{Action, Commit, Event, PlateState, RigRecord, RigStatus, RigView, S
 use super::disk::FileDisk;
 use super::restore::Turn;
 use super::{lock, Rig};
-use crate::engine_io::chain::STASH_AFTER;
-use crate::engine_io::mode::SHUTDOWN_WAIT;
-use crate::engine_io::EngineHost;
+use super::super::chain::STASH_AFTER;
+use super::super::mode::SHUTDOWN_WAIT;
+use super::super::EngineHost;
 
 /// How many completed feed passes close waits for: two, so an event the engine held back for a full
 /// event ring is taken too. The first pass frees the ring; the engine publishes what it held back at
@@ -103,7 +103,7 @@ impl Rig {
     /// copy fed to the restore and projected with its plan, handed to the store; then the restore's
     /// actions (`Rig::drive`). False once nothing will ever be written again (closing, or a record this
     /// process never writes: unreadable, unavailable).
-    pub(super) fn tick(&self, model: &(impl RigModel + ?Sized), now: Instant) -> bool {
+    pub(crate) fn tick(&self, model: &(impl RigModel + ?Sized), now: Instant) -> bool {
         let began = Instant::now();
         match self.writable() {
             Some(true) => {}
@@ -235,7 +235,7 @@ impl Rig {
     }
 
     /// The record the chains stand for now, as [`Rig::judge`] makes it with no other event first.
-    #[cfg(test)] // the CP2b tests' projection; the app's ticks and close judge a turn
+    #[cfg(all(test, windows))] // the CP2b tests' projection (`tests.rs`); the app's ticks and close judge a turn
     pub(super) fn project(&self, held: Volumes, view: RigView, at_close: bool) -> Option<RigRecord> {
         self.judge(Turn::default(), held, view, at_close)
     }

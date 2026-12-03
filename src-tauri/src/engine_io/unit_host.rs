@@ -151,6 +151,7 @@ pub enum SubmitError {
     /// was sent.
     Late,
     /// A removal is pending or settled for this row: keep the unit and wait for the removal's terminal.
+    /// A host that seats no source queues one itself for a withdrawn seat that came back a source.
     Removing,
     /// A reload candidate stands for this id: keep a pending restart and retry when the reload ends.
     Reloading,
@@ -1743,6 +1744,23 @@ impl UnitHost {
                 state.model.remove_plate(self.slot, self.id);
                 return Err((unit, SubmitError::Replaced));
             }
+            // A withdrawn seat in this engine (a plugin's restart) leaves too: parked, its plate would
+            // read an applied source at the chain's head while the engine keeps its input-fed seat. Its
+            // seat's removal is queued, the plate reads its seated role meanwhile, and the owner, kept
+            // out (`Removing`), ends on its `Back::Dismissed`. A full port keeps everything as it was:
+            // the owner retries.
+            if !is_reload && seated_in_engine && withdrawn {
+                if remove_locked(&self.core, port_guard, state, self.slot, self.id, false).is_err() {
+                    return Err((unit, SubmitError::PortFull));
+                }
+                log::warn!("[engine_io] slot {} unit {}: {SOURCE_REFUSED}; removed", self.slot, self.id);
+                if let Some((_, plate)) = state.model.find_plate_mut(self.id) {
+                    if let Some(role) = plate.seated_source {
+                        plate.source = role;
+                    }
+                }
+                return Err((unit, SubmitError::Removing));
+            }
             return Err((unit, SubmitError::Refused(SeatRefusal::Placement)));
         }
 
@@ -2012,6 +2030,13 @@ impl UnitHost {
     }
 
     /// No seat: the plate reads `failed`, and the id is free (unless a removal for it is still pending).
+    /// On a host that seats no source, the player's add of a source refused before it ever seated
+    /// ([`SOURCE_REFUSED`]) leaves no plate: this install's own plate goes under the lock that frees the
+    /// id, so a same-id add that takes the freed id at once (ids are the page's 32 random bits) never
+    /// loses its plate to that refusal's cleanup, as a removal by id after the add answered would take
+    /// it. A host add's (the rig's restore, `Table::host_adds`) keeps its failed plate: the restore holds
+    /// that unit in the record, and a plate it saw go with none left under its id would read to it as
+    /// the player's removal (`lf_rig::Plan::fate`), which drops the unit from the record.
     pub fn failed(&self, why: String) {
         let mut state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(row) = state.table.row(self.install) else { return };
@@ -2032,7 +2057,13 @@ impl UnitHost {
         if let Some(row) = state.table.row_mut(self.install) {
             row.id_freed = true;
         }
-        state.model.mark_failed(self.slot, self.id, why);
+        let own_plate = state.model.find_plate(self.id).is_some_and(|(s, p)| s == self.slot && p.added_by == self.install);
+        let host_add = state.table.host_adds.contains(&self.install);
+        if !state.seats_sources && why == SOURCE_REFUSED && own_plate && !host_add {
+            state.model.remove_plate(self.slot, self.id);
+        } else {
+            state.model.mark_failed(self.slot, self.id, why);
+        }
         drop(state);
         #[cfg(test)]
         id_freed(self.id);
@@ -2061,6 +2092,130 @@ impl UnitHost {
         #[cfg(test)]
         id_freed(self.id);
     }
+}
+
+/// [`EngineHost::remove`]'s body under slot `slot`'s port lock and `state` (taken in that order, the
+/// port reaped), for a removal the host decides inside another locked call too ([`UnitHost::submit`]'s
+/// refusal of a source on a host that seats none).
+fn remove_locked(
+    core: &Core,
+    port_guard: &mut Option<SlotPort>,
+    state: &mut HostState,
+    slot: usize,
+    id: UnitId,
+    keep_tone: bool,
+) -> Result<Removal, String> {
+    let Some((_, plate)) = state.model.find_plate(id) else {
+        return Err(format!("unit {id} not found"));
+    };
+    if let Some(existing_op) = state.model.pending_remove_op(slot, id) {
+        return Ok(Removal::Sent(existing_op));
+    }
+    let seated_in_engine = plate.seated_in_engine;
+    let parked = plate.parked;
+    let failed_no_seat = plate.state == PlateState::Failed && !parked && !seated_in_engine;
+    let has_pending_install = state.model.has_pending_install(slot, id);
+    let owner_token = state.table.active_row_for_id(id).map(|r| r.token);
+    // The shutdown's keep binds to its own removal, set below where it is accepted and under the same
+    // lock as the terminal `Back`, and only on a row no other cause has begun to take: a row already
+    // leaving (a player's removal, a replacement whose box came back) keeps its retire. A same-id reload
+    // candidate queued ahead of this removal is a row it may end (the candidate's install applies
+    // first): it binds there too, before the candidate's box can come back ahead of its promotion.
+    let staying = |tok: InstallToken| state.table.row(tok).is_some_and(|r| matches!(r.leave, Leave::Staying));
+    let candidate_keep = keep_tone
+        .then(|| state.table.live_reload_row_for_id(id))
+        .flatten()
+        .filter(|&tok| staying(tok));
+    let keep_tone = keep_tone && owner_token.is_some_and(staying);
+
+    if failed_no_seat {
+        state.model.remove_plate(slot, id);
+        if let Some(tok) = owner_token {
+            if !state.table.row(tok).is_some_and(|r| r.id_freed || matches!(r.leave, Leave::Done)) {
+                if let Some(row) = state.table.row_mut(tok) {
+                    row.leave = Leave::Done;
+                    row.keep_tone = keep_tone;
+                }
+                state.table.post_back(tok, Back::Dismissed);
+            }
+        }
+        return Ok(Removal::Plate);
+    }
+
+    // Reseating after a rebuild (not yet in the new engine) or no engine running: remove plate
+    // at once and notify the owner.
+    if (!seated_in_engine && !has_pending_install) || port_guard.is_none() {
+        state.model.remove_plate(slot, id);
+        if let Some(tok) = owner_token {
+            if let Some(row) = state.table.row_mut(tok) {
+                if !matches!(row.leave, Leave::Done) {
+                    row.keep_tone = keep_tone;
+                    let held = match std::mem::replace(&mut row.leave, Leave::Done) {
+                        Leave::Pending { held } => held,
+                        Leave::Staying | Leave::Settled | Leave::Done => None,
+                    };
+                    let mut converted = false;
+                    if let Some(back) = held {
+                        if let Some(unit) = take_nonterminal_unit(back) {
+                            row.mailbox.push_back(Back::Removed(unit));
+                            converted = true;
+                        }
+                    }
+                    if !converted {
+                        for back in &mut row.mailbox {
+                            if matches!(back, Back::Evicted { .. } | Back::Withdrawn { .. } | Back::Refused { .. }) {
+                                let old = std::mem::replace(back, Back::Dismissed);
+                                if let Some(unit) = take_nonterminal_unit(old) {
+                                    *back = Back::Removed(unit);
+                                    converted = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if !converted {
+                        row.mailbox.push_back(Back::Dismissed);
+                    }
+                }
+            }
+        }
+        return Ok(Removal::Plate);
+    }
+
+    let port = port_guard.as_mut().expect("checked above");
+    // The last free places of this port go to the installs waiting for room (`Table::port_claims`);
+    // the unit's own claim never holds its removal back, and none holds the shutdown's, sent once
+    // with no retry (every claimant's next submit answers `Closing` and ends its claim).
+    let queued = state.model.queued(slot);
+    let claimed = !core.closing.load(Acquire) && state.table.port_claimed_ahead(slot, owner_token, queued);
+    if claimed || !port.remove(id) {
+        return Err(format!("slot {slot}'s port is full"));
+    }
+    let gen = core.engine_gen.load(Acquire);
+    if let Some(tok) = owner_token {
+        state.table.begin_remove(tok, gen);
+        if keep_tone {
+            if let Some(row) = state.table.row_mut(tok) {
+                row.keep_tone = true;
+            }
+        }
+    }
+    if let Some(row) = candidate_keep.and_then(|tok| state.table.row_mut(tok)) {
+        row.keep_tone = true;
+    }
+    state.model.mark_leaving(slot, id);
+    let op = state.model.mint_op(owner_token.unwrap_or(0), gen, slot);
+    state.model.push_pending(
+        slot,
+        PendingOp {
+            op,
+            unit: id,
+            seat_op: SeatOp::Remove,
+            state: OpState::Pending,
+            kind: PendingKind::Remove { owner_token },
+        },
+    );
+    Ok(Removal::Sent(op))
 }
 
 /// Test-only: one-shot hooks by unit id, each called on the owner's thread the first time
@@ -2343,117 +2498,7 @@ impl EngineHost {
         if let Some(port) = port_guard.as_mut() {
             state.reap_port(slot, port);
         }
-        let Some((_, plate)) = state.model.find_plate(id) else {
-            return Err(format!("unit {id} not found"));
-        };
-        if let Some(existing_op) = state.model.pending_remove_op(slot, id) {
-            return Ok(Removal::Sent(existing_op));
-        }
-        let seated_in_engine = plate.seated_in_engine;
-        let parked = plate.parked;
-        let failed_no_seat = plate.state == PlateState::Failed && !parked && !seated_in_engine;
-        let has_pending_install = state.model.has_pending_install(slot, id);
-        let owner_token = state.table.active_row_for_id(id).map(|r| r.token);
-        // The shutdown's keep binds to its own removal, set below where it is accepted and under the same
-        // lock as the terminal `Back`, and only on a row no other cause has begun to take: a row already
-        // leaving (a player's removal, a replacement whose box came back) keeps its retire. A same-id reload
-        // candidate queued ahead of this removal is a row it may end (the candidate's install applies
-        // first): it binds there too, before the candidate's box can come back ahead of its promotion.
-        let staying = |tok: InstallToken| state.table.row(tok).is_some_and(|r| matches!(r.leave, Leave::Staying));
-        let candidate_keep = keep_tone
-            .then(|| state.table.live_reload_row_for_id(id))
-            .flatten()
-            .filter(|&tok| staying(tok));
-        let keep_tone = keep_tone && owner_token.is_some_and(staying);
-
-        if failed_no_seat {
-            state.model.remove_plate(slot, id);
-            if let Some(tok) = owner_token {
-                if !state.table.row(tok).is_some_and(|r| r.id_freed || matches!(r.leave, Leave::Done)) {
-                    if let Some(row) = state.table.row_mut(tok) {
-                        row.leave = Leave::Done;
-                        row.keep_tone = keep_tone;
-                    }
-                    state.table.post_back(tok, Back::Dismissed);
-                }
-            }
-            return Ok(Removal::Plate);
-        }
-
-        // Reseating after a rebuild (not yet in the new engine) or no engine running: remove plate
-        // at once and notify the owner.
-        if (!seated_in_engine && !has_pending_install) || port_guard.is_none() {
-            state.model.remove_plate(slot, id);
-            if let Some(tok) = owner_token {
-                if let Some(row) = state.table.row_mut(tok) {
-                    if !matches!(row.leave, Leave::Done) {
-                        row.keep_tone = keep_tone;
-                        let held = match std::mem::replace(&mut row.leave, Leave::Done) {
-                            Leave::Pending { held } => held,
-                            Leave::Staying | Leave::Settled | Leave::Done => None,
-                        };
-                        let mut converted = false;
-                        if let Some(back) = held {
-                            if let Some(unit) = take_nonterminal_unit(back) {
-                                row.mailbox.push_back(Back::Removed(unit));
-                                converted = true;
-                            }
-                        }
-                        if !converted {
-                            for back in &mut row.mailbox {
-                                if matches!(back, Back::Evicted { .. } | Back::Withdrawn { .. } | Back::Refused { .. }) {
-                                    let old = std::mem::replace(back, Back::Dismissed);
-                                    if let Some(unit) = take_nonterminal_unit(old) {
-                                        *back = Back::Removed(unit);
-                                        converted = true;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        if !converted {
-                            row.mailbox.push_back(Back::Dismissed);
-                        }
-                    }
-                }
-            }
-            return Ok(Removal::Plate);
-        }
-
-        let port = port_guard.as_mut().expect("checked above");
-        // The last free places of this port go to the installs waiting for room (`Table::port_claims`);
-        // the unit's own claim never holds its removal back, and none holds the shutdown's, sent once
-        // with no retry (every claimant's next submit answers `Closing` and ends its claim).
-        let queued = state.model.queued(slot);
-        let claimed = !self.core.closing.load(Acquire) && state.table.port_claimed_ahead(slot, owner_token, queued);
-        if claimed || !port.remove(id) {
-            return Err(format!("slot {slot}'s port is full"));
-        }
-        let gen = self.core.engine_gen.load(Acquire);
-        if let Some(tok) = owner_token {
-            state.table.begin_remove(tok, gen);
-            if keep_tone {
-                if let Some(row) = state.table.row_mut(tok) {
-                    row.keep_tone = true;
-                }
-            }
-        }
-        if let Some(row) = candidate_keep.and_then(|tok| state.table.row_mut(tok)) {
-            row.keep_tone = true;
-        }
-        state.model.mark_leaving(slot, id);
-        let op = state.model.mint_op(owner_token.unwrap_or(0), gen, slot);
-        state.model.push_pending(
-            slot,
-            PendingOp {
-                op,
-                unit: id,
-                seat_op: SeatOp::Remove,
-                state: OpState::Pending,
-                kind: PendingKind::Remove { owner_token },
-            },
-        );
-        Ok(Removal::Sent(op))
+        remove_locked(&self.core, &mut port_guard, &mut state, slot, id, keep_tone)
     }
 
     /// `to`: a plate index, translated to the engine's index as the op is pushed.

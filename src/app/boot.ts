@@ -8,7 +8,7 @@ import {
   showRigLevels,
 } from '../ui/state/instrument';
 import { importRig, openRig, recallRig, savedRigPaths, type SavedRig } from '../ui/state/rig-recall';
-import { boundKinds } from '../ui/state/rig-record';
+import { legacyBound } from '../ui/state/rig-record';
 import { bindingsKnown } from '../ui/state/midi';
 import { nativeHostReady, setNativeHostReady } from '../ui/state/instrument-slots';
 import { notifyError } from '../notify';
@@ -80,8 +80,10 @@ export function bootEngine(): () => void {
       stopAutosave = autosave.start(session);
       if (platform.chain.available) {
         // The native record's handover instead of legacy `recallRig`, on every chain-mode launch: a SYNTH or
-        // an empty rig needs no plugin host. With one, the full scan fills the `+` picker meanwhile and the
-        // upgrade scans the legacy plugins' own paths; without one, a plugin unit goes over unscanned.
+        // an empty rig needs no plugin host. With one, the full scan fills the `+` picker meanwhile. The
+        // upgrade scans the legacy plugins' own paths on every chain profile, the JACK one's too, whose
+        // shell answers the scan without a legacy slot host: the scan's kind sets an untouched plugin's
+        // imported level (an effect's 0.9, `defaultPluginLevel`), which the record then keeps for good.
         const host = platform.pluginHost.available;
         if (host) {
           await platform.pluginHost.init();
@@ -90,17 +92,20 @@ export function bootEngine(): () => void {
         }
         const full = host ? scanForPlugins() : Promise.resolve();
         const scan = (paths: string[]) =>
-          !host || paths.length === 0
+          paths.length === 0
             ? Promise.resolve([])
             : platform.pluginHost.scanPluginPaths(paths).catch((e: unknown) => {
-                // The restore waits for the full scan instead.
+                // With a plugin host the upgrade waits for the full scan instead; without one, the
+                // plugins' kind stays unknown (a plugin's conservative level, decision f).
                 console.error('[app] rig plugin scan failed', e);
-                return full.then(() => availablePlugins());
+                return host ? full.then(() => availablePlugins()) : [];
               });
+        // Which old sends a learned pedal keeps: the first bindings report's, waited for only where native
+        // MIDI sends one (not on JACK: `caps.pedalBindings`).
         const legacy = async (found: readonly PluginDescriptor[], saved: SavedRig) => ({
           ...legacyRigSnapshot(found, saved),
           sends: storedInputSends(),
-          bound: boundKinds(await bindingsKnown()),
+          bound: await legacyBound(platform.chain.caps, bindingsKnown),
         });
         const ready = () => engineDevice() !== null && (!host || nativeHostReady());
         const handedOver = importRig(opened, { levels: showRigLevels, scan, snapshot: legacy, mint: mintUnitId, ready });

@@ -1301,6 +1301,7 @@ fn spawn_owner(
         requests: request_tx,
         params_tx,
         param_ids,
+        accepted: Mutex::default(),
         edited,
         exit: exit.clone(),
     };
@@ -1367,10 +1368,43 @@ pub(crate) struct UnitOwner {
     requests: Sender<OwnerRequest>,
     params_tx: Arc<Mutex<Producer<ParamEvent>>>,
     param_ids: ParamIds,
+    /// The sets this handle put on `params_tx` that the unit may not have applied yet; locked only
+    /// under the ring's lock.
+    accepted: Mutex<AcceptedSets>,
     /// The owner's `ToneKeeper` flag: a host parameter set is a change to save.
     edited: Arc<AtomicBool>,
     /// Set once the owner thread ended, unless it left its unit in the engine.
     exit: ExitLatch,
+}
+
+/// The parameter sets a unit's handle accepted, for its listing (`UnitOwner::list_params`): the newest
+/// value per param with its place among the handle's sets. A set is applied once the unit has taken it
+/// off the ring, and the units take an event off only after the call that applied it returned (CLAP
+/// commits the block's chunk after `process`, VST2 pops after `setParameter`), so off the RT thread the
+/// ring's fill says which sets are still queued (invariant 5: the audio side does nothing new).
+#[derive(Default)]
+struct AcceptedSets {
+    /// Every set this handle pushed, counted.
+    pushed: u64,
+    /// The newest accepted value per param id, and its count in `pushed`.
+    newest: std::collections::HashMap<u32, (f64, u64)>,
+}
+
+impl AcceptedSets {
+    fn accept(&mut self, id: u32, value: f64) {
+        self.pushed += 1;
+        self.newest.insert(id, (value, self.pushed));
+    }
+
+    /// Under the ring's lock: forget every set the unit has taken off the ring and answer the ones still
+    /// queued. Other pushers (a VST3 editor's `performEdit`) only add to the fill, so a set reads queued
+    /// longer, never applied early.
+    fn queued(&mut self, ring: &Producer<ParamEvent>) -> Vec<(u32, f64)> {
+        let fill = ring.buffer().capacity() - ring.slots();
+        let taken = self.pushed.saturating_sub(fill as u64);
+        self.newest.retain(|_, &mut (_, at)| at > taken);
+        self.newest.iter().map(|(&id, &(value, _))| (id, value)).collect()
+    }
 }
 
 #[allow(dead_code)] // the chain commands (P4) call these; the tests call them now
@@ -1386,8 +1420,32 @@ impl UnitOwner {
     }
 
     /// The plugin's parameters, with live values; refreshes the ids `set_param` accepts.
+    ///
+    /// The listing contract (the browser fake's `listParams` mirrors it, `src/platform/chain-fake.ts`): a
+    /// listing is never older than a set this handle accepted before it. A param with a set the unit has
+    /// not applied yet (no block rendered since, or the unit out of the engine) lists that set's value,
+    /// the newest one, clamped to its range; once applied, the plugin's own value again, so a preset
+    /// loaded after the set lists. A CLAP plugin need not echo a set, and its main-thread value moves only
+    /// once a block applied it. VST3 is left as it lists: the controller is told every set on the owner
+    /// thread ahead of a later listing (`set_param`), and its editor's own edits share the ring.
     pub(crate) fn list_params(&self) -> Result<Vec<ParamDesc>, String> {
-        self.ask("list_params", OwnerRequest::ListParams)
+        // Taken before the owner reads the plugin: a set applied after this point is in what it reads.
+        let queued = if self.format == PluginFormat::Vst3 {
+            Vec::new()
+        } else {
+            let ring = self
+                .params_tx
+                .lock()
+                .map_err(|_| format!("unit {} event queue is unavailable (lock poisoned)", self.id))?;
+            self.accepted.lock().unwrap_or_else(|e| e.into_inner()).queued(&ring)
+        };
+        let mut listed = self.ask("list_params", OwnerRequest::ListParams)?;
+        for (id, value) in queued {
+            if let Some(p) = listed.iter_mut().find(|p| p.id == id) {
+                p.value = if p.min_value <= p.max_value { value.clamp(p.min_value, p.max_value) } else { value };
+            }
+        }
+        Ok(listed)
     }
 
     /// Save the plugin's tone now, through its owner, into the store; returns the tone file's bytes.
@@ -1400,7 +1458,7 @@ impl UnitOwner {
     /// "Host-set VST3 params go to BOTH halves"). Err for an id the plugin never listed (an unknown id
     /// can crash a plugin) or a full ring; the controller only hears what the processor got. The
     /// ring's lock is held through the controller's request too, so two sets from two threads reach
-    /// both halves in the same order.
+    /// both halves in the same order. Until the unit applies it, a listing reports it (`list_params`).
     pub(crate) fn set_param(&self, id: u32, value: f64) -> Result<(), String> {
         let unit = self.id;
         let known = self.param_ids.read().map(|set| set.contains(&id)).unwrap_or(false);
@@ -1414,6 +1472,7 @@ impl UnitOwner {
         if ring.push(ParamEvent { id, value }).is_err() {
             return Err(format!("unit {unit} event queue is full; parameter {id} change was dropped"));
         }
+        self.accepted.lock().unwrap_or_else(|e| e.into_inner()).accept(id, value);
         self.edited.store(true, Release);
         if self.format == PluginFormat::Vst3 && self.requests.send(OwnerRequest::SetParamNormalized(id, value)).is_err() {
             return Err(format!("unit {unit} owner thread gone; parameter {id} reached the processor, not the controller"));
@@ -1556,6 +1615,9 @@ pub(crate) mod test_support {
         pub(crate) restores: Option<Arc<Mutex<Vec<Option<Vec<u8>>>>>>,
         /// When set, the load fails with this reason (after `on_load`), as a plugin's own setup does.
         pub(crate) fail_load: Option<String>,
+        /// Set by a test: the plugin asks for a restart at the owner's next look (`take_restart`), once
+        /// per set, as a plugin's own request does.
+        pub(crate) restart: Option<Arc<AtomicBool>>,
     }
 
     impl Default for FakePluginConfig {
@@ -1575,6 +1637,7 @@ pub(crate) mod test_support {
                 exited_flag: None,
                 restores: None,
                 fail_load: None,
+                restart: None,
             }
         }
     }
@@ -1615,7 +1678,8 @@ pub(crate) mod test_support {
         const FORMAT: &'static str = "CLAP";
 
         fn take_restart(&mut self) -> Option<String> {
-            None
+            let asked = self.cfg.restart.as_ref().is_some_and(|r| r.swap(false, Ordering::SeqCst));
+            asked.then(|| "the test asked for a restart".to_string())
         }
 
         fn reinstall(&mut self, _unit: Box<Self::Unit>, _slot: &SlotHost) -> Result<(), (Box<Self::Unit>, String)> {
@@ -1719,6 +1783,112 @@ pub(crate) mod test_support {
             res
         };
         spawn_owner(PluginFormat::Clap, unit_host, 0, sink, tone, run, spawn_thread)
+    }
+}
+
+/// `UnitOwner::list_params` against the sets `set_param` accepted, on any platform: the handle over a
+/// scripted owner thread (it lists the plugin's values as they stand) and the ring's audio end held by
+/// the test, which renders a block as the units do (each event applied, then taken off the ring).
+#[cfg(test)]
+mod accepted_set_tests {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex};
+
+    use rtrb::{Consumer, RingBuffer};
+
+    use super::{ExitLatch, OwnerRequest, ParamEvent, ParamIds, PluginFormat, UnitOwner, EVENT_RING_CAP};
+    use crate::host::ParamDesc;
+
+    /// The plugin's own values, by param id (what its main-thread listing reads).
+    type Values = Arc<Mutex<Vec<(u32, f64)>>>;
+
+    fn owner_over(format: PluginFormat, values: Values) -> (UnitOwner, Consumer<ParamEvent>) {
+        let (params_tx, ring) = RingBuffer::<ParamEvent>::new(EVENT_RING_CAP);
+        let (requests, rx) = std::sync::mpsc::channel();
+        let running = Arc::new(AtomicBool::new(true));
+        let listed = values.clone();
+        let alive = running.clone();
+        let owner = std::thread::spawn(move || {
+            while let Ok(request) = rx.recv() {
+                match request {
+                    OwnerRequest::ListParams(reply) => {
+                        let descs = listed
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .map(|&(id, value)| ParamDesc {
+                                id,
+                                name: format!("p{id}"),
+                                min_value: 0.0,
+                                max_value: 1.0,
+                                default_value: 0.0,
+                                value,
+                            })
+                            .collect();
+                        let _ = reply.send(Ok(descs));
+                    }
+                    OwnerRequest::Wake if !alive.load(std::sync::atomic::Ordering::Acquire) => break,
+                    _ => {}
+                }
+            }
+            Ok(())
+        });
+        let param_ids = ParamIds::default();
+        param_ids.write().unwrap().extend(values.lock().unwrap().iter().map(|&(id, _)| id));
+        let handle = UnitOwner {
+            slot: 0,
+            id: 7,
+            format,
+            name: "Scripted".to_string(),
+            running,
+            owner: Mutex::new(Some(owner)),
+            requests,
+            params_tx: Arc::new(Mutex::new(params_tx)),
+            param_ids,
+            accepted: Mutex::default(),
+            edited: Arc::new(AtomicBool::new(false)),
+            exit: ExitLatch::new(),
+        };
+        (handle, ring)
+    }
+
+    /// One block on the audio side: every queued set applied to the plugin, then taken off the ring.
+    fn render(ring: &mut Consumer<ParamEvent>, values: &Values) {
+        while let Ok(&ParamEvent { id, value }) = ring.peek() {
+            if let Some(v) = values.lock().unwrap().iter_mut().find(|(i, _)| *i == id) {
+                v.1 = value;
+            }
+            let _ = ring.pop();
+        }
+    }
+
+    fn listed(owner: &UnitOwner, id: u32) -> f64 {
+        owner.list_params().unwrap().into_iter().find(|p| p.id == id).unwrap().value
+    }
+
+    #[test]
+    fn a_listing_before_the_block_reports_the_accepted_set_and_after_it_the_plugin() {
+        let values: Values = Arc::new(Mutex::new(vec![(1, 0.2), (2, 0.4)]));
+        let (owner, mut ring) = owner_over(PluginFormat::Clap, values.clone());
+
+        owner.set_param(1, 0.6).unwrap();
+        owner.set_param(1, 0.8).unwrap();
+        assert_eq!(listed(&owner, 1), 0.8, "accepted, no block rendered: the listing reports the newest set");
+        assert_eq!(listed(&owner, 2), 0.4, "a param with no set lists the plugin's value");
+
+        render(&mut ring, &values);
+        assert_eq!(listed(&owner, 1), 0.8, "applied: the plugin's own value");
+        // The plugin moves it on its own (a preset loaded in its editor) and echoes nothing.
+        values.lock().unwrap()[0].1 = 0.3;
+        assert_eq!(listed(&owner, 1), 0.3, "an applied set leaves the listing to the plugin");
+
+        // A set on another param still waits: param 1's applied set stays dropped.
+        owner.set_param(2, 0.9).unwrap();
+        values.lock().unwrap()[0].1 = 0.1;
+        assert_eq!(listed(&owner, 1), 0.1, "only the sets still queued are reported");
+        assert_eq!(listed(&owner, 2), 0.9);
+        render(&mut ring, &values);
+        assert_eq!(listed(&owner, 2), 0.9);
     }
 }
 

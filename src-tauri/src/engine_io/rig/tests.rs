@@ -9,17 +9,17 @@
 
 use std::any::Any;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
+use std::sync::atomic::{AtomicBool, Ordering::{Acquire, Release}};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lf_engine::grid::Frame;
 use lf_engine::{Command, SlotEvent, TimedCommand, UnitCx, UnitId, UnitInfo, UnitKind, UnitProcessor};
 use lf_rig::{
-    Files, PluginRecord, PluginRefView, RigRecord, RigStatus, RigView, SlotRecord, UnitBody, UnitRecord, Version1, DEV_FILES,
-    IMPORT_STALE, RELEASE_FILES,
+    PluginRecord, PluginRefView, RigRecord, RigStatus, RigView, UnitBody, UnitRecord, DEV_FILES, IMPORT_STALE, RELEASE_FILES,
 };
 
+use super::test_support::{echo_unit, record, wait_until, Folder};
 use super::{files, lock, writer, Inner, Rig};
 use crate::engine_io::chain::{PluginRef, UnitSpec};
 use crate::engine_io::chain_cmds::tests::{empty_slots, ClampingBuiltinFactory};
@@ -34,43 +34,10 @@ use crate::host::PluginHostState;
 
 // ── fixtures ─────────────────────────────────────────────────────────────────────────────────────────
 
-/// A fresh data folder under the system temp dir, removed on drop (declare it before the `Rig` over
-/// it, so the rig and its lock file go first).
-pub(super) struct Folder(pub(super) PathBuf);
-
 impl Folder {
-    pub(super) fn new(tag: &str) -> Folder {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let dir = std::env::temp_dir().join(format!("bleeploop-rig-{tag}-{}-{}", std::process::id(), NEXT.fetch_add(1, Relaxed)));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("a temp data folder");
-        Folder(dir)
-    }
-
     /// This build's rig over the folder (not opened).
     fn rig(&self) -> Rig {
         Rig::new(Some(self.0.clone()), files())
-    }
-
-    pub(super) fn path(&self, files: Files) -> PathBuf {
-        self.0.join(files.record)
-    }
-
-    pub(super) fn write(&self, files: Files, record: &RigRecord) {
-        std::fs::write(self.path(files), serde_json::to_vec(record).expect("a record serializes")).expect("write the record");
-    }
-
-    pub(super) fn bytes(&self, files: Files) -> Vec<u8> {
-        std::fs::read(self.path(files)).expect("the record file")
-    }
-
-    fn read(&self) -> RigRecord {
-        RigRecord::read(&self.bytes(files())).expect("a readable record")
-    }
-
-    /// The record's unit ids in `slot`, in order.
-    pub(super) fn ids(&self, slot: usize) -> Vec<UnitId> {
-        self.read().slots[slot].units.iter().map(|u| u.id).collect()
     }
 
     /// This build's rig over a record that holds `record`, opened (`present`).
@@ -80,17 +47,6 @@ impl Folder {
         assert_eq!(rig.open(host).status, RigStatus::Present);
         rig
     }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-pub(super) fn record(a: Vec<UnitRecord>, b: Vec<UnitRecord>) -> RigRecord {
-    let slot = |units| SlotRecord { volume: 1.0, units, pending: Vec::new() };
-    RigRecord { version: Version1, slots: [slot(a), slot(b)] }
 }
 
 fn empty() -> RigRecord {
@@ -104,10 +60,6 @@ fn plugin(tag: &str) -> PluginRef {
 fn plugin_unit(id: UnitId, plugin: &PluginRef) -> UnitRecord {
     let plugin = PluginRefView { format: plugin.format.clone(), path: plugin.path.clone(), id: plugin.id.clone() };
     UnitRecord { id, body: UnitBody::Plugin(PluginRecord { plugin, name: None }), bypass: Some(false) }
-}
-
-pub(super) fn echo_unit(id: UnitId) -> UnitRecord {
-    UnitRecord { id, body: UnitBody::Builtin { kind: UnitKind::Echo, params: None }, bypass: None }
 }
 
 /// The plugin path a record unit names.
@@ -127,14 +79,6 @@ fn fast_device() -> TestDevice {
 /// (its count-in is rushed: `test_rig::start_take`).
 fn slow_device() -> TestDevice {
     TestDevice::start(48_000, 64, Duration::from_millis(5), |_| 0.0)
-}
-
-pub(super) fn wait_until(what: &str, mut cond: impl FnMut() -> bool) {
-    let deadline = Instant::now() + PATIENCE;
-    while !cond() {
-        assert!(Instant::now() < deadline, "timed out waiting for: {what}");
-        std::thread::sleep(Duration::from_millis(2));
-    }
 }
 
 /// The engine's events into the model (the feed's drain): the model moves only on a drain.

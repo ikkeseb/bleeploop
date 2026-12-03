@@ -14,11 +14,11 @@
  *   the recall brings them back. A remembered plugin the recall's scan lacks is the slot's missing plugin
  *   (`missingPlugins`, drawn by `InstrumentSlot.tsx`) until the record forgets or replaces it.
  * - **Chain** (DEV only until activation, `docs/unit-contract.md` §1, §6): the rig record, its writer, the
- *   restore and the crash marker are the native host's (`engine_io/rig/`, its rules `src-tauri/crates/lf-rig`).
+ *   restore and the crash marker are the native host's (`engine_io/rig/`, its rules `src-tauri/crates/lf-rig`),
+ *   on Windows (`lf.chainNative`) and on the JACK chain test (`BLEEPLOOP_TEST_CHAIN=1`) alike.
  *   The page hands over the legacy keys' upgrade once (`openRig`, `importRig`; the record's shape and the
  *   upgrade: `rig-record.ts`) and never reads or writes a chain record itself. With no native record
- *   (`platform.rig.available` off), the JACK test mode (`BLEEPLOOP_TEST_CHAIN=1`) and the browser fake
- *   without `__lfRigFake` keep no rig.
+ *   (`platform.rig.available` off), the browser fake without `__lfRigFake` keeps no rig.
  */
 import { createSignal } from 'solid-js';
 import { NATIVE_WAIT_MS, platform, TimedOut, within, type PluginDescriptor, type RigAnswer, type UnitId } from '../../platform';
@@ -253,7 +253,8 @@ export interface RigHandoverDeps {
 
 /** What the import needs besides (`src/app/boot.ts` wires them). */
 export interface RigImportDeps extends RigHandoverDeps {
-  /** This launch's scan of `paths` (the legacy recall's plugins), the full scan when it fails. */
+  /** This launch's scan of `paths` (the legacy recall's plugins) on every chain profile, the JACK one's
+   * too; when it fails, the full scan where a plugin host runs one, else nothing (the kind unknown). */
   scan(paths: string[]): Promise<readonly PluginDescriptor[]>;
   /** The old keys through their resolvers, `scan` saying which legacy plugins are found. */
   snapshot(scan: readonly PluginDescriptor[], legacy: SavedRig): Promise<Omit<LegacySnapshot, 'legacyMarker'>>;

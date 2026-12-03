@@ -32,15 +32,17 @@ use std::time::Duration;
 
 use lf_engine::{UnitId, UnitKind, SLOT_COUNT};
 use lf_rig::{AddFail, AddOk, InstallToken, Place, PluginRefView, Retry, RigView, UnitBody, UnitRecord, Volumes};
-use tauri::{Emitter, Manager};
+use tauri::Emitter;
+#[cfg(windows)]
+use tauri::Manager;
 
 use super::{lock, Forgot, RestoreHost, RigModel, SeedTaken};
-use crate::engine_io::chain::{PluginRef, UnitSpec, WireParams};
-use crate::engine_io::chain_cmds::{chain_event, forget_picks, Chains};
-use crate::engine_io::mode::engine;
-use crate::engine_io::plugins::EngineSlot;
-use crate::engine_io::unit_host::UnitHost;
-use crate::engine_io::EngineHost;
+use super::super::chain::{PluginRef, UnitSpec, WireParams};
+use super::super::chain_cmds::{chain_event, forget_picks, Chains};
+use super::super::mode::engine;
+use super::super::plugins::EngineSlot;
+use super::super::unit_host::UnitHost;
+use super::super::EngineHost;
 use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::{ToneBinding, ToneStore};
 use crate::host::unit_owner::{self, Answer, LoadFail, UnitOwner};
@@ -70,7 +72,12 @@ pub(crate) struct AppLoader {
 
 impl Loader for AppLoader {
     fn open(&self, format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>) -> Result<(UnitOwner, Answer), LoadFail> {
+        // The main window's handle (a floating CLAP editor's transient parent); Linux passes none, as the
+        // chain host's add does (`chain_cmds.rs`).
+        #[cfg(windows)]
         let parent = self.app.get_webview_window("main").and_then(|w| w.hwnd().ok()).map(|h| h.0 as usize).unwrap_or(0);
+        #[cfg(not(windows))]
+        let parent = 0;
         unit_owner::load_unit(format, plugin.path.clone(), plugin.id.clone(), unit, parent, sink, tone)
     }
 

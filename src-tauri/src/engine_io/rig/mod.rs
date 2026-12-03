@@ -77,12 +77,14 @@
 
 mod disk;
 pub(super) mod host;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod host_tests;
 mod restore;
 #[cfg(test)]
 mod restore_tests;
 #[cfg(test)]
+mod test_support;
+#[cfg(all(test, windows))]
 mod tests;
 mod writer;
 
@@ -169,6 +171,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Rig {
     /// A rig with no restore: the app's only when the engine did not start (`mode.rs`).
+    #[cfg_attr(not(windows), allow(dead_code))] // the JACK host always starts its engine host
     pub(crate) fn new(dir: Option<PathBuf>, files: Files) -> Rig {
         Rig::build(dir, files, None)
     }
