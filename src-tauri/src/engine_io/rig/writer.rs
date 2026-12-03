@@ -247,6 +247,13 @@ impl Rig {
         lock(&self.calls).before_gate = Some(hook);
     }
 
+    /// Test only: run `hook` on each add's thread right after it passed its start gate, before the host
+    /// call (`Calls::after_add_gate`).
+    #[cfg(all(test, not(windows)))] // the JACK rig's tests (`linux_audio/rig_tests.rs`)
+    pub(crate) fn after_add_gate(&self, hook: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        lock(&self.calls).after_add_gate = Some(hook);
+    }
+
     /// The record the chains stand for now, as [`Rig::judge`] makes it with no other event first.
     #[cfg(all(test, windows))] // the CP2b tests' projection (`tests.rs`); the app's ticks and close judge a turn
     pub(super) fn project(&self, held: Volumes, view: RigView, at_close: bool) -> Option<RigRecord> {

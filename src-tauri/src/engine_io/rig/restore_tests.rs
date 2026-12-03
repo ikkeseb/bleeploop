@@ -20,7 +20,7 @@ use lf_rig::{
 };
 
 use super::test_support::{echo_unit, record, wait_until, Folder, PATIENCE};
-use super::restore::Pause;
+use super::restore::{load_starts, Pause};
 use super::{files, lock, Forgot, RestoreHost, Rig, RigModel, SeedTaken};
 
 // ── the fake host ───────────────────────────────────────────────────────────────────────────────────
@@ -309,6 +309,10 @@ impl RestoreHost for FakeHost {
     }
 
     fn add(&self, slot: usize, id: UnitId, unit: &UnitRecord, place: &Place) -> Result<AddOk, AddFail> {
+        // The fake's loader starts at once, past the start gate's last step, as the app's opener does.
+        if matches!(unit.body, UnitBody::Plugin(_)) && !load_starts() {
+            return Err(AddFail::Host { why: "the app closed before the plugin's load started".into(), retry: Retry::Launch, token: None });
+        }
         let mut st = self.st();
         let script = st.scripts.get_mut(&id).and_then(VecDeque::pop_front).unwrap_or(Script::Seat { source: false });
         st.adds.push((slot, id, place.clone(), unit.clone()));

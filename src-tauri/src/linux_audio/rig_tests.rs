@@ -36,7 +36,7 @@ use super::rig::host::{AppHost, Loader};
 use super::rig::{files, RestoreHost, Rig, RigModel, SeedTaken};
 use super::rig_host::{JackRestore, Scan};
 use super::unit_host::{UnitHost, SOURCE_REFUSED};
-use super::{exit_bounded, exit_in_order, lock, Core, DeviceEvent, EngineHost, FeedAt};
+use super::{exit_app, exit_in_order, lock, Core, DeviceEvent, EngineHost, FeedAt};
 use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneIdentity, ToneKey, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit_typed, FakePluginConfig};
@@ -758,22 +758,22 @@ fn u4_a_drain_under_way_when_close_reads_the_pass_count_is_in_that_count() {
     drain.join().expect("the drain");
 }
 
-/// The exit's bound (`exit_bounded`, `shutdown` less its `AppHandle`): a step that holds `device_op`
-/// past the bound, as a plugin stuck in its process callback holds `jack_client_close` and the device
-/// close above it, is left to the process exit: the exit returns at the bound and touches nothing the
-/// worker holds. Control (red first): the handler's own `host.close()` after the bound waited on that
-/// lock until the step let it go, 3 s.
+/// The exit's bound, through the path `shutdown` runs past its `AppHandle` (`exit_app`): a step that
+/// holds `device_op` past the bound, as a plugin stuck in its process callback holds `jack_client_close`
+/// and the device close above it, is left to the process exit: the exit returns at the bound and touches
+/// nothing the worker holds. Control (red first): the handler's own `host.close()` after the bound waited
+/// on that lock until the step let it go, 3 s (red again with that close put back after `exit_bounded`
+/// in `exit_app`).
 #[test]
 fn u4_the_exit_returns_at_its_bound_while_a_step_holds_the_device_lock() {
     let host = EngineHost { core: Arc::new(Core::for_chain()) };
     let done = Arc::new(AtomicBool::new(false));
     let (worker, finished) = (host.clone(), done.clone());
     let began = Instant::now();
-    let in_time = exit_bounded(&host, Duration::from_secs(1), move || {
-        exit_in_order(&worker, None, || {}, || {
-            let _op = lock(&worker.core.device_op);
-            std::thread::sleep(Duration::from_secs(3));
-        });
+    let no_chain: Option<(Arc<Rig>, Arc<Chains>)> = None;
+    let in_time = exit_app(&host, Duration::from_secs(1), no_chain, || {}, move || {
+        let _op = lock(&worker.core.device_op);
+        std::thread::sleep(Duration::from_secs(3));
         finished.store(true, SeqCst);
     });
     let took = began.elapsed();
@@ -1142,6 +1142,52 @@ fn u5_an_add_sent_before_a_rebuild_waits_for_the_new_engine_to_take_the_seed() {
     launch.run_until("both seat in order", |l| l.applied(0) == [1, 2]);
     launch.quit();
     assert_eq!(folder.ids(0), [1, 2]);
+}
+
+/// U5: a rebuild after the add's first device read. The player's plugin add holds slot A's order lock
+/// inside its load; ECHO 1's add passes `AppHost::add`'s check (the engine its barrier passed) and waits
+/// for that lock; a rebuild follows, and the player's load is let go. The add is refused for the device
+/// under the order lock (`Chains::add_as_host`, checked again before the mint), so nothing is minted
+/// into the new engine before it takes the seed. Red first: checked only before the lock, ECHO 1 minted
+/// into the new engine with no block rendered.
+#[test]
+fn u5_a_rebuild_while_the_add_waits_for_the_slot_lock_holds_it_until_the_new_engine_takes_the_seed() {
+    let folder = Folder::new("u5-locked");
+    folder.write(&record(vec![echo_unit(1, 0.4)], Vec::new()));
+    let load = Gate::new();
+    let hook = load.hook();
+    let mut launch = Launch::running(&folder, scan_of(Vec::new()), FakeLoader::new(move |_| FakePluginConfig { on_load: Some(hook.clone()), ..Default::default() }));
+    let add = Gate::new();
+    launch.rig.after_add_gate(add.hook());
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+    launch.run_until("ECHO 1's add passed its start gate", |_| add.entered());
+    let q = plugin("player");
+    std::thread::scope(|s| {
+        let l = &launch;
+        let player = s.spawn(move || l.add_plugin(0, 50, &q, 0));
+        let until = Instant::now() + PATIENCE;
+        while !load.entered() {
+            assert!(Instant::now() < until, "the player's load never began");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // ECHO 1's add reads the device (its barrier's engine still runs) and waits for slot A's lock.
+        add.open();
+        std::thread::sleep(Duration::from_millis(200));
+        launch.engine_at(OTHER);
+        load.open();
+        let _ = player.join().expect("the player's add");
+    });
+    let until = Instant::now() + PATIENCE;
+    while launch.rig.disposition(1) == Some(Disposition::Issued { token: None }) && !launch.plates(0).contains(&1) {
+        assert!(Instant::now() < until, "the held add never answered");
+        turns_without_a_block(&launch, 1);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    turns_without_a_block(&launch, TURNS);
+    assert!(!launch.plates(0).contains(&1), "nothing minted before the new engine takes the seed: {:?}", launch.plates(0));
+    launch.render(1);
+    launch.run_until("ECHO 1 seats", |l| l.applied(0).contains(&1));
+    launch.quit();
 }
 
 // ── U6: a fault ──────────────────────────────────────────────────────────────────────────────────────
@@ -1527,6 +1573,48 @@ fn u10_control_with_no_marker_the_next_launch_loads_g_again() {
     assert_eq!(launch.rig.open(&launch.host).notice, None);
     launch.run_until("everything restored", |l| l.applied(0) == [1, 2, 3]);
     assert_eq!(loader.of(&g).len(), 1, "G loads again");
+    launch.quit();
+}
+
+/// U10: no crash marker for a load that never started. P's add, the marker naming P, is held right after
+/// its start gate (before the host call), a rebuild follows, and the app closes; the add is let go inside
+/// close's feed wait (after close read its inputs) and the host refuses it for the device, before its
+/// loader. Close cancels a plugin add whose loader has not started (`rig/restore.rs`, the start gate), so
+/// the marker goes, and the next launch restores P with its tone. Red first: close kept the add as one
+/// in flight and the marker named P, so the next launch forgot P and deleted its tone though no plugin
+/// code ever ran.
+#[test]
+fn u10_an_add_refused_before_its_load_as_the_app_closes_leaves_no_marker() {
+    let folder = Folder::new("u10-refused");
+    let p = plugin("refused");
+    folder.write(&record(vec![plugin_unit(1, &p)], Vec::new()));
+    folder.keep_tone(1, &p, b"P's tone");
+    {
+        let mut launch = Launch::running(&folder, scan_of(vec![found(&p, Some(true))]), FakeLoader::new(|_| FakePluginConfig::default()));
+        let gate = Gate::new();
+        launch.rig.after_add_gate(gate.hook());
+        assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+        launch.run_until("P's add passed its start gate", |_| gate.entered());
+        assert_eq!(folder.marker(), MarkerRead::Names(vec![1]), "the marker names P before its load");
+        launch.engine_at(OTHER);
+        let release = gate.clone();
+        *lock(&launch.host.core.feed_hook) = Some(Arc::new(move |at| {
+            if at == FeedAt::Read {
+                release.open();
+            }
+        }));
+        launch.rig.close(&launch.host);
+        assert!(!folder.marker_file(), "no marker for a load that never started: {:?}", folder.marker());
+        assert!(folder.tone_files(1), "P's tone stays");
+        assert_eq!(folder.ids(0), [1], "P stays in the record");
+        *lock(&launch.host.core.feed_hook) = None;
+        launch.quit();
+    }
+    let loader = FakeLoader::new(|_| FakePluginConfig::default());
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&p, Some(true))]), loader.clone());
+    assert_eq!(launch.rig.open(&launch.host).notice, None, "nothing forgotten");
+    launch.run_until("P restored", |l| l.applied(0) == [1]);
+    assert_eq!(loader.of(&p).iter().map(|l| l.restored()).collect::<Vec<_>>(), [Some(b"P's tone".to_vec())], "with its tone");
     launch.quit();
 }
 

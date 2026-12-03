@@ -109,16 +109,27 @@ pub(crate) fn plugin_slots(app: &tauri::AppHandle) -> Result<Arc<plugins::Slots>
 /// `device_op`, is left to the process exit, its unit still in the engine.
 pub(crate) fn shutdown(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<App>() else { return };
-    let host = state.host.clone();
     let feed = state.feed.clone();
     let plugins = state.plugins.clone();
-    let chain = mode::engine().ok().filter(|_| host.core.chain);
-    exit_bounded(&state.host, mode::SHUTDOWN_WAIT, move || {
-        exit_in_order(&host, chain.map(|app| (&*app.rig, &*app.chains)), || feed.stop(), || {
-            plugins.save_tones_on_exit();
-            plugins.unload_all();
-        });
+    let chain = mode::engine().ok().filter(|_| state.host.core.chain).map(|app| (app.rig.clone(), &*app.chains));
+    exit_app(&state.host, mode::SHUTDOWN_WAIT, chain, move || feed.stop(), move || {
+        plugins.save_tones_on_exit();
+        plugins.unload_all();
     });
+}
+
+/// [`shutdown`] past its `AppHandle`, the path its tests run: [`exit_in_order`] on the exit's worker under
+/// `bound` ([`exit_bounded`]), and nothing after it (a step that outlasted the bound may still hold
+/// `device_op`); true when the exit finished in time.
+fn exit_app<R, C>(host: &EngineHost, bound: std::time::Duration, chain: Option<(R, C)>, stop_feed: impl FnOnce() + Send + 'static, legacy: impl FnOnce() + Send + 'static) -> bool
+where
+    R: std::ops::Deref<Target = rig::Rig> + Send + 'static,
+    C: std::ops::Deref<Target = chain_cmds::Chains> + Send + 'static,
+{
+    let worker = host.clone();
+    exit_bounded(host, bound, move || {
+        exit_in_order(&worker, chain.as_ref().map(|(rig, chains)| (&**rig, &**chains)), stop_feed, legacy);
+    })
 }
 
 /// [`shutdown`] less what needs the `AppHandle`: mark `host` exiting, run `exit` on a worker of its own
