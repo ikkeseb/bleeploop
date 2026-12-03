@@ -73,6 +73,8 @@ const chain: ChainHost = {
   onEditorClosed: () => () => {},
   listParams: absent,
   setParameter: absent,
+  onParamChanged: () => () => {},
+  onParamsChanged: () => () => {},
   takeTone: absent,
   importTone: absent,
   forgetTone: absent,

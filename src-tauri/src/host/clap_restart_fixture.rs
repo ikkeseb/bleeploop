@@ -2710,6 +2710,36 @@ mod unit_owner {
         remove(&device, 51, owner).expect("released in order");
     }
 
+    /// A chain unit's editor gesture (a param value on its output events) reaches that unit's own sink,
+    /// as a slot's reaches the slot drawer: `chain:param-changed {unit}` is built from it.
+    #[test]
+    fn an_editor_gesture_on_a_chain_unit_reaches_its_own_sink() {
+        let _one = engine_slot::one_engine_test_at_a_time();
+        let device = device(48_000);
+        let _feed = FeedStandIn::start(device.host().clone());
+        let obs = Arc::new(Observed::default());
+        obs.param_count.store(1, Relaxed);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink_seen = seen.clone();
+        let unit_host = device.host().unit(0, 52, Spec::Plugin(identity()), 0, false).expect("reserve chain unit");
+        let (owner, _) = unit_owner::spawn_unit(
+            PluginFormat::Clap,
+            unit_host,
+            0,
+            Arc::new(move |e| sink_seen.lock().unwrap().push(e)),
+            None,
+            unit_runner(vec![obs.clone()], "bleeploop.restart-fixture", None),
+        )
+        .expect("unit owner answers");
+        assert!(wait_for(|| obs.processes.load(Relaxed) > 4), "the unit runs");
+        obs.emit_edit.store(true, Relaxed);
+        assert!(
+            wait_for(|| seen.lock().unwrap().contains(&engine_slot::EngineSlotEvent::ParamChanged { id: 100, value: 0.9 })),
+            "the editor value reaches the unit's drawer"
+        );
+        remove(&device, 52, owner).expect("released in order");
+    }
+
     /// A parked seat whose owner is stopped in the same turn its removal posts `Back::Dismissed`: the
     /// stop takes the ordered release (the plugin destroyed, its tone retired), never the leak.
     #[test]

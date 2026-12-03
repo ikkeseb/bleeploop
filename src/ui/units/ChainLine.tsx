@@ -1,4 +1,5 @@
-import { For, Show, createEffect, createResource, createSignal, on, onCleanup, onMount } from 'solid-js';
+import { For, Show, createEffect, createSignal, on, onCleanup, onMount } from 'solid-js';
+import { createStore } from 'solid-js/store';
 import { offersBuiltin, platform, type PluginParamDesc, type UnitParamId, type UnitState } from '../../platform';
 import {
   addUnit,
@@ -10,11 +11,11 @@ import {
   moveUnit,
   pickerPlugins,
   removeUnit,
-  setPluginParam,
   setUnitParam,
   slotChain,
   toggleEditor,
   toggleUnit,
+  unitSeated,
   unitStatus,
 } from '../state/chain';
 import { engineInputSends } from '../state/engine-store';
@@ -698,17 +699,81 @@ function UnitParams(props: { unit: () => UnitState }) {
 /** Rows a plugin's parameters preview shows at most (as the old drawer's). */
 const PLUGIN_PARAMS = 12;
 
+/**
+ * A plugin unit's parameter rows: its listing, then its own editor's events, by unit (a second copy of
+ * the same file reports on its own id and moves only its own drawer). One `setParameter` in flight per
+ * drawer, as the slot drawer's (`PluginControls.tsx` `PluginParams`, which states the rule in full): two
+ * sets at once can reach the plugin in either order, and a plugin may echo a set back, so with one in
+ * flight the echo of the last set lands last. A dragged value that waits owns its param against editor
+ * events and relists; a relist (`onParamsChanged`) keeps a value touched since it started.
+ */
 function PluginParamRows(props: { unit: number }) {
-  const [list] = createResource(
-    () => props.unit,
-    (unit) =>
-      platform.chain.listParams(unit).catch((e: unknown): PluginParamDesc[] => {
-        console.error('[chain] plugin parameters failed', e);
-        return [];
-      }),
+  const [list, setList] = createSignal<PluginParamDesc[] | undefined>(undefined);
+  const [values, setValues] = createStore<Record<number, number>>({});
+  const touched = new Map<number, number>();
+  const waiting = new Map<number, number>();
+  let touchTick = 0;
+  let listing = 0;
+  let sending = false;
+  let alive = true;
+  onCleanup(() => (alive = false));
+
+  async function refresh() {
+    const since = touchTick;
+    const mine = ++listing;
+    const held = new Set(waiting.keys());
+    const ps = await platform.chain.listParams(props.unit).catch((e: unknown): PluginParamDesc[] => {
+      console.error('[chain] plugin parameters failed', e);
+      return [];
+    });
+    if (!alive || mine !== listing) return;
+    const init: Record<number, number> = {};
+    const newer = new Map([...touched].filter(([id, token]) => token > since || held.has(id)));
+    touched.clear();
+    for (const p of ps) {
+      const token = newer.get(p.id);
+      if (token === undefined) init[p.id] = p.value;
+      else touched.set(p.id, token);
+    }
+    setValues(init);
+    setList(ps);
+  }
+  onMount(() => void refresh());
+  onCleanup(
+    platform.chain.onParamsChanged((unit) => {
+      if (unit === props.unit) void refresh();
+    }),
   );
+  onCleanup(
+    platform.chain.onParamChanged((e) => {
+      if (e.unit !== props.unit || waiting.has(e.id)) return;
+      touched.set(e.id, ++touchTick);
+      setValues(e.id, e.value);
+    }),
+  );
+
+  function onSlider(id: number, value: number) {
+    touched.set(id, ++touchTick);
+    setValues(id, value);
+    waiting.set(id, value);
+    if (!sending) void sendWaiting();
+  }
+  async function sendWaiting() {
+    sending = true;
+    try {
+      // A Map's iteration also visits entries set during it: a value dragged meanwhile goes in this loop.
+      for (const [id, value] of waiting) {
+        waiting.delete(id);
+        if (!alive || !unitSeated(props.unit)) return;
+        await platform.chain.setParameter(props.unit, id, value).catch((err: unknown) => console.error('[chain] plugin parameter refused', err));
+      }
+    } finally {
+      sending = false;
+    }
+  }
+
   return (
-    <Show when={(list() ?? []).length > 0} fallback={<p class="unit-params__none">{list.loading ? 'Reading parameters…' : 'This plugin lists no parameters. Its editor has them.'}</p>}>
+    <Show when={(list() ?? []).length > 0} fallback={<p class="unit-params__none">{list() === undefined ? 'Reading parameters…' : 'This plugin lists no parameters. Its editor has them.'}</p>}>
       <div class="fxp-mod__params">
         <For each={(list() ?? []).slice(0, PLUGIN_PARAMS)}>
           {(p) => (
@@ -722,9 +787,9 @@ function PluginParamRows(props: { unit: number }) {
                 min={p.minValue}
                 max={p.maxValue}
                 step={(p.maxValue - p.minValue) / 200}
-                value={p.value}
+                value={values[p.id] ?? p.value}
                 aria-label={p.name}
-                onInput={(e) => setPluginParam(props.unit, p.id, Number(e.currentTarget.value))}
+                onInput={(e) => onSlider(p.id, Number(e.currentTarget.value))}
               />
             </label>
           )}

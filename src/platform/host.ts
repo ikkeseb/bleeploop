@@ -379,7 +379,7 @@ export interface EngineHost {
 export interface ChainCaps {
   /** `openEditor`, `closeEditor`, `onEditorClosed`: a plugin plate's editor button and menu item. */
   readonly editor: boolean;
-  /** `listParams`, `setParameter`: a plugin plate's parameter drawer. */
+  /** `listParams`, `setParameter`, `onParamChanged`, `onParamsChanged`: a plugin plate's parameter drawer. */
   readonly params: boolean;
   /** `takeTone`, `importTone`, `forgetTone`, `reload`: a plugin's tone across sessions and reloads. */
   readonly tones: boolean;
@@ -441,6 +441,13 @@ export interface ChainHost {
   onEditorClosed(cb: (unit: UnitId) => void): () => void;
   listParams(unit: UnitId): Promise<PluginParamDesc[]>;
   setParameter(unit: UnitId, paramId: number, value: number): Promise<void>;
+  /** A unit's own editor moved one of its parameters (`chain:param-changed {unit, id, value}`): the id and
+   * range `listParams` gives. Each unit reports on its own; a listener keeps to the unit it draws. Returns
+   * the unsubscribe. */
+  onParamChanged(cb: (e: { unit: UnitId; id: number; value: number }) => void): () => void;
+  /** A unit changed its parameters wholesale (a preset in its own editor, `chain:params-changed {unit}`):
+   * the values held for it are stale; re-run `listParams(unit)`. Returns the unsubscribe. */
+  onParamsChanged(cb: (unit: UnitId) => void): () => void;
   takeTone(unit: UnitId): Promise<Uint8Array | null>;
   /** Park a session's tone, identity-checked as today; `matches`: the units it may go to (unit contract §8). */
   importTone(slot: PluginSlot, bytes: Uint8Array, plugin: PluginRef, unit?: UnitId): Promise<{ token: number | null; name: string; matches: UnitId[] }>;

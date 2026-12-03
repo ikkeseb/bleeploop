@@ -456,7 +456,7 @@ const JACK_CHAIN_CAPS: ChainCaps = {
 const chainCaps = jackHost ? JACK_CHAIN_CAPS : FULL_CHAIN_CAPS;
 
 const noChainEditor = { openEditor: noChain, closeEditor: noChain, onEditorClosed: () => () => {} };
-const noChainParams = { listParams: noChain, setParameter: noChain };
+const noChainParams = { listParams: noChain, setParameter: noChain, onParamChanged: () => () => {}, onParamsChanged: () => () => {} };
 const noChainTones = { reload: noChain, takeTone: noChain, importTone: noChain, forgetTone: noChain };
 
 /** The chain per slot over Tauri IPC (unit contract §2); a call `chainCaps` leaves out answers `noChain`. */
@@ -522,6 +522,12 @@ const tauriChainHost: ChainHost = chainNative
       },
       async setParameter(unit, paramId, value) {
         await invoke('chain_set_param', { unit, paramId, value, frontendEpoch: requireEpoch() });
+      },
+      onParamChanged(cb) {
+        return subscribe<{ unit: UnitId; id: number; value: number }>('chain:param-changed', cb);
+      },
+      onParamsChanged(cb) {
+        return subscribe<{ unit: UnitId }>('chain:params-changed', ({ unit }) => cb(unit));
       },
       async takeTone(unit) {
         const bytes = await invoke<ArrayBuffer>('chain_tone_take', { unit, frontendEpoch: requireEpoch() });

@@ -876,6 +876,9 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
         }
     };
 
+    // Linux titles a unit's editor window with its plugin's name, as a slot's (`engine_slot::serve`).
+    #[cfg(target_os = "linux")]
+    super::super::editor_window::set_editor_title(&name);
     publish_param_ids(&param_ids, &plugin.params().unwrap_or_default());
     let _ = shared_name.set(name.clone());
     let info = unit.info();

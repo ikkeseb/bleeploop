@@ -1036,6 +1036,9 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
       guard();
       seatedPlugin(unit);
     },
+    // The canned plugins list no params and have no editor to move one: nothing to report.
+    onParamChanged: () => () => {},
+    onParamsChanged: () => () => {},
     async takeTone(unit) {
       fake.calls.push(['takeTone', unit]);
       guard();

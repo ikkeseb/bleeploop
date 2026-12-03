@@ -322,12 +322,6 @@ export async function toggleEditor(unit: UnitId): Promise<void> {
   }
 }
 
-/** A plugin unit's parameter through its owner, while it is seated. */
-export function setPluginParam(unit: UnitId, paramId: number, value: number): void {
-  if (!unitSeated(unit)) return;
-  platform.chain.setParameter(unit, paramId, value).catch((err: unknown) => console.error('[chain] plugin parameter refused', err));
-}
-
 /**
  * The plugins `+` offers: the boot scan where the host has one (`caps.pickerScan`), else (or while it is
  * empty, as on the browser fake) a scan when the picker opens; only the formats the host takes, and only

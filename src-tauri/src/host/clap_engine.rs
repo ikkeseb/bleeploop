@@ -58,8 +58,9 @@ pub(super) struct ClapUnit {
     edited: Arc<AtomicBool>,
 }
 
-// CLAP reports editor changes from process(). Keep only a bounded batch for the drawer's owner.
-// A gesture end (or a chain unit without a drawer) still dirties the tone.
+// CLAP reports editor changes from process(). Keep only a bounded batch for the drawer's owner
+// (a slot's or a chain unit's: each owner reports through its own sink). A gesture end still
+// dirties the tone.
 const EDIT_CAP: usize = 32;
 const MAX_EDITS_PER_TURN: usize = 8;
 const OVERFLOW_INTERVAL: Duration = Duration::from_millis(250);
@@ -575,7 +576,7 @@ pub(super) fn run(
     id: &str,
     open: impl FnOnce() -> Result<PluginEntry, String>,
 ) -> Result<(), String> {
-    serve(ctx, |setup| load(id, open, setup, true))
+    serve(ctx, |setup| load(id, open, setup))
 }
 
 /// The chain-unit CLAP owner (`unit_owner::serve_unit`): clack's main thread for one chain unit.
@@ -585,7 +586,7 @@ pub(super) fn run_unit(
     id: &str,
     open: impl FnOnce() -> Result<PluginEntry, String>,
 ) -> Result<(), String> {
-    serve_unit(ctx, |setup| load(id, open, setup, false))
+    serve_unit(ctx, |setup| load(id, open, setup))
 }
 
 /// Instantiate the plugin, restore the stored tone, activate it and build its unit.
@@ -593,7 +594,6 @@ fn load(
     id: &str,
     open: impl FnOnce() -> Result<PluginEntry, String>,
     Setup { slot, params, editor_parent, faults, tone, .. }: Setup<'_>,
-    slot_drawer: bool,
 ) -> Result<Loaded<Clap>, String> {
     let editor_closed = Arc::new(EditorClosed::default());
     let hosted_hwnd = Arc::new(AtomicIsize::new(0));
@@ -618,14 +618,11 @@ fn load(
     let _ = take_params_rescan(&mut instance);
     instance.access_handler_mut(|m| m.state_dirty = false);
     let (stopped, terms) = activate(&mut instance, slot.rate().unwrap_or(0), slot.max_block())?;
-    let (edits, feedback) = if slot_drawer {
-        let (edits, feedback) = ParamEdits::pair();
-        (edits, Some(feedback))
-    } else {
-        (ParamEdits::default(), None)
-    };
+    // Editor gestures reach the owner's drawer, a slot's or a chain unit's (`turn` sends them on the
+    // owner's sink; a chain unit's maps to `chain:param-changed {unit}`).
+    let (edits, feedback) = ParamEdits::pair();
     let unit = ClapUnit::new(stopped, &terms, params, faults, tone.edited(), edits);
-    let plugin = Clap { instance, entry, feedback, editor: EditorSlot::Closed, editor_closed, hosted_hwnd, editor_parent };
+    let plugin = Clap { instance, entry, feedback: Some(feedback), editor: EditorSlot::Closed, editor_closed, hosted_hwnd, editor_parent };
     Ok(Loaded { plugin, unit, name, rate: terms.rate, tone: restored.report() })
 }
 
