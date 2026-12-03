@@ -101,9 +101,6 @@ export interface ChainFake {
   /** Probe seam: while set, a `setParameter` waits for it before its value applies and its call settles, as
    * a set the plugin has not taken yet. */
   holdParam: Promise<void> | null;
-  /** Probe seam: while set, a `setParameter` settles once the host accepted it (as native answers once the
-   * set is on the unit's ring) and its value applies once it resolves (the block that applies it). */
-  holdParamApply: Promise<void> | null;
   /** Probe seam: the plugin reports a wholesale change (`onParamsChanged`, a preset load), a microtask later. */
   paramsChanged(unit: UnitId): void;
   /** Probe seam: while set, a take holds the alignment, as a scripted recording lane does; cleared (and
@@ -550,9 +547,6 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
   const editorClosed = new Set<(unit: UnitId) => void>();
   /** The params a probe gave each plugin unit (`ChainFake.params`), and who hears a wholesale change. */
   const pluginParams = new Map<UnitId, PluginParamDesc[]>();
-  /** The sets accepted and not yet applied (`holdParamApply`), by unit: the newest per param, with its count. */
-  const queuedSets = new Map<UnitId, Map<number, { value: number; n: number }>>();
-  let setCount = 0;
   const paramsChangedCbs = new Set<(unit: UnitId) => void>();
   /** A unit's editor window closed (its own close, its unit withdrawn or removed): told a microtask later. */
   function windowClosed(unit: UnitId): void {
@@ -1046,14 +1040,7 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
       fake.calls.push(['listParams', unit]);
       guard();
       seatedPlugin(unit);
-      // The native listing contract (`UnitOwner::list_params`, `src-tauri/src/host/unit_owner.rs`): a set
-      // accepted and not yet applied lists its value, clamped to its range; once applied, the plugin's own.
-      const listed = structuredClone(pluginParams.get(unit) ?? []);
-      for (const p of listed) {
-        const queued = queuedSets.get(unit)?.get(p.id);
-        if (queued) p.value = Math.min(p.maxValue, Math.max(p.minValue, queued.value));
-      }
-      return listed;
+      return structuredClone(pluginParams.get(unit) ?? []);
     },
     async setParameter(unit, paramId, value) {
       fake.calls.push(['setParameter', unit, paramId, value]);
@@ -1061,19 +1048,8 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
       seatedPlugin(unit);
       const hold = fake.holdParam;
       if (hold) await hold;
-      const apply = () => {
-        const p = pluginParams.get(unit)?.find((q) => q.id === paramId);
-        if (p) p.value = value;
-      };
-      const block = fake.holdParamApply;
-      if (!block) return apply();
-      const n = ++setCount;
-      const queued = queuedSets.get(unit) ?? new Map<number, { value: number; n: number }>();
-      queuedSets.set(unit, queued.set(paramId, { value, n }));
-      void block.then(() => {
-        apply();
-        if (queued.get(paramId)?.n === n) queued.delete(paramId);
-      });
+      const p = pluginParams.get(unit)?.find((q) => q.id === paramId);
+      if (p) p.value = value;
     },
     // The canned plugins have no editor to move a param, and echo no set (as a CLAP plugin need not).
     onParamChanged: () => () => {},
@@ -1319,7 +1295,6 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
     failures: new Map(),
     params: pluginParams,
     holdParam: null,
-    holdParamApply: null,
     paramsChanged(unit) {
       queueMicrotask(() => paramsChangedCbs.forEach((cb) => cb(unit)));
     },
