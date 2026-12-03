@@ -5,7 +5,7 @@ import { engineDevice } from '../../src/ui/state/engine-store';
 import { slotLevel } from '../../src/ui/state/instrument';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const row = () => window.__lf.chainRow()[0].units;
+const row = (slot = 0) => window.__lf.chainRow()[slot].units;
 const label = (text) => document.querySelector(`[aria-label="${text}"]`);
 const plates = () => [...document.querySelectorAll('.slot--a .unit')];
 const log = (message) => console.log('[chain-probe]', message);
@@ -102,19 +102,29 @@ function seen(lf, extra = {}) {
   const live = label('Live input for slot A');
   return {
     units: row().map((u) => ({ id: u.id, kind: u.kind, state: u.state, source: u.source ?? null, params: u.params ?? null, plugin: u.plugin ? u.name : null })),
+    unitsB: row(1).map((u) => ({ id: u.id, kind: u.kind, state: u.state, source: u.source ?? null })),
     plates: plates().map((el) => [el.dataset.kind, Number(el.dataset.unit)]),
     held: [...lf.midi.heldNotes()], liveShown: !!live, live: live?.getAttribute('aria-pressed') === 'true', active: lf.activeSlot(),
     rate: engineDevice()?.sampleRate, lane: lane(), level: slotLevel(0), ...extra,
   };
 }
-/** A plugin or built-in from slot A's `+` menu; the id of the unit it seated that was not there before. */
-async function addNew(name) {
-  const before = new Set(row().map((u) => u.id));
-  document.querySelector('.slot--a .unit-add').click();
+/** Slot `slot`'s line shown, by the fold's own press if the row folded it (it chooses no slot): its `+` bay. */
+async function show(slot) {
+  const card = document.querySelector(`.slot--${'ab'[slot]}`);
+  card?.querySelector('.slot__fold')?.click();
+  return soft(`slot ${'AB'[slot]}'s + bay`, () => card?.querySelector('.unit-add'), 3000);
+}
+/** A plugin or built-in from slot `slot`'s `+` menu (its line shown first if the row folded it, by the fold's
+ * own press, which chooses no slot); the id of the unit it seated that was not there before. */
+async function addNew(name, slot = 0) {
+  const before = new Set(row(slot).map((u) => u.id));
+  const bay = await show(slot);
+  if (!bay) return null;
+  bay.click();
   const item = await soft(`the ${name} menu item`, () => [...document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent.trim() === name));
   if (!item) return null;
   item.click();
-  return (await soft(`${name} seated`, () => row().find((u) => u.state === 'seated' && !before.has(u.id)), 15000))?.id ?? null;
+  return (await soft(`${name} seated`, () => row(slot).find((u) => u.state === 'seated' && !before.has(u.id)), 15000))?.id ?? null;
 }
 /** The PC key A (C4) as `Keyboard.tsx` hears it, held until the feed's held set lists a note. */
 async function keyDown(lf) {
@@ -128,11 +138,11 @@ async function keyUp(lf) {
   await soft('the key released on the feed', () => lf.midi.heldNotes().size === 0);
 }
 /** A held note: down, the phase's capture, up; then `tail` ms for a release to ring out. */
-async function note(lf, phase, tail = 1500) {
+async function note(lf, phase, tail = 1500, extra = {}) {
   await keyDown(lf);
   const gains = {};
   for (const u of row()) if (u.kind === 'plugin' && u.state === 'seated') gains[u.id] = (await lf.platform.chain.listParams(u.id)).find((p) => p.id === 7)?.value;
-  await request(phase, { seen: seen(lf, { gains }) });
+  await request(phase, { seen: seen(lf, { gains, ...extra }) });
   await keyUp(lf);
   await sleep(tail);
 }
@@ -221,14 +231,21 @@ async function sources(lf) {
   await sleep(1500);
   await note(lf, 'tone-44k', 200);
   // `LF_CHAIN_REOPEN_KEYS=N`: N rate changes (48 ↔ 44.1 kHz), each a key at once after the reopen and one
-  // 1.5 s later; the runner prints each capture's level (`REOPEN-KEY`), and checks nothing.
-  for (let i = 0; i < (window.__chainReopenKeys ?? 0); i++) {
+  // 1.5 s later; the runner prints each capture's level (`REOPEN-KEY`), and checks nothing. An odd N ends at
+  // 48 kHz: one more reopen brings the graph back to the 44.1 kHz the phases after expect.
+  const reopens = window.__chainReopenKeys ?? 0;
+  for (let i = 0; i < reopens + (reopens % 2); i++) {
     const to = i % 2 ? 44100 : 48000;
     await lf.platform.engine.close();
     await request('diag-rate', { to });
     const t0 = performance.now();
     await lf.platform.engine.open({ backend: 'Jack', input: null, output: null, inputChannels: [0, 1], buffer: 512, sampleRate: to });
     const t1 = performance.now();
+    if (i === reopens) {
+      await soft(`the feed at ${to} Hz`, () => engineDevice()?.sampleRate === to);
+      await sleep(1500); // the settle phase 9 waits (a key at once is lost, above)
+      break;
+    }
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', code: 'KeyA', bubbles: true }));
     await soft('held', () => lf.midi.heldNotes().size > 0);
     await request('diag-at-once', { i, to, openMs: Math.round(t1 - t0), heldAfter: Math.round(performance.now() - t1), feedRate: engineDevice()?.sampleRate });
@@ -238,6 +255,20 @@ async function sources(lf) {
     await request('diag-late', { i, to });
     await keyUp(lf);
   }
+
+  // 9b: the keys follow the player's add. Slot A (still [tone, gain]) is the keys slot; a SYNTH from slot B's
+  // `+` menu, slot B never clicked (the `+` and its menu stop their clicks short of the slot card's own
+  // choice), makes slot B the keys slot; the key then plays B's note, not A's tone.
+  const activeBefore = lf.activeSlot();
+  const synthB = await addNew('Lead', 1);
+  await soft("the SYNTH seated at slot B's head", () => row(1)[0]?.id === synthB && row(1)[0]?.state === 'seated');
+  await soft('the keys slot B', () => lf.activeSlot() === 1, 3000);
+  await note(lf, 'keys-follow', 1500, { activeBefore });
+  if (synthB !== null) {
+    await lf.platform.chain.remove(synthB);
+    await soft("slot B's SYNTH gone", () => !row(1).some((u) => u.id === synthB));
+  }
+  await show(0);
 
   // 10: the tone removed, the input heard again.
   await remove(tone);
@@ -272,7 +303,8 @@ async function sources(lf) {
   await soft('lane 1 playing its take', () => lane() === 'play', 10000);
   await keyUp(lf);
   await sleep(1500);
-  await request('loop-replay', { seen: seen(lf, { bars: lf.looper.fixedLengthBars(), loopFrames: lf.looper.masterLengthFrames() }) });
+  await request('loop-replay', { seen: seen(lf, { bars: lf.looper.fixedLengthBars(), loopFrames: lf.looper.masterLengthFrames(),
+    laneFrames: lf.looper.trackInfo(0).lengthFrames, bpm: lf.clock.bpm(), beats: lf.clock.meter().beats }) });
   label('Stop all tracks')?.click();
   await soft('lane 1 stopped', () => lane() === 'stop', 5000);
   await sleep(1500);

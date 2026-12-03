@@ -5,6 +5,8 @@
 // pulse (`chain-signal.c`), the master at 0.5, LF Test Gain and LF Test Tone at their default GAIN 0.5.
 // A source-headed slot plays onto the bus, through the master limiter and its makeup (`LIMITER_MAKEUP`);
 // an input-fed slot's live monitor bypasses the limiter (`lf-engine` `engine.rs`), so the pulse does not.
+// Also the runners' shared pieces: `swings` (a SYNTH note told from a DC source) and `endGroups` (teardown).
+import { setTimeout as sleep } from 'node:timers/promises';
 
 /** The phases in order: `n` is the plan's phase number (7b: the pick invalidation), `rate` the capture's
  * (null: no capture). */
@@ -21,6 +23,7 @@ export const PHASES = [
   { name: 'tone-released', n: 8, rate: 48000 },
   { name: 'change-rate', n: 9, rate: null },
   { name: 'tone-44k', n: 9, rate: 44100 },
+  { name: 'keys-follow', n: '9b', rate: 44100 },
   { name: 'input-back', n: 10, rate: 44100 },
   { name: 'take-live', n: 11, rate: 44100 },
   { name: 'loop-replay', n: 11, rate: 44100 },
@@ -29,11 +32,11 @@ export const PHASES = [
 
 /**
  * Each negative control (the fault is the page's: it skips one gesture) and the phases it must fail.
- * The plan names 4, 6, 7, 8 for `--no-key`; 7b, 9 and 11 hold a key too, so they fail with it.
+ * The plan names 4, 6, 7, 8 for `--no-key`; 7b, 9, 9b and 11 hold a key too, so they fail with it.
  * `--no-pick` skips phase 6's pick; 7 fails with it (Organ's level does not scale the Lead that still
  * sounds) and 7b (it is compared with phase 6's capture, then a Lead).
  */
-export const CONTROLS = { '--no-key': ['4', '6', '7', '7b', '8', '9', '11'], '--no-pick': ['6', '7', '7b'], '--no-level': ['7'] };
+export const CONTROLS = { '--no-key': ['4', '6', '7', '7b', '8', '9', '9b', '11'], '--no-pick': ['6', '7', '7b'], '--no-level': ['7'] };
 
 const MASTER = 0.5, PULSE = 0.1, GAIN = 0.5, TONE = 0.1 * 0.5;
 /**
@@ -51,6 +54,59 @@ const SILENT = 1e-4;
 const SOUNDING = 1e-3;
 /** Above this spectral similarity two captures are one instrument (`spectrum`, tuned on this rig). */
 export const SAME_INSTRUMENT = 0.9;
+/** The tempo and meter the page sets (`lf.clock.setBpm(120)`, 4/4): one bar is 2 s. */
+const BPM = 120, BEATS = 4;
+
+/**
+ * Whether a channel holds a SYNTH note rather than a DC source (LF Test Tone) or one under the note: it swings
+ * both ways past 1e-3 and its mean is under 0.4 of its RMS. Measured on this rig: Lead 0.000, Organ 0.184 (its
+ * voice is lopsided, max 0.040 against min -0.026), LF Test Tone alone 0.99, its 0.0133 under a Lead note at
+ * RMS 0.02 0.55. The input pulse is one-signed too.
+ */
+export function swings(s) {
+  let min = Infinity, max = -Infinity, sum = 0;
+  for (const v of s) {
+    min = Math.min(min, v);
+    max = Math.max(max, v);
+    sum += v;
+  }
+  const mean = sum / s.length, r = rms(s);
+  return { ok: min < -1e-3 && max > 1e-3 && Math.abs(mean) < 0.4 * r, detail: `min ${min.toFixed(5)} max ${max.toFixed(5)} mean ${mean.toFixed(6)} RMS ${r.toFixed(5)}` };
+}
+
+/**
+ * End each detached child's process group (the runners spawn every child as its own group): SIGTERM, then
+ * SIGKILL to a group still there after `bound` ms, and a check that each is gone (`kill(-group, 0)`
+ * answers ESRCH). Returns the groups still there, each logged.
+ */
+export async function endGroups(children, bound = 3000) {
+  const groups = children.splice(0).reverse().map((c) => c.pid).filter(Boolean);
+  const alive = (group) => {
+    try {
+      process.kill(-group, 0);
+      return true;
+    } catch (error) {
+      return error.code !== 'ESRCH';
+    }
+  };
+  const wait = async (ms) => {
+    for (const end = Date.now() + ms; groups.some(alive) && Date.now() < end;) await sleep(50);
+  };
+  for (const group of groups) try { process.kill(-group, 'SIGTERM'); } catch {}
+  await wait(bound);
+  for (const group of groups.filter(alive)) {
+    console.log(`Process group ${group} still there ${bound} ms after SIGTERM: SIGKILL`);
+    try { process.kill(-group, 'SIGKILL'); } catch {}
+  }
+  await wait(2000);
+  const left = groups.filter(alive);
+  for (const group of left) console.log(`TEARDOWN: process group ${group} still there after SIGKILL`);
+  return left;
+}
+/** The exit's last word for a path that never reached `endGroups`: SIGKILL to every group still listed. */
+export function killGroups(children) {
+  for (const child of children.splice(0)) try { process.kill(-child.pid, 'SIGKILL'); } catch {}
+}
 
 function channels(pcm, rate) {
   if (pcm.length !== rate * 2 * 4) throw new Error(`expected one second of stereo float32 at ${rate} Hz, got ${pcm.length} bytes`);
@@ -246,21 +302,43 @@ export function check(phase, pcm, seen, memo, record) {
         JSON.stringify(ids) === JSON.stringify([memo.tone, memo.gain]) && sameRow() && seated() && seen?.rate === 44100, `${JSON.stringify(seen?.units)} at ${seen?.rate}`);
       held('the key held on the feed');
       return dc(TONE * GAIN * MASTER * LIMITER_MAKEUP, 'the held key gives the same level at 44.1 kHz');
+    case 'keys-follow': {
+      // The player's add of a source to slot B, with slot A the keys slot and no slot chosen by hand, makes
+      // B the keys slot (src/ui/state/chain.ts `keysFollowSources`); A still holds LF Test Tone, whose DC
+      // under the note, or alone, fails `swings`, so the sound is B's.
+      const b = seen?.unitsB ?? [];
+      record(tag("the SYNTH added from slot B's + heads slot B; slot A keeps [tone, gain]"),
+        b.length === 1 && b[0].kind === 'synth' && b[0].state === 'seated' && b[0].source === true && JSON.stringify(ids) === JSON.stringify([memo.tone, memo.gain]),
+        `A ${JSON.stringify(ids)}, B ${JSON.stringify(b)}`);
+      record(tag('the keys follow the add: slot A before it, slot B after, no slot chosen by hand'), seen?.activeBefore === 0 && seen?.active === 1,
+        `keys slot ${seen?.activeBefore} before the add, ${seen?.active} after`);
+      held('the key held on the feed');
+      const r = sounding("the key sounds slot B's SYNTH on both channels");
+      const w = s.map(swings);
+      record(tag("it is the SYNTH's note, not slot A's tone: it swings both ways, no tone's DC under it"), r.every((v) => v > SOUNDING) && w.every((x) => x.ok),
+        w.map((x, ch) => `ch ${ch + 1} ${x.detail}`).join(', '));
+      return;
+    }
     case 'input-back':
       record(tag('the tone removed: [gain]'), JSON.stringify(ids) === JSON.stringify([memo.gain]) && sameRow() && seated(), JSON.stringify(seen?.units));
       record(tag('GO LIVE shown again and still on'), seen?.liveShown === true && seen?.live === true, `shown ${seen?.liveShown}, on ${seen?.live}${seen?.relive ? ', the probe pressed it again' : ''}`);
       return pulse(PULSE * GAIN * MASTER, 'the pulse is heard again at the gain');
     case 'take-live':
-      record(tag('a SYNTH re-added heads [synth, gain]; lane 1 records'),
-        JSON.stringify(kinds) === JSON.stringify([['synth', null], ['plugin', 'LF Test Gain']]) && ids[1] === memo.gain && sameRow() && seated() && seen?.lane === 'rec',
-        `${JSON.stringify(seen?.units)}, lane ${seen?.lane}`);
+      record(tag('a SYNTH re-added heads [synth, gain]; lane 1 records; the keys followed the add back to slot A'),
+        JSON.stringify(kinds) === JSON.stringify([['synth', null], ['plugin', 'LF Test Gain']]) && ids[1] === memo.gain && sameRow() && seated() && seen?.lane === 'rec' &&
+        seen?.active === 0, `${JSON.stringify(seen?.units)}, lane ${seen?.lane}, keys slot ${seen?.active}`);
       held('the key held on the feed');
       memo.liveRms = sounding('the held note sounds live while lane 1 records');
       memo.live = s.map((c) => spectrum(c, rate));
       return;
     case 'loop-replay': {
-      record(tag('lane 1 plays its one-bar take; no key held'), seen?.lane === 'play' && seen?.bars === 1 && seen?.held?.length === 0,
-        `lane ${seen?.lane}, ${seen?.bars} bar(s), loop ${seen?.loopFrames} frames, held ${JSON.stringify(seen?.held)}`);
+      // The take's length as the feed holds it, lane 1's and the master loop's, against one bar at the tempo.
+      const bar = Math.round((60 / BPM) * BEATS * rate);
+      record(tag('lane 1 plays its take; no key held'), seen?.lane === 'play' && seen?.held?.length === 0,
+        `lane ${seen?.lane}, held ${JSON.stringify(seen?.held)}`);
+      record(tag(`the take is one bar on the feed: lane 1 and the loop ${bar} frames (${BPM} BPM, ${BEATS}/4, ${rate} Hz)`),
+        seen?.bpm === BPM && seen?.beats === BEATS && seen?.laneFrames === bar && seen?.loopFrames === bar,
+        `lane 1 ${seen?.laneFrames} frames, loop ${seen?.loopFrames} frames, FIXED ${seen?.bars} bar(s), ${seen?.bpm} BPM, ${seen?.beats} beats`);
       const r = sounding('the replay sounds with no key held');
       const ratio = r.map((v, ch) => v / (memo.liveRms?.[ch] ?? NaN));
       const sim = s.map((c, ch) => (memo.live ? similarity(spectrum(c, rate), memo.live[ch]) : NaN));

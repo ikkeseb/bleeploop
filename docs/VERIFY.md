@@ -201,15 +201,22 @@ reads exact. Every check is recorded and the run goes on (about 40 s), both chan
   up); released, 0.
 - 9: 48 → 44.1 kHz and a reopen: the ids and order return, and the key gives the same DC after a 1.5 s
   wait (`src-tauri/OPEN-THREADS.md`, a key right after a rate-change reopen).
+- 9b: the keys follow the player's add. Slot A ([tone, gain]) holds the keys; a SYNTH (Lead) from slot B's
+  `+` menu, slot B never chosen by hand, makes B the keys slot (`src/ui/state/chain.ts`
+  `keysFollowSources`), and the key plays B's note: it swings both ways with no DC under it (mean
+  0.000005 against RMS 0.0397; slot A's tone would read mean = RMS, `swings`). It then goes.
 - 10: the tone removed: [gain], GO LIVE back and still on, the pulse 0.025.
-- 11: Lead added again; a one-bar FIXED take of a held note replays with no key held at the live level
-  and timbre (ratio 1.0078, similarity 0.9998), and the stopped lane is silent. The note fills the bar,
+- 11: Lead added again to slot A takes the keys back; a FIXED take of a held note is one bar on the feed
+  (lane 1 and the loop 88200 frames at 120 BPM, 4/4, 44.1 kHz) and replays with no key held at the live
+  level and timbre (ratio 1.0080, similarity 0.9998), and the stopped lane is silent. The note fills the bar,
   so this does not place it inside the bar.
 
 `CONTROL` skips one gesture and prints `CONTROL HELD` only when exactly its phases fail: `--no-key` (no
-key held: 4, 6, 7, 7b, 8, 9, 11), `--no-pick` (no Organ pick: 6, 7, 7b), `--no-level` (no level change:
-7). `LF_CHAIN_REOPEN_KEYS=N` adds N rate-change reopens, each with a
-key at once and one 1.5 s later, and prints each capture's level (`REOPEN-KEY` lines), checking nothing.
+key held: 4, 6, 7, 7b, 8, 9, 9b, 11), `--no-pick` (no Organ pick: 6, 7, 7b), `--no-level` (no level
+change: 7). `LF_CHAIN_REOPEN_KEYS=N` adds N rate-change reopens after phase 9, each with a key at once and
+one 1.5 s later, and prints each capture's level (`REOPEN-KEY` lines), checking nothing; an odd N reopens
+once more, so the phases after it find the graph at 44.1 kHz. At the end every process group the probe
+started gets SIGTERM, then SIGKILL after 3 s, and must be gone (exit 3 if one is not).
 
 ### Two copies of one plugin on private JACK
 
@@ -245,7 +252,7 @@ Each must fail its copy's value, level, archive tone and post-import value, leve
 node verify/linux-app/rig-restart.mjs src-tauri/target/debug/app "$fixtures" [CONTROL]
 ```
 
-The same rig and fixtures, twelve launches on one private profile. The page
+The same rig and fixtures, thirteen launches on one private profile. The page
 (`verify/linux-app/rig-restart-page.mjs`) asks the runner for each step and reports what it sees;
 the runner keeps the disk side (the rig record and its crash marker, `lf_rig::DEV_FILES`, and
 `tones/` in the profile's `com.bleeploop.app.chain-test` folder), the sound at the sink and the app's own exit status (the
@@ -282,12 +289,18 @@ and each copy's tone are heard.
 9. The knob at `fail`: G's plate shows its failed load, Q and ECHO restore, and the record and the
    tones lose G.
 10. Source heads: slot A emptied, then LF Test Tone (T, GAIN 1.5 through its drawer) and a fresh gain
-    (G3, 0.5); slot B gets a SYNTH (S) on Organ, its level 0.5 from its popover. Slot A chosen, a key: DC
-    0.048052 (0.1 × 1.5 × 0.5 × fader 1.2 × master 0.5 × 1.0678); slot B chosen, a key: S sounds. After
-    the exit the record holds both chains, the pick and the level, and T's tone decodes to 1.5.
-11. The restart: both chains back under their ids, T at GAIN 1.5 from its own tone, S on Organ at 0.5;
-    slot A's key gives the same DC, slot B's plays S as in launch 10 (RMS ratio 1 ± 5 %, the same
-    spectrum).
+    (G3, 0.5); slot B gets a SYNTH (S) on Organ, its level 0.5 from its popover. The keys follow the
+    player's add (`src/ui/state/chain.ts` `keysFollowSources`), so slot B holds them: the first key, no
+    slot chosen, plays S, a note that swings both ways with no DC under it (Organ's mean is 0.18 of its
+    RMS, T's DC 0.99; `swings`). Slot A chosen by its card, a key: DC 0.048052 exact (0.1 × 1.5 × 0.5 ×
+    fader 1.2 × master 0.5 × 1.0678). After the exit the record holds both chains, the pick and the
+    level, and T's tone decodes to 1.5.
+11. The restart: both chains back under their ids, T at GAIN 1.5 from its own tone, S on Organ at 0.5.
+    The restore adds slot A first: T takes the keys (nothing chosen yet), and S, restored after, leaves
+    them with A, whose T sounds; so the first key, no slot chosen, gives T's exact DC. Slot B chosen by
+    its card plays S as in launch 10 (a note, RMS ratio 1 ± 5 %, the same spectrum). Then T goes.
+12. The restart with slot A [G3], no source: S, restored in slot B, takes the keys, and the first key,
+    no slot chosen, plays S as in launch 10.
 
 `CONTROL` is one negative control: the launches before its scenario run as usual (they must pass),
 its scenario runs with the fault and the run stops there, printing `CONTROL HELD` only when every
@@ -299,7 +312,9 @@ G2's tones swapped: their gains and the sound), `--keep-file` (Q's bundle stays:
 its sound), `--drop-marker` (the marker deleted before launch 7: the app aborts again),
 `--no-fault` (no knob in launch 9: the failed plate and the lost record entry),
 `--drop-sources-record` (the record deleted before launch 11: both chains, T's GAIN, S's pick and level,
-and both keys' sound).
+and both keys' sound; it holds only once launch 11 took its first snapshot and measured each, none
+"not reached"). At the end every process group the runner started gets SIGTERM, then SIGKILL after 3 s,
+and must be gone (a failed check if one is not).
 
 ## Linux plugin hosting
 

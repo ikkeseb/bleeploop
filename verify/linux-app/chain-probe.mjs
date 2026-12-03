@@ -3,11 +3,13 @@
 // APP is a Tauri debug binary built with build.devUrl http://127.0.0.1:14937 (docs/VERIFY.md).
 // Private PipeWire source and sink, Xvfb, D-Bus session and profile. Measures the real sink monitor;
 // the two insert orders differ in repeat phase (built-ins) or pulse level (external effects).
-// `--sources`: SYNTH and LF Test Tone at slot A's head, played from the PC keyboard, and a looper take of
-// a held SYNTH note (`chain-sources.mjs` holds its phases, checks and the negative controls CONTROL).
+// `--sources`: SYNTH and LF Test Tone at slot A's head, played from the PC keyboard, the keys following a
+// SYNTH the player adds to slot B, and a one-bar looper take of a held SYNTH note (`chain-sources.mjs`
+// holds its phases, checks and the negative controls CONTROL).
 // With `LF_CHAIN_REOPEN_KEYS=N` it also plays a key at once after each of N rate-change reopens
 // (`REOPEN-KEY` lines: the level each capture heard; no check).
-// The profile, runtime and Vite cache are deleted at the end; the raw captures (`<phase>.f32`) stay.
+// Every process group it started is ended (SIGTERM, then SIGKILL) and confirmed gone; then the profile,
+// runtime and Vite cache are deleted; the raw captures (`<phase>.f32`) stay.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -70,12 +72,7 @@ function start(cmd, args) {
   children.push(child);
   return child;
 }
-function stop() {
-  for (const child of children.splice(0).reverse()) {
-    try { process.kill(-child.pid, 'SIGTERM'); } catch {}
-  }
-}
-process.on('exit', stop);
+process.on('exit', () => sources.killGroups(children));
 process.on('SIGTERM', () => process.exit(143));
 process.on('SIGINT', () => process.exit(130));
 
@@ -324,16 +321,16 @@ try {
       for (const c of checks.filter((c) => !c.ok)) console.log(`  FAIL ${c.name}`);
       process.exitCode = 1;
     } else {
-      console.log('PASS: SYNTH (Lead, Organ, its level) and LF Test Tone at slot A\'s head from the PC keyboard, at 48 and 44.1 kHz, the input back after, and a looper take of a held SYNTH note replaying.');
+      console.log('PASS: SYNTH (Lead, Organ, its level) and LF Test Tone at slot A\'s head from the PC keyboard, at 48 and 44.1 kHz, the keys following a SYNTH added to slot B, the input back after, and a one-bar looper take of a held SYNTH note replaying.');
     }
   } else if (fixtures) console.log('PASS: CLAP and VST3, both orders, restored at 44100 Hz and removed; both JACK channels matched.');
   else console.log('PASS: Ring → Echo, dragged Echo → Ring and bypass matched on both JACK monitor channels.');
 } finally {
   clearTimeout(timer);
-  stop();
+  // SIGTERM, SIGKILL after 3 s, and each process group confirmed gone before the profile goes.
+  if ((await sources.endGroups(children)).length) process.exitCode = 3;
   await server?.close();
-  // Keep only the raw captures; the processes are gone, so the profile can go.
-  await sleep(500);
+  // Keep only the raw captures.
   for (const name of ['home', 'runtime', 'vite', 'chain-signal']) {
     await rm(join(dir, name), { recursive: true, force: true, maxRetries: 3 }).catch((e) => console.log(`Could not remove ${name}: ${e.message}`));
   }
