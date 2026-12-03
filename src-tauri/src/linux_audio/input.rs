@@ -77,10 +77,22 @@ impl Input {
         self.queue.drain(&mut |command| host.send(command));
     }
 
+    /// A DEV chain add or removal may have changed a slot's seated SYNTH: the router forgets the picks
+    /// it kept for `slot` and `unit`, so the next is sent (`chain_cmds::forget_picks`, through
+    /// `mode::MidiHost`, as native MIDI's router forgets them on Windows).
+    #[cfg(debug_assertions)]
+    pub(super) fn forget_picks(&mut self, slot: Option<u8>, unit: lf_engine::UnitId) {
+        self.router.forget_picks(slot, unit);
+    }
+
+    /// One batch into the queue, whole; a refused attack (DEV: or synth pick) is undone in the router,
+    /// as the Windows MIDI host's `admit` does.
     fn admit(&mut self, host: &EngineHost, out: &[Out], running: bool) -> Option<&'static str> {
         self.drain(host);
         if let Err(reason) = self.queue.admit(out, running) {
             self.router.attack_refused(out);
+            #[cfg(debug_assertions)]
+            self.router.pick_refused(out);
             return Some(match reason {
                 Refused::NoDevice => "noDevice",
                 Refused::Full => "full",
@@ -116,6 +128,7 @@ impl Input {
                             c,
                             Command::SetUnitBypass(..)
                                 | Command::SetUnitParam(_, lf_engine::UnitParam::Send(_), _)
+                                | Command::SetUnitParam(_, lf_engine::UnitParam::Gain(_), _)
                                 | Command::Action(lf_engine::Action::ToggleUnit(_))
                                 | Command::ActionOn(_, lf_engine::Action::ToggleUnit(_))
                         ) || c
@@ -127,7 +140,7 @@ impl Input {
                     return Err("plug-in chains are unavailable on JACK".into())
                 }
                 #[cfg(debug_assertions)]
-                InputItem::Input(InputEvent::PickSynth { .. }) => {
+                InputItem::Input(InputEvent::PickSynth { .. }) if !host.core.chain => {
                     return Err("plug-in chains are unavailable on JACK".into())
                 }
                 _ => {}
@@ -187,7 +200,9 @@ impl Input {
                             out.push(Out::new(Command::AllNotesOff));
                         }
                         #[cfg(debug_assertions)]
-                        InputEvent::PickSynth { .. } => unreachable!(),
+                        InputEvent::PickSynth { slot, unit, instrument } => {
+                            self.router.pick(slot, unit, instrument, &mut out)
+                        }
                     }
                     self.admit(host, &out, running)
                 }

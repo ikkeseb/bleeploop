@@ -308,6 +308,23 @@ function activateSlot(i: 0 | 1): void {
   applyActiveRouting();
 }
 
+/** Chain mode (`chain.ts`): the player added a unit to slot `i`'s chain, a choice of what the slot plays as a
+ * legacy pick is (`selectPlugin`), so a restore landing later takes no keys. */
+export function chooseChainUnit(i: 0 | 1): void {
+  chosenSource[i] = true;
+}
+
+/**
+ * Chain mode (`chain.ts`): a source newly applied at the head of slot `i`'s chain makes it the keys slot, as an
+ * instrument plugin's load does on the legacy page (`doSelectPlugin`): the player's own add always, a restored
+ * one (the native rig restore, a unit the page did not add) only while the player has chosen nothing this
+ * launch (`restorePlugin`'s rule).
+ */
+export function claimKeysForSource(i: 0 | 1, playersAdd: boolean): void {
+  if (playersAdd) setActiveSlot(i);
+  else if (nothingChosen()) activateSlot(i);
+}
+
 /**
  * Assign built-in instrument `id` to slot `slotIndex` and make that slot the active (MIDI/keys) slot —
  * picking a source is picking what you play. If the slot was in plugin mode, the plugin is unloaded and

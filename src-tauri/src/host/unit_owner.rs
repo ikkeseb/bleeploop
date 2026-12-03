@@ -1554,7 +1554,7 @@ pub(crate) mod test_support {
     use std::sync::{Arc, Mutex};
 
     use lf_engine::grid::Frame;
-    use lf_engine::{SlotEvent, UnitCx, UnitInfo, UnitKind, UnitParam, UnitProcessor};
+    use lf_engine::{SlotEvent, SlotEventKind, UnitCx, UnitInfo, UnitKind, UnitParam, UnitProcessor};
 
     use super::{serve_unit, spawn_owner, spawn_thread, Answer, EventSink, LoadFail, LoadGate, Loaded, OwnedPlugin, PluginFormat, Reported, Setup, Terms, ToneBinding, UnitCtx, UnitHost, UnitOwner};
     use crate::engine_io::SlotHost;
@@ -1590,6 +1590,10 @@ pub(crate) mod test_support {
         /// Set by a test: the plugin asks for a restart at the owner's next look (`take_restart`), once
         /// per set, as a plugin's own request does.
         pub(crate) restart: Option<Arc<AtomicBool>>,
+        /// When set, the unit plays as a note source: while at least one key is held (from its slot's
+        /// events) it writes this level on both channels, else silence (velocity ignored). `None`: it
+        /// passes its input through.
+        pub(crate) note_level: Option<f32>,
     }
 
     impl Default for FakePluginConfig {
@@ -1611,6 +1615,7 @@ pub(crate) mod test_support {
                 adopt_tone: false,
                 fail_load: None,
                 restart: None,
+                note_level: None,
             }
         }
     }
@@ -1618,6 +1623,20 @@ pub(crate) mod test_support {
     pub(crate) struct FakePluginUnit {
         source: bool,
         latency: Frame,
+        note_level: Option<f32>,
+        /// The keys held, one bit each (no allocation on the audio path).
+        held: u128,
+    }
+
+    impl FakePluginUnit {
+        fn hear(&mut self, kind: SlotEventKind) {
+            match kind {
+                SlotEventKind::NoteOn { key, .. } if key < 128 => self.held |= 1 << key,
+                SlotEventKind::NoteOff { key } if key < 128 => self.held &= !(1 << key),
+                SlotEventKind::AllNotesOff => self.held = 0,
+                _ => {}
+            }
+        }
     }
 
     impl UnitProcessor for FakePluginUnit {
@@ -1625,9 +1644,25 @@ pub(crate) mod test_support {
             UnitInfo { kind: UnitKind::Plugin, source: self.source, latency: self.latency }
         }
 
-        fn process(&mut self, _cx: &UnitCx, input: [&[f32]; 2], _events: &[SlotEvent], out: [&mut [f32]; 2]) {
-            for (o, i) in out.into_iter().zip(input) {
-                o.copy_from_slice(i);
+        fn process(&mut self, _cx: &UnitCx, input: [&[f32]; 2], events: &[SlotEvent], out: [&mut [f32]; 2]) {
+            let Some(level) = self.note_level else {
+                for (o, i) in out.into_iter().zip(input) {
+                    o.copy_from_slice(i);
+                }
+                return;
+            };
+            let [l, r] = out;
+            let mut next = 0;
+            for (frame, (l, r)) in l.iter_mut().zip(r.iter_mut()).enumerate() {
+                while let Some(event) = events.get(next).filter(|e| e.offset as usize <= frame) {
+                    self.hear(event.kind);
+                    next += 1;
+                }
+                let v = if self.held != 0 { level } else { 0.0 };
+                (*l, *r) = (v, v);
+            }
+            for event in &events[next..] {
+                self.hear(event.kind);
             }
         }
 
@@ -1763,7 +1798,7 @@ pub(crate) mod test_support {
                     return Err(why.clone());
                 }
                 let rate = setup.slot.rate().unwrap_or(0);
-                let unit = Box::new(FakePluginUnit { source: cfg.source, latency: cfg.latency });
+                let unit = Box::new(FakePluginUnit { source: cfg.source, latency: cfg.latency, note_level: cfg.note_level, held: 0 });
                 let name = cfg.name.clone();
                 Ok(Loaded { plugin: FakeOwnedPlugin { cfg }, unit, name, rate, tone: None })
             });

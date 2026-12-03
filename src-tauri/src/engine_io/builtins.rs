@@ -1,6 +1,6 @@
 //! Builds ECHO, REVERB, RING MOD, OTT and SYNTH from `lf_engine::units` at the engine's rate.
 //! Windows uses the factory through `Chains::new` (`chain_cmds.rs`); the JACK test host builds
-//! ECHO and RING MOD on its command thread. All construction happens off the callback (invariant 4).
+//! ECHO, RING MOD and SYNTH on its command thread. All construction happens off the callback (invariant 4).
 //!
 //! **Params apply as the engine applies a `SetUnitParam`** (`docs/unit-contract.md` § 2): in their
 //! order, each through the unit's own `set_param`, so a value is clamped (ECHO's level sent as 2 reads

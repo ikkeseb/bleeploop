@@ -13,10 +13,11 @@
 //! plan's scenarios: U1 (the seed with no engine), U2 (the device and the barrier across generations),
 //! U3 (an ordinary restart), U4 (the exit's order, its bound, and its wait for what the engine owes a
 //! full event ring at a JACK period), U5 (a rebuild or a same-rate reopen during the
-//! restore, and a rebuild after it), U6 (a fault during and after the restore), U7 (the JACK guard),
-//! U8 (a plugin missing from the scan), U9 (a plugin that fails its load), U10 (a restore a crash
-//! interrupted), U11 (one owner per data folder), U12 (the legacy upgrade's native half). U5 also holds
-//! an add sent before a rebuild until the new engine took the seed.
+//! restore, and a rebuild after it), U6 (a fault during and after the restore), U7 (what the JACK chain
+//! seats and holds), U8 (a plugin missing from the scan), U9 (a plugin that fails its load), U10 (a
+//! restore a crash interrupted), U11 (one owner per data folder), U12 (the legacy upgrade's native half),
+//! U13 (a SYNTH and an instrument plugin restored at their slots' heads, playing). U5 also holds an add
+//! sent before a rebuild until the new engine took the seed.
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
@@ -24,7 +25,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{Acquire, 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use lf_engine::{Command, Engine, InputSendParam, ProcessContext, TimedCommand, UnitKind, UnitParam, SLOT_COUNT};
+use lf_engine::{Command, Engine, InputSendParam, Instrument, NoteTarget, ProcessContext, TimedCommand, UnitKind, UnitParam, SLOT_COUNT};
 use lf_rig::marker::MarkerRead;
 use lf_rig::{AddFail, AddOk, AddState, Disposition, Place, PlateState, PlateView, PluginRecord, PluginRefView, RigRecord, RigStatus, SlotRecord, UnitBody, UnitId, UnitRecord, Version1, IMPORT_STALE, SAVE_QUIET, SETTLE};
 
@@ -35,7 +36,7 @@ use super::plugins::EngineSlot;
 use super::rig::host::{AppHost, Loader};
 use super::rig::{files, RestoreHost, Rig, RigModel, SeedTaken};
 use super::rig_host::{JackRestore, Scan};
-use super::unit_host::{UnitHost, SOURCE_REFUSED};
+use super::unit_host::UnitHost;
 use super::{exit_app, exit_in_order, lock, App, Core, DeviceEvent, EngineHost, FeedAt};
 use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneIdentity, ToneKey, ToneStore};
@@ -412,8 +413,14 @@ impl Launch {
 
     /// Render `blocks` silent blocks on the idle engine: it takes its command ring.
     pub(super) fn render(&mut self, blocks: usize) {
+        self.render_peak(blocks);
+    }
+
+    /// [`Launch::render`], answering the loudest sample of the master's two channels over the blocks.
+    fn render_peak(&mut self, blocks: usize) -> f32 {
         let silent = [0.0f32; BLOCK];
         let (mut l, mut r) = ([0.0; BLOCK], [0.0; BLOCK]);
+        let mut peak = 0.0f32;
         for _ in 0..blocks {
             {
                 let mut run = lock(&self.host.core.run);
@@ -421,8 +428,25 @@ impl Launch {
                 let cx = ProcessContext { frame: self.frame, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
                 engine.process_inputs(&cx, [[&silent, &silent], [&silent, &silent]], &mut l, &mut r);
             }
+            peak = l.iter().chain(&r).fold(peak, |p, x| p.max(x.abs()));
             self.frame += BLOCK as i64;
         }
+        peak
+    }
+
+    /// Slot `slot` becomes the note target: the peak over `blocks` with no note, then over as many with a
+    /// key held; the key is released after, and its tail rung out.
+    fn silent_then_note(&mut self, slot: u8, blocks: usize) -> (f32, f32) {
+        self.send(Command::SelectInstrument(NoteTarget::Slot(slot)));
+        let quiet = self.render_peak(blocks);
+        self.send(Command::NoteOn(60, 0.9));
+        let heard = self.render_peak(blocks);
+        self.send(Command::AllNotesOff);
+        let deadline = Instant::now() + PATIENCE;
+        while self.render_peak(8) > 1e-6 {
+            assert!(Instant::now() < deadline, "slot {slot}'s note never rang out");
+        }
+        (quiet, heard)
     }
 
     /// The rig's clock: the real one, run ahead by [`Launch::later`].
@@ -1458,7 +1482,7 @@ fn u6_a_close_with_no_engine_keeps_every_unit() {
     launch.quit();
 }
 
-// ── U7: the JACK guard ───────────────────────────────────────────────────────────────────────────────
+// ── U7: what the JACK chain seats ────────────────────────────────────────────────────────────────────
 
 /// U7's plugins: an instrument the scan tags so, an audio effect, an "effect" that activates with no
 /// audio input (a source), and a VST2 effect.
@@ -1486,106 +1510,105 @@ impl U7 {
 
     fn launch(&self, folder: &Folder) -> (Launch, Arc<FakeLoader>) {
         let scan = scan_of(vec![found(&self.instrument, Some(false)), found(&self.effect, Some(true)), found(&self.source, Some(true)), found(&self.vst2, Some(true))]);
-        let source = self.source.clone();
-        let loader = FakeLoader::new(move |p| FakePluginConfig { source: *p == source, ..Default::default() });
+        let sources = [self.instrument.clone(), self.source.clone()];
+        let loader = FakeLoader::new(move |p| FakePluginConfig { source: sources.contains(p), ..Default::default() });
         (Launch::running(folder, scan, loader.clone()), loader)
     }
 }
 
-/// U7: the restore seats only what the player's add may on JACK. Of a record with a SYNTH head, a REVERB,
-/// a VST2 plugin and an instrument-tagged CLAP beside an ECHO and an effect, only the ECHO and the effect
-/// are added (the rest held: refused before any build or load, or not in the scan); the effect that
-/// comes up a source is loaded and refused at its submit, and held (`AddFail::Seat`), its tone kept and
-/// its load gone from the marker. The close writes all seven at their places; the next launch tries the
-/// source again and holds it again. What the page sees of it: a failed plate reading the refusal, which
-/// stays (a restore add's refusal keeps its plate, as on Windows; the player's add's refusal removes
-/// it, `UnitHost::failed`), and whose removal by the player drops the unit from the record.
+/// U7: the restore seats what the player's add may on JACK. Of a record with a SYNTH head, an ECHO, a
+/// REVERB and a VST2 plugin in slot A, and an instrument head, an effect and an "effect" that comes up a
+/// source in slot B: the SYNTH, the ECHO, the instrument and the effect apply; the REVERB and the VST2
+/// are held at their places (refused before any build or load), kept in the record. The source behind
+/// the instrument head is loaded and yields to that head, as on Windows (`AddFail::SourceTaken`, D9: a
+/// restore never replaces a slot's source): its plate reads the failure, and the record drops it. The
+/// next launch restores the same, the held units held again, and loads nothing the record dropped.
 #[test]
-fn u7_the_restore_seats_only_what_the_jack_chain_seats_and_holds_the_rest_at_its_place() {
+fn u7_the_restore_seats_what_the_jack_chain_seats_and_holds_reverb_and_the_vst2_at_their_places() {
     let folder = Folder::new("u7");
     let u7 = U7::new();
     folder.write(&u7.record());
-    folder.keep_tone(7, &u7.source, b"the source's tone");
     for launch_no in 0..2 {
         let (mut launch, loader) = u7.launch(&folder);
         assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+        let yielded = |l: &Launch| l.plate(7).is_some_and(|p| p.failed_add);
         launch.run_until("the restore ends", |l| {
-            l.applied(0) == [2] && l.applied(1) == [6] && l.plate(7).is_some_and(|p| p.failed_add) && !folder.marker_file()
+            l.applied(0) == [1, 2] && l.applied(1) == [5, 6] && (launch_no == 1 || yielded(l)) && !folder.marker_file()
         });
         for _ in 0..TURNS {
             launch.step();
         }
         let loaded: Vec<String> = lock(&loader.loads).iter().map(|l| l.plugin.clone()).collect();
-        assert_eq!(loaded, [u7.effect.id.clone(), u7.source.id.clone()], "launch {launch_no}: only the two effects load");
-        assert_eq!(launch.plates(0), [2], "launch {launch_no}: nothing else built in slot A");
-        assert_eq!(launch.plates(1), [6, 7], "launch {launch_no}: the source's failed plate stays");
-        let source = lock(&launch.host.core.state).model.find_plate(7).map(|(_, p)| (p.state, p.error.clone()));
-        assert_eq!(source, Some((super::chain::PlateState::Failed, Some(SOURCE_REFUSED.to_string()))), "launch {launch_no}: it reads the refusal");
+        let mut plugins = vec![u7.instrument.id.clone(), u7.effect.id.clone()];
+        if launch_no == 0 {
+            plugins.push(u7.source.id.clone());
+        }
+        assert_eq!(loaded, plugins, "launch {launch_no}: the CLAPs in the record load, the VST2 never");
+        assert_eq!(launch.plates(0), [1, 2], "launch {launch_no}: nothing else built in slot A");
+        for id in [1, 5] {
+            assert!(launch.plate(id).is_some_and(|p| p.source), "launch {launch_no}: unit {id} heads its slot a source");
+        }
+        if launch_no == 0 {
+            assert_eq!(launch.plates(1), [5, 6, 7], "launch {launch_no}: the yielded source's failed plate stays");
+            let source = lock(&launch.host.core.state).model.find_plate(7).map(|(_, p)| (p.state, p.error.clone()));
+            assert!(
+                source.as_ref().is_some_and(|(state, why)| *state == super::chain::PlateState::Failed && why.as_deref().is_some_and(|w| w.contains("never replaces"))),
+                "launch {launch_no}: it reads why it yielded: {source:?}"
+            );
+        } else {
+            assert_eq!(launch.plates(1), [5, 6], "launch {launch_no}: the dropped source is not tried again");
+        }
         assert_eq!(folder.ids(0), [1, 2, 3, 4], "launch {launch_no}: slot A held at its places");
-        assert_eq!(folder.ids(1), [5, 6, 7], "launch {launch_no}: slot B held at its places");
-        assert!(folder.tone_files(7), "launch {launch_no}: the source's tone is kept");
+        assert_eq!(folder.ids(1), [5, 6], "launch {launch_no}: slot B without the yielded source");
         launch.quit();
-        assert_eq!((folder.ids(0), folder.ids(1)), (vec![1, 2, 3, 4], vec![5, 6, 7]), "launch {launch_no}: the close writes all seven");
+        assert_eq!((folder.ids(0), folder.ids(1)), (vec![1, 2, 3, 4], vec![5, 6]), "launch {launch_no}: the close writes them");
         assert!(!folder.marker_file());
     }
-    let (mut launch, _) = u7.launch(&folder);
-    launch.rig.open(&launch.host);
-    launch.run_until("the source's plate is back", |l| l.plate(7).is_some_and(|p| p.failed_add) && !folder.marker_file());
-    launch.chains.remove(&launch.host, (&launch.doc, launch.epoch), 7).expect("the player removes the failed plate");
-    launch.run_until("its removal drops it from the record", |_| folder.ids(1) == [5, 6]);
-    launch.quit();
-    assert_eq!(folder.ids(1), [5, 6]);
 }
 
-/// U7's typed refusal on this base: the restore host answers an effect that comes up a source with
-/// `AddFail::Seat` (held: kept in the record with its tone), not `AddFail::Plugin` (forgotten: the
-/// record drops it and its tone files go).
+/// U7's typed answer through the restore host on this base: the instrument seats its slot's head, and an
+/// effect that comes up a source behind it answers `AddFail::SourceTaken` (the record drops it, D9), the
+/// shared host's answer passed on as it is.
 #[test]
-fn u7_a_source_refused_at_its_submit_answers_seat_through_the_restore_host() {
-    let folder = Folder::new("u7-seat");
+fn u7_a_source_behind_the_restored_instrument_answers_source_taken_through_the_restore_host() {
+    let folder = Folder::new("u7-taken");
     let u7 = U7::new();
     let (launch, _) = u7.launch(&folder);
-    let added = launch.restore.add(1, 7, &plugin_unit(7, &u7.source), &Place::End);
-    match added {
-        Err(AddFail::Seat { why, .. }) => assert_eq!(why, SOURCE_REFUSED),
-        other => panic!("the source's add answered {other:?}, not a seat refusal"),
+    let head = launch.restore.add(1, 5, &plugin_unit(5, &u7.instrument), &Place::End);
+    assert!(matches!(head, Ok(AddOk { state: AddState::Seated, .. })), "the instrument seats: {head:?}");
+    match launch.restore.add(1, 7, &plugin_unit(7, &u7.source), &Place::End) {
+        Err(AddFail::SourceTaken { .. }) => {}
+        other => panic!("the source behind the instrument answered {other:?}, not SourceTaken"),
     }
     launch.quit();
 }
 
-/// U7's control: the shared host the JACK restore host wraps, unwrapped, builds what the wrapper
-/// refuses before any build: it seats the REVERB, and mints an attempt for the SYNTH (whose answer is
-/// then the engine host's: a source on a host that seats none).
+/// U7's control: the shared host the JACK restore host wraps, unwrapped, builds what the wrapper refuses
+/// before any build. The wrapper refuses REVERB and OTT before the mint and passes the SYNTH (it seats);
+/// the unwrapped host seats the REVERB.
 #[test]
 fn u7_control_the_unwrapped_host_adds_what_the_wrapper_refuses() {
     let folder = Folder::new("u7-control");
     let u7 = U7::new();
     let (launch, _) = u7.launch(&folder);
-    let guarded = |id: UnitId, kind: UnitKind| launch.restore.add(0, id, &builtin(id, kind), &Place::End);
-    for (id, kind) in [(1, UnitKind::Synth), (3, UnitKind::Reverb)] {
-        assert!(matches!(guarded(id, kind), Err(AddFail::Host { token: None, .. })), "the wrapper refuses {kind:?} before the mint");
+    let guarded = |slot: usize, id: UnitId, kind: UnitKind| launch.restore.add(slot, id, &builtin(id, kind), &Place::End);
+    for (id, kind) in [(3, UnitKind::Reverb), (8, UnitKind::Ott)] {
+        assert!(matches!(guarded(0, id, kind), Err(AddFail::Host { token: None, .. })), "the wrapper refuses {kind:?} before the mint");
     }
     assert!(launch.plates(0).is_empty());
+    let synth = guarded(1, 1, UnitKind::Synth);
+    assert!(matches!(synth, Ok(AddOk { state: AddState::Seated, .. })), "the wrapper passes the SYNTH: {synth:?}");
     let shared = launch.unwrapped();
     let reverb = shared.add(0, 3, &builtin(3, UnitKind::Reverb), &Place::End);
     assert!(matches!(reverb, Ok(AddOk { state: AddState::Seated, .. })), "the REVERB seats: {reverb:?}");
-    let synth = shared.add(0, 1, &builtin(1, UnitKind::Synth), &Place::End);
-    let minted = match &synth {
-        Ok(AddOk { .. }) => true,
-        Err(AddFail::Host { token, .. }) => token.is_some(),
-        Err(AddFail::Seat { .. } | AddFail::Plugin { .. } | AddFail::Unresolved { .. } | AddFail::SourceTaken { .. }) => true,
-    };
-    assert!(minted, "the SYNTH's add got past the mint: {synth:?}");
     launch.quit();
 }
 
-/// U7 with the source's plate shown while it loads, as a real plugin's load lets the rig see it: the
-/// refusal at its submit keeps that plate, failed, so the restore holds the unit (`AddFail::Seat`) and
-/// the record keeps it at its place with its tone. A refusal that took the plate away would read, to
-/// the restore, as the player's removal of a plate it saw (`lf_rig::Plan::fate`: seen, gone and no
-/// plate under its id), and the record would drop the unit.
+/// U7 with an "effect" that comes up a source, behind a restored effect, its plate shown while it loads
+/// as a real plugin's load lets the rig see it: it seats at the head, as a source does on Windows, and
+/// the record writes it there, its tone kept.
 #[test]
-fn u7_a_source_whose_plate_the_restore_saw_while_it_loaded_stays_in_the_record() {
+fn u7_a_restored_effect_that_comes_up_a_source_heads_its_slot_and_the_record_writes_it_there() {
     let folder = Folder::new("u7-seen");
     let u7 = U7::new();
     folder.write(&record(Vec::new(), vec![plugin_unit(6, &u7.effect), plugin_unit(7, &u7.source)]));
@@ -1610,49 +1633,44 @@ fn u7_a_source_whose_plate_the_restore_saw_while_it_loaded_stays_in_the_record()
         launch.step();
     }
     go.store(true, SeqCst);
-    launch.run_until("the source's add answers and the restore ends", |l| {
-        let answered = lock(&l.host.core.state).model.find_plate(7).is_none_or(|(_, p)| p.state == super::chain::PlateState::Failed);
-        answered && !folder.marker_file()
-    });
+    launch.run_until("the source applies at the head and the restore ends", |l| l.applied(1) == [7, 6] && !folder.marker_file());
+    launch.later(SAVE_QUIET + Duration::from_millis(100));
     for _ in 0..TURNS {
         launch.step();
     }
-    assert_eq!(folder.ids(1), [6, 7], "the record keeps the source at its place");
-    let source = lock(&launch.host.core.state).model.find_plate(7).map(|(_, p)| (p.state, p.error.clone()));
-    assert_eq!(source, Some((super::chain::PlateState::Failed, Some(SOURCE_REFUSED.to_string()))), "its failed plate reads the refusal");
+    assert!(launch.plate(7).is_some_and(|p| p.source), "it reads a source");
+    assert_eq!(folder.ids(1), [7, 6], "the record writes it at the head");
     launch.quit();
-    assert_eq!(folder.ids(1), [6, 7], "the close writes it");
+    assert_eq!(folder.ids(1), [7, 6], "the close writes it");
     assert!(folder.tone_files(7), "and keeps its tone");
 }
 
 /// Why the page would hide GO LIVE in slot `slot` (`src/ui/state/chain.ts`, `chainTakesInput`): the
 /// first plate that counts as applied (seated, leaving, reloading, or failed and parked) reads a source,
-/// as the feed's snapshot carries it. Also any plate of unit `id` that reads a source at all.
-fn go_live_hidden(launch: &Launch, slot: usize, id: UnitId) -> Option<String> {
+/// as the feed's snapshot carries it.
+fn go_live_hidden(launch: &Launch, slot: usize) -> Option<String> {
     use super::chain::PlateState as Wire;
     let chains = lock(&launch.host.core.state).model.snapshot().chains;
     let units = &chains[slot].units;
     let applied = |u: &&super::chain::UnitState| {
         matches!(u.state, Wire::Seated | Wire::Leaving) || u.reloading || (u.state == Wire::Failed && u.parked)
     };
-    if let Some(head) = units.iter().find(applied).filter(|u| u.source) {
-        return Some(format!("the applied head {} reads a source: {:?}", head.id, units));
-    }
-    units.iter().find(|u| u.id == id && u.source).map(|u| format!("unit {id} reads a source: {u:?}"))
+    units.iter().find(applied).filter(|u| u.source).map(|head| format!("the applied head {} reads a source: {:?}", head.id, units))
 }
 
-/// U7 for a restored effect whose plugin asks for a restart and re-activates as a source (the JACK
-/// profile seats none): it is held like the restore's refused source. Its plate stays at the head,
-/// failed and parked, reading the refusal; the record keeps it at its place and its own tone stays
-/// (`unit-<id>.tone`, never retired into the slot's file), through the close. No feed pass ever reads
-/// it as a source, not even between its re-activation and its submit (held here on the slot's port
-/// lock, as a full port would hold it), so the page never hides GO LIVE for it.
+/// U7 for a restored effect behind an ECHO whose plugin asks for a restart and re-activates as a source:
+/// a source only heads a chain, so the host answers the engine's `Placement` at its reseat, as on
+/// Windows, and it is held. Its plate stays behind the ECHO, failed and parked, reading the refusal; the
+/// record keeps it at its place and its own tone stays (`unit-<id>.tone`, never retired into the slot's
+/// file), through the close. The applied head stays the ECHO in every feed pass, even between its
+/// re-activation and its submit (held here on the slot's port lock, as a full port would hold it), so the
+/// page never hides GO LIVE.
 #[test]
-fn u7_a_restored_effect_whose_restart_reactivates_it_as_a_source_is_held_and_never_hides_go_live() {
+fn u7_a_restored_effect_whose_restart_reactivates_it_as_a_source_behind_an_echo_is_held_and_never_hides_go_live() {
     const TONE_6: &[u8] = b"unit 6's own tone";
     let folder = Folder::new("u7-restart");
     let fx = plugin("turns");
-    folder.write(&record(vec![plugin_unit(6, &fx), echo_unit(8, 0.4)], Vec::new()));
+    folder.write(&record(vec![echo_unit(8, 0.4), plugin_unit(6, &fx)], Vec::new()));
     folder.keep_tone(6, &fx, TONE_6);
     let unit_tone = || std::fs::read(folder.0.join("tones").join(ToneIdentity::unit_file_name(6))).ok();
     let saved = unit_tone();
@@ -1667,14 +1685,14 @@ fn u7_a_restored_effect_whose_restart_reactivates_it_as_a_source_is_held_and_nev
     });
     let mut launch = Launch::running(&folder, scan_of(vec![found(&fx, Some(true))]), loader.clone());
     assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
-    launch.run_until("the restore seats both", |l| l.applied(0) == [6, 8] && lock(&l.host.core.state).model.find_plate(8).is_some_and(|(_, p)| p.seated_in_engine));
+    launch.run_until("the restore seats both", |l| l.applied(0) == [8, 6] && lock(&l.host.core.state).model.find_plate(6).is_some_and(|(_, p)| p.seated_in_engine));
     launch.later(SETTLE + Duration::from_millis(100));
     launch.run_until("the restore ends", |_| !folder.marker_file());
     let restored: Vec<_> = loader.of(&fx).iter().map(|l| (l.unit, l.restored())).collect();
     assert_eq!(restored, [(Some(6), Some(TONE_6.to_vec()))], "the effect loads under its own unit's tone");
 
     let sample = |l: &Launch, when: &str| {
-        if let Some(why) = go_live_hidden(l, 0, 6) {
+        if let Some(why) = go_live_hidden(l, 0) {
             panic!("{when}: {why}");
         }
     };
@@ -1699,9 +1717,10 @@ fn u7_a_restored_effect_whose_restart_reactivates_it_as_a_source_is_held_and_nev
         sample(&launch, "between its re-activation and its submit");
     }
     let plate = |l: &Launch| lock(&l.host.core.state).model.find_plate(6).map(|(_, p)| (p.state, p.parked, p.error.clone()));
-    let held_plate = Some((super::chain::PlateState::Failed, true, Some(SOURCE_REFUSED.to_string())));
+    let placement = |why: &Option<String>| why.as_deref().is_some_and(|w| w.contains("(Placement)"));
+    let held = |l: &Launch| plate(l).is_some_and(|(state, parked, why)| state == super::chain::PlateState::Failed && parked && placement(&why));
     let deadline = Instant::now() + PATIENCE;
-    while plate(&launch) != held_plate {
+    while !held(&launch) {
         launch.step();
         sample(&launch, "while its submit is answered");
         assert!(Instant::now() < deadline, "the unit is never held: {:?}", plate(&launch));
@@ -1712,10 +1731,10 @@ fn u7_a_restored_effect_whose_restart_reactivates_it_as_a_source_is_held_and_nev
         launch.step();
         sample(&launch, "while it is held");
     }
-    assert_eq!(plate(&launch), held_plate, "its plate stays held at its place");
-    assert_eq!(launch.plates(0), [6, 8]);
-    assert!(lock(&launch.host.core.state).model.find_plate(8).is_some_and(|(_, p)| p.seated_in_engine), "the ECHO behind it stays seated");
-    assert_eq!(folder.ids(0), [6, 8], "the record keeps it at its place");
+    assert!(held(&launch), "its plate stays held at its place: {:?}", plate(&launch));
+    assert_eq!(launch.plates(0), [8, 6]);
+    assert!(lock(&launch.host.core.state).model.find_plate(8).is_some_and(|(_, p)| p.seated_in_engine), "the ECHO ahead of it stays seated");
+    assert_eq!(folder.ids(0), [8, 6], "the record keeps it at its place");
     assert_eq!(unit_tone(), saved, "its own tone stays, not retired");
 
     // A rebuild takes its withdrawn seat: the plate stays at its place, failed and reading the refusal
@@ -1728,15 +1747,15 @@ fn u7_a_restored_effect_whose_restart_reactivates_it_as_a_source_is_held_and_nev
         launch.step();
         sample(&launch, "after the rebuild");
     }
-    let after = plate(&launch).map(|(state, _, why)| (state, why));
-    assert_eq!(after, held_plate.clone().map(|(state, _, why)| (state, why)), "still held after the rebuild");
-    assert_eq!(launch.plates(0), [6, 8]);
+    let after = plate(&launch);
+    assert!(after.as_ref().is_some_and(|(state, _, why)| *state == super::chain::PlateState::Failed && placement(why)), "still held after the rebuild: {after:?}");
+    assert_eq!(launch.plates(0), [8, 6]);
     let seats: Vec<UnitId> = lock(&launch.host.core.run).idle.as_ref().map(|e| e.chain(0).map(|s| s.unit).collect()).unwrap_or_default();
     assert_eq!(seats, [8], "the new engine seats only the ECHO");
-    assert_eq!(folder.ids(0), [6, 8], "the record still keeps it");
+    assert_eq!(folder.ids(0), [8, 6], "the record still keeps it");
     assert_eq!(unit_tone(), saved, "and its tone");
     launch.quit();
-    assert_eq!(folder.ids(0), [6, 8], "the close writes it");
+    assert_eq!(folder.ids(0), [8, 6], "the close writes it");
     assert_eq!(unit_tone(), saved, "and keeps its tone for the next launch");
 
     // The next launch brings it back under its own tone. Held again by its restart, its plate's removal
@@ -1746,13 +1765,13 @@ fn u7_a_restored_effect_whose_restart_reactivates_it_as_a_source_is_held_and_nev
     let loader = FakeLoader::new(move |_| FakePluginConfig { source_after_reactivate: Some(true), restart: Some(asks.clone()), ..Default::default() });
     let mut launch = Launch::running(&folder, scan_of(vec![found(&fx, Some(true))]), loader.clone());
     assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
-    launch.run_until("the restore seats both again", |l| l.applied(0) == [6, 8] && lock(&l.host.core.state).model.find_plate(6).is_some_and(|(_, p)| p.seated_in_engine));
+    launch.run_until("the restore seats both again", |l| l.applied(0) == [8, 6] && lock(&l.host.core.state).model.find_plate(6).is_some_and(|(_, p)| p.seated_in_engine));
     let restored: Vec<_> = loader.of(&fx).iter().map(|l| (l.unit, l.restored())).collect();
     assert_eq!(restored, [(Some(6), Some(TONE_6.to_vec()))], "back under its kept tone");
     launch.later(SETTLE + Duration::from_millis(100));
     launch.run_until("the restore ends", |_| !folder.marker_file());
     restart.store(true, SeqCst);
-    launch.run_until("held again", |l| plate(l) == held_plate);
+    launch.run_until("held again", held);
     launch.chains.remove(&launch.host, (&launch.doc, launch.epoch), 6).expect("the player removes the held plate");
     launch.run_until("its removal drops it from the record", |l| l.plates(0) == [8] && folder.ids(0) == [8]);
     launch.quit();
@@ -2095,10 +2114,10 @@ fn upgraded() -> RigRecord {
 /// U12: `rig_import` of the upgrade's text. `absent`, then a stale page's import refused (nothing
 /// stored), then the current page's stored (`present`, the record's levels). Slot A's `pending` is
 /// placed only once its plugin head applied (its load held until then): the JACK chain seats the RING MOD
-/// and the ECHO, and holds the OTT and the REVERB at their places. Slot B's SYNTH head is held (the JACK
-/// chain seats none), so its slot's `pending` stays whole for a later launch: its OTT, switched off here
-/// (the fixture's is on, its depth edited), which a source's placement would have dropped (unit contract
-/// §6). A second import stores nothing.
+/// and the ECHO, and holds the OTT and the REVERB at their places. Slot B's SYNTH head seats, so its
+/// slot's `pending` is placed by a source's rule (unit contract §6, as on Windows): only an OTT that is
+/// on goes in, and its OTT, switched off here (the fixture's is on, its depth edited), is dropped. A
+/// second import stores nothing.
 #[test]
 fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_applied() {
     let folder = Folder::new("u12");
@@ -2127,13 +2146,16 @@ fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_a
     }
     assert_eq!(folder.read().slots[0].pending.len(), 4, "nothing placed before the head applied");
     gate.open();
-    launch.run_until("the head and the placed sends the JACK chain seats", |l| l.applied(0) == [1, 3, 4]);
+    launch.run_until("the heads and the placed sends the JACK chain seats", |l| {
+        l.applied(0) == [1, 3, 4] && l.applied(1) == [6] && folder.read().slots[1].pending.is_empty()
+    });
     let stored = folder.read();
     assert_eq!(folder.ids(0), [1, 2, 3, 4, 5], "placed at the chain's end, the OTT and REVERB held at their places");
     assert!(stored.slots[0].pending.is_empty());
-    assert_eq!(folder.ids(1), [6], "the SYNTH head, held at its place");
-    assert_eq!(stored.slots[1].pending, [ott.clone()], "its slot's pending kept whole: the off, edited OTT");
-    assert!(launch.plates(1).is_empty(), "nothing built in slot B");
+    assert_eq!(folder.ids(1), [6], "the SYNTH head alone: the off OTT is not placed behind a source");
+    assert!(!stored.slots.iter().flat_map(|s| &s.units).any(|u| u.id == ott.id), "the off OTT is dropped");
+    assert_eq!(launch.plates(1), [6], "slot B builds its SYNTH alone");
+    assert!(launch.plate(6).is_some_and(|p| p.source), "a source head");
     assert_eq!(launch.plate(3).map(|p| p.bypass), Some(true), "the RING MOD as the upgrade wrote it");
     assert_eq!(launch.model_param(4, ECHO_LEVEL), Some(0.5));
 
@@ -2147,5 +2169,44 @@ fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_a
     launch.quit();
     assert_eq!(folder.ids(0), [1, 2, 3, 4, 5]);
     assert_eq!(folder.ids(1), [6]);
-    assert_eq!(folder.read().slots[1].pending, [ott], "kept by the close too");
+    assert!(folder.read().slots[1].pending.is_empty(), "nothing left to place after the close");
 }
+
+// ── U13: sources at the head of the JACK chain ───────────────────────────────────────────────────────
+
+/// U13: a record with a SYNTH head in slot A (Organ picked, its Organ level 0.5) and an instrument plugin
+/// head in slot B restores both on JACK: each applied, a source, the SYNTH with the record's params, and a
+/// note on each slot's target sounds. The close writes both, the SYNTH's params with them.
+#[test]
+fn u13_a_restored_synth_and_instrument_head_seat_and_play() {
+    let folder = Folder::new("u13");
+    let inst = plugin("instrument");
+    let organ = [(UnitParam::Instrument, 4.0), (UnitParam::Gain(Instrument::Organ), 0.5)];
+    let synth = UnitRecord { id: 1, body: UnitBody::Builtin { kind: UnitKind::Synth, params: Some(organ.to_vec()) }, bypass: Some(false) };
+    folder.write(&record(vec![synth], vec![plugin_unit(5, &inst)]));
+    let loader = FakeLoader::new(|_| FakePluginConfig { source: true, note_level: Some(0.25), ..Default::default() });
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&inst, Some(false))]), loader.clone());
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+    launch.run_until("both heads apply", |l| l.applied(0) == [1] && l.applied(1) == [5]);
+    for id in [1, 5] {
+        assert!(launch.plate(id).is_some_and(|p| p.source), "unit {id} reads a source");
+    }
+    for (param, value) in organ {
+        assert_eq!(launch.model_param(1, param), Some(value), "the SYNTH's {param:?} from the record");
+    }
+    assert_eq!(loader.of(&inst).len(), 1, "the instrument loads once");
+    for slot in 0..2u8 {
+        let (quiet, heard) = launch.silent_then_note(slot, 32);
+        assert!(quiet < 1e-6, "slot {slot}: no note, no sound: {quiet}");
+        assert!(heard > 1e-3, "slot {slot}: its note sounds: {heard}");
+    }
+    launch.later(SETTLE + Duration::from_millis(100));
+    launch.run_until("the restore ends", |_| !folder.marker_file());
+    launch.quit();
+    assert_eq!((folder.ids(0), folder.ids(1)), (vec![1], vec![5]), "the close writes both");
+    let UnitBody::Builtin { params: Some(params), .. } = &folder.read().slots[0].units[0].body else { panic!("the SYNTH's record has its params") };
+    for pair in organ {
+        assert!(params.contains(&pair), "the record keeps {pair:?}: {params:?}");
+    }
+}
+

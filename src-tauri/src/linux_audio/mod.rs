@@ -282,8 +282,7 @@ impl Default for Core {
             chains: Arc::default(),
             legacy_ports: Mutex::default(),
             ports: Default::default(),
-            // The JACK chain seats effects only (`mode::Guarded`): no source enters its engine.
-            state: Mutex::new(unit_host::HostState::effects_only()),
+            state: Mutex::new(unit_host::HostState::new()),
             stash: Mutex::new(chain::Stash::new()),
             rate: AtomicU32::default(),
             max_block: AtomicU32::default(),

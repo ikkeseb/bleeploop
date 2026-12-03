@@ -2,18 +2,13 @@
 //! profile's rule on what it seats, which the restore's add would otherwise pass (it calls
 //! `Chains::add_as_host`, never `mode::Guarded::add`).
 //!
-//! - **The scan** answers only a CLAP or a VST3 the bundle tags as an audio effect: anything else then
-//!   reads "not in this launch's plugin scan" in the shared restore, held at its place and kept in the
-//!   record.
-//! - **The add** refuses, before the mint, a unit the profile does not seat (a built-in other than ECHO
-//!   or RING MOD, a plugin of another format: `mode::Guarded::seats`, the player's rule):
-//!   `AddFail::Host` with `Retry::Launch`, so the restore holds it at its place, keeps it in the record
-//!   and logs it once (`lf_rig::Restore`). A plugin the scan tags an effect that activates as a source
-//!   is refused at its first submit (`unit_host::HostState::effects_only`); its add answers
-//!   `AddFail::Seat`, which the restore holds the same way (the unit owner's class for a seat refused
-//!   before the unit ever seated, `host/unit_owner.rs`), so the wrapper passes it on as it is. Its
-//!   failed plate stays (`UnitHost::failed` removes only the player's add's): gone, it would read to the
-//!   restore as the player's removal and drop the unit from the record.
+//! - **The scan** answers a CLAP or a VST3 of any role (effect or instrument): anything else then reads
+//!   "not in this launch's plugin scan" in the shared restore, held at its place and kept in the record.
+//! - **The add** refuses, before the mint, a unit the profile does not seat (REVERB, OTT, a VST2:
+//!   `mode::Guarded::seats`, the player's rule): `AddFail::Host` with `Retry::Launch`, so the restore
+//!   holds it at its place, keeps it in the record and logs it once (`lf_rig::Restore`). What it seats
+//!   takes Windows' rules from there: a source heads its slot, and an effect that comes back a source
+//!   behind another seat parks on `Placement` (`UnitHost::submit`).
 //! - Everything else (the seed and its barrier, the device, the latch, the forget, what the writer
 //!   reads) is the shared host's.
 
@@ -51,11 +46,11 @@ impl JackRestore {
     }
 }
 
-/// What the scan found that the JACK profile seats, by identity.
-fn seated_effects(found: Vec<PluginDescriptor>) -> Vec<PluginRefView> {
+/// What the scan found that the JACK profile seats (a CLAP or a VST3, whatever its role), by identity.
+fn seated_plugins(found: Vec<PluginDescriptor>) -> Vec<PluginRefView> {
     found
         .into_iter()
-        .filter(|d| d.is_effect == Some(true) && matches!(PluginFormat::from_name(&d.format), Some(PluginFormat::Clap | PluginFormat::Vst3)))
+        .filter(|d| matches!(PluginFormat::from_name(&d.format), Some(PluginFormat::Clap | PluginFormat::Vst3)))
         .map(|d| PluginRefView { format: d.format, path: d.path, id: d.id })
         .collect()
 }
@@ -89,7 +84,7 @@ impl RestoreHost for JackRestore {
 
     fn scan(&self, paths: &[String]) -> Vec<PluginRefView> {
         match (self.scan)(paths) {
-            Ok(found) => seated_effects(found),
+            Ok(found) => seated_plugins(found),
             Err(why) => {
                 log::warn!("[rig] the restore's plugin scan failed ({why}); its plugins are held for a later launch");
                 Vec::new()

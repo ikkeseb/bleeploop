@@ -64,7 +64,7 @@ pub fn head_role(units: &[UnitRecord], dispositions: &BTreeMap<UnitId, Dispositi
         // A held head keeps `pending` for the next launch, a built-in as much as a plugin.
         (Some(Disposition::Held { .. }), _) => HeadRole::Keep,
         // A SYNTH waits for its add's answer: a source drops what it does not take, so a host that then
-        // holds the head (the JACK chain seats no SYNTH) would have lost it.
+        // refused the SYNTH and held the head would have lost it.
         (Some(Disposition::Queued | Disposition::Issued { .. }), UnitBody::Builtin { kind: UnitKind::Synth, .. }) => HeadRole::Wait,
         (_, UnitBody::Builtin { kind, .. }) => HeadRole::Known(builtin_role(*kind)),
         (Some(Disposition::Restored { token } | Disposition::Matched { token }), UnitBody::Plugin(_)) => {

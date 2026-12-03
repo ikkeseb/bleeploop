@@ -25,6 +25,9 @@
  *   reason in the plate's menu and its chevron's description; a unit that is not seated offers no
  *   Parameters, no listParams goes out for it, and an open face of a unit that gets parked closes;
  * - LIVE follows the applied head: a synth still loading does not take it away;
+ * - the keys slot follows a source once it applies at a chain's head: the player's add of a SYNTH or of an
+ *   instrument plugin (an effect's add moves nothing), a restored one (a scripted report, no call) only while
+ *   the player has chosen nothing this launch;
  * - the slot's level and the note target in chain mode: `SetSlotGain`, `{ Slot: n }`, never
  *   `SetInstrumentGain`; a plugin's editor window closed by its own close clears the plate's editor press;
  * - a synth choice on a slot a seated SYNTH heads (the `+` menu's instrument, `selectSynth`) is one
@@ -1266,6 +1269,98 @@ await probe(async ({ open }) => {
         assert.ok((await page.locator('.slot--a .unit-more--r').evaluate((e) => Number(getComputedStyle(e).opacity))) > 0.8, 'the cue points to the rest');
       });
     }
+    await page.close();
+  }
+
+  // ── the keys slot follows a source: the player's add always, a restored one only while nothing is chosen ──
+  {
+    const { page } = await open({
+      viewport: { width: 1920, height: 1080 },
+      init: (p) =>
+        p.addInitScript(() => {
+          window.__lfEngineFake = true;
+          window.__lfChainFake = true;
+        }),
+    });
+    current = page;
+    page.setDefaultTimeout(4000);
+    let seq = 10;
+    const emit = (frame) => page.evaluate((f) => window.__lf.native.emit(f), { seq: ++seq, reset: false, events: [], ...frame });
+    await emit({ reset: true, settings: [], events: emptyLanes() });
+    const settle = () => page.waitForTimeout(150);
+    const activeSlot = () => page.evaluate(() => window.__lf.activeSlot());
+    const chains = () => page.evaluate(() => JSON.parse(JSON.stringify(window.__lf.native.chain.chains())));
+    const add = async (slot, label) => {
+      await page.locator(`.slot--${slot} .unit-add`).click();
+      await page.getByRole('menuitem', { name: new RegExp(`^${label}`) }).first().click();
+      await settle();
+    };
+    const target = async () =>
+      (await page.evaluate(() => JSON.parse(JSON.stringify(window.__lf.native.inputSent)))).filter((e) => e.selectTarget).at(-1)?.selectTarget;
+    const report = (b) => emit({ chains: [{ units: [], latency: 0, held: false }, { units: b, latency: 0, held: false }] });
+    /** A seated SYNTH as a native restore reports it (the rig record's, or a recall's): no call from the page. */
+    const synth = (id, instrument) => ({ id, kind: 'synth', params: { instrument }, bypass: false, source: true, name: 'Lead', latency: 0, state: 'seated' });
+
+    await check('keys follow a source: a restored SYNTH in B takes the keys while nothing is chosen', async () => {
+      assert.equal(await activeSlot(), 0, 'A is the keys slot at launch');
+      await report([synth(0x901, 0)]);
+      await settle();
+      assert.equal(await activeSlot(), 1, 'the restored source made B the keys slot');
+      assert.deepEqual(await target(), { slot: 1, target: { Slot: 1 } }, 'its notes to slot B');
+    });
+    await check("keys follow a source: the player's SYNTH into B makes B the keys slot", async () => {
+      await report([]);
+      await page.evaluate(() => window.__lf.setActiveSlot(0));
+      await settle();
+      await add('b', 'Lead');
+      assert.equal((await chains())[1].units[0]?.kind, 'synth', 'a SYNTH heads B');
+      assert.equal(await activeSlot(), 1, 'B is the keys slot');
+      assert.deepEqual(await target(), { slot: 1, target: { Slot: 1 } }, 'its notes to slot B');
+    });
+    await check("keys follow a source: the player's instrument plugin takes the keys once it applies as one; an effect does not", async () => {
+      await report([]);
+      await page.evaluate(() => window.__lf.setActiveSlot(0));
+      await settle();
+      await add('b', 'Fake Amp');
+      assert.equal(await activeSlot(), 0, 'an effect added to B leaves A the keys slot');
+      await add('b', 'Fake Synth');
+      const head = (await chains())[1].units[0];
+      assert.deepEqual([head?.name, head?.source, head?.state], ['Fake Synth', true, 'seated'], 'the plugin heads B as its source');
+      assert.equal(await activeSlot(), 1, 'B is the keys slot');
+    });
+    await check('keys follow a source: a restored source in B while A was chosen leaves A', async () => {
+      await report([]);
+      await page.evaluate(() => window.__lf.setActiveSlot(0));
+      await settle();
+      await report([synth(0x902, 1)]);
+      await settle();
+      assert.equal((await chains())[1].units[0]?.id, 0x902, 'the restored SYNTH heads B');
+      assert.equal(await activeSlot(), 0, 'A stays the keys slot');
+    });
+    await page.close();
+  }
+  {
+    // a fresh launch: both slots restored with a SYNTH in one report; the keys stay on A, which plays one
+    const { page } = await open({
+      viewport: { width: 1920, height: 1080 },
+      init: (p) =>
+        p.addInitScript(() => {
+          window.__lfEngineFake = true;
+          window.__lfChainFake = true;
+        }),
+    });
+    current = page;
+    page.setDefaultTimeout(4000);
+    let seq = 10;
+    const emit = (frame) => page.evaluate((f) => window.__lf.native.emit(f), { seq: ++seq, reset: false, events: [], ...frame });
+    await emit({ reset: true, settings: [], events: emptyLanes() });
+    const synth = (id, instrument) => ({ id, kind: 'synth', params: { instrument }, bypass: false, source: true, name: 'Lead', latency: 0, state: 'seated' });
+    await check('keys follow a source: two restored SYNTHs leave the keys on A, which already plays one', async () => {
+      assert.equal(await page.evaluate(() => window.__lf.activeSlot()), 0, 'A is the keys slot at launch');
+      await emit({ chains: [{ units: [synth(0x911, 0)], latency: 0, held: false }, { units: [synth(0x912, 1)], latency: 0, held: false }] });
+      await page.waitForTimeout(150);
+      assert.equal(await page.evaluate(() => window.__lf.activeSlot()), 0, 'A keeps the keys');
+    });
     await page.close();
   }
 

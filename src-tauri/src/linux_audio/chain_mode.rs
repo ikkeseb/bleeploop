@@ -3,13 +3,11 @@
 //! only in the test chain profile (`Core::chain`), as the Windows app's is in engine mode
 //! (`engine_io/mode.rs`). The legacy slots keep their own table (`plugins::Slots`).
 //!
-//! The JACK chain profile seats less than the Windows chain: ECHO and RING MOD among the built-ins, and
-//! CLAP or VST3 audio effects the scan knows. [`Guarded`] refuses the rest before `Chains` builds anything;
-//! a plugin that activates as a source after all never enters the engine (the host's policy,
-//! `unit_host::HostState::effects_only`): its refused add leaves no plate (`UnitHost::failed` takes its
-//! own install's, under the lock that frees the id), and one that seated and comes back a source at a
-//! restart or a rebuild is held: it parks at its place, reading the refusal, and keeps its tone and its
-//! place in the rig record (its plate never reads a source, so GO LIVE stays).
+//! The JACK chain profile seats what the Windows chain seats but REVERB, OTT and VST2: ECHO, RING MOD
+//! and SYNTH among the built-ins, and CLAP or VST3 plugins the scan knows, effects and instruments alike.
+//! [`Guarded`] refuses the rest before `Chains` builds anything. A plugin's role is its activation's, as
+//! on Windows: a source goes to the slot's head (replacing a seated one), and one that comes back a
+//! source behind another seat at a restart or a rebuild parks on `Placement` (`UnitHost::submit`).
 //! The rig record's restore adds by the same rule ([`Guarded::seats`], in `rig_host.rs`'s `JackRestore`).
 
 use std::ops::Deref;
@@ -83,18 +81,30 @@ impl EngineApp {
         Ok(self.host.clone())
     }
 
-    /// JACK runs no native MIDI host (the page sends its notes through `input_send`), so nothing keeps a
-    /// pick to forget: always the error the Windows app answers when native MIDI does not run.
-    pub(super) fn with_midi<R>(&self, _f: impl FnOnce(&MidiHost) -> R) -> Result<R, String> {
-        Err("native MIDI is not running".to_string())
+    /// JACK's "MIDI host" is the page's input router (`input::Input`, under `run`): JACK runs no native
+    /// MIDI, the page's notes and picks come through `input_send`. Always there, so never the error the
+    /// Windows app answers when native MIDI does not run.
+    pub(super) fn with_midi<R>(&self, f: impl FnOnce(&MidiHost) -> R) -> Result<R, String> {
+        Ok(f(&MidiHost { host: self.host.clone() }))
     }
 }
 
-/// What `EngineApp::with_midi` would hand a call: never made on JACK.
-pub(crate) struct MidiHost;
+/// What `EngineApp::with_midi` hands a call: the page's input router, reached under `run`.
+pub(crate) struct MidiHost {
+    pub(super) host: EngineHost,
+}
 
 impl MidiHost {
-    pub(crate) fn forget_picks(&self, _slot: Option<u8>, _unit: UnitId) {}
+    /// DEV: a slot's seated SYNTH may have changed (`chain_cmds::forget_picks`: a chain add on `slot`,
+    /// `unit`'s removal, a restore's add): the page's router forgets the picks it kept for them, so the
+    /// next is sent. Takes `run` as a leaf: every caller holds no lock when it calls (`chain_add`'s and
+    /// `chain_remove`'s blocking task, after `Chains` returned; the restore's detached `lf-rig-call`
+    /// thread, after `add_as_host` returned), so it adds no edge to the lock order. A forget may wait
+    /// behind a device op that holds `run` (a JACK open), delaying that add's answer.
+    #[cfg(debug_assertions)]
+    pub(crate) fn forget_picks(&self, slot: Option<u8>, unit: UnitId) {
+        super::lock(&self.host.core.run).input.forget_picks(slot, unit);
+    }
 }
 
 /// The chain host, or why there is none (outside the test chain profile).
@@ -124,10 +134,8 @@ impl Guarded {
     }
 
     /// [`Chains::add`] for a unit the JACK profile seats. A plugin spec without its plugin passes on, for
-    /// `Chains` to refuse as it does on Windows. The scan's effect tag ([`Guarded::check_scanned`]) is the
-    /// bundle's word, while the owner seats by the activated processor's audio inputs (a CLAP tagged
-    /// `audio-effect` with none comes up a source): the host refuses that one at its first submit, before
-    /// any sound, and the add answers why (`unit_host::SOURCE_REFUSED`), its plate already gone.
+    /// `Chains` to refuse as it does on Windows. The owner seats a plugin by its activated processor's
+    /// audio inputs, whatever the scan's tag says: one with none is a source and goes to the head.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn add<E: Into<LoadFail>>(
         &self,
@@ -150,8 +158,9 @@ impl Guarded {
         self.chains.add(host, doc, slots, tones, slot, unit, spec, at, tone_token, sink, open)
     }
 
-    /// [`Chains::reload`] for a plugin the JACK profile seats. A fresh instance that activates as a source
-    /// is refused at its submit, so the reload fails and the old instance stays.
+    /// [`Chains::reload`] for a plugin the JACK profile seats. A fresh instance that activates in another
+    /// role than its seat's is refused by the engine (`Placement`), as on Windows: the reload fails and the
+    /// old instance stays.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn reload<E: Into<LoadFail>>(
         &self,
@@ -170,30 +179,35 @@ impl Guarded {
         self.chains.reload(host, doc, tones, unit, plugin, since, tone_token, sink, open)
     }
 
-    /// Whether the JACK profile seats a unit of `kind` (a plugin's: of `format`): ECHO, RING MOD, a CLAP
-    /// or a VST3. The one rule of the player's add ([`Guarded::add`]) and the restore's
-    /// (`rig_host::JackRestore`), which adds past `Guarded` (`Chains::add_as_host`). A plugin spec without
-    /// its plugin passes, for `Chains` to refuse as it does on Windows.
+    /// Whether the JACK profile seats a unit of `kind` (a plugin's: of `format`): ECHO, RING MOD, SYNTH,
+    /// a CLAP or a VST3 (not yet REVERB, OTT or a VST2). The one rule of the player's add
+    /// ([`Guarded::add`]) and the restore's (`rig_host::JackRestore`), which adds past `Guarded`
+    /// (`Chains::add_as_host`). A plugin spec without its plugin passes, for `Chains` to refuse as it does
+    /// on Windows.
     pub(super) fn seats(kind: UnitKind, format: Option<&str>) -> Result<(), String> {
         match (kind, format) {
             (UnitKind::Plugin, Some(format)) => PluginFormat::from_name(format)
                 .filter(|f| matches!(f, PluginFormat::Clap | PluginFormat::Vst3))
                 .map(drop)
-                .ok_or_else(|| "the JACK chain supports CLAP and VST3 effects".to_string()),
-            (UnitKind::Plugin, None) | (UnitKind::Echo | UnitKind::Ring, _) => Ok(()),
-            _ => Err("the JACK chain supports ECHO, RING MOD and external effects".into()),
+                .ok_or_else(|| "the JACK chain supports CLAP and VST3 plugins, not VST2".to_string()),
+            (UnitKind::Plugin, None) => Ok(()),
+            (UnitKind::Echo, _) => Ok(()),
+            (UnitKind::Ring, _) => Ok(()),
+            (UnitKind::Synth, _) => Ok(()),
+            (UnitKind::Reverb, _) => Err("the JACK chain does not seat REVERB yet".into()),
+            (UnitKind::Ott, _) => Err("the JACK chain does not seat OTT yet".into()),
         }
     }
 
-    /// An audio effect, as the scan reads the bundle at `plugin.path` now (from its cache where the
-    /// binary is unchanged, else in a scan child): no foreign code runs in the app for it.
+    /// A plugin the scan reads at `plugin.path` now (from its cache where the binary is unchanged, else in
+    /// a scan child), of any role: no foreign code runs in the app for a bundle no scan child loaded first.
     fn check_scanned(&self, plugin: &PluginRef) -> Result<(), String> {
         let found = (self.scan)(std::slice::from_ref(&plugin.path))?;
         found
             .iter()
-            .any(|p| p.path == plugin.path && p.format == plugin.format && p.id == plugin.id && p.is_effect == Some(true))
+            .any(|p| p.path == plugin.path && p.format == plugin.format && p.id == plugin.id)
             .then_some(())
-            .ok_or_else(|| "the plugin is not a scanned audio effect".to_string())
+            .ok_or_else(|| "the plugin is not in this launch's plugin scan".to_string())
     }
 }
 

@@ -11,6 +11,13 @@
 //! plugin; a run-loop callback for an instance that is gone, or for a timer or fd this instance does
 //! not hold, aborts the process.
 //!
+//! **LF Test Tone** (cargo feature `note-source`, built by `verify/linux-plugins/build.sh --chain`): the
+//! same crate as an instrument. Its own id and name (both fixtures install side by side), features
+//! `instrument` + `stereo`, no audio input port, one stereo output and one note input (CLAP and MIDI
+//! dialects). `process` writes `0.1 × GAIN` on both channels while a key is held, else exactly 0 (the
+//! note counting is `tone.rs`). GAIN, the state and the editor are LF Test Gain's, unchanged. Without
+//! the feature none of this is compiled in.
+//!
 //! One misbehaviour on purpose: a stored state of the 8 bytes `LEAKREGS` is refused, and the instance
 //! that refused it leaves its timer and fd registered at `destroy` (its socket pair stays open, a byte
 //! pending): what a host must forget itself, since the next instance shares its run loop.
@@ -40,6 +47,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 mod editor;
+#[cfg(feature = "note-source")]
+mod tone;
 
 /// The instances alive (their addresses): a run-loop callback for any other aborts.
 static LIVE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
@@ -49,6 +58,8 @@ const LEAK_STATE: &[u8; 8] = b"LEAKREGS";
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{clap_event_header, clap_event_param_value, clap_input_events, clap_output_events, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE};
 use clap_sys::ext::gui::CLAP_EXT_GUI;
+#[cfg(feature = "note-source")]
+use clap_sys::ext::note_ports::{clap_note_port_info, clap_plugin_note_ports, CLAP_EXT_NOTE_PORTS, CLAP_NOTE_DIALECT_CLAP, CLAP_NOTE_DIALECT_MIDI};
 use clap_sys::ext::audio_ports::{clap_audio_port_info, clap_plugin_audio_ports, CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, CLAP_PORT_STEREO};
 use clap_sys::ext::params::{clap_param_info, clap_plugin_params, CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE};
 use clap_sys::ext::posix_fd_support::{clap_host_posix_fd_support, clap_plugin_posix_fd_support, clap_posix_fd_flags, CLAP_EXT_POSIX_FD_SUPPORT, CLAP_POSIX_FD_READ};
@@ -58,12 +69,19 @@ use clap_sys::factory::plugin_factory::{clap_plugin_factory, CLAP_PLUGIN_FACTORY
 use clap_sys::host::clap_host;
 use clap_sys::id::clap_id;
 use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
-use clap_sys::plugin_features::{CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_STEREO};
+#[cfg(not(feature = "note-source"))]
+use clap_sys::plugin_features::CLAP_PLUGIN_FEATURE_AUDIO_EFFECT;
+#[cfg(feature = "note-source")]
+use clap_sys::plugin_features::CLAP_PLUGIN_FEATURE_INSTRUMENT;
+use clap_sys::plugin_features::CLAP_PLUGIN_FEATURE_STEREO;
 use clap_sys::process::{clap_process, clap_process_status, CLAP_PROCESS_CONTINUE, CLAP_PROCESS_ERROR};
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
 
+#[cfg(not(feature = "note-source"))]
 const PLUGIN_ID: &CStr = c"dev.bleeploop.test-gain";
+#[cfg(feature = "note-source")]
+const PLUGIN_ID: &CStr = c"dev.bleeploop.test-tone";
 const GAIN_ID: clap_id = 7;
 const GAIN_DEFAULT: f64 = 0.5;
 const GAIN_MAX: f64 = 2.0;
@@ -76,18 +94,22 @@ const NO_TIMER: u32 = u32::MAX;
 
 struct Features([*const c_char; 3]);
 unsafe impl Sync for Features {}
-static FEATURES: Features = Features([CLAP_PLUGIN_FEATURE_AUDIO_EFFECT.as_ptr(), CLAP_PLUGIN_FEATURE_STEREO.as_ptr(), ptr::null()]);
+#[cfg(not(feature = "note-source"))]
+const KIND_FEATURE: &CStr = CLAP_PLUGIN_FEATURE_AUDIO_EFFECT;
+#[cfg(feature = "note-source")]
+const KIND_FEATURE: &CStr = CLAP_PLUGIN_FEATURE_INSTRUMENT;
+static FEATURES: Features = Features([KIND_FEATURE.as_ptr(), CLAP_PLUGIN_FEATURE_STEREO.as_ptr(), ptr::null()]);
 
 static DESCRIPTOR: clap_plugin_descriptor = clap_plugin_descriptor {
     clap_version: CLAP_VERSION,
     id: PLUGIN_ID.as_ptr(),
-    name: c"LF Test Gain".as_ptr(),
+    name: if cfg!(feature = "note-source") { c"LF Test Tone".as_ptr() } else { c"LF Test Gain".as_ptr() },
     vendor: c"BleepLoop".as_ptr(),
     url: c"".as_ptr(),
     manual_url: c"".as_ptr(),
     support_url: c"".as_ptr(),
     version: c"0.1.0".as_ptr(),
-    description: c"Test plugin: out = in x GAIN".as_ptr(),
+    description: if cfg!(feature = "note-source") { c"Test instrument: 0.1 x GAIN while a key is held".as_ptr() } else { c"Test plugin: out = in x GAIN".as_ptr() },
     features: &FEATURES.0 as *const _ as *const *const c_char,
 };
 
@@ -110,6 +132,9 @@ struct Gain {
     editor: Mutex<Option<editor::Editor>>,
     /// An editor edit's GAIN bits not yet reported to the host, `NO_EDIT` for none.
     edit: AtomicU64,
+    /// The keys held (LF Test Tone).
+    #[cfg(feature = "note-source")]
+    keys: tone::Keys,
 }
 
 impl Gain {
@@ -130,6 +155,10 @@ impl Gain {
             let (Some(size), Some(get)) = ((*events).size, (*events).get) else { return };
             for i in 0..size(events) {
                 let header: *const clap_event_header = get(events, i);
+                #[cfg(feature = "note-source")]
+                if !header.is_null() {
+                    self.keys.apply(header);
+                }
                 if header.is_null() || (*header).space_id != CLAP_CORE_EVENT_SPACE_ID || (*header).type_ != CLAP_EVENT_PARAM_VALUE {
                     continue;
                 }
@@ -272,6 +301,23 @@ unsafe extern "C" fn process(plugin: *const clap_plugin, process: *const clap_pr
         let p = &*process;
         me.apply_events(p.in_events);
         editor::report_edit(me, p.out_events);
+        #[cfg(feature = "note-source")]
+        {
+            if p.audio_outputs_count < 1 {
+                return CLAP_PROCESS_ERROR;
+            }
+            let output = &*p.audio_outputs;
+            let level = me.keys.level(me.gain() as f32);
+            for ch in 0..output.channel_count.min(2) as usize {
+                let dst = *output.data32.add(ch);
+                for i in 0..p.frames_count as usize {
+                    *dst.add(i) = level;
+                }
+            }
+            return CLAP_PROCESS_CONTINUE;
+        }
+        #[cfg(not(feature = "note-source"))]
+        {
         if p.audio_inputs_count < 1 || p.audio_outputs_count < 1 {
             return CLAP_PROCESS_ERROR;
         }
@@ -287,11 +333,13 @@ unsafe extern "C" fn process(plugin: *const clap_plugin, process: *const clap_pr
             }
         }
         CLAP_PROCESS_CONTINUE
+        }
     }
 }
 
-unsafe extern "C" fn ports_count(_: *const clap_plugin, _: bool) -> u32 {
-    1
+unsafe extern "C" fn ports_count(_: *const clap_plugin, is_input: bool) -> u32 {
+    // The tone is a source: no audio input.
+    if is_input && cfg!(feature = "note-source") { 0 } else { 1 }
 }
 unsafe extern "C" fn ports_get(_: *const clap_plugin, index: u32, is_input: bool, info: *mut clap_audio_port_info) -> bool {
     if index != 0 {
@@ -309,6 +357,27 @@ unsafe extern "C" fn ports_get(_: *const clap_plugin, index: u32, is_input: bool
     true
 }
 static AUDIO_PORTS: clap_plugin_audio_ports = clap_plugin_audio_ports { count: Some(ports_count), get: Some(ports_get) };
+
+#[cfg(feature = "note-source")]
+unsafe extern "C" fn note_ports_count(_: *const clap_plugin, is_input: bool) -> u32 {
+    is_input as u32
+}
+#[cfg(feature = "note-source")]
+unsafe extern "C" fn note_ports_get(_: *const clap_plugin, index: u32, is_input: bool, info: *mut clap_note_port_info) -> bool {
+    if index != 0 || !is_input {
+        return false;
+    }
+    unsafe {
+        let info = &mut *info;
+        info.id = 0;
+        info.supported_dialects = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI;
+        info.preferred_dialect = CLAP_NOTE_DIALECT_CLAP;
+        write_name(&mut info.name, c"notes");
+    }
+    true
+}
+#[cfg(feature = "note-source")]
+static NOTE_PORTS: clap_plugin_note_ports = clap_plugin_note_ports { count: Some(note_ports_count), get: Some(note_ports_get) };
 
 unsafe extern "C" fn params_count(_: *const clap_plugin) -> u32 {
     3
@@ -417,8 +486,17 @@ unsafe extern "C" fn get_extension(_: *const clap_plugin, id: *const c_char) -> 
     } else if id == CLAP_EXT_GUI {
         &editor::GUI as *const _ as *const c_void
     } else {
-        ptr::null()
+        note_ports_extension(id)
     }
+}
+
+#[cfg(feature = "note-source")]
+fn note_ports_extension(id: &CStr) -> *const c_void {
+    if id == CLAP_EXT_NOTE_PORTS { &NOTE_PORTS as *const _ as *const c_void } else { ptr::null() }
+}
+#[cfg(not(feature = "note-source"))]
+fn note_ports_extension(_: &CStr) -> *const c_void {
+    ptr::null()
 }
 
 fn write_name<const N: usize>(dst: &mut [c_char; N], src: &CStr) {
@@ -464,6 +542,8 @@ unsafe extern "C" fn factory_create(_: *const clap_plugin_factory, host: *const 
         leak: AtomicBool::new(false),
         editor: Mutex::new(None),
         edit: AtomicU64::new(NO_EDIT),
+        #[cfg(feature = "note-source")]
+        keys: tone::Keys::new(),
     }));
     LIVE.lock().unwrap().push(gain as usize);
     unsafe {

@@ -16,3 +16,8 @@ crate-type = ["cdylib"]
 [dependencies]
 clap-sys = "=0.5.0"
 x11rb = { version = "=0.14.0", default-features = false }
+
+[features]
+# LF Test Tone: the same crate as a note-driven instrument (see `src/tone.rs`); built by
+# `verify/linux-plugins/build.sh --chain`. Off: LF Test Gain, unchanged.
+note-source = []

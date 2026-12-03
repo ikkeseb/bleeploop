@@ -440,17 +440,18 @@ function onChainUnit<T>(unit: UnitId, op: () => Promise<T>): Promise<T> {
   return slot === undefined ? op() : onChainSlot(slot, op);
 }
 
-/** The JACK chain profile: Echo, Ring Mod and CLAP or VST3 effects with their editors, parameters and tones,
- * by unit (a session export takes one tone per instance, an import reloads each unit with its own). The
- * shared tone commands are proven on the JACK chain host in `src-tauri/src/linux_audio/chain_tests.rs`
- * (fake owners) and called on the real app by `verify/linux-app/chain-instances.mjs`. */
+/** The JACK chain profile: SYNTH, Echo, Ring Mod and CLAP or VST3 plugins (an instrument heads its chain, effects
+ * follow) with their editors, parameters and tones, by unit (a session export takes one tone per instance, an
+ * import reloads each unit with its own). The shared tone commands are proven on the JACK chain host in
+ * `src-tauri/src/linux_audio/chain_tests.rs` (fake owners) and called on the real app by
+ * `verify/linux-app/chain-instances.mjs`. */
 const JACK_CHAIN_CAPS: ChainCaps = {
   editor: true,
   params: true,
   tones: true,
   exportTones: true,
-  sources: false,
-  builtins: ['echo', 'ring'],
+  sources: true,
+  builtins: ['echo', 'ring', 'synth'],
   pluginFormats: ['clap', 'vst3'],
   pickerScan: 'onOpen',
   // JACK has no hardware MIDI bindings (`importLegacy` above): no `bindings` report ever comes.
@@ -472,7 +473,7 @@ const tauriChainHost: ChainHost = chainNative
       caps: chainCaps,
       async add(slot, unit, spec, at, toneToken) {
         const offered = spec.kind === 'plugin' ? chainCaps.pluginFormats.includes(spec.plugin.format) : offersBuiltin(chainCaps, spec.kind);
-        if (!offered) throw new Error('The Linux chain test supports Echo, Ring Mod and CLAP or VST3 effects.');
+        if (!offered) throw new Error('The Linux chain test supports SYNTH, Echo, Ring Mod and CLAP or VST3 plugins.');
         const frontendEpoch = requireEpoch();
         return onChainSlot(slot, async () => {
           const res = await invoke<'seated' | 'waiting'>('chain_add', {

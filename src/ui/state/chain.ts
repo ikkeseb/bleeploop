@@ -11,7 +11,7 @@ import {
   type UnitSpec,
   type UnitState,
 } from '../../platform';
-import { availablePlugins, setActiveSlot } from './instrument';
+import { activeSlot, availablePlugins, chooseChainUnit, claimKeysForSource, setActiveSlot } from './instrument';
 import { withAt } from './instrument-slots';
 import { samePluginDescriptor } from './plugin-descriptor';
 import { keepUnitMeters } from '../units/unit-meters';
@@ -48,10 +48,12 @@ export const slotChain = (slot: 0 | 1): ChainState => chains()[slot];
  * natively every reset frame carries them). */
 export function applyChains(next: [ChainState, ChainState], seq: number): void {
   chainsSeq = seq;
-  countInstanceChanges(chains(), next);
+  const prev = chains();
+  countInstanceChanges(prev, next);
   setChains(next);
   forgetShownPicks(next);
   const ids = new Set(next.flatMap((c) => c.units.map((u) => u.id)));
+  keysFollowSources(prev, next, ids);
   keepUnitMeters(ids);
   // an editor's unit that left the chain, or no longer sounds (parked, withdrawn), has no window any more
   const live = new Set(next.flatMap((c) => c.units.filter((u) => u.state === 'seated' || u.state === 'leaving').map((u) => u.id)));
@@ -91,6 +93,32 @@ if (platform.chain.available)
     if (editors().has(unit)) setEditors(new Set([...editors()].filter((id) => id !== unit)));
   });
 
+
+// ── The keys slot follows a source (unit contract §4): a source newly applied at a chain's head makes its
+// slot the keys slot, the player's own add always, a restored one only while nothing is chosen
+// (`instrument.ts` `claimKeysForSource`). A plugin's role is known only once it applies, so the feed judges.
+
+/** The units this page added whose role the feed has not shown applied yet. */
+const addedHere = new Set<UnitId>();
+/** The sources already judged, while they stay in a chain: a reload, a park or a reset frame claims no keys again. */
+const keyed = new Set<UnitId>();
+
+function keysFollowSources(prev: readonly ChainState[], next: [ChainState, ChainState], ids: ReadonlySet<UnitId>): void {
+  for (const id of keyed) if (!ids.has(id)) keyed.delete(id);
+  // an add the feed showed and then dropped (a failed add removed) is no add to wait for
+  for (const u of prev.flatMap((c) => c.units)) if (!ids.has(u.id)) addedHere.delete(u.id);
+  for (const slot of [0, 1] as const) {
+    for (const u of next[slot].units) if (isApplied(u) && u.source !== true) addedHere.delete(u.id);
+    const head = next[slot].units.find(isApplied);
+    if (head?.source !== true || keyed.has(head.id)) continue;
+    keyed.add(head.id);
+    const playersAdd = addedHere.delete(head.id);
+    // a restore never takes the keys from a slot that already plays a source (two restored SYNTHs: A keeps them)
+    const keysSlot = activeSlot();
+    if (!playersAdd && keysSlot !== slot && next[keysSlot].units.find(isApplied)?.source === true) continue;
+    claimKeysForSource(slot, playersAdd);
+  }
+}
 
 /** Whether `u` is applied in its chain: what sets the chain's role (seated, on its way out, parked in its
  * seat, or reloading: its old instance plays on until the new one lands, unit contract §3). A unit still
@@ -174,15 +202,19 @@ const unitOf = (unit: UnitId): UnitState | undefined => [...chains()[0].units, .
 /** Whether `unit` is seated now: what a gesture on it may reach (the batch drops a command for any other). */
 export const unitSeated = (unit: UnitId): boolean => unitOf(unit)?.state === 'seated';
 
-/** Add a unit at the chain's end (a source lands at the head: the host places it). A refusal known here
- * is the slot's tag at once, nothing sent. */
+/** Add a unit at the chain's end (a source lands at the head: the host places it; once it applies as one, its
+ * slot is the keys slot: `keysFollowSources`). A refusal known here is the slot's tag at once, nothing sent. */
 export async function addUnit(slot: 0 | 1, spec: UnitSpec): Promise<void> {
   clearRefusal(slot);
   const why = addRefusal(slot, spec);
   if (why) return tag(slot, why);
+  chooseChainUnit(slot);
+  const unit = mintUnitId();
+  addedHere.add(unit);
   try {
-    await platform.chain.add(slot, mintUnitId(), spec, chains()[slot].units.length);
+    await platform.chain.add(slot, unit, spec, chains()[slot].units.length);
   } catch (e) {
+    addedHere.delete(unit);
     refuse(slot, e, 'add');
   }
 }
