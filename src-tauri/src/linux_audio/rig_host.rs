@@ -26,6 +26,7 @@ use super::mode::Guarded;
 use super::rig::host::AppHost;
 use super::rig::{Forgot, RestoreHost, RigModel, SeedTaken};
 use crate::host::engine_slot::PluginFormat;
+use crate::host::unit_owner::LoadGate;
 use crate::host::PluginDescriptor;
 
 /// The plugin scan the restore reads: `paths` in, the bundles found (`mode::scan_in` in the app, a list
@@ -41,6 +42,12 @@ pub(crate) struct JackRestore {
 impl JackRestore {
     pub(super) fn new(host: AppHost, scan: Scan) -> JackRestore {
         JackRestore { host, scan }
+    }
+
+    /// Test-only: the shared host it wraps.
+    #[cfg(test)]
+    pub(super) fn shared(&self) -> &AppHost {
+        &self.host
     }
 }
 
@@ -90,7 +97,7 @@ impl RestoreHost for JackRestore {
         }
     }
 
-    fn add(&self, slot: usize, id: UnitId, unit: &UnitRecord, place: &Place) -> Result<AddOk, AddFail> {
+    fn add_gated(&self, slot: usize, id: UnitId, unit: &UnitRecord, place: &Place, gate: Option<LoadGate>) -> Result<AddOk, AddFail> {
         let (kind, format) = match &unit.body {
             UnitBody::Plugin(p) => (UnitKind::Plugin, Some(p.plugin.format.as_str())),
             UnitBody::Builtin { kind, .. } => (*kind, None),
@@ -98,7 +105,7 @@ impl RestoreHost for JackRestore {
         if let Err(why) = Guarded::seats(kind, format) {
             return Err(AddFail::Host { why, retry: Retry::Launch, token: None });
         }
-        self.host.add(slot, id, unit, place)
+        self.host.add_gated(slot, id, unit, place, gate)
     }
 
     fn exited(&self, token: InstallToken) -> bool {

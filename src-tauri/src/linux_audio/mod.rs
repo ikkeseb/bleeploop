@@ -7,9 +7,9 @@ mod builtins;
 // The Windows app's chain host (its model, install table, command gate, unit owners and `chain_*`
 // commands), included like the files below: each resolves `super::Core` and `super::EngineHost` to this
 // host's, which carries the members they read. It runs in the test chain profile (`Core::chain`); a
-// release build registers no `chain_*` command, as on Windows. The two shared files also carry the
-// Windows rig record's and legacy exclusion's entries (`rig_view`, `add_as_host`, `Forgot`,
-// `chain_units_exist`), which JACK never calls.
+// release build registers no `chain_*` command, as on Windows. The rig record's entries in the two
+// shared files (`rig_view`, `add_as_host`, `Forgot`) serve JACK's rig too (`rig_seam.rs`,
+// `rig_host.rs`); the Windows legacy exclusion's `chain_units_exist` JACK never calls.
 #[allow(dead_code)]
 #[path = "../engine_io/chain.rs"]
 pub(crate) mod chain;
@@ -106,29 +106,27 @@ pub(crate) fn plugin_slots(app: &tauri::AppHandle) -> Result<Arc<plugins::Slots>
 /// The exit: [`exit_in_order`], the device's close included, on a worker of its own, waited for at most
 /// `SHUTDOWN_WAIT` (the Windows app's bound, `engine_io/mode.rs`; [`exit_bounded`]): a plugin stuck in
 /// its release, or in its process callback while `jack_client_close` waits for that callback under
-/// `device_op`, is left to the process exit, its unit still in the engine.
+/// `device_op`, is left to the process exit, its unit still in the engine. Only the state's lookup is
+/// here; the rest is [`exit_app`], which the tests run.
 pub(crate) fn shutdown(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<App>() else { return };
+    exit_app(&state, mode::SHUTDOWN_WAIT);
+}
+
+/// [`shutdown`] past its state lookup, under `bound`: [`exit_in_order`] on the exit's worker
+/// ([`exit_bounded`]), and nothing after it (a step that outlasted the bound may still hold
+/// `device_op`); true when the exit finished in time.
+fn exit_app(state: &App, bound: std::time::Duration) -> bool {
     let feed = state.feed.clone();
     let plugins = state.plugins.clone();
     let chain = mode::engine().ok().filter(|_| state.host.core.chain).map(|app| (app.rig.clone(), &*app.chains));
-    exit_app(&state.host, mode::SHUTDOWN_WAIT, chain, move || feed.stop(), move || {
-        plugins.save_tones_on_exit();
-        plugins.unload_all();
-    });
-}
-
-/// [`shutdown`] past its `AppHandle`, the path its tests run: [`exit_in_order`] on the exit's worker under
-/// `bound` ([`exit_bounded`]), and nothing after it (a step that outlasted the bound may still hold
-/// `device_op`); true when the exit finished in time.
-fn exit_app<R, C>(host: &EngineHost, bound: std::time::Duration, chain: Option<(R, C)>, stop_feed: impl FnOnce() + Send + 'static, legacy: impl FnOnce() + Send + 'static) -> bool
-where
-    R: std::ops::Deref<Target = rig::Rig> + Send + 'static,
-    C: std::ops::Deref<Target = chain_cmds::Chains> + Send + 'static,
-{
-    let worker = host.clone();
-    exit_bounded(host, bound, move || {
-        exit_in_order(&worker, chain.as_ref().map(|(rig, chains)| (&**rig, &**chains)), stop_feed, legacy);
+    let worker = state.host.clone();
+    exit_bounded(&state.host, bound, move || {
+        let legacy = move || {
+            plugins.save_tones_on_exit();
+            plugins.unload_all();
+        };
+        exit_in_order(&worker, chain.as_ref().map(|(rig, chains)| (&**rig, &**chains)), move || feed.stop(), legacy);
     })
 }
 

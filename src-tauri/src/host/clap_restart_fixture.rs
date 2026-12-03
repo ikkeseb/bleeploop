@@ -2978,6 +2978,7 @@ mod unit_owner {
             ready: ready_tx,
             tone: super::super::super::tone::ToneKeeper::new(None, edited),
             shared_name,
+            load_gate: None,
         };
         let obs_t = obs.clone();
         let thread = std::thread::spawn(move || unit_runner(vec![obs_t], "bleeploop.restart-fixture", None)(ctx));

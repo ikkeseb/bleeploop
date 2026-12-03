@@ -232,6 +232,15 @@ pub(crate) enum Answer {
     Unanswered,
 }
 
+/// A caller's last say on a load ([`load_unit_gated`]): called once, on the owner thread, after the
+/// owner's own checks (a device, the plugin's file and id) and right before the plugin's first code;
+/// false refuses the load there ([`LOAD_CANCELLED`], `Host` with [`Retry::Launch`]), and none of the
+/// plugin's code runs. The rig restore's start gate (`engine_io/rig/restore.rs`).
+pub(crate) type LoadGate = Box<dyn FnOnce() -> bool + Send>;
+
+/// The refusal of a load its [`LoadGate`] cancelled.
+const LOAD_CANCELLED: &str = "the app closed before the plugin's load started";
+
 /// What a chain-unit owner thread starts with.
 pub(super) struct UnitCtx {
     pub(super) unit: UnitHost,
@@ -254,6 +263,8 @@ pub(super) struct UnitCtx {
     pub(super) tone: ToneKeeper,
     /// Set once the plugin loads (before `claim`), so `UnitOwner::name` works even on `Unanswered`.
     pub(super) shared_name: Arc<OnceLock<String>>,
+    /// Passed right before the plugin's first code ([`LoadGate`]); `None`: the load is not gated.
+    pub(super) load_gate: Option<LoadGate>,
 }
 
 /// Capacity-1 first-answer channel so the owner's `try_send` never blocks waiting on its caller.
@@ -849,6 +860,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
         ready,
         mut tone,
         shared_name,
+        load_gate,
     } = ctx;
     let slot = host.slot();
     let id = host.id();
@@ -862,6 +874,11 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
         fail_unloaded(host, &mut tone, add, &mut ready, FailClass::Host(Retry::Device), NO_DEVICE.to_string());
         return Ok(());
     };
+    // The owner's last check before the plugin's code: its caller's gate (`load` is that code's start).
+    if load_gate.is_some_and(|passes| !passes()) {
+        fail_unloaded(host, &mut tone, add, &mut ready, FailClass::Host(Retry::Launch), LOAD_CANCELLED.to_string());
+        return Ok(());
+    }
 
     let place = ChainPlace { slot, terms };
     let setup = Setup {
@@ -1149,7 +1166,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
 /// first answer, or the failure by D5's class with the owner's exit latch ([`LoadFail`]). The owner
 /// refuses a load before the plugin's code runs when no device is open, then when its binary or its id
 /// cannot be loaded ([`refused_before_code`]); its latch is the one [`hand_exit`] handed on this thread,
-/// if any.
+/// if any. Not gated: [`load_unit_gated`].
 #[allow(dead_code)] // P4 calls this
 pub(crate) fn load_unit(
     format: PluginFormat,
@@ -1159,6 +1176,22 @@ pub(crate) fn load_unit(
     editor_parent: usize,
     sink: EventSink,
     tone: Option<ToneBinding>,
+) -> Result<(UnitOwner, Answer), LoadFail> {
+    load_unit_gated(format, path, id, unit, editor_parent, sink, tone, None)
+}
+
+/// [`load_unit`] with `gate` passed on the owner thread after the owner's own checks, right before the
+/// plugin's first code ([`LoadGate`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn load_unit_gated(
+    format: PluginFormat,
+    path: String,
+    id: String,
+    unit: UnitHost,
+    editor_parent: usize,
+    sink: EventSink,
+    tone: Option<ToneBinding>,
+    gate: Option<LoadGate>,
 ) -> Result<(UnitOwner, Answer), LoadFail> {
     let (checked_path, checked_id) = (path.clone(), id.clone());
     let spawn = move |run: Box<dyn FnOnce(UnitCtx) -> Result<(), String> + Send>| {
@@ -1175,7 +1208,7 @@ pub(crate) fn load_unit(
                 None => run(ctx),
             }
         };
-        spawn_owner(format, unit, editor_parent, sink, tone, run, spawn_thread)
+        spawn_owner(format, unit, editor_parent, sink, tone, gate, run, spawn_thread)
     };
     match format {
         PluginFormat::Clap => spawn(Box::new(move |ctx| {
@@ -1231,19 +1264,22 @@ pub(super) fn spawn_unit_with(
     run: impl FnOnce(UnitCtx) -> Result<(), String> + Send + 'static,
     spawn: impl FnOnce(String, Box<dyn FnOnce() -> Result<(), String> + Send>) -> std::io::Result<JoinHandle<Result<(), String>>>,
 ) -> Result<(UnitOwner, Answer), String> {
-    spawn_owner(format, unit, editor_parent, sink, tone, run, spawn).map_err(|fail| fail.why)
+    spawn_owner(format, unit, editor_parent, sink, tone, None, run, spawn).map_err(|fail| fail.why)
 }
 
 /// Spawn the owner and wait for its first answer, as [`spawn_unit`] says, answering a failure's class
 /// and the owner's exit latch ([`LoadFail`]): the one [`hand_exit`] handed on this thread, else a new
 /// one. Its guard is the first thing the owner thread holds, so it is set once the thread's last drop
-/// ran, unless the owner abandoned a unit in the engine ([`abandon_in_engine`]).
+/// ran, unless the owner abandoned a unit in the engine ([`abandon_in_engine`]). `load_gate` goes to the
+/// owner ([`UnitCtx::load_gate`]).
+#[allow(clippy::too_many_arguments)]
 fn spawn_owner(
     format: PluginFormat,
     unit: UnitHost,
     editor_parent: usize,
     sink: EventSink,
     tone: Option<ToneBinding>,
+    load_gate: Option<LoadGate>,
     run: impl FnOnce(UnitCtx) -> Result<(), String> + Send + 'static,
     spawn: impl FnOnce(String, Box<dyn FnOnce() -> Result<(), String> + Send>) -> std::io::Result<JoinHandle<Result<(), String>>>,
 ) -> Result<(UnitOwner, Answer), LoadFail> {
@@ -1275,6 +1311,7 @@ fn spawn_owner(
         ready,
         tone: ToneKeeper::new(tone, edited.clone()),
         shared_name: shared_name.clone(),
+        load_gate,
     };
     let main = move || {
         let _exit = exit_guard;
@@ -1534,7 +1571,7 @@ pub(crate) mod test_support {
     use lf_engine::grid::Frame;
     use lf_engine::{SlotEvent, UnitCx, UnitInfo, UnitKind, UnitParam, UnitProcessor};
 
-    use super::{serve_unit, spawn_owner, spawn_thread, Answer, EventSink, LoadFail, Loaded, OwnedPlugin, PluginFormat, Reported, Setup, Terms, ToneBinding, UnitCtx, UnitHost, UnitOwner};
+    use super::{serve_unit, spawn_owner, spawn_thread, Answer, EventSink, LoadFail, LoadGate, Loaded, OwnedPlugin, PluginFormat, Reported, Setup, Terms, ToneBinding, UnitCtx, UnitHost, UnitOwner};
     use crate::engine_io::SlotHost;
     use crate::host::engine_slot::Editor;
     use crate::host::ParamDesc;
@@ -1705,6 +1742,18 @@ pub(crate) mod test_support {
         tone: Option<ToneBinding>,
         cfg: FakePluginConfig,
     ) -> Result<(UnitOwner, Answer), LoadFail> {
+        spawn_fake_unit_gated(unit_host, sink, tone, cfg, None)
+    }
+
+    /// [`spawn_fake_unit_typed`] as `load_unit_gated` loads: `gate` passed right before the fake's load
+    /// (its `restores`, `on_load`), which stands for the plugin's first code.
+    pub(crate) fn spawn_fake_unit_gated(
+        unit_host: UnitHost,
+        sink: EventSink,
+        tone: Option<ToneBinding>,
+        cfg: FakePluginConfig,
+        gate: Option<LoadGate>,
+    ) -> Result<(UnitOwner, Answer), LoadFail> {
         let exited = cfg.exited_flag.clone();
         let run = move |ctx: UnitCtx| {
             let res = serve_unit(ctx, move |setup: Setup<'_>| {
@@ -1728,7 +1777,7 @@ pub(crate) mod test_support {
             }
             res
         };
-        spawn_owner(PluginFormat::Clap, unit_host, 0, sink, tone, run, spawn_thread)
+        spawn_owner(PluginFormat::Clap, unit_host, 0, sink, tone, gate, run, spawn_thread)
     }
 }
 
@@ -1893,7 +1942,7 @@ mod tests {
                 Ok(Opened { module: None, entry: fixture::entry, file_stem: "Refused".to_string() })
             })
         };
-        match super::spawn_owner(super::PluginFormat::Vst2, unit_host, 0, Arc::new(|_| {}), None, run, super::spawn_thread) {
+        match super::spawn_owner(super::PluginFormat::Vst2, unit_host, 0, Arc::new(|_| {}), None, None, run, super::spawn_thread) {
             Err(fail) => {
                 assert_eq!(fail.class, super::FailClass::Plugin, "got: {}", fail.why);
                 assert!(!fail.exit.is_set(), "the leaked instance's code may still run: {}", fail.why);

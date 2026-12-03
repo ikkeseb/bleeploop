@@ -28,8 +28,8 @@ use crate::engine_io::unit_host::{Activated, Back, BuiltinFactory, OpState, Para
 use crate::engine_io::EngineHost;
 use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::{ToneBinding, ToneIdentity, ToneStore};
-use crate::host::unit_owner::test_support::{spawn_fake_unit_typed, FakePluginConfig};
-use crate::host::unit_owner::{Answer, LoadFail, UnitOwner};
+use crate::host::unit_owner::test_support::{spawn_fake_unit_gated, FakePluginConfig};
+use crate::host::unit_owner::{Answer, LoadFail, LoadGate, UnitOwner};
 
 // ── fixtures ─────────────────────────────────────────────────────────────────────────────────────────
 
@@ -40,10 +40,10 @@ struct FakeLoader {
 }
 
 impl Loader for FakeLoader {
-    fn open(&self, _: PluginFormat, _: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>) -> Result<(UnitOwner, Answer), LoadFail> {
+    fn open(&self, _: PluginFormat, _: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>, gate: Option<LoadGate>) -> Result<(UnitOwner, Answer), LoadFail> {
         let mut cfg = self.cfg.clone();
         cfg.fail_load = self.fail.lock().unwrap().take();
-        spawn_fake_unit_typed(unit, sink, tone, cfg)
+        spawn_fake_unit_gated(unit, sink, tone, cfg, gate)
     }
 
     fn sink(&self, _: UnitId) -> EventSink {
