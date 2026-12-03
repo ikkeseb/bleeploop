@@ -231,6 +231,26 @@ pub(crate) struct Core {
     /// test sends through the real path into the window.
     #[cfg(test)]
     before_retire_locks: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Test-only: run at each [`FeedAt`] (outside this lock), where a test holds a feed pass against the
+    /// rig's close.
+    #[cfg(test)]
+    feed_hook: Mutex<Option<Arc<dyn Fn(FeedAt) + Send + Sync>>>,
+    /// Test-only: a fake device's block clock, which `EngineHost::feed_anchor` reads while no JACK
+    /// device is open: the frame of the block whose callback entered last.
+    #[cfg(test)]
+    test_anchor: Mutex<Option<i64>>,
+}
+
+/// Test-only: where [`Core::feed_hook`] runs.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum FeedAt {
+    /// The rig's close reads the pass count (`EngineHost::feed_passes`), before it takes `settings`.
+    Read,
+    /// A drain (`EngineHost::drain_feed_taps`) begins, before it takes `settings`.
+    Start,
+    /// A drain's last step under `settings`, before it counts the pass.
+    End,
 }
 
 impl Default for Core {
@@ -264,6 +284,10 @@ impl Default for Core {
             test_device: AtomicBool::default(),
             #[cfg(test)]
             before_retire_locks: Mutex::default(),
+            #[cfg(test)]
+            feed_hook: Mutex::default(),
+            #[cfg(test)]
+            test_anchor: Mutex::default(),
         }
     }
 }
@@ -297,6 +321,15 @@ impl Core {
     #[cfg(test)]
     pub(super) fn for_chain() -> Core {
         Core { chain: true, ..Core::default() }
+    }
+
+    /// Test-only: run the test's feed hook at `at`.
+    #[cfg(test)]
+    fn feed_at(&self, at: FeedAt) {
+        let hook = lock(&self.feed_hook).clone();
+        if let Some(hook) = hook {
+            hook(at);
+        }
     }
 
     /// While no device runs, apply the ports' messages on the idle engine at once (`unit_host::service_if_idle`).
@@ -752,6 +785,10 @@ impl EngineHost {
 
     fn feed_anchor(&self) -> Option<(i64, f64, u32)> {
         let run = lock(&self.core.run);
+        #[cfg(test)]
+        if run.device.is_none() {
+            return lock(&self.core.test_anchor).map(|frame| (frame, 0.0, self.core.rate.load(Relaxed)));
+        }
         let device = run.device.as_ref()?;
         let (frame, at_ms) = device.anchor()?;
         Some((frame, at_ms, device.status().sample_rate))
@@ -860,6 +897,8 @@ impl EngineHost {
         tuner: Option<&mut Vec<TunerFrame>>,
         meters: Option<&mut Vec<UnitMeter>>,
     ) -> FeedDrain {
+        #[cfg(test)]
+        self.core.feed_at(FeedAt::Start);
         let mut settings = lock(&self.core.settings);
         let mut ends = lock(&self.core.ends);
         let gen = self.core.engine_gen.load(Acquire);
@@ -940,6 +979,8 @@ impl EngineHost {
                 }
             }
         }
+        #[cfg(test)]
+        self.core.feed_at(FeedAt::End);
         // Still under `settings`: the pass is complete (`Core::feed_passes`), with or without an engine.
         self.core.feed_passes.fetch_add(1, Release);
         batch

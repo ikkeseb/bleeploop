@@ -632,6 +632,27 @@ fn forget_is_held_while_a_file_cannot_be_deleted() {
     assert!(!tone.exists() && !pin.exists(), "6's files are gone");
 }
 
+/// D1's barrier at the add: an add made after a rebuild, once the barrier passed at the old engine, is
+/// refused before the mint for the device (`Device`, no token, no plate) until the barrier passed at the
+/// running engine; then it seats. The JACK twin drives it through the restore (`linux_audio/
+/// rig_tests.rs` `u5_an_add_sent_before_a_rebuild_waits_for_the_new_engine_to_take_the_seed`).
+#[test]
+fn add_refused_after_a_rebuild_until_the_barrier_passed_at_the_new_engine() {
+    let b = Bench::new(fast_device());
+    let g0 = b.app.device().expect("a device runs");
+    assert!(b.app.seed([0.8, 0.6]));
+    assert_eq!(b.app.wait_taken(PATIENCE), SeedTaken::Taken { gen: g0 });
+    b.device.rebuild_at(48_000, 256);
+    let g1 = b.host().core.engine_gen.load(Acquire);
+    assert_ne!(g1, g0);
+    assert_eq!(b.app.device(), Some(g1), "the device runs the new engine");
+    assert_eq!(host_refusal(b.app.add(0, 3, &builtin(3, UnitKind::Echo), &Place::End)), (Retry::Device, None));
+    assert!(b.ids(0).is_empty(), "no plate");
+    assert_eq!(b.app.wait_taken(Duration::from_millis(20)), SeedTaken::Moved { gen: g1 });
+    assert_eq!(b.app.wait_taken(PATIENCE), SeedTaken::Taken { gen: g1 });
+    assert!(matches!(b.app.add(0, 3, &builtin(3, UnitKind::Echo), &Place::End), Ok(AddOk { state: AddState::Seated, .. })), "the barrier passed at the new engine");
+}
+
 /// An add is refused before the mint (`Host`, no token, nothing on the chain) while no device runs
 /// (`Device`) and once the host is closing (`Launch`).
 #[test]

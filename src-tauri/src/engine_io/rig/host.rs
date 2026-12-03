@@ -6,14 +6,18 @@
 //!   levels go (a slot whose gain the settings memory holds keeps it) and pushes them with the four
 //!   send-offs as one batch; the host keeps the batch's mark (engine generation, ring count), and
 //!   [`EngineHost::wait_taken`] waits for that engine's blocks to take it, re-targeted when a rebuild
-//!   moves the generation (the new engine's replay carries the seed).
+//!   moves the generation (the new engine's replay carries the seed). The generation it last answered
+//!   `Taken` for is the one the restore's adds go into.
 //! - **The add (D5, D9):** `Chains::add_as_host`, the player's typed add at a [`Place`] (resolved under
 //!   the slot's order lock and `state`), with a match before the mint and no replacement of the
 //!   player's source (the slot's head, or one that keeps the role until an install in another role
 //!   applies: its seat out after a rebuild, or a reseat as an effect only queued). Refused before the
 //!   mint (`Host`, no token) once the host is closing (`Retry::Launch`; read again under `state` at the
-//!   reservation, so an add that passed the first check as the shutdown began reserves nothing) and
-//!   while no device runs (`Retry::Device`), so no failed plate shows for it.
+//!   reservation, so an add that passed the first check as the shutdown began reserves nothing), while
+//!   no device runs, and while the running engine is not the one the barrier last passed (an add the
+//!   driver sent before a rebuild that runs after it: `Retry::Device`, so the restore waits for the
+//!   barrier again), so no failed plate shows for it. A rebuild between that check and the mint is
+//!   not seen (the residual window, as an install already queued across a rebuild is).
 //! - **The latch (D5, D6):** [`RestoreHost::exited`] is `Chains::exit_known`, reading a token the
 //!   chain host never registered as ended: every add registers its attempt's latch at its mint, before
 //!   it answers, so a token the restore follows and the host does not know names no attempt an owner
@@ -110,6 +114,10 @@ pub(crate) struct AppHost {
     /// (`None`: sent with no engine, so the first engine's replay carries it). Read and moved by
     /// [`RestoreHost::wait_taken`].
     mark: Mutex<Option<(u64, u64)>>,
+    /// The engine generation [`RestoreHost::wait_taken`] last answered `Taken` for (`None` before the
+    /// first): an add finds the same one running, else it is refused (the module doc). Apart from `mark`,
+    /// which the barrier's wait holds, so an add never waits on it.
+    passed: Mutex<Option<u64>>,
 }
 
 impl AppHost {
@@ -121,7 +129,7 @@ impl AppHost {
         data_dir: Option<PathBuf>,
         loader: Box<dyn Loader>,
     ) -> AppHost {
-        AppHost { host, chains, slots, tones, data_dir, loader, mark: Mutex::new(None) }
+        AppHost { host, chains, slots, tones, data_dir, loader, mark: Mutex::new(None), passed: Mutex::new(None) }
     }
 }
 
@@ -170,7 +178,11 @@ impl RestoreHost for AppHost {
         // The mark is the rig thread's alone (the seed and this wait both run there): held across the
         // bounded wait, it blocks no one.
         let mut mark = lock(&self.mark);
-        self.host.wait_taken(&mut mark, within)
+        let taken = self.host.wait_taken(&mut mark, within);
+        if let SeedTaken::Taken { gen } = taken {
+            *lock(&self.passed) = Some(gen);
+        }
+        taken
     }
 
     fn device(&self) -> Option<u64> {
@@ -193,8 +205,14 @@ impl RestoreHost for AppHost {
         if self.host.core.closing.load(Acquire) {
             return Err(AddFail::Host { why: "the host is closing".to_string(), retry: Retry::Launch, token: None });
         }
-        if self.host.device().is_none() {
+        let Some(running) = self.host.device() else {
             return Err(AddFail::Host { why: "no audio device is open".to_string(), retry: Retry::Device, token: None });
+        };
+        // Sent once the barrier passed, this add may run after a rebuild whose engine has not taken the
+        // seed yet (D1): it waits for the barrier at that engine. Not checked before any barrier passed
+        // (an add with no seed).
+        if lock(&self.passed).is_some_and(|gen| gen != running) {
+            return Err(AddFail::Host { why: "the engine changed since the slot levels were taken".to_string(), retry: Retry::Device, token: None });
         }
         let open = |format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
             self.loader.open(format, plugin, unit, sink, tone)

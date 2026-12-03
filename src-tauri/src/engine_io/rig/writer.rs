@@ -234,6 +234,19 @@ impl Rig {
         }
     }
 
+    /// Test only: unit `id`'s disposition in the restore's plan (`None`: not in it). `Issued` with no
+    /// token while its add's answer has not been fed.
+    #[cfg(all(test, not(windows)))] // the JACK rig's tests (`linux_audio/rig_tests.rs`)
+    pub(crate) fn disposition(&self, id: lf_rig::UnitId) -> Option<lf_rig::Disposition> {
+        lock(&self.inner).restore.plan().dispositions.get(&id).cloned()
+    }
+
+    /// Test only: run `hook` on each blocking call's thread before its start gate (`Calls::before_gate`).
+    #[cfg(all(test, not(windows)))] // the JACK rig's tests (`linux_audio/rig_tests.rs`)
+    pub(crate) fn before_call(&self, hook: std::sync::Arc<dyn Fn() + Send + Sync>) {
+        lock(&self.calls).before_gate = Some(hook);
+    }
+
     /// The record the chains stand for now, as [`Rig::judge`] makes it with no other event first.
     #[cfg(all(test, windows))] // the CP2b tests' projection (`tests.rs`); the app's ticks and close judge a turn
     pub(super) fn project(&self, held: Volumes, view: RigView, at_close: bool) -> Option<RigRecord> {
@@ -320,7 +333,9 @@ fn wait_published(host: &EngineHost) {
 
 /// Wait until the feed completes a pass that began after this call, [`FEED_PASS_WAIT`] at most, its
 /// deadline taken before the count's first read (which waits for `settings`). The count is read under
-/// `settings`, and polled lock-free after it. False when none came in time.
+/// `settings`, and polled lock-free after it: a drain holds `settings` from its start to its count, so
+/// one under way at the read is in `since`, and the next count is a drain that took `settings` after
+/// it. False when none came in time.
 fn wait_pass(host: &EngineHost) -> bool {
     let deadline = Instant::now() + FEED_PASS_WAIT;
     let since = host.feed_passes();

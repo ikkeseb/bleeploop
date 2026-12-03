@@ -4,8 +4,8 @@
 //! writer by hand and reads the record file back. These rigs run no restore driver (no `RestoreHost`:
 //! `restore_tests.rs` drives one), so the plan is the restore's as fed the record and every view: each
 //! unit held at its place or matched to an applied plate, never added. No feed thread runs
-//! here: a close with a record to write waits its bound for its feed passes (`FEED_PASS_WAIT`) unless a
-//! test drains as the feed would.
+//! here but where a test spawns one: a close with a record to write waits its bound for its feed passes
+//! (`FEED_PASS_WAIT`) unless a test drains as the feed would.
 
 use std::any::Any;
 use std::path::PathBuf;
@@ -26,6 +26,7 @@ use crate::engine_io::chain_cmds::tests::{empty_slots, ClampingBuiltinFactory};
 use crate::engine_io::chain_cmds::{Added, Chains};
 use crate::engine_io::test_rig::{start_take, stop_take, TestDevice, PATIENCE};
 use crate::engine_io::unit_host::{Activated, Back, OpState, Removal, Spec, UnitHost};
+use crate::engine_io::feed::FeedThread;
 use crate::engine_io::EngineHost;
 use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::{decode as decode_tone, encode as encode_tone, Tone, ToneBinding, ToneStore};
@@ -965,6 +966,57 @@ fn close_waits_for_a_feed_pass_to_take_an_applied_install() {
         done.store(true, Release);
     });
     assert_eq!(folder.ids(0), vec![180], "the applied install is in the record");
+    assert_eq!(host.wait_op(op, PATIENCE), Ok(OpState::Applied));
+    uh.release();
+}
+
+/// Fill the engine's event ring with no feed pass (each metronome toggle answers an event), as
+/// `chain_tests.rs`'s `fill_event_ring` does: what the engine owes then stays owed.
+fn fill_event_ring(device: &TestDevice) {
+    let ring_full = || {
+        let ends = device.host().core.ends.lock().unwrap();
+        let ev = &ends.as_ref().unwrap().events;
+        ev.slots() == ev.buffer().capacity()
+    };
+    for _batch in 0..120u32 {
+        for i in 0..50u32 {
+            let _ = device.host().send(TimedCommand { frame: None, command: Command::SetMetronome(i % 2 == 0) });
+        }
+        assert!(device.wait_blocks(2));
+        if ring_full() {
+            return;
+        }
+    }
+    panic!("event ring never filled");
+}
+
+/// Close waits for what the engine owes a full event ring at a large block: an install the engine
+/// seated whose `Seat` the full ring refused, at 4096-frame blocks every 85 ms. The close right after a
+/// block, the feed running: close's first pass frees the ring, the device's next block offers the
+/// `Seat`, and a pass after that block takes it, so the record holds the unit. With the old wait for two
+/// passes, both came inside one period, before any block offered it. The JACK twin is `linux_audio/
+/// rig_tests.rs` `u4_the_exit_keeps_an_edit_the_engine_owes_a_full_ring_at_a_jack_period`.
+#[test]
+fn close_waits_for_a_seat_the_engine_owes_a_full_ring_at_a_large_block() {
+    let device = TestDevice::start_with_events(48_000, 4096, Duration::from_millis(85), 16, |_| 0.0);
+    let host = device.host();
+    let folder = Folder::new("owed-seat");
+    let rig = folder.opened(host, &empty());
+    fill_event_ring(&device);
+    let uh = reserve(host, 181, &plugin("owed-seat"), 0, 0);
+    let terms = uh.terms().expect("engine terms");
+    let op = uh.submit(Box::new(StandIn(0)), terms).map_err(|(_, e)| e).expect("submit");
+    wait_until("the engine seats the unit", || {
+        let rt = host.core.rt.lock().unwrap();
+        rt.engine.as_ref().is_some_and(|e| e.chain(0).any(|s| s.unit == 181))
+    });
+    assert!(!plate(host, 181).applied, "its `Seat` is owed: the ring is full");
+    // Right after a block: the next is a whole period away.
+    assert!(device.wait_blocks(1));
+    let feed = FeedThread::spawn(host.clone()).expect("the feed thread");
+    rig.close(host);
+    feed.stop();
+    assert_eq!(folder.ids(0), vec![181], "the install the engine owed is in the record");
     assert_eq!(host.wait_op(op, PATIENCE), Ok(OpState::Applied));
     uh.release();
 }

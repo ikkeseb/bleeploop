@@ -92,6 +92,8 @@ impl EngineHost {
     /// The feed's completed drains (`Core::feed_passes`), read under `settings`, so no drain is midway:
     /// the count moves next by a drain that takes every event the engine published before this call.
     pub(crate) fn feed_passes(&self) -> u64 {
+        #[cfg(test)]
+        self.core.feed_at(super::FeedAt::Read);
         let _settings = lock(&self.core.settings);
         self.core.feed_passes.load(Acquire)
     }

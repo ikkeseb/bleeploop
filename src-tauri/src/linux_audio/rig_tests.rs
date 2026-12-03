@@ -11,10 +11,12 @@
 //! A launch ([`Launch`]) is a new core, chain host and rig on one data folder ([`Folder`]); a crash drops
 //! the rig with no close ([`Launch::crash`]), an exit runs [`exit_in_order`] ([`Launch::exit`]). The
 //! plan's scenarios: U1 (the seed with no engine), U2 (the device and the barrier across generations),
-//! U3 (an ordinary restart), U4 (the exit's order), U5 (a rebuild or a same-rate reopen during the
+//! U3 (an ordinary restart), U4 (the exit's order, its bound, and its wait for what the engine owes a
+//! full event ring at a JACK period), U5 (a rebuild or a same-rate reopen during the
 //! restore, and a rebuild after it), U6 (a fault during and after the restore), U7 (the JACK guard),
 //! U8 (a plugin missing from the scan), U9 (a plugin that fails its load), U10 (a restore a crash
-//! interrupted), U11 (one owner per data folder), U12 (the legacy upgrade's native half).
+//! interrupted), U11 (one owner per data folder), U12 (the legacy upgrade's native half). U5 also holds
+//! an add sent before a rebuild until the new engine took the seed.
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
@@ -22,9 +24,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{Acquire, 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use lf_engine::{Command, InputSendParam, ProcessContext, TimedCommand, UnitKind, UnitParam, SLOT_COUNT};
+use lf_engine::{Command, Engine, InputSendParam, ProcessContext, TimedCommand, UnitKind, UnitParam, SLOT_COUNT};
 use lf_rig::marker::MarkerRead;
-use lf_rig::{AddFail, AddOk, AddState, Place, PlateState, PlateView, PluginRecord, PluginRefView, RigRecord, RigStatus, SlotRecord, UnitBody, UnitId, UnitRecord, Version1, IMPORT_STALE, SAVE_QUIET, SETTLE};
+use lf_rig::{AddFail, AddOk, AddState, Disposition, Place, PlateState, PlateView, PluginRecord, PluginRefView, RigRecord, RigStatus, SlotRecord, UnitBody, UnitId, UnitRecord, Version1, IMPORT_STALE, SAVE_QUIET, SETTLE};
 
 use super::chain::{PluginRef, UnitSpec, WireParams};
 use super::chain_cmds::{Added, Chains};
@@ -34,7 +36,7 @@ use super::rig::host::{AppHost, Loader};
 use super::rig::{files, RestoreHost, Rig, RigModel, SeedTaken};
 use super::rig_host::{JackRestore, Scan};
 use super::unit_host::{UnitHost, SOURCE_REFUSED};
-use super::{exit_in_order, lock, Core, DeviceEvent, EngineHost};
+use super::{exit_bounded, exit_in_order, lock, Core, DeviceEvent, EngineHost, FeedAt};
 use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneIdentity, ToneKey, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit_typed, FakePluginConfig};
@@ -650,13 +652,33 @@ fn applied_edit_in_the_ring(folder: &Folder) -> Launch {
     launch
 }
 
+/// From now on a feed drain begins only once the rig's close has read the pass count
+/// (`EngineHost::feed_passes`), or after a second: a drain ahead of close's wait would bring an edit
+/// into the model whether close waited for it or not.
+fn drains_wait_for_close(host: &EngineHost) {
+    let read = AtomicBool::new(false);
+    *lock(&host.core.feed_hook) = Some(Arc::new(move |at| match at {
+        FeedAt::Read => read.store(true, SeqCst),
+        FeedAt::Start => {
+            let until = Instant::now() + Duration::from_secs(1);
+            while !read.load(SeqCst) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        FeedAt::End => {}
+    }));
+}
+
 /// U4: the exit keeps both the units and an edit the engine applied that the event ring still holds:
 /// the rig's close waits for the feed's passes while the feed runs, before the feed stops and before any
-/// unit leaves (`exit_in_order`). The two orders it rules out are the controls below.
+/// unit leaves (`exit_in_order`). The feed drains nothing before close waits ([`drains_wait_for_close`]),
+/// so without that wait close's view lacks the edit (shown red with the wait removed). The two orders it
+/// rules out are the controls below.
 #[test]
 fn u4_exit_keeps_the_units_and_an_applied_edit_still_in_the_ring() {
     let folder = Folder::new("u4");
     let launch = applied_edit_in_the_ring(&folder);
+    drains_wait_for_close(&launch.host);
     let feed = FeedThread::spawn(launch.host.clone()).expect("the feed thread");
     launch.exit(feed);
     assert_eq!(folder.ids(0), [10, 20], "every unit is in the record");
@@ -695,6 +717,183 @@ fn u4_control_a_close_after_the_unload_writes_an_empty_record() {
     launch.host.close();
     launch.host.core.retire_idle();
     launch.chains.join_all();
+}
+
+/// Close's pass wait (`rig/writer.rs` `wait_pass`) counts only a drain that began after its read: the
+/// read (`EngineHost::feed_passes`) takes `settings`, which a drain holds from its start to its count, so
+/// a drain under way at the read ends first and is in the count read. Control (red first): the read made
+/// without `settings` returned the count before that drain's.
+#[test]
+fn u4_a_drain_under_way_when_close_reads_the_pass_count_is_in_that_count() {
+    let host = EngineHost { core: Arc::new(Core::for_chain()) };
+    let (at_end, read) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (end, seen) = (at_end.clone(), read.clone());
+    *lock(&host.core.feed_hook) = Some(Arc::new(move |at| match at {
+        // The drain, under `settings`, waits for the read to begin, then a little longer, so the read
+        // waits on the lock (a read that took no lock has its answer by then).
+        FeedAt::End => {
+            end.store(true, SeqCst);
+            let until = Instant::now() + PATIENCE;
+            while !seen.load(SeqCst) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            std::thread::sleep(BRIEF);
+        }
+        FeedAt::Read => seen.store(true, SeqCst),
+        FeedAt::Start => {}
+    }));
+    let before = host.core.feed_passes.load(SeqCst);
+    let drain = {
+        let host = host.clone();
+        std::thread::spawn(move || {
+            host.drain_feed_taps(&mut Vec::new(), None, None, None);
+        })
+    };
+    let until = Instant::now() + PATIENCE;
+    while !at_end.load(SeqCst) {
+        assert!(Instant::now() < until, "the drain never reached its count");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(host.feed_passes(), before + 1, "the drain under way at the read is in its count");
+    drain.join().expect("the drain");
+}
+
+/// The exit's bound (`exit_bounded`, `shutdown` less its `AppHandle`): a step that holds `device_op`
+/// past the bound, as a plugin stuck in its process callback holds `jack_client_close` and the device
+/// close above it, is left to the process exit: the exit returns at the bound and touches nothing the
+/// worker holds. Control (red first): the handler's own `host.close()` after the bound waited on that
+/// lock until the step let it go, 3 s.
+#[test]
+fn u4_the_exit_returns_at_its_bound_while_a_step_holds_the_device_lock() {
+    let host = EngineHost { core: Arc::new(Core::for_chain()) };
+    let done = Arc::new(AtomicBool::new(false));
+    let (worker, finished) = (host.clone(), done.clone());
+    let began = Instant::now();
+    let in_time = exit_bounded(&host, Duration::from_secs(1), move || {
+        exit_in_order(&worker, None, || {}, || {
+            let _op = lock(&worker.core.device_op);
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        finished.store(true, SeqCst);
+    });
+    let took = began.elapsed();
+    assert!(!in_time, "the step outlasts the bound");
+    assert!(took < Duration::from_millis(1500), "the exit returned {took:?} after it began, past its 1 s bound");
+    assert!(host.core.exiting.load(Acquire), "the host is marked exiting");
+    // The process would exit around the worker; the test waits for it to end.
+    let until = Instant::now() + PATIENCE;
+    while !done.load(SeqCst) {
+        assert!(Instant::now() < until, "the exit's worker never ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Whether the engine's event ring is full.
+fn ring_full(launch: &Launch) -> bool {
+    lock(&launch.host.core.ends).as_ref().is_some_and(|e| e.events.slots() == e.events.buffer().capacity())
+}
+
+/// Fill the idle engine's event ring with no feed pass (each metronome toggle answers an event), as
+/// `chain_tests.rs`'s `fill_event_ring` does: what the engine owes then stays owed.
+fn fill_event_ring(launch: &mut Launch) {
+    for batch in 0..400u32 {
+        for i in 0..50u32 {
+            let _ = launch.host.send(TimedCommand { frame: None, command: Command::SetMetronome((batch + i) % 2 == 0) });
+        }
+        launch.render(2);
+        if ring_full(launch) {
+            return;
+        }
+    }
+    panic!("the event ring never filled");
+}
+
+/// A JACK period: 4096 frames, every 85 ms (48 kHz).
+const PERIOD: usize = 4096;
+const PERIOD_WAIT: Duration = Duration::from_millis(85);
+
+/// A JACK device as the exit meets it, with no JACK: the idle engine taken out of `run.idle`, as a
+/// device's callback owns it (no feed tick serves it then: `publish_if_idle`), and rendered a [`PERIOD`]
+/// every [`PERIOD_WAIT`] on a thread of its own, the block clock stamped at each callback's entry
+/// (`Core::test_anchor`, which `EngineHost::feed_anchor` reads). [`FakeJack::stop`] gives the engine back.
+struct FakeJack {
+    host: EngineHost,
+    stop: Arc<AtomicBool>,
+    blocks: Arc<AtomicU64>,
+    join: std::thread::JoinHandle<Box<Engine>>,
+}
+
+impl FakeJack {
+    fn start(launch: &Launch) -> FakeJack {
+        let mut engine = lock(&launch.host.core.run).idle.take().expect("an idle engine");
+        let (stop, blocks) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
+        let (halt, count, core) = (stop.clone(), blocks.clone(), launch.host.core.clone());
+        let mut frame = launch.frame;
+        let join = std::thread::spawn(move || {
+            let silent = vec![0.0f32; PERIOD];
+            let (mut l, mut r) = (vec![0.0f32; PERIOD], vec![0.0f32; PERIOD]);
+            while !halt.load(SeqCst) {
+                *lock(&core.test_anchor) = Some(frame);
+                let cx = ProcessContext { frame, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
+                engine.process_inputs(&cx, [[&silent, &silent], [&silent, &silent]], &mut l, &mut r);
+                frame += PERIOD as i64;
+                count.fetch_add(1, SeqCst);
+                std::thread::sleep(PERIOD_WAIT);
+            }
+            engine
+        });
+        FakeJack { host: launch.host.clone(), stop, blocks, join }
+    }
+
+    /// Wait until a block ends, [`PATIENCE`] at most: the next is a whole period away.
+    fn after_a_block(&self) {
+        let from = self.blocks.load(SeqCst);
+        let until = Instant::now() + PATIENCE;
+        while self.blocks.load(SeqCst) == from {
+            assert!(Instant::now() < until, "the fake device rendered no block");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The device closes: its engine goes back to `run.idle`, its clock stops.
+    fn stop(self) {
+        self.stop.store(true, SeqCst);
+        let engine = self.join.join().expect("the fake device's thread");
+        *lock(&self.host.core.test_anchor) = None;
+        lock(&self.host.core.run).idle = Some(engine);
+    }
+}
+
+/// U4 at a JACK period: the event ring full (no feed ran), an ECHO edit the engine applied and owes it
+/// (the ring took no answer), and a device rendering 4096 frames every 85 ms. The exit right after a
+/// block, the feed running: close's first pass frees the ring, the device's next block offers the edit,
+/// and a pass after that block takes it, so the record holds it. Red first with close's old wait for two
+/// passes: both came inside one period, before any block offered the edit, and the record kept 0.5.
+#[test]
+fn u4_the_exit_keeps_an_edit_the_engine_owes_a_full_ring_at_a_jack_period() {
+    let folder = Folder::new("u4-owed");
+    folder.write(&empty_record());
+    let mut launch = Launch::new(&folder);
+    launch.engine_at(RATE);
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+    assert_eq!(launch.add_echo(0, 10, 0, 0.5), Ok(Added::Seated));
+    launch.until("the ECHO applied", |l| l.applied(0) == [10]);
+    assert!(launch.tick_rig());
+    assert_eq!(folder.ids(0), [10]);
+    fill_event_ring(&mut launch);
+    launch.send(Command::SetUnitParam(10, ECHO_LEVEL, 0.3));
+    launch.render(1);
+    assert!(ring_full(&launch), "the ring took no answer: the edit is owed");
+    assert_eq!(launch.model_param(10, ECHO_LEVEL), Some(0.5));
+    let jack = FakeJack::start(&launch);
+    jack.after_a_block();
+    let feed = FeedThread::spawn(launch.host.clone()).expect("the feed thread");
+    exit_in_order(&launch.host, Some((&launch.rig, &launch.chains)), || {
+        feed.stop();
+        jack.stop();
+    }, || {});
+    assert_eq!(folder.ids(0), [10]);
+    assert_eq!(folder.param(10, ECHO_LEVEL), Some(0.3), "the edit the engine owed is in the record");
 }
 
 // ── U3: an ordinary restart ──────────────────────────────────────────────────────────────────────────
@@ -910,11 +1109,47 @@ fn u5_a_rate_change_after_the_restore_writes_nothing() {
     launch.quit();
 }
 
+/// U5: an add the driver sent once the barrier passed, held before it reaches the host while a rebuild
+/// runs (a new engine at 44.1 kHz that has rendered no block), is refused for the device
+/// (`AppHost::add`: the running engine is not the one the barrier passed), so nothing is minted into an
+/// engine that has not taken the seed; the restore waits for the barrier at the new engine, and one block
+/// of it seats both in record order. Red first: with only the device check, the held add minted ECHO 1
+/// into the new engine with no block rendered.
+#[test]
+fn u5_an_add_sent_before_a_rebuild_waits_for_the_new_engine_to_take_the_seed() {
+    let folder = Folder::new("u5-sent");
+    folder.write(&record(vec![echo_unit(1, 0.4), echo_unit(2, 0.6)], Vec::new()));
+    let mut launch = Launch::running(&folder, scan_of(Vec::new()), FakeLoader::new(|_| FakePluginConfig::default()));
+    let gate = Gate::new();
+    launch.rig.before_call(gate.hook());
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+    launch.run_until("the first add's call is held before the host", |_| gate.entered());
+    assert_eq!(launch.rig.disposition(1), Some(Disposition::Issued { token: None }), "the call held is ECHO 1's add");
+    let before = launch.host.core.engine_gen.load(Acquire);
+    launch.engine_at(OTHER);
+    assert_ne!(launch.host.core.engine_gen.load(Acquire), before, "a new generation");
+    gate.open();
+    // Turns with no block until the add's answer was fed (or it minted), then more.
+    let until = Instant::now() + PATIENCE;
+    while launch.rig.disposition(1) == Some(Disposition::Issued { token: None }) && launch.plates(0).is_empty() {
+        assert!(Instant::now() < until, "the held add never answered");
+        turns_without_a_block(&launch, 1);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    turns_without_a_block(&launch, TURNS);
+    assert_eq!(launch.plates(0), Vec::<UnitId>::new(), "nothing minted before the new engine takes the seed");
+    launch.render(1);
+    launch.run_until("both seat in order", |l| l.applied(0) == [1, 2]);
+    launch.quit();
+    assert_eq!(folder.ids(0), [1, 2]);
+}
+
 // ── U6: a fault ──────────────────────────────────────────────────────────────────────────────────────
 
 /// U6 (a): the engine faults while the first add's plugin is held in its load, and no engine follows for
-/// a while; the load is let go inside that interval and its attempt answers there. The reopen (a first
-/// engine again) seats it and the rest in record order, and the marker goes after the settle.
+/// a while; the load is let go inside that interval, and its attempt's answer is fed to the restore there
+/// (its disposition no longer an add out), before the reopen. The reopen (a first engine again) seats it
+/// and the rest in record order, and the marker goes after the settle.
 #[test]
 fn u6_a_fault_while_an_add_is_held_in_its_load_restores_everything_at_the_reopen() {
     let folder = Folder::new("u6-held");
@@ -927,7 +1162,10 @@ fn u6_a_fault_while_an_add_is_held_in_its_load_restores_everything_at_the_reopen
         launch.step();
     }
     gate.open();
-    launch.run_until("the old attempt answers with no engine", |l| l.plate(1).is_some_and(|p| p.state != PlateState::Loading));
+    launch.run_until("the old attempt's answer is fed with no engine", |l| {
+        l.plate(1).is_some_and(|p| p.state != PlateState::Loading) && l.rig.disposition(1) != Some(Disposition::Issued { token: None })
+    });
+    assert!(!launch.has_engine());
     for _ in 0..TURNS {
         launch.step();
     }
