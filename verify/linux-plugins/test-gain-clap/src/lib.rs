@@ -14,6 +14,16 @@
 //! One misbehaviour on purpose: a stored state of the 8 bytes `LEAKREGS` is refused, and the instance
 //! that refused it leaves its timer and fd registered at `destroy` (its socket pair stays open, a byte
 //! pending): what a host must forget itself, since the next instance shares its run loop.
+//!
+//! **Editor** (`editor.rs`): `clap.gui`, API `x11`, embedded only (a floating request is refused), a
+//! fixed 300 × 80 child of the host's window, black with a white bar GAIN / 2 of its width. A
+//! left-button press at window x (pixels, 0..300) sets **GAIN = 2 · x / 300**, clamped to 0..2:
+//! x = 225 (75 %) gives exactly 1.5, x = 150 (50 %) 1.0. The plugin applies it at once and reports it
+//! as a real editor does: it calls `clap.host-params.request_flush`, and the next `process` (or
+//! `params.flush` while inactive) pushes GESTURE_BEGIN, PARAM_VALUE (note address all -1) and
+//! GESTURE_END for GAIN to its output events. Between `gui.create` and `gui.destroy` its X
+//! connection's fd is registered through `posix-fd-support` (an `on_fd` for it is this instance's
+//! own), and the 10 ms timer drains the connection too, for events x11rb already read off the socket.
 
 use std::ffi::{c_char, c_void, CStr};
 use std::io::{Read, Write};
@@ -23,6 +33,8 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
+mod editor;
+
 /// The instances alive (their addresses): a run-loop callback for any other aborts.
 static LIVE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// The state that is refused and makes its instance leak its registrations.
@@ -30,6 +42,7 @@ const LEAK_STATE: &[u8; 8] = b"LEAKREGS";
 
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{clap_event_header, clap_event_param_value, clap_input_events, clap_output_events, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE};
+use clap_sys::ext::gui::CLAP_EXT_GUI;
 use clap_sys::ext::audio_ports::{clap_audio_port_info, clap_plugin_audio_ports, CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_AUDIO_PORTS, CLAP_PORT_STEREO};
 use clap_sys::ext::params::{clap_param_info, clap_plugin_params, CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE};
 use clap_sys::ext::posix_fd_support::{clap_host_posix_fd_support, clap_plugin_posix_fd_support, clap_posix_fd_flags, CLAP_EXT_POSIX_FD_SUPPORT, CLAP_POSIX_FD_READ};
@@ -47,6 +60,9 @@ use clap_sys::version::CLAP_VERSION;
 const PLUGIN_ID: &CStr = c"dev.bleeploop.test-gain";
 const GAIN_ID: clap_id = 7;
 const GAIN_DEFAULT: f64 = 0.5;
+const GAIN_MAX: f64 = 2.0;
+/// `Gain::edit` with no editor edit waiting (GAIN is clamped, so never these NaN bits).
+const NO_EDIT: u64 = u64::MAX;
 const TICKS_ID: clap_id = 8;
 const FD_WAKES_ID: clap_id = 9;
 const TIMER_MS: u32 = 10;
@@ -84,6 +100,10 @@ struct Gain {
     fd_wakes: AtomicU64,
     /// It refused `LEAK_STATE`: `destroy` leaves its timer and fd registered.
     leak: AtomicBool,
+    /// The editor, between `gui.create` and `gui.destroy` (main thread only).
+    editor: Mutex<Option<editor::Editor>>,
+    /// An editor edit's GAIN bits not yet reported to the host, `NO_EDIT` for none.
+    edit: AtomicU64,
 }
 
 impl Gain {
@@ -94,7 +114,7 @@ impl Gain {
         f64::from_bits(self.gain.load(Ordering::Relaxed))
     }
     fn set_gain(&self, value: f64) {
-        self.gain.store(value.clamp(0.0, 2.0).to_bits(), Ordering::Relaxed);
+        self.gain.store(value.clamp(0.0, GAIN_MAX).to_bits(), Ordering::Relaxed);
     }
     unsafe fn apply_events(&self, events: *const clap_input_events) {
         if events.is_null() {
@@ -149,6 +169,7 @@ unsafe extern "C" fn destroy(plugin: *const clap_plugin) {
     unsafe {
         let me = Gain::of(plugin);
         LIVE.lock().unwrap().retain(|&p| p != plugin as usize);
+        editor::drop_editor(me);
         let pair = me.pair.lock().unwrap().take();
         if me.leak.load(Ordering::Relaxed) {
             // Left registered, the read end readable: only the host's own forgetting keeps either
@@ -195,10 +216,21 @@ unsafe extern "C" fn on_timer(plugin: *const clap_plugin, timer_id: clap_id) {
     if let Some((_, write)) = me.pair.lock().unwrap().as_mut() {
         let _ = write.write(&[1]);
     }
+    if let Some(editor) = me.editor.lock().unwrap().as_ref() {
+        editor.pump(me);
+    }
 }
 static TIMER: clap_plugin_timer_support = clap_plugin_timer_support { on_timer: Some(on_timer) };
 unsafe extern "C" fn on_fd(plugin: *const clap_plugin, fd: i32, flags: clap_posix_fd_flags) {
-    let me = unsafe { alive(plugin, "on_fd", |me| me.pair.lock().unwrap().as_ref().is_some_and(|(r, _)| r.as_raw_fd() == fd)) };
+    let me = unsafe {
+        alive(plugin, "on_fd", |me| {
+            me.pair.lock().unwrap().as_ref().is_some_and(|(r, _)| r.as_raw_fd() == fd) || me.editor.lock().unwrap().as_ref().is_some_and(|e| e.fd() == fd)
+        })
+    };
+    if let Some(editor) = me.editor.lock().unwrap().as_ref().filter(|e| e.fd() == fd) {
+        editor.pump(me);
+        return;
+    }
     let mut pair = me.pair.lock().unwrap();
     let Some((read, _)) = pair.as_mut() else { return };
     if flags & CLAP_POSIX_FD_READ != 0 {
@@ -224,6 +256,7 @@ unsafe extern "C" fn process(plugin: *const clap_plugin, process: *const clap_pr
         let me = Gain::of(plugin);
         let p = &*process;
         me.apply_events(p.in_events);
+        editor::report_edit(me, p.out_events);
         if p.audio_inputs_count < 1 || p.audio_outputs_count < 1 {
             return CLAP_PROCESS_ERROR;
         }
@@ -267,7 +300,7 @@ unsafe extern "C" fn params_count(_: *const clap_plugin) -> u32 {
 }
 unsafe extern "C" fn params_info(_: *const clap_plugin, index: u32, info: *mut clap_param_info) -> bool {
     let (id, name, flags, max, default) = match index {
-        0 => (GAIN_ID, c"Gain", CLAP_PARAM_IS_AUTOMATABLE, 2.0, GAIN_DEFAULT),
+        0 => (GAIN_ID, c"Gain", CLAP_PARAM_IS_AUTOMATABLE, GAIN_MAX, GAIN_DEFAULT),
         1 => (TICKS_ID, c"Ticks", 0, 1e9, 0.0),
         2 => (FD_WAKES_ID, c"Fd wakes", 0, 1e9, 0.0),
         _ => return false,
@@ -309,8 +342,12 @@ unsafe extern "C" fn params_from_text(_: *const clap_plugin, _: clap_id, text: *
     unsafe { *value = parsed };
     true
 }
-unsafe extern "C" fn params_flush(plugin: *const clap_plugin, events: *const clap_input_events, _: *const clap_output_events) {
-    unsafe { Gain::of(plugin).apply_events(events) }
+unsafe extern "C" fn params_flush(plugin: *const clap_plugin, events: *const clap_input_events, out: *const clap_output_events) {
+    unsafe {
+        let me = Gain::of(plugin);
+        me.apply_events(events);
+        editor::report_edit(me, out);
+    }
 }
 static PARAMS: clap_plugin_params = clap_plugin_params {
     count: Some(params_count),
@@ -362,6 +399,8 @@ unsafe extern "C" fn get_extension(_: *const clap_plugin, id: *const c_char) -> 
         &TIMER as *const _ as *const c_void
     } else if id == CLAP_EXT_POSIX_FD_SUPPORT {
         &FD as *const _ as *const c_void
+    } else if id == CLAP_EXT_GUI {
+        &editor::GUI as *const _ as *const c_void
     } else {
         ptr::null()
     }
@@ -408,6 +447,8 @@ unsafe extern "C" fn factory_create(_: *const clap_plugin_factory, host: *const 
         ticks: AtomicU64::new(0),
         fd_wakes: AtomicU64::new(0),
         leak: AtomicBool::new(false),
+        editor: Mutex::new(None),
+        edit: AtomicU64::new(NO_EDIT),
     }));
     LIVE.lock().unwrap().push(gain as usize);
     unsafe {

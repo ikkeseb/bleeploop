@@ -1,6 +1,7 @@
 # A test plugin for the Linux plugin host (`src-tauri/src/linux_audio/plugins.rs` tests): stereo in,
-# stereo out, out = in × GAIN. Its own workspace, so the app's gates never build it; the host's
-# real-plugin tests build it on demand (`docs/VERIFY.md § Linux plugin hosting`).
+# stereo out, out = in × GAIN, with a minimal embedded X11 editor (x11rb, pure Rust, as the host's).
+# Its own workspace, so the app's gates never build it; the host's real-plugin tests build it on
+# demand (`docs/VERIFY.md § Linux plugin hosting`).
 [package]
 name = "lf-test-gain-clap"
 version = "0.1.0"
@@ -14,3 +15,4 @@ crate-type = ["cdylib"]
 
 [dependencies]
 clap-sys = "=0.5.0"
+x11rb = { version = "=0.14.0", default-features = false }
