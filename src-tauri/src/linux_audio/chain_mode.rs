@@ -7,8 +7,9 @@
 //! CLAP or VST3 audio effects the scan knows. [`Guarded`] refuses the rest before `Chains` builds anything;
 //! a plugin that activates as a source after all never enters the engine (the host's policy,
 //! `unit_host::HostState::effects_only`): its refused add leaves no plate (`UnitHost::failed` takes its
-//! own install's, under the lock that frees the id), and one that comes back a source at a restart or a
-//! rebuild leaves with its plate.
+//! own install's, under the lock that frees the id), and one that seated and comes back a source at a
+//! restart or a rebuild is held: it parks at its place, reading the refusal, and keeps its tone and its
+//! place in the rig record (its plate never reads a source, so GO LIVE stays).
 //! The rig record's restore adds by the same rule ([`Guarded::seats`], in `rig_host.rs`'s `JackRestore`).
 
 use std::ops::Deref;

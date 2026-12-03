@@ -737,8 +737,9 @@ fn plugin_that_activates_as_a_source_is_refused_and_leaves_no_plate() {
 }
 
 /// An effect the JACK chain seated that re-activates as a source at a rebuild (a rate change) never
-/// reaches the next engine, not even for a block: the host refuses it at its submit, and it leaves with
-/// its plate and its owner, as an add refused as a source leaves none. The effect behind it reseats.
+/// reaches the next engine, not even for a block: the host refuses it at its submit, and it is held at
+/// its place (parked, reading the refusal, never a source; its owner keeps it), as a restored source the
+/// host refuses is (`rig_tests.rs`, U7). The effect behind it reseats.
 #[test]
 fn effect_that_reactivates_as_a_source_at_a_rebuild_never_reaches_the_next_engine() {
     let rig = Rig::new();
@@ -749,19 +750,23 @@ fn effect_that_reactivates_as_a_source_at_a_rebuild_never_reaches_the_next_engin
     assert_eq!(rig.seat_ids(), [10, 20]);
     rig.engine_at(OTHER);
     // Every idle pass applies what the ports hold: a source submitted even once would show here.
+    let held = |p: &Plate| p.state == PlateState::Failed && p.parked && p.error.as_deref() == Some(unit_host::SOURCE_REFUSED);
     let deadline = Instant::now() + PATIENCE;
     loop {
         rig.service();
         rig.tick();
         assert!(!rig.seat_ids().contains(&10), "the source never seats: engine {:?}, plates {:?}", rig.seats(), rig.plates());
-        if rig.seated(20) && exited[0].load(SeqCst) && rig.plates() == [20] {
+        assert!(!rig.plate(10).is_some_and(|p| p.source), "its plate never reads a source: {:?}", rig.plate(10));
+        if rig.seated(20) && rig.plate(10).is_some_and(|p| held(&p)) {
             break;
         }
         assert!(Instant::now() < deadline, "timed out: plates {:?}, engine {:?}", rig.plates(), rig.seats());
         std::thread::sleep(Duration::from_millis(2));
     }
     assert_eq!(rig.seat_ids(), [20]);
-    finish(rig, &exited[1..]);
+    assert_eq!(rig.plates(), [10, 20], "held at its place");
+    assert!(!exited[0].load(SeqCst), "its owner keeps it");
+    finish(rig, &exited);
 }
 
 /// A kind toggle sent while a fault retires the engine, after the handoff and before the retirement takes
@@ -1647,39 +1652,6 @@ fn refused_sources_cleanup_leaves_a_same_id_add_made_as_its_id_is_freed() {
     assert_eq!((plates(0), plates(1)), (vec![], vec![ID]), "slot 1's unit keeps its plate; the refused one left none");
     let in_engine = |r: &Rig| lock(&r.host.core.run).idle.as_ref().is_some_and(|e| e.chain(1).map(|s| s.unit).eq([ID]));
     rig.until("slot 1's unit stays seated", |r| in_engine(r) && lock(&r.host.core.state).model.find_plate(ID).is_some_and(|(_, p)| p.state == PlateState::Seated));
-    finish(rig, &exited[1..]);
-}
-
-/// An effect the JACK chain seated whose plugin asks for a restart and re-activates as a source: its
-/// reseat in place is refused, and the unit leaves with its plate and its owner, as on the host's other
-/// refusals of a source. Its plate never parks reading a source (the page counts a parked plate applied,
-/// so it would hide GO LIVE while the engine kept an input-fed seat for it), reads its seated role while
-/// it leaves, and the engine keeps no seat for it.
-#[test]
-fn effect_whose_restart_reactivates_it_as_a_source_leaves_and_never_heads_the_chain_as_one() {
-    let rig = Rig::new();
-    let exited = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
-    let restart = Arc::new(AtomicBool::new(false));
-    let turns = FakePluginConfig { source_after_reactivate: Some(true), restart: Some(restart.clone()), ..exits(&exited[0]) };
-    assert_eq!(rig.add(10, 0, turns), Ok(Added::Seated));
-    assert_eq!(rig.add(20, 1, exits(&exited[1])), Ok(Added::Seated));
-    assert_eq!(rig.seat_ids(), [10, 20]);
-    restart.store(true, SeqCst);
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        rig.service();
-        rig.tick();
-        if let Some(p) = rig.plate(10) {
-            assert!(!p.parked && p.state != PlateState::Failed, "the refused unit never parks: {p:?}");
-            assert!(!(p.state == PlateState::Leaving && p.source), "it leaves in its seated role: {p:?}");
-        }
-        if exited[0].load(SeqCst) && rig.plates() == [20] && rig.seat_ids() == [20] {
-            break;
-        }
-        assert!(Instant::now() < deadline, "timed out: plates {:?} ({:?}), engine {:?}", rig.plates(), rig.plate(10), rig.seats());
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    rig.until("the effect behind it stays seated", |r| r.seated(20));
     finish(rig, &exited[1..]);
 }
 

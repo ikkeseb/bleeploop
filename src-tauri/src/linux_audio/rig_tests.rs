@@ -1368,6 +1368,141 @@ fn u7_a_source_whose_plate_the_restore_saw_while_it_loaded_stays_in_the_record()
     assert!(folder.tone_files(7), "and keeps its tone");
 }
 
+/// Why the page would hide GO LIVE in slot `slot` (`src/ui/state/chain.ts`, `chainTakesInput`): the
+/// first plate that counts as applied (seated, leaving, reloading, or failed and parked) reads a source,
+/// as the feed's snapshot carries it. Also any plate of unit `id` that reads a source at all.
+fn go_live_hidden(launch: &Launch, slot: usize, id: UnitId) -> Option<String> {
+    use super::chain::PlateState as Wire;
+    let chains = lock(&launch.host.core.state).model.snapshot().chains;
+    let units = &chains[slot].units;
+    let applied = |u: &&super::chain::UnitState| {
+        matches!(u.state, Wire::Seated | Wire::Leaving) || u.reloading || (u.state == Wire::Failed && u.parked)
+    };
+    if let Some(head) = units.iter().find(applied).filter(|u| u.source) {
+        return Some(format!("the applied head {} reads a source: {:?}", head.id, units));
+    }
+    units.iter().find(|u| u.id == id && u.source).map(|u| format!("unit {id} reads a source: {u:?}"))
+}
+
+/// U7 for a restored effect whose plugin asks for a restart and re-activates as a source (the JACK
+/// profile seats none): it is held like the restore's refused source. Its plate stays at the head,
+/// failed and parked, reading the refusal; the record keeps it at its place and its own tone stays
+/// (`unit-<id>.tone`, never retired into the slot's file), through the close. No feed pass ever reads
+/// it as a source, not even between its re-activation and its submit (held here on the slot's port
+/// lock, as a full port would hold it), so the page never hides GO LIVE for it.
+#[test]
+fn u7_a_restored_effect_whose_restart_reactivates_it_as_a_source_is_held_and_never_hides_go_live() {
+    const TONE_6: &[u8] = b"unit 6's own tone";
+    let folder = Folder::new("u7-restart");
+    let fx = plugin("turns");
+    folder.write(&record(vec![plugin_unit(6, &fx), echo_unit(8, 0.4)], Vec::new()));
+    folder.keep_tone(6, &fx, TONE_6);
+    let unit_tone = || std::fs::read(folder.0.join("tones").join(ToneIdentity::unit_file_name(6))).ok();
+    let saved = unit_tone();
+    let restart = Arc::new(AtomicBool::new(false));
+    let gate = Gate::new();
+    let (asks, held) = (restart.clone(), gate.clone());
+    let loader = FakeLoader::new(move |_| FakePluginConfig {
+        source_after_reactivate: Some(true),
+        restart: Some(asks.clone()),
+        on_reactivate: Some(held.hook()),
+        ..Default::default()
+    });
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&fx, Some(true))]), loader.clone());
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+    launch.run_until("the restore seats both", |l| l.applied(0) == [6, 8] && lock(&l.host.core.state).model.find_plate(8).is_some_and(|(_, p)| p.seated_in_engine));
+    launch.later(SETTLE + Duration::from_millis(100));
+    launch.run_until("the restore ends", |_| !folder.marker_file());
+    let restored: Vec<_> = loader.of(&fx).iter().map(|l| (l.unit, l.restored())).collect();
+    assert_eq!(restored, [(Some(6), Some(TONE_6.to_vec()))], "the effect loads under its own unit's tone");
+
+    let sample = |l: &Launch, when: &str| {
+        if let Some(why) = go_live_hidden(l, 0, 6) {
+            panic!("{when}: {why}");
+        }
+    };
+    restart.store(true, SeqCst);
+    let deadline = Instant::now() + PATIENCE;
+    while !gate.entered() {
+        launch.step();
+        sample(&launch, "while the seat is withdrawn");
+        assert!(Instant::now() < deadline, "the restart never reached its re-activation");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // The owner re-activates, publishes, then waits on the port's lock for its submit.
+    let before = lock(&launch.host.core.state).model.snapshot().rev;
+    {
+        let _port = lock(&launch.host.core.ports[0]);
+        gate.open();
+        let deadline = Instant::now() + PATIENCE;
+        while lock(&launch.host.core.state).model.snapshot().rev == before {
+            assert!(Instant::now() < deadline, "the re-activation never published");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        sample(&launch, "between its re-activation and its submit");
+    }
+    let plate = |l: &Launch| lock(&l.host.core.state).model.find_plate(6).map(|(_, p)| (p.state, p.parked, p.error.clone()));
+    let held_plate = Some((super::chain::PlateState::Failed, true, Some(SOURCE_REFUSED.to_string())));
+    let deadline = Instant::now() + PATIENCE;
+    while plate(&launch) != held_plate {
+        launch.step();
+        sample(&launch, "while its submit is answered");
+        assert!(Instant::now() < deadline, "the unit is never held: {:?}", plate(&launch));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    launch.later(SAVE_QUIET + Duration::from_millis(100));
+    for _ in 0..TURNS {
+        launch.step();
+        sample(&launch, "while it is held");
+    }
+    assert_eq!(plate(&launch), held_plate, "its plate stays held at its place");
+    assert_eq!(launch.plates(0), [6, 8]);
+    assert!(lock(&launch.host.core.state).model.find_plate(8).is_some_and(|(_, p)| p.seated_in_engine), "the ECHO behind it stays seated");
+    assert_eq!(folder.ids(0), [6, 8], "the record keeps it at its place");
+    assert_eq!(unit_tone(), saved, "its own tone stays, not retired");
+
+    // A rebuild takes its withdrawn seat: the plate stays at its place, failed and reading the refusal
+    // with no seat in the new engine (a parked plate's rebuild, as on Windows), its owner still holding
+    // it, while the ECHO reseats.
+    launch.engine_at(OTHER);
+    launch.run_until("the ECHO reseats in the new engine", |l| lock(&l.host.core.state).model.find_plate(8).is_some_and(|(_, p)| p.seated_in_engine));
+    launch.later(SAVE_QUIET + Duration::from_millis(100));
+    for _ in 0..TURNS {
+        launch.step();
+        sample(&launch, "after the rebuild");
+    }
+    let after = plate(&launch).map(|(state, _, why)| (state, why));
+    assert_eq!(after, held_plate.clone().map(|(state, _, why)| (state, why)), "still held after the rebuild");
+    assert_eq!(launch.plates(0), [6, 8]);
+    let seats: Vec<UnitId> = lock(&launch.host.core.run).idle.as_ref().map(|e| e.chain(0).map(|s| s.unit).collect()).unwrap_or_default();
+    assert_eq!(seats, [8], "the new engine seats only the ECHO");
+    assert_eq!(folder.ids(0), [6, 8], "the record still keeps it");
+    assert_eq!(unit_tone(), saved, "and its tone");
+    launch.quit();
+    assert_eq!(folder.ids(0), [6, 8], "the close writes it");
+    assert_eq!(unit_tone(), saved, "and keeps its tone for the next launch");
+
+    // The next launch brings it back under its own tone. Held again by its restart, its plate's removal
+    // by the player is still a removal: the record drops it and its tone retires.
+    let restart = Arc::new(AtomicBool::new(false));
+    let asks = restart.clone();
+    let loader = FakeLoader::new(move |_| FakePluginConfig { source_after_reactivate: Some(true), restart: Some(asks.clone()), ..Default::default() });
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&fx, Some(true))]), loader.clone());
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+    launch.run_until("the restore seats both again", |l| l.applied(0) == [6, 8] && lock(&l.host.core.state).model.find_plate(6).is_some_and(|(_, p)| p.seated_in_engine));
+    let restored: Vec<_> = loader.of(&fx).iter().map(|l| (l.unit, l.restored())).collect();
+    assert_eq!(restored, [(Some(6), Some(TONE_6.to_vec()))], "back under its kept tone");
+    launch.later(SETTLE + Duration::from_millis(100));
+    launch.run_until("the restore ends", |_| !folder.marker_file());
+    restart.store(true, SeqCst);
+    launch.run_until("held again", |l| plate(l) == held_plate);
+    launch.chains.remove(&launch.host, (&launch.doc, launch.epoch), 6).expect("the player removes the held plate");
+    launch.run_until("its removal drops it from the record", |l| l.plates(0) == [8] && folder.ids(0) == [8]);
+    launch.quit();
+    assert_eq!(folder.ids(0), [8]);
+    assert!(!folder.tone_files(6), "its tone retired with it");
+}
+
 // ── U8: a plugin missing from the scan ──────────────────────────────────────────────────────────────
 
 /// U8: a plugin the scan does not find (its file moved away) is held: nothing loads it, the record keeps

@@ -127,9 +127,8 @@ pub enum SubmitError {
     PortFull,
     /// A reload candidate took over, or this reload candidate was cancelled: send nothing and only receive.
     Superseded,
-    /// A newer source already seats at the slot's head after a rebuild, or a host that seats no source
-    /// refused this one after a rebuild took its seat: its plate is gone; retire the unit's tone and tear
-    /// down.
+    /// A newer source already seats at the slot's head after a rebuild: its plate is gone; retire the
+    /// unit's tone and tear down.
     Replaced,
     /// A newer source's install is queued after a rebuild and the engine has not answered it yet (it can
     /// still refuse it), whatever is queued behind that install: keep the unit and retry. Should that
@@ -139,7 +138,8 @@ pub enum SubmitError {
     /// behind another seat, or behind a newer source now seated, and came back a source is refused its
     /// place (`SeatRefusal::Placement`, `docs/unit-contract.md` §3). The owner parks, as on
     /// [`Back::Refused`]. On a host that seats no source ([`HostState::seats_sources`]) it is that
-    /// refusal of a source ([`SOURCE_REFUSED`]).
+    /// refusal of a source ([`SOURCE_REFUSED`]), on every path: a unit that seated parks, held at its
+    /// place.
     Refused(SeatRefusal),
     /// A host add's unit (the rig's restore, [`EngineHost::host_unit`]) came out a source while the slot
     /// has one (one the player put in: at its head, or holding the role while its seat is out of this
@@ -151,7 +151,6 @@ pub enum SubmitError {
     /// was sent.
     Late,
     /// A removal is pending or settled for this row: keep the unit and wait for the removal's terminal.
-    /// A host that seats no source queues one itself for a withdrawn seat that came back a source.
     Removing,
     /// A reload candidate stands for this id: keep a pending restart and retry when the reload ends.
     Reloading,
@@ -1614,7 +1613,10 @@ impl UnitHost {
         })
     }
 
-    /// The name, role and latency onto the plate.
+    /// The name, role and latency onto the plate. On a host that seats no source the plate keeps the
+    /// role it reads when the unit activates as one: [`UnitHost::submit`] refuses that unit, and a feed
+    /// pass before the refusal (a full port's retries widen it) would otherwise show the page an applied
+    /// source head and hide GO LIVE for a seat that stays input-fed.
     pub fn activated(&self, a: Activated) {
         let mut state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(row) = state.table.row(self.install) else { return };
@@ -1622,6 +1624,12 @@ impl UnitHost {
             return;
         }
         let is_reload = row.is_reload;
+        let a = if a.source && !state.seats_sources && !is_reload {
+            let role = state.model.find_plate(self.id).is_some_and(|(_, p)| p.source);
+            Activated { source: role, ..a }
+        } else {
+            a
+        };
         state.model.set_activated(self.slot, self.id, is_reload, a);
     }
 
@@ -1730,37 +1738,15 @@ impl UnitHost {
         let was_effect = plate.seated_source == Some(false);
         let applied = plate.applied;
 
-        if is_source && !state.seats_sources {
-            // A host that seats no source refuses one here, where every path into the engine passes (an
-            // add, a reload candidate, a re-activation after a rebuild or a plugin's restart), so none
-            // sounds even for a block. A unit whose seat a rebuild took leaves with its plate, as a
-            // replaced source does: its owner retires it. One never seated fails its add or reload
-            // (`Refused`: the old instance of a reload stays), and a withdrawn seat in this engine parks.
-            if !is_reload && applied && !seated_in_engine {
-                log::warn!("[engine_io] slot {} unit {}: {SOURCE_REFUSED}; removed", self.slot, self.id);
-                if let Some(row) = state.table.row_mut(self.install) {
-                    row.superseded = true;
-                }
-                state.model.remove_plate(self.slot, self.id);
-                return Err((unit, SubmitError::Replaced));
-            }
-            // A withdrawn seat in this engine (a plugin's restart) leaves too: parked, its plate would
-            // read an applied source at the chain's head while the engine keeps its input-fed seat. Its
-            // seat's removal is queued, the plate reads its seated role meanwhile, and the owner, kept
-            // out (`Removing`), ends on its `Back::Dismissed`. A full port keeps everything as it was:
-            // the owner retries.
-            if !is_reload && seated_in_engine && withdrawn {
-                if remove_locked(&self.core, port_guard, state, self.slot, self.id, false).is_err() {
-                    return Err((unit, SubmitError::PortFull));
-                }
-                log::warn!("[engine_io] slot {} unit {}: {SOURCE_REFUSED}; removed", self.slot, self.id);
-                if let Some((_, plate)) = state.model.find_plate_mut(self.id) {
-                    if let Some(role) = plate.seated_source {
-                        plate.source = role;
-                    }
-                }
-                return Err((unit, SubmitError::Removing));
-            }
+        // A host that seats no source refuses one here, where every path into the engine passes (an add,
+        // a reload candidate, a re-activation after a rebuild or a plugin's restart), so none sounds even
+        // for a block. Judged by the box itself: on such a host the plate never reads a source
+        // ([`UnitHost::activated`]). One never seated fails its add or reload (`Refused`: the old
+        // instance of a reload stays). One that seated parks, its seat withdrawn in this engine or none
+        // after a rebuild: its plate stays at its place reading the refusal and its seated role, and its
+        // owner keeps it and its tone, so the rig record holds it (as it holds a restored source this
+        // host refuses) and the player's removal is still a removal.
+        if !state.seats_sources && (is_source || unit.info().source) {
             return Err((unit, SubmitError::Refused(SeatRefusal::Placement)));
         }
 
@@ -2095,8 +2081,7 @@ impl UnitHost {
 }
 
 /// [`EngineHost::remove`]'s body under slot `slot`'s port lock and `state` (taken in that order, the
-/// port reaped), for a removal the host decides inside another locked call too ([`UnitHost::submit`]'s
-/// refusal of a source on a host that seats none).
+/// port reaped).
 fn remove_locked(
     core: &Core,
     port_guard: &mut Option<SlotPort>,
