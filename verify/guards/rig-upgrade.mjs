@@ -307,6 +307,18 @@ await asyncCheck('release page controls: JACK without the marker, and Windows re
   assert.equal(windowsRelease.pluginHost.available, true);
 });
 
+// The plugin library (scan, folders, the Plugins page, the Rescan) is apart from the legacy slots: every Tauri
+// profile has it, the JACK chain's release page included, whose slot host is off; the page's gate reads it.
+await asyncCheck('the plugin library on every Tauri profile, and the Plugins page with it on the JACK chain', async () => {
+  const profiles = { 'JACK chain DEV': jack, 'JACK chain release': jackRelease, 'JACK player': jackPlayer, 'Windows chain DEV': windows, 'Windows release': windowsRelease };
+  for (const [name, p] of Object.entries(profiles)) assert.equal(p.pluginHost.library, true, `${name}: the plugin library`);
+  const { pluginsPageShown } = await import('../../src/ui/state/plugin-folders.ts?g=14');
+  assert.equal(pluginsPageShown(true, jackRelease.pluginHost), true, 'the JACK chain release page shows the Plugins page');
+  assert.equal(pluginsPageShown(true, jackPlayer.pluginHost), true, 'the legacy JACK page keeps it');
+  assert.equal(pluginsPageShown(true, { library: false }), false, 'a JACK page without a library hides it');
+  assert.equal(pluginsPageShown(false, { library: false }), true, 'the browser build keeps its page (no library: the lamp off)');
+});
+
 await asyncCheck('JACK chain profile: legacyBound binds no send and asks for no bindings report', async () => {
   const { bound, asked } = await decide(jack.chain.caps);
   assert.notEqual(bound, 'waiting', 'the JACK branch waits for a bindings report that never comes');
@@ -366,6 +378,7 @@ await asyncCheck('JACK boot: the scan of the legacy plugin, then one import: the
       case 'plugin_list_output_devices': return [];
       case 'engine_open': return DEVICE;
       case 'plugin_scan_paths': return args.paths.includes(AMP_JACK.path) ? [{ ...AMP_JACK, isEffect: true }] : [];
+      case 'plugin_scan': return [{ ...AMP_JACK, isEffect: true }];
       case 'rig_import':
         imported = { text: JSON.parse(args.text), epoch: args.frontendEpoch, at: Date.now() };
         return { status: 'present', volumes: [0.9, 1], notice: null };
@@ -395,6 +408,8 @@ await asyncCheck('JACK boot: the scan of the legacy plugin, then one import: the
     assert.equal(a.volume, defaultPluginLevel(true));
     assert.deepEqual(ipc.filter(([c]) => c === 'plugin_scan_paths').map(([, a]) => a.paths), [[AMP_JACK.path]], "the legacy plugin's own path is scanned, once");
     assert.deepEqual([b.units, b.volume], [[], 1], 'slot B: Off, its input level');
+    assert.deepEqual(ipc.filter(([c]) => c === 'plugin_scan').map(([, a]) => a), [{ force: false }], "the library's full scan runs once, with no legacy slot host");
+    assert.deepEqual(errors.filter((l) => l.startsWith('[instrument]')), [], 'the full scan logs no failure');
     for (const s of [a, b]) {
       assert.deepEqual(s.pending.map(({ id: _id, ...u }) => u), [ECHO_CHANGED], 'the edited ECHO with its value, and no untouched RING MOD (nor any send bound)');
     }

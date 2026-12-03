@@ -17,6 +17,7 @@ const notCompiled = async () => ({ status: 'not-compiled' as const, detail: '' }
 
 const pluginHost: PluginHost = {
   available: false,
+  library: false,
   init: nothing,
   scanPlugins: none,
   scanPluginPaths: none,

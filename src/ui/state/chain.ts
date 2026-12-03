@@ -389,21 +389,19 @@ export async function toggleEditor(unit: UnitId): Promise<void> {
 }
 
 /**
- * The plugins `+` offers: the boot scan where the host has one (`caps.pickerScan`), else (or while it is
- * empty, as on the browser fake) a scan when the picker opens; only the formats the host takes, and only
- * effects where it seats no sources.
+ * The plugins `+` offers: the plugin library's list (`availablePlugins`: boot's scan, then each Rescan's) where
+ * the platform has one; else (the browser fake) one scan when the picker first opens. Only the formats the host
+ * takes, and only effects where it seats no sources.
  */
 export function pickerPlugins(): PluginDescriptor[] {
   const caps = platform.chain.caps;
-  if (caps.pickerScan === 'boot') {
-    const native = availablePlugins();
-    if (native.length > 0) return native;
-  }
+  const offered = (p: PluginDescriptor) => (caps.sources || p.isEffect === true) && caps.pluginFormats.includes(p.format);
+  if (platform.pluginHost.library) return availablePlugins().filter(offered);
   if (scanned() === null) {
     setScanned([]);
     platform.pluginHost
       .scanPlugins(false)
-      .then((list) => setScanned(list.filter((p) => (caps.sources || p.isEffect === true) && caps.pluginFormats.includes(p.format))))
+      .then((list) => setScanned(list.filter(offered)))
       .catch((e: unknown) => console.error('[chain] plugin list failed', e));
   }
   return scanned() ?? [];

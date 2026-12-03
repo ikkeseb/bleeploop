@@ -271,6 +271,20 @@ export interface RigImportDeps extends RigHandoverDeps {
  * never came leaves no record, and the next launch answers `absent` and imports again). */
 const IMPORT_WAIT_MS = 5000;
 
+/**
+ * The player's words for a native rig open or import that failed or stalled, each beside its branch's kept log
+ * line (and `tellNotice`'s held plugins'), in one place: their final wording is the owner's call when the chain
+ * turns on for every profile.
+ */
+const RIG_TOASTS = {
+  /** Nothing restored or brought over this launch; the next launch tries again. */
+  thisTime: 'Could not restore the plugins this time. Restart BleepLoop to bring them back.',
+  /** No answer in time: a late one may still restore them. */
+  late: 'Could not restore the plugins in time. Restart BleepLoop if they do not come back.',
+  /** The record cannot be read, or a newer build wrote it: left as it is, so a restart does not help. */
+  unreadable: 'Could not restore the plugins. A newer BleepLoop saved them, or their file is damaged.',
+} as const;
+
 /** Whether this page showed a rig notice: one toast per page (a reload's page shows it again until `seen`). */
 let noticeShown = false;
 
@@ -286,7 +300,7 @@ function tellNotice(notice: RigNotice | null): void {
     notifyError('Could not restore the plugins. Add a plugin again to load it.', `The last launch stopped while restoring ${names}.`);
   } else if (notice.pluginsHeld) {
     console.error("[rig-recall] the last restore's crash marker could not be read; no plugin restored this launch");
-    notifyError('Could not restore the plugins this time. Restart BleepLoop to bring them back.', 'What the last launch was loading could not be read.');
+    notifyError(RIG_TOASTS.thisTime, 'What the last launch was loading could not be read.');
   }
   platform.rig.seen(notice.id).catch((e: unknown) => {
     console.error('[rig-recall] could not confirm the rig notice; the next page shows it again', e);
@@ -324,8 +338,9 @@ async function listenNotices(ms: number): Promise<void> {
  * `rig.open()`, sent once the subscription registered or its wait ended. Both share one NATIVE_WAIT_MS budget
  * (the device waits on it, unit contract § Rig recall): the open waits only what the subscription left. Its
  * levels go on the faders (but `absent`'s: the upgrade's stay until the import answers), its notice to the
- * player. A rejection, or no answer within the budget, is one log line and boot goes on without a record this
- * launch, as `unreadable` (kept, never written over) and `unavailable` (another process owns it) are; an answer
+ * player. A rejection, or no answer within the budget, is one log line and one toast (`RIG_TOASTS`) and boot goes
+ * on without a record this launch, as `unreadable` (kept, never written over) and `unavailable` (another process
+ * owns it) are, each with its line and toast; an answer
  * that comes later is still taken (its levels at an answer's rank, below a reset frame's and a gesture's, and its
  * notice), though nothing is imported on it. Null when it did not answer in time, or when this page keeps no
  * rig (a DEV native probe's: `KEYS`, so its run never opens the owner's record).
@@ -345,8 +360,10 @@ export async function openRig(d: RigHandoverDeps): Promise<RigAnswer | null> {
   const take = (answer: RigAnswer): RigAnswer => {
     if (answer.status === 'unreadable') {
       console.error('[rig-recall] the native rig record cannot be read (or a newer build wrote it); left as it is, nothing restored');
+      notifyError(RIG_TOASTS.unreadable);
     } else if (answer.status === 'unavailable') {
       console.error('[rig-recall] the native rig record is unavailable (another BleepLoop owns it, or no data folder); nothing restored or kept this launch');
+      notifyError(RIG_TOASTS.thisTime, 'Another BleepLoop holds the record, or there is no data folder.');
     }
     if (answer.status !== 'absent') d.levels(answer.volumes, 'answer');
     tellNotice(answer.notice);
@@ -356,6 +373,7 @@ export async function openRig(d: RigHandoverDeps): Promise<RigAnswer | null> {
     return take(await within(call, Math.max(0, Math.round(until - performance.now())), 'rig_open'));
   } catch (e) {
     console.error('[rig-recall] could not open the native rig record; nothing restored or imported this launch', e);
+    notifyError(e instanceof TimedOut ? RIG_TOASTS.late : RIG_TOASTS.thisTime, e);
     d.levels(null, 'answer');
     // a late answer (the device-open gate has let go): what native seeded and its notice still count
     if (e instanceof TimedOut) void call.then(take, () => {});
@@ -370,7 +388,8 @@ export async function openRig(d: RigHandoverDeps): Promise<RigAnswer | null> {
  * only while it has none, sent only while the device still runs (`ready`, asked right before it). The fader
  * shows the upgrade's levels until the import answers, then the answer's. No device at the import, a refused
  * import (a replaced page: `'stale'`; a failed write or an invalid answer: nothing restored, the next launch
- * imports again) or one with no answer in IMPORT_WAIT_MS is one log line. Settles `rigRecallDone` in every case.
+ * imports again) or one with no answer in IMPORT_WAIT_MS is one log line, and one toast (`RIG_TOASTS`) but for a
+ * stale page's. Settles `rigRecallDone` in every case.
  */
 export async function importRig(opened: RigAnswer | null, d: RigImportDeps): Promise<void> {
   try {
@@ -384,6 +403,7 @@ export async function importRig(opened: RigAnswer | null, d: RigImportDeps): Pro
       // the device stopped (or the host never came up) during the scan or the bindings wait: native would
       // restore into no device, so nothing is imported; native keeps no record, the next launch imports
       console.error('[rig-recall] no audio device runs at the import; nothing imported, the next launch imports it again');
+      notifyError(RIG_TOASTS.thisTime, 'No audio device ran when the plugins were to be restored.');
       d.levels(null, 'answer');
       return;
     }
@@ -395,20 +415,26 @@ export async function importRig(opened: RigAnswer | null, d: RigImportDeps): Pro
       if (e instanceof TimedOut) {
         // the faders keep the upgrade's levels, which a late commit seeds; a late answer still shows its own
         console.error(`[rig-recall] the rig record's import got no answer in ${IMPORT_WAIT_MS / 1000} s; the handover ends here`, e);
+        notifyError(RIG_TOASTS.late, e);
         void call.then(
           (late) => {
             d.levels(late.volumes, 'answer');
             tellNotice(late.notice);
           },
-          // Logged only: the faders stay on the upgrade's levels, which no engine took from this import, but
-          // which the next launch imports again (D13: a failed commit leaves no record, so it answers `absent`).
+          // Logged only (the timeout's toast told the player): the faders stay on the upgrade's levels, which no
+          // engine took from this import, but which the next launch imports again (D13: a failed commit leaves no
+          // record, so it answers `absent`).
           (late: unknown) => console.error('[rig-recall] the rig record\'s import failed after its timeout; nothing restored, the next launch imports it again', late),
         );
         return;
       }
       const stale = e === 'stale' || (e instanceof Error && e.message === 'stale');
+      // A stale page is told nothing: the newer page that replaced it holds the record and tells its own.
       if (stale) console.error('[rig-recall] the native rig record refused this page\'s import: a newer page replaced it');
-      else console.error('[rig-recall] could not import the rig record; nothing restored, the next launch imports it again', e);
+      else {
+        console.error('[rig-recall] could not import the rig record; nothing restored, the next launch imports it again', e);
+        notifyError(RIG_TOASTS.thisTime, e);
+      }
       d.levels(null, 'answer');
       return;
     }
@@ -416,6 +442,7 @@ export async function importRig(opened: RigAnswer | null, d: RigImportDeps): Pro
     tellNotice(answer.notice);
   } catch (e) {
     console.error("[rig-recall] the rig record's handover failed", e);
+    notifyError(RIG_TOASTS.thisTime, e);
   } finally {
     finish();
   }

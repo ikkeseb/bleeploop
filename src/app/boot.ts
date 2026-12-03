@@ -80,25 +80,27 @@ export function bootEngine(): () => void {
       stopAutosave = autosave.start(session);
       if (platform.chain.available) {
         // The native record's handover instead of legacy `recallRig`, on every chain-mode launch: a SYNTH or
-        // an empty rig needs no plugin host. With one, the full scan fills the `+` picker meanwhile. The
-        // upgrade scans the legacy plugins' own paths on every chain profile, the JACK one's too, whose
-        // shell answers the scan without a legacy slot host: the scan's kind sets an untouched plugin's
-        // imported level (an effect's 0.9, `defaultPluginLevel`), which the record then keeps for good.
+        // an empty rig needs no plugin host. With a plugin library (every Tauri build, the JACK chain profile's
+        // too, whose shell answers the scan without a legacy slot host), the full scan fills the `+` picker
+        // meanwhile. The upgrade scans the legacy plugins' own paths on every chain profile: the scan's kind
+        // sets an untouched plugin's imported level (an effect's 0.9, `defaultPluginLevel`), which the record
+        // then keeps for good.
         const host = platform.pluginHost.available;
+        const library = platform.pluginHost.library;
         if (host) {
           await platform.pluginHost.init();
           await resyncNativeSlots();
           setNativeHostReady(true);
         }
-        const full = host ? scanForPlugins() : Promise.resolve();
+        const full = library ? scanForPlugins() : Promise.resolve();
         const scan = (paths: string[]) =>
           paths.length === 0
             ? Promise.resolve([])
             : platform.pluginHost.scanPluginPaths(paths).catch((e: unknown) => {
-                // With a plugin host the upgrade waits for the full scan instead; without one, the
+                // With a plugin library the upgrade waits for the full scan instead; without one, the
                 // plugins' kind stays unknown (a plugin's conservative level, decision f).
                 console.error('[app] rig plugin scan failed', e);
-                return host ? full.then(() => availablePlugins()) : [];
+                return library ? full.then(() => availablePlugins()) : [];
               });
         // Which old sends a learned pedal keeps: the first bindings report's, waited for only where native
         // MIDI sends one (not on JACK: `caps.pedalBindings`).

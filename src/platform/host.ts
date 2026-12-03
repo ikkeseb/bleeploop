@@ -123,10 +123,14 @@ export interface PluginFolders {
 }
 
 export interface PluginHost {
-  /** False in the browser build — UI then surfaces the six built-in synths in both slots — and on the JACK
-   * chain test profile, whose chain host owns its plugins (its shell still answers `scanPlugins` and
-   * `scanPluginPaths`). */
+  /** The legacy plugin slots (load, unload, editor, params, tones by slot). False in the browser build — UI
+   * then surfaces the six built-in synths in both slots — and on the JACK chain test profile, whose chain host
+   * owns its plugins. */
   readonly available: boolean;
+  /** The plugin library: `scanPlugins`, `scanPluginPaths` and the folders, which the Plugins page, its rail
+   * lamp, the command bar's Rescan and the chain's `+` picker read. True in every Tauri build, the JACK chain
+   * profile's included (its shell answers the scan with no slot host); false in the browser build. */
+  readonly library: boolean;
   /**
    * Begin this document's session with the native host, which answers the `frontendEpoch` every
    * slot-changing request carries. Call once per document, before the first `loadPlugin`. No rate
@@ -393,8 +397,6 @@ export interface ChainCaps {
   readonly builtins: 'all' | readonly Exclude<UnitKindId, 'plugin'>[];
   /** The plugin formats `+` offers. */
   readonly pluginFormats: readonly PluginFormat[];
-  /** Where `+` gets its plugins: the boot scan, or a scan when the picker first opens. */
-  readonly pickerScan: 'boot' | 'onOpen';
   /** Native MIDI keeps hardware pedal bindings and reports them (`bindings`), which the rig record's upgrade
    * reads to keep a learned IN FX pedal's unit (unit contract §6, `rig-record.ts` `legacyBound`). Without
    * (the JACK chain profile), no legacy send counts as bound and the upgrade waits for no report. */
@@ -410,7 +412,6 @@ export const FULL_CHAIN_CAPS: ChainCaps = {
   sources: true,
   builtins: 'all',
   pluginFormats: ['clap', 'vst3', 'vst2'],
-  pickerScan: 'boot',
   pedalBindings: true,
 };
 

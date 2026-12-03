@@ -701,7 +701,17 @@ export async function resyncNativeSlots(): Promise<void> {
 }
 
 /**
- * Scan installed native plugins into `availablePlugins` (no-op / empty in the browser build).
+ * Whether the plugin library can scan now (the command bar's Rescan): with the legacy plugin slots, once their
+ * host started (`nativeHostReady`); a library without them (the JACK chain profile, whose shell answers the
+ * scan with no slot host) at once.
+ */
+export function libraryReady(): boolean {
+  return platform.pluginHost.library && (!platform.pluginHost.available || nativeHostReady());
+}
+
+/**
+ * Scan installed native plugins into `availablePlugins` (no-op / empty in the browser build). Waits for
+ * `libraryReady`.
  * One scan runs at a time. A request made while one is in flight is remembered, and ONE more scan
  * runs when that one ends (forced if any of the waiting requests was): what the running scan walks
  * was fixed when it started, so a folder added meanwhile (`plugin-folders.ts`) would otherwise stay
@@ -713,8 +723,7 @@ export async function resyncNativeSlots(): Promise<void> {
  * picker button + active highlight survive the rescan instead of vanishing while it's still playing.
  */
 export async function scanForPlugins(opts: { force?: boolean } = {}): Promise<void> {
-  if (!platform.pluginHost.available) return;
-  if (!nativeHostReady()) return;
+  if (!libraryReady()) return;
   if (scanRun) {
     scanAgain = { force: (scanAgain?.force ?? false) || (opts.force ?? false) };
     return scanRun;

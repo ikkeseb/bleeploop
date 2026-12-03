@@ -41,6 +41,7 @@ import {
   addPluginFolder,
   pluginFolders,
   pluginFoldersBusy,
+  pluginsPageShown,
   refreshPluginFolders,
   removePluginFolder,
 } from '../state/plugin-folders';
@@ -91,7 +92,7 @@ import './audio-settings.css';
 /** Which pages this platform exposes, including through links from outside the panel. */
 export function settingsPageAvailable(id: SettingsPage): boolean {
   if (id === 'midi') return !jackHost;
-  if (id === 'plugins') return !jackHost || platform.pluginHost.available;
+  if (id === 'plugins') return pluginsPageShown(jackHost, platform.pluginHost);
   return true;
 }
 
@@ -242,7 +243,7 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
       return { lamp: waits ? 'warn' : anyPortOpen() ? 'lit' : 'off', word: count(list.length, 'pedal', 'pedals') };
     },
     plugins: () => {
-      if (!platform.pluginHost.available) return { lamp: 'off', word: 'off' };
+      if (!platform.pluginHost.library) return { lamp: 'off', word: 'off' };
       if (scanning()) return { lamp: 'off', word: 'scanning' };
       const n = availablePlugins().length;
       return { lamp: n > 0 ? 'lit' : 'off', word: count(n, 'plugin', 'plugins') };
@@ -881,7 +882,7 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
             the folders, what the last scan found and did not load, with why: a bundle whose scan failed (the
             picker's rescan retries it) and one this build cannot host (a 32-bit VST2, say). The picker stays clean. */}
         <Show
-          when={platform.pluginHost.available}
+          when={platform.pluginHost.library}
           fallback={<div class="audio-settings__hint audio-settings__hint--info audio-settings__hint--flush" role="note">No plugin host in this build.</div>}
         >
           <div class="audio-settings__folders" role="group" aria-label="Plugin folders">
@@ -977,7 +978,7 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
           <div class="audio-settings__diag-row">
             <span>plugin</span>
             <b>
-              {platform.pluginHost.available
+              {platform.pluginHost.library
                 ? scanning()
                   ? 'scanning…'
                   : `${availablePlugins().length} found`

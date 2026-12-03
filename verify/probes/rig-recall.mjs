@@ -34,21 +34,23 @@
  * scripted raw reply included, and the Tauri adapter's source is checked to read both answers so. Proves:
  * on `absent` one import, equal to the profile's upgrade (written out here), after the device's open answered
  * and `host_init`, and no add or slot level from the page; `present`, `unreadable` and `unavailable` import
- * nothing, the last two with one log line; a reload opens again and imports nothing; the fader shows the reset
+ * nothing, the last two with one log line and one toast; a reload opens again and imports nothing; the fader shows the reset
  * frame's slot gain over open's volumes, and the upgrade's level (the plugin's kind unknown before the scan,
  * known after it) until the import answers; a gesture is one plain `SetSlotGain` that outranks a later older
  * reset frame and the import's answer, and stays shown when refused, whole or partly, going again alone until
  * taken; a notice is one toast and one log line per page, the toast before `seen`, shown again by a reload
  * before `seen` answered, whether the open's answer carries it, native raises it after the open answered (the
  * `rig:notice` event, which the page listens for before it opens), or both (the event while the open is held,
- * then the answer): `seen` once; a refused notice subscription is one log line and the open goes on; a refused or stale import, a refused, unanswered (2 s, no device before) or invalid
- * open, and an import answered other than `present` are one log line each, the device opening anyway, and a
- * late open answer still brings its levels and notice; `lf.rig` and `lf.rigInFlight` are deleted before the
+ * then the answer): `seen` once; a refused notice subscription is one log line and the open goes on; a stale import
+ * is one log line; a refused import, a refused, unanswered (2 s, no device before) or invalid open, an open
+ * answered `unreadable` or `unavailable`, and an import answered other than `present` are one log line and one
+ * toast each (the unanswered one's says a late answer may still restore), the device opening anyway, and a late
+ * open answer still brings its levels and notice; `lf.rig` and `lf.rigInFlight` are deleted before the
  * open, and no device opens before the open settled, one Audio Settings or an ASIO driver switch asks for
  * included; a refused or partly refused reset send-off goes again in batches of its own until taken (an owed
  * blur never among them), while other commands queue, one log line at 10 s; a device that stops during the
- * scan or the bindings wait gets no import, and an import with no answer in 5 s ends the handover (a late
- * answer still shows its levels and notice, a late rejection is one log line).
+ * scan or the bindings wait gets no import (one log line, one toast), and an import with no answer in 5 s ends the
+ * handover with one toast (a late answer still shows its levels and notice, a late rejection is one log line).
  *
  * The native load, the scan, the OS close and a real crash are out of reach here: `pnpm native:recall`
  * covers them on the PC.
@@ -767,6 +769,10 @@ await probe(async ({ browser, open }) => {
   const held = (r) => ({ status: r.state.status, volumes: r.state.volumes, notice: r.state.notice });
   const NOTICE = { id: 7, forgotten: ['Fake Amp (VST3)'], pluginsHeld: false };
   const FORGOT = 'Could not restore the plugins. Add a plugin again to load it. x1';
+  // An open or import that failed or stalled: one toast beside its log line (`rig-recall.ts` RIG_TOASTS).
+  const THIS_TIME = 'Could not restore the plugins this time. Restart BleepLoop to bring them back. x1';
+  const IN_TIME = 'Could not restore the plugins in time. Restart BleepLoop if they do not come back. x1';
+  const UNREADABLE = 'Could not restore the plugins. A newer BleepLoop saved them, or their file is damaged. x1';
   let r;
   /** A slot's fader. */
   const fader = (letter) => cp.getByRole('slider', { name: `Volume for slot ${letter}`, exact: true });
@@ -819,15 +825,16 @@ await probe(async ({ browser, open }) => {
   r = await rigSettle();
   assert.deepEqual({ calls: r.calls, faders: r.faders, live: r.live }, { calls: [['open']], faders: ['0.8', '0.6'], live: [] }, 'the reset frame\'s slot gain over open\'s');
 
-  // H2. Present, unreadable, unavailable: no import; one log line for the last two (C20), none for present.
-  for (const [status, recall, faders] of [
-    ['present', [], ['0.7', '1.2']],
-    ['unreadable', [/^\[rig-recall\] the native rig record cannot be read/], ['1', '1']],
-    ['unavailable', [/^\[rig-recall\] the native rig record is unavailable/], ['1', '1']],
+  // H2. Present, unreadable, unavailable: no import; one log line and one toast for the last two (C20), none for
+  // present.
+  for (const [status, recall, faders, toasts] of [
+    ['present', [], ['0.7', '1.2'], []],
+    ['unreadable', [/^\[rig-recall\] the native rig record cannot be read/], ['1', '1'], [UNREADABLE]],
+    ['unavailable', [/^\[rig-recall\] the native rig record is unavailable/], ['1', '1'], [THIS_TIME]],
   ]) {
     await chainLaunch({ seed: V089, rig: { status, volumes: status === 'present' ? [0.7, 1.2] : null } });
     r = await rigSettle({ recall });
-    assert.deepEqual({ calls: r.calls, faders: r.faders, gains: r.gains, live: r.live, adds: r.adds }, { calls: [['open']], faders, gains: [], live: [], adds: 0 }, status);
+    assert.deepEqual({ calls: r.calls, faders: r.faders, gains: r.gains, live: r.live, adds: r.adds, toasts: r.toasts }, { calls: [['open']], faders, gains: [], live: [], adds: 0, toasts }, status);
   }
 
   // H4. A notice: one toast and one log line on the page, the toast before `seen(id)`; its answer held, a reload
@@ -905,8 +912,8 @@ await probe(async ({ browser, open }) => {
   const gate = await cp.evaluate(() => Math.round(window.__deviceOpenAt - window.__rigListenAt));
   console.log(JSON.stringify({ lateListener: true, deviceOpenAfterListenMs: gate }));
   assert.ok(gate >= 1900 && gate < 3000, `the device opens one 2 s budget after the listen began, not two: ${gate} ms`);
-  assert.deepEqual({ calls: r.calls, toasts: r.toasts, listening: await cp.evaluate(() => window.__lf.native.rig.listening) }, { calls: [['open']], toasts: [], listening: 0 },
-    'both waits passed: no listener yet');
+  assert.deepEqual({ calls: r.calls, toasts: r.toasts, listening: await cp.evaluate(() => window.__lf.native.rig.listening) }, { calls: [['open']], toasts: [IN_TIME], listening: 0 },
+    'both waits passed: no listener yet, the open\'s timeout told');
   await cp.evaluate(() => window.__lf.native.rig.release('open'));
   await cp.waitForTimeout(200);
   await cp.evaluate((n) => window.__lf.native.rig.raise(n), NOTICE);
@@ -918,8 +925,8 @@ await probe(async ({ browser, open }) => {
   console.log(JSON.stringify({ lateListener: true, calls: r.calls, toasts: r.toasts, seenSaw: r.seenSaw, listening: await cp.evaluate(() => window.__lf.native.rig.listening), lateLogs }));
   assert.equal(lateLogs.length, 1, `[rig-recall] lines: ${JSON.stringify(lateLogs)}`);
   assert.match(lateLogs[0], /^\[rig-recall\] the last launch stopped while restoring Fake Amp \(VST3\); its plugins are forgotten/);
-  assert.deepEqual({ calls: r.calls, toasts: r.toasts, seenSaw: r.seenSaw }, { calls: [['open'], ['open'], ['seen', 7]], toasts: [FORGOT], seenSaw: 1 },
-    'the late listener asks once more: one toast, then seen');
+  assert.deepEqual({ calls: r.calls, toasts: r.toasts, seenSaw: r.seenSaw }, { calls: [['open'], ['open'], ['seen', 7]], toasts: [IN_TIME, FORGOT], seenSaw: 2 },
+    'the late listener asks once more: one notice toast, then seen');
 
   // H5. The fader's sources. The amp-sim with no stored level: before the scan the upgrade's level for a plugin
   // of unknown kind (0.1), after it the scanned effect's (0.9), until the import answers (its own levels,
@@ -1004,21 +1011,22 @@ await probe(async ({ browser, open }) => {
   consumeRefused(false);
   assert.deepEqual({ gains: await gainsSent(), faders: await faderValues() }, { gains: [[1, 0.45], [1, 0.45]], faders: ['0.7', '0.45'] }, 'the fader stays on the gesture');
 
-  // H6. The import refused (a failed write) or stale (a replaced page): one log line, nothing else.
-  for (const [why, line] of [
-    ['injected: the record could not be written', /^\[rig-recall\] could not import the rig record; nothing restored/],
-    ['stale', /^\[rig-recall\] the native rig record refused this page's import: a newer page replaced it/],
+  // H6. The import refused (a failed write): one log line and one toast; stale (a replaced page, which the newer
+  // page tells): one log line, nothing else.
+  for (const [why, line, toasts] of [
+    ['injected: the record could not be written', /^\[rig-recall\] could not import the rig record; nothing restored/, [THIS_TIME]],
+    ['stale', /^\[rig-recall\] the native rig record refused this page's import: a newer page replaced it/, []],
   ]) {
     await chainLaunch({ seed: V089, rig: { refuse: { import: why } } });
     r = await rigSettle({ recall: [line] });
     assert.deepEqual({ calls: r.calls.map(([name]) => name), toasts: r.toasts, gains: r.gains, adds: r.adds, status: r.state.status },
-      { calls: ['open', 'import'], toasts: [], gains: [], adds: 0, status: 'absent' }, why);
+      { calls: ['open', 'import'], toasts, gains: [], adds: 0, status: 'absent' }, why);
   }
 
   // H7. The open refused, unanswered for 2 s (no device opens until then), or answered in a shape D13 does not
   // allow (`decodeRigAnswer`, which the fake's replies go through as Tauri's do): one log line, the device still
-  // opens (`chainLaunch` waits for it), no import, the faders at unity. An import answered other than `present`:
-  // one log line too.
+  // opens (`chainLaunch` waits for it), no import, the faders at unity, and one toast (the unanswered one's says
+  // a late answer may still restore). An import answered other than `present`: one log line and one toast too.
   /** Wait until `ms` passed since the page called `rig.open`, then say how many devices it opened. */
   const devicesAt = async (ms) => {
     await cp.waitForFunction(() => '__lf' in window && window.__rigOpenSaw !== undefined);
@@ -1033,12 +1041,13 @@ await probe(async ({ browser, open }) => {
   ]) {
     await chainLaunch({ seed: V089, rig, whileBoot });
     r = await rigSettle({ recall: [/^\[rig-recall\] could not open the native rig record/] });
-    assert.deepEqual({ calls: r.calls, adds: r.adds, gains: r.gains, faders: r.faders }, { calls: [['open']], adds: 0, gains: [], faders: ['1', '1'] }, what);
+    assert.deepEqual({ calls: r.calls, adds: r.adds, gains: r.gains, faders: r.faders, toasts: r.toasts },
+      { calls: [['open']], adds: 0, gains: [], faders: ['1', '1'], toasts: [what === 'unanswered' ? IN_TIME : THIS_TIME] }, what);
   }
   for (const reply of [{ status: 'absent', volumes: null, notice: null }, { status: 'unreadable', volumes: null, notice: null }]) {
     await chainLaunch({ seed: V089, rig: { reply: { import: reply } } });
     r = await rigSettle({ recall: [/^\[rig-recall\] could not import the rig record; nothing restored/] });
-    assert.deepEqual({ calls: r.calls.map(([name]) => name), faders: r.faders }, { calls: ['open', 'import'], faders: ['1', '1'] }, `an import answered ${reply.status}`);
+    assert.deepEqual({ calls: r.calls.map(([name]) => name), faders: r.faders, toasts: r.toasts }, { calls: ['open', 'import'], faders: ['1', '1'], toasts: [THIS_TIME] }, `an import answered ${reply.status}`);
   }
   {
     // The Tauri adapter cannot load in the browser probe: its source must read both answers through
@@ -1167,14 +1176,14 @@ await probe(async ({ browser, open }) => {
   await rigSettle();
 
   // H10. The device stops during the import's scan, or after it while the import waits for native MIDI's first
-  // `bindings` report: nothing is imported (one log line), the faders at unity.
+  // `bindings` report: nothing is imported (one log line and one toast), the faders at unity.
   const deviceStops = () => cp.evaluate(() => window.__lf.native.emit({ seq: 2, reset: false, events: [], status: null }));
   await chainLaunch({ seed: V089, rig: {}, holdPaths: true });
   await cp.waitForFunction(() => window.__recallProbe.calls.paths.length === 1);
   await deviceStops();
   await cp.evaluate(() => window.__recallProbe.releasePaths());
   r = await rigSettle({ recall: [/^\[rig-recall\] no audio device runs at the import; nothing imported/] });
-  assert.deepEqual({ calls: r.calls, faders: r.faders, status: r.state.status }, { calls: [['open']], faders: ['1', '1'], status: 'absent' }, 'no import with no device');
+  assert.deepEqual({ calls: r.calls, faders: r.faders, status: r.state.status, toasts: r.toasts }, { calls: [['open']], faders: ['1', '1'], status: 'absent', toasts: [THIS_TIME] }, 'no import with no device');
   await chainLaunch({ seed: V089, rig: {}, holdPaths: true, bindings: false });
   await cp.waitForFunction(() => window.__recallProbe.calls.paths.length === 1);
   await cp.evaluate(() => window.__recallProbe.releasePaths());
@@ -1182,11 +1191,12 @@ await probe(async ({ browser, open }) => {
   await deviceStops();
   await cp.evaluate((b) => window.__lf.native.midiEmit(b), BINDINGS);
   r = await rigSettle({ recall: [/^\[rig-recall\] no audio device runs at the import; nothing imported/] });
-  assert.deepEqual({ calls: r.calls, faders: r.faders, status: r.state.status }, { calls: [['open']], faders: ['1', '1'], status: 'absent' }, 'no import when the device stopped in the bindings wait');
+  assert.deepEqual({ calls: r.calls, faders: r.faders, status: r.state.status, toasts: r.toasts }, { calls: [['open']], faders: ['1', '1'], status: 'absent', toasts: [THIS_TIME] }, 'no import when the device stopped in the bindings wait');
 
-  // H11. The import never answers: still waited for just before 5 s, then one log line and the handover ends (the
-  // boot done), the faders on the upgrade's levels; a late answer still shows its own. A late rejection: one log
-  // line, nothing else (the faders stay on the upgrade's levels, which the next launch imports again).
+  // H11. The import never answers: still waited for just before 5 s, then one log line and one toast (a late answer
+  // may still restore) and the handover ends (the boot done), the faders on the upgrade's levels; a late answer
+  // still shows its own. A late rejection: one log line, nothing else (no second toast; the faders stay on the
+  // upgrade's levels, which the next launch imports again).
   const importWaits = async (ms) => {
     await cp.waitForFunction(() => window.__rigImportSaw !== undefined, undefined, { timeout: 10_000 });
     await cp.waitForFunction((t) => performance.now() - window.__rigImportSaw.at >= t, ms, { timeout: 10_000 });
@@ -1197,29 +1207,30 @@ await probe(async ({ browser, open }) => {
   assert.equal(await importWaits(4700), true, 'the import still waited for at 4.7 s');
   assert.deepEqual(chainApp.consumeConsoleErrors(/^\[rig-recall\]/), [], 'no line before 5 s');
   r = await rigSettle({ recall: [IMPORT_TIMED_OUT] });
-  assert.deepEqual({ calls: r.calls.map(([name]) => name), faders: r.faders, toasts: r.toasts }, { calls: ['open', 'import'], faders: ['0.8', '1'], toasts: [] }, 'the handover ends without the answer');
+  assert.deepEqual({ calls: r.calls.map(([name]) => name), faders: r.faders, toasts: r.toasts }, { calls: ['open', 'import'], faders: ['0.8', '1'], toasts: [IN_TIME] }, 'the handover ends without the answer');
   await cp.evaluate(() => window.__lf.native.rig.release('import'));
   await fadersAt(['0.7', '0.9']);
   await cp.waitForFunction(() => window.__lf.native.rig.calls.some(([name]) => name === 'seen'));
-  assert.deepEqual((await rigRead()).toasts, [FORGOT], 'the late answer\'s notice');
+  assert.deepEqual((await rigRead()).toasts, [IN_TIME, FORGOT], 'the late answer\'s notice');
   assert.equal(chainApp.consumeConsoleErrors(/^\[rig-recall\] the last launch stopped while restoring Fake Amp/).length, 1, 'its one log line');
   await chainLaunch({ seed: V089, rig: { hold: ['import'], refuse: { import: 'injected: the record could not be written' } } });
   r = await rigSettle({ recall: [IMPORT_TIMED_OUT] });
   await cp.evaluate(() => window.__lf.native.rig.release('import'));
   await cp.waitForTimeout(300);
   assert.equal(chainApp.consumeConsoleErrors(/^\[rig-recall\] the rig record's import failed after its timeout; nothing restored, the next launch imports it again/).length, 1, 'a late rejection: one log line');
-  assert.deepEqual({ faders: await faderValues(), toasts: (await rigRead()).toasts }, { faders: ['0.8', '1'], toasts: [] }, 'nothing else');
+  assert.deepEqual({ faders: await faderValues(), toasts: (await rigRead()).toasts }, { faders: ['0.8', '1'], toasts: [IN_TIME] }, 'nothing else: the timeout\'s toast alone');
 
-  // H11, a late open. The open answers after its 2 s (the devices opened meanwhile): its notice is told (once, then
-  // `seen`) and its levels shown at an answer's rank, though nothing is imported on it.
+  // H11, a late open. The open answers after its 2 s (the devices opened meanwhile; the timeout's toast says a late
+  // answer may still restore): its notice is told (once, then `seen`) and its levels shown at an answer's rank,
+  // though nothing is imported on it.
   await chainLaunch({ seed: V089, rig: { status: 'present', volumes: [0.7, 0.6], notice: NOTICE, hold: ['open'] } });
   r = await rigSettle({ recall: [/^\[rig-recall\] could not open the native rig record/] });
-  assert.deepEqual({ calls: r.calls, faders: r.faders, toasts: r.toasts }, { calls: [['open']], faders: ['1', '1'], toasts: [] }, 'timed out: unity, nothing told');
+  assert.deepEqual({ calls: r.calls, faders: r.faders, toasts: r.toasts }, { calls: [['open']], faders: ['1', '1'], toasts: [IN_TIME] }, 'timed out: unity, the timeout\'s toast');
   await cp.evaluate(() => window.__lf.native.rig.release('open'));
   await fadersAt(['0.7', '0.6']);
   await cp.waitForFunction(() => window.__lf.native.rig.calls.some(([name]) => name === 'seen'));
   r = await rigRead();
-  assert.deepEqual({ calls: r.calls, toasts: r.toasts }, { calls: [['open'], ['seen', 7]], toasts: [FORGOT] }, 'the late open\'s notice, once, then seen');
+  assert.deepEqual({ calls: r.calls, toasts: r.toasts }, { calls: [['open'], ['seen', 7]], toasts: [IN_TIME, FORGOT] }, 'the late open\'s notice, once, then seen');
   assert.equal(chainApp.consumeConsoleErrors(/^\[rig-recall\] the last launch stopped while restoring Fake Amp/).length, 1, 'its one log line');
 
   await chainContext.close();

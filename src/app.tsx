@@ -1,5 +1,5 @@
 import { Show, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
-import { activeIsDrum, availablePlugins, nativeHostReady, scanForPlugins, scanning } from './ui/state/instrument';
+import { activeIsDrum, availablePlugins, libraryReady, scanForPlugins, scanning } from './ui/state/instrument';
 import { cancelLearn, portsSummary } from './ui/state/midi';
 import { Keyboard } from './ui/keyboard/Keyboard';
 import { Looper } from './ui/looper/Looper';
@@ -361,7 +361,7 @@ export function App() {
   const engineState = () =>
     !platform.engine.available ? 'unavailable' : engineDevice() ? 'running' : engineOpenFailure() ? 'no device open' : 'starting';
   const systemStatusTitle = () => {
-    const pluginState = platform.pluginHost.available
+    const pluginState = platform.pluginHost.library
       ? scanning()
         ? 'scanning…'
         : `${availablePlugins().length} found`
@@ -397,7 +397,7 @@ export function App() {
         {/* Preserve the plugin-scan live region. Kept always mounted in the native build so a rescan
             completion is still announced with the settings popover closed; the visible read-out lives
             in the Audio Settings diagnostics block. */}
-        <Show when={platform.pluginHost.available}>
+        <Show when={platform.pluginHost.library}>
           <span class="cmd__sr" role="status" aria-live="polite">
             {scanning() ? 'Scanning plugins' : `${availablePlugins().length} plugins found`}
           </span>
@@ -445,23 +445,24 @@ export function App() {
             </svg>
           </button>
           {/* Rescan — re-runs the native scan so a plugin installed after startup shows up without a
-              restart. Hidden in the web build (no host); disabled + spinning while a scan runs
-              (aria-busy reflects that; the plugin chip's live-region announces completion). */}
-          <Show when={platform.pluginHost.available}>
+              restart, in the slot picker and the chain's `+` alike. Hidden without a plugin library (the
+              web build); disabled + spinning while a scan runs (aria-busy reflects that; the plugin chip's
+              live-region announces completion), and, with legacy plugin slots, until their host started. */}
+          <Show when={platform.pluginHost.library}>
             <button
               type="button"
               class="tool tool--rescan"
               classList={{ scanning: scanning() }}
               aria-label="Rescan plugins"
               title={
-                nativeHostReady() || scanning()
+                libraryReady() || scanning()
                   ? 'Rescan plugins'
                   : !engineDevice() && engineOpenFailure()
                     ? `Rescan plugins: no audio device is open, so the plugin host has not started (see ${settingsPath('device')})`
                     : 'Rescan plugins: the plugin host is still starting'
               }
               aria-busy={scanning()}
-              disabled={scanning() || !nativeHostReady()}
+              disabled={scanning() || !libraryReady()}
               onClick={() => void scanForPlugins({ force: true })}
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">

@@ -36,6 +36,11 @@ const NO_NATIVE_HOST =
 
 const webPluginHost: PluginHost = {
   available: false,
+  /** The library comes with a native host (a probe that stands in for one flips `available` above); a probe
+   * standing in for the JACK chain's shell, a library with no slot host, sets `window.__lfPluginLibrary`. */
+  get library() {
+    return this.available || '__lfPluginLibrary' in globalThis;
+  },
   async init() {
     /* no-op — no native host in the browser build */
   },

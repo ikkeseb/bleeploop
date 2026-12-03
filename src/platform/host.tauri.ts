@@ -93,6 +93,7 @@ const chainNative = windowsChain || jackChainTest;
 
 const tauriPluginHost: PluginHost = {
   available: !jackChainTest,
+  library: true,
   async init() {
     frontendEpoch = await invoke<number>('host_init');
   },
@@ -453,7 +454,6 @@ const JACK_CHAIN_CAPS: ChainCaps = {
   sources: true,
   builtins: 'all',
   pluginFormats: ['clap', 'vst3'],
-  pickerScan: 'onOpen',
   // JACK has no hardware MIDI bindings (`importLegacy` above): no `bindings` report ever comes.
   pedalBindings: false,
 };
