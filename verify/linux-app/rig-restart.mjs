@@ -1,17 +1,19 @@
 // From the repo root: node verify/linux-app/rig-restart.mjs APP CHAIN_FIXTURES [CONTROL]
 // Build the fixtures with: sh verify/linux-plugins/build.sh CHAIN_FIXTURES --chain
 // APP is a Tauri debug binary built with build.devUrl http://127.0.0.1:14937 (docs/VERIFY.md).
-// The JACK chain profile's native rig record across ten launches of the app on one private profile, on
+// The JACK chain profile's native rig record across twelve launches of the app on one private profile, on
 // chain-instances.mjs's private PipeWire/JACK/Xvfb rig: a real legacy (ordinary Linux) profile and its
 // upgrade, an ordinary restart with a reload and a rebuild at 44.1 kHz, a SIGKILL, a missing plugin and
-// its return, a crash inside a plugin's load and the next start, and a plugin that fails its load. The
+// its return, a crash inside a plugin's load and the next start, a plugin that fails its load, and two
+// source heads (LF Test Tone in slot A, a SYNTH on Organ in slot B) built, played and restored. The
 // fixtures: the CLAP gain twice (G at 1.5, G2 at 0.25: each from its own tone), the VST3 signed square Q
-// (its place changes the level), ECHO and a disposable RING MOD. The page (`rig-restart-page.mjs`) asks
+// (its place changes the level), ECHO, a disposable RING MOD, LF Test Tone (T) and the SYNTH (S). The page (`rig-restart-page.mjs`) asks
 // the runner for each step (`next`) and reports what it sees; the runner keeps the disk side (the
 // record, the crash marker, the tones), the sound at the sink and the app's own exit status.
 // Every check is recorded and the run goes on (the chain-instances.mjs convention). CONTROL is one
 // negative control: the launches before its scenario run as usual, its scenario runs with the fault in
-// the probe, and the run stops there; it must fail the checks `CONTROLS` names for it.
+// the probe, and the run stops there; it must fail the checks `CONTROLS` names for it. The profile goes at
+// the end; the raw captures (`capture-<n>-<rate>.f32`) stay in the folder it prints.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -21,6 +23,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createServer } from 'vite';
+import { LIMITER_MAKEUP, rms, SAME_INSTRUMENT, similarity, spectrum } from './chain-sources.mjs';
 
 /** Each control: the launch it changes and the checks it must fail there. */
 const CONTROLS = {
@@ -36,16 +39,23 @@ const CONTROLS = {
   '--keep-file': { launch: 4, fails: ['L4 Q is held: the chain is [G, ECHO, G2]', 'L4 the chain without Q is heard'] },
   '--drop-marker': { launch: 7, fails: ['L7 the app lives through the restore', 'L7 G is forgotten: the chain is [Q, ECHO]'] },
   '--no-fault': { launch: 9, fails: ["L9 G's plate shows its failed load", 'L9 the record and the tones lose G'] },
+  // The record deleted before launch 11: the sources' chains, the tone's GAIN, the SYNTH's pick and level.
+  '--drop-sources-record': { launch: 11, fails: ['L11 both chains are back under their ids', "L11 T reads GAIN 1.5 from its own tone",
+    "L11 S keeps its pick (Organ) and its level", "L11 slot A's key gives T's exact level", "L11 slot B's key plays S as before the restart"] },
 };
 const [app, fixtures, control] = process.argv.slice(2);
 assert(app && existsSync(app) && fixtures, 'Arguments: APP (a debug binary built for http://127.0.0.1:14937) CHAIN_FIXTURES [CONTROL]');
 assert(control === undefined || CONTROLS[control], `Unknown control ${control}; one of ${Object.keys(CONTROLS).join(', ')}`);
-const LAST = control ? CONTROLS[control].launch : 9;
+const LAST = control ? CONTROLS[control].launch : 11;
 const MASTER = 0.5, PULSE = 0.1, G_GAIN = 1.5, G2_GAIN = 0.25, LEGACY_LEVEL = 0.8, LEVELS = [1.2, 0.7];
 /** G2's GAIN for a moment in launch 1, saved by its quiet save before G2_GAIN comes back right before the exit. */
 const G2_BEFORE = 0.5;
 /** A plugin's tone is saved this long after its last change (`host/tone.rs` `SAVE_QUIET`, `lf_rig::SAVE_QUIET`). */
 const SAVE_QUIET_MS = 2000;
+/** LF Test Tone's GAIN in launch 10, set through its drawer (its default is 0.5). */
+const T_GAIN = 1.5;
+/** The SYNTH's pick (Organ, an index in `SYNTHS`) and its level for it. */
+const S_PICK = 4, S_LEVEL = 0.5;
 const dir = await mkdtemp(join(tmpdir(), 'bleeploop-rig-restart-'));
 console.log('Probe files:', dir, control ? `(negative control ${control})` : '');
 const signal = join(dir, 'chain-signal');
@@ -71,6 +81,7 @@ const qBundle = join(home, '.vst3/LfTestSquare.vst3');
 const qAway = join(dir, 'LfTestSquare.vst3.away');
 await mkdir(join(home, '.clap'));
 await copyFile(join(fixtures, 'clap/LfTestGain.clap'), join(home, '.clap/LfTestGain.clap'));
+await copyFile(join(fixtures, 'clap/LfTestTone.clap'), join(home, '.clap/LfTestTone.clap'));
 await mkdir(join(home, '.vst3'));
 await cp(join(fixtures, 'vst3/LfTestSquare.vst3'), qBundle, { recursive: true });
 const legacyDir = join(home, 'data/com.bleeploop.app');
@@ -112,6 +123,7 @@ const readJson = (file) => {
 const readRecord = () => readJson(recordFile);
 /** Slot A of the record as [id, kind] pairs, and both volumes. */
 const recordA = (r = readRecord()) => r?.slots?.[0]?.units?.map((u) => [u.id, u.kind]) ?? null;
+const recordB = (r = readRecord()) => r?.slots?.[1]?.units?.map((u) => [u.id, u.kind]) ?? null;
 const recordVolumes = (r = readRecord()) => r?.slots?.map((s) => s.volume) ?? null;
 /** The record keeps a level as the engine holds it, an f32. */
 const sameLevels = (got, want) => got?.length === want.length && got.every((v, i) => v === Math.fround(want[i]) || v === want[i]);
@@ -128,8 +140,8 @@ async function until(what, get, timeout = 15000) {
 
 // A tone file (`src-tauri/src/host/tone.rs`, `encode`): "BLTN", u16 version, four u32-prefixed fields
 // (format, path, id, name), the u32-prefixed state, an FNV-1a 64 of all before it. The CLAP fixture's
-// state is GAIN as one little-endian f64.
-function toneGain(bytes) {
+// state is GAIN as one little-endian f64; LF Test Tone's (`id` dev.bleeploop.test-tone) is the same.
+function toneGain(bytes, plugin = 'dev.bleeploop.test-gain') {
   let at = 0;
   const take = (n) => {
     assert(at + n <= bytes.length, 'truncated tone');
@@ -144,15 +156,15 @@ function toneGain(bytes) {
   for (const byte of bytes.subarray(0, at)) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
   assert.equal(take(8).readBigUInt64LE(0), hash, 'tone checksum');
   assert.equal(at, bytes.length, 'bytes after the checksum');
-  assert.deepEqual([format, id, state.length], ['clap', 'dev.bleeploop.test-gain', 8]);
+  assert.deepEqual([format, id, state.length], ['clap', plugin, 8]);
   return state.readDoubleLE(0);
 }
 /** A unit's tone file: `unit-<id>.tone`, else its pin `unit-<id>.pin` (the tone it started from, `tone.rs`). */
 const unitTone = (id) => [join(tonesDir, `unit-${id}.tone`), join(tonesDir, `unit-${id}.pin`)].find((f) => existsSync(f)) ?? null;
-async function toneOf(file) {
+async function toneOf(file, plugin) {
   if (file === null) return 'none';
   try {
-    return toneGain(await readFile(file));
+    return toneGain(await readFile(file), plugin);
   } catch (error) {
     return error.code === 'ENOENT' ? 'none' : String(error.message);
   }
@@ -187,6 +199,32 @@ async function hear(name, rate, expected) {
   await writeFile(join(dir, `capture-${++captures}-${rate}.f32`), pcm);
   level(pcm, name, rate, expected);
 }
+function channels(pcm, rate) {
+  assert.equal(pcm.length, rate * 2 * 4, 'one second of stereo float32');
+  return [0, 1].map((ch) => Float32Array.from({ length: rate }, (_, i) => pcm.readFloatLE((2 * i + ch) * 4)));
+}
+async function capture(rate) {
+  const pcm = execFileSync('pw-jack', [signal, String(rate)], { env, timeout: 8000, maxBuffer: 2e6, stdio: ['ignore', 'pipe', 'inherit'] });
+  await writeFile(join(dir, `capture-${++captures}-${rate}.f32`), pcm);
+  return channels(pcm, rate);
+}
+/** A held source's DC level on both channels, from the capture's second JACK cycle on (its first can be
+ * empty while the helper's links come up); the input pulse must not show. */
+async function hearDc(name, expected, rate = 48000) {
+  const s = await capture(rate);
+  const e = s.map((c) => c.subarray(1024).reduce((m, v) => Math.max(m, Math.abs(v - expected)), 0));
+  record(name, e.every((v) => v <= expected * 0.03), `want ${expected.toFixed(6)}: ${s.map((c, ch) => `ch ${ch + 1} mean ${(c.reduce((a, v) => a + v, 0) / c.length).toFixed(6)} max error ${e[ch].toFixed(6)}`).join(', ')}`);
+}
+/** A held SYNTH note: sounding, and (with `before`) at that capture's RMS and timbre; returns this one. */
+async function hearNote(name, before, rate = 48000) {
+  const s = await capture(rate);
+  const now = { rms: s.map(rms), spectrum: s.map((c) => spectrum(c, rate)) };
+  const ratio = before ? now.rms.map((v, ch) => v / before.rms[ch]) : null;
+  const sim = before ? now.spectrum.map((c, ch) => similarity(c, before.spectrum[ch])) : null;
+  const ok = now.rms.every((v) => v > 1e-3) && (!before || (ratio.every((v) => Math.abs(v - 1) <= 0.05) && sim.every((v) => v >= SAME_INSTRUMENT)));
+  record(name, ok, `RMS ${now.rms.map((v) => v.toFixed(5)).join(', ')}${before ? `, ratio to launch 10 ${ratio.map((v) => v.toFixed(4)).join(', ')} (want 1 ± 5 %), spectral similarity ${sim.map((v) => v.toFixed(4)).join(', ')}` : ''}`);
+  return now;
+}
 // The levels, from the chain as built (never from what the page reports): G and G2 scale, Q squares
 // (8 × |x| × x × 0.5), ECHO at level 0 adds no repeat.
 const square = (x) => 8 * Math.abs(x) * x * 0.5;
@@ -196,6 +234,9 @@ const HEARD = {
   noQ: PULSE * G_GAIN * G2_GAIN * LEVELS[0] * MASTER,
   qEcho: square(PULSE) * LEVELS[0] * MASTER,
 };
+/** T at T_GAIN through G3 (a fresh G, GAIN 0.5) at slot A's level; a source plays through the master
+ * limiter's makeup (`chain-sources.mjs`). */
+const TONE_LEVEL = 0.1 * T_GAIN * 0.5 * LEVELS[0] * MASTER * LIMITER_MAKEUP;
 assert.equal(new Set(Object.values(HEARD)).size, 4, 'each chain is told apart by its level');
 assert.notEqual(square(PULSE * G2_GAIN) * G_GAIN, square(PULSE * G_GAIN) * G2_GAIN, 'swapped tones must be heard');
 
@@ -584,6 +625,71 @@ async function main() {
   ] });
   const t9 = await tones();
   record(L9[2], json(recordA()) === json([[ids.Q, 'plugin'], [ids.E, 'echo']]) && unitTone(ids.G) === null, `${json(recordA())}; ${t9.join(', ')}`);
+  if (LAST === 9) return;
+
+  // 10. Source heads: slot A becomes [T, G3] (T's GAIN through its drawer), slot B a SYNTH on Organ at
+  // level 0.5; each played from the PC key with its slot chosen, then a graceful exit.
+  const L10 = ['L10 slot A is [T, G3] and slot B [S] on Organ at level 0.5', "L10 slot A's key gives T's exact level", "L10 slot B's key plays S",
+    'L10 the record after the exit holds both chains, the pick and the level', "L10 T's tone holds GAIN 1.5"];
+  const keyed = (name, hearing) => [{ do: 'key', down: true, after: (r) => { if (!r.held?.length) console.log(`${name}: no key held on the feed`); } },
+    { do: 'hold', after: hearing }, { do: 'key', down: false }];
+  const sNow = (s) => s?.unitsB?.find((u) => u.id === ids.S);
+  let organ = null;
+  await launch(10, { extra: chain, declared: L10.slice(0, 3), steps: [
+    settle(2),
+    { do: 'remove', who: 'Q' }, { do: 'remove', who: 'E' }, settle(0),
+    { do: 'scan' },
+    { do: 'add', name: 'LF Test Tone (CLAP)', after: (r) => { ids.T = r.id; } },
+    { do: 'add', name: 'LF Test Gain (CLAP)', after: (r) => { ids.G3 = r.id; } },
+    // A fresh add came up at 0.25 in a first run (G2's last GAIN, by the level heard): set it plainly.
+    { do: 'param', who: 'G3', value: 0.5 },
+    snap('before-sources', (s) => { snaps.bBefore = s.unitsB.map((u) => [u.id, u.kind]); }),
+    { do: 'drawer', who: 'T', value: T_GAIN },
+    { do: 'add', slot: 1, name: 'Organ', after: (r) => { ids.S = r.id; } },
+    { do: 'synthLevel', slot: 1, who: 'S', param: `gainOrgan`, value: S_LEVEL },
+    settle(2), { do: 'settleB', count: 1 + (snaps.bBefore?.length ?? 0) },
+    snap('sources', (s) => {
+      const b = sNow(s);
+      record(L10[0], json(units(s)) === json([[ids.T, 'plugin'], [ids.G3, 'plugin']]) && seatedAll(s) && gainOf(s, ids.T) === T_GAIN &&
+        json(s.unitsB.map((u) => [u.id, u.kind])) === json([[ids.S, 'synth'], ...snaps.bBefore]) && s.unitsB.every((u) => u.state === 'seated') && b.params?.instrument === S_PICK &&
+        b.params?.gainOrgan === S_LEVEL && json(s.levels) === json(LEVELS), `A ${json(units(s))} T GAIN ${gainOf(s, ids.T)}, B ${json(s.unitsB)}, levels ${json(s.levels)}, keys slot ${s.active}`);
+    }),
+    { do: 'keys' },
+    { do: 'activate', slot: 0 }, ...keyed(L10[1], () => hearDc(L10[1], TONE_LEVEL)),
+    { do: 'activate', slot: 1 }, ...keyed(L10[2], async () => { organ = await hearNote(L10[2], null); }),
+    exit,
+  ] });
+  {
+    const r = readRecord();
+    const b = r?.slots?.[1]?.units?.[0];
+    record(L10[3], json(recordA(r)) === json([[ids.T, 'plugin'], [ids.G3, 'plugin']]) && json(recordB(r)) === json([[ids.S, 'synth'], ...snaps.bBefore]) &&
+      b?.params?.instrument === S_PICK && b?.params?.gainOrgan === S_LEVEL && sameLevels(recordVolumes(r), LEVELS), `${json(r?.slots)}`);
+    const t = await toneOf(unitTone(ids.T), 'dev.bleeploop.test-tone');
+    record(L10[4], t === T_GAIN, `${unitTone(ids.T) ?? 'no tone or pin'}: ${t}`);
+  }
+  if (control === '--drop-sources-record') {
+    console.log('Negative control: rig.dev.json deleted before launch 11');
+    await rm(recordFile);
+  }
+
+  // 11. The restart: both source heads back under their ids, T's GAIN from its own tone, S's pick and
+  // level from the record; slot A's key gives T's exact level, slot B (its card) plays S as in launch 10.
+  const L11 = ['L11 both chains are back under their ids', "L11 T reads GAIN 1.5 from its own tone", "L11 S keeps its pick (Organ) and its level",
+    "L11 slot A's key gives T's exact level", "L11 slot B's key plays S as before the restart"];
+  await launch(11, { extra: chain, declared: L11, steps: [
+    settle(2), { do: 'settleB', count: 1 + (snaps.bBefore?.length ?? 0) }, markerGone('L11 the crash marker is gone after the settle'),
+    snap('sources-restart', (s) => {
+      record(L11[0], json(units(s)) === json([[ids.T, 'plugin'], [ids.G3, 'plugin']]) && seatedAll(s) &&
+        json(s.unitsB.map((u) => [u.id, u.kind])) === json([[ids.S, 'synth'], ...snaps.bBefore]) && s.unitsB.every((u) => u.state === 'seated'), `A ${json(units(s))}, B ${json(s.unitsB)}`);
+      record(L11[1], gainOf(s, ids.T) === T_GAIN, `T GAIN ${gainOf(s, ids.T)}`);
+      const b = sNow(s);
+      record(L11[2], b?.params?.instrument === S_PICK && b?.params?.gainOrgan === S_LEVEL, json(b));
+    }),
+    { do: 'keys' },
+    { do: 'activate', slot: 0 }, ...keyed(L11[3], () => hearDc(L11[3], TONE_LEVEL)),
+    { do: 'activate', slot: 1 }, ...keyed(L11[4], async () => { await hearNote(L11[4], organ ?? { rms: [NaN, NaN], spectrum: [[], []] }); }),
+    exit,
+  ] });
 }
 
 let server;
@@ -655,7 +761,12 @@ try {
 } finally {
   stop();
   await server?.close();
-  await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch((e) => console.log(`Could not remove ${dir}: ${e.message}`));
+  // Keep only the raw captures.
+  await sleep(500);
+  for (const name of await readdir(dir).catch(() => [])) {
+    if (/^capture-\d+-\d+\.f32$/.test(name)) continue;
+    await rm(join(dir, name), { recursive: true, force: true, maxRetries: 3 }).catch((e) => console.log(`Could not remove ${name}: ${e.message}`));
+  }
 }
 const failed = checks.filter((c) => !c.ok);
 if (control) {
@@ -675,5 +786,5 @@ if (control) {
   for (const c of failed) console.log(`  ${c.name}`);
   process.exitCode = 1;
 } else {
-  console.log(`PASS: ${checks.length} checks over ten launches: the legacy upgrade, the restart, a reload, 48 → 44.1 → 48 kHz, a SIGKILL, a missing plugin and its return, an aborted restore and the next start, a failing plugin.`);
+  console.log(`PASS: ${checks.length} checks over twelve launches: the legacy upgrade, the restart, a reload, 48 → 44.1 → 48 kHz, a SIGKILL, a missing plugin and its return, an aborted restore and the next start, a failing plugin, source heads built, played and restored.`);
 }

@@ -1,20 +1,29 @@
-// From the repo root: node verify/linux-app/chain-probe.mjs APP [CHAIN_FIXTURES]
+// From the repo root: node verify/linux-app/chain-probe.mjs APP [CHAIN_FIXTURES [--sources [CONTROL]]]
 // Build the optional fixtures with: sh verify/linux-plugins/build.sh CHAIN_FIXTURES --chain
 // APP is a Tauri debug binary built with build.devUrl http://127.0.0.1:14937 (docs/VERIFY.md).
 // Private PipeWire source and sink, Xvfb, D-Bus session and profile. Measures the real sink monitor;
 // the two insert orders differ in repeat phase (built-ins) or pulse level (external effects).
+// `--sources`: SYNTH and LF Test Tone at slot A's head, played from the PC keyboard, and a looper take of
+// a held SYNTH note (`chain-sources.mjs` holds its phases, checks and the negative controls CONTROL).
+// With `LF_CHAIN_REOPEN_KEYS=N` it also plays a key at once after each of N rate-change reopens
+// (`REOPEN-KEY` lines: the level each capture heard; no check).
+// The profile, runtime and Vite cache are deleted at the end; the raw captures (`<phase>.f32`) stay.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { copyFile, mkdtemp, mkdir, readdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { createServer } from 'vite';
+import * as sources from './chain-sources.mjs';
 
-const [app, fixtures] = process.argv.slice(2);
+const [app, fixtures, mode, control] = process.argv.slice(2);
 assert(app && existsSync(app), 'Arguments: APP (a debug binary built for http://127.0.0.1:14937)');
+const withSources = mode === '--sources';
+assert(mode === undefined || (withSources && fixtures), 'The third argument is --sources, after CHAIN_FIXTURES');
+assert(control === undefined || sources.CONTROLS[control], `Unknown control ${control}; one of ${Object.keys(sources.CONTROLS).join(', ')}`);
 const dir = await mkdtemp(join(tmpdir(), 'bleeploop-chain-probe-'));
 console.log('Probe files:', dir);
 const helper = join(dir, 'chain-signal');
@@ -44,7 +53,10 @@ for (const prefix of ['/usr/lib', '/usr/local/lib']) {
     assert.equal(entries.length, 0, `The private probe requires an empty system plugin root: ${root}`);
   }
 }
-if (fixtures) {
+if (withSources) {
+  await mkdir(join(home, '.clap'));
+  for (const name of ['LfTestGain.clap', 'LfTestTone.clap']) await copyFile(join(fixtures, 'clap', name), join(home, '.clap', name));
+} else if (fixtures) {
   const vst = 'LfTestSquare.vst3/Contents/x86_64-linux';
   await mkdir(join(home, '.clap'));
   await mkdir(join(home, '.vst3', vst), { recursive: true });
@@ -68,7 +80,7 @@ process.on('SIGTERM', () => process.exit(143));
 process.on('SIGINT', () => process.exit(130));
 
 const RATE = 48000;
-const phases = fixtures
+const phases = withSources ? sources.PHASES.map((p) => p.name) : fixtures
   ? ['dry', 'gain', 'gain-square', 'square-gain', 'change-rate', 'restored', 'survivor', 'empty']
   : ['dry', 'ring-echo', 'echo-ring', 'ring-bypassed', 'both-bypassed'];
 // The 40 ms pulse's central 32 ms spans 48 carrier periods. At the 125 ms delay the carrier
@@ -161,6 +173,34 @@ async function changeRate() {
   throw new Error('The private JACK graph did not switch to 44100 Hz');
 }
 
+// The sources mode records every check and goes on (`chain-sources.mjs`); a fatal page error still ends it.
+const checks = [];
+const memo = {};
+function record(name, ok, detail) {
+  checks.push({ name, ok: !!ok });
+  console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`);
+}
+async function sourcesPhase(phase, seen) {
+  console.log(`${phase.n} ${phase.name}: page saw ${JSON.stringify(seen)}`);
+  if (phase.name === 'change-rate') {
+    await changeRate();
+    return;
+  }
+  let pcm = null;
+  try {
+    pcm = execFileSync('pw-jack', [helper, String(phase.rate)], { env, timeout: 8000, maxBuffer: 2e6, stdio: ['ignore', 'pipe', 'inherit'] });
+    await writeFile(join(dir, phase.name + '.f32'), pcm);
+  } catch (error) {
+    record(`${phase.n} ${phase.name}: the capture`, false, String(error.message));
+    return;
+  }
+  try {
+    sources.check(phase, pcm, seen, memo, record);
+  } catch (error) {
+    record(`${phase.n} ${phase.name}: the checks ran`, false, String(error.stack ?? error));
+  }
+}
+
 const route = '/__chain_probe/' + randomUUID();
 const verdict = Promise.withResolvers();
 let index = 0;
@@ -185,6 +225,9 @@ try {
         { tag: 'script', injectTo: 'head-prepend', children: `
           window.__chainProbeUrl = ${JSON.stringify(route)};
           window.__chainExternal = ${!!fixtures};
+          window.__chainSources = ${withSources};
+          window.__chainReopenKeys = ${Number(process.env.LF_CHAIN_REOPEN_KEYS ?? 0)};
+          window.__chainControl = ${JSON.stringify(control ?? '')};
           localStorage.setItem('lf.guitarFirst', '1');
           localStorage.setItem('lf.clickVolume', '0');
           localStorage.setItem('lf.masterVolume', '0.5');
@@ -198,7 +241,12 @@ try {
             assert.equal(req.method, 'POST');
             let body = '';
             for await (const chunk of req) body += chunk;
-            const { phase, message, units } = JSON.parse(body);
+            const { phase, message, units, seen } = JSON.parse(body);
+            if (phase === 'log') {
+              console.log(`[page] ${message}`);
+              res.end('ok');
+              return;
+            }
             if (phase === 'failed') throw Error(message);
             if (index === phases.length) {
               assert.equal(phase, 'done');
@@ -206,7 +254,30 @@ try {
               verdict.resolve();
               return;
             }
+            if (phase.startsWith('diag-')) {
+              // `LF_CHAIN_REOPEN_KEYS` (chain-controls.mjs): a rate change, or a capture's level printed.
+              const to = JSON.parse(body).to;
+              if (phase === 'diag-rate') {
+                for (const [key, value] of [['clock.allowed-rates', '[ 48000 44100 ]'], ['clock.rate', String(to)], ['clock.force-rate', String(to)]]) {
+                  execFileSync('pw-metadata', ['-n', 'settings', '0', key, value], { env, timeout: 3000 });
+                }
+                for (let i = 0; i < 30 && execFileSync('pw-jack', ['jack_samplerate'], { env, timeout: 3000, encoding: 'utf8' }).trim() !== String(to); i++) await sleep(100);
+              } else {
+                const rate = Number(execFileSync('pw-jack', ['jack_samplerate'], { env, timeout: 3000, encoding: 'utf8' }).trim());
+                const pcm = execFileSync('pw-jack', [helper, String(rate)], { env, timeout: 8000, maxBuffer: 2e6, stdio: ['ignore', 'pipe', 'inherit'] });
+                const s = Float32Array.from({ length: rate }, (_, i) => pcm.readFloatLE(8 * i));
+                console.log(`REOPEN-KEY ${phase} ${body.slice(0, 200)} rate ${rate}: mean ${(s.reduce((a, v) => a + v, 0) / rate).toFixed(6)}, zero frames ${s.filter((v) => v === 0).length}, first nonzero ${s.findIndex((v) => v !== 0)}`);
+              }
+              res.end('ok');
+              return;
+            }
             assert.equal(phase, phases[index]);
+            if (withSources) {
+              await sourcesPhase(sources.PHASES[index], seen);
+              index++;
+              res.end('ok');
+              return;
+            }
             if (fixtures) console.log(`${phase} applied units:`, units);
             if (phase === 'change-rate') {
               await changeRate();
@@ -232,12 +303,38 @@ try {
   const child = start('dbus-run-session', ['--', 'xvfb-run', '-a', '-n', '160', '-s', '-screen 0 1600x1000x24 -nolisten tcp', 'pw-jack', resolve(app)]);
   child.on('error', verdict.reject);
   child.on('exit', (code, signal) => verdict.reject(Error(`App exited (${code ?? signal}) before verdict`)));
-  timer = setTimeout(() => verdict.reject(Error('No WebView verdict within 90 seconds')), 90000);
+  const bound = withSources ? 240 : 90;
+  timer = setTimeout(() => verdict.reject(Error(`No WebView verdict within ${bound} seconds`)), bound * 1000);
   await verdict.promise;
-  if (fixtures) console.log('PASS: CLAP and VST3, both orders, restored at 44100 Hz and removed; both JACK channels matched.');
+  if (withSources) {
+    const order = sources.PHASES.map((p) => String(p.n));
+    const failed = [...new Set(checks.filter((c) => !c.ok).map((c) => c.name.split(' ')[0]))].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    const ran = sources.PHASES.length === index;
+    console.log(`Sources: ${checks.length} checks over ${index} of ${sources.PHASES.length} phases; failed phases: ${failed.join(', ') || 'none'}`);
+    if (control) {
+      const want = sources.CONTROLS[control];
+      if (ran && JSON.stringify(failed) === JSON.stringify(want)) {
+        console.log(`CONTROL HELD: ${control} failed exactly phases ${want.join(', ')}.`);
+        process.exitCode = 1;
+      } else {
+        console.log(`CONTROL DID NOT HOLD: ${control} must fail exactly phases ${want.join(', ')}.`);
+        process.exitCode = 2;
+      }
+    } else if (failed.length) {
+      for (const c of checks.filter((c) => !c.ok)) console.log(`  FAIL ${c.name}`);
+      process.exitCode = 1;
+    } else {
+      console.log('PASS: SYNTH (Lead, Organ, its level) and LF Test Tone at slot A\'s head from the PC keyboard, at 48 and 44.1 kHz, the input back after, and a looper take of a held SYNTH note replaying.');
+    }
+  } else if (fixtures) console.log('PASS: CLAP and VST3, both orders, restored at 44100 Hz and removed; both JACK channels matched.');
   else console.log('PASS: Ring → Echo, dragged Echo → Ring and bypass matched on both JACK monitor channels.');
 } finally {
   clearTimeout(timer);
   stop();
   await server?.close();
+  // Keep only the raw captures; the processes are gone, so the profile can go.
+  await sleep(500);
+  for (const name of ['home', 'runtime', 'vite', 'chain-signal']) {
+    await rm(join(dir, name), { recursive: true, force: true, maxRetries: 3 }).catch((e) => console.log(`Could not remove ${name}: ${e.message}`));
+  }
 }

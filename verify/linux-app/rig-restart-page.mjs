@@ -9,7 +9,8 @@ import { platform } from '../../src/platform';
 
 const GAIN = 7; // The CLAP fixture's GAIN parameter id.
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const row = () => window.__lf.chainRow()[0].units;
+const row = (slot = 0) => window.__lf.chainRow()[slot].units;
+const letter = (slot) => 'AB'[slot];
 const label = (text) => document.querySelector(`[aria-label="${text}"]`);
 async function until(what, get, timeout = 8000) {
   const end = performance.now() + timeout;
@@ -71,13 +72,36 @@ async function snapshot(lf) {
     units.push(unit);
   }
   const plates = [...document.querySelectorAll('.slot--a .unit')].map((el) => ({ id: Number(el.dataset.unit), state: el.dataset.state }));
-  return { units, plates, levels: [slotLevel(0), slotLevel(1)], toasts: [...seen.values()], answers: window.__rigAnswers };
+  const unitsB = row(1).map((u) => ({ id: u.id, kind: u.kind, state: u.state, params: u.params ?? null }));
+  return { units, unitsB, plates, levels: [slotLevel(0), slotLevel(1)], active: lf.activeSlot(), toasts: [...seen.values()], answers: window.__rigAnswers };
 }
-async function add(name) {
-  const before = new Set(row().map((u) => u.id));
-  document.querySelector('.slot--a .unit-add').click();
+/** The slot's line shown, if the row folded it. */
+function shown(slot) {
+  const el = document.querySelector(`.slot--${letter(slot).toLowerCase()}`);
+  el?.querySelector('.slot__fold')?.click();
+  return el;
+}
+async function add(name, slot = 0) {
+  const before = new Set(row(slot).map((u) => u.id));
+  const card = shown(slot);
+  (await until(`slot ${letter(slot)}'s + bay`, () => card.querySelector('.unit-add'))).click();
   (await until(`the ${name} menu item`, () => [...document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent.trim() === name))).click();
-  return (await until(`${name} seated`, () => row().find((u) => u.state === 'seated' && !before.has(u.id)), 15000)).id;
+  return (await until(`${name} seated`, () => row(slot).find((u) => u.state === 'seated' && !before.has(u.id)), 15000)).id;
+}
+/** A range in a unit's own popover (its name opens it), as the player drags it; Escape closes it. */
+async function popoverRange(slot, id, selector, value) {
+  const card = shown(slot);
+  const plate = await until(`unit ${id}'s plate`, () => card.querySelector(`.unit[data-unit="${id}"]`));
+  plate.querySelector('.unit__name').click();
+  const range = await until(`unit ${id}'s ${selector}`, () => document.querySelector(selector));
+  range.value = String(value);
+  range.dispatchEvent(new Event('input', { bubbles: true }));
+  return range;
+}
+async function closePopover(range) {
+  range.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await until('the popover closed', () => !range.isConnected, 3000).catch(() => {});
+  document.activeElement?.blur();
 }
 
 /** Launch 0: G into slot A of the ordinary profile through the slot's own picker, its GAIN and level. */
@@ -126,7 +150,42 @@ async function step(lf, action) {
     case 'scan':
       return { scanned: (await lf.platform.pluginHost.scanPlugins(false)).map((p) => `${p.name} (${p.format})`) };
     case 'add':
-      return { id: await add(action.name) };
+      return { id: await add(action.name, action.slot) };
+    case 'drawer': {
+      // A plugin's GAIN through its parameter drawer (the row's popover), as the player sets it.
+      const range = await popoverRange(action.slot ?? 0, action.id, 'input[aria-label="Gain"]', action.value);
+      await until(`unit ${action.id} GAIN ${action.value}`, async () =>
+        (await lf.platform.chain.listParams(action.id)).find((p) => p.id === GAIN)?.value === action.value);
+      await closePopover(range);
+      return {};
+    }
+    case 'synthLevel': {
+      const range = await popoverRange(action.slot, action.id, `input[data-param="${action.param}"]`, action.value);
+      await until(`${action.param} ${action.value} on the feed`, () => row(action.slot).find((u) => u.id === action.id)?.params?.[action.param] === action.value);
+      await closePopover(range);
+      return {};
+    }
+    case 'keys':
+      // The PC keys play while the keyboard is shown (`Keyboard.tsx`; this profile starts guitar-first).
+      lf.layoutStore.setKeyboardPlacement('bottom');
+      await until('the on-screen keyboard', () => document.querySelector('.kb__keys'));
+      return {};
+    case 'activate': {
+      // The slot card's letter, as the player chooses the slot the keys play.
+      const card = shown(action.slot);
+      (card.querySelector('.slot__id') ?? card).click();
+      await until(`slot ${letter(action.slot)} active`, () => lf.activeSlot() === action.slot, 3000).catch(() => {});
+      return { active: lf.activeSlot() };
+    }
+    case 'key': {
+      window.dispatchEvent(new KeyboardEvent(action.down ? 'keydown' : 'keyup', { key: 'a', code: 'KeyA', bubbles: true }));
+      await until(`the key ${action.down ? 'held' : 'released'} on the feed`, () => (lf.midi.heldNotes().size > 0) === action.down, 3000).catch(() => {});
+      if (action.down) await sleep(300); // past the attack
+      return { held: [...lf.midi.heldNotes()] };
+    }
+    case 'settleB':
+      await until(`slot B: at least ${action.count} seated`, () => row(1).filter((u) => u.state === 'seated').length >= action.count && !row(1).some(busy), 20000).catch(() => {});
+      return {};
     case 'param':
       await lf.platform.chain.setParameter(action.id, GAIN, action.value);
       await until(`unit ${action.id} GAIN ${action.value}`, async () =>
