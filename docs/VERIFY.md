@@ -194,7 +194,8 @@ reads exact. Every check is recorded and the run goes on (about 40 s), both chan
   two captures' square-root magnitude spectra, over their steadiest 2^14 frames, is 0.62; one instrument
   reads above 0.9). Organ's level at 0.5 halves the RMS (ratio 0.5000).
 - 7b: the SYNTH that played Organ removed and a fresh one added under a new id: picking Organ again
-  reaches it (similarity to the first Organ 1.0000), so the chain's pick invalidation reaches the router.
+  reaches it (similarity to the first Organ 1.0000). The router keys a pick by unit, so a fresh id is
+  always sent: this shows a replaced SYNTH takes a pick, not the invalidation (`chain_tests`' id-reuse case).
 - 8: LF Test Tone at the head ([tone, gain]): a held key gives DC 0.1 × 0.5 × 0.5 × 0.5 × 1.0678 =
   0.013348, max error 0 from frame 1024 (a capture's first JACK cycle can be empty while its links come
   up); released, 0.

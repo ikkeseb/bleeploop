@@ -138,7 +138,8 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   already routes notes to the slot (`{ Slot: n }`) and sends the slot's level as `SetSlotGain`, never the
   legacy `Builtin` target or `SetInstrumentGain`; a synth choice on a slot a seated SYNTH heads is a pick on
   it through the note router (§4, `state/chain.ts` `pickSynth`), and a source applied at a chain's head takes
-  the keys (§4, `keysFollowSources`). Next check: a native restore on the PC
+  the keys, a restored one only while nothing is chosen and the keys slot plays no source (§4,
+  `keysFollowSources`). Next check: a native restore on the PC
   (`tauri dev` with `lf.chainNative`, a v0.8.9 profile: the upgrade, a restart bringing each unit back
   under its id with its tone, a learned IN FX pedal on `Toggle.Units`).
 
