@@ -20,7 +20,8 @@ use lf_rig::{
 };
 
 use super::test_support::{echo_unit, record, wait_until, Folder, PATIENCE};
-use super::restore::{load_starts, Pause};
+use super::restore::Pause;
+use crate::host::unit_owner::LoadGate;
 use super::{files, lock, Forgot, RestoreHost, Rig, RigModel, SeedTaken};
 
 // ── the fake host ───────────────────────────────────────────────────────────────────────────────────
@@ -308,9 +309,9 @@ impl RestoreHost for FakeHost {
         st.installed.iter().filter(|p| paths.contains(&p.path)).cloned().collect()
     }
 
-    fn add(&self, slot: usize, id: UnitId, unit: &UnitRecord, place: &Place) -> Result<AddOk, AddFail> {
-        // The fake's loader starts at once, past the start gate's last step, as the app's opener does.
-        if matches!(unit.body, UnitBody::Plugin(_)) && !load_starts() {
+    fn add_gated(&self, slot: usize, id: UnitId, unit: &UnitRecord, place: &Place, gate: Option<LoadGate>) -> Result<AddOk, AddFail> {
+        // The fake's plugin code starts at once, past the start gate's last step, as an owner's does.
+        if gate.is_some_and(|passes| !passes()) {
             return Err(AddFail::Host { why: "the app closed before the plugin's load started".into(), retry: Retry::Launch, token: None });
         }
         let mut st = self.st();

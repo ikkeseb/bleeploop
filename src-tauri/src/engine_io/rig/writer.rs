@@ -370,6 +370,9 @@ pub(crate) enum BlockClock {
     /// No device runs and no engine is idle, though one exists (JACK only): it is changing hands.
     #[cfg_attr(windows, allow(dead_code))]
     Between,
+    /// The read gave up at its deadline before it could look (JACK only: `run` held past it).
+    #[cfg_attr(windows, allow(dead_code))]
+    Unread,
 }
 
 /// Wait until the engine offered again what it owed, [`BLOCKS_WAIT`] at most, the clock's read itself
@@ -389,6 +392,7 @@ fn wait_blocks(host: &EngineHost) {
                 seen = None;
                 moved = 0;
             }
+            BlockClock::Unread => {}
             BlockClock::Runs(stamp) => match seen {
                 Some(last) if last != stamp => {
                     seen = Some(stamp);

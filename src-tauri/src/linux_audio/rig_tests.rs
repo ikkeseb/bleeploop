@@ -36,11 +36,11 @@ use super::rig::host::{AppHost, Loader};
 use super::rig::{files, RestoreHost, Rig, RigModel, SeedTaken};
 use super::rig_host::{JackRestore, Scan};
 use super::unit_host::{UnitHost, SOURCE_REFUSED};
-use super::{exit_app, exit_in_order, lock, Core, DeviceEvent, EngineHost, FeedAt};
+use super::{exit_app, exit_in_order, lock, App, Core, DeviceEvent, EngineHost, FeedAt};
 use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneIdentity, ToneKey, ToneStore};
-use crate::host::unit_owner::test_support::{spawn_fake_unit_typed, FakePluginConfig};
-use crate::host::unit_owner::{Answer, LoadFail, UnitOwner};
+use crate::host::unit_owner::test_support::{spawn_fake_unit_gated, FakePluginConfig};
+use crate::host::unit_owner::{Answer, LoadFail, LoadGate, UnitOwner};
 use crate::host::{PluginDescriptor, PluginHostState};
 
 const RATE: u32 = 48_000;
@@ -235,16 +235,23 @@ impl Load {
     }
 }
 
-/// The restore's plugin loads: each a fake owner (`spawn_fake_unit_typed`) as `config` makes it for the
+/// The restore's plugin loads: each a fake owner (`spawn_fake_unit_gated`, its load past the add's gate) as `config` makes it for the
 /// plugin, each recorded ([`Load`]) as it starts.
 pub(super) struct FakeLoader {
     config: Box<dyn Fn(&PluginRef) -> FakePluginConfig + Send + Sync>,
     pub(super) loads: Mutex<Vec<Load>>,
+    /// Run as the loader is called, before the owner starts ([`FakeLoader::on_open`]).
+    opened: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 impl FakeLoader {
     pub(super) fn new(config: impl Fn(&PluginRef) -> FakePluginConfig + Send + Sync + 'static) -> Arc<FakeLoader> {
-        Arc::new(FakeLoader { config: Box::new(config), loads: Mutex::default() })
+        Arc::new(FakeLoader { config: Box::new(config), loads: Mutex::default(), opened: Mutex::default() })
+    }
+
+    /// From now on `hook` runs as the loader is called (the load recorded), before its owner starts.
+    pub(super) fn on_open(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        *lock(&self.opened) = Some(hook);
     }
 
     /// The loads of `plugin` so far.
@@ -256,7 +263,7 @@ impl FakeLoader {
 struct SharedLoader(Arc<FakeLoader>);
 
 impl Loader for SharedLoader {
-    fn open(&self, _format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>) -> Result<(UnitOwner, Answer), LoadFail> {
+    fn open(&self, _format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>, gate: Option<LoadGate>) -> Result<(UnitOwner, Answer), LoadFail> {
         let mut config = (self.0.config)(plugin);
         let restored = Arc::new(Mutex::new(Vec::new()));
         config.restores = Some(restored.clone());
@@ -265,7 +272,11 @@ impl Loader for SharedLoader {
             ToneKey::Slot { .. } => None,
         });
         lock(&self.0.loads).push(Load { plugin: plugin.id.clone(), unit: named, restored });
-        spawn_fake_unit_typed(unit, sink, tone, config)
+        let opened = lock(&self.0.opened).clone();
+        if let Some(hook) = opened {
+            hook();
+        }
+        spawn_fake_unit_gated(unit, sink, tone, config, gate)
     }
 
     fn sink(&self, _unit: UnitId) -> EventSink {
@@ -478,7 +489,7 @@ impl Launch {
     fn add_plugin(&self, slot: usize, id: UnitId, plugin: &PluginRef, at: usize) -> Result<Added, String> {
         let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(plugin.clone()), params: None, bypass: false };
         let loader = SharedLoader(self.loader.clone());
-        let open = |format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>| loader.open(format, plugin, unit, sink, tone);
+        let open = |format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>| loader.open(format, plugin, unit, sink, tone, None);
         self.chains.add(&self.host, (&self.doc, self.epoch), &self.slots, Some(&self.tones), slot, id, spec, at, None, Arc::new(|_| {}), &open)
     }
 
@@ -758,32 +769,44 @@ fn u4_a_drain_under_way_when_close_reads_the_pass_count_is_in_that_count() {
     drain.join().expect("the drain");
 }
 
-/// The exit's bound, through the path `shutdown` runs past its `AppHandle` (`exit_app`): a step that
-/// holds `device_op` past the bound, as a plugin stuck in its process callback holds `jack_client_close`
-/// and the device close above it, is left to the process exit: the exit returns at the bound and touches
-/// nothing the worker holds. Control (red first): the handler's own `host.close()` after the bound waited
-/// on that lock until the step let it go, 3 s (red again with that close put back after `exit_bounded`
-/// in `exit_app`).
+/// The exit's bound, through every statement `shutdown` runs past its state lookup (`exit_app`, over an
+/// app state of the JACK host's own: its feed, its legacy slots): while another thread holds
+/// `device_op` past the bound, as a plugin stuck in its process callback holds `jack_client_close` and
+/// the device close above it, the exit's device close waits and is left to the process exit: the exit
+/// returns at the bound and touches nothing the worker holds. Control (red first): the handler's own
+/// `host.close()` after the bound waited on that lock until it was let go, 3 s (red again with that
+/// close put back after `exit_bounded` in `exit_app`).
 #[test]
 fn u4_the_exit_returns_at_its_bound_while_a_step_holds_the_device_lock() {
     let host = EngineHost { core: Arc::new(Core::for_chain()) };
-    let done = Arc::new(AtomicBool::new(false));
-    let (worker, finished) = (host.clone(), done.clone());
-    let began = Instant::now();
-    let no_chain: Option<(Arc<Rig>, Arc<Chains>)> = None;
-    let in_time = exit_app(&host, Duration::from_secs(1), no_chain, || {}, move || {
-        let _op = lock(&worker.core.device_op);
+    let state = App {
+        host: host.clone(),
+        feed: Arc::new(FeedThread::spawn(host.clone()).expect("the feed thread")),
+        plugins: Arc::new(super::plugins::Slots::new(host.clone(), None)),
+    };
+    let (held, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (holder, holds, finished) = (host.clone(), held.clone(), done.clone());
+    std::thread::spawn(move || {
+        let _op = lock(&holder.core.device_op);
+        holds.store(true, SeqCst);
         std::thread::sleep(Duration::from_secs(3));
         finished.store(true, SeqCst);
     });
+    let until = Instant::now() + PATIENCE;
+    while !held.load(SeqCst) {
+        assert!(Instant::now() < until, "the device lock was never taken");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let began = Instant::now();
+    let in_time = exit_app(&state, Duration::from_secs(1));
     let took = began.elapsed();
-    assert!(!in_time, "the step outlasts the bound");
+    assert!(!in_time, "the device close outlasts the bound");
     assert!(took < Duration::from_millis(1500), "the exit returned {took:?} after it began, past its 1 s bound");
     assert!(host.core.exiting.load(Acquire), "the host is marked exiting");
-    // The process would exit around the worker; the test waits for it to end.
+    // The process would exit around the worker; the test waits for the lock to go.
     let until = Instant::now() + PATIENCE;
     while !done.load(SeqCst) {
-        assert!(Instant::now() < until, "the exit's worker never ended");
+        assert!(Instant::now() < until, "the device lock was never let go");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -816,9 +839,10 @@ const PERIOD_WAIT: Duration = Duration::from_millis(85);
 /// device's callback owns it (no feed tick serves it then: `publish_if_idle`), and rendered a [`PERIOD`]
 /// every [`PERIOD_WAIT`] on a thread of its own, the block clock stamped at each callback's entry
 /// (`Core::test_anchor`, which `EngineHost::block_clock` reads), then the block rendered. Once its
-/// [`CloseSeen`] is armed, a callback enters only after close's first read of the clock, and the first
-/// to enter then renders only after close read the clock [`CLOCK_READS`] more times (close still waits
-/// for blocks) or after close ended. [`FakeJack::stop`] gives the engine back.
+/// [`CloseSeen`] is armed, a callback enters only once close's first read of the clock is done (its
+/// second began), so that read's baseline is the stamp before it, and the first to enter then renders
+/// only after close read the clock [`CLOCK_READS`] more times (close still waits for blocks) or after
+/// close ended: a close that took that entry's stamp alone for a block ends before the block rendered. [`FakeJack::stop`] gives the engine back.
 struct FakeJack {
     host: EngineHost,
     stop: Arc<AtomicBool>,
@@ -843,7 +867,9 @@ impl FakeJack {
             while !halt.load(SeqCst) {
                 let armed = seen.armed.load(SeqCst);
                 if armed {
-                    seen.hold_until(|| seen.clocks.load(SeqCst) > 0 || halt.load(SeqCst));
+                    // Close's first read sampled the clock once its second began (close reads one at a
+                    // time): its baseline is the stamp before this entry.
+                    seen.hold_until(|| seen.clocks.load(SeqCst) >= 2 || halt.load(SeqCst));
                 }
                 *lock(&core.test_anchor) = Some(frame);
                 if armed && !held {
@@ -978,8 +1004,8 @@ fn owed_edit(folder: &Folder) -> Launch {
 /// U4 at a JACK period: the edit owed a full ring ([`owed_edit`]), and a device rendering 4096 frames
 /// every 85 ms. The exit right after a block, the feed running: close's first pass frees the ring, the
 /// device's next block offers the edit, and a pass after that block takes it, so the record holds it.
-/// Each step is gated ([`CloseSeen`], [`FakeJack`]): that block enters only once close reads the clock,
-/// renders only while close still reads it, and no drain after close's first pass runs before its last.
+/// Each step is gated ([`CloseSeen`], [`FakeJack`]): that block enters only once close's first clock
+/// read is done, renders only while close still reads it, and no drain after close's first pass runs before its last.
 /// Red with close's old wait for two passes (both inside one period, before any block offered the
 /// edit), with the last pass removed (the edit stays in the ring), and with one stamp waited for in
 /// place of two (the block that offers the edit renders after close's last pass): each kept 0.5.
@@ -1025,6 +1051,50 @@ fn u4_the_exit_keeps_an_edit_the_engine_owes_while_a_device_stop_joins_its_callb
     }, || {});
     assert_eq!(folder.ids(0), [10]);
     assert_eq!(folder.param(10, ECHO_LEVEL), Some(0.3), "the edit the engine owed is in the record");
+}
+
+/// U4: close's wait for the engine's next offer is bounded while another thread holds `run`. The engine
+/// changes hands (no device, not idle: close's first clock read sees it `Between`), then a step takes
+/// `run` and stalls in it for 3 s, as a rate rebuild stalled in an old plugin's `stop` during eviction
+/// does. Close gives up its clock read at the wait's deadline and is done well inside the stall. Red
+/// first: the next clock read blocked on `run` until the stall ended.
+#[test]
+fn u4_close_gives_up_its_clock_read_at_its_deadline_while_run_is_held() {
+    let folder = Folder::new("u4-run-held");
+    folder.write(&empty_record());
+    let launch = Launch::new(&folder);
+    launch.engine_at(RATE);
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+    let engine = lock(&launch.host.core.run).idle.take().expect("an idle engine");
+    let (held, stalled) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
+    let clocks = AtomicU64::new(0);
+    let (host, flag, stall) = (launch.host.clone(), held.clone(), stalled.clone());
+    *lock(&launch.host.core.feed_hook) = Some(Arc::new(move |at| {
+        if at == FeedAt::Clock && clocks.fetch_add(1, SeqCst) == 1 {
+            let (host, holds) = (host.clone(), flag.clone());
+            *lock(&stall) = Some(std::thread::spawn(move || {
+                let _run = lock(&host.core.run);
+                holds.store(true, SeqCst);
+                std::thread::sleep(Duration::from_secs(3));
+            }));
+            let until = Instant::now() + PATIENCE;
+            while !flag.load(SeqCst) && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }));
+    let feed = FeedThread::spawn(launch.host.clone()).expect("the feed thread");
+    let began = Instant::now();
+    launch.rig.close(&launch.host);
+    let took = began.elapsed();
+    assert!(held.load(SeqCst), "the stall took `run` at close's second clock read");
+    assert!(took < Duration::from_millis(2000), "close took {took:?} while `run` was held 3 s");
+    let stall = lock(&stalled).take().expect("the stall");
+    stall.join().expect("the stall's thread");
+    *lock(&launch.host.core.feed_hook) = None;
+    lock(&launch.host.core.run).idle = Some(engine);
+    feed.stop();
+    launch.quit();
 }
 
 // ── U3: an ordinary restart ──────────────────────────────────────────────────────────────────────────
@@ -1276,8 +1346,9 @@ fn u5_an_add_sent_before_a_rebuild_waits_for_the_new_engine_to_take_the_seed() {
 }
 
 /// U5: a rebuild after the add's first device read. The player's plugin add holds slot A's order lock
-/// inside its load; ECHO 1's add passes `AppHost::add`'s check (the engine its barrier passed) and waits
-/// for that lock; a rebuild follows, and the player's load is let go. The add is refused for the device
+/// inside its load; ECHO 1's add passes `AppHost::add`'s check (the engine its barrier passed; the
+/// rebuild waits for a hook right after that check, `AppHost::after_engine_check`) and waits for that
+/// lock; a rebuild follows, and the player's load is let go. The add is refused for the device
 /// under the order lock (`Chains::add_as_host`, checked again before the mint), so nothing is minted
 /// into the new engine before it takes the seed. Red first: checked only before the lock, ECHO 1 minted
 /// into the new engine with no block rendered.
@@ -1290,6 +1361,9 @@ fn u5_a_rebuild_while_the_add_waits_for_the_slot_lock_holds_it_until_the_new_eng
     let mut launch = Launch::running(&folder, scan_of(Vec::new()), FakeLoader::new(move |_| FakePluginConfig { on_load: Some(hook.clone()), ..Default::default() }));
     let add = Gate::new();
     launch.rig.after_add_gate(add.hook());
+    let checked = Arc::new(AtomicBool::new(false));
+    let passed = checked.clone();
+    launch.restore.shared().after_engine_check(Arc::new(move || passed.store(true, SeqCst)));
     assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
     launch.run_until("ECHO 1's add passed its start gate", |_| add.entered());
     let q = plugin("player");
@@ -1301,9 +1375,13 @@ fn u5_a_rebuild_while_the_add_waits_for_the_slot_lock_holds_it_until_the_new_eng
             assert!(Instant::now() < until, "the player's load never began");
             std::thread::sleep(Duration::from_millis(1));
         }
-        // ECHO 1's add reads the device (its barrier's engine still runs) and waits for slot A's lock.
+        // ECHO 1's add passes its first engine check (its barrier's engine still runs), then waits for
+        // slot A's lock, which the player's load holds until after the rebuild.
         add.open();
-        std::thread::sleep(Duration::from_millis(200));
+        while !checked.load(SeqCst) {
+            assert!(Instant::now() < until, "ECHO 1's add never passed its first engine check");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         launch.engine_at(OTHER);
         load.open();
         let _ = player.join().expect("the player's add");
@@ -1845,7 +1923,7 @@ fn u10_control_with_no_marker_the_next_launch_loads_g_again() {
 /// U10: no crash marker for a load that never started. P's add, the marker naming P, is held right after
 /// its start gate (before the host call), a rebuild follows, and the app closes; the add is let go inside
 /// close's feed wait (after close read its inputs) and the host refuses it for the device, before its
-/// loader. Close cancels a plugin add whose loader has not started (`rig/restore.rs`, the start gate), so
+/// loader. Close cancels a plugin add whose plugin code has not started (`rig/restore.rs`, the start gate), so
 /// the marker goes, and the next launch restores P with its tone. Red first: close kept the add as one
 /// in flight and the marker named P, so the next launch forgot P and deleted its tone though no plugin
 /// code ever ran.
@@ -1881,6 +1959,90 @@ fn u10_an_add_refused_before_its_load_as_the_app_closes_leaves_no_marker() {
     assert_eq!(launch.rig.open(&launch.host).notice, None, "nothing forgotten");
     launch.run_until("P restored", |l| l.applied(0) == [1]);
     assert_eq!(loader.of(&p).iter().map(|l| l.restored()).collect::<Vec<_>>(), [Some(b"P's tone".to_vec())], "with its tone");
+    launch.quit();
+}
+
+/// U10: no crash marker for a load its owner refuses before any plugin code as the app closes. P's add
+/// reaches its loader, which is held before its owner starts; the engine faults, and the app closes.
+/// The loader is let go inside close's feed wait (after close read its inputs): the owner finds no
+/// device and refuses before the plugin's first code, its answer after close's. The start gate's last
+/// step is the owner's, right before that code (`unit_owner::serve_unit`), so close cancelled the load
+/// and the marker goes; the next launch restores P with its tone. Red first: the step was taken as the
+/// loader was called, close kept the add as a load that ran, and the marker named P.
+#[test]
+fn u10_a_load_its_owner_refuses_before_any_plugin_code_as_the_app_closes_leaves_no_marker() {
+    let folder = Folder::new("u10-owner-refused");
+    let p = plugin("refused");
+    folder.write(&record(vec![plugin_unit(1, &p)], Vec::new()));
+    folder.keep_tone(1, &p, b"P's tone");
+    {
+        let loader = FakeLoader::new(|_| FakePluginConfig::default());
+        let opened = Gate::new();
+        loader.on_open(opened.hook());
+        let mut launch = Launch::running(&folder, scan_of(vec![found(&p, Some(true))]), loader.clone());
+        assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+        launch.run_until("P's loader is called", |_| opened.entered());
+        assert_eq!(folder.marker(), MarkerRead::Names(vec![1]), "the marker names P before its load");
+        launch.fault();
+        let release = opened.clone();
+        *lock(&launch.host.core.feed_hook) = Some(Arc::new(move |at| {
+            if at == FeedAt::Read {
+                release.open();
+            }
+        }));
+        launch.rig.close(&launch.host);
+        assert!(!folder.marker_file(), "no marker for a load no plugin code ran for: {:?}", folder.marker());
+        assert!(folder.tone_files(1), "P's tone stays");
+        assert_eq!(folder.ids(0), [1], "P stays in the record");
+        *lock(&launch.host.core.feed_hook) = None;
+        launch.quit();
+        assert!(loader.of(&p).iter().all(|l| lock(&l.restored).is_empty()), "no plugin code ran");
+    }
+    let loader = FakeLoader::new(|_| FakePluginConfig::default());
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&p, Some(true))]), loader.clone());
+    assert_eq!(launch.rig.open(&launch.host).notice, None, "nothing forgotten");
+    launch.run_until("P restored", |l| l.applied(0) == [1]);
+    assert_eq!(loader.of(&p).iter().map(|l| l.restored()).collect::<Vec<_>>(), [Some(b"P's tone".to_vec())], "with its tone");
+    launch.quit();
+}
+
+/// U10: close cancels a plugin add at the start gate's last step, which its unit owner takes right before
+/// the plugin's first code. P's add reaches its loader, held before its owner starts, and the app
+/// closes with the device running; the loader is let go inside close's feed wait (after close read its
+/// inputs and cancelled the add). The owner passes its own checks, finds the gate cancelled and ends
+/// without running any of P's code, so the marker goes and P's tone stays. Red with the owner ignoring
+/// its gate: P's load ran after close (its tone read) and its owner served on.
+#[test]
+fn u10_close_cancels_a_load_at_its_owners_gate_before_any_plugin_code() {
+    let folder = Folder::new("u10-gate");
+    let p = plugin("cancelled");
+    folder.write(&record(vec![plugin_unit(1, &p)], Vec::new()));
+    folder.keep_tone(1, &p, b"P's tone");
+    let ended = Arc::new(AtomicBool::new(false));
+    let flag = ended.clone();
+    let loader = FakeLoader::new(move |_| FakePluginConfig { exited_flag: Some(flag.clone()), ..Default::default() });
+    let opened = Gate::new();
+    loader.on_open(opened.hook());
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&p, Some(true))]), loader.clone());
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+    launch.run_until("P's loader is called", |_| opened.entered());
+    let release = opened.clone();
+    *lock(&launch.host.core.feed_hook) = Some(Arc::new(move |at| {
+        if at == FeedAt::Read {
+            release.open();
+        }
+    }));
+    launch.rig.close(&launch.host);
+    assert!(!folder.marker_file(), "no marker for a load close cancelled: {:?}", folder.marker());
+    let ran = || loader.of(&p).iter().any(|l| !lock(&l.restored).is_empty());
+    let until = Instant::now() + PATIENCE;
+    while !ended.load(SeqCst) && !ran() {
+        assert!(Instant::now() < until, "P's owner neither ended nor loaded");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!ran(), "none of P's code ran after close cancelled its load");
+    assert!(folder.tone_files(1), "P's tone stays");
+    *lock(&launch.host.core.feed_hook) = None;
     launch.quit();
 }
 

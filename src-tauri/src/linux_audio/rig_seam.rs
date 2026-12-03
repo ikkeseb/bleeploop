@@ -5,12 +5,13 @@
 //! `feed_anchor`). A child of `linux_audio`, so it reads `Core`'s private fields.
 
 use std::sync::atomic::Ordering::Acquire;
+use std::sync::{MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use lf_engine::{Command, TimedCommand, SLOT_COUNT};
 
 use super::rig::{BlockClock, SeedTaken};
-use super::{lock, EngineHost};
+use super::{lock, EngineHost, Run};
 
 impl EngineHost {
     /// The rig restore's seed (D1, D2): each slot's level from `volumes` (A, B) as a `SetSlotGain`, but
@@ -99,7 +100,9 @@ impl EngineHost {
         self.core.feed_passes.load(Acquire)
     }
 
-    /// Close's read of the engine's block clock (`rig/writer.rs` `wait_blocks`), under `run`: a running
+    /// Close's read of the engine's block clock (`rig/writer.rs` `wait_blocks`), under `run`, which it
+    /// waits for until `by` at most (`Unread` past it: a step holding `run` that long, a rate rebuild
+    /// stalled in an old plugin's `stop`, or the feed spinning on a stamp left mid-write): a running
     /// device's last stamp (its read given up at `by`, then `None`); with no device, an idle engine's
     /// owed answers offered to the event ring right here, under this `run` (what the feed's
     /// `publish_if_idle` does), so the next feed pass takes them whichever device takes the engine
@@ -110,7 +113,9 @@ impl EngineHost {
     pub(crate) fn block_clock(&self, by: Instant) -> BlockClock {
         #[cfg(test)]
         self.core.feed_at(super::FeedAt::Clock);
-        let mut run = lock(&self.core.run);
+        let Some(mut run) = self.run_by(by) else {
+            return BlockClock::Unread;
+        };
         if let Some(device) = run.device.as_ref() {
             return BlockClock::Runs(device.stamp_by(by));
         }
@@ -126,6 +131,18 @@ impl EngineHost {
             BlockClock::Idle
         } else {
             BlockClock::Between
+        }
+    }
+
+    /// `run`, waited for until `by` at most: `None` past it.
+    fn run_by(&self, by: Instant) -> Option<MutexGuard<'_, Run>> {
+        loop {
+            match self.core.run.try_lock() {
+                Ok(run) => return Some(run),
+                Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+                Err(TryLockError::WouldBlock) if Instant::now() >= by => return None,
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_micros(200)),
+            }
         }
     }
 
