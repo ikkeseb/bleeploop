@@ -1,6 +1,6 @@
 //! The handover's IPC shapes (D13), mirrored in `src/platform/host.ts` (`RigHost`, `RigAnswer`). Three
-//! commands, registered only in a DEV build beside `chain_*` until activation, their disk I/O on the
-//! blocking pool:
+//! commands, registered beside `chain_*` until activation (Windows: DEV builds; Linux: every build, used
+//! only while `BLEEPLOOP_TEST_CHAIN=1`), their disk I/O on the blocking pool:
 //!
 //! - `rig_open() -> RigAnswer`: what the native record holds. A chain-mode page calls it before it
 //!   opens the device. The first call of a process starts the restore; a later one (a reload) answers

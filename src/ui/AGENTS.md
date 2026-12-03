@@ -124,8 +124,10 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
 
 ## Open threads (non-gate)
 
-- **Chain mode's activation.** Without its platform's DEV opt-in, `tauriChainHost` rejects chain calls before IPC.
-  The JACK test switch enables every built-in and CLAP/VST3 plugins of any role (not VST2). Both DEV hosts support contract §6's durable migration
+- **Chain mode's activation.** Without its platform's opt-in, `tauriChainHost` rejects chain calls before IPC:
+  Windows' is DEV only (`lf.chainNative`); JACK's is native's marker in any build (`BLEEPLOOP_TEST_CHAIN=1`), which
+  also gives the chain the plugin library (`PluginHost.library`: Plugins page, Rescan, `+`) without a legacy slot host.
+  The JACK switch enables every built-in and CLAP/VST3 plugins of any role (not VST2). Both hosts support contract §6's durable migration
   (the record, its restore and its crash marker native, `engine_io/rig/` with its rules in
   `src-tauri/crates/lf-rig`, on JACK with no send counted as pedal-bound and what it cannot seat held;
   the page's one-time handover of the legacy keys' upgrade, `state/rig-recall.ts`

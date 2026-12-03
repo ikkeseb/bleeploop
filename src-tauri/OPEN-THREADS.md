@@ -70,6 +70,13 @@
   retired into (rig-restart's T1 runs before any retire, so it hears the slot's own tone). Next check, before chains reach players: a DEV run on a copy of a release profile, diffing `tones/` and
   the scan cache after a session; if the release's tones moved, a DEV tone folder of its own with the
   release's as a read-only fallback.
+- A chain boot's full plugin scan (`src/app/boot.ts`, started once the rig's targeted scan settled, or after
+  `importRig` when it asked for none) can hold native's one scan lock (`host/scan.rs`) while the rig's restore
+  waits for it: a new or changed bundle that runs into the scan timeout delays a cached amp-sim's return by up
+  to that timeout. Windows' chain boot has run its scan beside the restore since before; the JACK chain does
+  too since it got the plugin library. A delay, not a loss (the scan is cache-backed). Next check: time a chain
+  launch's restore with a planted bundle that stalls its scan; if the amp-sim waits, start the boot scan after
+  the restore's notice instead.
 - Two shutdowns (the updater's, then the exit's) both run the teardown after the rig's close: the second
   close waits for the first (bounded), then both threads run `run_shutdown`, so the second may find MIDI
   already taken and go on to the device's close while the first still drops MIDI. Not new with the rig
