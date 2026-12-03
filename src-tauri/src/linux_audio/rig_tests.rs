@@ -665,7 +665,7 @@ fn drains_wait_for_close(host: &EngineHost) {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
-        FeedAt::End => {}
+        FeedAt::End | FeedAt::Clock => {}
     }));
 }
 
@@ -740,7 +740,7 @@ fn u4_a_drain_under_way_when_close_reads_the_pass_count_is_in_that_count() {
             std::thread::sleep(BRIEF);
         }
         FeedAt::Read => seen.store(true, SeqCst),
-        FeedAt::Start => {}
+        FeedAt::Start | FeedAt::Clock => {}
     }));
     let before = host.core.feed_passes.load(SeqCst);
     let drain = {
@@ -815,7 +815,10 @@ const PERIOD_WAIT: Duration = Duration::from_millis(85);
 /// A JACK device as the exit meets it, with no JACK: the idle engine taken out of `run.idle`, as a
 /// device's callback owns it (no feed tick serves it then: `publish_if_idle`), and rendered a [`PERIOD`]
 /// every [`PERIOD_WAIT`] on a thread of its own, the block clock stamped at each callback's entry
-/// (`Core::test_anchor`, which `EngineHost::feed_anchor` reads). [`FakeJack::stop`] gives the engine back.
+/// (`Core::test_anchor`, which `EngineHost::block_clock` reads), then the block rendered. Once its
+/// [`CloseSeen`] is armed, a callback enters only after close's first read of the clock, and the first
+/// to enter then renders only after close read the clock [`CLOCK_READS`] more times (close still waits
+/// for blocks) or after close ended. [`FakeJack::stop`] gives the engine back.
 struct FakeJack {
     host: EngineHost,
     stop: Arc<AtomicBool>,
@@ -823,17 +826,31 @@ struct FakeJack {
     join: std::thread::JoinHandle<Box<Engine>>,
 }
 
+/// Close's reads of the clock a held render waits for ([`FakeJack`]): a close that stopped waiting for
+/// blocks reads it no more.
+const CLOCK_READS: u64 = 10;
+
 impl FakeJack {
-    fn start(launch: &Launch) -> FakeJack {
+    fn start(launch: &Launch, seen: &Arc<CloseSeen>) -> FakeJack {
         let mut engine = lock(&launch.host.core.run).idle.take().expect("an idle engine");
         let (stop, blocks) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
-        let (halt, count, core) = (stop.clone(), blocks.clone(), launch.host.core.clone());
+        let (halt, count, core, seen) = (stop.clone(), blocks.clone(), launch.host.core.clone(), seen.clone());
         let mut frame = launch.frame;
         let join = std::thread::spawn(move || {
             let silent = vec![0.0f32; PERIOD];
             let (mut l, mut r) = (vec![0.0f32; PERIOD], vec![0.0f32; PERIOD]);
+            let mut held = false;
             while !halt.load(SeqCst) {
+                let armed = seen.armed.load(SeqCst);
+                if armed {
+                    seen.hold_until(|| seen.clocks.load(SeqCst) > 0 || halt.load(SeqCst));
+                }
                 *lock(&core.test_anchor) = Some(frame);
+                if armed && !held {
+                    held = true;
+                    let at = seen.clocks.load(SeqCst);
+                    seen.hold_until(|| seen.clocks.load(SeqCst) >= at + CLOCK_READS || halt.load(SeqCst));
+                }
                 let cx = ProcessContext { frame, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
                 engine.process_inputs(&cx, [[&silent, &silent], [&silent, &silent]], &mut l, &mut r);
                 frame += PERIOD as i64;
@@ -862,18 +879,88 @@ impl FakeJack {
         *lock(&self.host.core.test_anchor) = None;
         lock(&self.host.core.run).idle = Some(engine);
     }
+
+    /// The device's stop as `stop_device` makes it at a device switch, its callback's join long: the
+    /// clock stops and the engine leaves with the callback (no device, no idle engine), and comes back to
+    /// `run.idle` only once close read the clock five times while it was away and a feed tick is held at
+    /// its drain ([`CloseSeen`]), its `publish_if_idle` done with no engine; or once close ended. The
+    /// thread answered puts it back.
+    fn stop_joining(self, seen: &Arc<CloseSeen>) -> std::thread::JoinHandle<()> {
+        self.stop.store(true, SeqCst);
+        let engine = self.join.join().expect("the fake device's thread");
+        *lock(&self.host.core.test_anchor) = None;
+        let (host, seen) = (self.host, seen.clone());
+        let from = seen.clocks.load(SeqCst);
+        std::thread::spawn(move || {
+            seen.hold_until(|| (seen.clocks.load(SeqCst) >= from + 5 && seen.held.load(SeqCst) > 0) || seen.closed.load(SeqCst));
+            lock(&host.core.run).idle = Some(engine);
+        })
+    }
 }
 
-/// U4 at a JACK period: the event ring full (no feed ran), an ECHO edit the engine applied and owes it
-/// (the ring took no answer), and a device rendering 4096 frames every 85 ms. The exit right after a
-/// block, the feed running: close's first pass frees the ring, the device's next block offers the edit,
-/// and a pass after that block takes it, so the record holds it. Red first with close's old wait for two
-/// passes: both came inside one period, before any block offered the edit, and the record kept 0.5.
-#[test]
-fn u4_the_exit_keeps_an_edit_the_engine_owes_a_full_ring_at_a_jack_period() {
-    let folder = Folder::new("u4-owed");
+/// What a test sees of the rig's close through the feed hook (`Core::feed_hook`), and the gate it sets
+/// on the feed: of the drains that begin after close's first read of the block clock (its first pass
+/// is done), one runs once close read the pass count again (its last pass), and every other waits until
+/// close ended. So only the drain close's last pass counts brings into the model what the engine
+/// offered after close's first pass, and only what the engine offered before it.
+#[derive(Default)]
+struct CloseSeen {
+    /// Close's reads of the feed's pass count (`FeedAt::Read`).
+    reads: AtomicU64,
+    /// Close's reads of the block clock (`FeedAt::Clock`).
+    clocks: AtomicU64,
+    /// [`FakeJack`]'s gates are on.
+    armed: AtomicBool,
+    /// Close ended (the exit's next step began).
+    closed: AtomicBool,
+    /// Drains the gate held.
+    held: AtomicU64,
+    /// The one drain after close's last count read ran.
+    released: AtomicBool,
+}
+
+impl CloseSeen {
+    fn install(host: &EngineHost) -> Arc<CloseSeen> {
+        let seen = Arc::new(CloseSeen::default());
+        let hook = seen.clone();
+        *lock(&host.core.feed_hook) = Some(Arc::new(move |at| match at {
+            FeedAt::Read => {
+                hook.reads.fetch_add(1, SeqCst);
+            }
+            FeedAt::Clock => {
+                hook.clocks.fetch_add(1, SeqCst);
+            }
+            FeedAt::Start => {
+                if hook.clocks.load(SeqCst) == 0 || hook.closed.load(SeqCst) {
+                    return;
+                }
+                hook.held.fetch_add(1, SeqCst);
+                hook.hold_until(|| hook.closed.load(SeqCst) || (hook.reads.load(SeqCst) >= 2 && !hook.released.load(SeqCst)));
+                if !hook.closed.load(SeqCst) && !hook.released.swap(true, SeqCst) {
+                    // Close's read of the count takes `settings` ahead of this drain, which is then
+                    // the one close's last pass counts.
+                    std::thread::sleep(BRIEF);
+                }
+            }
+            FeedAt::End => {}
+        }));
+        seen
+    }
+
+    /// Wait until `ready`, [`PATIENCE`] at most.
+    fn hold_until(&self, ready: impl Fn() -> bool) {
+        let until = Instant::now() + PATIENCE;
+        while !ready() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+/// The edit U4 owes at a JACK period: the event ring full (no feed ran), an ECHO edit the engine
+/// applied and owes (the ring took no answer). The record holds ECHO 10 at 0.5.
+fn owed_edit(folder: &Folder) -> Launch {
     folder.write(&empty_record());
-    let mut launch = Launch::new(&folder);
+    let mut launch = Launch::new(folder);
     launch.engine_at(RATE);
     assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
     assert_eq!(launch.add_echo(0, 10, 0, 0.5), Ok(Added::Seated));
@@ -885,12 +972,56 @@ fn u4_the_exit_keeps_an_edit_the_engine_owes_a_full_ring_at_a_jack_period() {
     launch.render(1);
     assert!(ring_full(&launch), "the ring took no answer: the edit is owed");
     assert_eq!(launch.model_param(10, ECHO_LEVEL), Some(0.5));
-    let jack = FakeJack::start(&launch);
+    launch
+}
+
+/// U4 at a JACK period: the edit owed a full ring ([`owed_edit`]), and a device rendering 4096 frames
+/// every 85 ms. The exit right after a block, the feed running: close's first pass frees the ring, the
+/// device's next block offers the edit, and a pass after that block takes it, so the record holds it.
+/// Each step is gated ([`CloseSeen`], [`FakeJack`]): that block enters only once close reads the clock,
+/// renders only while close still reads it, and no drain after close's first pass runs before its last.
+/// Red with close's old wait for two passes (both inside one period, before any block offered the
+/// edit), with the last pass removed (the edit stays in the ring), and with one stamp waited for in
+/// place of two (the block that offers the edit renders after close's last pass): each kept 0.5.
+#[test]
+fn u4_the_exit_keeps_an_edit_the_engine_owes_a_full_ring_at_a_jack_period() {
+    let folder = Folder::new("u4-owed");
+    let launch = owed_edit(&folder);
+    let seen = CloseSeen::install(&launch.host);
+    let jack = FakeJack::start(&launch, &seen);
     jack.after_a_block();
+    seen.armed.store(true, SeqCst);
     let feed = FeedThread::spawn(launch.host.clone()).expect("the feed thread");
     exit_in_order(&launch.host, Some((&launch.rig, &launch.chains)), || {
+        seen.closed.store(true, SeqCst);
         feed.stop();
         jack.stop();
+    }, || {});
+    assert_eq!(folder.ids(0), [10]);
+    assert_eq!(folder.param(10, ECHO_LEVEL), Some(0.3), "the edit the engine owed is in the record");
+}
+
+/// U4 at a JACK device switch: the edit owed a full ring ([`owed_edit`]), then the exit while the old
+/// device's stop has taken it and joins its callback ([`FakeJack::stop_joining`]): no device runs and the
+/// engine is not idle. Close's first pass frees the ring; its clock read waits out the handover, has
+/// the idle engine offer the edit once it is back, and its last pass takes it. Red with no device read
+/// as an idle engine (`BlockClock::Between` answered as `Idle`: close's passes came while the engine was
+/// away, nothing offered the edit), and with close's own offer on the idle engine removed (the drain of
+/// close's last pass belongs to a tick whose `publish_if_idle` ran while the engine was away): each kept
+/// 0.5.
+#[test]
+fn u4_the_exit_keeps_an_edit_the_engine_owes_while_a_device_stop_joins_its_callback() {
+    let folder = Folder::new("u4-switch");
+    let launch = owed_edit(&folder);
+    let seen = CloseSeen::install(&launch.host);
+    let jack = FakeJack::start(&launch, &seen);
+    jack.after_a_block();
+    let back = jack.stop_joining(&seen);
+    let feed = FeedThread::spawn(launch.host.clone()).expect("the feed thread");
+    exit_in_order(&launch.host, Some((&launch.rig, &launch.chains)), || {
+        seen.closed.store(true, SeqCst);
+        back.join().expect("the engine back");
+        feed.stop();
     }, || {});
     assert_eq!(folder.ids(0), [10]);
     assert_eq!(folder.param(10, ECHO_LEVEL), Some(0.3), "the edit the engine owed is in the record");

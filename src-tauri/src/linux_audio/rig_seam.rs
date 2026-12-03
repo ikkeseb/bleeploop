@@ -1,14 +1,15 @@
-//! The rig's engine seam on the JACK host: the four members the shared rig record (`engine_io/rig/`)
-//! reads of `EngineHost`, with the Windows signatures (`engine_io/mod.rs`): the restore's seed and its
-//! barrier, whether a device runs, and the feed's completed passes (bumped in `drain_feed_taps`). A
-//! child of `linux_audio`, so it reads `Core`'s private fields.
+//! The rig's engine seam on the JACK host: the members the shared rig record (`engine_io/rig/`) reads
+//! of `EngineHost`, with the Windows signatures (`engine_io/mod.rs`): the restore's seed and its
+//! barrier, whether a device runs, and the feed's completed passes (bumped in `drain_feed_taps`); and,
+//! JACK's own, the block clock close's wait reads (`block_clock`; the Windows writer reads
+//! `feed_anchor`). A child of `linux_audio`, so it reads `Core`'s private fields.
 
 use std::sync::atomic::Ordering::Acquire;
 use std::time::{Duration, Instant};
 
 use lf_engine::{Command, TimedCommand, SLOT_COUNT};
 
-use super::rig::SeedTaken;
+use super::rig::{BlockClock, SeedTaken};
 use super::{lock, EngineHost};
 
 impl EngineHost {
@@ -96,6 +97,36 @@ impl EngineHost {
         self.core.feed_at(super::FeedAt::Read);
         let _settings = lock(&self.core.settings);
         self.core.feed_passes.load(Acquire)
+    }
+
+    /// Close's read of the engine's block clock (`rig/writer.rs` `wait_blocks`), under `run`: a running
+    /// device's last stamp (its read given up at `by`, then `None`); with no device, an idle engine's
+    /// owed answers offered to the event ring right here, under this `run` (what the feed's
+    /// `publish_if_idle` does), so the next feed pass takes them whichever device takes the engine
+    /// next: `Idle`, which no engine (`ends` empty) answers too. `Between` while no device runs and no
+    /// engine is idle though one exists: a device's stop joining its callback, or a start handing the
+    /// engine over (`stop_device`, `install`); the engine and what it owes are out of reach until one
+    /// of the other two takes over.
+    pub(crate) fn block_clock(&self, by: Instant) -> BlockClock {
+        #[cfg(test)]
+        self.core.feed_at(super::FeedAt::Clock);
+        let mut run = lock(&self.core.run);
+        if let Some(device) = run.device.as_ref() {
+            return BlockClock::Runs(device.stamp_by(by));
+        }
+        #[cfg(test)]
+        if let Some(frame) = *lock(&self.core.test_anchor) {
+            return BlockClock::Runs(Some(frame));
+        }
+        if let Some(engine) = run.idle.as_mut() {
+            engine.publish_idle();
+            return BlockClock::Idle;
+        }
+        if lock(&self.core.ends).is_none() {
+            BlockClock::Idle
+        } else {
+            BlockClock::Between
+        }
     }
 
     /// Test-only: count a device as running while an engine exists ([`EngineHost::device`]).

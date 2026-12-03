@@ -313,8 +313,9 @@ below reads an old key through the resolver that reads it today, so a missing ke
   param with no key reads its resolver's default). The native restore (`crates/lf-rig`, `place.rs`) places a
   slot's `pending` once that slot's head (the first record unit it still holds) has a known role: one record
   commit moves them to the chain and clears its `pending`, and their adds come after that commit; a restart
-  between places them again under the same ids, none lost or doubled. No head, a built-in effect or a SYNTH
-  head is known at once; a plugin head once its plate applied (its `source` from the activation, never the
+  between places them again under the same ids, none lost or doubled. No head or a built-in effect head is
+  known at once; a SYNTH head once its add answered (a host that holds it, as the JACK chain does, keeps
+  the slot's `pending`); a plugin head once its plate applied (its `source` from the activation, never the
   scan). A plugin head missing from the scan, still loading or waiting, or refused by the host keeps the
   slot's `pending` for a later launch, and so does a built-in head held at its place; a plugin head whose own
   load failed is forgotten, and the next unit decides. The placement, appended at each input-fed chain's

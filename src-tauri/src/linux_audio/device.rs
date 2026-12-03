@@ -231,9 +231,37 @@ struct Signals {
     epoch: Instant,
     periods: AtomicU64,
     latency_dirty: AtomicBool,
-    stamp_seq: AtomicU64,
-    stamp_frame: AtomicI64,
-    stamp_us: AtomicU64,
+    stamp: BlockStamp,
+}
+/// The block clock: the frame of the block whose callback entered last and when (µs since `epoch`),
+/// written by the callback under a sequence count that is odd while it writes.
+#[derive(Default)]
+struct BlockStamp {
+    seq: AtomicU64,
+    frame: AtomicI64,
+    us: AtomicU64,
+}
+impl BlockStamp {
+    /// The last stamp, `None` before the first callback. A read that meets a write under way retries,
+    /// with `by` until then only (`None` once it passed): a callback descheduled mid-write never holds
+    /// a reader with a deadline past it.
+    fn read(&self, by: Option<Instant>) -> Option<(i64, u64)> {
+        loop {
+            let before = self.seq.load(SeqCst);
+            if before == 0 {
+                return None;
+            }
+            let frame = self.frame.load(SeqCst);
+            let us = self.us.load(SeqCst);
+            if before % 2 == 0 && before == self.seq.load(SeqCst) {
+                return Some((frame, us));
+            }
+            if by.is_some_and(|by| Instant::now() >= by) {
+                return None;
+            }
+            std::hint::spin_loop();
+        }
+    }
 }
 /// Readiness's view of provisional rate changes: the period count at linking, and the change count
 /// its last period check was made under.
@@ -437,9 +465,7 @@ impl Prepared {
             epoch: Instant::now(),
             periods: 0.into(),
             latency_dirty: true.into(),
-            stamp_seq: 0.into(),
-            stamp_frame: 0.into(),
-            stamp_us: 0.into(),
+            stamp: BlockStamp::default(),
         });
         signals.picks(picks);
         let (sender, incoming) = RingBuffer::new(1);
@@ -712,22 +738,18 @@ impl Device {
     }
     pub fn anchor(&self) -> Option<(i64, f64)> {
         let s = &self.run.signals;
-        loop {
-            let before = s.stamp_seq.load(SeqCst);
-            if before == 0 {
-                return None;
-            }
-            let frame = s.stamp_frame.load(SeqCst);
-            let us = s.stamp_us.load(SeqCst);
-            if before % 2 == 0 && before == s.stamp_seq.load(SeqCst) {
-                let elapsed = s.epoch.elapsed().saturating_sub(Duration::from_micros(us));
-                let at = SystemTime::now()
-                    .checked_sub(elapsed)?
-                    .duration_since(UNIX_EPOCH)
-                    .ok()?;
-                return Some((frame, at.as_secs_f64() * 1000.));
-            }
-        }
+        let (frame, us) = s.stamp.read(None)?;
+        let elapsed = s.epoch.elapsed().saturating_sub(Duration::from_micros(us));
+        let at = SystemTime::now()
+            .checked_sub(elapsed)?
+            .duration_since(UNIX_EPOCH)
+            .ok()?;
+        Some((frame, at.as_secs_f64() * 1000.))
+    }
+    /// The block clock's frame ([`Self::anchor`]'s), its read given up at `by`: `None` before the first
+    /// callback, or once `by` passed while a callback was mid-stamp.
+    pub fn stamp_by(&self, by: Instant) -> Option<i64> {
+        self.run.signals.stamp.read(Some(by)).map(|(frame, _)| frame)
     }
 }
 
@@ -884,11 +906,11 @@ extern "C" fn process(frames: u32, arg: *mut c_void) -> c_int {
         !s.input.is_empty(),
         cb.capture_last_period,
     );
-    s.stamp_seq.fetch_add(1, SeqCst);
-    s.stamp_frame.store(frame, SeqCst);
-    s.stamp_us
+    s.stamp.seq.fetch_add(1, SeqCst);
+    s.stamp.frame.store(frame, SeqCst);
+    s.stamp.us
         .store(s.epoch.elapsed().as_micros() as u64, SeqCst);
-    s.stamp_seq.fetch_add(1, SeqCst);
+    s.stamp.seq.fetch_add(1, SeqCst);
     let mut input = [std::ptr::null::<f32>(); 4];
     for (buf, pick) in input.iter_mut().zip(s.picks.load(Acquire).to_ne_bytes()) {
         if let Some(&port) = s.input.get(usize::from(pick)) {
@@ -1006,9 +1028,7 @@ mod rate_test {
             epoch: Instant::now(),
             periods: 0.into(),
             latency_dirty: false.into(),
-            stamp_seq: 0.into(),
-            stamp_frame: 0.into(),
-            stamp_us: 0.into(),
+            stamp: BlockStamp::default(),
         }
     }
     fn notify_rate(s: &Signals, rate: u32) {
@@ -1058,5 +1078,38 @@ mod rate_test {
         run_periods(&s, 1);
         assert!(s.rate_settled(&watch));
         assert_eq!(s.pin_rate(&watch), Some(48_000));
+    }
+}
+
+/// The block clock's read against a callback that stopped mid-stamp.
+#[cfg(test)]
+mod stamp_test {
+    use super::*;
+
+    /// A callback descheduled mid-stamp (the count left odd) holds a reader with a deadline until that
+    /// deadline only (the rig's close, `EngineHost::block_clock`, reads it under `run`). Red with the
+    /// deadline ignored: the read never returns.
+    #[test]
+    fn a_read_with_a_deadline_gives_up_on_a_stamp_left_mid_write() {
+        let stamp = Arc::new(BlockStamp::default());
+        stamp.seq.store(1, SeqCst);
+        let (done, answer) = std::sync::mpsc::channel();
+        let reader = stamp.clone();
+        std::thread::spawn(move || {
+            let _ = done.send(reader.read(Some(Instant::now() + Duration::from_millis(20))));
+        });
+        assert_eq!(
+            answer.recv_timeout(Duration::from_secs(10)),
+            Ok(None),
+            "the read gave up at its deadline"
+        );
+        stamp.frame.store(4096, SeqCst);
+        stamp.us.store(7, SeqCst);
+        stamp.seq.store(2, SeqCst);
+        assert_eq!(
+            stamp.read(Some(Instant::now())),
+            Some((4096, 7)),
+            "a whole stamp is read even past the deadline"
+        );
     }
 }

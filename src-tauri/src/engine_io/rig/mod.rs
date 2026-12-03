@@ -25,11 +25,12 @@
 //!
 //! **Close** ([`Rig::close`], D7) decides under `disk` whether it writes: the store's status there,
 //! not `inner`'s copy, which an import or a first open that committed may not have published yet (close
-//! takes the store's record and publishes it). Before its copy it waits, bounded, for two completed
-//! feed passes, so an install or a parameter the engine applied and the event ring still holds (or held
-//! back for a full ring) reaches the model first; it never drains the feed itself. Once `closing` is
-//! set no tick changes the plan (checked under `inner`), so close judges it at its own view, and no
-//! open opens or reads the file. A second close (the updater's shutdown, then the exit's) returns only
+//! takes the store's record and publishes it). Before its copy it waits for a completed feed pass, then
+//! for the engine's next offer (two new stamps of a running device's block clock, or the idle engine's
+//! publish), then for another pass, each step bounded (`writer.rs` `wait_published`), so an install or
+//! a parameter the engine applied and the event ring still holds (or held back for a full ring) reaches
+//! the model first; it never drains the feed itself. Once `closing` is set no tick changes the plan
+//! (checked under `inner`), so close judges it at its own view, and no open opens or reads the file. A second close (the updater's shutdown, then the exit's) returns only
 //! once the first has written and released the lock file, and does nothing.
 //!
 //! **The plan is the restore's (D3, D10).** The first call that sees a record (an open, the import's
@@ -103,6 +104,8 @@ use disk::FileDisk;
 pub(crate) use restore::{Forgot, RestoreHost, SeedTaken};
 use restore::{Calls, Driver};
 pub(crate) use writer::RigModel;
+#[cfg(not(windows))]
+pub(crate) use writer::BlockClock;
 
 /// The process's rig record (the module doc).
 pub(crate) struct Rig {

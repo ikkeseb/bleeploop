@@ -246,8 +246,9 @@ pub(crate) struct Core {
     /// rig's close.
     #[cfg(test)]
     feed_hook: Mutex<Option<Arc<dyn Fn(FeedAt) + Send + Sync>>>,
-    /// Test-only: a fake device's block clock, which `EngineHost::feed_anchor` reads while no JACK
-    /// device is open: the frame of the block whose callback entered last.
+    /// Test-only: a fake device's block clock, which `EngineHost::feed_anchor` and
+    /// `EngineHost::block_clock` read while no JACK device is open: the frame of the block whose
+    /// callback entered last.
     #[cfg(test)]
     test_anchor: Mutex<Option<i64>>,
 }
@@ -262,6 +263,8 @@ pub(super) enum FeedAt {
     Start,
     /// A drain's last step under `settings`, before it counts the pass.
     End,
+    /// The rig's close reads the block clock (`EngineHost::block_clock`), before it takes `run`.
+    Clock,
 }
 
 impl Default for Core {
