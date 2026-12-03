@@ -4678,7 +4678,7 @@ fn edge_e_a_refused_reload_released_before_its_waiter_polls_keeps_the_engines_ca
             candidate
         };
         let read = |candidate| match super::reload_outcome(&host, 10, old, candidate, start_gen) {
-            super::ReloadOutcome::Failed(why) => why,
+            super::ReloadOutcome::Failed { why, .. } => why,
             other => panic!("expected Failed, got {other:?}"),
         };
 

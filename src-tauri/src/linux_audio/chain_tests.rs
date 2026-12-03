@@ -892,6 +892,86 @@ fn reload_whose_fresh_instance_activates_as_a_source_fails_and_keeps_the_effect(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A reload that waits behind a take, whose candidate seats and then leaves with its unit (the player's
+/// removal) before the waiting call polls again, answers `Failed`, and the session's tone stays spent:
+/// the candidate's load used it and its owner keeps the redeem, so the token parks nothing again.
+#[test]
+fn reload_whose_candidate_seats_and_leaves_before_its_poll_parks_no_tone_again() {
+    let mut rig = Rig::new();
+    let dir = std::env::temp_dir().join(format!("bleeploop-jack-reload-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = ToneStore::new(dir.clone());
+    let exited = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
+    let spec = plugin_spec(10);
+    let plugin = spec.plugin.clone().expect("a plugin spec");
+    let old_cfg = exits(&exited[0]);
+    let open_old = move |_: PluginFormat, _: &PluginRef, host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
+        spawn_fake_unit(host, sink, tone, old_cfg.clone())
+    };
+    let added = rig.chains.add(&rig.host, (&rig.doc, rig.epoch), &rig.slots, Some(&store), 0, 10, spec, 0, None, Arc::new(|_| {}), &open_old);
+    assert_eq!(added, Ok(Added::Seated));
+    let rev = lock(&rig.host.core.state).model.snapshot().rev;
+    rig.host.chain_told(rev, 1);
+    let bytes = encode_tone(&Tone { identity: plugin.clone(), name: "FakePlugin".into(), state: b"fresh".to_vec() });
+    let imported = rig.chains.tone_import(&rig.host, (&rig.doc, rig.epoch), Some(&store), 0, &bytes, &plugin, Some(10)).expect("the tone imports");
+    let token = imported.token.expect("a token for the seated unit");
+    let old = lock(&rig.host.core.state).table.active_row_for_id(10).map(|r| r.token).expect("the old row");
+
+    // A take holds slot 0, so the candidate (another latency) waits and the reload's call polls.
+    for command in [Command::SetBpm(240.0), Command::SetFixedLength(false), Command::RecDub(0)] {
+        rig.host.send(TimedCommand { frame: None, command }).unwrap();
+    }
+    let deadline = Instant::now() + PATIENCE;
+    while !rig.tick().overview.is_some_and(|ov| ov.lane(0).state == LaneState::Recording && ov.lane(0).frames > 0) {
+        rig.render(16);
+        assert!(Instant::now() < deadline, "the take never recorded");
+    }
+    let (in_poll, polling) = std::sync::mpsc::sync_channel::<()>(1);
+    let (resume, resumed) = std::sync::mpsc::sync_channel::<()>(1);
+    rig.chains.set_before_reload_poll_hook(Box::new(move || {
+        let _ = in_poll.send(());
+        let _ = resumed.recv_timeout(PATIENCE);
+    }));
+    let reload = {
+        let (chains, host, store, plugin) = (rig.chains.clone(), rig.host.clone(), store.clone(), plugin.clone());
+        let fresh_cfg = FakePluginConfig { latency: 64, ..exits(&exited[1]) };
+        std::thread::spawn(move || {
+            let doc = PluginHostState::default();
+            let epoch = doc.begin_frontend_session();
+            let fresh = move |_: PluginFormat, _: &PluginRef, uh: UnitHost, sink: EventSink, tone: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
+                spawn_fake_unit(uh, sink, tone, fresh_cfg.clone())
+            };
+            chains.reload(&host, (&doc, epoch), Some(&store), 10, plugin, 1, token, Arc::new(|_| {}), &fresh)
+        })
+    };
+    polling.recv_timeout(PATIENCE).expect("the reload waits and polls");
+
+    // While the call sits before its poll: the take ends, the candidate seats, and the unit is removed.
+    rig.host.send(TimedCommand { frame: None, command: Command::Stop(0) }).unwrap();
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        rig.render(4);
+        rig.service();
+        rig.tick();
+        let st = lock(&rig.host.core.state);
+        if st.table.active_row_for_id(10).is_some_and(|r| r.token != old) {
+            break;
+        }
+        drop(st);
+        assert!(Instant::now() < deadline, "the candidate never seated");
+    }
+    assert_eq!(rig.remove(10), Ok(()));
+    wait_for("the candidate's owner ends", || exited[1].load(SeqCst));
+    let _ = resume.send(());
+    assert_eq!(reload.join().expect("the reload thread"), Ok(Reloaded::Failed));
+    assert!(
+        rig.chains.take_parked_tone(token, &plugin).is_none(),
+        "the candidate applied with the session's tone: its token is spent, not parked again"
+    );
+    finish(rig, &exited);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Two instances of one plugin in slot A, each with a tone store binding as the app's add gives it: units 10
 /// and 11 under one identity, their fakes holding `dialed[0]` and `dialed[1]` and restoring the tone a load
 /// reads (`adopt_tone`). The rig, the store, the shared identity, and each owner's exit flag.

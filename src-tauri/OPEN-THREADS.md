@@ -33,13 +33,22 @@
   plugin or an edit at a quit: the release log's `[rig]` lines for that exit, then (a) close waiting,
   within its bound, for every add whose loader gate passed, (b) a `try_lock` with deadline on `settings`
   in the last pass.
-- An edit made on a chain unit while a session import's reload of it is in flight can be dropped (read
-  from the code, 2026-12-03, not reproduced; both chain hosts). The reload's redeem supersedes the seated
-  instance until the fresh one seats or, failing, undoes the redeem (`ToneKeeper::undo_load`,
-  `host/tone.rs`); a debounced save that comes due in that window is refused and its change cleared
-  (`ToneKeeper::poll`), so a failed reload keeps that edit only if another change follows. Next check, a
-  `host/tone.rs` test: an old keeper's change comes due between a redeem and its `undo_load`, then a poll
-  after the undo; if it saves nothing, keep the debounce due while superseded instead of clearing it.
+- An edit made on a chain unit while a session import's reload of it is in flight can be dropped, and
+  some failed reloads leave the session's tone on disk under the seated unit (read from the code,
+  2026-12-03, not reproduced; both chain hosts). The reload's redeem supersedes the seated instance until
+  the fresh one seats or, failing, undoes the redeem (`ToneKeeper::undo_load`, `host/tone.rs`). (i) A
+  debounced save that comes due in that window is refused and its change cleared (`ToneKeeper::poll`), so
+  a failed reload keeps that edit only if another change follows. Next check, a `host/tone.rs` test: an
+  old keeper's change comes due between a redeem and its `undo_load`, then a poll after the undo; if it
+  saves nothing, keep the debounce due while superseded instead of clearing it. (ii) Two failed reloads
+  of one unit whose cleanups run out of order: an engine refusal ends the reload reservation
+  (`EngineHost::reload_unit`) before the owner's undo, so a second reload can redeem over the first; the
+  first's undo then skips (the second holds the revision) and the second's puts back the first's import
+  and revision, so the session's tone stays on disk and the seated keeper stays superseded. Next check, a
+  `host/tone.rs` test: two redeems of one unit undone first-to-last; if the file keeps the import, hold
+  the reservation until the owner's undo ran. (iii) An owner that ends on a caught panic skips the undo
+  (`allow_save` false in `unit_owner.rs` `ordered_release`). Next check: a fake whose load panics after a
+  reload's redeem; if the unit file keeps the import, run the undo on that end too.
 
 - A DEV session shares the release profile's tones and scan cache. `tauri dev` and the release share the
   app's data folder: the rig record is split by build kind (a DEV build keeps its own record and lock), but
@@ -67,9 +76,12 @@
   an owner thread that fails to spawn (`spawn_unit_with`) drops its `ToneKeeper` unrun, so a redeemed import
   stays in `unit-<id>.tone`; each is a file under an id no rig record may name. The token: a 15 s setup
   timeout parks it again before the owner's cleanup, so a second id can redeem it while the first file
-  exists; a 30 s `Unanswered` add that later ends in an undo deletes the file without parking it (the
+  exists; a 30 s `Unanswered` add that later ends in an undo puts the file back without parking it (the
   import is lost); an applied add that answers `Err` keeps or retires its file and parks it too (two
-  copies); a disk failure inside `redeem` loses it (pre-existing). Next check: a `chain_cmds_tests.rs` case
+  copies); a disk failure inside `redeem` loses it (pre-existing). A session import's reload
+  (`Chains::reload`) shares the spawn failure (`spawn_owner`), the setup timeout before the claim, the
+  `Unanswered` end (a reload the sweep later finds failed parks nothing again) and the `redeem` failure.
+  Next check: a `chain_cmds_tests.rs` case
   per end on `Chains::add` with a gated fake (`unload_all` from `before_register_hook`; a failing spawn as in
   `p4f1_2a`). The native rig move, whose restore reads the outcome by token, is where the fix lands.
 - The exit latch (`Chains::exited`, D5, D6) sets when the owner thread's last Rust drop ran, before Windows

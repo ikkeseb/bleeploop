@@ -309,6 +309,11 @@ pub(crate) struct Table {
     /// as it returns, the sweep that retires a candidate no call waits for, or a call that returns
     /// before leaving it to either). A cause noted after its call returned at shutdown can stay.
     reload_refusals: BTreeMap<InstallToken, SeatRefusal>,
+    /// The reload candidates that were promoted (their install applied while they were live), kept past
+    /// their row's release as [`Table::reload_refusals`] are and forgotten with them: a candidate can
+    /// apply and leave (its unit removed) before the reload's reader polls, which must then not hand
+    /// back a tone the candidate's load used ([`Table::reload_applied`]).
+    reload_promoted: BTreeSet<InstallToken>,
     /// The installs whose submit found the slot's port full, oldest first, each with when its owner
     /// last retried ([`UnitHost::submit`]): no later push on that slot (another install, a removal, a
     /// move, a withdrawal) takes the last places they need ([`Table::port_claimed_ahead`]). A claim
@@ -343,6 +348,7 @@ impl Table {
             reload_predecessor: BTreeMap::new(),
             applied: BTreeSet::new(),
             reload_refusals: BTreeMap::new(),
+            reload_promoted: BTreeSet::new(),
             port_claims: VecDeque::new(),
             host_adds: BTreeSet::new(),
         }
@@ -365,9 +371,15 @@ impl Table {
         self.reload_refusals.get(&token).copied()
     }
 
-    /// The reload of candidate `token` has no reader left: drop its refusal's cause.
+    /// Whether reload candidate `token` ever applied in some engine, read past its row's release.
+    pub(crate) fn reload_applied(&self, token: InstallToken) -> bool {
+        self.applied.contains(&token) || self.reload_promoted.contains(&token)
+    }
+
+    /// The reload of candidate `token` has no reader left: drop its refusal's cause and its promotion.
     pub(crate) fn forget_reload_refusal(&mut self, token: InstallToken) {
         self.reload_refusals.remove(&token);
+        self.reload_promoted.remove(&token);
     }
 
     /// Whether a push on `slot` by `token` (`None`: a push with no claim of its own) must leave the
@@ -587,8 +599,13 @@ impl Table {
                 }
             }
         }
-        if let Some(row) = self.row_mut(token) {
+        let live = self.row_mut(token).is_some_and(|row| {
+            let live = row.is_reload && !row.released && !row.superseded;
             row.is_reload = false;
+            live
+        });
+        if live {
+            self.reload_promoted.insert(token);
         }
         self.note_applied(token);
     }

@@ -489,9 +489,9 @@ impl Chains {
                 match reload_outcome(host, unit, old_token, candidate_token, start_gen) {
                     ReloadOutcome::Standing => {}
                     ReloadOutcome::Reloaded => {
-                        let _ = self.promote_pending_reload(unit, inst, candidate_token);
+                        let _ = self.promote_pending_reload(host, unit, inst, candidate_token);
                     }
-                    ReloadOutcome::Failed(why) => {
+                    ReloadOutcome::Failed { why, .. } => {
                         if let Some(waiter) = self.retire_pending_reload(inst) {
                             log::warn!("[chain_cmds] slot {slot} unit {unit} reload failed: {why}");
                             if !waiter {
@@ -624,8 +624,9 @@ impl Chains {
     /// closing or superseded), holding `registry -> pending_reloads -> gone` throughout so neither
     /// `join_all` nor a waiting `reload()` can observe an entry outside the tables. Returns `true`
     /// only when promotion did not install `new_token` (closing, superseded or retired before promotion).
-    fn promote_pending_reload(&self, unit: UnitId, inst: u64, new_token: InstallToken) -> bool {
-        let (late_entry, aborted) = {
+    /// A candidate no call waits on has no reader after this: its record goes (`forget_reload_refusal`).
+    fn promote_pending_reload(&self, host: &EngineHost, unit: UnitId, inst: u64, new_token: InstallToken) -> bool {
+        let (late_entry, aborted, unwaited) = {
             let mut reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
             let mut pending = self.pending_reloads.lock().unwrap_or_else(|e| e.into_inner());
             let mut gone = self.gone.lock().unwrap_or_else(|e| e.into_inner());
@@ -636,6 +637,7 @@ impl Chains {
                 return !reg.get(&unit).is_some_and(|e| e.token == new_token);
             };
             let cand = pending.swap_remove(pos);
+            let unwaited = !cand.waiter;
             #[cfg(test)]
             if let Some(hook) = self.after_take_pending_reload_hook.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 hook();
@@ -650,16 +652,19 @@ impl Chains {
                 }),
             });
             if self.closing.load(Acquire) {
-                (Self::push_gone_locked(&mut gone, entry), true)
+                (Self::push_gone_locked(&mut gone, entry), true, unwaited)
             } else if reg.get(&cand.unit).is_some_and(|e| e.token != cand.old_token) {
                 // Another load already replaced `old_token`: retire this candidate rather than clobbering it.
-                (Self::push_gone_locked(&mut gone, entry), true)
+                (Self::push_gone_locked(&mut gone, entry), true, unwaited)
             } else if let Some(old_entry) = reg.insert(cand.unit, entry) {
-                (Self::push_gone_locked(&mut gone, old_entry), false)
+                (Self::push_gone_locked(&mut gone, old_entry), false, unwaited)
             } else {
-                (None, false)
+                (None, false, unwaited)
             }
         };
+        if unwaited {
+            forget_reload_refusal(host, new_token);
+        }
         if let Some(late) = late_entry {
             self.dispose_late_entry(late);
         }
@@ -1617,7 +1622,8 @@ impl Chains {
         let key = ToneKey::Unit { unit, slot, identity: plugin.clone() };
         // The redeem lands before the open, so the fresh instance's load restores it; a fresh instance
         // that never seats puts back what it replaced (`ToneKeeper::undo_load`), so the old instance,
-        // still seated, saves again, and a failure this call answers parks the tone again.
+        // still seated, saves again, and a failure this call answers parks the tone again (but for a
+        // candidate that applied and left before its outcome was read: its load used the tone).
         let redeemed = tone.clone();
         let imported = match store.redeem(&key, tone) {
             Ok(imp) => imp,
@@ -1650,6 +1656,8 @@ impl Chains {
                 Ok(Reloaded::Failed)
             }
             Ok((owner, Answer::Seated { .. })) => {
+                // The candidate applied before the open answered: no outcome is read after this.
+                forget_reload_refusal(host, new_token);
                 self.affinity
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -1729,7 +1737,9 @@ impl Chains {
                     }
                     match reload_outcome(host, unit, old, new_token, start_gen) {
                         ReloadOutcome::Reloaded => {
-                            if self.promote_pending_reload(unit, inst, new_token) {
+                            let aborted = self.promote_pending_reload(host, unit, inst, new_token);
+                            forget_reload_refusal(host, new_token);
+                            if aborted {
                                 log::warn!(
                                     "[chain_cmds] slot {slot} unit {unit} reload interrupted before promotion"
                                 );
@@ -1737,13 +1747,17 @@ impl Chains {
                             }
                             return Ok(Reloaded::Reloaded);
                         }
-                        ReloadOutcome::Failed(why) => {
+                        ReloadOutcome::Failed { why, applied } => {
                             // This call answers the failure, so it logs its cause, whoever retired the
                             // candidate: a sweep that got there first left the cause for this read.
                             self.retire_pending_reload(inst);
                             log::warn!("[chain_cmds] slot {slot} unit {unit} reload failed: {why}");
                             forget_reload_refusal(host, new_token);
-                            self.tokens.lock().unwrap_or_else(|e| e.into_inner()).repark(tone_token, redeemed);
+                            // A candidate that applied (and left before this poll, its unit removed) used
+                            // the session's tone, and its owner keeps the redeem: the token stays spent.
+                            if !applied {
+                                self.tokens.lock().unwrap_or_else(|e| e.into_inner()).repark(tone_token, redeemed);
+                            }
                             return Ok(Reloaded::Failed);
                         }
                         ReloadOutcome::Standing => {}
@@ -2016,6 +2030,11 @@ impl Chains {
     }
 
     #[cfg(test)]
+    pub(crate) fn set_before_reload_poll_hook(&self, hook: Box<dyn FnOnce() + Send>) {
+        *self.before_reload_poll_hook.lock().unwrap_or_else(|e| e.into_inner()) = Some(hook);
+    }
+
+    #[cfg(test)]
     pub(crate) fn take_parked_tone(&self, token: u32, identity: &PluginRef) -> Option<crate::host::tone::Tone> {
         self.tokens.lock().unwrap_or_else(|e| e.into_inner()).take(token, identity)
     }
@@ -2032,7 +2051,9 @@ impl Chains {
 enum ReloadOutcome {
     Standing,
     Reloaded,
-    Failed(String),
+    /// The reload did not land; `applied`: its candidate applied in some engine all the same
+    /// (`Table::reload_applied`), so its load used the tone it was given.
+    Failed { why: String, applied: bool },
 }
 
 fn reload_outcome(
@@ -2081,7 +2102,7 @@ fn reload_outcome(
     } else {
         describe_missing_reload_cause(&state, unit, old, candidate)
     };
-    ReloadOutcome::Failed(why)
+    ReloadOutcome::Failed { why, applied: state.table.reload_applied(candidate) }
 }
 
 /// The reload of `candidate` has no reader left (`Table::forget_reload_refusal`): its call returned

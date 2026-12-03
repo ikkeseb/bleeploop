@@ -114,7 +114,9 @@ interface ChainHost {
 A chain unit's window events are `chain:editor-closed`, `chain:param-changed` and `chain:params-changed`,
 each carrying `unit` (`engine_io/chain_cmds.rs`); `plugin:*` stays the legacy slots'. `reload` writes the
 parked tone to the unit's file before it loads (`ToneStore::redeem`), so the outgoing instance's saves are
-dropped from then on; it answers `reloaded` only when its own candidate took the seat.
+refused while it loads; a fresh instance that never seats puts back what the redeem replaced (the unit file,
+its pin, the import count), so the still-seated one saves again. It answers `reloaded` only when its own
+candidate took the seat.
 A new `chain` module in `engine_io` (the chain host) keeps the run's model: per slot the ordered ids,
 kinds, plugin identities, each param and bypass **as applied**: it records a built-in's params as the unit
 clamped them at build, and the engine answers each `SetUnitParam` with `Event::UnitParam { frame, unit,
