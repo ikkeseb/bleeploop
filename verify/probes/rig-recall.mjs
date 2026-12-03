@@ -603,16 +603,20 @@ await probe(async ({ browser, open }) => {
           + ' { (window.__refusedBatches ??= []).push(items.map(decodeInputItem));'
           + ' await take(epoch, items.filter((item) => !named(partly)(decodeInputItem(item)))); return \'full\'; }'
           + ' return take(epoch, items); }; }\n'
-          // A device open counted when it answers (`__devicesAnswered`), its answer held by `holdDevice`.
+          // A device open counted when it answers (`__devicesAnswered`), its answer held by `holdDevice`; the
+          // first one's call time (`__deviceOpenAt`: when the device-open gate let go).
           + '\n{ const open = webEngineFake.open; webEngineFake.open = async (...args) => {'
+          + ' window.__deviceOpenAt ??= performance.now();'
           + ' const status = await open.apply(webEngineFake, args); await window.__deviceHold;'
           + ' window.__devicesAnswered = (window.__devicesAnswered ?? 0) + 1; return status; }; }\n'
           // `host_init` (the plugin host's `init`), counted.
           + '\n{ const init = webPluginHost.init; webPluginHost.init = async () => { await init.call(webPluginHost); window.__hostInits = (window.__hostInits ?? 0) + 1; }; }\n'
           // The native record's calls (`__lfRigFake`): what the page had kept of the WebView's record and how many
           // devices it had opened when it called open, and how many when the open settled; the devices and the
-          // host inits at the import; the toasts at `seen`.
-          + '\n{ const rig = webEngineFake.rig; const open = rig.open; rig.open = () => {'
+          // host inits at the import; the toasts at `seen`; when the page asked for the notice's subscription.
+          + '\n{ const rig = webEngineFake.rig; const on = rig.onNotice;'
+          + ' rig.onNotice = (cb) => { window.__rigListenAt ??= performance.now(); return on(cb); };'
+          + ' const open = rig.open; rig.open = () => {'
           + ' window.__rigOpenSaw = { rig: localStorage.getItem(\'lf.rig\'), inFlight: localStorage.getItem(\'lf.rigInFlight\'), devices: webEngineFake.opened.length, at: performance.now() };'
           + ' const answer = open(); const settled = () => void (window.__rigOpenSettled = webEngineFake.opened.length);'
           + ' answer.then(settled, settled); return answer; };'
@@ -878,10 +882,44 @@ await probe(async ({ browser, open }) => {
   assert.deepEqual({ calls: r.calls, toasts: r.toasts, seenSaw: r.seenSaw, notice: r.state.notice }, { calls: [['open'], ['seen', 7]], toasts: [FORGOT], seenSaw: 1, notice: NOTICE },
     'the event, then the answer naming the same notice: one toast, seen once');
 
-  // H4, unsubscribed. The notice's subscription refused: one log line, and the open goes on as before.
+  // H4, unsubscribed. The notice's subscription refused: one log line, and the open goes on as before. A notice
+  // raised later does not reach this page; it stands (until `seen`), so the next page's open shows it, once.
   await chainLaunch({ seed: V089, rig: { status: 'present', volumes: [1, 1], refuse: { listen: 'rig:notice: not registered' } } });
   r = await rigSettle({ recall: [/^\[rig-recall\] could not listen for the rig notice/] });
   assert.deepEqual({ calls: r.calls, faders: r.faders, toasts: r.toasts }, { calls: [['open']], faders: ['1', '1'], toasts: [] }, 'a refused subscription: the open goes on');
+  await cp.evaluate((n) => window.__lf.native.rig.raise(n), NOTICE);
+  await cp.waitForTimeout(300);
+  r = await rigRead();
+  assert.deepEqual({ calls: r.calls, toasts: r.toasts, notice: r.state.notice, logs: chainApp.consumeConsoleErrors(/^\[rig-recall\]/) },
+    { calls: [['open']], toasts: [], notice: NOTICE, logs: [] }, 'raised after a refused subscription: no toast here; the notice stands');
+  await chainLaunch({ rig: { ...held(r), hold: ['seen'] } });
+  r = await rigSettle({ recall: [/^\[rig-recall\] the last launch stopped while restoring Fake Amp/] });
+  assert.deepEqual({ calls: r.calls, toasts: r.toasts, seenSaw: r.seenSaw }, { calls: [['open'], ['seen', 7]], toasts: [FORGOT], seenSaw: 1 }, 'the next page\'s open shows it, once');
+
+  // H4, a late listener. The subscription registers only after its wait and the open stalls too: they share one
+  // 2 s budget (the device opens about 2 s after the page asked to listen, not 4 s). The open answers late, with
+  // no notice; native raises the notice before the listener exists; when the subscription registers, the page
+  // asks `rig.open()` once more for it: one toast, one log line, `seen` once, and one extra `open`.
+  await chainLaunch({ seed: V089, rig: { status: 'present', volumes: [1, 1], hold: ['listen', 'open', 'seen'] } });
+  r = await rigSettle({ recall: [/^\[rig-recall\] could not listen for the rig notice/, /^\[rig-recall\] could not open the native rig record/] });
+  const gate = await cp.evaluate(() => Math.round(window.__deviceOpenAt - window.__rigListenAt));
+  console.log(JSON.stringify({ lateListener: true, deviceOpenAfterListenMs: gate }));
+  assert.ok(gate >= 1900 && gate < 3000, `the device opens one 2 s budget after the listen began, not two: ${gate} ms`);
+  assert.deepEqual({ calls: r.calls, toasts: r.toasts, listening: await cp.evaluate(() => window.__lf.native.rig.listening) }, { calls: [['open']], toasts: [], listening: 0 },
+    'both waits passed: no listener yet');
+  await cp.evaluate(() => window.__lf.native.rig.release('open'));
+  await cp.waitForTimeout(200);
+  await cp.evaluate((n) => window.__lf.native.rig.raise(n), NOTICE);
+  await cp.evaluate(() => window.__lf.native.rig.release('listen'));
+  await cp.waitForFunction(() => window.__lf.native.rig.calls.some(([name]) => name === 'seen'), undefined, { timeout: 5000 }).catch(() => {});
+  await cp.waitForTimeout(300);
+  r = await rigRead();
+  const lateLogs = chainApp.consumeConsoleErrors(/^\[rig-recall\]/);
+  console.log(JSON.stringify({ lateListener: true, calls: r.calls, toasts: r.toasts, seenSaw: r.seenSaw, listening: await cp.evaluate(() => window.__lf.native.rig.listening), lateLogs }));
+  assert.equal(lateLogs.length, 1, `[rig-recall] lines: ${JSON.stringify(lateLogs)}`);
+  assert.match(lateLogs[0], /^\[rig-recall\] the last launch stopped while restoring Fake Amp \(VST3\); its plugins are forgotten/);
+  assert.deepEqual({ calls: r.calls, toasts: r.toasts, seenSaw: r.seenSaw }, { calls: [['open'], ['open'], ['seen', 7]], toasts: [FORGOT], seenSaw: 1 },
+    'the late listener asks once more: one toast, then seen');
 
   // H5. The fader's sources. The amp-sim with no stored level: before the scan the upgrade's level for a plugin
   // of unknown kind (0.1), after it the scanned effect's (0.9), until the import answers (its own levels,

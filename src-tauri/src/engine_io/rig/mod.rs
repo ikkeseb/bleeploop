@@ -60,8 +60,9 @@
 //! (a marker that cannot be read) is in that open's answer; one raised on the rig thread after the open
 //! answered (a leftover marker's units are forgotten once the record's commit answers, a tick or more
 //! later) reaches a page through the event alone, and the page listens before it opens. Which notice was
-//! told is kept under `inner` (`Inner::told`); the host is called after every rig lock is released, and
-//! never once close began. `Rig::new` (no host) tells nothing.
+//! told is kept under `inner` (`Inner::told`), where nothing is claimed once close began; the host is
+//! called after every rig lock is released, so a notice claimed just before close began may still be
+//! told as the app closes (harmless: a toast on a closing page). `Rig::new` (no host) tells nothing.
 //!
 //! **What the plan cannot see:** a record id the restore holds with no plate, which the player's unit
 //! takes, applies and leaves between two views, comes back from the plan: no view showed that plate
@@ -283,7 +284,8 @@ impl Rig {
 
     /// Tell every page the restore's notice when the pages were not told of it yet ([`RestoreHost::told`],
     /// the module doc's notice): marked told under `inner`, with `closing` checked there, and told once
-    /// every rig lock is released. Without a host, or once close began, nothing is told.
+    /// every rig lock is released. Without a host, or once close began, nothing is claimed; one claimed
+    /// just before close began is still told (close may begin between the claim and the call).
     pub(super) fn tell(&self) {
         let Some(host) = &self.host else { return };
         let notice = {

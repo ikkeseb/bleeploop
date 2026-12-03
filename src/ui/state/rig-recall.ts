@@ -293,16 +293,27 @@ function tellNotice(notice: RigNotice | null): void {
   });
 }
 
-/** Listen for the notices native raises (`rig:notice`), before the open: a notice raised after the open answered
- * (a leftover crash marker's plugins, forgotten on native's rig thread once its commit answers) reaches the page
- * only so, and one raised before is in the open's answer; `tellNotice` shows either once. A subscription refused,
- * or not registered in NATIVE_WAIT_MS, is one log line and the open goes on: a late notice then reaches the next
- * page's open instead. */
-async function listenNotices(): Promise<void> {
+/** Listen for the notices native raises (`rig:notice`), before the open, waiting at most `ms` for the subscription
+ * to register: a notice raised after the open answered (a leftover crash marker's plugins, forgotten on native's
+ * rig thread once its commit answers) reaches the page only so, and one raised before is in the open's answer;
+ * `tellNotice` shows either once. A subscription refused, or not registered in `ms`, is one log line and the open
+ * goes on. One registered late asks `rig.open()` once more then (it starts nothing; a rejection is one log line)
+ * for the notice it answers: one raised before the listener existed, after the first open answered. A refused one
+ * leaves a late notice to the next page's open (it stands until `seen`). */
+async function listenNotices(ms: number): Promise<void> {
+  const subscribed = platform.rig.onNotice(tellNotice);
   try {
-    await within(platform.rig.onNotice(tellNotice), NATIVE_WAIT_MS, 'rig:notice');
+    await within(subscribed, ms, 'rig:notice');
   } catch (e) {
-    console.error('[rig-recall] could not listen for the rig notice; one raised after the open reaches the next page', e);
+    console.error('[rig-recall] could not listen for the rig notice in time; one raised after the open reaches the next page (or this one, if the listener registers late)', e);
+    if (!(e instanceof TimedOut)) return;
+    void subscribed.then(
+      () => platform.rig.open().then(
+        (answer) => tellNotice(answer.notice),
+        (late: unknown) => console.error('[rig-recall] could not ask the rig record for its notice again; one raised meanwhile reaches the next page', late),
+      ),
+      () => {},
+    );
   }
 }
 
@@ -310,11 +321,12 @@ async function listenNotices(): Promise<void> {
  * The handover's first half, before the device opens (SEAT-B: on `present` native seeds the slot levels and
  * the send-off before it answers, so the device that opens next replays them): the DEV cutover (D12: `lf.rig`
  * and `lf.rigInFlight` go, a record never restored natively), the notice's subscription (`listenNotices`), then
- * `rig.open()`. Its levels go on the faders (but `absent`'s: the upgrade's stay until the import answers), its
- * notice to the player. A rejection, or no answer in NATIVE_WAIT_MS, is one log line and boot goes on without a
- * record this launch, as `unreadable` (kept, never written over) and `unavailable` (another process owns it) are;
- * an answer that comes after
- * NATIVE_WAIT_MS is still taken (its levels at an answer's rank, below a reset frame's and a gesture's, and its
+ * `rig.open()`, sent once the subscription registered or its wait ended. Both share one NATIVE_WAIT_MS budget
+ * (the device waits on it, unit contract § Rig recall): the open waits only what the subscription left. Its
+ * levels go on the faders (but `absent`'s: the upgrade's stay until the import answers), its notice to the
+ * player. A rejection, or no answer within the budget, is one log line and boot goes on without a record this
+ * launch, as `unreadable` (kept, never written over) and `unavailable` (another process owns it) are; an answer
+ * that comes later is still taken (its levels at an answer's rank, below a reset frame's and a gesture's, and its
  * notice), though nothing is imported on it. Null when it did not answer in time, or when this page keeps no
  * rig (a DEV native probe's: `KEYS`, so its run never opens the owner's record).
  */
@@ -327,7 +339,8 @@ export async function openRig(d: RigHandoverDeps): Promise<RigAnswer | null> {
       /* no storage: nothing of the old record to drop */
     }
   }
-  await listenNotices();
+  const until = performance.now() + NATIVE_WAIT_MS;
+  await listenNotices(NATIVE_WAIT_MS);
   const call = platform.rig.open();
   const take = (answer: RigAnswer): RigAnswer => {
     if (answer.status === 'unreadable') {
@@ -340,7 +353,7 @@ export async function openRig(d: RigHandoverDeps): Promise<RigAnswer | null> {
     return answer;
   };
   try {
-    return take(await within(call, NATIVE_WAIT_MS, 'rig_open'));
+    return take(await within(call, Math.max(0, Math.round(until - performance.now())), 'rig_open'));
   } catch (e) {
     console.error('[rig-recall] could not open the native rig record; nothing restored or imported this launch', e);
     d.levels(null, 'answer');

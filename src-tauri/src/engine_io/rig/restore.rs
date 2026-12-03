@@ -131,7 +131,8 @@ pub(crate) trait RestoreHost: RigModel + Send + Sync {
 
     /// Tell every page `notice`, which the restore raised and the pages were not told of yet (`mod.rs`'s
     /// notice; the app's emits `rig:notice`). Called once per notice, after an open's start or at the
-    /// end of a tick, never under a rig lock and never once close began; it must not block. Required, so
+    /// end of a tick, never under a rig lock; no notice is claimed for it once close began, though one
+    /// claimed just before may still arrive as the app closes. It must not block. Required, so
     /// a host that wraps another (the JACK host's) cannot drop it.
     fn told(&self, notice: &Notice);
 }
