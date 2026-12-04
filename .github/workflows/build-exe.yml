@@ -277,7 +277,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            libjack-jackd2-dev file pipewire-bin pipewire-jack xvfb imagemagick webkit2gtk-driver libx11-dev libxtst-dev dbus
+            libjack-jackd2-dev file pipewire-bin pipewire-audio-client-libraries xvfb imagemagick webkit2gtk-driver libx11-dev libxtst-dev dbus
 
       - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
 
@@ -309,12 +309,13 @@ jobs:
           chmod +x "$RUNNER_TEMP/shim/mise"
           PATH="$RUNNER_TEMP/shim:$PATH" sh verify/linux-plugins/build.sh "$RUNNER_TEMP/fixtures" --chain
 
-      # A player's distribution points the system's libjack at PipeWire's (Ubuntu ships the ld.so.conf
-      # snippet as an example); without it the app's JACK client would look for a jackd.
-      - name: Point libjack at pipewire-jack
+      # A player's distribution points the system's libjack at PipeWire's (Ubuntu 22.04's package for it,
+      # pipewire-audio-client-libraries, ships the ld.so.conf snippet as an example); without it the
+      # app's JACK client would look for a jackd.
+      - name: Point libjack at PipeWire's
         run: |
-          conf=$(dpkg -L pipewire-jack | grep '/ld.so.conf.d/.*\.conf$' | head -n 1)
-          [ -n "$conf" ] || { echo "::error::pipewire-jack ships no ld.so.conf snippet"; exit 1; }
+          conf=$(dpkg -L pipewire-audio-client-libraries | grep '/ld.so.conf.d/.*jack.*\.conf$' | head -n 1)
+          [ -n "$conf" ] || { echo "::error::pipewire-audio-client-libraries ships no JACK ld.so.conf snippet"; exit 1; }
           sudo cp "$conf" /etc/ld.so.conf.d/
           sudo ldconfig
           ldconfig -p | grep 'libjack.so.0 '
@@ -418,7 +419,7 @@ jobs:
             echo "BleepLoop $RELEASE_TAG for Windows 10/11 (x64) and Linux (x86_64)."
             echo
             echo "- Windows: download \`$setup\`. The installer fetches the WebView2 runtime if the machine lacks it."
-            echo "- Linux: download \`$appimage\`, make it executable (\`chmod +x $appimage\`) and run it. It needs glibc 2.35 or newer (Ubuntu 22.04 and later, or any current rolling distribution) and the system's JACK library: PipeWire's (\`pipewire-jack\`) on most distributions, or JACK2's."
+            echo "- Linux: download \`$appimage\`, make it executable (\`chmod +x $appimage\`) and run it. It needs glibc 2.35 or newer (Ubuntu 22.04 and later, or any current rolling distribution) and the system's JACK library: PipeWire's (\`pipewire-jack\`; on Ubuntu 22.04 \`pipewire-audio-client-libraries\`) on most distributions, or JACK2's."
             echo
             if [ -n "$news" ]; then printf "## What's new in %s\n\n%s\n\n" "$RELEASE_TAG" "$news"; fi
           } > notes.md
