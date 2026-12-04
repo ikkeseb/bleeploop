@@ -266,17 +266,18 @@ function captureOnce(tag) {
   writeFileSync(join(dir, `${tag}.f32`), pcm);
   return pcm;
 }
-/** The capture, taken again (at most RETAKES times, each logged as RECAPTURE) while the device's own
- * counters (`engine_status` missed frames, xruns) grew across it: a period a shared VM's JACK client missed
- * breaks that second's waveform, not the chain. Every check judges the last capture; a capture with no
- * device loss is never repeated. */
+/** The capture, taken again (at most RETAKES times, each logged as RECAPTURE) while the app's own JACK
+ * client missed frames across it (`engine_status` missingFrames): a period a shared VM's client missed
+ * breaks that second's waveform, not the chain. A graph xrun alone retries nothing (PipeWire counts the
+ * whole graph's, and the app may have lost no frame). Every check judges the last capture; a capture
+ * with no missed frame is never repeated. */
 async function capture(tag) {
   for (let n = 1; ; n++) {
     const before = await deviceCounters();
     const pcm = captureOnce(n > 1 ? `${tag}-${n}` : tag);
     const after = await deviceCounters();
     const lost = before && after ? { missingFrames: after.missingFrames - before.missingFrames, xruns: after.xruns - before.xruns } : null;
-    if (!lost || (lost.missingFrames <= 0 && lost.xruns <= 0) || n > RETAKES) return pcm;
+    if (!lost || lost.missingFrames <= 0 || n > RETAKES) return pcm;
     log(`RECAPTURE ${n}/${RETAKES} ${tag}: ${lost.missingFrames} frames missed and ${lost.xruns} xruns in its window`);
   }
 }
@@ -794,10 +795,12 @@ try {
       // The key goes down before the record press, so the whole bar is the held note: a take begun before
       // the key would loop a gap and the note's attack, as long as the driver's delay (a slow runner's).
       // A take the engine dropped (lane rec, then empty) is taken again, at most RETAKES times, only when
-      // the device's own counters (missed frames, xruns) grew across that take's window: the engine rightly
-      // rejects a take an input gap broke, and a shared VM's JACK client misses whole periods. A take lost
-      // with no device loss fails at once; every check below judges the last take only.
-      let rec = null, pcm = null, playing = null, attempt = 0;
+      // the app's JACK client missed frames (missingFrames) between the take's start and the moment its lane
+      // left rec: the engine rightly rejects a take an input gap broke, and a shared VM's JACK client misses
+      // whole periods. The counters are read as the lane leaves rec, so a loss after a drop excuses nothing,
+      // and a graph xrun alone retakes nothing. A take lost with no missed frame fails at once; every check
+      // below judges the last take only.
+      let rec = null, pcm = null, playing = null, after = null, attempt = 0;
       const retakes = [];
       for (;;) {
         attempt++;
@@ -806,11 +809,11 @@ try {
           await wd.click(await byLabel('Track 1 record'));
           rec = await until('lane 1 recording', async () => ((await lane()) === 'rec' ? 'rec' : null), 10000).catch(() => lane());
           pcm = captureOnce(`p5-take${attempt > 1 ? `-${attempt}` : ''}`); // not retried: the take's own rule covers its window
-          playing = await until('lane 1 playing its take', async () => ((await lane()) === 'play' ? 'play' : null), 10000).catch(() => lane());
+          playing = await until('lane 1 leaving rec', async () => { const l = await lane(); return l && l !== 'rec' ? l : null; }, 10000).catch(() => lane());
+          after = await deviceLog(`take ${attempt}: lane 1 ${rec}, then ${playing}`);
         });
-        const after = await deviceLog(`take ${attempt}: lane 1 ${rec}, then ${playing}`);
         const lost = before && after ? { missingFrames: after.missingFrames - before.missingFrames, xruns: after.xruns - before.xruns } : null;
-        if (!(rec === 'rec' && playing === 'empty' && lost && (lost.missingFrames > 0 || lost.xruns > 0) && retakes.length < RETAKES)) break;
+        if (!(rec === 'rec' && playing === 'empty' && lost && lost.missingFrames > 0 && retakes.length < RETAKES)) break;
         retakes.push(`take ${attempt} dropped with ${lost.missingFrames} frames missed and ${lost.xruns} xruns in its window`);
         log(`RETAKE ${retakes.length}/${RETAKES}: ${retakes.at(-1)}`);
       }
