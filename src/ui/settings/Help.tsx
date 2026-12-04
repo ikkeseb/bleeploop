@@ -5,7 +5,8 @@ import { DRUM_KIT } from '../state/drum-kit';
 import { ACTION_LABELS, type ActionId } from '../../app/actions';
 import { KEY_ACTIONS } from '../../app/transport-keys';
 import { COMPUTER_MAP } from '../keyboard/Keyboard';
-import { platform } from '../../platform';
+import { jackHost, platform } from '../../platform';
+import { chainShown } from '../state/chain';
 import { BUILD_LABEL, copyDiagnostics, logFolder, openLogFolder } from './diagnostics';
 import { SETTINGS_PAGE_LABELS, openSettings, settingsPath, type SettingsPage } from '../../settings-opener';
 import { ExportIcon, ImportIcon } from '../transport/session-icons';
@@ -23,6 +24,10 @@ import './help.css';
  * → a `<Show>`-mounted panel). The drum-pad grid reads from DRUM_KIT, the play keys from COMPUTER_MAP
  * and the looper keys from KEY_ACTIONS, so none can drift from the real controls. The looper/transport copy mirrors the controls in Looper.tsx, Transport.tsx, InputFx.tsx
  * and FxPanel.tsx: a control's behaviour changes there first, then here.
+ * Two seams change the text: with the chain drawn (`chainShown`: every Linux build, Windows DEV under
+ * `lf.chainNative`) Guitar describes the chain's plates (`units/ChainLine.tsx`) instead of the fixed row; on
+ * Linux (`jackHost`) no MIDI input is read, so the pedal and controller lines say so instead of naming MIDI
+ * learn. A Windows release shows neither.
  */
 
 const PITCH_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'] as const;
@@ -157,7 +162,9 @@ function Reference(props: { hidden: boolean }) {
             <li>A keystroke footswitch or page turner sends keys: set each pedal to one of the looper keys above</li>
             {/* Only the page's name is the link here: a button is an inline block and never wraps, and the
                 whole path would push this column a line past the 960x600 fit. */}
-            <li>A MIDI pedal: learn its action in Audio Settings → <SettingsLink page="midi" short /> (Manual → Pedals)</li>
+            <Show when={!jackHost} fallback={<li>MIDI pedals are not read on Linux yet</li>}>
+              <li>A MIDI pedal: learn its action in Audio Settings → <SettingsLink page="midi" short /> (Manual → Pedals)</li>
+            </Show>
           </ul>
         </section>
       </div>
@@ -225,24 +232,28 @@ function Manual(props: { hidden: boolean }) {
     >
       <section class="help__sec">
         <h3 class="help__h">Guitar <span class="help__tag">the main way to play</span></h3>
-        <ul class="help__list">
-          <li>Pick an amp plugin as a slot's source (its name on the plate), pick its input (<span class="help__note">In 1</span>, <span class="help__note">In 2</span>…) and press <span class="help__note">LIVE</span>. Its lit LED means that slot hears its input and monitors it natively</li>
-          <li>Raw input (a hardware synth, a mic): set a slot's source to <span class="help__note">Off</span>, pick its input and press LIVE. It is heard and recorded dry (through the OTT when that is on), and an Off slot plays no notes. Both slots can be live at once, each on its own input</li>
-          <li>Each slot's volume sets its synth, plugin or input level. Synths and plugins feed the looper directly; the meter at the end of the slot's line shows its input level</li>
-          <li><span class="help__note">ECHO</span>, <span class="help__note">REVERB</span> and <span class="help__note">RING MOD</span>, the plates after slot A's sound, work on the live input of both slots, before the looper: what they add is heard and recorded, the dry sound stays untouched (the OTT, below, works on the sound itself). A plate's round lamp switches it on; its menu holds its settings. On a narrow window the four fold into one <span class="help__note">IN FX</span> plate</li>
-          <li><span class="help__note">OTT</span>, the fourth of those plates, evens out loud and quiet in three bands on what you play, after the slot's plugin or synth: you hear it as you play and it is recorded into the loop. <span class="help__note">DEPTH</span> sets how hard it works, <span class="help__note">TIME</span> how fast it lets go, <span class="help__note">UP</span> how much it lifts the quiet parts and <span class="help__note">DOWN</span> how much it tames the loud ones</li>
-        </ul>
+        <Show when={!chainShown()} fallback={<ChainGuitar />}>
+          <ul class="help__list">
+            <li>Pick an amp plugin as a slot's source (its name on the plate), pick its input (<span class="help__note">In 1</span>, <span class="help__note">In 2</span>…) and press <span class="help__note">LIVE</span>. Its lit LED means that slot hears its input and monitors it natively</li>
+            <li>Raw input (a hardware synth, a mic): set a slot's source to <span class="help__note">Off</span>, pick its input and press LIVE. It is heard and recorded dry (through the OTT when that is on), and an Off slot plays no notes. Both slots can be live at once, each on its own input</li>
+            <li>Each slot's volume sets its synth, plugin or input level. Synths and plugins feed the looper directly; the meter at the end of the slot's line shows its input level</li>
+            <li><span class="help__note">ECHO</span>, <span class="help__note">REVERB</span> and <span class="help__note">RING MOD</span>, the plates after slot A's sound, work on the live input of both slots, before the looper: what they add is heard and recorded, the dry sound stays untouched (the OTT, below, works on the sound itself). A plate's round lamp switches it on; its menu holds its settings. On a narrow window the four fold into one <span class="help__note">IN FX</span> plate</li>
+            <li><span class="help__note">OTT</span>, the fourth of those plates, evens out loud and quiet in three bands on what you play, after the slot's plugin or synth: you hear it as you play and it is recorded into the loop. <span class="help__note">DEPTH</span> sets how hard it works, <span class="help__note">TIME</span> how fast it lets go, <span class="help__note">UP</span> how much it lifts the quiet parts and <span class="help__note">DOWN</span> how much it tames the loud ones</li>
+          </ul>
+        </Show>
       </section>
 
       <section class="help__sec">
         <h3 class="help__h">Pedals <span class="help__tag">hands stay on the guitar</span></h3>
-        <ul class="help__list">
-          <li>A MIDI footswitch or controller: <SettingsLink page="midi" />. Pick an action beside <span class="help__note">MIDI LEARN</span>, press <span class="help__note">LEARN</span>, then tap the pedal once. Momentary and latching pedals both run it once per press; if a press runs twice or not at all, switch its kind in the list</li>
-          <li>Every looper control can be learned. A track action (record, play, undo, clear, mute, reverse, copy, copy wide) acts on the selected track or on the track you pick; <span class="help__note">TAP</span>, <span class="help__note">CLICK</span>, <span class="help__note">END STOP</span>, <span class="help__note">FIXED</span> and the input effects ECHO, REVERB and RING MOD switch as their plates' lamps do</li>
-          <li><span class="help__note">HOLD</span>, beside a REC/DUB learned on a momentary pedal: hold the pedal to record or overdub, let go to stop</li>
-          <li>A learned pedal or key only runs its action: it plays no note and holds no sustain. <span class="help__note">✕</span> in the list forgets it</li>
-          <li><span class="help__note">Halve track</span> (MIDI learn only) keeps the selected track's first half, as <span class="help__note">✂ TRIM</span> does; undo gives the whole loop back</li>
-        </ul>
+        <Show when={!jackHost} fallback={<LinuxPedals />}>
+          <ul class="help__list">
+            <li>A MIDI footswitch or controller: <SettingsLink page="midi" />. Pick an action beside <span class="help__note">MIDI LEARN</span>, press <span class="help__note">LEARN</span>, then tap the pedal once. Momentary and latching pedals both run it once per press; if a press runs twice or not at all, switch its kind in the list</li>
+            <li>Every looper control can be learned. A track action (record, play, undo, clear, mute, reverse, copy, copy wide) acts on the selected track or on the track you pick; <span class="help__note">TAP</span>, <span class="help__note">CLICK</span>, <span class="help__note">END STOP</span>, <span class="help__note">FIXED</span> and the input effects ECHO, REVERB and RING MOD switch as their plates' lamps do</li>
+            <li><span class="help__note">HOLD</span>, beside a REC/DUB learned on a momentary pedal: hold the pedal to record or overdub, let go to stop</li>
+            <li>A learned pedal or key only runs its action: it plays no note and holds no sustain. <span class="help__note">✕</span> in the list forgets it</li>
+            <li><span class="help__note">Halve track</span> (MIDI learn only) keeps the selected track's first half, as <span class="help__note">✂ TRIM</span> does; undo gives the whole loop back</li>
+          </ul>
+        </Show>
       </section>
 
       <section class="help__sec">
@@ -287,12 +298,22 @@ function Manual(props: { hidden: boolean }) {
       </section>
 
       <section class="help__sec">
-        <h3 class="help__h">Other layers <span class="help__tag">synths · MIDI</span></h3>
-        <ul class="help__list">
-          <li>A MIDI controller plays the synths and the other layers. Controller status shows in <SettingsLink page="diagnostics" /></li>
-          <li>Click a slot to send MIDI and keyboard notes to its plugin or built-in synth</li>
-          <li>With no controller connected, the computer keys play instead: Reference maps them</li>
-        </ul>
+        <h3 class="help__h">Other layers <span class="help__tag">{jackHost ? 'synths' : 'synths · MIDI'}</span></h3>
+        <Show
+          when={!jackHost}
+          fallback={
+            <ul class="help__list">
+              <li>The computer keys play the synths and the other layers: Reference maps them</li>
+              <li>Click a slot to send the keys' notes to its plugin or built-in synth</li>
+            </ul>
+          }
+        >
+          <ul class="help__list">
+            <li>A MIDI controller plays the synths and the other layers. Controller status shows in <SettingsLink page="diagnostics" /></li>
+            <li>Click a slot to send MIDI and keyboard notes to its plugin or built-in synth</li>
+            <li>With no controller connected, the computer keys play instead: Reference maps them</li>
+          </ul>
+        </Show>
       </section>
 
       <section class="help__sec">
@@ -301,8 +322,8 @@ function Manual(props: { hidden: boolean }) {
           <li>Drag any divider to resize &middot; double-click it to reset</li>
           <li>Keyboard bar: move it above / below the looper, or hide it</li>
           <li>The keyboard icon among the command bar's tools shows a hidden keyboard again</li>
-          <li><span class="help__note">Stage view</span> (<kbd class="help__kbd">B</kbd>, the stage icon, or a learned pedal) fills the window with a visualizer of the loops, each track in its state's colour, with the selected track, the bar, the beat and the count-in still readable from across the room. The default look, SCOPE, draws each track's live signal after its FX, with the engine's whole output above them; ORBIT, STRATA, EMBER and HORIZON draw each track's recorded loop and its volume. <kbd class="help__kbd">V</kbd> or its bottom-right button switches the look. The looper keys stay live; B, Esc or the ✕ button leaves it</li>
-          <li><span class="help__note">Tuner</span> (<kbd class="help__kbd">N</kbd>, the tuning-fork icon, or a learned pedal) fills the window with a chromatic tuner (A4 = 440 Hz) and mutes the guitar while the loops and the click play on; it opens only between takes, starting one closes it, and N, Esc or the ✕ button leaves it</li>
+          <li><span class="help__note">Stage view</span> (<kbd class="help__kbd">B</kbd>{jackHost ? ' or the stage icon' : ', the stage icon, or a learned pedal'}) fills the window with a visualizer of the loops, each track in its state's colour, with the selected track, the bar, the beat and the count-in still readable from across the room. The default look, SCOPE, draws each track's live signal after its FX, with the engine's whole output above them; ORBIT, STRATA, EMBER and HORIZON draw each track's recorded loop and its volume. <kbd class="help__kbd">V</kbd> or its bottom-right button switches the look. The looper keys stay live; B, Esc or the ✕ button leaves it</li>
+          <li><span class="help__note">Tuner</span> (<kbd class="help__kbd">N</kbd>{jackHost ? ' or the tuning-fork icon' : ', the tuning-fork icon, or a learned pedal'}) fills the window with a chromatic tuner (A4 = 440 Hz) and mutes the guitar while the loops and the click play on; it opens only between takes, starting one closes it, and N, Esc or the ✕ button leaves it</li>
         </ul>
       </section>
 
@@ -342,6 +363,29 @@ function Manual(props: { hidden: boolean }) {
         </div>
       </section>
     </div>
+  );
+}
+
+/** Guitar with the chain drawn: what the slot's line shows there (`units/ChainLine.tsx`), a plate per unit. */
+function ChainGuitar() {
+  return (
+    <ul class="help__list">
+      <li>Pick a slot's input (<span class="help__note">In 1</span>, <span class="help__note">In 2</span>…) and press <span class="help__note">LIVE</span>. Its lit LED means that slot hears its input and monitors it natively. With nothing in its chain the input is heard and recorded dry (a hardware synth, a mic). Both slots can be live at once, each on its own input</li>
+      <li>The <span class="help__note">+</span> after a slot's plates adds to its chain: an effect (<span class="help__note">ECHO</span>, <span class="help__note">REVERB</span>, <span class="help__note">RING MOD</span>, <span class="help__note">OTT</span>), a built-in instrument or one of your plugins, such as an amp plugin for the guitar. The sound runs through the plates from left to right: drag a plate, or use Move left and Move right in its menu, to change the order. An instrument always comes first; it plays the keys and takes no input</li>
+      <li>A plate's round lamp switches it on or bypasses it, and Remove in its menu takes it out. On a plugin's plate the window icon (or Editor in its menu) opens the plugin's own window, and its name opens its first parameters. A built-in effect's name opens its own panel: drag it anywhere, and resize it from its lower right corner</li>
+      <li>ECHO, REVERB and RING MOD add their sound to what reaches them and pass the dry sound on untouched. OTT evens out loud and quiet in three bands: <span class="help__note">DEPTH</span> sets how hard it works, <span class="help__note">TIME</span> how fast it lets go, <span class="help__note">UP</span> how much it lifts the quiet parts and <span class="help__note">DOWN</span> how much it tames the loud ones. What a chain does is heard as you play and recorded into the loop</li>
+      <li>Each slot's volume sets its level after its chain; the meter at the end of the slot's line shows its input level</li>
+    </ul>
+  );
+}
+
+/** Pedals on Linux: no MIDI input is read there (native MIDI is Windows-only), so only keystrokes reach the looper. */
+function LinuxPedals() {
+  return (
+    <ul class="help__list">
+      <li>MIDI pedals and controllers are not read on Linux yet</li>
+      <li>A keystroke footswitch or page turner works: set each pedal to one of the looper keys (Reference lists them). The computer keyboard runs the looper and plays the synths</li>
+    </ul>
   );
 }
 

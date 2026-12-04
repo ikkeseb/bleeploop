@@ -106,7 +106,9 @@ The runner starts its own development server and two software-rendered app windo
 displays. The first selects the endpoints in Audio Settings. It pins the observed buffer size when the menu
 offers it, and otherwise verifies the server-default preference.
 The second reopens the same private profile and verifies the controls and native device status.
-The test records two notes from the built-in organ using the lane and keyboard controls. The
+The test records two notes from the built-in organ using the lane and keyboard controls; it picks
+the organ from slot A's `+`, as the chain every Linux build runs offers it, or from the legacy source
+picker when `BLEEPLOOP_TEST_CHAIN=0` is set. The
 stereo sink monitor must contain the live phrase and two matching replays at the engine's bar
 length followed by silence. The runner prints its temporary directory with the unamplified WAV,
 app logs and measurements. An increase in JACK xruns or skipped device frames fails the timing

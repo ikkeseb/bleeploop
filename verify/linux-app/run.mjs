@@ -2,6 +2,8 @@
 // http://127.0.0.1:14937. Needs Xvfb + xvfb-run, JACK tools, parec and pactl.
 // pw-jack node verify/linux-app/run.mjs APP JACK_INPUT_GROUP JACK_OUTPUT_GROUP PULSE_SINK.monitor
 // Only the two process-owned windows and links are driven. No desktop clicks or server reconfiguration.
+// The app runs the chain, as every Linux build does: the take's Organ comes from slot A's `+` (controls.mjs
+// `pickOrgan`); with BLEEPLOOP_TEST_CHAIN=0 in the environment it comes from the legacy source picker.
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
