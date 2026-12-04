@@ -13,9 +13,10 @@
  *   reload keeps the record (`resyncNativeSlots` unloads the stranded plugins without forgetting them), so
  *   the recall brings them back. A remembered plugin the recall's scan lacks is the slot's missing plugin
  *   (`missingPlugins`, drawn by `InstrumentSlot.tsx`) until the record forgets or replaces it.
- * - **Chain** (DEV only until activation, `docs/unit-contract.md` §1, §6): the rig record, its writer, the
- *   restore and the crash marker are the native host's (`engine_io/rig/`, its rules `src-tauri/crates/lf-rig`),
- *   on Windows (`lf.chainNative`) and on the JACK chain test (`BLEEPLOOP_TEST_CHAIN=1`) alike.
+ * - **Chain** (on Windows DEV only until activation, on Linux every build's; `docs/unit-contract.md` §1, §6): the
+ *   rig record, its writer, the restore and the crash marker are the native host's (`engine_io/rig/`, its rules
+ *   `src-tauri/crates/lf-rig`), on Windows (`lf.chainNative`) and on the JACK chain (off only under
+ *   `BLEEPLOOP_TEST_CHAIN=0`) alike.
  *   The page hands over the legacy keys' upgrade once (`openRig`, `importRig`; the record's shape and the
  *   upgrade: `rig-record.ts`) and never reads or writes a chain record itself. What the restore forgot or held
  *   back reaches the page in an answer or, raised after the open answered, as native's `rig:notice` event, which
@@ -288,6 +289,12 @@ const RIG_TOASTS = {
 /** Whether this page showed a rig notice: one toast per page (a reload's page shows it again until `seen`). */
 let noticeShown = false;
 
+function tellForgotten(forgotten: readonly string[]): void {
+  const names = forgotten.join(', ');
+  console.error(`[rig-recall] the last launch stopped while restoring ${names}; its plugins are forgotten`);
+  notifyError('Could not restore the plugins. Add a plugin again to load it.', `The last launch stopped while restoring ${names}.`);
+}
+
 /** Tell the player what the restore forgot or held back (an answer's `notice`, or one `rig:notice` carried),
  * once per page whichever brings it first, then confirm it to native (`seen`), which answers it to every open
  * until then. */
@@ -295,9 +302,7 @@ function tellNotice(notice: RigNotice | null): void {
   if (notice === null || noticeShown) return;
   noticeShown = true;
   if (notice.forgotten.length > 0) {
-    const names = notice.forgotten.join(', ');
-    console.error(`[rig-recall] the last launch stopped while restoring ${names}; its plugins are forgotten`);
-    notifyError('Could not restore the plugins. Add a plugin again to load it.', `The last launch stopped while restoring ${names}.`);
+    tellForgotten(notice.forgotten);
   } else if (notice.pluginsHeld) {
     console.error("[rig-recall] the last restore's crash marker could not be read; no plugin restored this launch");
     notifyError(RIG_TOASTS.thisTime, 'What the last launch was loading could not be read.');
@@ -399,7 +404,8 @@ export async function importRig(opened: RigAnswer | null, d: RigImportDeps): Pro
     const legacy = readRig();
     const scan = await d.scan([...new Set(legacy.flatMap((p) => (p ? [p.path] : [])))]);
     const base = await d.snapshot(scan, legacy);
-    const record = upgradeRig({ ...base, legacyMarker: recallInFlight() }, freshMint(d.mint));
+    const legacyMarker = recallInFlight();
+    const record = upgradeRig({ ...base, legacyMarker }, freshMint(d.mint));
     d.levels([record.slots[0].volume, record.slots[1].volume], 'upgrade');
     if (!d.ready()) {
       // the device stopped (or the host never came up) during the scan or the bindings wait: native would
@@ -409,6 +415,14 @@ export async function importRig(opened: RigAnswer | null, d: RigImportDeps): Pro
       d.levels(null, 'answer');
       return;
     }
+    const imported = (answer: RigAnswer): void => {
+      d.levels(answer.volumes, 'answer');
+      tellNotice(answer.notice);
+      if (legacyMarker) {
+        const forgotten = legacy.flatMap((p) => (p ? [label(p)] : []));
+        if (forgotten.length) tellForgotten(forgotten);
+      }
+    };
     const call = platform.rig.import(serializeRig(record));
     let answer: RigAnswer;
     try {
@@ -419,10 +433,7 @@ export async function importRig(opened: RigAnswer | null, d: RigImportDeps): Pro
         console.error(`[rig-recall] the rig record's import got no answer in ${IMPORT_WAIT_MS / 1000} s; the handover ends here`, e);
         notifyError(RIG_TOASTS.late, e);
         void call.then(
-          (late) => {
-            d.levels(late.volumes, 'answer');
-            tellNotice(late.notice);
-          },
+          imported,
           // Logged only (the timeout's toast told the player): the faders stay on the upgrade's levels, which no
           // engine took from this import, but which the next launch imports again (D13: a failed commit leaves no
           // record, so it answers `absent`).
@@ -440,8 +451,7 @@ export async function importRig(opened: RigAnswer | null, d: RigImportDeps): Pro
       d.levels(null, 'answer');
       return;
     }
-    d.levels(answer.volumes, 'answer');
-    tellNotice(answer.notice);
+    imported(answer);
   } catch (e) {
     console.error("[rig-recall] the rig record's handover failed", e);
     notifyError(RIG_TOASTS.thisTime, e);

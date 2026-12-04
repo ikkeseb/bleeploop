@@ -287,7 +287,7 @@ async function asyncCheck(name, fn) {
 
 await asyncCheck('JACK chain profile: the native rig record is on, over rig_open', async () => {
   ipc = [];
-  assert.equal(jack.chain.available, true, 'the JACK chain test profile');
+  assert.equal(jack.chain.available, true, 'the JACK chain profile');
   assert.equal(jack.pluginHost.available, false, 'no legacy slot host on the JACK chain profile');
   assert.equal(jack.rig.available, true, 'the rig follows the chain on JACK');
   assert.deepEqual(await jack.rig.open(), { status: 'absent', volumes: null, notice: null });

@@ -1,9 +1,9 @@
 # BleepLoop architecture
 
-A standalone Windows desktop app for instant musical jamming: an **instrument host** (two native
-plugin slots + six built-in synths) sitting over an **RC-505 MK II–style 5-track looper**, all in
-**one native audio engine**. Built on **Tauri v2**: Rust for the engine and the plugin hosts, a
-WebView2 frontend for the UI.
+A standalone desktop app for Windows and Linux for instant musical jamming: an **instrument host**
+(two native plugin slots + six built-in synths) sitting over an **RC-505 MK II–style 5-track
+looper**, all in **one native audio engine**. Built on **Tauri v2**: Rust for the engine and the
+plugin hosts, a system WebView frontend for the UI (WebView2 on Windows, WebKitGTK on Linux).
 
 ## The load-bearing idea: one engine, a UI that only asks
 
@@ -29,13 +29,14 @@ its interfaces, never the reverse (`src/platform/host.ts`):
 | Interface | Web impl | Tauri impl |
 |---|---|---|
 | `EngineHost` | a scriptable fake: records every send, emits the frames a probe scripts; not a second looper | `invoke()` + a Tauri Channel → the engine host |
-| `PluginHost` | stub: `available=false` | `invoke()`/`listen()` → the CLAP, VST3 and VST2 hosts |
+| `PluginHost` | stub: `available=false` | `invoke()`/`listen()` → the CLAP, VST3 and (Windows) VST2 hosts |
 | `MidiHost` | a scriptable fake: records every call, emits the events a probe scripts | `invoke()` + a Tauri Channel → native MIDI (`midi_*`) |
 | `InputHost` | the same fake: records every batch, its commands and input events | `invoke('input_send')` → native MIDI: the commands to its queue, the notes to its router |
 | `LogFolder` | none | the release log's folder (Help's diagnostics) |
 | `AppUpdates` | none, or a probe's script | the updater (`src-tauri/src/update.rs`), release builds only |
 
-**MIDI is native end to end**: ports, learn, the bindings and the note routing for every note
+**MIDI is native end to end** (Windows; the Linux app opens no MIDI port, its notes come from the
+page): ports, learn, the bindings and the note routing for every note
 source run in Rust beside the engine; the WebView shows them and forwards its gestures (§ Decided:
 native MIDI).
 
@@ -56,16 +57,17 @@ path (`EngineHost.snapshot` / `loadSession`).
   Blink and null-tested against its renders, the feedback delay excepted, which its own timing and
   decay tests pin, `src-tauri/crates/lf-engine/src/dsp/mod.rs`; RustFFT),
   cpal 0.18.1 (pinned; ASIO a cargo opt-in feature), clack-host for CLAP, `vst3` for VST3, the
-  project's own interface declarations for VST2, and midir for native MIDI input.
+  project's own interface declarations for VST2, and midir for native MIDI input (Windows).
 
-The experimental Linux app runs the same engine on a duplex JACK callback. Its device adapter in
-`src-tauri/src/linux_audio/` owns the JACK client and links. It reuses the engine commands,
+The Linux app (shipped as an AppImage) runs the same engine on a duplex JACK callback. Its device
+adapter in `src-tauri/src/linux_audio/` owns the JACK client and links. It reuses the engine commands,
 session format and feed consumed by the desktop controls. A graph buffer preference can affect
 other clients, so the initial setting follows the server. JACK graph xruns and skipped callback
 frames are counted separately. A discontinuity in this client's frame clock invalidates an
 overlapping capture. A graph-only xrun invalidates a take when a live slot could have supplied
-external samples. A frame-contiguous built-in synth can still finish its take. Linux plugin hosting and external
-MIDI inputs are outside this adapter.
+external samples. A frame-contiguous built-in synth can still finish its take. Its CLAP/VST3 slots
+meet the shared plugin owners (`src-tauri/src/host/`) in `linux_audio/plugins.rs`; it opens no MIDI
+input.
 
 ## Audio architecture
 

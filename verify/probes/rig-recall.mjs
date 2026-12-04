@@ -825,6 +825,16 @@ await probe(async ({ browser, open }) => {
   r = await rigSettle();
   assert.deepEqual({ calls: r.calls, faders: r.faders, live: r.live }, { calls: [['open']], faders: ['0.8', '0.6'], live: [] }, 'the reset frame\'s slot gain over open\'s');
 
+  // The same profile with a legacy crash marker drops its plugin and tells the player once.
+  const marked = { ...V089, 'lf.rigRecallInFlight': 'Fake Amp (VST3)' };
+  await chainLaunch({ seed: marked, rig: {} });
+  await cp.waitForFunction(() => window.__chainProbe.recall.rigRecallFinished());
+  const details = await cp.evaluate(() => window.__lf.notify.toasts().map((t) => t.detail));
+  console.log(`legacy import toasts: without marker=${imported.toasts.length}, with marker=${details.length}`);
+  assert.deepEqual(details, ['The last launch stopped while restoring Fake Amp (VST3).']);
+  r = await rigSettle({ recall: [/^\[rig-recall\] the last launch stopped while restoring Fake Amp \(VST3\); its plugins are forgotten$/] });
+  assert.deepEqual(r.toasts, [FORGOT]);
+
   // H2. Present, unreadable, unavailable: no import; one log line and one toast for the last two (C20), none for
   // present.
   for (const [status, recall, faders, toasts] of [
@@ -1017,7 +1027,7 @@ await probe(async ({ browser, open }) => {
     ['injected: the record could not be written', /^\[rig-recall\] could not import the rig record; nothing restored/, [THIS_TIME]],
     ['stale', /^\[rig-recall\] the native rig record refused this page's import: a newer page replaced it/, []],
   ]) {
-    await chainLaunch({ seed: V089, rig: { refuse: { import: why } } });
+    await chainLaunch({ seed: marked, rig: { refuse: { import: why } } });
     r = await rigSettle({ recall: [line] });
     assert.deepEqual({ calls: r.calls.map(([name]) => name), toasts: r.toasts, gains: r.gains, adds: r.adds, status: r.state.status },
       { calls: ['open', 'import'], toasts, gains: [], adds: 0, status: 'absent' }, why);

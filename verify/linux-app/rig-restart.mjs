@@ -322,13 +322,13 @@ const setupKeys = (storage) => storage ? Object.fromEntries(Object.entries(stora
 async function launch(n, { steps, expect = 'exit', declared = [], extra = {} }) {
   // `n`: a launch number, or the toggle pair's own names (`T1`, `T2`); the check names start with its tag.
   const tag = typeof n === 'number' ? `L${n}` : n;
-  console.log(`\n── Launch ${tag} ${extra.BLEEPLOOP_TEST_CHAIN ? '(chain)' : '(legacy, no chain flag)'}${extra.BLEEPLOOP_TEST_GAIN_FAULT ? ` fault ${extra.BLEEPLOOP_TEST_GAIN_FAULT}` : ''}`);
+  console.log(`\n── Launch ${tag} ${extra.BLEEPLOOP_TEST_CHAIN === '0' ? '(legacy, BLEEPLOOP_TEST_CHAIN=0)' : '(chain)'}${extra.BLEEPLOOP_TEST_GAIN_FAULT ? ` fault ${extra.BLEEPLOOP_TEST_GAIN_FAULT}` : ''}`);
   const before = checks.length;
   const files = { display: join(dir, `display-${n}`), pid: join(dir, `pid-${n}`), status: join(dir, `status-${n}`) };
   const exited = Promise.withResolvers();
   // `storage`: every `lf.*` key as the launch's first page found it, before the head script seeded or set anything.
   const run = (current = { n, steps, index: 0, pending: null, failed: null, ended: false, storage: null });
-  inject.chain = !!extra.BLEEPLOOP_TEST_CHAIN;
+  inject.chain = extra.BLEEPLOOP_TEST_CHAIN !== '0';
   // The shell records the display, then runs the app (pw-jack execs it: the PID it prints is the app's
   // own) and records the app's own exit status, so an abort in the app is told apart from the wrapper's.
   const child = start('dbus-run-session', ['--', 'xvfb-run', '-a', '-n', String(150 + displays++), '-s', '-screen 0 1600x1000x24 -nolisten tcp',
@@ -440,16 +440,17 @@ async function main() {
     execFileSync('pw-cli', ['create-node', 'adapter', props], { env, timeout: 5000 });
   }
   const chain = { BLEEPLOOP_TEST_CHAIN: '1' };
+  const legacy = { BLEEPLOOP_TEST_CHAIN: '0' };
 
   /** The profile's setup keys as launch 0's own snapshot holds them, with the seed L1's first page adds. */
   let keysL0 = null;
 
-  // 0. A real legacy profile: the same binary without the chain flag, G in slot A through its picker. The chain
+  // 0. A real legacy profile: the same binary with the chain switched off (`legacy`), G in slot A through its picker. The chain
   // launches after it run on this profile as it is: nothing is copied or injected but the probe's own ECHO send.
   if (control === '--no-legacy') console.log('Negative control: no launch 0 and no seed; the chain starts on an empty profile');
   else {
     let legacyKeys = null;
-    await launch(0, { extra: {}, steps: [
+    await launch(0, { extra: legacy, steps: [
       { do: 'legacy', gain: G_GAIN, level: LEGACY_LEVEL, after: (r) => { legacyKeys = r.storage; } },
       exit,
     ] });
@@ -534,8 +535,8 @@ async function main() {
   }
   if (LAST === 1) return;
 
-  // T1 and T2: the toggle pair, before launch 4's removals retire anything into a slot file. The legacy launch (no
-  // chain flag) plays its own setup: G from `lf.rigRecall` at GAIN 1.5 (its slot file) and level 0.8, heard, and
+  // T1 and T2: the toggle pair, before launch 4's removals retire anything into a slot file. The legacy launch (the
+  // chain switched off) plays its own setup: G from `lf.rigRecall` at GAIN 1.5 (its slot file) and level 0.8, heard, and
   // leaves the record and the unit files alone. The chain launch after it finds the record `present` and restores
   // launch 1's chain as it was; neither carries the other's edits (unit-contract §6), and the chain changes no key.
   const sameKeys = (name, now, want) => record(name, now !== null && json(now) === json(want),
@@ -550,7 +551,7 @@ async function main() {
   const diskBefore = await diskSide();
   /** The profile's setup keys as the legacy launch left them: its own snapshot at its last step. */
   let keysT1 = null;
-  await launch('T1', { extra: {}, declared: ['L1 every legacy lf.* key is as launch 0 left it', ...T1], steps: [
+  await launch('T1', { extra: legacy, declared: ['L1 every legacy lf.* key is as launch 0 left it', ...T1], steps: [
     { do: 'legacyCheck', level: LEGACY_LEVEL, after: (r) => {
       sameKeys('L1 every legacy lf.* key is as launch 0 left it', setupKeys(current.storage), keysL0);
       record(T1[0], r.plugin?.format === 'clap' && r.plugin.id === 'dev.bleeploop.test-gain' && r.tone === 'restored' && r.gain === G_GAIN &&

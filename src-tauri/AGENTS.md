@@ -1,18 +1,20 @@
-# src-tauri/: native host briefing (Windows / Rust)
+# src-tauri/: native host briefing (Windows + Linux / Rust)
 
 Everything Rust/native lives here: the native audio engine (`crates/lf-engine`) and its device side
-(`src/engine_io`), the CLAP/VST3/VST2 plugin host, the ASIO tier, plugin editor windows. The root
+(`src/engine_io`; on Linux the JACK host, `src/linux_audio`), the CLAP/VST3/VST2 plugin host, the ASIO tier, plugin editor windows. The root
 `AGENTS.md` routes here: read this before any work in this subtree (`CLAUDE.md` beside it is a
 one-line adapter). It holds the router-level gotchas and operational bits; the engine's rules live in
 its two briefings (the crate doc of `crates/lf-engine/src/lib.rs`, the module doc of
 `src/engine_io/mod.rs`). Which gate a change runs: root `AGENTS.md` (the `main` line);
 `pnpm rust:check` runs on Windows and from WSL. `tauri dev`, the `native:*` probes and `native:kill`
-are in `docs/VERIFY.md` § Native / Tauri verification. Only the by-ear gates need a person at the PC. Both `cargo check --features asio` and no-asio must stay green
-(CI runs the no-asio half).
+are in `docs/VERIFY.md` § Native / Tauri verification. Only the by-ear gates need a person at the PC. Both `cargo check --features asio` and no-asio, and the Linux build,
+must stay green (CI runs all but the asio half).
 
 ## Thread & ownership map
 
-Who runs where and what each thread owns. The rules are in bold below the table.
+Who runs where and what each thread owns. The rules are in bold below the table. The map is the
+Windows host's: on Linux the JACK host (`src/linux_audio/`) owns the device and its callback, the scan
+child leads a process group its guard kills (no Job Object), and no ASIO, Share output or MIDI port opens.
 
 | Thread | Owns | Talks to others through |
 |---|---|---|
@@ -25,8 +27,8 @@ Who runs where and what each thread owns. The rules are in bold below the table.
 | **Plugin owner, per slot** (`lf-clap-engine-{slot}` / `lf-vst3-engine-{slot}` / `lf-vst2-engine-{slot}`, `host/engine_slot.rs`) | The `!Send` plugin instance (clack main thread / VST3 component + controller / VST2 effect, with its `effStartProcess` and `effStopProcess`), its editor host window and its pump (Win32; X11 on Linux), its tone saves, restarts and re-activation after an eviction, the ordered teardown | `OwnerRequest`s (polled every 20 ms, `OWNER_POLL`); the unit enters and leaves the engine through its `SlotHost`; params through the slot's event ring; the unit's fault bits, reported once per load |
 | **Chain host** (`Chains`, `engine_io/chain_cmds.rs`; no thread of its own: the `chain_*` commands run it on `spawn_blocking`) | The registry of chain unit owners by id; one order mutex per slot (one structural call at a time per slot, held until its op is applied or held, never across a take); the editor affinity per plugin file; the parked tone tokens; departing owners (`gone`) until they are joined. A run holds legacy plugin slots or chains, never both (`EngineHost::unit` in `unit_host.rs`, `plugins.rs` `reserve`) | The page's `frontendEpoch`, checked at every call's entry; the unit table and the chain model through `EngineHost` (`unit`, `remove_unit`, `wait_op`: `unit_host.rs`, `chain.rs`); each owner's handle |
 | **Built-in unit owner, per unit** (`lf-builtin-unit-{id}`, `engine_io/chain_cmds.rs` `serve_builtin`) | The built-in's box while it is out of the engine: its first submit, a resubmit after a withdrawal or an eviction (for an engine at another rate, a box built again from its applied params), its release. The boxes come from `engine_io/builtins.rs` (`lf_engine::units` at the engine's rate), built on the command thread and here, never on the callback | Its `UnitHost` (`engine_io/unit_host.rs`: its install token, its mailbox of returned boxes, its ops settled from the slot's `Event::Seat`s), polled every 20 ms (`BUILTIN_POLL`), woken to stop |
-| **Plugin unit owner, per unit** (`lf-clap-unit-{id}` / `lf-vst3-unit-{id}` / `lf-vst2-unit-{id}`, `host/unit_owner.rs` `serve_unit`) | For one chain unit, what a slot's plugin owner owns: the `!Send` instance, its editor host window and Win32 pump, its tone, re-activation after a withdrawal or an eviction, the ordered teardown | `UnitOwner`'s requests (polled every 20 ms, `OWNER_POLL`); params through the unit's event ring; the unit in and out of the engine through its `UnitHost`; window events out as `chain:editor-closed`, `chain:param-changed`, `chain:params-changed`, each carrying `unit` |
-| **Rig** (`lf-rig`, `engine_io/rig/`; one per process, started by the first `rig_open` or `rig_import`, so none in a release build before chains reach players) | Chain mode's rig record on disk: the lock on its file pair (`rig[.dev].lock`, held until close), the writer's 100 ms tick (each write `lf_rig::project` over a fresh copy of the slot gains and the chains, with the restore's plan), until the close stops it. Each tick is also the restore driver's turn (`rig/restore.rs`): the restore's inputs, then the copy fed to `lf_rig::Restore` and projected, then its actions (the record and crash-marker writes, its timers). It drives the app's `RestoreHost` (`rig/host.rs` `AppHost`: `EngineHost::seed`/`wait_taken`, `Chains::add_as_host` under the slot's order lock, `scan_paths`, forget under `id_guard`); `Rig::new` (no restore) only when the engine did not start. A scan or an add runs on its own thread (`lf-rig-call`, detached, never joined: it ends by the host's own bounds), one at a time, its answer taken at the next turn, so the marker's rewrites go on while a plugin's setup blocks | `rig_open` / `rig_import` / `rig_seen` on the blocking pool. A tick takes the settings' slot gains, then `Model::rig_view` under `state`, each released before the next, then `Rig.inner`, then `Rig.disk` (never the two together; `disk` across one write at most, but close's two: the record's last write, then the marker's); the import writes through `Store::import` under `disk`; `Rig::close`, from the shutdown's thread, right after it sets `closing` reads `Rig.calls` (the driver's call: the answer already in, the only one close feeds; each followed attempt's exit latch; an add or scan not yet started is cancelled), then takes `disk` (the record's status), then the copies as a tick does, then writes the marker the restore keeps at close (D7, SEAT-C); it never waits on the driver, a host call or an add in flight, but for one restore forget's two file deletes (a forget runs under `calls`, lock order `calls` → the host's id reservation → `state`), and once close began the driver calls the host no more and feeds the restore nothing (checked under `inner`) |
+| **Plugin unit owner, per unit** (`lf-clap-unit-{id}` / `lf-vst3-unit-{id}` / `lf-vst2-unit-{id}`, `host/unit_owner.rs` `serve_unit`) | For one chain unit, what a slot's plugin owner owns: the `!Send` instance, its editor host window and its pump (Win32; X11 on Linux), its tone, re-activation after a withdrawal or an eviction, the ordered teardown | `UnitOwner`'s requests (polled every 20 ms, `OWNER_POLL`); params through the unit's event ring; the unit in and out of the engine through its `UnitHost`; window events out as `chain:editor-closed`, `chain:param-changed`, `chain:params-changed`, each carrying `unit` |
+| **Rig** (`lf-rig`, `engine_io/rig/`; one per process, started by the first `rig_open` or `rig_import`, so none in a Windows release build, nor in a Linux one under `BLEEPLOOP_TEST_CHAIN=0`) | Chain mode's rig record on disk: the lock on its file pair (`rig[.dev].lock`, held until close), the writer's 100 ms tick (each write `lf_rig::project` over a fresh copy of the slot gains and the chains, with the restore's plan), until the close stops it. Each tick is also the restore driver's turn (`rig/restore.rs`): the restore's inputs, then the copy fed to `lf_rig::Restore` and projected, then its actions (the record and crash-marker writes, its timers). It drives the app's `RestoreHost` (`rig/host.rs` `AppHost`: `EngineHost::seed`/`wait_taken`, `Chains::add_as_host` under the slot's order lock, `scan_paths`, forget under `id_guard`); `Rig::new` (no restore) only when the engine did not start. A scan or an add runs on its own thread (`lf-rig-call`, detached, never joined: it ends by the host's own bounds), one at a time, its answer taken at the next turn, so the marker's rewrites go on while a plugin's setup blocks | `rig_open` / `rig_import` / `rig_seen` on the blocking pool. A tick takes the settings' slot gains, then `Model::rig_view` under `state`, each released before the next, then `Rig.inner`, then `Rig.disk` (never the two together; `disk` across one write at most, but close's two: the record's last write, then the marker's); the import writes through `Store::import` under `disk`; `Rig::close`, from the shutdown's thread, right after it sets `closing` reads `Rig.calls` (the driver's call: the answer already in, the only one close feeds; each followed attempt's exit latch; an add or scan not yet started is cancelled), then takes `disk` (the record's status), then the copies as a tick does, then writes the marker the restore keeps at close (D7, SEAT-C); it never waits on the driver, a host call or an add in flight, but for one restore forget's two file deletes (a forget runs under `calls`, lock order `calls` → the host's id reservation → `state`), and once close began the driver calls the host no more and feeds the restore nothing (checked under `inner`) |
 | **Shutdown** (`lf-engine-shutdown`, on exit, and before the updater's installer: `update.rs`) | First closes the rig (`Rig::close`: after a feed pass, the engine's next offer of what it owes the event ring (two new block-clock stamps of a running device, or the idle engine's publish) and another pass, it writes the chains and levels as they stand, then nothing. The offer's wait is bounded at 500 ms, its reads of `run` and of the clock's stamp included; each pass's wait at 250 ms after its first read of the pass count, which takes `settings` before it can check its deadline, so a holder of `settings` (a drain, a sender, a new engine's handoff) is waited out unbounded; a second shutdown's close waits for the first's; a restore's `lf-rig-call` thread is not joined, and no restore add, scan or forget starts after close), then marks the host closing (a held chain op stops waiting), drops native MIDI (its ports close, its holds are released), stops the feed, saves every legacy slot's tone, unloads the legacy plugins and removes every chain unit while the device plays (`Chains::unload_all`, one 2 s deadline; each plugin unit this removal ends keeps its own `unit-<id>.tone` (or its pin, `unit-<id>.pin`) for the next launch's restore under its id, the slot's file untouched (a load that never applied a seat undoes its writes instead, putting back what its redeem replaced), while one already leaving by the player's removal or a source replacement retires: `EngineHost::remove_unit_at_shutdown`), closes the device, then stops and joins every chain unit owner left (`Chains::join_all`; one whose add ends after that is stopped and joined on its own thread, `lf-chain-late-drop`, within 2 s) | The 8 s bound (`SHUTDOWN_WAIT`) is the caller's: it waits that long for this thread, and a stuck plugin is left to process exit |
 | **ASIO probe** (`lf-asio-probe`, `asio_startup.rs`) | One driver-resolving probe at a time, requested by the frontend after the UI is up (a retry after a failure and a driver switch probe again) | Its status report |
 | **Scan children** (`app.exe --scan-one <path>`) | One process per bundle in a kill-on-close Job Object, 20 s timeout; two reader threads per child drain stdout/stderr with caps | Descriptor JSON |
@@ -97,20 +99,21 @@ Who runs where and what each thread owns. The rules are in bold below the table.
   confirms the SDK directory before its asio step. cpal stays pinned at `=0.18.1` (why: the
   engine_io briefing).
 - **PROD-EXE recipe:** raw `cargo build --release` = a DEV-mode binary (wants devUrl). The real exe
-  = `pnpm build:app`; launch DIRECTLY (`Start-Process app.exe`), never via stdout-redirect.
+  = `pnpm build:app`; launch DIRECTLY (`Start-Process app.exe`), never via stdout-redirect. Linux's
+  release build is the AppImage (`scripts/linux-appimage.sh`).
 - **Release IPC surface:** `capabilities/default.json` grants only event listen/unlisten. `diag` is
   registered only under `debug_assertions`; keep the handler cfg and frontend `import.meta.env.DEV`
   surface in lockstep. Help's `app_log_dir` / `app_open_log_dir` (`lib.rs`) and the updater's
   `app_update_check` / `app_update_download` / `app_update_install` (`update.rs`; the release channel
   is `plugins.updater` in `tauri.conf.json`) ship in release and take nothing from the WebView; so do tone recall's
   `plugin_tone_take` / `plugin_tone_import` (raw bytes both ways) and `plugin_tone_forget`.
-  The `chain_*` commands stay off for players until chains reach them: on Windows they are registered in DEV
-  only (`engine_io/chain_cmds.rs`, behind the DEV flag `lf.chainNative`); on Linux in every build, the same
-  commands over the Linux `Core`
+  On Windows the `chain_*` commands stay off for players until chains reach them: registered in DEV
+  only (`engine_io/chain_cmds.rs`, behind the DEV flag `lf.chainNative`). On Linux they are the slot host of
+  every build, the same commands over the Linux `Core`
   (`linux_audio/chain_mode.rs`: every built-in and CLAP/VST3 plugins, effects and instruments; the shared
-  rig record with a JACK restore host that holds what it cannot seat, a VST2, `linux_audio/rig_host.rs`) behind
-  `BLEEPLOOP_TEST_CHAIN=1`, read in every Linux build (a release without it runs the legacy host and writes
-  no record). Windows DEV and every Linux build register
+  rig record with a JACK restore host that holds what it cannot seat, a VST2, `linux_audio/rig_host.rs`);
+  `BLEEPLOOP_TEST_CHAIN=0`, read in every Linux build, turns them off for the legacy one-plugin host, which
+  writes no record. Windows DEV and every Linux build register
   the rig record's `rig_open`, `rig_import` (the page's upgrade text and its `frontendEpoch`) and `rig_seen`
   (a notice id) in `engine_io/rig/`, and emits `rig:notice` (a restore notice, to every page); Windows DEV also registers
   native MIDI's `midi_subscribe_chain` (`engine_io/midi_mode.rs`): `midi_subscribe`'s arguments, for a
@@ -143,8 +146,8 @@ Who runs where and what each thread owns. The rules are in bold below the table.
   (`drain_after_editor_teardown`). A plugin's own waits stretch the same way; the measured numbers sit
   with the native baselines in `docs/VERIFY.md`.
 - **Release logging:** `tauri-plugin-log` registers UNCONDITIONALLY → Stdout (the dev grep
-  convention) + a rotated file at `%LOCALAPPDATA%\com.bleeploop.app\logs\bleeploop.log` (2 MB,
-  KeepAll). The Rust panic hook chains the default hook and logs location+payload, except on an
+  convention) + a rotated file at `%LOCALAPPDATA%\com.bleeploop.app\logs\bleeploop.log` (Linux:
+  `~/.local/share/com.bleeploop.app/logs/`; 2 MB, KeepAll). The Rust panic hook chains the default hook and logs location+payload, except on an
   audio callback's thread, where it does neither and the callback's panic counter reports it.
 - **The CSP (`tauri.conf.json` `security.csp`) applies to BUILT apps only.** `tauri dev` serves from
   vite and is not covered, so a new asset origin, a CDN font or an `eval` breaks in release alone.
@@ -165,7 +168,7 @@ names without loading it: a 64-bit DLL that names `VSTPluginMain` or `main` gets
 one is reported as unsupported with no child, any other DLL is ignored, and one it cannot read goes to
 the child), for crash + hang isolation (**20s per-child timeout**: a heavy/licensed VST3 like Neural DSP can hang
 on load in the headless child), but only for bundles whose binary size/mtime changed since the
-cache (plugin-scan.json beside the release log dir under %LOCALAPPDATA%) last saw them (an unchanged cached bundle spawns
+cache (plugin-scan.json beside the release log dir) last saw them (an unchanged cached bundle spawns
 nothing; a remembered failure is retried when its binary changes or by the picker's rescan button = `plugin_scan`
 `force`), and for every VST3 factory that declares `kClassesDiscardable`, which is never cached and
 gets a child on every scan. Delete that file to force a cold scan from outside the app. Pipe retention is capped at 1 MiB
@@ -181,7 +184,8 @@ A dev start that names a build path from an old checkout location (a moved or re
 
 All in `src-tauri/src/host/`. The known-fragile area: read this whole section before any plugin or
 plugin-GUI work.
-- **The Linux plugin host supports CLAP and VST3, one plugin per slot.** Its slots and their
+- **The Linux plugin host supports CLAP and VST3, a chain per slot** (`linux_audio/chain_mode.rs`); under
+  `BLEEPLOOP_TEST_CHAIN=0` one plugin per slot, whose slots and their
   engine handshake are `src/linux_audio/plugins.rs`; the shared owners reach it as `crate::engine_io::SlotHost`
   through a seam in `lib.rs`. A `#[cfg(windows)]` edit here must keep the Linux build green (`cargo check`
   on Linux; the Windows half cross-checks from Linux too: `docs/VERIFY.md` § Linux plugin hosting).
@@ -201,10 +205,12 @@ plugin-GUI work.
   plugin → always enumerate via `listParams`, never invent an id (`plugin_set_param` refuses an id the
   plugin never listed).
 - Test plugin **Surge XT** (`winget install SurgeSynth.SurgeXT` → `…\CLAP\Surge Synth Team\`, + Surge XT
-  Effects); scan walks `%COMMONPROGRAMFILES%\CLAP`, `%LOCALAPPDATA%\Programs\Common\CLAP`, `CLAP_PATH`,
+  Effects); on Windows, scan walks `%COMMONPROGRAMFILES%\CLAP`, `%LOCALAPPDATA%\Programs\Common\CLAP`, `CLAP_PATH`,
   the same three for VST3, then VST2's (`%ProgramFiles%\VSTPlugins`, `%ProgramFiles%\Steinberg\VSTPlugins`,
   `%COMMONPROGRAMFILES%\VST2`, `%COMMONPROGRAMFILES%\Steinberg\VST2`, the registry's `VSTPluginsPath`,
-  `VST_PATH`), then the folders the player added in Audio Settings (`src/host/folders.rs`). A
+  `VST_PATH`), then the folders the player added in Audio Settings (`src/host/folders.rs`); on Linux
+  `~/.clap`, `/usr/lib/clap`, `/usr/local/lib/clap`, `CLAP_PATH` (`:`-separated), the same for VST3, no
+  VST2 (`host/scan.rs` `builtin_roots`), then the player's folders. A
   built-in root yields its own format, a player's folder every format. A 32-bit VST2 and a VST2 shell
   (several plugins in one file) are listed as unsupported, with why, and never hosted (a load
   refuses a shell too, by its category); a bundle whose scan failed is listed beside them with a
@@ -263,6 +269,7 @@ plugin-GUI work.
   null until it gets the in-process `AudioProcessor` pointer over a connection-point `notify(IMessage)` (host
   `LfMessage`/`LfAttributeList` + `IConnectionPoint` cross-connect).
 - Scanner handles BOTH VST3 forms: single-file `.vst3` AND folder bundle `Contents/x86_64-win/<inner>.vst3`
+  (Linux: `Contents/x86_64-linux/<inner>.so`)
   (the walk yields the outer path and never enters a bundle);
   descriptor `id` = the class TUID hex. `host/vst3.rs` stays a child mod OF `host/clap.rs` (`#[path]` decl, so
   `vst3::Steinberg` imports don't collide with clack and `super::` keeps meaning); the engine units and

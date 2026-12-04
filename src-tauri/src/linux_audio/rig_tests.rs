@@ -338,7 +338,7 @@ impl Gate {
     }
 }
 
-/// One process's rig over the JACK chain host: its core (test chain profile), chain host, tone store,
+/// One process's rig over the JACK chain host: its core (the chain profile), chain host, tone store,
 /// restore host and rig on `folder`, as `chain_mode::EngineApp::setup` wires them.
 pub(super) struct Launch {
     pub(super) rig: Arc<Rig>,

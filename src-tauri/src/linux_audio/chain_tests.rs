@@ -43,7 +43,7 @@ const ECHO_LEVEL: UnitParam = UnitParam::Send(InputSendParam::EchoLevel);
 /// two, so these tests run one after another.
 static ONE_RIG: Mutex<()> = Mutex::new(());
 
-/// One install of the chain host per test: its own core in the test chain profile, its own `Chains`.
+/// One install of the chain host per test: its own core in the chain profile, its own `Chains`.
 struct Rig {
     _one: MutexGuard<'static, ()>,
     host: EngineHost,
@@ -2694,8 +2694,8 @@ fn a_synth_whose_id_is_reused_takes_the_next_pick() {
     rig.shutdown();
 }
 
-/// The chain's page in every build, a release one too (the switch is `BLEEPLOOP_TEST_CHAIN=1` in any
-/// Linux build): a bypass set and a synth pick, each read from the page's JSON as `input_send` reads it,
+/// The chain's page in every build, a release one too (the chain runs in any Linux build unless
+/// `BLEEPLOOP_TEST_CHAIN=0`): a bypass set and a synth pick, each read from the page's JSON as `input_send` reads it,
 /// are taken and reach the seated SYNTH.
 #[test]
 fn a_chain_page_bypass_and_synth_pick_from_json_are_taken_in_every_build() {

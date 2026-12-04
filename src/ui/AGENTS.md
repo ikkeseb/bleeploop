@@ -90,9 +90,9 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   the feed's `Toggled`, never their own flip (`state/engine-store.ts` `toggleSetting`); GO LIVE's press
   sends the engine's toggle too, and what means a value (an unload's live-off, a reload's resume, an
   effect pick's auto-start) `SetSlotLive`; the cap shows the feed's `live` (`state/native-io.ts`).
-- **The chain seam:** DEV opts in with `__lfChainFake` in the browser, `lf.chainNative` (localStorage,
-  read once per page: `src/platform/host.tauri.ts`) on Windows or `BLEEPLOOP_TEST_CHAIN=1` on JACK;
-  release never does.
+- **The chain seam:** DEV opts in with `__lfChainFake` in the browser and `lf.chainNative` (localStorage,
+  read once per page: `src/platform/host.tauri.ts`) on Windows; a Windows release never does. JACK runs
+  it in any Linux build unless `BLEEPLOOP_TEST_CHAIN=0`.
   When `platform.chain.available`, each slot draws the feed's `chains` (`units/ChainLine.tsx`,
   `state/chain.ts`): one plate anatomy, the `+`, moves by menu and drag, the OTT's, the ECHO's, the REVERB's and the RING MOD's faces (one
   frame, `units/UnitFace.tsx`: home just under the plate, nothing drawn between them, moved and scaled by
@@ -125,7 +125,7 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
 ## Open threads (non-gate)
 
 - **Chain mode's activation.** Without its platform's opt-in, `tauriChainHost` rejects chain calls before IPC:
-  Windows' is DEV only (`lf.chainNative`); JACK's is native's marker in any build (`BLEEPLOOP_TEST_CHAIN=1`), which
+  Windows' is DEV only (`lf.chainNative`); JACK's is native's marker in any build (absent only under `BLEEPLOOP_TEST_CHAIN=0`), which
   also gives the chain the plugin library (`PluginHost.library`: Plugins page, Rescan, `+`) without a legacy slot host.
   The JACK switch enables every built-in and CLAP/VST3 plugins of any role (not VST2). Both hosts support contract §6's durable migration
   (the record, its restore and its crash marker native, `engine_io/rig/` with its rules in
@@ -140,7 +140,7 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   legacy `Builtin` target or `SetInstrumentGain`; a synth choice on a slot a seated SYNTH heads is a pick on
   it through the note router (§4, `state/chain.ts` `pickSynth`), and a source applied at a chain's head takes
   the keys, a restored one only while nothing is chosen and the keys slot plays no source (§4,
-  `keysFollowSources`). Next check: a native restore on the PC
+  `keysFollowSources`). Next check: a native restore on Windows
   (`tauri dev` with `lf.chainNative`, a v0.8.9 profile: the upgrade, a restart bringing each unit back
   under its id with its tone, a learned IN FX pedal on `Toggle.Units`).
 

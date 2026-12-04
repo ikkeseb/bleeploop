@@ -36,7 +36,7 @@ mod share_probe;
 #[cfg(windows)]
 #[cfg_attr(debug_assertions, allow(dead_code))]
 mod single_instance;
-#[cfg(all(target_os = "linux", not(debug_assertions)))]
+#[cfg(target_os = "linux")]
 mod single_instance_linux;
 // The app updater's check and install (`update.rs`).
 mod update;
@@ -304,15 +304,17 @@ pub fn run() {
     }
 
     let context = tauri::generate_context!();
-    // One running app (`single_instance.rs`). Before the builder, so a refused launch starts nothing;
-    // after the dispatches above, so the scan and probe children keep running beside the app. Release
-    // only, so `tauri dev` still runs beside an installed app. The identifier names the lock, so the
-    // release-smoke exe does not meet the owner's.
+    // One running app per profile (`single_instance.rs`, `single_instance_linux.rs`). Before the builder,
+    // so a refused launch starts nothing; after the dispatches above, so the scan and probe children keep
+    // running beside the app. The identifier names the lock, so the release-smoke exe does not meet the
+    // owner's. Windows locks release builds only, so `tauri dev` runs beside an installed app there. On
+    // Linux debug and release share the profile's tones folder and plugin scan cache (`tauri dev` only
+    // changes the WebView origin), so both claim its lock: a debug launch beside the AppImage refuses.
     #[cfg(all(windows, not(debug_assertions)))]
     if let single_instance::Claim::Exit = single_instance::first_launch(&context.config().identifier) {
         std::process::exit(0);
     }
-    #[cfg(all(target_os = "linux", not(debug_assertions)))]
+    #[cfg(target_os = "linux")]
     let _instance_lock = match single_instance_linux::try_claim(&context.config().identifier) {
         Ok(Some(lock)) => lock,
         Ok(None) => {
@@ -327,12 +329,21 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "linux")]
     let builder = builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_JACK__', {value:true});");
-    // The page's chain marker, in every Linux build while the chain's switch is on (`test_chain_enabled`).
+    // The page's updater marker: a release running from its AppImage, the one Linux build an update can
+    // replace (`update::appimage`; the page's half: `src/platform/host.tauri.ts`).
+    #[cfg(target_os = "linux")]
+    let builder = if update::appimage(&tauri::Env::default()).is_some() {
+        builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_APPIMAGE__', {value:true});")
+    } else {
+        builder
+    };
+    // The page's chain marker, in every Linux build unless the chain's switch turns it off (`chain_enabled`:
+    // `BLEEPLOOP_TEST_CHAIN=0`, the legacy one-plugin seats).
     // The chain shares the ordinary profile (the identifier selects native app data, WebKit storage and the
     // autosave): its first launch upgrades the legacy setup in place, and the legacy keys stay (unit-contract §6).
     // The release AppImage's chain and that upgrade are driven by `verify/linux-app/appimage-chain.mjs`.
     #[cfg(target_os = "linux")]
-    let builder = if linux_audio::test_chain_enabled() {
+    let builder = if linux_audio::chain_enabled() {
         builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_TEST_CHAIN__', {value:true});")
     } else {
         builder
@@ -477,7 +488,7 @@ pub fn run() {
             #[cfg(windows)]
             engine_io::mode::engine_load_session,
             // The ChainHost: DEV only on Windows (lf.chainNative); on JACK every build registers them and
-            // they refuse unless BLEEPLOOP_TEST_CHAIN=1 (`engine_io` is the shim above, `linux_audio`'s
+            // they refuse only under BLEEPLOOP_TEST_CHAIN=0 (`engine_io` is the shim above, `linux_audio`'s
             // chain host).
             #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_add,
@@ -502,7 +513,7 @@ pub fn run() {
             #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_tone_forget,
             // Chain mode's rig record (`engine_io/rig`): the page's handover, registered in lockstep with
-            // the `chain_*` commands until chains reach players (on JACK, the test chain profile's).
+            // the `chain_*` commands (Windows: until chains reach its players; JACK: the chain profile's).
             #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::rig::rig_open,
             #[cfg(any(debug_assertions, target_os = "linux"))]

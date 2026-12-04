@@ -5,9 +5,9 @@ VERIFY = how to prove it · `STATUS.md` = what is open. `CLAUDE.md` is a one-lin
 this file. The maintainer's own sessions also read the local, untracked `maintainer/AGENTS.md` when
 it exists.
 
-**BleepLoop** is a Windows desktop instrument: an instrument host (two CLAP/VST3/VST2 slots + six
-built-in synths) over an RC-505 MK II–style 5-track looper, all in one native audio engine, shipped
-as a Tauri v2 app (Rust + WebView2).
+**BleepLoop** is a desktop instrument for Windows and Linux: an instrument host (two CLAP/VST3 slots,
+VST2 on Windows, + six built-in synths) over an RC-505 MK II–style 5-track looper, all in one native
+audio engine, shipped as a Tauri v2 app (Rust + WebView2 on Windows, WebKitGTK on Linux).
 
 ## Read before you work: area briefings
 
@@ -28,7 +28,7 @@ Harness auto-load of nested files is not reliable: open the briefing yourself.
 
 - ⚠ **A by-ear "this is off" outranks every green check in this repo.** Re-scope the work instead
   of defending the gates. The headless proofs settle neither the looper↔click question nor
-  guitar-through-ASIO-into-a-loop.
+  guitar-through-ASIO-or-JACK-into-a-loop.
 - **`STATUS.md` holds what the owner's ear still owes:** at most five checks for the next jam (the
   docs guard counts), one line per built feature no jam has heard yet, and the decisions that block
   work. A not-heard line lives two weeks from when its feature was built or last changed; after that,
@@ -54,14 +54,14 @@ Harness auto-load of nested files is not reliable: open the briefing yourself.
   the guitar; native monitor) → play/loop/dub at low latency.** The guitar stays first-class, and by-ear
   sessions happen on it; a bass, a synth or a keyboard through a line input takes the same path. The
   looper is the instrument. MIDI controller → synth/plugin is the second path, for the other layers; its
-  MIDI input is native; PC-keyboard→MIDI is its fallback. The on-screen keyboard stays available, but it
+  MIDI input is native (Windows only); PC-keyboard→MIDI is its fallback. The on-screen keyboard stays available, but it
   is not the first-screen hero. The promise heads `README.md`; what is not built on purpose:
   `docs/backlog-taste.md` § Parked ideas.
 - **One native audio engine; there is no Web Audio path.** Audio behaviour is built in lf-engine and
   MIDI input in native MIDI; the WebView is UI, settings and session files.
 - **The browser tier is a VERIFICATION RIG, not a product:** the browser build is silent, its UI
-  driven by a scriptable engine fake. BleepLoop ships as a standalone Windows app with native drivers
-  and native monitoring.
+  driven by a scriptable engine fake. BleepLoop ships as a standalone desktop app (a Windows
+  installer, a Linux AppImage) with native drivers and native monitoring.
 - **Measure latency changes on the path they change,** with signal/timestamp probes before and
   after. Replacing native monitoring or changing its buffering targets requires the L1+L2
   measurements in `docs/ARCHITECTURE.md` § Decided: one native audio engine.
@@ -73,8 +73,8 @@ Harness auto-load of nested files is not reliable: open the briefing yourself.
 - **`main` is the live dev line;** while agents work with the owner away, they integrate on `dev`
   (CI runs there too), and the owner's word fast-forwards `main` to it. Commit and push
   whenever the gates are green. A writer runs what its change reaches: `pnpm typecheck`,
-  `pnpm lint`, the one guard `node verify/guards/<name>.mjs`, `pnpm test:engine`. Once on the integrated tree, never per writer: `pnpm rust:check` (cargo check
-  asio/no-asio + tests) when the change reaches the native build or its tests (`src-tauri/`,
+  `pnpm lint`, the one guard `node verify/guards/<name>.mjs`, `pnpm test:engine`. Once on the integrated tree, never per writer: `pnpm rust:check` (Windows: cargo check
+  asio/no-asio + tests; CI's `linux-audio-probe` tests the Linux build) when the change reaches the native build or its tests (`src-tauri/`,
   `verify/fixtures/`, Cargo config or dependencies); `pnpm build` when the frontend changed.
   The pre-push hook runs `pnpm check:push` (typecheck and lint, seconds); CI runs the rest on every push
   (the guards, the probes, the native checks). A red CI on `dev` is fixed forward by the next push; `main`
@@ -95,9 +95,10 @@ Harness auto-load of nested files is not reliable: open the briefing yourself.
 ## Commands: what `package.json` does not say
 
 - `pnpm dev` serves the frontend only, silent, on http://localhost:1420 (strictPort; NOT 5173).
-  `pnpm dev:asio` is the by-ear dev command; `pnpm dev:wasapi` iterates faster without the ASIO SDK,
+  On Windows `pnpm dev:asio` is the by-ear dev command; `pnpm dev:wasapi` iterates faster without the ASIO SDK,
   at higher latency; `pnpm build:app` makes the prod-realistic standalone exe. `app.exe --disable-asio`
-  (dev: `pnpm dev:asio -- -- --disable-asio`) starts without touching any ASIO driver.
+  (dev: `pnpm dev:asio -- -- --disable-asio`) starts without touching any ASIO driver. On Linux
+  `pnpm exec tauri dev` runs the app on JACK and `scripts/linux-appimage.sh` builds the AppImage.
 - ASIO is a cargo opt-in feature (owner: `src-tauri/AGENTS.md`); a plain `cargo build` must work
   without the SDK.
 - `pnpm dlx knip` finds unused files/exports/deps; an export kept only for a browser probe carries
@@ -111,7 +112,8 @@ Harness auto-load of nested files is not reliable: open the briefing yourself.
 
 `docs/ARCHITECTURE.md` owns the design: one native engine, the wire and its feed, the platform
 boundary, native MIDI, session files and the stack. The briefings: the engine,
-`src-tauri/crates/lf-engine/src/lib.rs`; its device side, `src-tauri/src/engine_io/mod.rs`; native
+`src-tauri/crates/lf-engine/src/lib.rs`; its device side, `src-tauri/src/engine_io/mod.rs` (Linux's JACK host:
+`src-tauri/src/linux_audio/mod.rs`); native
 MIDI, `src-tauri/src/engine_io/midi/mod.rs`; the UI, `src/ui/AGENTS.md`. **Keep every frontend
 `console.error` site:** with uncaught errors they feed the release log (`src/platform/logging.ts`).
 

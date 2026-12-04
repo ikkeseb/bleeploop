@@ -120,7 +120,7 @@ impl Input {
                 InputItem::Engine(WireCommand(c))
                     if c.unit().is_some() || c.kind_toggle().is_some() =>
                 {
-                    // The chain (opt-in): what the page sends a seated unit on Windows passes (a built-in's
+                    // The chain: what the page sends a seated unit on Windows passes (a built-in's
                     // params, a SYNTH's levels, bypass, the lamp, and each kind's IN FX row: one arm per kind).
                     if host.core.chain
                         && (matches!(

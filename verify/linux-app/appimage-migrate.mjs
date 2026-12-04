@@ -2,7 +2,7 @@
 // BASELINE is a legacy release AppImage (one built before the chain took the ordinary profile), APP the
 // candidate; both run as staged copies on one private profile, driven only through WebDriver at
 // `tauri://localhost` (no DEV hook, no localStorage written by the runner):
-//   M0  the baseline on a fresh profile, no chain switch: the release identity both binaries must show
+//   M0  the baseline on a fresh profile, BLEEPLOOP_TEST_CHAIN=0 (the baseline is legacy anyway): the release identity both binaries must show
 //       (`releaseIdentity`: About, Copy diagnostics' "(release build)") and the transport levels the sound
 //       checks assume (master 50 %, click 0);
 //   M1  the legacy setup built through the baseline's own UI: slot A's picker → LF Test Gain (CLAP), its own
@@ -12,7 +12,7 @@
 //       After the exit the runner reads back what the old UI stored: its localStorage on disk (the snapshot
 //       the candidate must keep) and the slot tone;
 //   M2  the baseline's clean exit: `tauri_localhost_0.localstorage` exists, no rig.json;
-//   U   the candidate's first launch with BLEEPLOOP_TEST_CHAIN=1 on that profile (`--commit` names its
+//   U   the candidate's first launch on that profile, as a player's (the chain is its default) (`--commit` names its
 //       commit): rig.json holds the upgrade (slot A [LF Test Gain, ECHO] at volume 0.8, the ECHO's values
 //       migrated; slot B [SYNTH Organ]), the gain's unit tone (or its pin) at 1.5, the plates (seated, by
 //       name) and slot A's fader show it, the pulse through the gain and ECHO is the exact prediction (0.1 ×
@@ -343,7 +343,7 @@ export async function migrate(api) {
   // ── LOCK: a second launch on the profile is refused ───────────────────────────────────────────────────
   await step('LOCK', 'a second launch', async () => {
     const first = api.current?.pid;
-    const child = api.leader('second-launch', app.path, [], { ...rig.env, BLEEPLOOP_TEST_CHAIN: '1' });
+    const child = api.leader('second-launch', app.path, [], rig.env);
     const session = api.sessions.at(-1);
     for (const end = Date.now() + 15000; Date.now() < end && child.exitCode === null && child.signalCode === null;) await sleep(100);
     const out = existsSync(join(api.run, 'second-launch.log')) ? readFileSync(join(api.run, 'second-launch.log'), 'utf8').trim() : '';

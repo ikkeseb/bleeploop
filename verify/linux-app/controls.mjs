@@ -3,6 +3,7 @@
 import { confirmNativeClose } from '../../src/platform';
 import { engineDevice, engineResets, onEngineEvent } from '../../src/ui/state/engine-store';
 import { clock, looper } from '../../src/ui/state/audio';
+import { SYNTHS } from '../../src/ui/state/instruments';
 
 const config = window.__linuxAppProbe;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -73,14 +74,33 @@ async function configure() {
   return { picks: values(), device: first };
 }
 
+/** Organ in slot A, as a player picks it: with the chain drawn (every Linux build unless
+ * `BLEEPLOOP_TEST_CHAIN=0`), from the `+` menu, which heads the chain with a SYNTH playing Organ (or picks Organ
+ * on the SYNTH already there); on the legacy seats, from the slot's source picker. */
+async function pickOrgan(lf) {
+  if (!lf.platform.chain.available) {
+    select('Source for slot A', 'organ');
+    await until('Organ selected', () => lf.slotIds()[0] === 'organ' && lf.activeSlot() === 0);
+    return;
+  }
+  const organ = SYNTHS.findIndex((s) => s.id === 'organ');
+  const add = document.querySelector('.slot--a .unit-add');
+  check(add && add.getClientRects().length, "Missing slot A's +");
+  add.click();
+  (await until('the Organ menu item', () => [...document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent.trim() === 'Organ'))).click();
+  await until('Organ heading slot A', () => {
+    const head = lf.chainRow()[0].units[0];
+    return head?.kind === 'synth' && head.state === 'seated' && head.params?.instrument === organ && lf.activeSlot() === 0;
+  });
+}
+
 async function take(device) {
   settings().click();
   const lf = window.__lf;
   check(lf.native === null && lf.platform.kind === 'tauri', 'Expected native engine');
   check(label('Master volume')?.getAttribute('aria-valuenow') === '2' && clock.clickVolume() === 0, 'Quiet startup settings missing');
   check(!looper.inputArmed() && lane() === 'empty', 'Take must start empty, with no live input');
-  select('Source for slot A', 'organ');
-  await until('Organ selected', () => lf.slotIds()[0] === 'organ' && lf.activeSlot() === 0);
+  await pickOrgan(lf);
   await toggle('On-screen keyboard', true);
   await until('the keyboard', () => document.querySelector('.kb__keys')?.getClientRects().length);
   await toggle('Metronome click', false);
