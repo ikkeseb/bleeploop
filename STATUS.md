@@ -73,7 +73,7 @@ answered and refill this list from § Not heard yet: at most five, and the docs 
 Built, and proven by machine where a probe reaches, but never played. A line leaves when a jam answers
 it, or when it ages out (`AGENTS.md` § Standing rules).
 
-Everything built before 2026-11-16 that no jam answered and no line below names is machine-verified,
+Everything built before 2026-11-21 that no jam answered and no line below names is machine-verified,
 never heard; git history holds the older lines.
 
 ### On the listening sheet
@@ -82,41 +82,17 @@ No rig, no guitar: `pnpm listen` writes `logs/listen/index.html` and the owner a
 clip is a synthetic plucked phrase through the real engine: it settles clicks, the grid and curves,
 never the owner's guitar, latency, a driver, a pedal or feel.
 
-- ECHO (an input-effect plate in slot A's row) on the input at its default: are its repeats on the tempo? `in-fx`
-- The input OTT (the fourth input-effect plate) on a plucked phrase played in and looped: off, then DEPTH 50 %,
-  then 100 %: is it denser without pumping or hiss lifted between the notes, and is 50 % the right
-  default? `input-ott`
+Nothing is listed for it now.
 
 ### With the app open, no guitar
 
 The owner at the 27" display with the installed release, or an agent's screenshots: what an eye
 settles.
 
-- A fresh install's first screen (nothing of the app's stored yet: slot A asks `Pick your amp-sim`
-  with its input pick on In 1 and LIVE, slot B folds to `Add a second sound`, the keyboard stays hidden
-  until a built-in synth is picked, lane 1 says `SPACE or your pedal records here` until the first
-  loop): does it say plug in, pick your sound, record? Only an empty profile shows it; an install
-  that stored anything opens as before. (machine: `verify/probes/legacy-storage.mjs`, the contact
-  sheet's scene 8)
-- Each lane's number and state word flush left in their column, the selected lane's `FROM A` on a
-  line under the word (it drops only on the tightest rung, a drawer's params open in a short stack):
-  does the column read from the chair, is `FROM A` where the eye looks, and does the selected lane's
-  third line read as part of the selection or as a jump? (machine: `live-meter`)
-- The scale window a value key shows while its value changes (CLICK, FIXED, FADE, AUTO REC) and an
-  input-effect plate's settings menu: does each read as its own key's or plate's?
-- A disabled control fades by tone, and a lane's lit key lifts a tone on hover and sinks when held, with
-  no grow or spring: do the disabled tools still read as present from the chair?
 - The stage view in the main screen's panel language (lane keys with LED bars, the tempo in a glass
   window like the command bar's, SCOPE's and STRATA's bays in one glass pane on the same card, STRATA's
   one bar ruler along its top, the selected bay a tone step with no lit edge): does it read as the same
   instrument as the main screen from where you stand?
-- The command bar's five mode keys, an LED on each engaged one, END STOP among them: do they read
-  from 1.5 m?
-- CLICK volume and AUTO REC's sensitivity as values on their keys (a drag or a scroll on the key): are they quick enough to set mid-jam?
-- The lane FX key's LED while any lane effect is on: does it read as FX, not as a state LED?
-- A session export: does the toast say where the zip went, and do a stem and the master open in a
-  DAW, the stem (format 3: two-channel 32-bit float since the stereo engine) as stereo? (machine: the
-  `import` guard, `export-refs`, and `release:smoke`'s export from a guitar take on the EVO 4)
 
 ### Only on the rig
 
@@ -138,11 +114,7 @@ anything else that needs the interface or a real plugin.
 - Linux chain, REVERB and OTT as units (the same app): added behind a synth or the guitar, their knobs turned, bypassed and toggled from the IN FX row, closed and reopened: do they sound as the one-plugin app's input REVERB and OTT do? (machine: `cargo test --lib linux_audio::` only; no private-JACK probe yet)
 - Linux chain across restarts (the same app): build a chain in slot A with a real effect or two, set their knobs and the faders, close, reopen: is every unit back in its place with its tone and level, and does a plugin missing at launch come back at its place once it is found again? (machine: `verify/linux-app/rig-restart.mjs`, sixteen launches and 99 checks on private JACK with the CLAP gain, VST3 square and test tone fixtures only)
 - Linux, a session with Windows plugin tones: the import says the tones must be set up again, and the loops are kept: does the message read? (machine: `session-tones`)
-- The input OTT (the fourth input-effect plate) on the amp-sim, heard while you play and recorded into the loop:
-  does the guitar feel as immediate with it on (no sample is added; its crossovers delay the lows about
-  4.6 ms at 100 Hz), and does the loop sound as it did live? Is DEPTH 50 %
-  the right start, and do TIME, UP and DOWN each do what their name says? Toggle it on a held note:
-  any thump or hollow moment? Between notes, is the amp-sim's hiss lifted?
+- The Linux AppImage on a real desktop (a Wayland compositor, pipewire-jack, the EVO 4): downloaded from the release, made executable and started, does it open, find JACK and the interface, open a plugin's own window (XWayland) where it should, and later offer the next release through the UPDATE pill? (machine: the release job's `appimage-smoke.sh` and `appimage-chain.mjs` on ubuntu-22.04 under Xvfb, and the CI build started on Arch under Xvfb; never under a real compositor or by ear)
 - A plugin with latency (not a zero-latency amp-sim) loaded or unloaded during a take now waits for the
   take's end: does the take stay on the click, and does the wait read as clear rather than broken?
   (machine: `lf-engine` `tests/chain.rs`)
@@ -153,31 +125,12 @@ anything else that needs the interface or a real plugin.
   VST2 fixtures; on the PC `native:swap`, `native:recall`, `native:engine-recovery`, `native:tone-recall`)
 - AUTO REC armed while you change a slot's plugin listens again from the change, a moment later: does
   AUTO still feel immediate, and is no take started by sound from before the change?
-- A slot's input on a pair (its input window's `In 1+2`, beside the single inputs): a stereo source on
-  two inputs, LIVE, then a take: is each side heard and looped on its own side, with no lag between
-  them, and does the slot meter read the louder side? (machine: `engine_io/tests.rs`'s pair tests on
-  the fake ASIO and WASAPI devices; no real interface has carried a pair yet)
-- LIVE pressed once mid-note (the 5 ms edges, D23): is the click gone?
 - HORIZON, a fifth stage look (V steps to it after EMBER), the first drawn in WebGL: the five loops as
   lanes of road rolling toward you, the input as the sun. Do the lane states read from where you stand,
   does a take read while it writes away down its lane (and the wave of light when it closes into the
   loop), does the now line sit with what you hear, and does the app stay tight on ASIO 128 with it open?
   (machine: the stage-view probe's per-look and `horizon-*` groups; 0.13 ms script and 0.27 ms GPU a frame on a
   real GPU at 1920x1080 is an earlier measurement, from before the take's own head and the close wave; no WebView2 run yet)
-- LIVE: does its LED ever lag the guitar going live, or light while the dry guitar is silent?
-- Hammer LIVE from a pedal and the key together, during a plugin load too: one switch per press,
-  none lost?
-- CLR, the CLEAR key and a pedal share one arm, CLR? showing while a second press would clear: does
-  CLR? read in time from the guitar?
-- An amp-sim unloaded or swapped while LIVE is on: is the swap a clean gap, with no dry DI heard or
-  recorded between the plugins? (machine: `tests/slots.rs`, `engine_io/plugins.rs`)
-- An instrument entering or leaving a slot while LIVE is on: is the change inaudible mid-note?
-  (machine: `tests/slots.rs`)
-- The input meter at the end of each live slot's line (its own input, a held peak, CLIP), with LIVE lit
-  and the lane's "FROM A": does the meter read from where you stand?
-- A slot's CLIP: does it light when the interface clips, and only then?
-- The input effects ECHO and REVERB on the guitar: are they immediate?
-- A take through the input effects: does it sound as it did live?
 
 ## Decisions
 
