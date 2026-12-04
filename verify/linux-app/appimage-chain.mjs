@@ -29,7 +29,8 @@
 //       1.5 s after the release;
 //   P4  LF Test Tone at the head: a held key gives 0.1 × tone × gain × master × limiter makeup, DC;
 //   P5  a one-bar FIXED take of a held Lead note: the transport's engine-fed LOOP readout says one bar, and it
-//       replays with no key held, at the live level and timbre;
+//       replays with no key held, at the live level and timbre; a take the engine dropped while the device's own
+//       counters show frames lost in its window is taken again (at most RETAKES times, each logged as RETAKE);
 //   P6  LF Test Gain's own editor clicked by XTEST (`chain-click.c`): its drawer reads GAIN 1.5 and the pulse
 //       is 0.1 × 1.5 × master with the editor still open;
 //   P7  the lamps back on, then a clean exit (`app_confirm_close`: the app gone before its session ends, exit
@@ -120,6 +121,8 @@ const KEY_A_HZ = 440 * 2 ** ((60 - 69) / 12);
 const ONE_BAR = 'Master loop length: 1 bar, 2.0 s';
 /** Silence at the monitor; a held SYNTH note's RMS is above SOUNDING (chain-sources.mjs's bounds). */
 const SILENT = 1e-4, SOUNDING = 1e-3;
+// P5's retakes: a take dropped while the device itself lost frames (a VM's missed periods) is taken again.
+const RETAKES = 3;
 /** A DC level's first JACK cycle can be empty while the helper's links come up. */
 const SETTLE = 1024;
 /** LF Test Gain's editor: its view's size, and the click at 75 % of its width that sets GAIN 1.5. */
@@ -497,10 +500,12 @@ const byLabel = (label) => wd.find(`[aria-label="${label}"]`);
 const attr = (label, name) => wd.exec('return document.querySelector(`[aria-label="${arguments[0]}"]`)?.getAttribute(arguments[1]) ?? null', [label, name]);
 const blur = () => wd.exec('document.activeElement?.blur?.(); return true');
 /** A diagnostic line, never a check: the running device's period, its JACK xrun reports and the device-clock
- * frames it missed (`engine_status`), so a take an input gap rejected names which of the two broke it. */
+ * frames it missed (`engine_status`), so a take an input gap rejected names which of the two broke it.
+ * Returns the device's own loss counters, or null when the status could not be read. */
 async function deviceLog(when) {
   const s = await wd.exec('return window.__TAURI_INTERNALS__.invoke("engine_status").then((s) => s, (e) => String(e))').catch((e) => e.message);
   log(`device ${when}: ${JSON.stringify(s && typeof s === 'object' ? { rate: s.sampleRate, block: s.block, xruns: s.xruns, missingFrames: s.missingFrames, align: s.alignFrames } : s)}`);
+  return s && typeof s === 'object' && Number.isFinite(s.xruns) && Number.isFinite(s.missingFrames) ? { xruns: s.xruns, missingFrames: s.missingFrames } : null;
 }
 /** An item of slot A's `+` menu (its text, or its text followed by a format), clicked; the new plate seated. */
 async function add(item) {
@@ -766,18 +771,32 @@ try {
       const fixed = await bars();
       await blur();
       record('P5.fixed', 'FIXED on at one bar', (await attr('Fixed take length', 'aria-pressed')) === 'true' && fixed === 1, `${await attr('Fixed take length', 'aria-description')}`);
-      await deviceLog('before the take');
       // The key goes down before the record press, so the whole bar is the held note: a take begun before
       // the key would loop a gap and the note's attack, as long as the driver's delay (a slow runner's).
-      let rec = null, take = null, playing = null;
-      await held(async () => {
-        await wd.click(await byLabel('Track 1 record'));
-        rec = await until('lane 1 recording', async () => ((await lane()) === 'rec' ? 'rec' : null), 10000).catch(() => lane());
-        take = sounding('P5.live', 'the held note sounds live while lane 1 records', capture('p5-take'));
-        playing = await until('lane 1 playing its take', async () => ((await lane()) === 'play' ? 'play' : null), 10000).catch(() => lane());
-      });
-      await deviceLog(`lane 1 ${rec}, then ${playing}`);
-      record('P5.lane', 'lane 1 recorded, then plays its take', rec === 'rec' && playing === 'play', `lane ${rec}, then ${playing}`);
+      // A take the engine dropped (lane rec, then empty) is taken again, at most RETAKES times, only when
+      // the device's own counters (missed frames, xruns) grew across that take's window: the engine rightly
+      // rejects a take an input gap broke, and a shared VM's JACK client misses whole periods. A take lost
+      // with no device loss fails at once; every check below judges the last take only.
+      let rec = null, pcm = null, playing = null, attempt = 0;
+      const retakes = [];
+      for (;;) {
+        attempt++;
+        const before = await deviceLog(`before take ${attempt}`);
+        await held(async () => {
+          await wd.click(await byLabel('Track 1 record'));
+          rec = await until('lane 1 recording', async () => ((await lane()) === 'rec' ? 'rec' : null), 10000).catch(() => lane());
+          pcm = capture(`p5-take${attempt > 1 ? `-${attempt}` : ''}`);
+          playing = await until('lane 1 playing its take', async () => ((await lane()) === 'play' ? 'play' : null), 10000).catch(() => lane());
+        });
+        const after = await deviceLog(`take ${attempt}: lane 1 ${rec}, then ${playing}`);
+        const lost = before && after ? { missingFrames: after.missingFrames - before.missingFrames, xruns: after.xruns - before.xruns } : null;
+        if (!(rec === 'rec' && playing === 'empty' && lost && (lost.missingFrames > 0 || lost.xruns > 0) && retakes.length < RETAKES)) break;
+        retakes.push(`take ${attempt} dropped with ${lost.missingFrames} frames missed and ${lost.xruns} xruns in its window`);
+        log(`RETAKE ${retakes.length}/${RETAKES}: ${retakes.at(-1)}`);
+      }
+      const take = sounding('P5.live', 'the held note sounds live while lane 1 records', pcm);
+      record('P5.lane', 'lane 1 recorded, then plays its take', rec === 'rec' && playing === 'play',
+        `lane ${rec}, then ${playing}; take ${attempt}${retakes.length ? ` (${retakes.join('; ')})` : ''}`);
       // The take's length as the engine made it: the transport's LOOP readout, fed by the engine's master loop.
       const loop = await until('the master loop readout', () => wd.exec('return document.querySelector(".transport__loop")?.title ?? null'), 3000).catch(() => null);
       record('P5.length', `the take is one bar long: "${ONE_BAR}"`, loop === ONE_BAR, JSON.stringify(loop));
