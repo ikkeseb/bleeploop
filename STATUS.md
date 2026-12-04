@@ -120,7 +120,7 @@ settles.
 
 ### Only on the rig
 
-Guitar in, ASIO, a pedal where named: feel, latency, devices, drivers, plugins, MIDI hardware, and
+Guitar in, ASIO or JACK, a pedal where named: feel, latency, devices, drivers, plugins, MIDI hardware, and
 anything else that needs the interface or a real plugin.
 
 - Loop recovery on Windows/ASIO (both checks untested on hardware): save two distinct loops at 48 kHz,

@@ -2,13 +2,13 @@
 
 # BleepLoop
 
-A looper for Windows that you play live: a guitar, a bass, a synth or a keyboard. Load your own amp-sim
-or instrument plugin, play through it live over ASIO, and build a song on five loop tracks, hands-free
-with a MIDI footswitch. Each take is placed from the latency the ASIO driver reports, so there is no
-latency setting to tune.
+A looper for Windows and Linux that you play live: a guitar, a bass, a synth or a keyboard. Load your
+own amp-sim or instrument plugin, play through it live over ASIO or JACK, and build a song on five loop
+tracks, hands-free with a MIDI footswitch on Windows. Each take is placed from the latency the driver
+reports, so there is no latency setting to tune.
 
 
-[![Download for Windows](https://img.shields.io/github/v/release/ikkeseb/bleeploop?label=Download%20for%20Windows&logo=windows&style=for-the-badge&color=2ea043)](https://github.com/ikkeseb/bleeploop/releases/latest)
+[![Download for Windows and Linux](https://img.shields.io/github/v/release/ikkeseb/bleeploop?label=Download%20for%20Windows%20and%20Linux&style=for-the-badge&color=2ea043)](https://github.com/ikkeseb/bleeploop/releases/latest)
 
 <!--
   VIDEO SLOT (60 s, with sound). Not recorded yet. When it exists: drag the .mp4 into any GitHub
@@ -21,24 +21,37 @@ latency setting to tune.
 
 *BleepLoop as v0.9.0 ships it, captured from its interface; the waveforms are drawn for the capture.*
 
-Download `BleepLoop_<version>_x64-setup.exe` from the latest release and run it. The installer is not
-code-signed, so Windows SmartScreen warns on first run: choose "More info", then "Run anyway" (the
-release carries the installer's sha256). After that the app tells you when a new version is out and updates
-itself.
+On Windows, download `BleepLoop_<version>_x64-setup.exe` from the latest release and run it. The
+installer is not code-signed, so Windows SmartScreen warns on first run: choose "More info", then "Run
+anyway" (the release lists each file's sha256).
+
+On Linux, download `BleepLoop_<version>_amd64.AppImage` from the same release, make it executable and
+run it:
+
+```bash
+chmod +x BleepLoop_<version>_amd64.AppImage
+./BleepLoop_<version>_amd64.AppImage
+```
+
+Either way, the app then tells you when a new version is out and updates itself.
 
 ## What it needs
 
 - Windows 10 or 11, 64-bit. The installer fetches the WebView2 runtime if the machine lacks it.
-- An audio interface with an ASIO driver. WASAPI works as a fallback, but Windows and some drivers add
-  latency they do not report, so WASAPI takes can land late.
-- Your own plugin for the guitar's sound: CLAP, VST3 or 64-bit VST2.
-- Optional: a MIDI footswitch or keyboard. Without one, the computer keyboard runs the looper.
+- Or 64-bit Linux, Ubuntu 22.04 or newer (or a distribution as recent), with JACK or PipeWire's JACK
+  library (`pipewire-jack`).
+- An audio interface. On Windows, one with an ASIO driver; WASAPI works as a fallback, but Windows and
+  some drivers add latency they do not report, so WASAPI takes can land late.
+- Your own plugin for the guitar's sound: CLAP, VST3 or (on Windows) 64-bit VST2.
+- Optional, on Windows: a MIDI footswitch or keyboard. Without one, the computer keyboard runs the
+  looper.
 
 ## Play it
 
-1. Plug the guitar into your interface and start BleepLoop. In Audio Settings pick ASIO (and its
-   driver, if you have more than one), the buffer size and the sample rate: 44.1 kHz, 48 kHz or the
-   device's own. On WASAPI, Windows sets the rate.
+1. Plug the guitar into your interface and start BleepLoop. In Audio Settings on Windows, pick ASIO
+   (and its driver, if you have more than one), the buffer size and the sample rate: 44.1 kHz, 48 kHz
+   or the device's own; on WASAPI, Windows sets the rate. On Linux, pick your interface's capture and
+   playback ports; JACK sets the rate.
 2. Load your amp-sim into a slot, pick the slot's input and press GO LIVE. For an instrument with its
    own sound, set the other slot to Off, pick its input and GO LIVE: it plays dry.
 3. Select a track with 1–5 and press Space to record. The first take gets a one-bar count-in, shown
@@ -48,27 +61,40 @@ itself.
    it.
 5. Help (the ? in the command bar) lists the rest.
 
+## On Linux
+
+The AppImage plays through JACK; on a PipeWire desktop that is PipeWire's own JACK library, with no
+JACK server to start. It finds CLAP and VST3 plugins in `~/.clap` and `~/.vst3`, in the `clap` and
+`vst3` folders under `/usr/lib` and `/usr/local/lib`, and in any folder you add in Audio Settings.
+
+Here a slot holds a chain: your input or an instrument at its head, then built-in effects and CLAP
+or VST3 plugins in series, each plugin with its own editor window.
+
+Not on Linux: VST2 plugins, ASIO, Share output and MIDI input, so no footswitch or MIDI keyboard. The
+computer keyboard runs the looper and plays the synths.
+
 ## What is in it
 
 - Five loop tracks with overdub and one-level undo, per-track reverse, mute, volume and pan, a count-in
   and fixed-length records. The click is locked to the loop grid, so it and the loops cannot drift apart.
-- Two plugin slots (CLAP, VST3, 64-bit VST2) with their own editor windows. Each slot comes back at
-  launch with the plugin and the settings you left it at.
+- Two plugin slots (CLAP, VST3, and 64-bit VST2 on Windows) with their own editor windows. Each slot
+  comes back at launch with the plugin and the settings you left it at.
 - Effects per track (filter, pitch shift, stutter, delay, a shared reverb) and on the live input (echo,
   reverb, ring modulator, a three-band OTT compressor).
-- Six built-in synths, one of them a drum kit, for the other layers from a MIDI keyboard.
+- Six built-in synths, one of them a drum kit, for the other layers from a MIDI keyboard or the
+  computer keyboard.
 - Record, play, undo, mute, tap tempo, the click, FADE and the looper's other actions can be learned
-  onto a MIDI footswitch, key or CC. A full-window stage view keeps
+  onto a MIDI footswitch, key or CC (Windows). A full-window stage view keeps
   the selected track, the bar, the beat and the count-in readable from where you stand.
 - Your loops are saved once they have held still for two seconds and come back when you reopen. A jam exports as one zip: a WAV stem per track, a mix
   and each plugin's settings.
 
-### In the works
+### A slot's chain
 
 ![OTT and ECHO with faces of their own: in slot A's chain after the amp-sim, OTT's face shows its three bands moving as DEPTH turns, then ECHO's face opens over it, steps TIME to 1/4 and lifts FEEDBACK](docs/media/bleeploop-faces.webp)
 
-*Built, not released: captured in the app's browser test rig. A coming release lets a slot hold a
-chain, with OTT and ECHO as plates after the plugin that open these faces. v0.9.0 has both on the live
+*Captured in the app's browser test rig. On Linux a slot holds a chain, and OTT and ECHO as plates
+after the plugin open these faces. On Windows a slot holds one plugin, and the two play on the live
 input, without the faces.*
 
 <details>
@@ -109,16 +135,16 @@ input, without the faces.*
 - Tuner (N, or a learned pedal): a full-window chromatic tuner (A4 = 440 Hz) that mutes the guitar
   while the loops and the click play on; starting a take closes it.
 - Six built-in synths, one of them a 16-voice GM drum kit.
-- Two native CLAP/VST3/VST2 plugin slots with floating plugin editors; each slot reloads its last
-  plugin at launch with the settings you left it at, never armed, and an exported session carries each
-  slot's settings.
+- Two native CLAP/VST3 plugin slots (VST2 too on Windows) with floating plugin editors; each slot
+  reloads its last plugin at launch with the settings you left it at, never armed, and an exported
+  session carries each slot's settings.
 - Plugins are found in the standard CLAP, VST3 and VST2 folders and in any folder you add in Audio
   Settings. VST2 means 64-bit: a 32-bit one is recognised and listed there as not supported, not hosted.
 - Guitar or line input monitored through your plugin inside the engine's callback. Takes are placed
   from the driver's reported latency.
 - Share output mirrors the master, without the click, to a second output device while ASIO runs, for
   OBS, a browser or a voice chat (on WASAPI, capture the app's own output: it carries the click).
-- MIDI controllers are read natively by the app, and a MIDI footswitch, key or CC can be
+- On Windows, MIDI controllers are read natively by the app, and a MIDI footswitch, key or CC can be
   learned onto a looper action in Audio Settings: a track action on the selected track or a fixed
   one, tap tempo, the click, END STOP, FIXED, RETAKE, AUTO REC, FADE and the input effects, and HOLD to
   record while the pedal is down. Without one, the computer keyboard plays notes and
@@ -145,18 +171,7 @@ What it is not:
 - Not a DAW: no timeline or arrangement. The mix is per-track volume, pan, mute and FX.
 - Not an amp sim: bring your own plugin.
 - Not a full MIDI host: notes, CC and pitch bend come in; no MIDI out, MIDI clock or SysEx.
-- Published installers target Windows. The experimental Linux desktop build runs the built-in
-  instruments and looper on JACK, including PipeWire's JACK implementation, and hosts CLAP and VST3
-  plugins in its slots. VST2 plugins and hardware MIDI controllers still need the Windows build. The
-  browser build is a silent test rig.
-
-### Play on Linux from source
-
-With the Tauri Linux build dependencies, the JACK development library and a running JACK or
-PipeWire graph, run `pnpm install` and `pnpm exec tauri dev`. Open Audio Settings, select the
-capture and playback ports for your interface and start with the server's buffer size. Choose a
-built-in instrument, play the on-screen or computer keyboard, and press REC on an empty lane.
-The [Linux verification flow](docs/VERIFY.md#linux-desktop-audio) checks the actual desktop app.
+- Not a web app: the browser build is a silent test rig.
 
 ## How it is built
 
@@ -175,15 +190,18 @@ agents; `AGENTS.md` and `STATUS.md` are the working notes for them.
 ### Build from source
 
 Node >= 22.18 and pnpm 10 for the interface; for the full app also Rust (pinned in
-`src-tauri/rust-toolchain.toml`), MSVC Build Tools 2022 and WebView2.
+`src-tauri/rust-toolchain.toml`) and, on Windows, MSVC Build Tools 2022 and WebView2; on Linux, Tauri's
+Linux dependencies (WebKitGTK 4.1), the JACK development library and a running JACK or PipeWire.
 
 ```bash
 git clone https://github.com/ikkeseb/bleeploop.git
 cd bleeploop
 pnpm install
-pnpm dev          # the interface alone in a browser, http://localhost:1420, silent
-pnpm dev:wasapi   # the full app on WASAPI, no extra SDK needed
-pnpm dev:asio     # the full app on ASIO (needs the ASIO SDK, below)
+pnpm dev                      # the interface alone in a browser, http://localhost:1420, silent
+pnpm dev:wasapi               # Windows: the full app on WASAPI, no extra SDK needed
+pnpm dev:asio                 # Windows: the full app on ASIO (needs the ASIO SDK, below)
+pnpm exec tauri dev           # Linux: the full app on JACK
+sh scripts/linux-appimage.sh  # Linux: the AppImage, as a release builds it
 ```
 
 The ASIO build needs `LIBCLANG_PATH` set (cpal's `asio-sys` runs bindgen) and `CPAL_ASIO_DIR`
@@ -208,9 +226,9 @@ is gitignored for it). A binary built with it is GPLv3, see [License](#license).
 | `pnpm rust:check` | `cargo check` without and with ASIO, `cargo test`, then the check that keeps the engine crate free of host, device and plugin dependencies (Windows; the ASIO step needs the SDK) |
 | `pnpm native:smoke` · `native:survey` · `native:swap` · `native:recall` | Launch the full app with a DEV plugin probe, print its verdict and stop (Windows, installed plugins) |
 
-The `build-exe` workflow builds the ASIO installer on a clean Windows runner. A `v*` tag publishes the
-GitHub Release with the installer, its sha256, the licence texts and the updater's manifest once the
-build and its gates are green.
+The `build-exe` workflow builds the ASIO installer on a clean Windows runner and the AppImage on
+Ubuntu 22.04. A `v*` tag publishes one GitHub Release with both, their sha256, the licence texts and the
+updater's manifest once both builds and their gates are green.
 
 </details>
 
@@ -221,11 +239,11 @@ keeps sending bug reports, feedback and ideas.
 
 ## License
 
-The source is MIT, see [`LICENSE`](LICENSE). The released installer is built with the Steinberg ASIO
+The source is MIT, see [`LICENSE`](LICENSE). The Windows installer is built with the Steinberg ASIO
 SDK under its GPLv3 option, so that binary is GPLv3 as a whole. That is why each release ships
-`GPL-3.0.txt` beside the installer.
+`GPL-3.0.txt` beside the installer. The Linux AppImage holds no ASIO code.
 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) lists the dependency licences, and `licenses/` holds
-the licence texts that ship with the installer.
+the licence texts that ship with the installer and inside the AppImage.
 
 <img src="src/assets/third-party/ASIO-compatible-logo-Steinberg-TM-BW.jpg" alt="ASIO Compatible" width="72" />
 
