@@ -871,7 +871,7 @@ await probe(async ({ open }) => {
     ];
   });
   console.log('refusals', refusals);
-  assert.deepEqual(refusals.slice(0, 2), [false, 'The native chain host is off (enable lf.chainNative in DEV).']);
+  assert.deepEqual(refusals.slice(0, 2), [false, 'The native chain host is off (enable lf.chainNative in DEV; on JACK, BLEEPLOOP_TEST_CHAIN=0 turns it off).']);
   assert.deepEqual(refusals.slice(2), [false, 'Not available in the browser build.']);
 
   // ── Under Tauri the unit commands never reach `input_send` (the IPC spied) ────────────────────────
@@ -913,7 +913,7 @@ await probe(async ({ open }) => {
   console.log('under Tauri', JSON.stringify(ipc));
   assert.deepEqual([ipc.kind, ipc.available], ['tauri', false]);
   assert.deepEqual([ipc.unitOnly, ipc.mixed], [false, false], 'a call that carried a unit command resolves false');
-  assert.equal(ipc.direct, 'The native chain host is off (enable lf.chainNative in DEV).', 'the IPC boundary refuses a batch with one');
+  assert.equal(ipc.direct, 'The native chain host is off (enable lf.chainNative in DEV; on JACK, BLEEPLOOP_TEST_CHAIN=0 turns it off).', 'the IPC boundary refuses a batch with one');
   assert.deepEqual(ipc.invokes.filter(([cmd]) => cmd === 'input_send').map(([, items]) => items), [[{ engine: 'PlayAll' }]], 'zero unit commands invoked: only the other command left');
   assert.deepEqual(ipc.invokes.filter(([cmd]) => cmd === 'engine_set_slot_input_channel'), [['engine_set_slot_input_channel', { slot: 0, channel: [0, 1] }]],
     'the stereo pick goes to the native engine as the one input-pick command, its slot and pair whole');
