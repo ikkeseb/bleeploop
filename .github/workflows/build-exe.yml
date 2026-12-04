@@ -47,7 +47,8 @@ name: build-exe
 #
 # The Linux AppImage is built on ubuntu-22.04 (glibc 2.35: it runs on that and newer distributions) by
 # `scripts/linux-appimage.sh`, which leaves libpipewire out so a player's pipewire-jack meets its own
-# PipeWire. Its gate runs on the same runner, the system's libjack pointed at pipewire-jack as a player's
+# PipeWire, and libwayland out so a player's Mesa EGL meets its own (jammy's aborted WebKitGTK on Arch),
+# and records the bundled libraries' packages and licences (`licenses/linux-bundled/`). Its gate runs on the same runner, the system's libjack pointed at pipewire-jack as a player's
 # distribution does it: `verify/linux-app/appimage-smoke.sh` and `appimage-chain.mjs` (Xvfb, a private
 # PipeWire graph, the CLAP fixtures). On a tag it is signed for the updater AFTER the script's repack
 # (a signature Tauri made would be of the pre-repack file), with the same key; its `.sig` reaches the

@@ -107,6 +107,14 @@ Chromium ships it: Copyright (C) 1993-2004 by Sun Microsystems, Inc.; "Permissio
 and distribute this software is freely granted, provided that this notice is preserved." The release
 installer carries this file and `licenses/` beside the exe (`src-tauri/tauri.release.conf.json`).
 
+### System libraries in the Linux AppImage
+
+The Linux AppImage bundles Ubuntu 22.04 system libraries (WebKitGTK, GTK, GStreamer, GLib, ICU,
+GnuTLS, libsoup and others), each under its own licence, LGPL among them. Inside the AppImage, the
+`linux-bundled` folder beside the app's own licence texts lists them: `INDEX.txt` names each library's
+package, version and source package, and each package's copyright file sits beside it. Their sources are in Ubuntu's archive at
+the listed versions.
+
 ## Explicitly not covered here
 
 `@soundtouchjs/audio-worklet` is not listed: it has no references in `src/` (dead dependency,
