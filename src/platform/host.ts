@@ -124,7 +124,7 @@ export interface PluginFolders {
 
 export interface PluginHost {
   /** The legacy plugin slots (load, unload, editor, params, tones by slot). False in the browser build — UI
-   * then surfaces the six built-in synths in both slots — and on the JACK chain test profile, whose chain host
+   * then surfaces the six built-in synths in both slots — and on the JACK chain profile, whose chain host
    * owns its plugins. */
   readonly available: boolean;
   /** The plugin library: `scanPlugins`, `scanPluginPaths` and the folders, which the Plugins page, its rail
@@ -550,7 +550,7 @@ export function rigNoticeReader(cb: (notice: RigNotice) => void): (raw: unknown)
 /**
  * Chain mode's rig record, owned by the native host (`src-tauri/crates/lf-rig`): the page never writes it,
  * and hands over the legacy keys' upgrade once. Natively only where the chain is (a DEV build with
- * `lf.chainNative`, or the JACK chain test; the `rig_*` commands are DEV-only until chains reach players);
+ * `lf.chainNative`, or the JACK chain profile; on Windows the `rig_*` commands are DEV-only until chains reach its players);
  * otherwise every call rejects (`available` false). A chain-mode page's boot is the one caller (`src/ui/state/rig-recall.ts` `openRig`,
  * which listens for the notice before it opens).
  */

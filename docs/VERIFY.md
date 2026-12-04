@@ -138,15 +138,15 @@ node verify/linux-app/chain-probe.mjs src-tauri/target/debug/app
 ```
 
 The probe starts a fresh app profile, a private PipeWire graph and an Xvfb display.
-It sets `BLEEPLOOP_TEST_CHAIN=1` for the debug process serving the development frontend.
-The chain runs in any Linux build with that variable, a bundled one included, on the ordinary
+It runs the debug process serving the development frontend with the chain, which every Linux build
+runs (`BLEEPLOOP_TEST_CHAIN=0` keeps the legacy one-plugin seats), a bundled one included, on the ordinary
 profile (`com.bleeploop.app`: native data, WebView storage and autosave). Its first launch on a
 profile upgrades the legacy setup in place, and the legacy keys stay (`docs/unit-contract.md` §6),
-so a chain launch on a real profile migrates it: an opt-in developer act. A debug build keeps its
+so any launch on a real legacy profile migrates it. A debug build keeps its
 own record (`lf_rig::DEV_FILES`). A build against the dev server reads only that origin's keys; a
 bundled `tauri build --debug` reads the bundled origin's, with the debug record. On Linux a debug build takes the release's profile lock
 (`single-instance.lock`), so it refuses to start beside a running AppImage on the same profile, and the other way round.
-The test picker offers every built-in and scanned CLAP/VST3 plugins, not VST2. This mode changes the two effects' parameters, drags ECHO across RING MOD and
+The `+` picker offers every built-in and scanned CLAP/VST3 plugins, not VST2. This mode changes the two effects' parameters, drags ECHO across RING MOD and
 bypasses each effect. It checks the reported order against the visible plates and
 records both channels of the sink monitor. At 120 BPM, a sixteenth-note echo arrives
 125 ms later, half a 1500 Hz carrier cycle out of phase after 187 full cycles.
@@ -315,7 +315,7 @@ failure). With a 0.1 pulse and the master at 0.5, the CLAP gain at 1.5 (G) and a
 VST3 signed square (Q, whose place changes the level) and ECHO at level 0 (no repeat), the order
 and each copy's tone are heard.
 
-0. The same binary without `BLEEPLOOP_TEST_CHAIN`: G into slot A through its picker, GAIN 1.5, level
+0. The same binary with `BLEEPLOOP_TEST_CHAIN=0`: G into slot A through its picker, GAIN 1.5, level
    0.8, a graceful exit: `lf.rigRecall` names G and `slot0-*.tone` holds 1.5. Nothing is copied or
    injected: the chain launches run on this profile as it is, plus the probe's own seed, ECHO's send
    on at level 0 (RING MOD's untouched).
@@ -499,16 +499,17 @@ without FUSE 2 and prints its version (`--version`, before Tauri starts). The sm
 click would, on a private graph and display with a temporary HOME. The first launch must log its
 startup and plugin scan. A second launch sharing its profile must exit successfully before startup,
 leaving the first launch running. The test then closes the first app.
-It clears `BLEEPLOOP_TEST_CHAIN`, so it tests the player who never opts in.
+It clears `BLEEPLOOP_TEST_CHAIN`, so it launches as a player does: the chain.
 
 ```sh
 XVFB=/path/to/Xvfb sh verify/linux-app/appimage-smoke.sh \
   src-tauri/target/release/bundle/appimage/BleepLoop-x86_64.AppImage /tmp/appimage.png /tmp/lf-plugins
 ```
 
-The JACK chain runs in the AppImage with `BLEEPLOOP_TEST_CHAIN=1`. On disk, an empty profile's first chain launch
-writes the release record, rig.json, in the `com.bleeploop.app` data folder (a debug build keeps rig.dev.json), and
-`rig.lock` is free after exit; a launch without the switch on that profile leaves rig.json byte-identical. The
+The JACK chain is the AppImage's default; `BLEEPLOOP_TEST_CHAIN=0` keeps the legacy one-plugin seats. On disk, an
+empty profile's first chain launch writes the release record, rig.json, in the `com.bleeploop.app` data folder (a debug
+build keeps rig.dev.json), and `rig.lock` is free after exit; a launch with `BLEEPLOOP_TEST_CHAIN=0` on that profile
+leaves rig.json byte-identical. The
 release log (`com.bleeploop.app/logs/bleeploop.log`) names neither mode: a clean rig open logs nothing.
 
 ### The package driven: `appimage-chain.mjs`
@@ -555,7 +556,7 @@ outside the repo; never the release key), the endpoint `http://127.0.0.1:18741/l
 `--config <file>`. B carries a higher version in `package.json`, `tauri.conf.json` and `Cargo.toml` (put back after
 its build). Sign B with `pnpm exec tauri signer sign -f <key> B`. The runner serves latest.json (`linux-x86_64`:
 the raw AppImage and its signature) and B itself on that port, on the rig `appimage-chain.mjs` uses, the ordinary
-profile without the test chain. Checks: a setting (master 50) and a one-bar take on A; the UPDATE pill names B; the
+profile with the player's default, the chain. Checks: a setting (master 50) and a one-bar take on A; the UPDATE pill names B; the
 press, the jam's ask; A exits 0 with its log in order (the engine closed, the AppImage written, the new one opened);
 the installed file hashes as B, mode 755; a new process from that path (`BLEEPLOOP_UPDATE_RELAUNCH` in its
 environment) logs B's version, holds the profile lock and finds nothing newer; a driver attached to its inherited

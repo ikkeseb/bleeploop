@@ -76,7 +76,8 @@ function requireEpoch(): number {
 /** Present before the app loads in the Linux JACK shell. A browser on Linux still uses its own platform. */
 export const jackHost = '__LF_JACK__' in globalThis;
 
-/** Windows DEV opt-in, read once per page. JACK follows the marker its host injects in every build. */
+/** Windows DEV opt-in, read once per page. JACK follows the marker its host injects in every build unless
+ * `BLEEPLOOP_TEST_CHAIN=0` keeps the legacy one-plugin seats. */
 function readWindowsChain(): boolean {
   if (jackHost || !import.meta.env.DEV) return false;
   try {
@@ -87,11 +88,11 @@ function readWindowsChain(): boolean {
 }
 
 const windowsChain = readWindowsChain();
-const jackChainTest = jackHost && '__LF_TEST_CHAIN__' in globalThis;
-const chainNative = windowsChain || jackChainTest;
+const jackChain = jackHost && '__LF_TEST_CHAIN__' in globalThis;
+const chainNative = windowsChain || jackChain;
 
 const tauriPluginHost: PluginHost = {
-  available: !jackChainTest,
+  available: !jackChain,
   library: true,
   async init() {
     frontendEpoch = await invoke<number>('host_init');
@@ -422,7 +423,7 @@ const tauriUpdates: AppUpdates = {
   },
 };
 
-const NO_CHAIN = 'The native chain host is off (enable lf.chainNative in DEV).';
+const NO_CHAIN = 'The native chain host is off (enable lf.chainNative in DEV; on JACK, BLEEPLOOP_TEST_CHAIN=0 turns it off).';
 const noChain = async (): Promise<never> => {
   throw new Error(NO_CHAIN);
 };
@@ -456,7 +457,7 @@ const tauriChainHost: ChainHost = chainNative
       caps: chainCaps,
       async add(slot, unit, spec, at, toneToken) {
         const offered = spec.kind === 'plugin' ? chainCaps.pluginFormats.includes(spec.plugin.format) : offersBuiltin(chainCaps, spec.kind);
-        if (!offered) throw new Error('The Linux chain test supports the built-ins and CLAP or VST3 plugins.');
+        if (!offered) throw new Error('On Linux a slot takes the built-ins and CLAP or VST3 plugins.');
         const frontendEpoch = requireEpoch();
         return onChainSlot(slot, async () => {
           const res = await invoke<'seated' | 'waiting'>('chain_add', {
@@ -551,7 +552,7 @@ const tauriChainHost: ChainHost = chainNative
       ...noChainTake,
     };
 
-const NO_RIG = 'The native rig record is off (enable lf.chainNative in DEV, or BLEEPLOOP_TEST_CHAIN=1 on JACK).';
+const NO_RIG = 'The native rig record is off (enable lf.chainNative in DEV; on JACK, BLEEPLOOP_TEST_CHAIN=0 turns it off).';
 
 /** The event native tells every page a restore notice with (`src-tauri/src/engine_io/rig/host.rs` `RIG_NOTICE`). */
 const RIG_NOTICE = 'rig:notice';

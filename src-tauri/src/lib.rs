@@ -337,12 +337,13 @@ pub fn run() {
     } else {
         builder
     };
-    // The page's chain marker, in every Linux build while the chain's switch is on (`test_chain_enabled`).
+    // The page's chain marker, in every Linux build unless the chain's switch turns it off (`chain_enabled`:
+    // `BLEEPLOOP_TEST_CHAIN=0`, the legacy one-plugin seats).
     // The chain shares the ordinary profile (the identifier selects native app data, WebKit storage and the
     // autosave): its first launch upgrades the legacy setup in place, and the legacy keys stay (unit-contract §6).
     // The release AppImage's chain and that upgrade are driven by `verify/linux-app/appimage-chain.mjs`.
     #[cfg(target_os = "linux")]
-    let builder = if linux_audio::test_chain_enabled() {
+    let builder = if linux_audio::chain_enabled() {
         builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_TEST_CHAIN__', {value:true});")
     } else {
         builder
@@ -487,7 +488,7 @@ pub fn run() {
             #[cfg(windows)]
             engine_io::mode::engine_load_session,
             // The ChainHost: DEV only on Windows (lf.chainNative); on JACK every build registers them and
-            // they refuse unless BLEEPLOOP_TEST_CHAIN=1 (`engine_io` is the shim above, `linux_audio`'s
+            // they refuse only under BLEEPLOOP_TEST_CHAIN=0 (`engine_io` is the shim above, `linux_audio`'s
             // chain host).
             #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_add,
@@ -512,7 +513,7 @@ pub fn run() {
             #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_tone_forget,
             // Chain mode's rig record (`engine_io/rig`): the page's handover, registered in lockstep with
-            // the `chain_*` commands until chains reach players (on JACK, the test chain profile's).
+            // the `chain_*` commands (Windows: until chains reach its players; JACK: the chain profile's).
             #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::rig::rig_open,
             #[cfg(any(debug_assertions, target_os = "linux"))]

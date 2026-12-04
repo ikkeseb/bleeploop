@@ -6,9 +6,9 @@
 mod builtins;
 // The Windows app's chain host (its model, install table, command gate, unit owners and `chain_*`
 // commands), included like the files below: each resolves `super::Core` and `super::EngineHost` to this
-// host's, which carries the members they read. It runs in the test chain profile (`Core::chain`, the
-// opt-in switch `test_chain_enabled`): every Linux build registers the `chain_*` commands, which refuse
-// while the switch is off; Windows registers them in debug builds alone. The rig record's entries in
+// host's, which carries the members they read. It runs in the chain profile (`Core::chain`, on unless
+// the switch `chain_enabled` turns it off): every Linux build registers the `chain_*` commands, which
+// refuse while the switch is off; Windows registers them in debug builds alone. The rig record's entries in
 // the two shared files (`rig_view`, `add_as_host`, `Forgot`) serve JACK's rig too (`rig_seam.rs`,
 // `rig_host.rs`); the Windows legacy exclusion's `chain_units_exist` JACK never calls.
 #[allow(dead_code)]
@@ -33,7 +33,7 @@ mod feed;
 mod input;
 pub(crate) mod ipc;
 pub(crate) mod plugins;
-// The Windows app's rig record (`engine_io/rig/`, its briefing there) over the test chain profile's
+// The Windows app's rig record (`engine_io/rig/`, its briefing there) over the chain profile's
 // `EngineApp` (`chain_mode.rs`): its engine seam is `rig_seam.rs`, its restore host `rig_host.rs`. Its
 // `rig_*` commands are registered as the `chain_*` ones are.
 #[path = "../engine_io/rig/mod.rs"]
@@ -159,7 +159,7 @@ fn exit_bounded(host: &EngineHost, bound: std::time::Duration, exit: impl FnOnce
 }
 
 /// The exit's steps in their order, on the caller's thread (`shutdown`'s worker; a test drives it as it
-/// stands). In the test chain profile (`chain`: its rig and chain host) the rig's close comes first
+/// stands). In the chain profile (`chain`: its rig and chain host) the rig's close comes first
 /// (`rig::Rig::close`, D7): it waits until the feed brought in what the engine applied before it began,
 /// so an edit the engine applied and its event ring still holds (or owes a full ring) reaches the model
 /// before the copy it writes (the feed stopped first, it waits `chain::STASH_AFTER` and writes a model
@@ -199,11 +199,11 @@ pub(crate) struct EngineHost {
 // Only open, close, fault teardown and channel changes take device_op. The controls and feed
 // keep reading the previous device while a silent candidate negotiates with JACK. Lock order
 // in a transition is device_op → session_busy (only across a rate change) → run, then in the
-// ordinary profile settings → legacy_ports (`plugins::ports`) → ends, and in the test chain
+// legacy profile settings → legacy_ports (`plugins::ports`) → ends, and in the chain
 // profile the shared chain host's order, ports → settings → ends → stash → state (`unit_host.rs`).
 // No audio callback takes these locks.
 pub(crate) struct Core {
-    /// The test chain profile (`test_chain_enabled`), fixed for the process: the engine's ports go to the
+    /// The chain profile (`chain_enabled`), fixed for the process: the engine's ports go to the
     /// shared chain host (`ports`), and `legacy_ports` holds none.
     chain: bool,
     device_op: Mutex<()>,
@@ -221,7 +221,7 @@ pub(crate) struct Core {
     legacy_ports: Mutex<plugins::SlotPorts>,
     // The shared chain host's members, under the names `unit_host.rs` reads (`engine_io::Core` documents
     // each). A port has one producer, so a run gives the engine's ports to this table or to
-    // `legacy_ports`, never both: these stay `None` until the test chain profile hands them its engine.
+    // `legacy_ports`, never both: these stay `None` until the chain profile hands them its engine.
     ports: [Mutex<Option<SlotPort>>; SLOT_COUNT],
     state: Mutex<unit_host::HostState>,
     stash: Mutex<chain::Stash>,
@@ -272,7 +272,7 @@ pub(super) enum FeedAt {
 impl Default for Core {
     fn default() -> Core {
         Core {
-            chain: test_chain_enabled(),
+            chain: chain_enabled(),
             device_op: Mutex::default(),
             exiting: AtomicBool::default(),
             run: Mutex::default(),
@@ -332,10 +332,16 @@ impl Core {
         lock(&self.ends).as_ref().map(|e| e.rate)
     }
 
-    /// The test chain profile's core, whatever the environment (`test_chain_enabled` is fixed per process).
+    /// The chain profile's core, whatever the environment (`chain_enabled` is fixed per process).
     #[cfg(test)]
     pub(super) fn for_chain() -> Core {
         Core { chain: true, ..Core::default() }
+    }
+
+    /// The legacy profile's core (`BLEEPLOOP_TEST_CHAIN=0`), whatever the environment.
+    #[cfg(test)]
+    pub(super) fn for_legacy() -> Core {
+        Core { chain: false, ..Core::default() }
     }
 
     /// Test-only: run the test's feed hook at `at`.
@@ -374,7 +380,7 @@ impl Core {
     /// goes back to its owner (or leaks with an engine that panicked while evicting it), and the engine's
     /// ends go. Under the caller's `run`.
     ///
-    /// In the test chain profile, the shared rebuild handoff into a generation with no engine: each owner
+    /// In the chain profile, the shared rebuild handoff into a generation with no engine: each owner
     /// holds its box until the next engine's terms (`UnitHost::terms` is `None` meanwhile). The old ring
     /// is drained before its ends go (R4): its `Seat`, `Chain` and `UnitParam` events reach the model,
     /// and the unit commands it never applied join the gate, ahead of the ones held there.
@@ -474,17 +480,17 @@ impl From<String> for OpenError {
     }
 }
 
-/// The chain's opt-in switch, the test chain profile (`Core::chain`): `BLEEPLOOP_TEST_CHAIN=1` in any
-/// Linux build, debug or release, read once per process. Unset (or any other value), the app keeps the
-/// legacy plugin seats.
-pub(crate) fn test_chain_enabled() -> bool {
+/// The chain's switch, the chain profile (`Core::chain`): on in any Linux build, debug or release, unless
+/// `BLEEPLOOP_TEST_CHAIN=0` keeps the legacy one-plugin seats (the escape hatch and the rigs' legacy
+/// channel; the name predates the default). Read once per process.
+pub(crate) fn chain_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| chain_switch(std::env::var_os("BLEEPLOOP_TEST_CHAIN").as_deref()))
 }
 
-/// Whether the switch's value turns the chain on: exactly `1`.
+/// Whether the switch's value leaves the chain on: anything but exactly `0`, unset included.
 fn chain_switch(value: Option<&std::ffi::OsStr>) -> bool {
-    value == Some(std::ffi::OsStr::new("1"))
+    value != Some(std::ffi::OsStr::new("0"))
 }
 
 fn engine_ends(handle: EngineHandle, rate: u32) -> (Ends, [SlotPort; SLOT_COUNT]) {
@@ -636,7 +642,7 @@ impl EngineHost {
     /// stays. Then the replaced engine's units go back to their owners, who re-activate them at the
     /// new terms.
     ///
-    /// In the test chain profile that is the shared rebuild handoff (`unit_host::rebuild_handoff`, or
+    /// In the chain profile that is the shared rebuild handoff (`unit_host::rebuild_handoff`, or
     /// `begin_first_engine` when no engine was left), with every port held through the publication of
     /// the new terms, ports, ends and generation (R3), so no owner submits into a new port under the old
     /// generation. The gate becomes the old engine's unapplied unit commands, the gate as it was, then
@@ -650,7 +656,7 @@ impl EngineHost {
         let (engine, handle) = Engine::new(config);
         let (mut ends, new_ports) = engine_ends(handle, rate);
         let mut run = lock(&self.core.run);
-        // Lock order: run → ports → settings in the test chain profile (`Core`).
+        // Lock order: run → ports → settings in the chain profile (`Core`).
         let mut ports = self.core.chain.then(|| self.core.ports.each_ref().map(lock));
         let mut settings = lock(&self.core.settings);
         let replay: Vec<_> = settings.replay().collect();
@@ -672,7 +678,7 @@ impl EngineHost {
             }
         };
         let Some(guards) = ports.as_mut() else {
-            // The ordinary profile. The new rate and the new slot ports are published together
+            // The legacy profile. The new rate and the new slot ports are published together
             // (`plugins::ports`): a plugin owner reads both under the ports' lock.
             let mut slot_ports = plugins::ports(&self.core);
             let mut existing = lock(&self.core.ends);
@@ -867,11 +873,11 @@ impl EngineHost {
     }
 
     /// [`EngineHost::send`]'s body, under the caller's `settings` (which may decide what to send under
-    /// it: the rig's seed, `rig_seam.rs`); takes `ends`, then `state` in the test chain profile.
+    /// it: the rig's seed, `rig_seam.rs`); takes `ends`, then `state` in the chain profile.
     fn send_locked(&self, settings: &mut Settings, cmd: TimedCommand) -> Result<(), ()> {
         let mut ends = lock(&self.core.ends);
         if let Some(ends) = ends.as_mut() {
-            // The test chain profile's gate, as `engine_io::EngineHost::push_locked`: a held entry that may
+            // The chain profile's gate, as `engine_io::EngineHost::push_locked`: a held entry that may
             // go now takes the ring first (a ring it fills refuses this command), and a unit command or a
             // kind toggle the gate holds or drops takes no ring slot.
             let _state = if self.core.chain {
@@ -954,8 +960,8 @@ impl EngineHost {
             batch.overview = Some(e.overview.clone());
             batch.rate = e.rate;
             batch.scope_bin = e.scope_bin;
-            // The ordinary profile seats its units by slot (`plugins.rs`), outside the chain model: its
-            // unit events go nowhere. The test chain profile drained the ring above, and a pop here
+            // The legacy profile seats its units by slot (`plugins.rs`), outside the chain model: its
+            // unit events go nowhere. The chain profile drained the ring above, and a pop here
             // could take a unit event the model must see.
             if !self.core.chain {
                 while let Ok(event) = e.events.pop() {
@@ -1009,14 +1015,14 @@ mod tests {
     use serde_json::{json, Value};
     use tauri::ipc::Channel;
 
-    /// The chain's opt-in switch as this build reads it, in a process of its own per case: the test
+    /// The chain's switch as this build reads it, in a process of its own per case: the test
     /// binary runs again with `BLEEPLOOP_TEST_CHAIN` set or unset and only
-    /// [`chain_switch_in_this_process`], which checks the real `test_chain_enabled` (read once per
-    /// process) and the ordinary core it fixes. Run under `--release` too: a release build honours it.
+    /// [`chain_switch_in_this_process`], which checks the real `chain_enabled` (read once per
+    /// process) and the default core it fixes. Run under `--release` too: a release build honours it.
     #[test]
     fn the_chain_switch_reads_its_variable_in_every_build() {
         let exe = std::env::current_exe().expect("the test binary's path");
-        for (value, on) in [(Some("1"), true), (None, false), (Some("0"), false), (Some("yes"), false)] {
+        for (value, on) in [(None, true), (Some("1"), true), (Some(""), true), (Some("yes"), true), (Some("0"), false)] {
             let mut child = std::process::Command::new(&exe);
             child
                 .args(["--exact", "linux_audio::tests::chain_switch_in_this_process", "--ignored", "--test-threads=1"])
@@ -1036,22 +1042,23 @@ mod tests {
         }
     }
 
-    /// [`the_chain_switch_reads_its_variable_in_every_build`]'s child: the switch answers what the
-    /// parent expects (`BLEEPLOOP_CHAIN_SWITCH_EXPECT`).
+    /// Only an exact `0` turns the chain off; a near miss leaves it on.
     #[test]
-    fn only_a_1_turns_the_chain_on() {
+    fn the_chain_switch_is_off_only_at_0() {
         use std::ffi::OsStr;
-        assert!(chain_switch(Some(OsStr::new("1"))));
-        for off in [None, Some(""), Some("0"), Some("true"), Some(" 1"), Some("1 "), Some("01")] {
-            assert!(!chain_switch(off.map(OsStr::new)), "{off:?}");
+        assert!(!chain_switch(Some(OsStr::new("0"))));
+        for on in [None, Some(""), Some("1"), Some("true"), Some(" 0"), Some("0 "), Some("00")] {
+            assert!(chain_switch(on.map(OsStr::new)), "{on:?}");
         }
     }
 
+    /// [`the_chain_switch_reads_its_variable_in_every_build`]'s child: the switch answers what the
+    /// parent expects (`BLEEPLOOP_CHAIN_SWITCH_EXPECT`).
     #[test]
     #[ignore = "run in its own process by the_chain_switch_reads_its_variable_in_every_build"]
     fn chain_switch_in_this_process() {
         let on = std::env::var("BLEEPLOOP_CHAIN_SWITCH_EXPECT").expect("run by its parent test") == "on";
-        assert_eq!(test_chain_enabled(), on, "the switch");
+        assert_eq!(chain_enabled(), on, "the switch");
         assert_eq!(Core::default().chain, on, "the core it fixes");
     }
 
@@ -1060,7 +1067,7 @@ mod tests {
     fn record_from_page(builtin: bool) {
         const RATE: u32 = 16_000;
         const BLOCK: usize = 128;
-        let host = EngineHost::default();
+        let host = EngineHost { core: Arc::new(Core::for_legacy()) };
         let mut config = EngineConfig::new(RATE);
         config.max_loop_seconds = 3.0;
         let (mut engine, handle) = Engine::new(config);
@@ -1158,7 +1165,7 @@ mod tests {
         use std::sync::mpsc;
         use std::time::Duration;
 
-        let host = EngineHost::default();
+        let host = EngineHost { core: Arc::new(Core::for_legacy()) };
         let mut config = EngineConfig::new(16_000);
         config.max_loop_seconds = 1.0;
         let (mut engine, handle) = Engine::new(config);

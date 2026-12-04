@@ -72,7 +72,7 @@ await sleep(500);
 const home = join(dir, 'home');
 const appEnv = { ...graph, DISPLAY: display, HOME: home, GDK_BACKEND: 'x11', LIBGL_ALWAYS_SOFTWARE: '1', WEBKIT_DISABLE_DMABUF_RENDERER: '1',
   XDG_DATA_HOME: join(home, 'data'), XDG_CONFIG_HOME: join(home, 'config'), XDG_CACHE_HOME: join(home, 'cache'), XDG_STATE_HOME: join(home, 'state'),
-  CLAP_PATH: join(resolve(plugins), 'clap'), VST3_PATH: join(resolve(plugins), 'vst3') };
+  CLAP_PATH: join(resolve(plugins), 'clap'), VST3_PATH: join(resolve(plugins), 'vst3'), BLEEPLOOP_TEST_CHAIN: '0' }; // the legacy slot pickers
 delete appEnv.WAYLAND_DISPLAY;
 for (const key of ['XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME']) await mkdir(appEnv[key], { recursive: true });
 if (surge) {

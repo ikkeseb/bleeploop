@@ -38,7 +38,7 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
   crash marker; their rules in `src-tauri/crates/lf-rig`, the glue in `src-tauri/src/engine_io/rig/`). The
   page keeps only the one-time upgrade of the WebView's old record and hands it over (§6). The record, its
   writer and the shutdown's close are wired into the app with chain mode: on Windows DEV only, behind
-  `lf.chainNative`; on Linux in any build running the JACK chain (`BLEEPLOOP_TEST_CHAIN=1`, on the ordinary
+  `lf.chainNative`; on Linux in any build running the JACK chain (the default; `BLEEPLOOP_TEST_CHAIN=0` keeps the legacy seats; on the ordinary
   profile, whose legacy setup its first launch upgrades in place), whose restore host (`src-tauri/src/linux_audio/rig_host.rs`) holds
   what JACK does not seat (§6). The restore and the crash
   marker run behind a host interface (`RestoreHost`, `engine_io/rig/restore.rs`) the app provides

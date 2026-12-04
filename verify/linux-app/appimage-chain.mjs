@@ -15,7 +15,7 @@
 // (`webdriver.mjs`), never `window.__lf`, a dev server or a DEV hook. It reads what a release build exposes:
 // the DOM, the profile on disk (`rig.json`, the unit tones, the release log) and the private sink's monitor
 // (`chain-signal.c`, one 0.1 pulse into the app's first JACK input). The chain runs on the ordinary profile
-// with BLEEPLOOP_TEST_CHAIN=1 (`src-tauri/src/lib.rs`). Every check runs on both channels where it measures
+// by default, as every Linux build runs it (`src-tauri/src/lib.rs`). Every check runs on both channels where it measures
 // sound, an exact level within 1e-4 relative (a waveform's direct pulse and its echo repeat each); every check
 // is recorded and the run goes on. Two launches on one private profile:
 //   P0  a release build at the bundled origin: `tauri://localhost`, no `window.__lf`, Help → About's build
@@ -401,10 +401,10 @@ async function startDriver(tag, env) {
 }
 
 /** One launch of `binary` (the staged APP unless given) through a driver of its own: `automation` puts
- * TAURI_WEBVIEW_AUTOMATION on it, `chain` BLEEPLOOP_TEST_CHAIN; the page counts as loaded once `ready` shows
+ * TAURI_WEBVIEW_AUTOMATION on it, `chain` false BLEEPLOOP_TEST_CHAIN=0 (the legacy seats); the page counts as loaded once `ready` shows
  * (slot A's `+` bay: the chain's line). */
 async function launchApp(tag, { automation = true, binary = app.path, chain = true, ready = '.slot--a .unit-add' } = {}) {
-  const env = { ...rig.env, BLEEPLOOP_RIG_APP: binary, BLEEPLOOP_RIG_DIR: dir, ...(chain ? { BLEEPLOOP_TEST_CHAIN: '1' } : {}),
+  const env = { ...rig.env, BLEEPLOOP_RIG_APP: binary, BLEEPLOOP_RIG_DIR: dir, ...(chain ? {} : { BLEEPLOOP_TEST_CHAIN: '0' }),
     ...(automation ? { TAURI_WEBVIEW_AUTOMATION: 'true' } : {}) };
   const { url, session: driverSession } = await startDriver(tag, env);
   const linesBefore = logLines().length;

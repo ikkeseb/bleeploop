@@ -3,8 +3,8 @@
 //! CLAP and VST3 owners the Windows app runs (`host/clap_engine.rs`, `host/vst3_engine.rs`).
 //!
 //! The rules are the Windows app's (`engine_io/plugins.rs`, `engine_io/slot_host.rs`), trimmed to what
-//! the Linux app has. The ordinary slot seats one plugin under an id minted per install; the test chain
-//! profile seats none here (its units go through the shared chain host, `engine_io/unit_host.rs`).
+//! the Linux app has. The legacy slot (`BLEEPLOOP_TEST_CHAIN=0`) seats one plugin under an id minted per
+//! install; the chain profile, every Linux build's default, seats none here (its units go through the shared chain host, `engine_io/unit_host.rs`).
 //! The engine never drops a unit: one it hands back (a removal, a refusal, or a new
 //! engine at another sample rate evicting it) waits in its owner's mailbox, and an owner that gave up on
 //! its unit (`abandon`) leaks what comes back rather than unload code it may still run. While JACK runs
@@ -338,7 +338,7 @@ impl Slots {
 
     fn reserve(&self, state: &PluginHostState, slot: u8, epoch: u32) -> Result<(), String> {
         if self.host.core.chain {
-            return Err("legacy plugin slots are disabled in the JACK chain test".into());
+            return Err("legacy plugin slots are off while the JACK chain runs".into());
         }
         let deadline = Instant::now() + VACATE_WAIT;
         loop {
@@ -662,14 +662,12 @@ mod tests {
 
     #[test]
     fn legacy_slot_reservation_matches_the_webview_mode() {
-        let slots = Slots::new(EngineHost::default(), None);
+        let legacy = Slots::new(EngineHost { core: Arc::new(Core::for_legacy()) }, None);
         let state = PluginHostState::default();
-        let result = slots.reserve(&state, 0, state.begin_frontend_session());
-        if crate::linux_audio::test_chain_enabled() {
-            assert!(result.unwrap_err().contains("JACK chain test"));
-        } else {
-            result.expect("the legacy WebView must be able to recall its plugin");
-        }
+        legacy.reserve(&state, 0, state.begin_frontend_session()).expect("the legacy WebView must be able to recall its plugin");
+        let chain = Slots::new(EngineHost { core: Arc::new(Core::for_chain()) }, None);
+        let state = PluginHostState::default();
+        assert!(chain.reserve(&state, 0, state.begin_frontend_session()).unwrap_err().contains("while the JACK chain runs"));
     }
 
     /// The host's own log lines on stderr (`--nocapture` shows them), from the first rig on.
@@ -702,7 +700,7 @@ mod tests {
     impl Rig {
         fn new(rate: u32) -> Rig {
             init_log();
-            let host = EngineHost::default();
+            let host = EngineHost { core: Arc::new(Core::for_legacy()) };
             let rig = Rig { host, frame: 0 };
             rig.engine_at(rate);
             rig.host

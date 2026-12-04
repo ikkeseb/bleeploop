@@ -8,8 +8,8 @@
 //
 // The player's update on Linux, driven as the player does it: A is "installed" (a private copy in the
 // run's directory, hashed against the given file, which is never executed in place) and launched on a
-// private PipeWire graph, D-Bus, Xvfb display (150 or above) and HOME, the ordinary profile (no test
-// chain), driven by W3C WebDriver (`webdriver.mjs`) at its bundled origin. This process serves the
+// private PipeWire graph, D-Bus, Xvfb display (150 or above) and HOME, the ordinary profile (the chain, as a
+// player's launch runs it), driven by W3C WebDriver (`webdriver.mjs`) at its bundled origin. This process serves the
 // manifest and B on 127.0.0.1:PORT. Checks:
 //   A.*  a setting (the master knob to 50 %) and a one-bar FIXED take on lane 1, so there is a jam to keep;
 //   U.offer   the command bar's UPDATE pill names B's version (the manifest fetched);

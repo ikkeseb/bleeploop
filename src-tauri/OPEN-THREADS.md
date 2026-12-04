@@ -64,9 +64,9 @@
   file whenever it exists, and `redeem` writes one for an imported tone: `host/tone.rs`), so what is left is a DEV
   unit the player changed, or one that redeemed an import, retiring into a slot file the release reads,
   and a DEV scan's cache entries. Not new with the native record (DEV chain units did it before).
-  Linux's too: the JACK chain (`BLEEPLOOP_TEST_CHAIN=1`) runs on the ordinary profile, so a DEV chain
-  launch shares the ordinary app's `tones/` and scan cache the same way. A known effect, not a defect: a
-  legacy launch after chain launches plays its slot's file, which a chain unit of the same plugin may have
+  Linux's too: every Linux build runs the JACK chain on the ordinary profile, so a debug launch shares
+  the release app's `tones/` and scan cache the same way. A known effect, not a defect: a
+  legacy launch (`BLEEPLOOP_TEST_CHAIN=0`) after chain launches plays its slot's file, which a chain unit of the same plugin may have
   retired into (rig-restart's T1 runs before any retire, so it hears the slot's own tone). Next check, before chains reach players: a DEV run on a copy of a release profile, diffing `tones/` and
   the scan cache after a session; if the release's tones moved, a DEV tone folder of its own with the
   release's as a read-only fallback.

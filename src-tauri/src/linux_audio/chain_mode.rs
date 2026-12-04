@@ -1,6 +1,6 @@
 //! OWNS: the JACK host's side of the shared chain commands (`engine_io/chain_cmds.rs`), included there as
 //! `mode`: the one `EngineApp` the `chain_*` wrappers reach through `engine()`, set once per process and
-//! only in the test chain profile (`Core::chain`), as the Windows app's is in engine mode
+//! only in the chain profile (`Core::chain`), as the Windows app's is in engine mode
 //! (`engine_io/mode.rs`). The legacy slots keep their own table (`plugins::Slots`).
 //!
 //! The JACK chain profile seats what the Windows chain seats but VST2: every built-in (ECHO, REVERB, RING
@@ -51,7 +51,7 @@ pub(crate) struct EngineApp {
 }
 
 impl EngineApp {
-    /// Set the chain host up over `host`: once per process, and only in the test chain profile. A second
+    /// Set the chain host up over `host`: once per process, and only in the chain profile. A second
     /// call is ignored. `data`: the app-local data folder, where the scan's cache and the player's plugin
     /// folders live (`Guarded`'s check) and the rig record with them (`rig::files`). `app`: where a
     /// restored plugin's window events go (`AppLoader`).
@@ -106,9 +106,9 @@ impl MidiHost {
     }
 }
 
-/// The chain host, or why there is none (the chain's switch is off: `test_chain_enabled`).
+/// The chain host, or why there is none (the chain's switch is off: `chain_enabled`).
 pub(crate) fn engine() -> Result<&'static EngineApp, String> {
-    APP.get().ok_or_else(|| "the JACK chain host runs only with the chain switched on (BLEEPLOOP_TEST_CHAIN=1)".to_string())
+    APP.get().ok_or_else(|| "the JACK chain host is off (BLEEPLOOP_TEST_CHAIN=0)".to_string())
 }
 
 /// `Chains` behind the JACK profile's check on what may enter: its own `add` and `reload` (an inherent
