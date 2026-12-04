@@ -325,6 +325,17 @@ jobs:
           mkdir -p release updater "$RUNNER_TEMP/gates"
           cp src-tauri/target/release/bundle/appimage/BleepLoop-x86_64.AppImage "release/$APPIMAGE_NAME"
 
+      # TEMPORARY (the noble experiment): the ungated AppImage and its fixtures for appimage-noble.
+      - run: cp -r "$RUNNER_TEMP/fixtures" candidate-fixtures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: BleepLoop-linux-candidate-${{ github.sha }}
+          path: |
+            release/
+            candidate-fixtures/
+          if-no-files-found: error
+          retention-days: 3
+
       - name: "Gate: the smoke (start and scan, a duplicate refused)"
         run: XVFB=/usr/bin/Xvfb sh verify/linux-app/appimage-smoke.sh "release/$APPIMAGE_NAME" "$RUNNER_TEMP/gates/smoke.png" "$RUNNER_TEMP/fixtures"
 
@@ -368,6 +379,57 @@ jobs:
             updater/
           if-no-files-found: error
           retention-days: 30
+
+  # TEMPORARY (the noble experiment): the same AppImage, gated on ubuntu-24.04 (PipeWire 1.0).
+  appimage-noble:
+    needs: appimage
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.linux_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: BleepLoop-linux-candidate-${{ github.sha }}
+          path: candidate
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+      - name: Install the gate packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libjack-jackd2-dev pipewire-bin pipewire-jack xvfb imagemagick \
+            webkit2gtk-driver libx11-dev libxtst-dev dbus fuse3 libfuse2t64
+          dpkg -l pipewire-bin libpipewire-0.3-0t64 webkit2gtk-driver | tail -n 3
+      - name: Point libjack at PipeWire's
+        run: |
+          conf=$(dpkg -L pipewire-jack | grep '/ld.so.conf.d/.*jack.*\.conf$' | head -n 1)
+          [ -n "$conf" ] || { echo "::error::pipewire-jack ships no JACK ld.so.conf snippet"; exit 1; }
+          sudo cp "$conf" /etc/ld.so.conf.d/
+          sudo ldconfig
+          ldconfig -p | grep 'libjack.so.0 '
+      - name: "Gate: the smoke"
+        run: |
+          app=$(ls candidate/release/*.AppImage)
+          chmod +x "$app"
+          mkdir -p "$RUNNER_TEMP/gates"
+          XVFB=/usr/bin/Xvfb sh verify/linux-app/appimage-smoke.sh "$app" "$RUNNER_TEMP/gates/smoke.png" candidate/candidate-fixtures
+      - name: "Gate: the chain drive (P0-P7)"
+        if: ${{ !cancelled() }}
+        run: XVFB=/usr/bin/Xvfb node verify/linux-app/appimage-chain.mjs "$(ls candidate/release/*.AppImage)" candidate/candidate-fixtures --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/gates/chain"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: BleepLoop-linux-gates-noble-${{ github.sha }}
+          path: |
+            /tmp/bleeploop-appimage-smoke-*/*.log
+            ${{ runner.temp }}/gates/**/*.log
+            ${{ runner.temp }}/gates/**/*.png
+            ${{ runner.temp }}/gates/**/results.json
+          if-no-files-found: warn
+          retention-days: 7
 
   # The only job with write access, and it runs no repo code: it publishes the files built above as
   # the tag's release through the runner's preinstalled `gh`, with the annotated tag's notes.

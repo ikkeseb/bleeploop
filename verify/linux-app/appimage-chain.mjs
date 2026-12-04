@@ -496,6 +496,12 @@ const show = (list) => list.map((p) => `${p.name ?? p.kind}#${p.id}${p.state ===
 const byLabel = (label) => wd.find(`[aria-label="${label}"]`);
 const attr = (label, name) => wd.exec('return document.querySelector(`[aria-label="${arguments[0]}"]`)?.getAttribute(arguments[1]) ?? null', [label, name]);
 const blur = () => wd.exec('document.activeElement?.blur?.(); return true');
+/** A diagnostic line, never a check: the running device's period, its JACK xrun reports and the device-clock
+ * frames it missed (`engine_status`), so a take an input gap rejected names which of the two broke it. */
+async function deviceLog(when) {
+  const s = await wd.exec('return window.__TAURI_INTERNALS__.invoke("engine_status").then((s) => s, (e) => String(e))').catch((e) => e.message);
+  log(`device ${when}: ${JSON.stringify(s && typeof s === 'object' ? { rate: s.sampleRate, block: s.block, xruns: s.xruns, missingFrames: s.missingFrames, align: s.alignFrames } : s)}`);
+}
 /** An item of slot A's `+` menu (its text, or its text followed by a format), clicked; the new plate seated. */
 async function add(item) {
   const before = (await plates()).map((p) => p.id);
@@ -594,6 +600,10 @@ async function buildLabel() {
   // About this build sits at the Manual tab's foot (the Reference tab shows first).
   await wd.click(await until('the Manual tab', () => wd.find('#lf-help-tab-manual').catch(() => null), 5000));
   const label = await until('Help → About this build', () => wd.exec('return document.querySelector("#lf-help-popover .help__about")?.textContent.trim() ?? null'), 5000);
+  // A diagnostic line, never a check: the popover's box against the window, and what its WebKit supports.
+  log(`help layout: ${JSON.stringify(await wd.exec(`const p = document.querySelector('#lf-help-popover'), r = p.getBoundingClientRect();
+    return { window: [innerWidth, innerHeight], top: r.top, bottom: r.bottom, maxHeight: getComputedStyle(p).maxHeight, ua: navigator.userAgent,
+      stretch: CSS.supports('max-height', 'stretch'), fill: CSS.supports('max-height', '-webkit-fill-available'), anchor: CSS.supports('top', 'anchor(bottom)') }`))}`);
   await wd.exec('window.__copied = null; Object.defineProperty(navigator.clipboard, "writeText", { configurable: true, value: async (t) => { window.__copied = t; } }); return true');
   const copy = await wd.exec('return [...document.querySelectorAll("#lf-help-popover .help__btn")].findIndex((b) => b.textContent.trim() === "Copy diagnostics") + 1');
   await wd.click((await wd.findAll('#lf-help-popover .help__btn'))[copy - 1]);
@@ -676,7 +686,9 @@ try {
       record('SETUP.click', 'the click at 0 %, the metronome off again', levels.clickOk, levels.click);
     });
     await step('P1', 'built-ins', async () => {
+      await deviceLog('before the first capture');
       const pcm = capture('p1-dry');
+      await deviceLog('after the first capture');
       pulse('P1.dry-pulse', 'the dry pulse (empty chain): 0.1 × master', pcm, PULSE * MASTER);
       waveform('P1.dry', 'the dry pulse is the reference', pcm, 'dry');
       ids.ring = await add('RING MOD');
@@ -758,13 +770,17 @@ try {
       const fixed = await bars();
       await blur();
       record('P5.fixed', 'FIXED on at one bar', (await attr('Fixed take length', 'aria-pressed')) === 'true' && fixed === 1, `${await attr('Fixed take length', 'aria-description')}`);
+      await deviceLog('before the take');
       await wd.click(await byLabel('Track 1 record'));
       const rec = await until('lane 1 recording', async () => ((await lane()) === 'rec' ? 'rec' : null), 10000).catch(() => lane());
+      await deviceLog(`lane 1 ${rec}`);
       let take = null, playing = null;
       await held(async () => {
         take = sounding('P5.live', 'the held note sounds live while lane 1 records', capture('p5-take'));
+        await deviceLog('after the take\'s capture');
         playing = await until('lane 1 playing its take', async () => ((await lane()) === 'play' ? 'play' : null), 10000).catch(() => lane());
       });
+      await deviceLog(`lane 1 then ${playing}`);
       record('P5.lane', 'lane 1 recorded, then plays its take', rec === 'rec' && playing === 'play', `lane ${rec}, then ${playing}`);
       // The take's length as the engine made it: the transport's LOOP readout, fed by the engine's master loop.
       const loop = await until('the master loop readout', () => wd.exec('return document.querySelector(".transport__loop")?.title ?? null'), 3000).catch(() => null);
