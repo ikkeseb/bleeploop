@@ -36,7 +36,7 @@ mod share_probe;
 #[cfg(windows)]
 #[cfg_attr(debug_assertions, allow(dead_code))]
 mod single_instance;
-#[cfg(all(target_os = "linux", not(debug_assertions)))]
+#[cfg(target_os = "linux")]
 mod single_instance_linux;
 // The app updater's check and install (`update.rs`).
 mod update;
@@ -304,15 +304,17 @@ pub fn run() {
     }
 
     let context = tauri::generate_context!();
-    // One running app (`single_instance.rs`). Before the builder, so a refused launch starts nothing;
-    // after the dispatches above, so the scan and probe children keep running beside the app. Release
-    // only, so `tauri dev` still runs beside an installed app. The identifier names the lock, so the
-    // release-smoke exe does not meet the owner's.
+    // One running app per profile (`single_instance.rs`, `single_instance_linux.rs`). Before the builder,
+    // so a refused launch starts nothing; after the dispatches above, so the scan and probe children keep
+    // running beside the app. The identifier names the lock, so the release-smoke exe does not meet the
+    // owner's. Windows locks release builds only, so `tauri dev` runs beside an installed app there. On
+    // Linux debug and release share the profile's tones folder and plugin scan cache (`tauri dev` only
+    // changes the WebView origin), so both claim its lock: a debug launch beside the AppImage refuses.
     #[cfg(all(windows, not(debug_assertions)))]
     if let single_instance::Claim::Exit = single_instance::first_launch(&context.config().identifier) {
         std::process::exit(0);
     }
-    #[cfg(all(target_os = "linux", not(debug_assertions)))]
+    #[cfg(target_os = "linux")]
     let _instance_lock = match single_instance_linux::try_claim(&context.config().identifier) {
         Ok(Some(lock)) => lock,
         Ok(None) => {

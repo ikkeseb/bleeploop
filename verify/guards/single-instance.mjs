@@ -1,14 +1,16 @@
-// verify/guards/single-instance.mjs: a second launch of the release app focuses the first and exits.
-// Two running apps share one IndexedDB and tone folder, each with its own cache, so one's CLEAR ALL can
-// delete the other's recovery. `src-tauri/src/single_instance.rs` refuses the second before Tauri starts:
-// `run()` (src-tauri/src/lib.rs) calls it in release builds on Windows alone, so `tauri dev` runs beside
-// an installed app, and after the `--scan-one` and probe dispatches, whose children must leave `run()`
-// first and keep running beside the app that spawned them.
+// verify/guards/single-instance.mjs: one running app per profile. Two running apps share one IndexedDB
+// and tone folder, each with its own cache, so one's CLEAR ALL can delete the other's recovery, and both
+// write the same slot tones and plugin scan cache. `run()` (src-tauri/src/lib.rs) refuses the second
+// before Tauri starts, after the `--scan-one` and probe dispatches, whose children must leave `run()`
+// first and keep running beside the app that spawned them. On Windows `single_instance.rs` focuses the
+// first app and exits, in release builds alone, so `tauri dev` runs beside an installed app. On Linux
+// `single_instance_linux.rs` takes the profile's `single-instance.lock` in debug and release builds
+// alike: `tauri dev` changes only the WebView origin, not the tones folder or the scan cache.
 //
-// This reads the source: it proves the wiring, not the refusal. The module's decision has unit tests
-// (`cargo test -p app single_instance`, the real kernel mutex and no window); only a real second launch
-// of a release exe proves the focus. Each mutation below is applied to the repo's own text and must go
-// red, so a wiring that a reader stopped seeing fails here.
+// This reads the source: it proves the wiring, not the refusal. The modules' decisions have unit tests
+// (`cargo test -p app single_instance`); only a real second launch proves the focus (Windows) or the
+// refusal (`verify/linux-app/appimage-smoke.sh`). Each mutation below is applied to the repo's own text
+// and must go red, so a wiring that a reader stopped seeing fails here.
 // Run: node verify/guards/single-instance.mjs
 
 import assert from 'node:assert';
@@ -88,6 +90,12 @@ function runFaults(lib) {
     faults.push('the module is not declared for Windows alone');
   }
 
+  const linuxCfg = '#[cfg(target_os = "linux")]';
+  if (!source.includes(linuxCfg + '\nmod single_instance_linux;')) faults.push('Linux debug must compile the profile lock module');
+  const linuxClaim = run.indexOf('let _instance_lock = match single_instance_linux::try_claim(&context.config().identifier)');
+  if (linuxClaim < 0 || !run.slice(0, linuxClaim).trimEnd().endsWith(linuxCfg)) faults.push('Linux debug must claim the profile lock');
+  if (builder !== -1 && linuxClaim > builder) faults.push('the Linux claim comes after the builder');
+
   const refused = run.match(REFUSED);
   if (!refused) faults.push('a refused launch does not end the process: run() must exit(0) on Claim::Exit');
   if (source.split('single_instance::first_launch').length !== 2) faults.push('first_launch must have one caller');
@@ -102,17 +110,18 @@ function runFaults(lib) {
     faults.push('the identifier does not come from the context the builder gets');
   }
 
+  const firstLock = Math.min(...[call, linuxClaim].filter((index) => index >= 0));
   for (const child of CHILDREN) {
     const test = run.indexOf(`a == "${child}"`);
     if (test === -1) {
       faults.push(`no ${child} dispatch in run(): that child would meet the lock`);
       continue;
     }
-    if (call !== -1 && test > call) faults.push(`${child} dispatches after the lock`);
+    if (test > firstLock) faults.push(`${child} dispatches after the lock`);
     if (!leaves(block(run, test))) faults.push(`${child} does not leave run() on every path`);
   }
   for (const m of run.matchAll(/"--(?:scan-[a-z-]+|probe-[a-z-]+)"/g)) {
-    if (call !== -1 && m.index > call) faults.push(`${m[0]} dispatches after the lock`);
+    if (m.index > firstLock) faults.push(`${m[0]} dispatches after the lock`);
   }
   const scan = run.match(/((?:#\[[^\]]*\]\s*)*)if let Some\(pos\) = args\.iter\(\)\.position\(\|a\| a == "--scan-one"\)/);
   if ([...(scan?.[1] ?? '').matchAll(/#\[cfg\(([^\]]*)\)\]/g)].some((attr) => !holdsInRelease(attr[1]))) {
@@ -240,7 +249,11 @@ const MUTATIONS = {
     (t) => swap('lib', 'pub fn run() {\n', `pub fn run() {\n${RELEASE_CFG}\n${CALL}`)(swap('lib', `    ${RELEASE_CFG}\n${CALL}`, '')(t)),
     /dispatches after the lock/,
   ],
-  'a call in debug builds too': [swap('lib', `    ${RELEASE_CFG}\n${CALL}`, CALL), /release-and-Windows/],
+  'a Linux claim in release alone': [
+    swap('lib', '#[cfg(target_os = "linux")]\n    let _instance_lock', '#[cfg(all(target_os = "linux", not(debug_assertions)))]\n    let _instance_lock'),
+    /Linux debug must claim/,
+  ],
+  'a Windows call in debug builds too': [swap('lib', `    ${RELEASE_CFG}\n${CALL}`, CALL), /release-and-Windows/],
   'a module on every platform': [swap('lib', '#[cfg(windows)]\n#[cfg_attr(debug_assertions, allow(dead_code))]\nmod single_instance;', 'mod single_instance;'), /declared for Windows alone/],
   'a synchronous send to the first': [swap('module', 'focus(window);\n', 'SendMessageW(window, 0, None, None);\n focus(window);\n'), /SendMessageW waits/],
   'the plugin back in Cargo.toml': [swap('toml', '[dependencies]\n', `[dependencies]\n${CRATE} = "2"\n`), /still in src-tauri\/Cargo\.toml/],

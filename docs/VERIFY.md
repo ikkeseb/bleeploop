@@ -144,8 +144,8 @@ profile (`com.bleeploop.app`: native data, WebView storage and autosave). Its fi
 profile upgrades the legacy setup in place, and the legacy keys stay (`docs/unit-contract.md` §6),
 so a chain launch on a real profile migrates it: an opt-in developer act. A debug build keeps its
 own record (`lf_rig::DEV_FILES`). A build against the dev server reads only that origin's keys; a
-bundled `tauri build --debug` reads the bundled origin's, with the debug record. Never run two
-launches on one profile at once in a debug build: debug takes no profile lock.
+bundled `tauri build --debug` reads the bundled origin's, with the debug record. On Linux a debug build takes the release's profile lock
+(`single-instance.lock`), so it refuses to start beside a running AppImage on the same profile, and the other way round.
 The test picker offers every built-in and scanned CLAP/VST3 plugins, not VST2. This mode changes the two effects' parameters, drags ECHO across RING MOD and
 bypasses each effect. It checks the reported order against the visible plates and
 records both channels of the sink monitor. At 120 BPM, a sixteenth-note echo arrives
