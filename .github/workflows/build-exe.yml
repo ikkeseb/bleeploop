@@ -347,6 +347,7 @@ jobs:
             ${{ runner.temp }}/gates/**/*.log
             ${{ runner.temp }}/gates/**/*.png
             ${{ runner.temp }}/gates/**/results.json
+            ${{ runner.temp }}/gates/**/*.f32
           if-no-files-found: warn
           retention-days: 7
 

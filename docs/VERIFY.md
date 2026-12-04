@@ -526,8 +526,9 @@ of APP on a private PipeWire graph, Xvfb (the one `XVFB` names, a guarded wrappe
 an AppImage can PASS. Checks P0 to P7: release identity (origin, no `window.__lf`, About's build label, Copy diagnostics'
 "(release build)"), RING MOD and ECHO with a drag, a CLAP effect, SYNTH by a trusted key with its pitch, LF Test
 Tone's exact level, a FIXED take of one bar by the transport's readout that replays (a take the engine dropped while the device's own
-counters show frames lost in that take's window is taken again, at most three times, each logged as `RETAKE`; a
-shared VM's JACK client misses whole periods at 128 frames), the CLAP's own editor clicked by XTEST with the sound changed
+counters show frames lost in that take's window is taken again, at most three times, each logged as `RETAKE`, and
+a replay unlike the take is captured again on the same rule, as `RECAPTURE`; a shared VM's JACK client misses whole
+periods at 128 frames), the CLAP's own editor clicked by XTEST with the sound changed
 while it is open, and a clean exit and relaunch (rig.json, the unit tone, the same ids, order and sound). Every mode has a fixed
 list of check ids: a missing or unexpected one fails the run. Controls, each holding only when exactly its named
 checks fail: `--no-key`, `--drop-record`, `--no-automation`.

@@ -30,7 +30,8 @@
 //   P4  LF Test Tone at the head: a held key gives 0.1 × tone × gain × master × limiter makeup, DC;
 //   P5  a one-bar FIXED take of a held Lead note: the transport's engine-fed LOOP readout says one bar, and it
 //       replays with no key held, at the live level and timbre; a take the engine dropped while the device's own
-//       counters show frames lost in its window is taken again (at most RETAKES times, each logged as RETAKE);
+//       counters show frames lost in its window is taken again (at most RETAKES times, each logged as RETAKE),
+//       and a replay unlike the take is captured again on the same rule (RECAPTURE);
 //   P6  LF Test Gain's own editor clicked by XTEST (`chain-click.c`): its drawer reads GAIN 1.5 and the pulse
 //       is 0.1 × 1.5 × master with the editor still open;
 //   P7  the lamps back on, then a clean exit (`app_confirm_close`: the app gone before its session ends, exit
@@ -801,11 +802,32 @@ try {
       const loop = await until('the master loop readout', () => wd.exec('return document.querySelector(".transport__loop")?.title ?? null'), 3000).catch(() => null);
       record('P5.length', `the take is one bar long: "${ONE_BAR}"`, loop === ONE_BAR, JSON.stringify(loop));
       await sleep(1500);
-      const replay = sounding('P5.replay-sounds', 'the replay sounds with no key held', capture('p5-replay'));
-      const ratio = replay.r.map((v, ch) => v / take.r[ch]);
-      const sim = replay.spec.map((c, ch) => similarity(c, take.spec[ch]));
-      record('P5.replay-is-take', 'the replay is the take: its level and timbre', ratio.every((v) => v > 0.7 && v < 1.3) && sim.every((v) => v >= SAME_INSTRUMENT),
-        `RMS ratio to the live note ${per(ratio, (v) => v.toFixed(4))} (0.7..1.3), spectral similarity ${per(sim, (v) => v.toFixed(4))} (≥ ${SAME_INSTRUMENT})`);
+      // The replay's second, captured again on the take's rule: only when it is not the take AND the device's
+      // own counters grew across that capture (a missed period jumps the loop's playback, a VM's, not the
+      // looper's); a replay unlike the take with no device loss fails at once.
+      const against = (pcm) => {
+        const c = channels(pcm, RATE);
+        const ratio = c.map((ch, i) => rms(ch) / take.r[i]);
+        const sim = c.map((ch, i) => similarity(spectrum(ch, RATE), take.spec[i]));
+        return { ratio, sim, ok: ratio.every((v) => v > 0.7 && v < 1.3) && sim.every((v) => v >= SAME_INSTRUMENT) };
+      };
+      let replayPcm = null, judged = null, replays = 0;
+      const recaptures = [];
+      for (;;) {
+        replays++;
+        const before = await deviceLog(`before replay capture ${replays}`);
+        replayPcm = capture(`p5-replay${replays > 1 ? `-${replays}` : ''}`);
+        const after = await deviceLog(`after replay capture ${replays}`);
+        judged = against(replayPcm);
+        const lost = before && after ? { missingFrames: after.missingFrames - before.missingFrames, xruns: after.xruns - before.xruns } : null;
+        if (judged.ok || !(lost && (lost.missingFrames > 0 || lost.xruns > 0)) || recaptures.length >= RETAKES) break;
+        recaptures.push(`replay capture ${replays} (similarity ${per(judged.sim, (v) => v.toFixed(4))}) with ${lost.missingFrames} frames missed and ${lost.xruns} xruns in its window`);
+        log(`RECAPTURE ${recaptures.length}/${RETAKES}: ${recaptures.at(-1)}`);
+      }
+      sounding('P5.replay-sounds', 'the replay sounds with no key held', replayPcm);
+      const { ratio, sim } = judged;
+      record('P5.replay-is-take', 'the replay is the take: its level and timbre', judged.ok,
+        `RMS ratio to the live note ${per(ratio, (v) => v.toFixed(4))} (0.7..1.3), spectral similarity ${per(sim, (v) => v.toFixed(4))} (≥ ${SAME_INSTRUMENT}); capture ${replays}${recaptures.length ? ` (${recaptures.join('; ')})` : ''}`);
       await wd.click(await byLabel('Stop all tracks'));
       const stopped = await until('lane 1 stopped', async () => ((await lane()) === 'stop' ? 'stop' : null), 5000).catch(() => lane());
       await sleep(1500);
