@@ -27,6 +27,12 @@
   `closing` and the driver starting the next forget, or the test's ticks. Next check: loop the test a few
   hundred times on Windows under a parallel build; on a red, read the driver's forget start against the
   `closing` check under `inner` and `calls` (`rig/restore.rs`, `rig/mod.rs`).
+  Again on main e79f426 (the v0.10.0 release prep, 2026-12-04), beside its sibling
+  `rig::tests::close_waits_for_a_seat_the_engine_owes_a_full_ring_at_a_large_block` (the record `[]`, not `[181]`),
+  which also failed alone on dev's run of the same commit; main's run of b599848, the same code, was green. Both
+  are Windows chain mode, off for players until Windows takes the chain; the sibling's own doc says it is ungated
+  (its JACK twin in `linux_audio/rig_tests.rs` is gated and green). Next check: gate the sibling as its twin is,
+  then the loop above.
 - Rig close, residual races a cross-family review left after three rounds (2026-12-03; read from the code,
   none reproduced, each needs a quit mid-restore): (a) a VST3 bundle removed between a restore load's last
   gate step (`LoadGate`, `serve_unit`) and the loader's own resolve refuses before plugin code; an answer
