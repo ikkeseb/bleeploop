@@ -30,8 +30,7 @@
 //   P4  LF Test Tone at the head: a held key gives 0.1 × tone × gain × master × limiter makeup, DC;
 //   P5  a one-bar FIXED take of a held Lead note: the transport's engine-fed LOOP readout says one bar, and it
 //       replays with no key held, at the live level and timbre; a take the engine dropped while the device's own
-//       counters show frames lost in its window is taken again (at most RETAKES times, each logged as RETAKE),
-//       and a replay unlike the take is captured again on the same rule (RECAPTURE);
+//       counters show frames lost in its window is taken again (at most RETAKES times, each logged as RETAKE);
 //   P6  LF Test Gain's own editor clicked by XTEST (`chain-click.c`): its drawer reads GAIN 1.5 and the pulse
 //       is 0.1 × 1.5 × master with the editor still open;
 //   P7  the lamps back on, then a clean exit (`app_confirm_close`: the app gone before its session ends, exit
@@ -40,6 +39,8 @@
 //       params, the plugin's identity) and no `rig.dev.json` exists, the gain's tone decodes to 1.5; after the
 //       relaunch the plates return seated with the same ids, names, order and lamps, `rig.json` is still that
 //       whole record, the restored gain still reads 1.5, and the sink gives the same waveform at 1.5.
+// Every sink capture but the take's is taken again while the device's own counters grew across it (RECAPTURE, at
+// most RETAKES times; a missed period breaks that second, not the chain); every check judges the last one.
 // The levels assume the master at 0.5 and the click at 0, set through the transport's own knobs, and slot A's
 // LIVE pressed (it starts off on every launch), the private graph's 48 kHz and the default 120 BPM, 4/4.
 // --migrate BASELINE: the bundled-origin migration test instead (`appimage-migrate.mjs`): a legacy setup built
@@ -260,10 +261,24 @@ async function step(family, what, body) {
 const per = (values, fmt) => values.map((v, ch) => `ch ${ch + 1} ${fmt(v)}`).join(', ');
 
 // ── Sound: chain-signal.c's one second at the sink's monitor (a 0.1 pulse into in_1 at 0.25 s) ──────────
-function capture(tag) {
+function captureOnce(tag) {
   const pcm = execFileSync('pw-jack', [signal, String(RATE)], { env: { ...rig.env, BLEEPLOOP_CHAIN_PROBE_RUNTIME: run }, timeout: 8000, maxBuffer: 2e6, stdio: ['ignore', 'pipe', 'pipe'] });
   writeFileSync(join(dir, `${tag}.f32`), pcm);
   return pcm;
+}
+/** The capture, taken again (at most RETAKES times, each logged as RECAPTURE) while the device's own
+ * counters (`engine_status` missed frames, xruns) grew across it: a period a shared VM's JACK client missed
+ * breaks that second's waveform, not the chain. Every check judges the last capture; a capture with no
+ * device loss is never repeated. */
+async function capture(tag) {
+  for (let n = 1; ; n++) {
+    const before = await deviceCounters();
+    const pcm = captureOnce(n > 1 ? `${tag}-${n}` : tag);
+    const after = await deviceCounters();
+    const lost = before && after ? { missingFrames: after.missingFrames - before.missingFrames, xruns: after.xruns - before.xruns } : null;
+    if (!lost || (lost.missingFrames <= 0 && lost.xruns <= 0) || n > RETAKES) return pcm;
+    log(`RECAPTURE ${n}/${RETAKES} ${tag}: ${lost.missingFrames} frames missed and ${lost.xruns} xruns in its window`);
+  }
 }
 const dry = [];
 /** `checkSignal`'s prediction for `phase` at `scale`, one check per channel (`<id>.ch1`, `<id>.ch2`), the
@@ -504,10 +519,14 @@ const blur = () => wd.exec('document.activeElement?.blur?.(); return true');
  * frames it missed (`engine_status`), so a take an input gap rejected names which of the two broke it.
  * Returns the device's own loss counters, or null when the status could not be read. */
 async function deviceLog(when) {
-  const s = await wd.exec('return window.__TAURI_INTERNALS__.invoke("engine_status").then((s) => s, (e) => String(e))').catch((e) => e.message);
+  const s = await engineStatus();
   log(`device ${when}: ${JSON.stringify(s && typeof s === 'object' ? { rate: s.sampleRate, block: s.block, xruns: s.xruns, missingFrames: s.missingFrames, align: s.alignFrames } : s)}`);
-  return s && typeof s === 'object' && Number.isFinite(s.xruns) && Number.isFinite(s.missingFrames) ? { xruns: s.xruns, missingFrames: s.missingFrames } : null;
+  return counters(s);
 }
+const engineStatus = () => (wd ? wd.exec('return window.__TAURI_INTERNALS__.invoke("engine_status").then((s) => s, (e) => String(e))').catch((e) => e.message) : Promise.resolve(null));
+const counters = (s) => (s && typeof s === 'object' && Number.isFinite(s.xruns) && Number.isFinite(s.missingFrames) ? { xruns: s.xruns, missingFrames: s.missingFrames } : null);
+/** The device's own loss counters, or null when unreadable (no retry then). */
+const deviceCounters = async () => counters(await engineStatus());
 /** An item of slot A's `+` menu (its text, or its text followed by a format), clicked; the new plate seated. */
 async function add(item) {
   const before = (await plates()).map((p) => p.id);
@@ -689,7 +708,7 @@ try {
     });
     await step('P1', 'built-ins', async () => {
       await deviceLog('before the first capture');
-      const pcm = capture('p1-dry');
+      const pcm = await capture('p1-dry');
       await deviceLog('after the first capture');
       pulse('P1.dry-pulse', 'the dry pulse (empty chain): 0.1 × master', pcm, PULSE * MASTER);
       waveform('P1.dry', 'the dry pulse is the reference', pcm, 'dry');
@@ -707,20 +726,20 @@ try {
       record('P1.knobs', 'the faces\' knobs: ring 1500 Hz, echo 1/16 (125 ms), feedback 0', freq.startsWith('1500 ') && time.includes('125 ms') && feedback.startsWith('0 '), `frequency ${freq}; time ${time}; feedback ${feedback}`);
       const before = await plates();
       record('P1.added', 'slot A is [RING MOD, ECHO] in the order added', order(before) === [ids.ring, ids.echo].join() && before.every((p) => p.state === 'seated'), show(before));
-      waveform('P1.ring-echo', 'RING MOD → ECHO at the sink', capture('p1-ring-echo'), 'ring-echo');
+      waveform('P1.ring-echo', 'RING MOD → ECHO at the sink', await capture('p1-ring-echo'), 'ring-echo');
       await drag(ids.echo, ids.ring);
       const after = await until('the plates reordered', async () => { const p = await plates(); return order(p) !== order(before) && p.every((x) => x.state === 'seated') && p; }, 5000).catch(() => plates());
       record('P1.dragged', 'ECHO dragged ahead: the plates read [ECHO, RING MOD], the same units', JSON.stringify(after.map((p) => [p.kind, p.id])) === JSON.stringify([['echo', ids.echo], ['ring', ids.ring]]), `${show(before)} ⇒ ${show(after)}`);
-      waveform('P1.echo-ring', 'ECHO → RING MOD at the sink', capture('p1-echo-ring'), 'echo-ring');
+      waveform('P1.echo-ring', 'ECHO → RING MOD at the sink', await capture('p1-echo-ring'), 'echo-ring');
     });
     await step('P2', 'external effect', async () => {
       ids.gain = await add('LF Test Gain');
       const p = await plates();
       record('P2.added', 'LF Test Gain (CLAP) behind them: [ECHO, RING MOD, LF Test Gain]', JSON.stringify(p.map((x) => [x.kind, x.id])) === JSON.stringify([['echo', ids.echo], ['ring', ids.ring], ['plugin', ids.gain]]) && p[2].name === 'LF Test Gain', show(p));
-      waveform('P2.wave', `ECHO → RING MOD → LF Test Gain: the same waveform at ${GAIN}, exact`, capture('p2-echo-ring-gain'), 'echo-ring', GAIN);
+      waveform('P2.wave', `ECHO → RING MOD → LF Test Gain: the same waveform at ${GAIN}, exact`, await capture('p2-echo-ring-gain'), 'echo-ring', GAIN);
       await lamp('ECHO', false);
       await lamp('RING MOD', false);
-      pulse('P2.pulse', `the built-ins off: the pulse at 0.1 × ${GAIN} × master, exact`, capture('p2-gain'), PULSE * GAIN * MASTER);
+      pulse('P2.pulse', `the built-ins off: the pulse at 0.1 × ${GAIN} × master, exact`, await capture('p2-gain'), PULSE * GAIN * MASTER);
     });
     await step('P3', 'note routing', async () => {
       // A fresh profile's keyboard waits hidden (and hidden it plays nothing) until the player picks a synth: the
@@ -743,12 +762,12 @@ try {
       const p = await plates();
       record('P3.head', 'SYNTH asked at the end lands at the head: [SYNTH, ECHO, RING MOD, LF Test Gain]', order(p) === [ids.synth, ids.echo, ids.ring, ids.gain].join() && p[0].kind === 'synth', show(p));
       await wd.exec('window.__keys = []; for (const type of ["keydown", "keyup"]) window.addEventListener(type, (e) => window.__keys.push([type, e.key, e.code, e.isTrusted]), true); return true');
-      const live = await held(async () => sounding('P3.sounds', 'the held Lead note sounds on both channels', capture('p3-held')));
+      const live = await held(async () => sounding('P3.sounds', 'the held Lead note sounds on both channels', await capture('p3-held')));
       pitch('P3.pitch', "it is KeyA's note, C4, on both channels", live, KEY_A_HZ);
       const w = live.s.map(swings);
       record('P3.swings', 'it is a note (it swings both ways), not a DC', w.every((x) => x.ok), per(w, (x) => x.detail));
       await sleep(1500);
-      silent('P3.release', 'silence 1.5 s after the release', capture('p3-released'));
+      silent('P3.release', 'silence 1.5 s after the release', await capture('p3-released'));
       const keys = await keyEvents();
       record('P3.keys', 'the key arrived as trusted KeyA down and up', JSON.stringify(keys) === JSON.stringify([['keydown', 'a', 'KeyA', true], ['keyup', 'a', 'KeyA', true]]), JSON.stringify(keys));
     });
@@ -757,9 +776,9 @@ try {
       const p = await plates();
       record('P4.head', 'LF Test Tone replaced the SYNTH at the head', order(p) === [ids.tone, ids.echo, ids.ring, ids.gain].join() && p[0].name === 'LF Test Tone', show(p));
       const expected = TONE * GAIN * MASTER * LIMITER_MAKEUP;
-      await held(async () => dc('P4.dc', `the held key gives 0.1 × tone × gain × master × limiter makeup (${expected.toFixed(6)}), exact`, capture('p4-held'), expected));
+      await held(async () => dc('P4.dc', `the held key gives 0.1 × tone × gain × master × limiter makeup (${expected.toFixed(6)}), exact`, await capture('p4-held'), expected));
       await sleep(300);
-      silent('P4.release', 'the key up gives silence', capture('p4-released'));
+      silent('P4.release', 'the key up gives silence', await capture('p4-released'));
     });
     await step('P5', 'recording', async () => {
       await remove(ids.tone);
@@ -786,7 +805,7 @@ try {
         await held(async () => {
           await wd.click(await byLabel('Track 1 record'));
           rec = await until('lane 1 recording', async () => ((await lane()) === 'rec' ? 'rec' : null), 10000).catch(() => lane());
-          pcm = capture(`p5-take${attempt > 1 ? `-${attempt}` : ''}`);
+          pcm = captureOnce(`p5-take${attempt > 1 ? `-${attempt}` : ''}`); // not retried: the take's own rule covers its window
           playing = await until('lane 1 playing its take', async () => ((await lane()) === 'play' ? 'play' : null), 10000).catch(() => lane());
         });
         const after = await deviceLog(`take ${attempt}: lane 1 ${rec}, then ${playing}`);
@@ -802,37 +821,16 @@ try {
       const loop = await until('the master loop readout', () => wd.exec('return document.querySelector(".transport__loop")?.title ?? null'), 3000).catch(() => null);
       record('P5.length', `the take is one bar long: "${ONE_BAR}"`, loop === ONE_BAR, JSON.stringify(loop));
       await sleep(1500);
-      // The replay's second, captured again on the take's rule: only when it is not the take AND the device's
-      // own counters grew across that capture (a missed period jumps the loop's playback, a VM's, not the
-      // looper's); a replay unlike the take with no device loss fails at once.
-      const against = (pcm) => {
-        const c = channels(pcm, RATE);
-        const ratio = c.map((ch, i) => rms(ch) / take.r[i]);
-        const sim = c.map((ch, i) => similarity(spectrum(ch, RATE), take.spec[i]));
-        return { ratio, sim, ok: ratio.every((v) => v > 0.7 && v < 1.3) && sim.every((v) => v >= SAME_INSTRUMENT) };
-      };
-      let replayPcm = null, judged = null, replays = 0;
-      const recaptures = [];
-      for (;;) {
-        replays++;
-        const before = await deviceLog(`before replay capture ${replays}`);
-        replayPcm = capture(`p5-replay${replays > 1 ? `-${replays}` : ''}`);
-        const after = await deviceLog(`after replay capture ${replays}`);
-        judged = against(replayPcm);
-        const lost = before && after ? { missingFrames: after.missingFrames - before.missingFrames, xruns: after.xruns - before.xruns } : null;
-        if (judged.ok || !(lost && (lost.missingFrames > 0 || lost.xruns > 0)) || recaptures.length >= RETAKES) break;
-        recaptures.push(`replay capture ${replays} (similarity ${per(judged.sim, (v) => v.toFixed(4))}) with ${lost.missingFrames} frames missed and ${lost.xruns} xruns in its window`);
-        log(`RECAPTURE ${recaptures.length}/${RETAKES}: ${recaptures.at(-1)}`);
-      }
-      sounding('P5.replay-sounds', 'the replay sounds with no key held', replayPcm);
-      const { ratio, sim } = judged;
-      record('P5.replay-is-take', 'the replay is the take: its level and timbre', judged.ok,
-        `RMS ratio to the live note ${per(ratio, (v) => v.toFixed(4))} (0.7..1.3), spectral similarity ${per(sim, (v) => v.toFixed(4))} (≥ ${SAME_INSTRUMENT}); capture ${replays}${recaptures.length ? ` (${recaptures.join('; ')})` : ''}`);
+      const replay = sounding('P5.replay-sounds', 'the replay sounds with no key held', await capture('p5-replay'));
+      const ratio = replay.r.map((v, ch) => v / take.r[ch]);
+      const sim = replay.spec.map((c, ch) => similarity(c, take.spec[ch]));
+      record('P5.replay-is-take', 'the replay is the take: its level and timbre', ratio.every((v) => v > 0.7 && v < 1.3) && sim.every((v) => v >= SAME_INSTRUMENT),
+        `RMS ratio to the live note ${per(ratio, (v) => v.toFixed(4))} (0.7..1.3), spectral similarity ${per(sim, (v) => v.toFixed(4))} (≥ ${SAME_INSTRUMENT})`);
       await wd.click(await byLabel('Stop all tracks'));
       const stopped = await until('lane 1 stopped', async () => ((await lane()) === 'stop' ? 'stop' : null), 5000).catch(() => lane());
       await sleep(1500);
       record('P5.stopped', 'lane 1 stopped', stopped === 'stop', `lane ${stopped}`);
-      silent('P5.stopped-silent', 'silence once the lane stops', capture('p5-stopped'));
+      silent('P5.stopped-silent', 'silence once the lane stops', await capture('p5-stopped'));
       // The take cleared, so the relaunch restores no loop over P7's sound.
       await wd.click(await byLabel('Clear all tracks'));
       await wd.click(await until('the confirm press', () => byLabel('Clear all tracks, press again to confirm').catch(() => null), 3000));
@@ -855,7 +853,7 @@ try {
       }
       const gainAfter = await until(`the drawer at ${EDITOR_GAIN}`, async () => { const v = await wd.exec(`return document.querySelector('${slider}')?.value ?? null`); return Number(v) === EDITOR_GAIN && v; }, 3000).catch(() => wd.exec(`return document.querySelector('${slider}')?.value ?? null`));
       // The sound with the editor still open: the edit reaches the DSP at once, not on the editor's close.
-      pulse('P6.pulse', `the pulse at 0.1 × ${EDITOR_GAIN} × master, the editor still open (the built-ins off), exact`, capture('p6-gain'), PULSE * EDITOR_GAIN * MASTER);
+      pulse('P6.pulse', `the pulse at 0.1 × ${EDITOR_GAIN} × master, the editor still open (the built-ins off), exact`, await capture('p6-gain'), PULSE * EDITOR_GAIN * MASTER);
       await dismiss(`#unit-${ids.gain}-params`);
       const openBeforeClose = await plateItem(ids.gain, 'Editor');
       record('P6.editor', `LF Test Gain's editor opened from its plate and its XTEST click set GAIN ${EDITOR_GAIN} (the open drawer follows it)`,
@@ -867,7 +865,7 @@ try {
       await lamp('ECHO', true);
       await lamp('RING MOD', true);
       const before = await plates();
-      waveform('P7.before', `before the exit: ECHO → RING MOD → LF Test Gain at ${EDITOR_GAIN}, exact`, capture('p7-before'), 'echo-ring', EDITOR_GAIN);
+      waveform('P7.before', `before the exit: ECHO → RING MOD → LF Test Gain at ${EDITOR_GAIN}, exact`, await capture('p7-before'), 'echo-ring', EDITOR_GAIN);
       // The rig writer's quiet save: the record follows the chain within a moment of its last change.
       const want = [[ids.echo, 'echo', false], [ids.ring, 'ring', false], [ids.gain, 'plugin', false]];
       const units = (r) => r?.slots?.[0]?.units?.map((u) => [u.id, u.kind, u.bypass]) ?? null;
@@ -910,7 +908,7 @@ try {
       if (live !== 'true') await wd.click(await byLabel('Live input for slot A'));
       log(`after the relaunch LIVE read ${live}${live === 'true' ? '' : ': pressed'}`);
       await until('slot A live', async () => (await attr('Live input for slot A', 'aria-pressed')) === 'true', 3000);
-      waveform('P7.after', `after the relaunch: the same waveform at ${EDITOR_GAIN}, exact`, capture('p7-after'), 'echo-ring', EDITOR_GAIN);
+      waveform('P7.after', `after the relaunch: the same waveform at ${EDITOR_GAIN}, exact`, await capture('p7-after'), 'echo-ring', EDITOR_GAIN);
       // The tone the restored unit reads: the relaunched record's plugin unit, its tone still GAIN 1.5.
       const restored = again?.slots?.[0]?.units?.find((u) => u.kind === 'plugin');
       const after = restored?.id === ids.gain ? tone() : `the relaunched record has ${restored ? `plugin unit ${restored.id}` : 'no plugin unit'}`;
