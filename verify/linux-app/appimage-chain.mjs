@@ -600,20 +600,6 @@ async function buildLabel() {
   // About this build sits at the Manual tab's foot (the Reference tab shows first).
   await wd.click(await until('the Manual tab', () => wd.find('#lf-help-tab-manual').catch(() => null), 5000));
   const label = await until('Help → About this build', () => wd.exec('return document.querySelector("#lf-help-popover .help__about")?.textContent.trim() ?? null'), 5000);
-  // A diagnostic line, never a check: the popover's box against the window, and what its WebKit supports.
-  log(`help layout: ${JSON.stringify(await wd.exec(`const p = document.querySelector('#lf-help-popover'), r = p.getBoundingClientRect();
-    return { window: [innerWidth, innerHeight], top: r.top, bottom: r.bottom, maxHeight: getComputedStyle(p).maxHeight, ua: navigator.userAgent,
-      stretch: CSS.supports('max-height', 'stretch'), fill: CSS.supports('max-height', '-webkit-fill-available'), anchor: CSS.supports('top', 'anchor(bottom)'),
-      anchorSize: CSS.supports('max-height', 'calc(100vh - anchor-size(--cmd height) - 16px)'), cmd: document.querySelector('.cmd')?.getBoundingClientRect().toJSON(),
-      tries: Object.fromEntries([['fill', { maxHeight: '-webkit-fill-available' }], ['anchorSize', { maxHeight: 'calc(100vh - anchor-size(--cmd height) - 16px)' }],
-        ['insetStart', { maxHeight: 'none', bottom: '8px', alignSelf: 'start' }], ['insetFit', { maxHeight: 'none', bottom: '8px', height: 'fit-content' }]].map(([k, st]) => {
-        const keep = p.getAttribute('style'), kid = p.firstElementChild, kidKeep = kid.getAttribute('style');
-        Object.assign(p.style, st); const tall = p.getBoundingClientRect();
-        kid.style.height = '200px'; kid.style.minHeight = '0'; const short = p.getBoundingClientRect();
-        if (keep === null) p.removeAttribute('style'); else p.setAttribute('style', keep);
-        if (kidKeep === null) kid.removeAttribute('style'); else kid.setAttribute('style', kidKeep);
-        return [k, [tall.top, tall.bottom, short.bottom]];
-      })) }`))}`);
   await wd.exec('window.__copied = null; Object.defineProperty(navigator.clipboard, "writeText", { configurable: true, value: async (t) => { window.__copied = t; } }); return true');
   const copy = await wd.exec('return [...document.querySelectorAll("#lf-help-popover .help__btn")].findIndex((b) => b.textContent.trim() === "Copy diagnostics") + 1');
   await wd.click((await wd.findAll('#lf-help-popover .help__btn'))[copy - 1]);
