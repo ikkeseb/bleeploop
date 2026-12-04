@@ -19,8 +19,12 @@ pub(crate) fn try_claim(identifier: &str) -> io::Result<Option<File>> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no local data directory"))?;
     // An update's relaunch (`update.rs` `relaunch`) starts while the old process still holds the lock:
     // it waits for that process to exit, within `RELAUNCH_WAIT`.
-    let deadline = env::var_os(crate::update::RELAUNCH_ENV).map(|_| Instant::now() + RELAUNCH_WAIT);
+    let deadline = relaunch_deadline(env::var_os(crate::update::RELAUNCH_ENV).as_deref());
     claim_profile(&data.join(identifier), deadline)
+}
+
+fn relaunch_deadline(value: Option<&std::ffi::OsStr>) -> Option<Instant> {
+    (value == Some(std::ffi::OsStr::new("1"))).then(|| Instant::now() + RELAUNCH_WAIT)
 }
 
 fn claim_profile(profile: &Path, deadline: Option<Instant>) -> io::Result<Option<File>> {
@@ -50,6 +54,14 @@ const RELAUNCH_WAIT: Duration = Duration::from_secs(10);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_requests_the_relaunch_wait() {
+        assert!(relaunch_deadline(Some("1".as_ref())).is_some());
+        for value in [None, Some(""), Some("0"), Some("true"), Some("1 ")] {
+            assert!(relaunch_deadline(value.map(std::ffi::OsStr::new)).is_none());
+        }
+    }
 
     #[test]
     fn profile_stays_claimed_until_the_owner_drops_it() -> io::Result<()> {

@@ -1967,6 +1967,8 @@ pub fn await_scan_gate() -> Result<(), String> {
 /// as well as the direct child, so inherited pipe handles cannot strand the reader threads.
 fn scan_one_child(exe: &Path, path: &Path, timeout: Duration) -> Result<Vec<u8>, ScanError> {
     let mut cmd = Command::new(exe);
+    #[cfg(target_os = "linux")]
+    cmd.env_remove(crate::update::RELAUNCH_ENV);
     cmd.arg("--scan-one").arg(path);
     run_gated_child(cmd, timeout, || {})
 }

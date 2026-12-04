@@ -51,16 +51,28 @@ enum Progress {
 #[cfg(target_os = "linux")]
 pub(crate) const RELAUNCH_ENV: &str = "BLEEPLOOP_UPDATE_RELAUNCH";
 
-/// Linux: the AppImage file this release runs from (`APPIMAGE`, set by the AppImage's runtime), the one
-/// file an update can replace. `None` in a debug build (`tauri dev`) and outside an AppImage (a bare
-/// binary): the page is offered nothing there (`lib.rs` marks an AppImage's page) and a download is
-/// refused, since the plugin would otherwise write the package over the bare binary.
+/// The release AppImage, when its directory lets the updater move the old file aside and create
+/// its replacement. A debug build, bare binary or read-only directory gets no update offer.
 #[cfg(target_os = "linux")]
 pub(crate) fn appimage(env: &tauri::Env) -> Option<std::path::PathBuf> {
     if cfg!(debug_assertions) {
         return None;
     }
-    env.appimage.as_ref().map(std::path::PathBuf::from).filter(|path| path.is_file())
+    env.appimage.as_ref().map(std::path::PathBuf::from).filter(|path| can_update_appimage(path))
+}
+
+#[cfg(target_os = "linux")]
+fn can_update_appimage(path: &std::path::Path) -> bool {
+    use std::sync::atomic::AtomicU64;
+
+    static PROBE_ID: AtomicU64 = AtomicU64::new(0);
+    let Some(parent) = path.parent() else { return false };
+    if !path.is_file() {
+        return false;
+    }
+    let id = PROBE_ID.fetch_add(1, Ordering::Relaxed);
+    let probe = parent.join(format!(".bleeploop-update-{}-{id}", std::process::id()));
+    std::fs::File::create_new(&probe).is_ok() && std::fs::remove_file(probe).is_ok()
 }
 
 /// Without a `Content-Length` there is no percentage, so progress is reported every this many bytes.
@@ -118,7 +130,7 @@ pub async fn app_update_download(app: tauri::AppHandle, state: tauri::State<'_, 
     }
     #[cfg(target_os = "linux")]
     if appimage(&app.env()).is_none() {
-        return Err("only the AppImage can update itself".into());
+        return Err("self-update requires an AppImage in a writable directory".into());
     }
     // The plugin's own hook runs `cleanup_before_exit`; this one replaces it and shuts the engine down
     // first. `std::process::exit` skips `RunEvent::Exit`, where the engine's shutdown otherwise runs.
@@ -229,7 +241,7 @@ pub async fn app_update_install(app: tauri::AppHandle, state: tauri::State<'_, U
 fn relaunch(app: &tauri::AppHandle) -> String {
     let env = app.env();
     let Some(path) = appimage(&env) else {
-        log::error!("[update] installed, but the AppImage's path is gone: not relaunched");
+        log::error!("[update] installed, but the AppImage or its writable directory is unavailable: not relaunched");
         return "the new version is installed but could not be opened".into();
     };
     match std::process::Command::new(&path).args(env.args_os.iter().skip(1)).env(RELAUNCH_ENV, "1").spawn() {
@@ -249,4 +261,30 @@ fn relaunch(app: &tauri::AppHandle) -> String {
 fn failed(step: &str, e: tauri_plugin_updater::Error) -> String {
     log::error!("[update] {step} failed: {e}");
     format!("{step} failed: {e}")
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn appimage_needs_a_writable_directory() -> std::io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("bleeploop-update-test-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let path = dir.join("BleepLoop.AppImage");
+        fs::File::create_new(&path)?;
+        assert!(can_update_appimage(&path));
+        assert_eq!(fs::read_dir(&dir)?.count(), 1);
+
+        // Root can create files even after the directory's write bits are cleared.
+        if unsafe { libc::geteuid() } != 0 {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o555))?;
+            let offered = can_update_appimage(&path);
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+            assert!(!offered);
+        }
+        fs::remove_dir_all(dir)
+    }
 }
