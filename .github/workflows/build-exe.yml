@@ -1,9 +1,10 @@
 name: build-exe
 
-# The shippable Windows build, made on a clean runner: the NSIS installer plus the bare exe, kept as a
-# run artifact. On demand (Actions tab: build only) and on a `v*` tag push; never on a plain main push
-# (a release build is ~15-20 min of Windows runner). A tag push also PUBLISHES the GitHub Release once
-# the exe and this commit's `ci`, `rust-test` and `browser-lifecycle` are green and `pnpm release:smoke`
+# The shippable builds, made on clean runners: the Windows NSIS installer plus the bare exe (`exe`) and
+# the Linux AppImage (`appimage`), kept as run artifacts. On demand (Actions tab: build only) and on a
+# `v*` tag push; never on a plain main push (a release build is ~15-20 min of runner). A tag push also
+# PUBLISHES one GitHub Release with both once both builds and this commit's `ci`, `rust-test` and
+# `browser-lifecycle` are green and `pnpm release:smoke`
 # passed on this commit (its `release-smoke` status); a red gate publishes nothing. The three count as green from main's own push of the tagged commit (the release prep commit
 # starts all three: its version bump touches package.json and src-tauri/; the run waits for one still
 # going), and the tag's run runs whichever it cannot read as green. Run by hand
@@ -43,6 +44,16 @@ name: build-exe
 # `releases/latest/download/`. A draft or prerelease is never "latest". Without those secrets the
 # shippable build fails (a smoke build signs nothing). A new key needs a new `pubkey` in tauri.conf.json, and builds carrying the old one never take
 # an update signed with the new: their players install once by hand.
+#
+# The Linux AppImage is built on ubuntu-22.04 (glibc 2.35: it runs on that and newer distributions) by
+# `scripts/linux-appimage.sh`, which leaves libpipewire out so a player's pipewire-jack meets its own
+# PipeWire. Its gate runs on the same runner, the system's libjack pointed at pipewire-jack as a player's
+# distribution does it: `verify/linux-app/appimage-smoke.sh` and `appimage-chain.mjs` (Xvfb, a private
+# PipeWire graph, the CLAP fixtures). On a tag it is signed for the updater AFTER the script's repack
+# (a signature Tauri made would be of the pre-repack file), with the same key; its `.sig` reaches the
+# release only through `latest.json`'s `linux-x86_64` entry. A red Linux job publishes nothing. Run by
+# hand with `linux_only`, the workflow builds and gates the AppImage alone (no exe, no `ci`, `rust-test`
+# or `browser-lifecycle`), unsigned.
 
 on:
   push:
@@ -51,6 +62,10 @@ on:
     inputs:
       smoke:
         description: "Build release:smoke's exe (bare, unsigned, the smoke's profile) instead of the shippable build"
+        type: boolean
+        default: false
+      linux_only:
+        description: "Build and gate the Linux AppImage alone (no exe, no reusable gates); overrides smoke"
         type: boolean
         default: false
 
@@ -96,20 +111,21 @@ jobs:
   # `ci` is `pnpm check` + the vite build + the no-ASIO `cargo check` + lf-engine's tests and deny check
   # on Linux (its `engine` job); `rust-test` is `cargo test`; `browser-lifecycle` is `pnpm probe --ci`.
   # They run beside `exe`, and only the release waits for them. On a tag push each runs here unless
-  # `verdict` read it green on this commit. A smoke build skips them: nothing is published from it.
+  # `verdict` read it green on this commit. A smoke or `linux_only` build skips them: nothing is published
+  # from it.
   ci:
     needs: verdict
-    if: ${{ !cancelled() && (github.event_name == 'push' && needs.verdict.outputs.ci != 'green' || github.event_name == 'workflow_dispatch' && !inputs.smoke) }}
+    if: ${{ !cancelled() && (github.event_name == 'push' && needs.verdict.outputs.ci != 'green' || github.event_name == 'workflow_dispatch' && !inputs.smoke && !inputs.linux_only) }}
     uses: ./.github/workflows/ci.yml
 
   rust-test:
     needs: verdict
-    if: ${{ !cancelled() && (github.event_name == 'push' && needs.verdict.outputs.rust_test != 'green' || github.event_name == 'workflow_dispatch' && !inputs.smoke) }}
+    if: ${{ !cancelled() && (github.event_name == 'push' && needs.verdict.outputs.rust_test != 'green' || github.event_name == 'workflow_dispatch' && !inputs.smoke && !inputs.linux_only) }}
     uses: ./.github/workflows/rust-test.yml
 
   browser-lifecycle:
     needs: verdict
-    if: ${{ !cancelled() && (github.event_name == 'push' && needs.verdict.outputs.browser_lifecycle != 'green' || github.event_name == 'workflow_dispatch' && !inputs.smoke) }}
+    if: ${{ !cancelled() && (github.event_name == 'push' && needs.verdict.outputs.browser_lifecycle != 'green' || github.event_name == 'workflow_dispatch' && !inputs.smoke && !inputs.linux_only) }}
     uses: ./.github/workflows/browser-lifecycle.yml
 
   # A tag push: did `pnpm release:smoke` pass on this exact commit? It runs on the PC, so no runner can
@@ -135,6 +151,7 @@ jobs:
         run: node scripts/release-smoke-verdict.mjs "${{ github.sha }}"
 
   exe:
+    if: ${{ github.event_name == 'push' || !inputs.linux_only }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -235,14 +252,131 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # The Linux AppImage (the header's Linux paragraph). Not in a smoke build: release:smoke drives the exe.
+  appimage:
+    if: ${{ github.event_name == 'push' || !inputs.smoke || inputs.linux_only }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      # The tag must match the version baked into the app, as on Windows; the file is named from it.
+      - name: The app version (a tag must match it)
+        run: |
+          version=$(jq -r .version src-tauri/tauri.conf.json)
+          if [ -n "$RELEASE_TAG" ] && [ "$RELEASE_TAG" != "v$version" ]; then
+            echo "::error::tag $RELEASE_TAG != tauri.conf.json version v$version"; exit 1
+          fi
+          echo "APPIMAGE_NAME=BleepLoop_${version}_amd64.AppImage" >> "$GITHUB_ENV"
+
+      # Build: Tauri's WebKitGTK stack and the JACK library the app links. Gate: PipeWire with its JACK
+      # library, Xvfb, `import` (the smoke's screenshot), WebKitWebDriver and the chain's X11/XTest helpers.
+      - name: Install the build and gate packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libjack-jackd2-dev file pipewire-bin pipewire-jack xvfb imagemagick webkit2gtk-driver libx11-dev libxtst-dev dbus
+
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: src-tauri
+          key: release-appimage
+
+      # The licences folder the AppImage carries names the exact commit, as the Windows build's does.
+      - name: Write the source pointer
+        run: printf 'BleepLoop source for this build:\n%s/%s/tree/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" > licenses/SOURCE.txt
+
+      - name: Build the AppImage
+        run: sh scripts/linux-appimage.sh
+
+      # The gate's plugins: verify/linux-plugins/build.sh calls `mise exec rust@<pin> -- cargo`; on the
+      # runner a shim runs the cargo the repo's rust-toolchain.toml pins.
+      - name: Build the CLAP fixtures
+        run: |
+          mkdir -p "$RUNNER_TEMP/shim"
+          printf '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n' > "$RUNNER_TEMP/shim/mise"
+          chmod +x "$RUNNER_TEMP/shim/mise"
+          PATH="$RUNNER_TEMP/shim:$PATH" sh verify/linux-plugins/build.sh "$RUNNER_TEMP/fixtures" --chain
+
+      # A player's distribution points the system's libjack at PipeWire's (Ubuntu ships the ld.so.conf
+      # snippet as an example); without it the app's JACK client would look for a jackd.
+      - name: Point libjack at pipewire-jack
+        run: |
+          conf=$(dpkg -L pipewire-jack | grep '/ld.so.conf.d/.*\.conf$' | head -n 1)
+          [ -n "$conf" ] || { echo "::error::pipewire-jack ships no ld.so.conf snippet"; exit 1; }
+          sudo cp "$conf" /etc/ld.so.conf.d/
+          sudo ldconfig
+          ldconfig -p | grep 'libjack.so.0 '
+
+      - name: Stage the AppImage
+        run: |
+          mkdir -p release updater "$RUNNER_TEMP/gates"
+          cp src-tauri/target/release/bundle/appimage/BleepLoop-x86_64.AppImage "release/$APPIMAGE_NAME"
+
+      - name: "Gate: the smoke (start and scan, a duplicate refused)"
+        run: XVFB=/usr/bin/Xvfb sh verify/linux-app/appimage-smoke.sh "release/$APPIMAGE_NAME" "$RUNNER_TEMP/gates/smoke.png" "$RUNNER_TEMP/fixtures"
+
+      - name: "Gate: the chain drive (P0-P7)"
+        run: XVFB=/usr/bin/Xvfb node verify/linux-app/appimage-chain.mjs "release/$APPIMAGE_NAME" "$RUNNER_TEMP/fixtures" --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/gates/chain"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: BleepLoop-linux-gates-${{ github.sha }}
+          path: |
+            /tmp/bleeploop-appimage-smoke-*/*.log
+            ${{ runner.temp }}/gates/**/*.log
+            ${{ runner.temp }}/gates/**/*.png
+            ${{ runner.temp }}/gates/**/results.json
+          if-no-files-found: warn
+          retention-days: 7
+
+      # The updater's signature of the FINAL file (after the script's repack), with the Windows key.
+      - name: Sign the AppImage for the updater
+        if: env.RELEASE_TAG != ''
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "::error::no TAURI_SIGNING_PRIVATE_KEY: a release AppImage must be signed"; exit 1; }
+          pnpm exec tauri signer sign "release/$APPIMAGE_NAME"
+          mv "release/$APPIMAGE_NAME.sig" updater/
+
+      - name: Fingerprint the AppImage
+        run: |
+          sha=$(sha256sum "release/$APPIMAGE_NAME" | cut -d' ' -f1)
+          size=$(du -m "release/$APPIMAGE_NAME" | cut -f1)
+          printf '## %s\n\n- size: %s MB\n- sha256: `%s`\n- built on ubuntu-22.04; gated by the smoke and the chain drive\n' "$APPIMAGE_NAME" "$size" "$sha" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: BleepLoop-linux-${{ github.sha }}
+          path: |
+            release/
+            updater/
+          if-no-files-found: error
+          retention-days: 30
+
   # The only job with write access, and it runs no repo code: it publishes the files built above as
   # the tag's release through the runner's preinstalled `gh`, with the annotated tag's notes.
   # Each gate is green when it ran here and passed, or was skipped because `verdict` read it green;
-  # the Windows smoke only when `smoke-verdict` passed.
+  # the Windows smoke only when `smoke-verdict` passed; the AppImage only when its job (and its gate) passed.
   release:
-    needs: [verdict, smoke-verdict, ci, rust-test, browser-lifecycle, exe]
+    needs: [verdict, smoke-verdict, ci, rust-test, browser-lifecycle, exe, appimage]
     if: >-
       ${{ !cancelled() && github.event_name == 'push' && needs.exe.result == 'success'
+      && needs.appimage.result == 'success'
       && needs.smoke-verdict.result == 'success'
       && (needs.ci.result == 'success' || needs.ci.result == 'skipped' && needs.verdict.outputs.ci == 'green')
       && (needs.rust-test.result == 'success' || needs.rust-test.result == 'skipped' && needs.verdict.outputs.rust_test == 'green')
@@ -256,6 +390,11 @@ jobs:
         with:
           name: BleepLoop-asio-${{ github.sha }}
 
+      # The AppImage and its signature join the same release/ and updater/ folders.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: BleepLoop-linux-${{ github.sha }}
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -265,32 +404,44 @@ jobs:
           LOGO_URL: ${{ github.server_url }}/${{ github.repository }}/raw/${{ github.sha }}/src/assets/third-party/ASIO-compatible-logo-Steinberg-TM-BW.jpg
         run: |
           setup=$(basename release/*-setup.exe)
+          appimage=$(basename release/*.AppImage)
+          for f in "release/$setup" "release/$appimage" "updater/$setup.sig" "updater/$appimage.sig"; do
+            [ -s "$f" ] || { echo "::error::missing $f"; exit 1; }
+          done
+          # One fingerprint file for both downloads (it replaces the Windows build's own, which lists the installer only).
+          (cd release && sha256sum "$setup" "$appimage") > release/SHA256SUMS.txt
           # The annotated tag's message past its first paragraph is the "What's new" (none for a
           # lightweight tag).
           tag=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq 'select(.object.type == "tag") | .object.sha')
           news=$(if [ -n "$tag" ]; then gh api "repos/$GH_REPO/git/tags/$tag" --jq .message | sed '1,/^$/d'; fi)
           {
-            echo "BleepLoop $RELEASE_TAG for Windows 10/11 (x64). Download \`$setup\`. The installer fetches the WebView2 runtime if the machine lacks it."
+            echo "BleepLoop $RELEASE_TAG for Windows 10/11 (x64) and Linux (x86_64)."
+            echo
+            echo "- Windows: download \`$setup\`. The installer fetches the WebView2 runtime if the machine lacks it."
+            echo "- Linux: download \`$appimage\`, make it executable (\`chmod +x $appimage\`) and run it. It needs glibc 2.35 or newer (Ubuntu 22.04 and later, or any current rolling distribution) and the system's JACK library: PipeWire's (\`pipewire-jack\`) on most distributions, or JACK2's."
             echo
             if [ -n "$news" ]; then printf "## What's new in %s\n\n%s\n\n" "$RELEASE_TAG" "$news"; fi
           } > notes.md
           cat >> notes.md <<EOF
-          BleepLoop runs on its native audio engine: the looper, click, synths, FX and your plugin run inside the audio driver's callback, and takes land on the grid from the driver's reported latency, with no latency setting. Play through your interface's ASIO driver. WASAPI works as a fallback, but Windows and some drivers add latency they do not report, so WASAPI takes can land late (about 215 ms on the developer's Focusrite).
+          BleepLoop runs on its native audio engine: the looper, click, synths, FX and your plugin run inside the audio driver's callback, and takes land on the grid from the driver's reported latency, with no latency setting. On Windows, play through your interface's ASIO driver. WASAPI works as a fallback, but Windows and some drivers add latency they do not report, so WASAPI takes can land late (about 215 ms on the developer's Focusrite). On Linux, BleepLoop is a JACK client, on PipeWire or JACK2.
 
-          The build is not code-signed, so Windows SmartScreen warns on first run: choose "More info", then "Run anyway". Check the download against \`SHA256SUMS.txt\` first.
+          The Windows build is not code-signed, so SmartScreen warns on first run: choose "More info", then "Run anyway". Check each download against \`SHA256SUMS.txt\` first.
 
-          This binary links the Steinberg ASIO SDK and is licensed GPLv3 (\`GPL-3.0.txt\`). The source is MIT-licensed; this build was made from $SOURCE_URL. \`THIRD-PARTY-NOTICES.md\` lists every dependency.
+          The Windows binary links the Steinberg ASIO SDK and is licensed GPLv3 (\`GPL-3.0.txt\`). The source is MIT-licensed; this release was made from $SOURCE_URL. \`THIRD-PARTY-NOTICES.md\` lists every dependency.
 
           <img src="$LOGO_URL" alt="ASIO Compatible" width="72" />
 
           ASIO is a registered trademark of Steinberg Media Technologies GmbH.
           EOF
           # The updater's manifest (`src-tauri/src/update.rs`): every installed build asks for the latest
-          # release's latest.json at launch and offers this installer when its version is newer. The
-          # signature stays out of the assets; the manifest carries it.
+          # release's latest.json at launch and offers its platform's file when the version is newer. The
+          # signatures stay out of the assets; the manifest carries them.
+          download="$GITHUB_SERVER_URL/$GH_REPO/releases/download/$RELEASE_TAG"
           jq -n --arg version "${RELEASE_TAG#v}" --arg notes "$news" --arg pub_date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-            --arg url "$GITHUB_SERVER_URL/$GH_REPO/releases/download/$RELEASE_TAG/$setup" \
-            --arg signature "$(cat "updater/$setup.sig")" \
-            '{version: $version, notes: $notes, pub_date: $pub_date, platforms: {"windows-x86_64": {signature: $signature, url: $url}}}' \
+            --arg win_url "$download/$setup" --arg win_sig "$(cat "updater/$setup.sig")" \
+            --arg linux_url "$download/$appimage" --arg linux_sig "$(cat "updater/$appimage.sig")" \
+            '{version: $version, notes: $notes, pub_date: $pub_date, platforms: {
+              "windows-x86_64": {signature: $win_sig, url: $win_url},
+              "linux-x86_64": {signature: $linux_sig, url: $linux_url}}}' \
             > release/latest.json
           gh release create "$RELEASE_TAG" release/* --verify-tag --title "BleepLoop $RELEASE_TAG" --notes-file notes.md
