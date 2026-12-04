@@ -339,8 +339,15 @@ jobs:
       - name: "Gate: the smoke (start and scan, a duplicate refused)"
         run: XVFB=/usr/bin/Xvfb sh verify/linux-app/appimage-smoke.sh "release/$APPIMAGE_NAME" "$RUNNER_TEMP/gates/smoke.png" "$RUNNER_TEMP/fixtures"
 
+      # The audio threads real-time, as rtkit makes them on a player's desktop: the private graph reaches no
+      # system bus, so PipeWire's module-rt (the graph's and the app's JACK client's) sets the priority itself,
+      # within this shell's RLIMIT_RTPRIO. Without it the runner's 128-frame period misses cycles, and the
+      # engine rightly rejects a take an input gap broke.
       - name: "Gate: the chain drive (P0-P7)"
-        run: XVFB=/usr/bin/Xvfb node verify/linux-app/appimage-chain.mjs "release/$APPIMAGE_NAME" "$RUNNER_TEMP/fixtures" --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/gates/chain"
+        run: |
+          sudo prlimit --pid $$ --rtprio=95 --memlock=unlimited
+          (sleep 25; ps -eLo tid,cls,rtprio,comm | awk '$2 != "TS"') &
+          XVFB=/usr/bin/Xvfb node verify/linux-app/appimage-chain.mjs "release/$APPIMAGE_NAME" "$RUNNER_TEMP/fixtures" --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/gates/chain"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
@@ -418,7 +425,10 @@ jobs:
           XVFB=/usr/bin/Xvfb sh verify/linux-app/appimage-smoke.sh "$app" "$RUNNER_TEMP/gates/smoke.png" candidate/candidate-fixtures
       - name: "Gate: the chain drive (P0-P7)"
         if: ${{ !cancelled() }}
-        run: XVFB=/usr/bin/Xvfb node verify/linux-app/appimage-chain.mjs "$(ls candidate/release/*.AppImage)" candidate/candidate-fixtures --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/gates/chain"
+        run: |
+          sudo prlimit --pid $$ --rtprio=95 --memlock=unlimited
+          (sleep 25; ps -eLo tid,cls,rtprio,comm | awk '$2 != "TS"') &
+          XVFB=/usr/bin/Xvfb node verify/linux-app/appimage-chain.mjs "$(ls candidate/release/*.AppImage)" candidate/candidate-fixtures --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/gates/chain"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
         with:

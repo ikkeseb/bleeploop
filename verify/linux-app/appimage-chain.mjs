@@ -771,16 +771,16 @@ try {
       await blur();
       record('P5.fixed', 'FIXED on at one bar', (await attr('Fixed take length', 'aria-pressed')) === 'true' && fixed === 1, `${await attr('Fixed take length', 'aria-description')}`);
       await deviceLog('before the take');
-      await wd.click(await byLabel('Track 1 record'));
-      const rec = await until('lane 1 recording', async () => ((await lane()) === 'rec' ? 'rec' : null), 10000).catch(() => lane());
-      await deviceLog(`lane 1 ${rec}`);
-      let take = null, playing = null;
+      // The key goes down before the record press, so the whole bar is the held note: a take begun before
+      // the key would loop a gap and the note's attack, as long as the driver's delay (a slow runner's).
+      let rec = null, take = null, playing = null;
       await held(async () => {
+        await wd.click(await byLabel('Track 1 record'));
+        rec = await until('lane 1 recording', async () => ((await lane()) === 'rec' ? 'rec' : null), 10000).catch(() => lane());
         take = sounding('P5.live', 'the held note sounds live while lane 1 records', capture('p5-take'));
-        await deviceLog('after the take\'s capture');
         playing = await until('lane 1 playing its take', async () => ((await lane()) === 'play' ? 'play' : null), 10000).catch(() => lane());
       });
-      await deviceLog(`lane 1 then ${playing}`);
+      await deviceLog(`lane 1 ${rec}, then ${playing}`);
       record('P5.lane', 'lane 1 recorded, then plays its take', rec === 'rec' && playing === 'play', `lane ${rec}, then ${playing}`);
       // The take's length as the engine made it: the transport's LOOP readout, fed by the engine's master loop.
       const loop = await until('the master loop readout', () => wd.exec('return document.querySelector(".transport__loop")?.title ?? null'), 3000).catch(() => null);
