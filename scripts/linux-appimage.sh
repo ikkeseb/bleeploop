@@ -47,14 +47,15 @@ if command -v dpkg-query >/dev/null 2>&1 && [ -s /var/lib/dpkg/status ]; then
   mkdir -p "$lic"
   # Each bundled file (the app's own folder aside) to the package that installed its original: the same
   # path under the system's library folders, symlinks resolved (a -dev symlink counts as its library),
-  # tried as dpkg recorded it (/lib or /usr/lib). A file no package installed (a cache the GTK plugin
-  # generated) is listed as such.
+  # tried as dpkg recorded it (/lib or /usr/lib); a plugin the GTK step also copied to the top level
+  # (an input method, a pixbuf loader, a print backend) by its name in the system's library tree. A file
+  # no package installed (a cache the GTK plugin generated) is listed as such.
   (cd "$appdir/usr/lib" && find . -path ./BleepLoop -prune -o \( -type f -o -type l \) -print) | sed 's|^\./||' | sort | while read -r rel; do
     pkg=
-    for d in /usr/lib/x86_64-linux-gnu /usr/lib; do
-      [ -e "$d/$rel" ] || continue
-      real=$(readlink -f "$d/$rel")
-      for p in "$real" "${real#/usr}" "$d/$rel" "${d#/usr}/$rel"; do
+    for f in "/usr/lib/x86_64-linux-gnu/$rel" "/usr/lib/$rel" "$(find /usr/lib/x86_64-linux-gnu -name "$(basename "$rel")" -print -quit)"; do
+      [ -n "$f" ] && [ -e "$f" ] || continue
+      real=$(readlink -f "$f")
+      for p in "$real" "${real#/usr}" "$f" "${f#/usr}"; do
         pkg=$(dpkg -S "$p" 2>/dev/null | grep -v '^diversion' | head -n 1 | sed 's/[:,].*//') && [ -n "$pkg" ] && break
       done
       [ -n "$pkg" ] && break
