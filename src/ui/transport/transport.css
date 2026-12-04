@@ -703,11 +703,16 @@
   position-anchor: --cmd;
   top: calc(anchor(bottom) + 8px);
   right: calc(anchor(right) + 16px);
-  max-height: -webkit-fill-available; /* WebKitGTK 2.50 (the AppImage's): no `stretch`, no cap without it */
   max-height: stretch;
   margin-bottom: 8px;
   display: flex;
   flex-direction: column;
+}
+/* The prefixed name in a rule of its own: the build's CSS minifier drops it as a fallback beside `stretch`. */
+@supports not (max-height: stretch) {
+  .settings-popover {
+    max-height: -webkit-fill-available;
+  }
 }
 .settings-popover > * {
   overflow-y: auto;
