@@ -7,6 +7,8 @@ use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 pub(crate) fn try_claim(identifier: &str) -> io::Result<Option<File>> {
     // Match Tauri's app_local_data_dir (also used for the native tones) before an app handle exists.
@@ -15,10 +17,13 @@ pub(crate) fn try_claim(identifier: &str) -> io::Result<Option<File>> {
         .filter(|path| path.is_absolute())
         .or_else(|| env::home_dir().map(|home| home.join(".local/share")))
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no local data directory"))?;
-    claim_profile(&data.join(identifier))
+    // An update's relaunch (`update.rs` `relaunch`) starts while the old process still holds the lock:
+    // it waits for that process to exit, within `RELAUNCH_WAIT`.
+    let deadline = env::var_os(crate::update::RELAUNCH_ENV).map(|_| Instant::now() + RELAUNCH_WAIT);
+    claim_profile(&data.join(identifier), deadline)
 }
 
-fn claim_profile(profile: &Path) -> io::Result<Option<File>> {
+fn claim_profile(profile: &Path, deadline: Option<Instant>) -> io::Result<Option<File>> {
     fs::create_dir_all(profile)?;
     let lock = OpenOptions::new()
         .write(true)
@@ -26,12 +31,21 @@ fn claim_profile(profile: &Path) -> io::Result<Option<File>> {
         .truncate(false)
         .mode(0o600)
         .open(profile.join("single-instance.lock"))?;
-    match lock.try_lock() {
-        Ok(()) => Ok(Some(lock)),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(error)) => Err(error),
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(Some(lock)),
+            Err(TryLockError::WouldBlock) if deadline.is_some_and(|end| Instant::now() < end) => {
+                thread::sleep(Duration::from_millis(50))
+            }
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(error)) => return Err(error),
+        }
     }
 }
+
+/// How long an update's relaunch waits for the old process to let go of the profile. Its exit follows
+/// the relaunch's start at once (the engine already closed), so this bounds only a stuck exit.
+const RELAUNCH_WAIT: Duration = Duration::from_secs(10);
 
 #[cfg(test)]
 mod tests {
@@ -42,10 +56,12 @@ mod tests {
         let profile =
             env::temp_dir().join(format!("bleeploop-single-instance-{}", std::process::id()));
         fs::create_dir(&profile)?;
-        let first = claim_profile(&profile)?.expect("first claim succeeds");
-        assert!(claim_profile(&profile)?.is_none());
+        let first = claim_profile(&profile, None)?.expect("first claim succeeds");
+        assert!(claim_profile(&profile, None)?.is_none());
+        // A relaunch's wait ends at its deadline while the old process still holds the profile.
+        assert!(claim_profile(&profile, Some(Instant::now() + Duration::from_millis(120)))?.is_none());
         drop(first);
-        assert!(claim_profile(&profile)?.is_some());
+        assert!(claim_profile(&profile, None)?.is_some());
         fs::remove_dir_all(profile)
     }
 }

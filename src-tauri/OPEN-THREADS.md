@@ -266,7 +266,9 @@
   update whose installer fails after the engine's shutdown (`ShellExecuteW` failing, or the installer
   quitting with an error after it started) leaves the app without an engine or with none open: the
   first says "restart BleepLoop", the second nothing; a recovery needs a process outside the app that
-  watches the installer. Neither has been seen; only a real update shows them.
+  watches the installer. Neither has been seen; only a real update shows them. Linux has the first
+  kind only (the AppImage's write failing, the plugin putting the old file back, or the new one not
+  starting: `update.rs` `relaunch`), and says "restart BleepLoop" too; neither has been driven.
 - After a WASAPI open the join can trim or starve within ~2.5 s, and a take that overlaps it is
   rejected (how often: `docs/VERIFY.md`, the `native:engine` baseline). Traced (the join trace in
   `engine_io/callback.rs`): once primed, capture delivers a packet early and a render callback comes a

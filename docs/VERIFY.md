@@ -545,6 +545,34 @@ CHAIN_FIXTURES is what `sh verify/linux-plugins/build.sh CHAIN_FIXTURES --chain`
 full tables of `chain-probe.mjs`, `rig-restart.mjs` and `chain-instances.mjs`, the IN FX kind toggle, the rate
 reopens) is proven on the debug binary; the package gets one check per step-7 item.
 
+### The AppImage updates itself: `appimage-update.mjs`
+
+`verify/linux-app/appimage-update.mjs` drives a player's update on Linux (`src-tauri/src/update.rs`): A, installed as
+a staged copy, offers B, saves its jam, closes its engine, writes B over its own file and opens it. It needs two
+AppImages built with an updater override: a throwaway key's public key (`pnpm exec tauri signer generate`, kept
+outside the repo; never the release key), the endpoint `http://127.0.0.1:18741/latest.json` and
+`dangerousInsecureTransportProtocol: true` under `plugins.updater`, passed to the script's `pnpm tauri build` as
+`--config <file>`. B carries a higher version in `package.json`, `tauri.conf.json` and `Cargo.toml` (put back after
+its build). Sign B with `pnpm exec tauri signer sign -f <key> B`. The runner serves latest.json (`linux-x86_64`:
+the raw AppImage and its signature) and B itself on that port, on the rig `appimage-chain.mjs` uses, the ordinary
+profile without the test chain. Checks: a setting (master 50) and a one-bar take on A; the UPDATE pill names B; the
+press, the jam's ask; A exits 0 with its log in order (the engine closed, the AppImage written, the new one opened);
+the installed file hashes as B, mode 755; a new process from that path (`BLEEPLOOP_UPDATE_RELAUNCH` in its
+environment) logs B's version, holds the profile lock and finds nothing newer; a driver attached to its inherited
+inspector port (`WebKitWebDriver --target`) reads B's version in About, master 50 and the take restored, no pill;
+B closes cleanly. Controls, each holding only when exactly its named checks fail: `--bad-signature` (one signature
+byte flipped: the download is refused with its toast and log line, A runs on and stays the installed file; U.exit
+and U.file fail) and `--no-newer` (the manifest names A's version: nothing offered; U.offer fails). The red case is
+an A built with the old page gate (`available: !jackHost && …`): no manifest request, U.offer fails. A run takes
+about 10 s.
+
+```sh
+XVFB=/path/to/Xvfb node verify/linux-app/appimage-update.mjs A B B.sig [--bad-signature|--no-newer] [--port N] [--out DIR]
+```
+
+The release's latest.json must name the `.AppImage` and its `.sig` under `linux-x86_64`: the updater's `zip`
+feature is off, so a `.tar.gz` would be written over the player's AppImage as it is.
+
 ## Linux JACK device probe
 
 The standalone crate in `verify/linux-audio/` runs `lf-engine` in one duplex JACK callback.

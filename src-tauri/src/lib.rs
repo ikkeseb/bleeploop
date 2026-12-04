@@ -329,6 +329,14 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "linux")]
     let builder = builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_JACK__', {value:true});");
+    // The page's updater marker: a release running from its AppImage, the one Linux build an update can
+    // replace (`update::appimage`; the page's half: `src/platform/host.tauri.ts`).
+    #[cfg(target_os = "linux")]
+    let builder = if update::appimage(&tauri::Env::default()).is_some() {
+        builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_APPIMAGE__', {value:true});")
+    } else {
+        builder
+    };
     // The page's chain marker, in every Linux build while the chain's switch is on (`test_chain_enabled`).
     // The chain shares the ordinary profile (the identifier selects native app data, WebKit storage and the
     // autosave): its first launch upgrades the legacy setup in place, and the legacy keys stay (unit-contract §6).

@@ -403,9 +403,10 @@ const tauriLogFolder: LogFolder = {
 };
 
 /** The updater over Tauri IPC: `app_update_check` / `app_update_download` / `app_update_install` in `update.rs`. A `tauri dev`
- * build never checks: its version is the next release's, and the probes launch it many times. */
+ * build never checks: its version is the next release's, and the probes launch it many times. On Linux only a
+ * release running from its AppImage checks (its marker: `lib.rs`), the one file an update can replace. */
 const tauriUpdates: AppUpdates = {
-  available: !jackHost && !import.meta.env.DEV,
+  available: !import.meta.env.DEV && (!jackHost || '__LF_APPIMAGE__' in globalThis),
   check() {
     return invoke<AppUpdate | null>('app_update_check');
   },

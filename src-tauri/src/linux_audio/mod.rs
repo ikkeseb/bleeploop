@@ -109,6 +109,11 @@ pub(crate) fn plugin_slots(app: &tauri::AppHandle) -> Result<Arc<plugins::Slots>
 /// here; the rest is [`exit_app`], which the tests run.
 pub(crate) fn shutdown(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<App>() else { return };
+    // Once per process: an update's install runs it before the exit (`update.rs`), and an install that
+    // failed after it leaves the app to a later exit, which has nothing left to close.
+    if state.host.core.exiting.load(Acquire) {
+        return;
+    }
     exit_app(&state, mode::SHUTDOWN_WAIT);
 }
 
