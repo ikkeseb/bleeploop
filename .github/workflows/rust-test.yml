@@ -8,9 +8,11 @@ name: rust-test
 # changes or a file its tests include from outside it (the wire fixtures in verify/fixtures/;
 # verify/guards/ci-paths.mjs holds the paths below to every such include), plus on demand; a change to
 # its markdown alone does not count, and it never delays a TS-only push. The binaries run side by side
-# (scripts/cargo-test.mjs), as the local gate runs them. A whole run took ~32 min on dev's warm cache
-# (2026-11-21); on a ref whose cache is cold (main after a long gap, a release tag) the build alone took
-# 19 min and the 40 min bound cancelled v0.9.0's first tag run mid-test, hence 60.
+# (scripts/cargo-test.mjs), as the local gate runs them, in three parts on three runners (split by the
+# weights in that script; doc-tests in part 1; scripts/release-verdict.mjs reads the job names
+# `test 1/3`…). Unsharded, a run took 42 min on a warm cache (10 build, 32 tests); a part should take
+# ~10 to build and up to ~20 to test, synth_unit alone (an estimate, not yet measured). On a ref whose
+# cache is cold (main after a long gap, a release tag) the build alone took 19 min, hence 60.
 
 on:
   push:
@@ -34,6 +36,11 @@ concurrency:
 
 jobs:
   test:
+    name: test ${{ matrix.shard }}/3
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -46,4 +53,4 @@ jobs:
         with:
           workspaces: src-tauri
 
-      - run: node scripts/cargo-test.mjs --workspace --no-default-features
+      - run: node scripts/cargo-test.mjs --shard ${{ matrix.shard }}/3 --workspace --no-default-features

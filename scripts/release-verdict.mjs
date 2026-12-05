@@ -14,8 +14,8 @@ import { appendFileSync } from 'node:fs';
 
 // Each workflow's jobs that must have RUN green: a job the diff classifier skipped is no verdict.
 const WORKFLOWS = [
-  { key: 'ci', file: 'ci.yml', jobs: ['docs-guard', 'js', 'rust', 'engine'] },
-  { key: 'rust_test', file: 'rust-test.yml', jobs: ['test'] },
+  { key: 'ci', file: 'ci.yml', jobs: ['docs-guard', 'js', 'rust', 'engine 1/3', 'engine 2/3', 'engine 3/3'] },
+  { key: 'rust_test', file: 'rust-test.yml', jobs: ['test 1/3', 'test 2/3', 'test 3/3'] },
   { key: 'browser_lifecycle', file: 'browser-lifecycle.yml', jobs: ['lifecycle'] },
 ];
 const POLL_MS = 30_000;

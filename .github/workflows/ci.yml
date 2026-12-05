@@ -121,15 +121,21 @@ jobs:
 
   # lf-engine, the pure engine crate (briefing: its src/lib.rs), and lf-rig, the rig record's rules
   # (briefing: its src/lib.rs): their tests build nothing of the app, so they run on Linux, on the same
-  # `native` diffs as `rust`. rust-test.yml runs them again on Windows.
+  # `native` diffs as `rust`. rust-test.yml runs them again on Windows. Three parts side by side, the
+  # binaries split by their weights in scripts/cargo-test.mjs (doc-tests in part 1); the job names
+  # `engine 1/3`… are what scripts/release-verdict.mjs reads.
   engine:
     needs: docs_guard
     if: needs.docs_guard.outputs.docs_only != 'true' && needs.docs_guard.outputs.native != 'false'
+    name: engine ${{ matrix.shard }}/3
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     runs-on: ubuntu-latest
-    # 45: the suite grew with E3 (b7fd645 took 27 min green; 237dc2b, with lf-engine unchanged, was
-    # cancelled at 30 twice in tests/units.rs, two binaries from the end). 20 and 30 each cancelled a
-    # green run mid-way.
-    timeout-minutes: 45
+    # Unsharded, the run took 27 min (3.5 build, 23 tests). A part should take ~4 min to build and ~8 to
+    # test (an estimate, not yet measured); 30 leaves room for a cold cache.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -140,7 +146,6 @@ jobs:
           workspaces: src-tauri
 
       - run: node scripts/engine-deny.mjs
-      # Plain cargo: side by side (scripts/cargo-test.mjs) the binaries took as long here, 7.5 min
-      # against 5.4 to 7.4, since the long ones already fill the runner's four cores with their threads.
-      - run: cargo test -p lf-engine -p lf-rig
-        working-directory: src-tauri
+      # `--jobs 1`, one binary at a time: side by side the binaries took as long here, 7.5 min against
+      # 5.4 to 7.4, since the long ones already fill the runner's four cores with their threads.
+      - run: node scripts/cargo-test.mjs --jobs 1 --shard ${{ matrix.shard }}/3 -p lf-engine -p lf-rig

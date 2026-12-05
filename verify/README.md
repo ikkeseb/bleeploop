@@ -2,7 +2,8 @@
 
 Two categories of JS-side check, one directory each. The engine's behaviour (the looper, click, grid,
 capture, synths, FX, the device side on a fake driver) is `cargo test`: `pnpm test:engine` (`cargo
-test -p lf-engine`; skipped where cargo is absent) and `pnpm rust:check` (the
+test -p lf-engine -p lf-rig`; skipped where cargo is absent; `--changed [<rev>]` runs only what a change
+reaches: the changed test files alone, or nothing) and `pnpm rust:check` (the
 whole workspace; `.github/workflows/rust-test.yml` on native-code changes, `ci.yml`'s `engine` job on
 ubuntu). Neither directory reaches the native half, WebView2, real rig latency or anything audible;
 those are verified by running the app and measuring it (`docs/VERIFY.md`, `STATUS.md`).
@@ -14,8 +15,8 @@ For ports, invocation and the meaning of PASS, see [the Linux device probe](../d
 | | `guards/` | `probes/` |
 |---|---|---|
 | Runs in | plain Node: no browser, no audio hardware | headless Chromium against the real UI on a Vite dev server, on the engine fake |
-| Command | `pnpm verify` (part of `pnpm check`; CI runs it on every push) | `pnpm probe <name>` · `--all` · `--ci` · `--list` |
-| CI | `ci.yml` | `browser-lifecycle.yml` runs `pnpm probe --ci` |
+| Command | `pnpm verify` (part of `pnpm check`; CI runs it on every push) | `pnpm probe <name>` · `--all` · `--ci` · `--changed [<rev>]` · `--list`, `-j <n>` |
+| CI | `ci.yml` | `browser-lifecycle.yml` runs `pnpm probe --ci -j 3` |
 | Speed | a few seconds for all | seconds to minutes each |
 | Sees | the real source's logic, file formats, the engine wire, repository contracts | the running UI through `window.__lf` and the DOM: the commands a gesture sends, the screen a feed frame draws, IndexedDB, the export's archive, rendered layout |
 | Documented in | the header of each guard | the header of each probe: what it drives, what it proves, what it cannot see |
@@ -109,7 +110,13 @@ lists), it substitutes the platform host in the page, so it proves the frontend'
 answer, never the native side. It sees Chromium, not WebView2 on the rig.
 
 `pnpm probe` starts Vite on a free port (no HMR, no file watcher), runs each probe as its own process
-with `--url`, and stops Vite afterwards. A probe passes when it exits 0 after printing
+with `--url`, `-j <n>` at once (default 4, or 1 for named probes), the longest first by the last passing
+run's times (`logs/probes/times.json`), and stops Vite afterwards. A probe that fails side by side runs once
+more alone and that verdict counts (the timing probes can miss under their neighbours' load); the summary names
+every probe that passed only alone (on CI also as a warning on the run's page). `--changed [<rev>]` runs the CI probes
+the files changed since `<rev>` reach (default: the merge-base with the upstream, else origin/dev; uncommitted and untracked
+files included), printing each pick and the file behind it, and exits 0 when none is reached; the rule is
+`verify/harness/probe-select.mjs`, a heuristic for a session's round, never CI's. A probe passes when it exits 0 after printing
 `=== RESULT: <name> passed ===`; its output lands in `logs/probes/<name>.log`. `--url=<server>` reuses a
 running server instead; other arguments (`--case=…`, `--headed`) pass through to the probe. Run
 directly, `node verify/probes/<name>.mjs` targets http://localhost:1420.
