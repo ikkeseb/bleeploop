@@ -175,6 +175,10 @@ await probe(async ({ browser, open }) => {
   }
 
   // ── Recovery: autosave keeps the jam; a fresh page loads it back into the engine ─────────────────
+  // Open thread: side by side on CI (run 47553815529, 2026-12-05) lane 1's recovered mix below came back
+  // as the defaults (1, 1, no pan, not 0.8, 0.4, -0.3), and the lone rerun passed. Unconfirmed reading: an
+  // earlier save made `hasSaved()` true before the save carrying the mix landed. Next check: log the saved
+  // record's lane-1 mix when `hasSaved()` turns true, under `-j 3` with load beside it.
   for (let t0 = Date.now(); !(await page.evaluate(() => window.__lf.autosave.hasSaved())); ) {
     assert.ok(Date.now() - t0 < 15000, 'autosave saved the jam within 15 s');
     await page.waitForTimeout(250);
