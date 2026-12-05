@@ -4,6 +4,8 @@ use super::art::{self, KNOBS};
 use super::*;
 use crate::params::{BASS, GAIN, GATE, INPUT, LEVEL, MID, OD_DRIVE, OD_LEVEL, OD_TONE, TREBLE};
 
+const PILL_FILL_BGR: [u8; 3] = [0x17, 0x14, 0x12];
+
 fn defaults() -> [f64; PARAM_COUNT] {
     std::array::from_fn(|i| PARAMS[i].default)
 }
@@ -65,8 +67,8 @@ fn every_control_is_hit_where_it_is_drawn() {
     for at in [(170, 534), (170, 508), (202, 534)] {
         assert_eq!(target_at(at.0, at.1), Some(Target::Switch(OD)), "{at:?}");
     }
-    // The cab's toggle and its edge, 10 px out.
-    for at in [(1000, 238), (1025, 238), (1000, 213)] {
+    // The cab's toggle and its edge, 9 px out.
+    for at in [(1000, 238), (1024, 238), (1000, 214)] {
         assert_eq!(target_at(at.0, at.1), Some(Target::Switch(CAB)), "{at:?}");
     }
     // A meter's slot, widened by 6 px.
@@ -101,6 +103,26 @@ fn no_two_controls_share_a_pixel() {
         assert!(holds(WINDOW, a), "{a:?}");
         for &b in &rects[i + 1..] {
             assert!(!overlap(a, b), "{a:?} {b:?}");
+        }
+    }
+}
+
+/// No pixel is in the hit area of two knobs, the footswitch or the toggle (a press has one meaning).
+#[test]
+fn no_two_hit_circles_share_a_pixel() {
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let (px, py) = (i32::from(x), i32::from(y));
+            let knobs = KNOBS.iter().filter(|knob| {
+                let dx = px - i32::from(knob.center.0);
+                let dy = py - i32::from(knob.center.1);
+                dx * dx + dy * dy <= knob.hit_radius() * knob.hit_radius()
+            });
+            let (x, y) = (x as i16, y as i16);
+            let hits = knobs.count()
+                + usize::from(art::FOOTSWITCH.hit(x, y, art::FOOTSWITCH_GROW))
+                + usize::from(art::TOGGLE.hit(x, y, art::TOGGLE_GROW));
+            assert!(hits <= 1, "{hits} hit circles at ({x}, {y})");
         }
     }
 }
@@ -342,12 +364,12 @@ fn meters_rise_at_once_fall_readably_and_latch_the_clip() {
     view.update(&frame(values, [0.0; 2]));
     assert_eq!(view.shown[0], Some((0, false)));
     view.update(&frame(values, [amplitude(-12.0), 1.5]));
-    assert_eq!(view.shown, [Some((45, false)), Some((56, true))]);
+    assert_eq!(view.shown, [Some((40, false)), Some((50, true))]);
     // 30 frames, one second: down 30 dB, not gone.
     for _ in 0..30 {
         view.update(&frame(values, [0.0; 2]));
     }
-    assert_eq!(view.shown, [Some((17, false)), Some((28, true))]);
+    assert_eq!(view.shown, [Some((15, false)), Some((25, true))]);
     for _ in 0..60 {
         view.update(&frame(values, [0.0, f32::NAN]));
     }
@@ -357,7 +379,7 @@ fn meters_rise_at_once_fall_readably_and_latch_the_clip() {
     assert_eq!(view.update(&frame(values, [0.0; 2])), [art::meter_rect(1)]);
     assert_eq!(view.shown[1], Some((0, false)));
     view.update(&frame(values, [f32::INFINITY, 0.999]));
-    assert_eq!(view.shown, [Some((56, true)), Some((56, false))]);
+    assert_eq!(view.shown, [Some((50, true)), Some((50, false))]);
 }
 
 /// Every kind of change in turn: what is outside the reported regions stays, and the canvas is what
@@ -530,6 +552,193 @@ fn a_held_knob_shows_its_value_and_release_restores_the_label() {
     values[OD_DRIVE] = defaults()[OD_DRIVE];
     view.update(&frame(values, [0.0; 2]));
     assert!(view.pixels() == before, "the label did not come back");
+}
+
+/// A knob's label ink (x0, x1, y0, y1) as `assets/layout.json` has it.
+fn label_ink(name: &str) -> [f32; 4] {
+    let json = include_str!("../../../assets/layout.json");
+    let knob = &json[json.find(&format!("\"{name}\": {{")).expect("a knob")..];
+    let label = &knob[knob.find("\"label\"").expect("a label")..];
+    ["x0", "x1", "y0", "y1"].map(|key| {
+        let at = label.find(&format!("\"{key}\": ")).expect("a bound") + key.len() + 4;
+        let number = &label[at..];
+        let end = number.find([',', '\n']).expect("the number's end");
+        number[..end].trim().parse().expect("a number")
+    })
+}
+
+fn layout_name(param: usize) -> &'static str {
+    match param {
+        INPUT => "INPUT",
+        GATE => "GATE",
+        LEVEL => "OUTPUT",
+        OD_DRIVE => "DRIVE",
+        OD_LEVEL => "LEVEL",
+        OD_TONE => "TONE",
+        other => ["GAIN", "BASS", "MID", "TREBLE"][other - GAIN],
+    }
+}
+
+/// Every held knob's pill hides all its label's ink; letting go brings the whole knob rect back.
+#[test]
+fn a_pill_hides_the_whole_label_and_the_knob_rect_comes_back() {
+    // A pixel may stay as it was only if it is the pill's colour, or a glyph's faint edge over it that
+    // happens to equal the dark background (the label's own ink is far brighter than 8/255).
+    let near_pill = |p: &[u8]| {
+        p.iter()
+            .zip(PILL_FILL_BGR)
+            .all(|(&a, b)| a.abs_diff(b) <= 8)
+    };
+    for knob in &KNOBS {
+        let ink = label_ink(layout_name(knob.param));
+        for (got, want) in knob.ink().iter().zip(ink) {
+            assert!(
+                (got - want).abs() < 0.005,
+                "{}: ink {got} {want}",
+                knob.param
+            );
+        }
+        let param = &PARAMS[knob.param];
+        for held_value in [param.min, param.max] {
+            let mut view = View::new();
+            let mut values = defaults();
+            view.update(&frame(values, [0.0; 2]));
+            let before = view.pixels().to_vec();
+            let (x, y) = knob.center;
+            let mut out = Vec::new();
+            view.press(x, y, false, 0, &values, &mut out);
+            values[knob.param] = held_value;
+            view.update(&frame(values, [0.0; 2]));
+            let held = view.pixels();
+            let [x0, x1, y0, y1] = ink;
+            for py in y0.floor() as usize..y1.ceil() as usize {
+                for px in x0.floor() as usize..x1.ceil() as usize {
+                    let at = (py * usize::from(WIDTH) + px) * 4;
+                    assert!(
+                        held[at..at + 3] != before[at..at + 3] || near_pill(&before[at..at + 3]),
+                        "param {} at {held_value}: label pixel ({px}, {py}) shows {:?} {:?}",
+                        knob.param,
+                        &held[at..at + 3],
+                        &before[at..at + 3]
+                    );
+                }
+            }
+            if let Some(dir) = std::env::var_os("LF_AMP_RENDER_DIR") {
+                let name = format!("held-{}-{held_value}.png", layout_name(knob.param));
+                save(held, &std::path::Path::new(&dir).join(name));
+            }
+            view.release(&mut out);
+            values[knob.param] = param.default;
+            view.update(&frame(values, [0.0; 2]));
+            let mut restored = view.pixels().to_vec();
+            art::restore(&mut restored, &before, knob.rect());
+            assert!(view.pixels() == restored, "param {}: rect", knob.param);
+            let rect = knob.rect();
+            for py in rect.y..rect.y + rect.h {
+                let at = (usize::from(py) * usize::from(WIDTH) + usize::from(rect.x)) * 4;
+                let row = usize::from(rect.w) * 4;
+                assert!(
+                    view.pixels()[at..at + row] == before[at..at + row],
+                    "param {}: the knob rect is not as before the drag",
+                    knob.param
+                );
+            }
+        }
+    }
+}
+
+/// Nothing a knob draws, pill included, falls outside its own rect.
+#[test]
+fn a_knob_paints_inside_its_rect() {
+    let base = art::art().bg.data().to_vec();
+    for knob in &KNOBS {
+        let param = &PARAMS[knob.param];
+        for value in [param.min, (param.min + param.max) / 2.0, param.max] {
+            for (dim, pill) in [(false, false), (false, true), (true, false), (true, true)] {
+                let share = ((value - param.min) / (param.max - param.min)) as f32;
+                let mut canvas = base.clone();
+                art::draw_knob(&mut canvas, knob, value, (share, 0.5), dim, pill);
+                art::restore(&mut canvas, &base, knob.rect());
+                assert!(canvas == base, "param {} value {value}", knob.param);
+            }
+        }
+    }
+}
+
+/// The latch is the slot's top rows and shows only a clip; the bar stays below it; no level
+/// reaches outside the meter's rect.
+#[test]
+fn a_meter_keeps_bar_and_latch_apart_and_inside_its_rect() {
+    let mut view = View::new();
+    let values = defaults();
+    view.update(&frame(values, [0.0; 2]));
+    let orange = [0x2a, 0x8a, 0xff];
+    let slot = |meter: usize, rows: std::ops::Range<usize>| -> Vec<(usize, usize)> {
+        let x = usize::from(art::meter_rect(meter).x);
+        rows.flat_map(|y| (x..x + 6).map(move |x| (x, y))).collect()
+    };
+    let pixel = |bytes: &[u8], (x, y): (usize, usize)| {
+        let at = (y * usize::from(WIDTH) + x) * 4;
+        [bytes[at], bytes[at + 1], bytes[at + 2]]
+    };
+    // The canvas with no signal: the base and the knobs' pointers.
+    let still = view.pixels().to_vec();
+    let outside_is_base = |view: &View, what: &str| {
+        let mut copy = view.pixels().to_vec();
+        for meter in 0..2 {
+            art::restore(&mut copy, &still, art::meter_rect(meter));
+        }
+        assert!(
+            copy == still,
+            "{what}: a pixel outside the meter's rect changed"
+        );
+    };
+    // Hot, not clipped: the bar fills y 20..70 and the latch rows are the baked slot.
+    view.update(&frame(values, [0.999, 0.999]));
+    assert_eq!(view.shown, [Some((50, false)); 2]);
+    for meter in 0..2 {
+        for at in slot(meter, 14..18) {
+            assert_eq!(pixel(view.pixels(), at), pixel(&view.base, at), "{at:?}");
+        }
+        assert_eq!(
+            pixel(
+                view.pixels(),
+                (usize::from(art::meter_rect(meter).x) + 3, 22)
+            ),
+            orange
+        );
+    }
+    outside_is_base(&view, "hot");
+    // Clipped: the latch is orange.
+    view.update(&frame(values, [1.0, 1.0]));
+    for meter in 0..2 {
+        let x = usize::from(art::meter_rect(meter).x);
+        for y in 14..18 {
+            for x in [x + 2, x + 3] {
+                assert_eq!(pixel(view.pixels(), (x, y)), orange, "({x}, {y})");
+            }
+        }
+        for at in slot(meter, 18..20) {
+            assert_eq!(pixel(view.pixels(), at), pixel(&view.base, at), "{at:?}");
+        }
+    }
+    // Every level up to 1.2 and down to silence, the latch cleared midway.
+    let mut view = View::new();
+    view.update(&frame(values, [0.0; 2]));
+    for step in 0..=240 {
+        let peak = step as f32 / 200.0;
+        view.update(&frame(values, [peak, 1.2 - peak]));
+        outside_is_base(&view, &format!("level {peak}"));
+    }
+    for step in 0..120 {
+        view.update(&frame(values, [0.0; 2]));
+        if step == 60 {
+            click(&mut view, (25, 40), 0, &values);
+            click(&mut view, (1075, 40), 0, &values);
+        }
+        outside_is_base(&view, &format!("falling {step}"));
+    }
+    assert_eq!(view.shown, [Some((0, false)); 2]);
 }
 
 /// `cargo test --release -p lf-amp-clap view::tests::timing -- --ignored --nocapture`

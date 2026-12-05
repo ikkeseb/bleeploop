@@ -69,7 +69,7 @@ pub(super) const TOGGLE: Disc = Disc {
     r: 15.0,
 };
 pub(super) const FOOTSWITCH_GROW: f32 = 6.0;
-pub(super) const TOGGLE_GROW: f32 = 10.0;
+pub(super) const TOGGLE_GROW: f32 = 9.0;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Group {
@@ -86,31 +86,94 @@ pub(super) struct Knob {
     pub group: Group,
     pub center: (i16, i16),
     radius: f32,
-    /// The baked label's centre: the value pill covers it.
-    label: (f32, f32),
+    /// The baked label's ink (x0, x1, y0, y1): the value pill covers all of it.
+    ink: [f32; 4],
 }
 
-const fn knob(param: usize, group: Group, x: i16, y: i16, radius: f32, label: (f32, f32)) -> Knob {
+const fn knob(param: usize, group: Group, x: i16, y: i16, radius: f32, ink: [f32; 4]) -> Knob {
     Knob {
         param,
         group,
         center: (x, y),
         radius,
-        label,
+        ink,
     }
 }
 
 pub(super) const KNOBS: [Knob; 10] = [
-    knob(INPUT, Group::Flat, 64, 36, 17.0, (64.21, 70.45)),
-    knob(GATE, Group::Flat, 164, 36, 17.0, (163.91, 70.4)),
-    knob(LEVEL, Group::Flat, 1036, 36, 17.0, (1036.05, 70.4)),
-    knob(OD_DRIVE, Group::Pedal, 118, 236, 31.0, (118.015, 280.095)),
-    knob(OD_LEVEL, Group::Pedal, 222, 236, 31.0, (222.06, 280.095)),
-    knob(OD_TONE, Group::Pedal, 170, 330, 31.0, (169.83, 382.095)),
-    knob(GAIN, Group::Amp, 640, 238, 27.0, (639.83, 286.04)),
-    knob(BASS, Group::Amp, 740, 238, 27.0, (740.21, 286.03)),
-    knob(MID, Group::Amp, 840, 238, 27.0, (840.17, 286.04)),
-    knob(TREBLE, Group::Amp, 940, 238, 27.0, (939.845, 286.04)),
+    knob(INPUT, Group::Flat, 64, 36, 17.0, [46.09, 82.33, 66.8, 74.1]),
+    knob(
+        GATE,
+        Group::Flat,
+        164,
+        36,
+        17.0,
+        [147.8, 180.02, 66.7, 74.1],
+    ),
+    knob(
+        LEVEL,
+        Group::Flat,
+        1036,
+        36,
+        17.0,
+        [1011.03, 1061.07, 66.7, 74.1],
+    ),
+    knob(
+        OD_DRIVE,
+        Group::Pedal,
+        118,
+        236,
+        31.0,
+        [97.57, 138.46, 276.19, 284.0],
+    ),
+    knob(
+        OD_LEVEL,
+        Group::Pedal,
+        222,
+        236,
+        31.0,
+        [200.83, 243.29, 276.19, 284.0],
+    ),
+    knob(
+        OD_TONE,
+        Group::Pedal,
+        170,
+        330,
+        31.0,
+        [151.53, 188.13, 378.08, 386.11],
+    ),
+    knob(
+        GAIN,
+        Group::Amp,
+        640,
+        238,
+        27.0,
+        [623.53, 656.13, 281.97, 290.11],
+    ),
+    knob(
+        BASS,
+        Group::Amp,
+        740,
+        238,
+        27.0,
+        [723.12, 757.3, 281.96, 290.1],
+    ),
+    knob(
+        MID,
+        Group::Amp,
+        840,
+        238,
+        27.0,
+        [828.11, 852.23, 282.08, 290.0],
+    ),
+    knob(
+        TREBLE,
+        Group::Amp,
+        940,
+        238,
+        27.0,
+        [913.88, 965.81, 282.08, 290.0],
+    ),
 ];
 
 // Screen degrees: 0 = +x, clockwise.
@@ -130,11 +193,13 @@ const METER_X: [u16; 2] = [22, 1072];
 const METER_W: u16 = 6;
 const METER_TOP: u16 = 14;
 const METER_BOTTOM: u16 = 70;
-const METER_H: f32 = (METER_BOTTOM - METER_TOP) as f32;
+/// The bar lives below the clip latch: the slot's top `CLIP_H` rows and two more are the latch's.
+const BAR_TOP: u16 = METER_TOP + CLIP_H as u16 + 2;
+const METER_H: f32 = (METER_BOTTOM - BAR_TOP) as f32;
 const METER_RADIUS: f32 = 2.0;
 /// Where a meter's bar turns orange.
 const METER_HOT_DB: f32 = -6.0;
-const CLIP_H: f32 = 5.0;
+const CLIP_H: f32 = 4.0;
 /// A press this far outside a slot resets its clip latch.
 const CLIP_GROW: u16 = 6;
 
@@ -153,14 +218,14 @@ pub(super) const CLIP_HIT: [Rect; 2] = [
     ),
 ];
 
-/// The slot's height in whole pixels for a level (-60 dB: empty, 0 dB: full).
+/// The bar's height in whole pixels for a level (-60 dB: empty, 0 dB: full).
 pub(super) fn bar_height(level_db: f32) -> u16 {
     (METER_H * ((level_db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0)).round() as u16
 }
 
 pub(super) const METER_FLOOR_DB: f32 = -60.0;
 
-/// All a meter redraws: its slot.
+/// All a meter redraws: its slot, bar and latch.
 pub(super) const fn meter_rect(meter: usize) -> Rect {
     rect(METER_X[meter], METER_TOP, METER_W, METER_BOTTOM - METER_TOP)
 }
@@ -206,16 +271,14 @@ const BLEED: u16 = 2;
 const PILL_H: u16 = 18;
 const PILL_MIN_W: u16 = 40;
 const PILL_PAD: f32 = 16.0;
+/// How far a pill reaches past its label's ink, at least, on both sides together.
+const INK_PAD: f32 = 10.0;
 
 fn text_width(text: &str) -> f32 {
     text.bytes()
         .filter_map(|ch| CHARS.iter().position(|&c| c == ch))
         .map(|i| CELLS[i].1)
         .sum()
-}
-
-fn pill_width(text: &str) -> u16 {
-    ((text_width(text) + PILL_PAD).ceil() as u16).max(PILL_MIN_W)
 }
 
 impl Knob {
@@ -243,25 +306,45 @@ impl Knob {
         (self.group == Group::Pedal && !od) || (self.param == GATE && value == 0.0)
     }
 
-    /// The pill for `width`, centred on the label.
-    fn pill(&self, width: u16) -> Rect {
+    /// The pill for `words`, centred on the label: it holds the text and hides all the label's ink.
+    fn pill(&self, words: &str) -> Rect {
+        let [x0, x1, y0, y1] = self.ink;
+        let width = (text_width(words) + PILL_PAD)
+            .max(x1 - x0 + INK_PAD)
+            .ceil()
+            .max(f32::from(PILL_MIN_W)) as u16;
         rect(
-            (self.label.0 - f32::from(width) / 2.0).round() as u16,
-            (self.label.1 - f32::from(PILL_H) / 2.0).round() as u16,
+            ((x0 + x1) / 2.0 - f32::from(width) / 2.0).round() as u16,
+            ((y0 + y1) / 2.0 - f32::from(PILL_H) / 2.0).round() as u16,
             width,
             PILL_H,
         )
     }
 
+    /// The label's ink (x0, x1, y0, y1).
+    #[cfg(test)]
+    pub(super) fn ink(&self) -> [f32; 4] {
+        self.ink
+    }
+
+    /// Every text the knob can show.
+    fn texts(&self) -> &'static [&'static str] {
+        match self.param {
+            INPUT | LEVEL => &["+24.0 dB", "-24.0 dB"],
+            GATE => &["OFF", "10.0"],
+            _ => &["10.0"],
+        }
+    }
+
     /// All the knob redraws: pointer or arc, and the widest pill it can show. No two controls'
     /// rects overlap.
     pub fn rect(&self) -> Rect {
-        let widest = match self.param {
-            INPUT | LEVEL => "+24.0 dB",
-            GATE => "OFF",
-            _ => "10.0",
-        };
-        let pill = self.pill(pill_width(widest));
+        let pill = self
+            .texts()
+            .iter()
+            .map(|words| self.pill(words))
+            .max_by_key(|pill| pill.w)
+            .expect("a text");
         let reach = (self.radius + 2.0).ceil() as u16;
         let (x, y) = (self.center.0 as u16, self.center.1 as u16);
         let left = (x - reach).min(pill.x);
@@ -490,8 +573,7 @@ pub(super) fn draw_knob(
     }
     if pill {
         let words = knob.text(value);
-        let width = pill_width(&words);
-        let pill = knob.pill(width);
+        let pill = knob.pill(&words);
         let Some(mut pixels) = PixmapMut::from_bytes(canvas, WIDTH.into(), HEIGHT.into()) else {
             return;
         };
@@ -509,8 +591,8 @@ pub(super) fn draw_knob(
     }
 }
 
-/// Draw meter `meter`'s bar, `height` pixels from the slot's bottom, and its clip latch onto the
-/// restored background.
+/// Draw meter `meter`'s bar, `height` pixels from the slot's bottom, and its clip latch (the slot's
+/// top rows) onto the restored background. Nothing reaches outside `meter_rect`.
 pub(super) fn draw_meter(canvas: &mut [u8], meter: usize, height: u16, clipped: bool) {
     let Some(mut pixels) = PixmapMut::from_bytes(canvas, WIDTH.into(), HEIGHT.into()) else {
         return;
@@ -520,14 +602,17 @@ pub(super) fn draw_meter(canvas: &mut [u8], meter: usize, height: u16, clipped: 
     let bottom = f32::from(METER_BOTTOM);
     let h = f32::from(height);
     if height > 0 {
-        let path = rounded(x, bottom - h, w, h, METER_RADIUS, METER_RADIUS);
-        fill(&mut pixels, path, POINTER_LIGHT);
+        let radius = METER_RADIUS.min(h / 2.0);
+        fill(
+            &mut pixels,
+            rounded(x, bottom - h, w, h, radius, radius),
+            POINTER_LIGHT,
+        );
         // The part above the hot mark.
         let hot = METER_H * (METER_HOT_DB - METER_FLOOR_DB) / -METER_FLOOR_DB;
         if h > hot {
-            let top = bottom - h;
             let part = h - hot;
-            let path = rounded(x, top, w, part, METER_RADIUS.min(part), 0.0);
+            let path = rounded(x, bottom - h, w, part, radius.min(part), 0.0);
             fill(&mut pixels, path, ORANGE);
         }
     }
@@ -535,7 +620,7 @@ pub(super) fn draw_meter(canvas: &mut [u8], meter: usize, height: u16, clipped: 
         let top = f32::from(METER_TOP);
         fill(
             &mut pixels,
-            rounded(x, top, w, CLIP_H, METER_RADIUS, METER_RADIUS),
+            rounded(x, top, w, CLIP_H, METER_RADIUS, 0.0),
             ORANGE,
         );
     }

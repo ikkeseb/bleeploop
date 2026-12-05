@@ -50,7 +50,18 @@ def save(im, name):
     return os.path.getsize(p)
 
 
+def check_inputs():
+    """Every file the bake reads, before it clears anything."""
+    need = [os.path.join(SRC, n) for n in (
+        *(s + ".png" for s in ("base", *STATE.values(), "composed-on", "composed-off")), "layout-scene.json")]
+    need.append(FONT)
+    missing = [p for p in need if not os.path.isfile(p)]
+    if missing:
+        raise SystemExit("bake: missing inputs, assets/ left as it is:\n  " + "\n  ".join(missing))
+
+
 def main():
+    check_inputs()
     if os.path.isdir(DST):
         for f in os.listdir(DST):
             p = os.path.join(DST, f)
@@ -70,7 +81,7 @@ def main():
         x, y, w, h = r
         box = (x, y, x + w, y + h)
         f = FEATHER[k]
-        ramp = lambda n: np.clip((np.minimum(np.arange(n), np.arange(n)[::-1]) + 0.5) / f, 0, 1)
+        ramp = lambda n: np.clip(np.minimum(np.arange(n), np.arange(n)[::-1]) / f, 0, 1)
         wgt = np.minimum.outer(ramp(h), ramp(w))[..., None]
         mixed = arr(base.crop(box)) * (1 - wgt) + arr(st.crop(box)) * wgt
         sizes[k + ".png"] = save(Image.fromarray(np.rint(mixed).astype(np.uint8)), k + ".png")
