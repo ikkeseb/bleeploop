@@ -876,7 +876,8 @@ def layout(sc, cam, reg):
     return out
 
 
-NAME = {"font": None, "text": "OVERBITE", "width": 190.0, "base": 452.0, "track": 1.0}
+NAME = {"font": os.path.join(OUT, "InstrumentSerif-Italic.ttf"), "text": "Overbite", "width": 162.0, "base": 458.0,
+        "track": 1.0}
 
 
 def main():

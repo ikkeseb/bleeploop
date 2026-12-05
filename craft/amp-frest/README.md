@@ -1,6 +1,7 @@
 # amp-frest: Blender draft of the BleepLoop Amp editor (direction Frest)
 
-Rebuild the drafts (needs `out/InstrumentSans-Medium.ttf`, `-SemiBold.ttf` and `out/fonts.json`, see below):
+Rebuild the drafts (needs `out/InstrumentSans-Medium.ttf`, `-SemiBold.ttf`, `out/fonts.json` and
+`out/InstrumentSerif-Italic.ttf`, see below):
 
     flock /tmp/bleeploop-od-gpu.lock ~/.local/opt/Blender-5.2/blender --background --python scene.py -- --draft [--samples 64] [--only on|off]
 
@@ -24,12 +25,10 @@ Fonts, once (variable font pinned to weights, then advances for letter-by-letter
     uv run --with fonttools python -m fontTools.varLib.instancer $F wght=600 -o out/InstrumentSans-SemiBold.ttf
     uv run --with fonttools python fontmetrics.py out
 
-The pedal's name in another font (a draft for a font round; the default is Instrument Sans Medium, tracked):
-`--name-font <ttf> [--name-text overbite] [--name-width 168] [--name-base 456] [--name-track 1.0]` sets one
-kerned text object scaled to the width in px, centred on the pedal, baseline at `--name-base`. The
-candidates of the font round are OFL instances pinned with the instancer above: Bricolage Grotesque
-(`opsz=96 wdth=90 wght=780`, lowercase, width 168, base 456), Archivo (`wdth=125 wght=800`, caps, width
-168, base 450, track 1.04) and Instrument Serif Italic (`Overbite`, width 162, base 458), all from
-github.com/google/fonts `ofl/`.
+The pedal's name is Instrument Serif Italic, "Overbite", 162 px wide, baseline 458 (the owner's pick in a
+font round over Bricolage Grotesque and Archivo Expanded); copy it once from github.com/google/fonts
+`ofl/instrumentserif/InstrumentSerif-Italic.ttf` into `out/`. `--name-font <ttf> [--name-text S]
+[--name-width px] [--name-base px] [--name-track f]` renders it in another font: one kerned text object
+scaled to the width, centred on the pedal.
 
 Light levels are `--keyw --fillw --rimw --pkeyw --worlds --wallk` overrides.
