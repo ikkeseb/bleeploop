@@ -13,7 +13,9 @@
 // running one instead. Each probe runs as its own Node process with `--url`; it passes when it exits 0
 // and printed a `=== RESULT: … passed ===` line. Output lands in logs/probes/<name>.log. The longest
 // run first, by the last passing run's times (logs/probes/times.json, else the file's size), so a slow
-// probe never starts last. Coverage and categories: verify/README.md.
+// probe never starts last. Run side by side, a probe that fails runs once more alone and that verdict
+// counts, and a probe whose header carries `@alone <reason>` runs alone before the others. Coverage and
+// categories: verify/README.md.
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer as createNetServer } from 'node:net';
@@ -29,9 +31,12 @@ const TIMEOUT_MS = 15 * 60_000;
 
 const all = readdirSync(probesDir).filter((f) => f.endsWith('.mjs')).map((f) => f.slice(0, -4)).sort();
 const noCi = new Map();
+const aloneNames = new Set();
 for (const name of all) {
-  const reason = readFileSync(join(probesDir, `${name}.mjs`), 'utf8').match(/@no-ci\s+(.+)/)?.[1];
+  const source = readFileSync(join(probesDir, `${name}.mjs`), 'utf8');
+  const reason = source.match(/@no-ci\s+(.+)/)?.[1];
   if (reason) noCi.set(name, reason.replace(/\s*\*\/\s*$/, '').trim());
+  if (/@alone\b/.test(source)) aloneNames.add(name);
 }
 
 const args = process.argv.slice(2);
@@ -117,6 +122,11 @@ if (!baseUrl) {
   console.log(`probe: Vite on ${baseUrl}`);
 }
 
+const sideBySide = Math.min(jobs, selected.length) > 1;
+// A probe whose header carries `@alone <reason>` has timing bars that miss under its neighbours' load: run
+// side by side, it runs first, alone, and the rest after it, side by side.
+const alone = sideBySide ? selected.filter((n) => aloneNames.has(n)) : [];
+const pass = selected.filter((n) => !alone.includes(n));
 const stream = selected.length === 1;
 mkdirSync(logDir, { recursive: true });
 
@@ -128,33 +138,39 @@ async function run(name) {
 
 const rows = [];
 const started = Date.now();
-let next = 0;
-const worker = async () => {
-  while (next < selected.length) {
-    const name = selected[next++];
-    if (!stream && jobs === 1) process.stdout.write(`  …     ${name}\r`);
-    const row = await run(name);
-    rows.push(row);
-    console.log(`  ${row.ok ? 'PASS' : 'FAIL'}  ${name}  ${row.seconds.toFixed(1)} s${row.ok ? '' : row.timedOut ? '  (timed out)' : `  (exit ${row.code})`}`);
-    if (!row.ok && !stream) process.stderr.write(`\n----- FAIL: ${name} -----\n${row.out.trim()}\n\n`);
-  }
-};
+/** Run `queue` with `width` probes at once, each row reported as it ends; `note` follows its time. */
+async function runAll(queue, width, note = '') {
+  let next = 0;
+  const worker = async () => {
+    while (next < queue.length) {
+      const name = queue[next++];
+      if (!stream && width === 1) process.stdout.write(`  …     ${name}\r`);
+      const row = await run(name);
+      rows.push(row);
+      console.log(`  ${row.ok ? 'PASS' : 'FAIL'}  ${name}  ${row.seconds.toFixed(1)} s${note}${row.ok ? '' : row.timedOut ? '  (timed out)' : `  (exit ${row.code})`}`);
+      if (!row.ok && !stream) process.stderr.write(`\n----- FAIL: ${name} -----\n${row.out.trim()}\n\n`);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(width, queue.length) }, worker));
+}
 try {
-  await Promise.all(Array.from({ length: Math.min(jobs, selected.length) }, worker));
+  await runAll(alone, 1, '  (alone, by its @alone line)');
+  const firstSideBySide = rows.length;
+  await runAll(pass, jobs);
   // The timing probes (frame budgets, sample counts) can miss under the load of their neighbours: a probe
   // that failed side by side runs once more alone, and only that run's verdict counts. A real defect fails
   // both; the summary names every probe that passed only alone.
   // The first run's log is kept above the second's, and on CI a probe that passed only alone is a warning
   // on the run's page.
-  if (Math.min(jobs, selected.length) > 1) {
+  if (sideBySide) {
     for (const [i, row] of rows.entries()) {
-      if (row.ok) continue;
+      if (row.ok || i < firstSideBySide) continue;
       const again = await run(row.name);
       writeFileSync(join(logDir, `${row.name}.log`), `${row.out}\n----- run again alone -----\n${again.out}`);
       console.log(`  ${again.ok ? 'PASS' : 'FAIL'}  ${row.name}  ${again.seconds.toFixed(1)} s  (alone, after failing side by side)`);
       if (!again.ok) process.stderr.write(`\n----- FAIL alone: ${row.name} -----\n${again.out.trim()}\n\n`);
       else if (process.env.GITHUB_ACTIONS) console.log(`::warning title=probe ${row.name}::failed side by side, passed alone (logs/probes/${row.name}.log)`);
-      rows[i] = { ...again, alone: true };
+      rows[i] = { ...again, retried: true };
     }
   }
 } finally {
@@ -166,8 +182,8 @@ for (const r of rows) if (r.ok && !passThrough.length) times[r.name] = Math.roun
 writeFileSync(timesPath, `${JSON.stringify(times, null, 1)}\n`);
 
 const failed = rows.filter((r) => !r.ok);
-const alone = rows.filter((r) => r.ok && r.alone).map((r) => r.name);
+const retried = rows.filter((r) => r.ok && r.retried).map((r) => r.name);
 const total = rows.reduce((s, r) => s + r.seconds, 0);
 const wall = (Date.now() - started) / 1000;
-console.log(`\n=== ${rows.length - failed.length}/${rows.length} probes passed in ${wall.toFixed(0)} s (${total.toFixed(0)} s of probe time, ${jobs} at once)${alone.length ? `; passed only alone: ${alone.join(', ')}` : ''}${failed.length ? `; FAILED: ${failed.map((r) => r.name).join(', ')}` : ''} ===`);
+console.log(`\n=== ${rows.length - failed.length}/${rows.length} probes passed in ${wall.toFixed(0)} s (${total.toFixed(0)} s of probe time, ${jobs} at once)${retried.length ? `; passed only alone: ${retried.join(', ')}` : ''}${failed.length ? `; FAILED: ${failed.map((r) => r.name).join(', ')}` : ''} ===`);
 process.exit(failed.length === 0 ? 0 : 1);

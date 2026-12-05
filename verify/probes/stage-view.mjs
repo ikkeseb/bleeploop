@@ -111,6 +111,8 @@
  * and `verify/probes/scope-mirror.mjs` own that), and the `budget` case still runs the look with no
  * column at all: what the fold and the per-column strips cost a frame is `verify/probes/frame-cost.mjs`'s
  * report, under no bar.
+ * @alone its 6 ms frame-time bar misses under its neighbours' load, and its `budget-*` groups alone, in a
+ * process of their own, miss the heap bar (shared helpers left un-inlined), so the whole probe runs alone
  * Run: pnpm probe stage-view
  */
 import assert from 'node:assert/strict';
@@ -1942,6 +1944,12 @@ await probe(async ({ browser, open }) => {
     });
   }
 
+  // Open thread: the heap bar leans on the groups before these. Run without them (`--case=budget-*` here,
+  // 2026-12-05, 3 of 3 runs), orbit, strata and ember read 34 to 57 bytes a frame, `phaseValue` and
+  // `levelValue` (engine-store.ts) boxing apart where the whole run has them inlined (10 to 26 bytes a
+  // frame); ten warm-up bursts fixed strata only. So `--case=budget-<look>` alone is no verdict, and the
+  // runner runs this probe whole (`@alone`). Next check: does the looper's own rAF loop, run a few seconds
+  // before the hand warm-up, give the whole run's numbers?
   for (const v of VIEWS) {
     await group(`budget-${v.id}`, async () => {
       await page.setViewportSize({ width: 1920, height: 1080 });

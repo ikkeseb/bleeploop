@@ -113,7 +113,9 @@ answer, never the native side. It sees Chromium, not WebView2 on the rig.
 with `--url`, `-j <n>` at once (default 4, or 1 for named probes), the longest first by the last passing
 run's times (`logs/probes/times.json`), and stops Vite afterwards. A probe that fails side by side runs once
 more alone and that verdict counts (the timing probes can miss under their neighbours' load); the summary names
-every probe that passed only alone (on CI also as a warning on the run's page). `--changed [<rev>]` runs the CI probes
+every probe that passed only alone (on CI also as a warning on the run's page). A probe whose header carries
+`@alone <reason>` has timing bars that miss side by side: in a run of two or more probes at once it runs first,
+alone, and the others after it, side by side (stage-view, for its frame budgets). `--changed [<rev>]` runs the CI probes
 the files changed since `<rev>` reach (default: the merge-base with the upstream, else origin/dev; uncommitted and untracked
 files included), printing each pick and the file behind it, and exits 0 when none is reached; the rule is
 `verify/harness/probe-select.mjs`, a heuristic for a session's round, never CI's. A probe passes when it exits 0 after printing

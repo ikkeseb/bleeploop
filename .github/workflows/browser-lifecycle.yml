@@ -40,7 +40,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
-      # Every probe without an `@no-ci` header line, three at once, the longest first; `pnpm probe` starts
-      # and stops its own Vite and prints a failing probe's full output. One at a time took 31 min; three
-      # at once should take ~12, stage-view alone ~9 (an estimate, not yet measured).
+      # Every probe without an `@no-ci` header line, three at once, the longest first, a probe marked
+      # `@alone` alone before them; `pnpm probe` starts and stops its own Vite and prints a failing
+      # probe's full output.
       - run: pnpm probe --ci -j 3
