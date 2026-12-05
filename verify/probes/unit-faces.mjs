@@ -1733,12 +1733,16 @@ await probe(async ({ open }) => {
           ['ott', 'OTT depth'],
         ]) {
           await page.getByRole('slider', { name }).focus();
+          // Under CPU load (probes side by side) the reflow can take longer than the 250 ms: wait for the layout itself.
+          const reflowed = (narrow) => page.waitForFunction(([k, n]) => document.querySelector(`.${k}`)?.classList.contains('uface--narrow') === n, [kind, narrow], { timeout: 3000 }).catch(() => {});
           await page.setViewportSize({ width: 1400, height: 600 });
           await page.waitForTimeout(250);
+          await reflowed(true);
           assert.ok(await page.locator(`.${kind}`).evaluate((e) => e.classList.contains('uface--narrow')), `${kind}: narrow at 1400x600`);
           assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), name, `${name}: focus kept into the narrow face`);
           await page.setViewportSize({ width: W, height: H });
           await page.waitForTimeout(250);
+          await reflowed(false);
           assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), name, `${name}: focus kept back into the full face`);
         }
         await closeFace();

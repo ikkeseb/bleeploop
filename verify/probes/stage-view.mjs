@@ -1592,7 +1592,12 @@ await probe(async ({ browser, open }) => {
       for (const [width, height] of viewports) {
         await page.setViewportSize({ width, height });
         await settle(150);
-        const l = await layout();
+        // Under CPU load (probes side by side) a resize can take longer than the settle: re-read until it fits, up to 3 s.
+        let l = await layout();
+        for (const t = Date.now(); l.problems.length && Date.now() - t < 3000; ) {
+          await settle(100);
+          l = await layout();
+        }
         const box = await page.evaluate(() => {
           const b = document.querySelector('.sv-count__n').getBoundingClientRect();
           return { w: b.width, h: b.height };
