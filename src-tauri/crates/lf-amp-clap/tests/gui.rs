@@ -449,6 +449,29 @@ impl Hand {
     }
 }
 
+/// The editor child's `_XEMBED_INFO` (version, flags), when it has one.
+fn xembed_info(conn: &RustConnection, parent: u32) -> Option<Vec<u32>> {
+    let child = *conn
+        .query_tree(parent)
+        .unwrap()
+        .reply()
+        .unwrap()
+        .children
+        .first()?;
+    let atom = conn
+        .intern_atom(false, b"_XEMBED_INFO")
+        .unwrap()
+        .reply()
+        .unwrap()
+        .atom;
+    let reply = conn
+        .get_property(false, child, atom, atom, 0, 2)
+        .unwrap()
+        .reply()
+        .unwrap();
+    reply.value32().map(Iterator::collect)
+}
+
 fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-6
 }
@@ -529,6 +552,8 @@ fn the_editor_draws_takes_the_pointer_and_reports_edits() {
     // It draws.
     plugin.open(parent);
     plugin.run(250);
+    // An XEmbed embedder shows the child only once its `_XEMBED_INFO` says mapped.
+    assert_eq!(xembed_info(&hand.conn, parent), Some(vec![0, 1]));
     let first = hand.look();
     let colors: std::collections::HashSet<&[u8]> = first.chunks_exact(4).map(|p| &p[..3]).collect();
     assert!(colors.len() > 1, "the window is one flat colour");

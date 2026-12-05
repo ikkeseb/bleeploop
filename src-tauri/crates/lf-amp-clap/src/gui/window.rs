@@ -6,22 +6,26 @@ use std::os::fd::{AsRawFd, RawFd};
 use x11rb::connection::{Connection, RequestConnection};
 use x11rb::errors::{ConnectionError, ReplyOrIdError};
 use x11rb::protocol::xproto::{
-    ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, ImageFormat, ImageOrder,
+    ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, ImageFormat, ImageOrder, PropMode,
     WindowClass,
 };
 use x11rb::protocol::Event;
 use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as _;
 
 use super::view::{Rect, HEIGHT, WIDTH};
 
 /// Room a `PutImage` request needs besides its pixels.
 const PUT_IMAGE_HEADER: usize = 32;
+/// `_XEMBED_INFO`'s mapped flag: an XEmbed embedder maps the child only once the child sets it.
+const XEMBED_MAPPED: u32 = 1;
 
 #[derive(Clone, Copy)]
 struct Child {
     id: u32,
     gc: u32,
     depth: u8,
+    xembed_info: u32,
 }
 
 pub(super) struct Window {
@@ -92,19 +96,45 @@ impl Window {
         self.conn
             .create_gc(gc, id, &CreateGCAux::new().graphics_exposures(0))?
             .check()?;
-        self.child = Some(Child { id, gc, depth });
+        let xembed_info = self.conn.intern_atom(false, b"_XEMBED_INFO")?.reply()?.atom;
+        let child = Child {
+            id,
+            gc,
+            depth,
+            xembed_info,
+        };
+        self.publish_xembed(child, false)?.check()?;
+        self.child = Some(child);
         Ok(true)
+    }
+
+    /// Say to an XEmbed embedder (protocol version 0) whether the child wants to be shown.
+    fn publish_xembed(
+        &self,
+        child: Child,
+        mapped: bool,
+    ) -> Result<x11rb::cookie::VoidCookie<'_, RustConnection>, ConnectionError> {
+        let flags = if mapped { XEMBED_MAPPED } else { 0 };
+        self.conn.change_property32(
+            PropMode::REPLACE,
+            child.id,
+            child.xembed_info,
+            child.xembed_info,
+            &[0, flags],
+        )
     }
 
     pub fn set_mapped(&self, mapped: bool) -> bool {
         let Some(child) = self.child else {
             return false;
         };
-        let sent = if mapped {
-            self.conn.map_window(child.id).map(drop)
-        } else {
-            self.conn.unmap_window(child.id).map(drop)
-        };
+        let sent = self.publish_xembed(child, mapped).map(drop).and_then(|()| {
+            if mapped {
+                self.conn.map_window(child.id).map(drop)
+            } else {
+                self.conn.unmap_window(child.id).map(drop)
+            }
+        });
         sent.and_then(|()| self.conn.flush()).is_ok()
     }
 
