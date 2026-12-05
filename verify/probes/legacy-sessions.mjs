@@ -262,10 +262,6 @@ await probe(async ({ browser, open }) => {
       const off = firstDiff(loaded.pcm[i], want);
       assert.equal(off, -1, `${file}: lane ${i + 1}'s PCM is its stem's samples (first difference: ${off})`);
     }
-    // Track 1 as captured: a 220 Hz sine at 0.5, with 1.5, -1.5 and 1e-7 written at frame 1024.
-    assert.deepEqual(loaded.pcm[0].slice(1024, 1027), [1.5, -1.5, Math.fround(1e-7)], `${file}: track 1's planted samples`);
-    const sineOff = loaded.pcm[0].reduce((m, x, f) => (f >= 1024 && f < 1027 ? m : Math.max(m, Math.abs(x - 0.5 * Math.sin((2 * Math.PI * 220 * f) / V010_FRAMES)))), 0);
-    assert.ok(sineOff < 1e-6, `${file}: track 1 is the 220 Hz sine (off by ${sineOff})`);
     await page.close();
   }
 

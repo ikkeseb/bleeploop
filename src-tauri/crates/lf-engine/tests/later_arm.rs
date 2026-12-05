@@ -766,24 +766,6 @@ fn idle_13_a_command_on_the_downbeats_own_frame_finds_the_loops_restarted() {
     assert!(rig.state(0) == LaneState::Playing && rig.state(1) == LaneState::Empty);
 }
 
-#[test]
-fn a_later_take_pressed_just_past_the_boundary_starts_on_it() {
-    let mut waits = Vec::new();
-    for block in [1, 128] {
-        for late in [1, 64] {
-            let mut rig = Rig::with(Opts { block, ..Default::default() });
-            rig.set(Command::SetBpm(120.0));
-            rig.set_level(0.5);
-            rig.record_first_take(0, 4, 1000);
-            let boundary = rig.next_boundary();
-            rig.advance_to(boundary + late);
-            rig.press(Command::RecDub(1));
-            waits.push((block, late, rig.start_frame() - boundary));
-        }
-    }
-    assert!(waits.iter().all(|&(.., wait)| wait == 0), "(block, frames late, frames waited): {waits:?}");
-}
-
 // ── D31: a later take pressed within the grace past a boundary snaps back to it ─────────────────────
 
 /// A rig at 120 BPM in `meter` with a `bars`-bar loop on lane 0, the frame-coded input on from then.

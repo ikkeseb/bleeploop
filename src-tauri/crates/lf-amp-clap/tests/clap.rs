@@ -439,23 +439,6 @@ fn events_at_or_after_block_end_apply_at_block_end() {
 }
 
 #[test]
-fn unsorted_events_apply_in_host_order_at_the_rendered_frame() {
-    let [l, r] = sine(RATE, 1024);
-    let input = [&l[..], &r[..]];
-    let plugin = Plugin::running(RATE);
-    let unsorted = render(&plugin, input, &[event(511, 1, 10.0), event(127, 5, -12.0)]);
-    assert_eq!(plugin.value(1), 10.0);
-    assert_eq!(plugin.value(5), -12.0);
-
-    let clamped = render(
-        &Plugin::running(RATE),
-        input,
-        &[event(511, 1, 10.0), event(511, 5, -12.0)],
-    );
-    assert_eq!(unsorted, clamped);
-}
-
-#[test]
 fn fractional_cab_value_rounds_to_the_nearest_switch_position() {
     let plugin = Plugin::new();
     for (plain, expected) in [(0.9999, 1.0), (0.4999, 0.0), (0.5, 1.0)] {

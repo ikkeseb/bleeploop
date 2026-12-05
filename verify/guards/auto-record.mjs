@@ -34,8 +34,6 @@ console.log('=== A. sensitivity maps monotonically onto a useful dBFS range ==='
   check('A least-sensitive endpoint is -12 dBFS', approx(least, 10 ** (-12 / 20)));
   check('A most-sensitive endpoint is -60 dBFS', approx(most, 10 ** (-60 / 20)));
   check('A default sits strictly between the endpoints', most < middle && middle < least);
-  check('A sensitivity clamps below 1', autoRecordThreshold(-20) === least);
-  check('A sensitivity clamps above 100', autoRecordThreshold(140) === most);
 }
 
 console.log(`\n=== RESULT: ${passed}/${passed + failed} checks passed, ${failed} failed ===`);

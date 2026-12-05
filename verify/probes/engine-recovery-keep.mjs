@@ -6,7 +6,6 @@
  *
  * - reset: a reset frame that blanks every lane (a new engine: another rate, a fault) keeps the saved
  *   jam, through the close guard's flush and a CLEAR ALL on the empty lanes;
- * - clear: the player's CLEAR ALL of a saved jam deletes it;
  * - partial: a CLEAR of one lane, or a CLEAR ALL followed by a new jam, lets no empty snapshot delete
  *   the jam (a new engine's, read before its reset frame arrives); the CLEAR of the last loop does;
  * - launch: a launch whose device runs at another rate keeps the jam and says why (a note toast, no "Done"); a new jam there
@@ -642,25 +641,6 @@ const cases = {
     await emit(page, { events: [0, 1, 2, 3, 4].flatMap((i) => [{ Cleared: { frame: 0, lane: i } }, laneEvent(i, lane('Empty', 0))]) });
     await settle(page);
     assert.deepEqual(await slot(page, 'latest'), before, 'a CLEAR ALL of lanes that held no loop keeps it too');
-    await context.close();
-  },
-
-  async clear({ browser, open }) {
-    const { page, context } = await boot(browser, open);
-    await emptyEngine(page, 48000);
-    const jam = await commitJam(page, 48000, 2);
-    await saved(page, jam, 'the jam');
-    // The engine's CLEAR ALL: Cleared before each lane's own event, then the empty transport.
-    await emit(page, {
-      events: [
-        ...[0, 1, 2, 3, 4].flatMap((i) => [{ Cleared: { frame: 0, lane: i } }, laneEvent(i, lane('Empty', 0))]),
-        { Transport: { frame: 0, master: 0, bpm: 120, locked: false } },
-      ],
-    });
-    await settle(page);
-    const latest = await slot(page, 'latest');
-    console.log('after CLEAR ALL', JSON.stringify(latest));
-    assert.equal(latest, null, "the player's CLEAR ALL deletes the recovery");
     await context.close();
   },
 

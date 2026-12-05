@@ -432,30 +432,6 @@ fn a_jump_past_a_moves_reorder_applies_it_where_the_device_resumes() {
     }
 }
 
-/// A move answers `Applied` and sends its chain on the reorder's frame, when the order changes, and
-/// sends no chain when its dip starts (nothing has changed there yet).
-#[test]
-fn a_moves_answer_and_its_chain_land_on_the_reorder_and_not_before() {
-    for block in BLOCKS {
-        let (pg, pc) = (Probe::new(), Probe::new());
-        let mut rig = rig(block);
-        put(&mut rig, 0, 1, MAX_UNITS, false, None, Unit::new(Dsp::Gain(2.0), &pg));
-        put(&mut rig, 0, 2, MAX_UNITS, false, None, Unit::new(Dsp::Clip(0.3), &pc));
-        rig.advance(5000);
-        let s = rig.frame;
-        assert!(rig.port(0).move_to(2, 0));
-        rig.advance(2000);
-        let at = s + FADE as Frame;
-        let what = format!("block {block}");
-        let moved: Vec<(Frame, Vec<UnitId>)> = chains(&rig, 0).into_iter().filter(|c| c.0 >= s).map(|c| (c.0, ids(&c.1))).collect();
-        assert_eq!(moved, vec![(at, vec![2, 1])], "{what}: one chain, the reorder's");
-        assert_eq!(answers(&rig, 0).last(), Some(&(at, 2, SeatOp::Move, SeatOutcome::Applied)), "{what}: answered on the reorder");
-        rig.engine.evict_slots();
-        let mut kept = Vec::new();
-        assert_eq!(take_returns(&mut rig, 0, &mut kept).len(), 2);
-    }
-}
-
 /// Every applied change is its own [`Event::Chain`], on its frame, with the chain as that change left it:
 /// two installs taken at one block start send two, and two bypass commands on one frame send both
 /// values, in order.

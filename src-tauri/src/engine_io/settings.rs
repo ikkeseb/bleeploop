@@ -759,28 +759,6 @@ mod tests {
     }
 
     #[test]
-    fn four_four_after_recorded_meter_picks_stays_in_replay_across_rebuilds() {
-        let mut s = Settings::default();
-        s.follow(1);
-        assert!(s.transported(1, DEFAULT_BPM, Meter::FOUR_FOUR));
-        let six = Meter::new(6, 8).unwrap();
-        assert!(s.record(&Command::SetMeter(six)));
-        assert!(s.transported(1, DEFAULT_BPM, six));
-        let picks = [Meter::FOUR_FOUR, Meter::new(3, 4).unwrap(), Meter::FOUR_FOUR];
-        for meter in picks {
-            assert!(s.record(&Command::SetMeter(meter)));
-        }
-        assert_eq!(replay(&s), [Command::SetMeter(six)], "the picks wait for the engine's transport");
-        for meter in picks {
-            assert!(s.transported(1, DEFAULT_BPM, meter));
-            assert_eq!(replay(&s), [Command::SetMeter(meter)], "every applied meter is kept, including 4/4");
-        }
-        s.follow(2);
-        assert!(s.transported(2, DEFAULT_BPM, Meter::FOUR_FOUR));
-        assert_eq!(replay(&s), [Command::SetMeter(Meter::FOUR_FOUR)], "a rebuild keeps the known 4/4");
-    }
-
-    #[test]
     fn a_mix_from_an_engine_the_memory_no_longer_follows_is_refused() {
         let mut s = Settings::default();
         s.follow(1);

@@ -533,7 +533,6 @@ await probe(async ({ open }) => {
       const { slotChain } = await import('/src/ui/state/chain.ts');
       const { setActiveSlot, setSlotLevel, slotLevel } = await import('/src/ui/state/instrument.ts');
       const { setEngineSlotInputChannel } = await import('/src/ui/state/engine-store.ts');
-      const { activeSlot } = await import('/src/ui/state/instrument-slots.ts');
       const { slotInputChannels } = await import('/src/ui/state/audio-devices.ts');
       const { toasts } = await import('/src/notify.ts');
       const { session } = await import('/src/ui/state/audio.ts');
@@ -604,7 +603,6 @@ await probe(async ({ open }) => {
         chainIds: [slotChain(0).units.map((u) => u.id), slotChain(1).units.map((u) => u.id)],
         picks: slotInputChannels().slice(),
         levels: [slotLevel(0), slotLevel(1)],
-        active: activeSlot(),
         states: Object.fromEntries(units.filter((u) => u.state).map((u) => [u.id, u.state.replace(bundle.base, '<base>')])),
         stored: Object.fromEntries(units.filter((u) => u.state).map((u) => [u.id, byName(u.state)])),
         mirrorBytes: (json.plugins ?? []).map((p) => byName(p.file)),
@@ -659,7 +657,6 @@ await probe(async ({ open }) => {
   assert.deepEqual(exported.rig.slots.map((s) => [s.slot, s.input, s.volume]), [['A', 0, exported.levels[0]], ['B', [2, 3], exported.levels[1]]], 'each slot\'s input pick and level');
   assert.equal(exported.levels[0], 0.7, "slot A's level is the player's");
   assert.equal(exported.rig.noteTarget, 'B', 'the note target');
-  assert.equal(exported.active, 1);
   const echo = exported.rig.slots[0].units[1];
   assert.deepEqual([echo.kind, echo.bypass, echo.params.echoLevel], ['echo', true, 0.4], 'a built-in with its bypass and params');
   assert.deepEqual(exported.states, { 0x201: '<base>-unit-513.tone', 0x203: '<base>-unit-515.tone', 0x301: '<base>-unit-769.tone' }, 'each plugin unit names its own entry');

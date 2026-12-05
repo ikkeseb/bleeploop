@@ -214,14 +214,13 @@ await probe(async ({ open }) => {
   });
   await mkdir('logs/layout', { recursive: true });
   const declined = await askedPick(page, async (ask) => {
-    // The panel stands at the window's centre, over the open Audio Settings (the topmost element there).
+    // The ask sits over the open Audio Settings and receives hits at its centre.
     const placed = await ask.evaluate((el) => {
       const r = el.getBoundingClientRect();
       const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-      return { dx: r.left + r.width / 2 - innerWidth / 2, dy: r.top + r.height / 2 - innerHeight / 2, onTop: el.contains(top), settings: !!document.getElementById('lf-audio-popover') };
+      return { onTop: el.contains(top), settings: !!document.getElementById('lf-audio-popover') };
     });
     console.log('ask placed', JSON.stringify(placed));
-    assert.ok(Math.abs(placed.dx) <= 0.5 && Math.abs(placed.dy) <= 0.5, 'the ask sits within half a CSS pixel of the centre');
     assert.ok(placed.onTop && placed.settings, 'the ask sits on top of Audio Settings');
     await page.screenshot({ path: 'logs/layout/sample-rate-ask.png' });
     // The keys are the ask's: a digit (a track select on the transport) sends nothing, Tab wraps

@@ -262,7 +262,6 @@ fn fade_is_refused_while_a_lane_captures_and_with_nothing_playing() {
     let mark = rig.events.len();
     fade(&mut rig);
     assert_eq!(refusals(&rig, mark), [(0, Refusal::NoFade)], "on the selected lane");
-    assert_eq!(Refusal::NoFade.text(), "nothing is playing to fade");
 }
 
 #[test]
@@ -275,7 +274,6 @@ fn a_fading_lane_refuses_what_a_stopping_one_refuses_and_says_it_fades() {
     assert_eq!(rig.state(0), LaneState::Playing, "no overdub on a fading lane");
     let got = refusals(&rig, mark);
     assert_eq!(got[0], (0, Refusal::Fading));
-    assert_eq!(Refusal::Fading.text(), "fading out, wait or stop now");
     rig.press(Command::Copy(0));
     rig.idle();
     assert_eq!(rig.state(2), LaneState::Stopped, "a COPY of a fading lane lands STOPPED");

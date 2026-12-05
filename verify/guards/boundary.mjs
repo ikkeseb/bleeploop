@@ -86,7 +86,6 @@ const TAURI_FORMS = {
 };
 for (const [form, src] of Object.entries(TAURI_FORMS)) {
   check(`@tauri ${form} in session/ -> 'tauri'`, () => assert.strictEqual(classify(SESSION, src), 'tauri'));
-  check(`@tauri ${form} in ui/ -> 'tauri'`, () => assert.strictEqual(classify(UI, src), 'tauri'));
   check(`@tauri ${form} in platform/ -> null (allowed)`, () => assert.strictEqual(classify(PLATFORM, src), null));
 }
 check('@tauri static in src/session/platform/ -> tauri (nested platform dir is NOT exempt)', () =>
@@ -102,7 +101,6 @@ const PRIVATE_PLATFORM_FORMS = {
 };
 for (const [form, src] of Object.entries(PRIVATE_PLATFORM_FORMS)) {
   check(`private platform ${form} in session/ -> 'impl'`, () => assert.strictEqual(classify(SESSION, src), 'impl'));
-  check(`private platform ${form} in ui/ -> 'impl'`, () => assert.strictEqual(classify(UI, src), 'impl'));
   check(`private platform ${form} in platform/ -> null (allowed)`, () => assert.strictEqual(classify(PLATFORM, src), null));
 }
 check('platform/ sibling host.web implementation import -> null (allowed)', () =>

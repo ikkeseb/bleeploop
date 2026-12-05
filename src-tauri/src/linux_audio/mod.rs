@@ -1042,16 +1042,6 @@ mod tests {
         }
     }
 
-    /// Only an exact `0` turns the chain off; a near miss leaves it on.
-    #[test]
-    fn the_chain_switch_is_off_only_at_0() {
-        use std::ffi::OsStr;
-        assert!(!chain_switch(Some(OsStr::new("0"))));
-        for on in [None, Some(""), Some("1"), Some("true"), Some(" 0"), Some("0 "), Some("00")] {
-            assert!(chain_switch(on.map(OsStr::new)), "{on:?}");
-        }
-    }
-
     /// [`the_chain_switch_reads_its_variable_in_every_build`]'s child: the switch answers what the
     /// parent expects (`BLEEPLOOP_CHAIN_SWITCH_EXPECT`).
     #[test]

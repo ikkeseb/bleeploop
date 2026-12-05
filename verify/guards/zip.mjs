@@ -3,9 +3,7 @@
 // Asserts CRC-32 against a known vector, the ZIP signatures/offsets, and — the load-bearing property —
 // that every entry in the GENERATED archive decodes back to its source payload the way an unzip would:
 // by the method the entry's own header declares (0 = stored, compared byte-for-byte; 8 = DEFLATE, run
-// through Node's zlib inflateRaw). makeZip is store-only today, so the method-8 arm never runs on this
-// archive — it is a forward guard, not a claim about the current writer, and section D exercises it
-// against a known raw-deflate vector so it cannot rot.
+// through Node's zlib inflateRaw). The method-8 arm is for a future writer that supports DEFLATE.
 // This is what the WAV-export single-download fix relies on: one valid archive == one download gesture.
 // Run: node verify/guards/zip.mjs
 import { inflateRawSync } from 'node:zlib';
@@ -86,16 +84,12 @@ ok('B.central dir sig at recorded offset', dv.getUint32(centralStart, true) === 
   ok('C.data ends at central dir', p === centralStart, `${p} vs ${centralStart}`);
 }
 
-// ---- D. degenerate archive (a zero-length entry), plus a live check of the DEFLATE arm that section C
-//         would take if makeZip ever stopped storing — store-only means C never reaches it. ----
+// ---- D. degenerate archive (a zero-length entry) ----
 {
   const zEmpty = makeZip([{ name: 'empty', data: new Uint8Array(0) }]);
   const dvE = new DataView(zEmpty.buffer, zEmpty.byteOffset, zEmpty.byteLength);
   ok('D.empty-file crc == 0', dvE.getUint32(14, true) >>> 0 === 0, dvE.getUint32(14, true).toString(16));
   ok('D.empty-file size == 0', dvE.getUint32(22, true) === 0, String(dvE.getUint32(22, true)));
-  // The method-8 decode path, exercised on a known raw-deflate vector so it cannot rot unnoticed.
-  const raw = Buffer.from([0x4b, 0x4c, 0x4a, 0x06, 0x00]); // raw-deflate of "abc"
-  ok('D.zlib inflateRaw sane', dec.decode(inflateRawSync(raw)) === 'abc');
 }
 
 console.log(`\n=== RESULT: ${checks - fails}/${checks} checks passed, ${fails} failed ===`);

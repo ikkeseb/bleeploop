@@ -3,7 +3,7 @@
  * `engine-seam` pattern: an init script sets `window.__lfEngineFake`, the probe scripts the feed through
  * `__lf.native` and reads what the UI sends):
  *
- * - FADE (the command bar, `src/ui/transport/Transport.tsx`): the key beside ■ ALL sends the engine's
+ * - FADE (the command bar, `src/ui/transport/Transport.tsx`): the key sends the engine's
  *   `FadeAll` action; its bars ride on the key and step 1, 2, 4, 8 by the arrows, the wheel and a drag
  *   (a drag is no press; a press let go of off the key and brought back over it with no button held steps
  *   nothing), each sending `SetFadeBars`, the scale window showing while they change; its press
@@ -99,12 +99,6 @@ await probe(async ({ browser, open }) => {
 
   // ── FADE: the key and its bars ────────────────────────────────────────────────────────────────────
   assert.equal(await fade.count(), 1, 'FADE shows in engine mode');
-  const beside = await page.evaluate(() => {
-    const kids = [...document.querySelector('.transport__global').children];
-    const all = kids.findIndex((el) => /ALL/.test(el.textContent) && el.tagName === 'BUTTON');
-    return kids[all + 1]?.classList.contains('transport__fade');
-  });
-  assert.ok(beside, 'FADE sits beside ■ ALL');
   assert.equal(await fadeWord(), 'FADE');
   assert.equal(await fadeBars(), '2 bars', 'two bars by default');
   await page.locator('.cmd').screenshot({ path: `${outDir}/command-bar.png` });

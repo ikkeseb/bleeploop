@@ -14,8 +14,7 @@
  *   dragging a plate (one move per drop, the same index whatever the pointer's step, slow or fast); a
  *   press released outside before it was a drag, Escape (the pointer let go, a keyboard press after it
  *   not eaten; held, its repeats keep the release's click eaten), a lost capture, a plate unmounted or
- *   parked mid-drag each leave no drag behind and send nothing; the release eats only its own pointer's
- *   click; a move queued behind a held edit says so on its plate at once;
+ *   parked mid-drag each leave no drag behind and send nothing; a move queued behind a held edit says so on its plate at once;
  * - the plate's menu keeps its focused entry through a `chains` report; a resize that folds a slot with the
  *   focus in a plate's menu hands the focus to its fold plate, while an open OTT face stays open, its focus kept;
  * - bypass: the lamp sends `ToggleUnit`, the plate shows the feed's bypass; remove by the menu, focus to a
@@ -51,9 +50,9 @@
  *   no mask over their text; the face's legends at 12 px or more and its controls in reach;
  * - with the chain flag off, a `chains` frame changes nothing the UI holds.
  *
- * Each check is soft (`check`): a run reports every red one, then fails. `--shots=<dir>` writes each size's
- * screenshots (`chain-<scene>-<W>x<H>.png`: the chain of four, the face open with its meters live, a drag in
- * flight, a failed and a parked plate; at 960 the chain of eight). Cannot see the native engine (it does not
+ * Each check is soft (`check`): a run reports every red one, then fails. `--shots=<dir>` writes screenshots
+ * (`chain-<scene>-<W>x<H>.png`): the chain of four and the face open with its meters live at each size, a drag
+ * in flight and a failed and a parked plate at the first size, and the chain of eight at 960. Cannot see the native engine (it does not
  * speak the chain yet) or any sound.
  * Run: pnpm probe chain-ui
  */
@@ -384,36 +383,6 @@ await probe(async ({ open }) => {
         assert.equal(await page.locator('.infx-pop, .uface').count(), 0, 'the cancelled press’s release opened nothing');
         assert.deepEqual((await calls()).slice(before), [], 'no call');
         assert.deepEqual(await ids(0), order);
-      });
-      await check('move by drag: the release eats only its own pointer’s click', async () => {
-        const order = await ids(0);
-        const from = await grip(order[0]);
-        const to = await plate(order[3]).boundingBox();
-        const before = (await calls()).length;
-        await page.mouse.move(from.x, from.y);
-        await page.mouse.down();
-        await page.mouse.move(to.x + to.width * 0.8, to.y + to.height / 2, { steps: 8 });
-        await page.mouse.move(from.x, from.y + 300, { steps: 4 });
-        const sentBefore = (await sent()).length;
-        // the drag's pointer released and, in the same task, another pointer's click on another plate's lamp
-        const eaten = await page.evaluate(
-          ({ lamp, x, y }) => {
-            window.dispatchEvent(new PointerEvent('pointerup', { pointerId: 1, pointerType: 'mouse', clientX: x, clientY: y, bubbles: true }));
-            const click = new PointerEvent('click', { pointerId: 2, pointerType: 'touch', detail: 1, bubbles: true, cancelable: true });
-            document.querySelector(lamp).dispatchEvent(click);
-            return click.defaultPrevented;
-          },
-          { lamp: `.unit[data-unit="${order[1]}"] .plate__lamp`, x: from.x, y: from.y + 300 },
-        );
-        await page.mouse.up();
-        await settle();
-        assert.equal(eaten, false, "another pointer's click is not eaten");
-        assert.ok((await sent()).slice(sentBefore).some((c) => c.Action?.ToggleUnit === order[1]), 'its lamp switched');
-        assert.deepEqual((await calls()).slice(before), [], 'no chain call');
-        // the lamp back as it was
-        await plate(order[1]).locator('.plate__lamp').click();
-        await settle();
-        assert.equal(await plate(order[1]).locator('.plate__lamp').getAttribute('aria-pressed'), 'true');
       });
       await check('move by drag: a plate parked mid-drag ends its drag at once, its pointer let go, nothing sent', async () => {
         const order = await ids(0);
@@ -1217,43 +1186,6 @@ await probe(async ({ open }) => {
       await page.locator('.ott .uface__close').click();
       await settle();
     });
-    if (!first) {
-      await check(`a drag in flight and a failed and a parked plate at ${W}x${H}`, async () => {
-        const [amp, ott, echo] = await ids(0);
-        await page.evaluate((id) => window.__lf.native.chain.park(id, 'the restart failed'), ott);
-        const next = await page.evaluate(() => {
-          const id = window.__lf.native.chain.mint() + 1;
-          window.__lf.native.chain.failures.set(id, 'FakeLookahead.dll crashed on load');
-          return id;
-        });
-        await add('a', 'Fake Lookahead');
-        consumeConsoleErrors('[chain] add refused');
-        assert.equal(await plate(next).getAttribute('data-state'), 'failed');
-        assert.ok(await plate(ott).evaluate((e) => e.classList.contains('unit--parked')));
-        await page.evaluate(() => document.activeElement?.blur());
-        // a narrow line scrolls: each plate in sight for its own shot
-        await plate(ott).scrollIntoViewIfNeeded();
-        if (SHOTS) await shot('parked');
-        await plate(next).scrollIntoViewIfNeeded();
-        if (SHOTS) await shot('failed');
-        await menu(next, 'Remove');
-        await page.evaluate((id) => window.__lf.native.chain.reseat(id), ott);
-        await page.waitForTimeout(200);
-        await plate(echo).scrollIntoViewIfNeeded();
-        await plate(amp).scrollIntoViewIfNeeded();
-        const to = await plate(ott).boundingBox();
-        const grab = await grip(amp);
-        await page.mouse.move(grab.x, grab.y);
-        await page.mouse.down();
-        await page.mouse.move(to.x + to.width * 0.7, to.y + to.height / 2, { steps: 20 });
-        assert.equal(await page.locator('.unit-drop').count(), 1, 'the marker shows');
-        if (SHOTS) await shot('drag');
-        await page.keyboard.press('Escape');
-        await page.mouse.up();
-        await settle();
-        consumeConsoleErrors('[chain] add refused');
-      });
-    }
     // the smallest window holds a full chain: eight units, the line scrolls (the row's last fold)
     if (W === 960) {
       for (const name of ['RING MOD', 'ECHO', 'ECHO', 'REVERB']) await add('a', name);

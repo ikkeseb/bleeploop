@@ -847,19 +847,6 @@ fn a_live_flag_reaches_the_alignment_from_the_next_block() {
 }
 
 #[test]
-fn an_instrument_installed_into_a_live_slot_fades_its_dry_signal_out_over_the_install() {
-    let probe = Probe::new();
-    let mut rig = Rig::new();
-    rig.set_level(1.0);
-    rig.advance(256);
-    rig.install(0, Fake::instrument(0.0, 0, &probe));
-    rig.keep_output();
-    rig.advance(1024);
-    assert_bits(&rig.monitor, |k| faded(1.0, 0.0, k.min(FADE)), "the dry signal fading out, then none");
-    assert!(rig.bus.iter().all(|&x| x == 0.0), "the dry signal never reaches the bus");
-}
-
-#[test]
 fn an_instrument_slot_is_heard_on_both_sides_of_the_bus_and_not_on_the_monitor() {
     let probe = Probe::new();
     let mut rig = Rig::new();

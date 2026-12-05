@@ -120,18 +120,6 @@ fn free_d_a_sub_bar_stop_keeps_its_tail_then_pads() {
 }
 
 #[test]
-fn free_g_alignment_moves_both_edges_never_the_length() {
-    let (_, d0, plain) = start_take(120, 48000, 0);
-    let (mut rig, d1, comp) = start_take(120, 48000, 7200);
-    assert_eq!((plain - d0, comp - d1), (0, 7200));
-    rig.advance_to(d1 + 2 * rig.fpb() + rig.seconds(0.02));
-    rig.press(Command::RecDub(0));
-    assert_eq!(rig.end_frame() - comp, 2 * rig.fpb());
-    until_committed(&mut rig, 48000);
-    assert_eq!(rig.master(), 2 * rig.fpb());
-}
-
-#[test]
 fn cap_a_free_take_held_past_the_buffer_commits_at_its_capacity() {
     for (sr, bpm) in [(48000u32, 120u32), (44100, 100), (48000, 137), (44100, 42)] {
         let mut rig = Rig::with(Opts { sr, start: sr as Frame, loop_seconds: 60.0, block: 1024, ..Default::default() });

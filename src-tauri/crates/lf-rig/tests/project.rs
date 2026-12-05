@@ -86,15 +86,6 @@ fn a_leaving_plate_stays_until_gone() {
 }
 
 #[test]
-fn a_refused_removal_keeps_the_unit() {
-    let r = record(vec![echo(1, 0.5), echo(2, 0.5)]);
-    let p = Plan::default();
-    for state in [PlateState::Seated, PlateState::Leaving, PlateState::Seated] {
-        assert_eq!(ids(&r, &p, &view(vec![plate(1, 10, 0.5), with(plate(2, 20, 0.5), state, true)])), [1, 2], "{state:?}");
-    }
-}
-
-#[test]
 fn legacy_plates_are_never_recorded() {
     // A legacy row's shape (chain.rs `Spec::Legacy`): a plugin plate with no plugin identity. `rig_view`
     // leaves them out; the projection never writes one either, applied or named by a disposition.

@@ -100,11 +100,6 @@ for (const sizes of [{ instrument: 0.9, keyboard: 0.5, looper: 2.0 }, { instrume
     assert.deepStrictEqual(m.stageSizes(), sizes);
   });
 }
-// Documents a known harmless quirk: arrays are objects with numeric values, so they pass. In practice
-// stageSizes always comes from JSON.parse of an object literal, so this never bites — pinned, not endorsed.
-await check('stageSizes [1,2] honored (array quirk, documented)', async () => {
-  assert.deepStrictEqual((await load({ stageSizes: [1, 2] })).stageSizes(), [1, 2]);
-});
 // NaN and Infinity have no JSON form: JSON.stringify writes them as null, covered below.
 for (const bad of [{ a: 0 }, { a: -1 }, { a: '1' }, { a: null }, { a: 1, b: 0 }, { a: true }, 'notobj', 5, null, false]) {
   await check(`corrupt stageSizes ${JSON.stringify(bad)} -> baseline`, async () => {

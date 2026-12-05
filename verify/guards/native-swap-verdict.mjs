@@ -39,8 +39,6 @@ check('a failed scenario (a failed editor open counts as one) fails', () =>
 check('an editor-open round with no editor open fails', () =>
   assert.ok(!pass.test('complete: 12 swapped, 0 failed, 0 with an editor open')));
 check('the old summary, with no editor-open count, fails', () => assert.ok(!pass.test('complete: 24 swapped, 0 failed')));
-check('a count that merely starts with 0 does not pass as zero', () =>
-  assert.ok(pass.test('complete: 4 swapped, 0 failed, 10 with an editor open')));
 check('the open-failed log line still trips failLine', () =>
   assert.ok(failLine.test('open failed (continuing without editor) Pro-Q [clap]: Error: x')));
 

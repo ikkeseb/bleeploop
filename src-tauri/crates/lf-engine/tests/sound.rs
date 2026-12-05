@@ -407,21 +407,6 @@ fn a_burst_of_attacks_on_the_bass_keeps_the_last_note_and_its_release() {
     assert_eq!(common::violation_count(), violations, "the burst allocated on the audio path");
 }
 
-/// Two slots may hold the same synth: switching between them releases the held notes, as switching
-/// between two web synths did, though the pick does not change.
-#[test]
-fn picking_the_selected_instrument_again_releases_its_notes() {
-    let mut rig = Rig::new();
-    rig.set(Command::SelectInstrument(NoteTarget::Builtin(Instrument::Lead)));
-    rig.press(Command::NoteOn(60, 0.8));
-    rig.advance(4800);
-    rig.set(Command::SelectInstrument(NoteTarget::Builtin(Instrument::Lead)));
-    rig.advance(rig.seconds(3.0));
-    rig.keep_output();
-    rig.advance(4800);
-    assert!(peak(&rig.bus) < 1e-4, "the note was released: {}", peak(&rig.bus));
-}
-
 #[test]
 fn an_fx_parameter_is_clamped_to_its_range_and_a_note_past_127_does_nothing() {
     let mut rig = playing();

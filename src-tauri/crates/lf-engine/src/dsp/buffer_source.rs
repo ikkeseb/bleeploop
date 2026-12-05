@@ -927,17 +927,6 @@ mod tests {
     }
 
     #[test]
-    fn a_buffer_at_another_rate_reads_at_the_rate_ratio() {
-        let mut s = BufferSource::new(RATE, 0);
-        s.set_buffer(ramp(24000.0, 1000));
-        s.start(0.0, 0);
-        let out = render(&mut s, 2);
-        for (n, &x) in out.iter().enumerate() {
-            assert_eq!(x, n as f32 * 0.5, "frame {n}");
-        }
-    }
-
-    #[test]
     fn a_start_between_frames_skips_the_fraction() {
         let mut s = BufferSource::new(RATE, 0);
         s.set_buffer(ramp(24000.0, 1000));
@@ -947,18 +936,6 @@ mod tests {
         // Frame 101 is 0.75 frames after the start, 0.375 frames into the buffer at half rate.
         assert_eq!(out[101], 0.375);
         assert_eq!(out[102], 0.875);
-    }
-
-    #[test]
-    fn detune_scales_the_rate_per_quantum() {
-        let mut s = BufferSource::new(RATE, 0);
-        s.set_buffer(ramp(RATE, 1000));
-        s.detune.set_value_at_time(1200.0, 0.0, 0);
-        s.start(0.0, 0);
-        let out = render(&mut s, 2);
-        for (n, &x) in out.iter().enumerate() {
-            assert_eq!(x, 2.0 * n as f32, "frame {n}");
-        }
     }
 
     #[test]

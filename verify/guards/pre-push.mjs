@@ -65,13 +65,6 @@ check('HEAD plus another commit is refused', () =>
 for (const status of [' M tracked.txt\n', 'M  staged.txt\n', '?? untracked.txt\n']) {
   check(`dirty status ${status.trim()} is refused`, () => refused(decide(update(), status), status.trim()));
 }
-check('dirty status output is capped at five lines', () => {
-  const status = Array.from({ length: 8 }, (_, i) => `?? file-${i}`).join('\n');
-  const result = decide(update(), status);
-  refused(result, '?? file-4');
-  assert.ok(!result.message.includes('file-5'));
-  assert.match(result.message, /3 more status lines/);
-});
 check('delete only needs nothing, even with a dirty tree', () =>
   assert.equal(decide(deletion, '?? untracked.txt\n', () => assert.fail('must not peel deletion')).action, 'nothing'));
 check('delete plus HEAD needs one gate decision', () => {

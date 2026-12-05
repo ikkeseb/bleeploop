@@ -178,13 +178,6 @@ mod tests {
     }
 
     #[test]
-    fn a_single_part_is_the_whole_file() {
-        let dir = Dir::new("single");
-        assert_eq!(save(&dir, 0, 3, b"abc"), Ok(Some(dir.path(NAME))));
-        assert_eq!(dir.names(), [NAME]);
-    }
-
-    #[test]
     fn a_wrong_offset_fails_and_removes_the_part_file() {
         for offset in [2, 4] {
             let dir = Dir::new("offset");

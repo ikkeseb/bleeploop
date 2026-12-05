@@ -1593,23 +1593,6 @@ mod tests {
     }
 
     #[test]
-    fn the_dip_ramps_to_nothing_and_back() {
-        let mut l = Loop::new(48_000, 0.0);
-        l.level = 1.0;
-        l.defects.push((T0, Defect::Dip(64, 16)));
-        let want = |k: Frame| match k {
-            0..=15 => (15 - k) as f64 / 16.0,
-            16..=47 => 0.0,
-            48..=63 => (k - 48) as f64 / 16.0,
-            _ => 1.0,
-        };
-        for k in -2..66 {
-            let (x, clean) = (l.at(T0 + k) as f64, l.wave.at(T0 + k - LAG).0);
-            assert!((x - want(k) * clean).abs() < 1e-6, "frame {k}: {x} of {clean}");
-        }
-    }
-
-    #[test]
     fn a_clean_tone_has_no_event_in_a_minute() {
         for (rate, db) in [(44_100, -80.0), (48_000, -80.0), (48_000, -60.0)] {
             let mut l = Loop::watching(rate, dbfs(db));

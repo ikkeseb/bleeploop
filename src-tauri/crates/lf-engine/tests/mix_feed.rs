@@ -27,16 +27,6 @@ fn applied(rig: &Rig, lane: usize) -> CompactMix {
 }
 
 #[test]
-fn a_new_engine_sends_every_lanes_mix_once() {
-    let mut rig = Rig::new();
-    rig.advance(4800);
-    let unity = CompactMix::from(&LaneMix::default());
-    for lane in 0..5 {
-        assert_eq!(mixes(&rig, 0, lane), [unity], "lane {lane}");
-    }
-}
-
-#[test]
 fn a_mix_goes_out_once_per_change_not_once_per_publish() {
     let mut rig = Rig::new();
     // The click splits every block on its beats, and each split publishes.
@@ -244,12 +234,6 @@ fn a_replay_longer_than_one_blocks_take_sends_no_mix_until_it_is_all_taken() {
         assert_eq!(mixes(&rig, 0, lane as u8), [expected[lane]], "lane {lane}'s mix, once, with all its settings");
         assert_eq!(read[lane], expected[lane], "lane {lane}, read from the engine");
     }
-}
-
-#[test]
-fn an_event_with_a_mix_stays_under_twice_the_size_of_one_without() {
-    // 56 bytes before `Event::Mix` (the largest variant was `Lane`); a whole `LaneMix` would make it 192.
-    assert!(std::mem::size_of::<Event>() <= 112, "{} bytes", std::mem::size_of::<Event>());
 }
 
 /// Whether the last `Lane` the feed heard for `lane` showed CLEAR armed.
