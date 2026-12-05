@@ -1,5 +1,6 @@
 //! The picture's numbers (transcribed from `assets/layout.json`) and its painting. The baked layers
-//! are `assets/*.png`; what moves follows `drawMoving` in `assets/art/art.html`.
+//! are `assets/*.png` (see `assets/README.md`); code draws only what moves: the knobs' pointers,
+//! the header knobs' value arcs, the value pill of a knob held in a drag, and the meters.
 //!
 //! Every image is held, and every shape painted, with red and blue swapped, so the pixel bytes are
 //! B, G, R, X as the window takes them, with no conversion on the way out.
@@ -20,25 +21,63 @@ const fn rect(x: u16, y: u16, w: u16, h: u16) -> Rect {
     Rect { x, y, w, h }
 }
 
-pub(super) const PEDAL_OFF: Rect = rect(2, 151, 348, 529);
-pub(super) const CAB_OFF: Rect = rect(366, 455, 698, 225);
+pub(super) const PEDAL_OFF: Rect = rect(130, 446, 80, 80);
+pub(super) const CAB_OFF: Rect = rect(900, 194, 140, 88);
 pub(super) const PRESETS: [Rect; 4] = [
-    rect(258, 34, 140, 84),
-    rect(406, 34, 140, 84),
-    rect(554, 34, 140, 84),
-    rect(702, 34, 140, 84),
+    rect(355, 38, 90, 30),
+    rect(455, 38, 90, 30),
+    rect(555, 38, 90, 30),
+    rect(655, 38, 90, 30),
 ];
-/// Footswitch, LED and the ON word.
-pub(super) const FOOTSWITCH_HIT: Rect = rect(58, 552, 248, 94);
-pub(super) const CAB_HIT: Rect = CAB_OFF;
+
+/// A circle: the footswitch and the CAB toggle.
+pub(super) struct Disc {
+    cx: f32,
+    cy: f32,
+    r: f32,
+}
+
+impl Disc {
+    /// Whether (x, y) is within `grow` of the disc.
+    pub(super) fn hit(&self, x: i16, y: i16, grow: f32) -> bool {
+        let (dx, dy) = (f32::from(x) - self.cx, f32::from(y) - self.cy);
+        let reach = self.r + grow;
+        dx * dx + dy * dy <= reach * reach
+    }
+
+    /// The square round the disc grown by `grow`.
+    #[cfg(test)]
+    pub(super) fn square(&self, grow: f32) -> Rect {
+        let reach = self.r + grow;
+        rect(
+            (self.cx - reach).floor() as u16,
+            (self.cy - reach).floor() as u16,
+            (2.0 * reach).ceil() as u16 + 1,
+            (2.0 * reach).ceil() as u16 + 1,
+        )
+    }
+}
+
+pub(super) const FOOTSWITCH: Disc = Disc {
+    cx: 170.0,
+    cy: 534.0,
+    r: 26.1,
+};
+pub(super) const TOGGLE: Disc = Disc {
+    cx: 1000.0,
+    cy: 238.0,
+    r: 15.0,
+};
+pub(super) const FOOTSWITCH_GROW: f32 = 6.0;
+pub(super) const TOGGLE_GROW: f32 = 10.0;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Group {
-    /// The header's flat knobs: a value arc.
+    /// The header's knobs: a value arc and a pointer on the baked ring.
     Flat,
-    /// The pedal's: lit dots, dimmed while the pedal is off.
+    /// The pedal's: an orange pointer, dimmed while the pedal is off.
     Pedal,
-    /// The amp's: lit dots.
+    /// The amp's: an orange pointer.
     Amp,
 }
 
@@ -47,142 +86,146 @@ pub(super) struct Knob {
     pub group: Group,
     pub center: (i16, i16),
     radius: f32,
-    /// The value text's baseline; it is centred on the knob.
-    baseline: i16,
+    /// The baked label's centre: the value pill covers it.
+    label: (f32, f32),
 }
 
-const fn knob(param: usize, group: Group, x: i16, y: i16, radius: f32, baseline: i16) -> Knob {
+const fn knob(param: usize, group: Group, x: i16, y: i16, radius: f32, label: (f32, f32)) -> Knob {
     Knob {
         param,
         group,
         center: (x, y),
         radius,
-        baseline,
+        label,
     }
 }
 
 pub(super) const KNOBS: [Knob; 10] = [
-    knob(INPUT, Group::Flat, 94, 82, 28.0, 143),
-    knob(GATE, Group::Flat, 194, 82, 28.0, 143),
-    knob(LEVEL, Group::Flat, 962, 82, 28.0, 143),
-    knob(OD_DRIVE, Group::Pedal, 116, 264, 33.0, 322),
-    knob(OD_LEVEL, Group::Pedal, 236, 264, 33.0, 322),
-    knob(OD_TONE, Group::Pedal, 176, 403, 31.0, 462),
-    knob(GAIN, Group::Amp, 540, 355, 33.0, 420),
-    knob(BASS, Group::Amp, 666, 355, 33.0, 420),
-    knob(MID, Group::Amp, 792, 355, 33.0, 420),
-    knob(TREBLE, Group::Amp, 918, 355, 33.0, 420),
+    knob(INPUT, Group::Flat, 64, 36, 17.0, (64.21, 70.45)),
+    knob(GATE, Group::Flat, 164, 36, 17.0, (163.91, 70.4)),
+    knob(LEVEL, Group::Flat, 1036, 36, 17.0, (1036.05, 70.4)),
+    knob(OD_DRIVE, Group::Pedal, 118, 236, 31.0, (118.015, 280.095)),
+    knob(OD_LEVEL, Group::Pedal, 222, 236, 31.0, (222.06, 280.095)),
+    knob(OD_TONE, Group::Pedal, 170, 330, 31.0, (169.83, 382.095)),
+    knob(GAIN, Group::Amp, 640, 238, 27.0, (639.83, 286.04)),
+    knob(BASS, Group::Amp, 740, 238, 27.0, (740.21, 286.03)),
+    knob(MID, Group::Amp, 840, 238, 27.0, (840.17, 286.04)),
+    knob(TREBLE, Group::Amp, 940, 238, 27.0, (939.845, 286.04)),
 ];
 
 // Screen degrees: 0 = +x, clockwise.
 const START_DEG: f32 = 135.0;
 const SWEEP_DEG: f32 = 270.0;
-const ARC_RADIUS: f32 = 37.0;
-const ARC_WIDTH: f32 = 6.0;
-/// A lit dot's circle, outside the knob's radius.
-const DOT_ORBIT: f32 = 11.0;
 
-/// Input and output meter: the left edge of the blocks.
-const METER_X: [u16; 2] = [12, 1068];
-const METER_W: u16 = 20;
-const BLOCK_H: u16 = 12;
-pub(super) const BLOCKS: usize = 7;
-/// Each block's threshold, bottom to top.
-pub(super) const BLOCK_DB: [f32; BLOCKS] = [-48.0, -36.0, -24.0, -18.0, -12.0, -6.0, -3.0];
-const BLOCK_BOTTOM_Y: u16 = 128;
-const BLOCK_PITCH: u16 = 15;
-const BLOCK_RADIUS: f32 = 2.5;
-const CLIP_Y: u16 = 14;
-const CLIP_RADIUS: f32 = 3.5;
-pub(super) const CLIP_HIT: [Rect; 2] = [rect(8, 10, 28, 30), rect(1064, 10, 28, 30)];
+const POINTER_WIDTH: f32 = 3.0;
+/// The pointer's ends, as shares of the knob's radius.
+const POINTER_FROM: f32 = 0.32;
+const POINTER_TO: f32 = 0.80;
+/// The header knobs' value arc (on the baked ring's radius) and pointer.
+const ARC_WIDTH: f32 = 2.0;
+const FLAT_POINTER: (f32, f32, f32) = (5.0, 12.0, 2.0);
 
-/// All a meter redraws: its clip block and its level blocks.
-pub(super) const fn meter_rect(meter: usize) -> Rect {
+/// The input and output meters' slots (x0, x1) and their rows.
+const METER_X: [u16; 2] = [22, 1072];
+const METER_W: u16 = 6;
+const METER_TOP: u16 = 14;
+const METER_BOTTOM: u16 = 70;
+const METER_H: f32 = (METER_BOTTOM - METER_TOP) as f32;
+const METER_RADIUS: f32 = 2.0;
+/// Where a meter's bar turns orange.
+const METER_HOT_DB: f32 = -6.0;
+const CLIP_H: f32 = 5.0;
+/// A press this far outside a slot resets its clip latch.
+const CLIP_GROW: u16 = 6;
+
+pub(super) const CLIP_HIT: [Rect; 2] = [
     rect(
-        METER_X[meter],
-        CLIP_Y,
-        METER_W,
-        BLOCK_BOTTOM_Y + BLOCK_H - CLIP_Y,
-    )
+        METER_X[0] - CLIP_GROW,
+        METER_TOP - CLIP_GROW,
+        METER_W + 2 * CLIP_GROW,
+        METER_BOTTOM - METER_TOP + 2 * CLIP_GROW,
+    ),
+    rect(
+        METER_X[1] - CLIP_GROW,
+        METER_TOP - CLIP_GROW,
+        METER_W + 2 * CLIP_GROW,
+        METER_BOTTOM - METER_TOP + 2 * CLIP_GROW,
+    ),
+];
+
+/// The slot's height in whole pixels for a level (-60 dB: empty, 0 dB: full).
+pub(super) fn bar_height(level_db: f32) -> u16 {
+    (METER_H * ((level_db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0)).round() as u16
+}
+
+pub(super) const METER_FLOOR_DB: f32 = -60.0;
+
+/// All a meter redraws: its slot.
+pub(super) const fn meter_rect(meter: usize) -> Rect {
+    rect(METER_X[meter], METER_TOP, METER_W, METER_BOTTOM - METER_TOP)
 }
 
 type Rgb = [u8; 3];
 
-const WHITE: Rgb = [0xff, 0xff, 0xff];
-const ARC: Rgb = [0xff, 0xf3, 0xe0];
-const METER_GREEN: Rgb = [0x4f, 0xd9, 0x8f];
-const METER_YELLOW: Rgb = [0xff, 0xb0, 0x2e];
-const METER_RED: Rgb = [0xff, 0x3b, 0x52];
-const CLIP: Rgb = [0xff, 0x20, 0x38];
+const ORANGE: Rgb = [0xff, 0x8a, 0x2a];
+const POINTER_LIGHT: Rgb = [0xcf, 0xd2, 0xd6];
+const ORANGE_DIM: Rgb = [0x8a, 0x5a, 0x36];
+const POINTER_DIM: Rgb = [0x6e, 0x72, 0x78];
+const PILL_FILL: Rgb = [0x12, 0x14, 0x17];
+const PILL_BORDER: Rgb = [0x2a, 0x2e, 0x33];
+const PILL_TEXT: Rgb = [0xe8, 0xea, 0xed];
 
-// ---- glyph atlases --------------------------------------------------------------------------------
+// ---- the readout's font ---------------------------------------------------------------------------
 
-/// The atlases' cells, in one row; each is its advance plus `PAD` on both sides.
-const GLYPHS: &[u8; 19] = b"0123456789.-+ dBOFN";
-const PAD: u16 = 4;
+/// `glyphs.png`'s cells, in one row: each glyph's x in the atlas (its own pixel columns, with room
+/// for anti-aliasing on both sides) and its advance.
+const CHARS: &[u8; 19] = b"0123456789.-+ dBOFN";
+const CELLS: [(u16, f32); 19] = [
+    (2, 7.82),
+    (14, 7.82),
+    (26, 7.82),
+    (38, 7.82),
+    (50, 7.82),
+    (62, 7.82),
+    (74, 7.82),
+    (86, 7.82),
+    (98, 7.82),
+    (110, 7.82),
+    (122, 3.36),
+    (130, 5.92),
+    (140, 6.36),
+    (151, 2.61),
+    (158, 7.19),
+    (170, 7.49),
+    (182, 9.13),
+    (196, 7.02),
+    (208, 8.49),
+];
+/// The columns of a cell before its glyph's x.
+const BLEED: u16 = 2;
+const PILL_H: u16 = 18;
+const PILL_MIN_W: u16 = 40;
+const PILL_PAD: f32 = 16.0;
 
-pub(super) struct Face {
-    height: u16,
-    baseline: i16,
-    /// The advances of the digits (all one), then of each glyph after them.
-    digit: u16,
-    rest: [u16; 9],
+fn text_width(text: &str) -> f32 {
+    text.bytes()
+        .filter_map(|ch| CHARS.iter().position(|&c| c == ch))
+        .map(|i| CELLS[i].1)
+        .sum()
 }
 
-const HEADER: Face = Face {
-    height: 34,
-    baseline: 24,
-    digit: 16,
-    rest: [7, 12, 13, 5, 15, 16, 19, 14, 17],
-};
-const PEDAL: Face = Face {
-    height: 37,
-    baseline: 26,
-    digit: 18,
-    rest: [7, 13, 14, 5, 16, 17, 21, 15, 19],
-};
-const AMP: Face = Face {
-    height: 38,
-    baseline: 27,
-    digit: 19,
-    rest: [8, 14, 15, 5, 18, 18, 22, 17, 20],
-};
-
-impl Face {
-    fn advance(&self, index: usize) -> u16 {
-        index.checked_sub(10).map_or(self.digit, |i| self.rest[i])
-    }
-
-    /// The cell of `ch`: its x in the atlas and its advance.
-    fn glyph(&self, ch: u8) -> Option<(u16, u16)> {
-        let index = GLYPHS.iter().position(|&g| g == ch)?;
-        let x = (0..index).map(|i| self.advance(i) + 2 * PAD).sum();
-        Some((x, self.advance(index)))
-    }
-
-    fn width(&self, text: &str) -> u16 {
-        text.bytes()
-            .filter_map(|ch| self.glyph(ch))
-            .map(|(_, advance)| advance)
-            .sum()
-    }
+fn pill_width(text: &str) -> u16 {
+    ((text_width(text) + PILL_PAD).ceil() as u16).max(PILL_MIN_W)
 }
 
 impl Knob {
-    fn face(&self) -> &'static Face {
-        match self.group {
-            Group::Flat => &HEADER,
-            Group::Pedal => &PEDAL,
-            Group::Amp => &AMP,
-        }
-    }
-
     /// How far from the knob's centre a press takes hold of it.
     pub fn hit_radius(&self) -> i32 {
-        match self.group {
-            Group::Flat => 42,
-            _ => self.radius as i32 + 14,
-        }
+        let reach = match self.group {
+            Group::Flat => 14.0,
+            _ => 8.0,
+        };
+        (self.radius + reach) as i32
     }
 
     pub fn text(&self, value: f64) -> String {
@@ -200,37 +243,32 @@ impl Knob {
         (self.group == Group::Pedal && !od) || (self.param == GATE && value == 0.0)
     }
 
-    /// All the knob redraws: pointer, arc or dots, and the widest value it can show. No two
-    /// controls' rects overlap.
-    pub fn rect(&self) -> Rect {
-        let ring = match self.group {
-            Group::Flat => (ARC_RADIUS + ARC_WIDTH / 2.0).ceil() as i16 + 1,
-            _ => (self.radius + DOT_ORBIT + self.dot_radius()).ceil() as i16 + 1,
-        };
-        let face = self.face();
-        let widest = match self.param {
-            INPUT | LEVEL => face.width("+24.0 dB"),
-            GATE => face.width("10.0").max(face.width("OFF")),
-            _ => face.width("10.0"),
-        };
-        let half = ring.max((widest / 2 + PAD) as i16 + 1);
-        let (x, y) = self.center;
-        let top = y - ring;
-        let bottom = (self.baseline - face.baseline) + face.height as i16;
+    /// The pill for `width`, centred on the label.
+    fn pill(&self, width: u16) -> Rect {
         rect(
-            (x - half) as u16,
-            top as u16,
-            2 * half as u16,
-            (bottom - top) as u16,
+            (self.label.0 - f32::from(width) / 2.0).round() as u16,
+            (self.label.1 - f32::from(PILL_H) / 2.0).round() as u16,
+            width,
+            PILL_H,
         )
     }
 
-    fn dot_radius(&self) -> f32 {
-        if self.group == Group::Amp {
-            4.3
-        } else {
-            4.1
-        }
+    /// All the knob redraws: pointer or arc, and the widest pill it can show. No two controls'
+    /// rects overlap.
+    pub fn rect(&self) -> Rect {
+        let widest = match self.param {
+            INPUT | LEVEL => "+24.0 dB",
+            GATE => "OFF",
+            _ => "10.0",
+        };
+        let pill = self.pill(pill_width(widest));
+        let reach = (self.radius + 2.0).ceil() as u16;
+        let (x, y) = (self.center.0 as u16, self.center.1 as u16);
+        let left = (x - reach).min(pill.x);
+        let top = y - reach;
+        let right = (x + reach).max(pill.x + pill.w);
+        let bottom = (y + reach).max(pill.y + pill.h);
+        rect(left, top, right - left, bottom - top)
     }
 }
 
@@ -241,9 +279,7 @@ pub(super) struct Art {
     pub pedal_off: Pixmap,
     pub cab_off: Pixmap,
     pub presets: [Pixmap; 4],
-    header: [Pixmap; 2],
-    pedal: [Pixmap; 2],
-    amp: Pixmap,
+    glyphs: Pixmap,
 }
 
 fn decode(bytes: &[u8]) -> Pixmap {
@@ -267,15 +303,7 @@ pub(super) fn art() -> &'static Art {
             decode(include_bytes!("../../../assets/preset-2.png")),
             decode(include_bytes!("../../../assets/preset-3.png")),
         ],
-        header: [
-            decode(include_bytes!("../../../assets/atlas-header.png")),
-            decode(include_bytes!("../../../assets/atlas-header-dim.png")),
-        ],
-        pedal: [
-            decode(include_bytes!("../../../assets/atlas-pedal.png")),
-            decode(include_bytes!("../../../assets/atlas-pedal-dim.png")),
-        ],
-        amp: decode(include_bytes!("../../../assets/atlas-amp.png")),
+        glyphs: decode(include_bytes!("../../../assets/glyphs.png")),
     })
 }
 
@@ -352,60 +380,92 @@ fn arc((cx, cy): (f32, f32), r: f32, from: f32, to: f32) -> Option<Path> {
     path.finish()
 }
 
-fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
+/// A rectangle whose top corners have radius `top` and bottom corners `bottom`.
+fn rounded(x: f32, y: f32, w: f32, h: f32, top: f32, bottom: f32) -> Option<Path> {
     // The control points' distance from the corner for a quarter circle.
-    let c = r * (1.0 - 0.552_285);
-    let (right, bottom) = (x + w, y + h);
+    const K: f32 = 1.0 - 0.552_285;
+    let (right, low) = (x + w, y + h);
     let mut path = PathBuilder::new();
-    path.move_to(x + r, y);
-    path.line_to(right - r, y);
-    path.cubic_to(right - c, y, right, y + c, right, y + r);
-    path.line_to(right, bottom - r);
-    path.cubic_to(right, bottom - c, right - c, bottom, right - r, bottom);
-    path.line_to(x + r, bottom);
-    path.cubic_to(x + c, bottom, x, bottom - c, x, bottom - r);
-    path.line_to(x, y + r);
-    path.cubic_to(x, y + c, x + c, y, x + r, y);
+    path.move_to(x + top, y);
+    path.line_to(right - top, y);
+    path.cubic_to(right - top * K, y, right, y + top * K, right, y + top);
+    path.line_to(right, low - bottom);
+    path.cubic_to(
+        right,
+        low - bottom * K,
+        right - bottom * K,
+        low,
+        right - bottom,
+        low,
+    );
+    path.line_to(x + bottom, low);
+    path.cubic_to(x + bottom * K, low, x, low - bottom * K, x, low - bottom);
+    path.line_to(x, y + top);
+    path.cubic_to(x, y + top * K, x + top * K, y, x + top, y);
     path.close();
     path.finish()
 }
 
-/// Source-over of a premultiplied atlas cell onto the opaque canvas.
-fn glyph(canvas: &mut [u8], atlas: &Pixmap, from_x: u16, w: u16, to_x: u16, to_y: u16) {
+fn line(
+    canvas: &mut PixmapMut,
+    (cx, cy): (f32, f32),
+    (from, to, width): (f32, f32, f32),
+    a: f32,
+    color: Rgb,
+) {
+    let (sin, cos) = a.sin_cos();
+    let mut path = PathBuilder::new();
+    path.move_to(cx + cos * from, cy + sin * from);
+    path.line_to(cx + cos * to, cy + sin * to);
+    stroke(canvas, path.finish(), width, color);
+}
+
+/// Draw `text` in the readout's font, tinted, from `pen` (the first glyph's x) with the atlas'
+/// top row on `top`: the coverage of each atlas pixel over the opaque canvas.
+fn text(canvas: &mut [u8], text: &str, mut pen: f32, top: u16) {
+    let atlas = &art().glyphs;
     let stride = atlas.width() as u16;
-    for line in 0..atlas.height() as u16 {
-        let from = offset(from_x, line, stride);
-        let to = offset(to_x, to_y + line, WIDTH);
-        let bytes = usize::from(w) * 4;
-        let source = atlas.data()[from..from + bytes].chunks_exact(4);
-        for (s, d) in source.zip(canvas[to..to + bytes].chunks_exact_mut(4)) {
-            let keep = 255 - u16::from(s[3]);
-            if keep == 255 {
-                continue;
-            }
-            for channel in 0..3 {
-                let under = (u16::from(d[channel]) * keep + 127) / 255;
-                d[channel] = (u16::from(s[channel]) + under).min(255) as u8;
+    let tint = [PILL_TEXT[2], PILL_TEXT[1], PILL_TEXT[0]];
+    for i in text
+        .bytes()
+        .filter_map(|ch| CHARS.iter().position(|&c| c == ch))
+    {
+        let (x, advance) = CELLS[i];
+        let first = x - BLEED;
+        let end = CELLS.get(i + 1).map_or(stride, |next| next.0 - BLEED);
+        let origin = pen.round() as i32 - i32::from(BLEED);
+        for line in 0..atlas.height() as u16 {
+            for column in first..end {
+                let coverage = u16::from(atlas.data()[offset(column, line, stride) + 3]);
+                let to_x = origin + i32::from(column - first);
+                if coverage == 0 || to_x < 0 {
+                    continue;
+                }
+                let to = offset(to_x as u16, top + line, WIDTH);
+                for (d, t) in canvas[to..to + 3].iter_mut().zip(tint) {
+                    let under = u16::from(*d) * (255 - coverage);
+                    *d = ((under + u16::from(t) * coverage + 127) / 255) as u8;
+                }
             }
         }
+        pen += advance;
     }
 }
 
 /// Draw what moves of `knob` onto the restored background. `share` is the value's place in its
-/// range, `zero` the place of 0 in it (the arc's origin).
+/// range, `zero` the place of the arc's origin (the header knobs). `pill`: the value covers the
+/// label.
 pub(super) fn draw_knob(
     canvas: &mut [u8],
     knob: &Knob,
     value: f64,
-    share: f32,
-    zero: f32,
+    (share, zero): (f32, f32),
     dim: bool,
+    pill: bool,
 ) {
     let angle = |share: f32| (START_DEG + share * SWEEP_DEG) * (PI / 180.0);
     let center = (f32::from(knob.center.0), f32::from(knob.center.1));
     let a = angle(share);
-    let (sin, cos) = a.sin_cos();
-    let at = |r: f32, (sin, cos): (f32, f32)| (center.0 + cos * r, center.1 + sin * r);
     {
         let Some(mut pixels) = PixmapMut::from_bytes(canvas, WIDTH.into(), HEIGHT.into()) else {
             return;
@@ -413,77 +473,70 @@ pub(super) fn draw_knob(
         if knob.group == Group::Flat {
             let origin = angle(zero);
             if !dim && (a - origin).abs() > 0.02 {
-                let path = arc(center, ARC_RADIUS, a.min(origin), a.max(origin));
-                stroke(&mut pixels, path, ARC_WIDTH, ARC);
+                let path = arc(center, knob.radius, a.min(origin), a.max(origin));
+                stroke(&mut pixels, path, ARC_WIDTH, ORANGE);
             }
+            let color = if dim { POINTER_DIM } else { POINTER_LIGHT };
+            line(&mut pixels, center, FLAT_POINTER, a, color);
         } else {
-            let color = match (knob.group, dim) {
-                (Group::Amp, _) => [0x07, 0x08, 0x0a],
-                (_, false) => WHITE,
-                (_, true) => [0xbd, 0xb9, 0xb6],
-            };
-            for dot in 0..=10u8 {
-                let place = f32::from(dot) / 10.0;
-                if place <= share + 0.001 {
-                    let (x, y) = at(knob.radius + DOT_ORBIT, angle(place).sin_cos());
-                    let path = PathBuilder::from_circle(x, y, knob.dot_radius());
-                    fill(&mut pixels, path, color);
-                }
-            }
+            let color = if dim { ORANGE_DIM } else { ORANGE };
+            let ends = (
+                POINTER_FROM * knob.radius,
+                POINTER_TO * knob.radius,
+                POINTER_WIDTH,
+            );
+            line(&mut pixels, center, ends, a, color);
         }
-        let (inner, outer, width, dim_color) = match knob.group {
-            Group::Flat => (9.0, 25.0, 5.5, [0x6f, 0x78, 0x86]),
-            Group::Pedal => (
-                0.22 * knob.radius,
-                0.88 * knob.radius,
-                7.0,
-                [0xb9, 0xb6, 0xb3],
-            ),
-            Group::Amp => (0.22 * knob.radius, 0.88 * knob.radius, 7.0, WHITE),
-        };
-        let mut line = PathBuilder::new();
-        let (x0, y0) = at(inner, (sin, cos));
-        let (x1, y1) = at(outer, (sin, cos));
-        line.move_to(x0, y0);
-        line.line_to(x1, y1);
-        let color = if dim { dim_color } else { WHITE };
-        stroke(&mut pixels, line.finish(), width, color);
     }
-    let art = art();
-    let atlas = match knob.group {
-        Group::Flat => &art.header[usize::from(dim)],
-        Group::Pedal => &art.pedal[usize::from(dim)],
-        Group::Amp => &art.amp,
-    };
-    let face = knob.face();
-    let text = knob.text(value);
-    let mut pen = (f32::from(knob.center.0) - f32::from(face.width(&text)) / 2.0).round() as u16;
-    let top = (knob.baseline - face.baseline) as u16;
-    for (x, advance) in text.bytes().filter_map(|ch| face.glyph(ch)) {
-        glyph(canvas, atlas, x, advance + 2 * PAD, pen - PAD, top);
-        pen += advance;
+    if pill {
+        let words = knob.text(value);
+        let width = pill_width(&words);
+        let pill = knob.pill(width);
+        let Some(mut pixels) = PixmapMut::from_bytes(canvas, WIDTH.into(), HEIGHT.into()) else {
+            return;
+        };
+        let (x, y, w, h) = (
+            f32::from(pill.x),
+            f32::from(pill.y),
+            f32::from(pill.w),
+            f32::from(pill.h),
+        );
+        fill(&mut pixels, rounded(x, y, w, h, 4.0, 4.0), PILL_BORDER);
+        let inside = rounded(x + 1.0, y + 1.0, w - 2.0, h - 2.0, 3.0, 3.0);
+        fill(&mut pixels, inside, PILL_FILL);
+        let pen = x + (w - text_width(&words)) / 2.0;
+        text(canvas, &words, pen, pill.y);
     }
 }
 
-/// Draw meter `meter`'s lit blocks and clip block onto the restored background.
-pub(super) fn draw_meter(canvas: &mut [u8], meter: usize, lit: usize, clipped: bool) {
+/// Draw meter `meter`'s bar, `height` pixels from the slot's bottom, and its clip latch onto the
+/// restored background.
+pub(super) fn draw_meter(canvas: &mut [u8], meter: usize, height: u16, clipped: bool) {
     let Some(mut pixels) = PixmapMut::from_bytes(canvas, WIDTH.into(), HEIGHT.into()) else {
         return;
     };
     let x = f32::from(METER_X[meter]);
     let w = f32::from(METER_W);
-    for (block, &db) in BLOCK_DB.iter().enumerate().take(lit) {
-        let y = f32::from(BLOCK_BOTTOM_Y - block as u16 * BLOCK_PITCH);
-        let color = match db {
-            db if db >= -3.0 => METER_RED,
-            db if db >= -12.0 => METER_YELLOW,
-            _ => METER_GREEN,
-        };
-        let path = rounded(x, y, w, f32::from(BLOCK_H), BLOCK_RADIUS);
-        fill(&mut pixels, path, color);
+    let bottom = f32::from(METER_BOTTOM);
+    let h = f32::from(height);
+    if height > 0 {
+        let path = rounded(x, bottom - h, w, h, METER_RADIUS, METER_RADIUS);
+        fill(&mut pixels, path, POINTER_LIGHT);
+        // The part above the hot mark.
+        let hot = METER_H * (METER_HOT_DB - METER_FLOOR_DB) / -METER_FLOOR_DB;
+        if h > hot {
+            let top = bottom - h;
+            let part = h - hot;
+            let path = rounded(x, top, w, part, METER_RADIUS.min(part), 0.0);
+            fill(&mut pixels, path, ORANGE);
+        }
     }
     if clipped {
-        let path = rounded(x, f32::from(CLIP_Y), w, w, CLIP_RADIUS);
-        fill(&mut pixels, path, CLIP);
+        let top = f32::from(METER_TOP);
+        fill(
+            &mut pixels,
+            rounded(x, top, w, CLIP_H, METER_RADIUS, METER_RADIUS),
+            ORANGE,
+        );
     }
 }

@@ -1,586 +1,265 @@
 {
- "window": [ 1100, 680 ],
- "angles": "degrees in screen space: 0 = +x, positive = clockwise; angle = start + (value - min) / (max - min) * (end - start)",
- "dots_rule": "dot i of 0..10 is lit when i / 10 <= (value - min) / (max - min) + 0.001; unlit dots are baked",
- "glyph_rule": "pen = round(value.x - sum(advance) / 2); for each char blit atlas rect [x, 0, w, height] at (pen - left, value.baseline - atlas.baseline); pen += advance",
- "formats": { "knob": "%.1f", "db": "\"+%.1f dB\" above 0, \"-%.1f dB\" below, \"0.0 dB\" within 0.05 of 0", "gate": "\"OFF\" at 0, else %.1f" },
- "knobs": [
-  {
-   "param": "input",
-   "label": "INPUT",
-   "group": "flat",
-   "min": -12,
-   "max": 24,
-   "default": 0,
-   "center": [ 94, 82 ],
-   "radius": 28,
-   "start_deg": 135,
-   "end_deg": 405,
-   "hit_radius": 42,
-   "pointer": { "inner": 9, "outer": 25, "width": 5.5, "cap": "round", "color": "#ffffff", "color_dim": "#6f7886" },
-   "value": { "x": 94, "baseline": 143, "align": "center", "atlas": "header", "atlas_dim": "header_dim", "format": "db" },
-   "dim_when": "never",
-   "arc": { "radius": 37, "width": 6, "cap": "round", "origin_value": 0, "color": "#fff3e0", "hidden_when_dim": true }
-  },
-  {
-   "param": "gate",
-   "label": "GATE",
-   "group": "flat",
-   "min": 0,
-   "max": 10,
-   "default": 0,
-   "center": [ 194, 82 ],
-   "radius": 28,
-   "start_deg": 135,
-   "end_deg": 405,
-   "hit_radius": 42,
-   "pointer": { "inner": 9, "outer": 25, "width": 5.5, "cap": "round", "color": "#ffffff", "color_dim": "#6f7886" },
-   "value": { "x": 194, "baseline": 143, "align": "center", "atlas": "header", "atlas_dim": "header_dim", "format": "gate" },
-   "dim_when": "value_zero",
-   "arc": { "radius": 37, "width": 6, "cap": "round", "origin_value": 0, "color": "#fff3e0", "hidden_when_dim": true }
-  },
-  {
-   "param": "output",
-   "label": "OUTPUT",
-   "group": "flat",
-   "min": -24,
-   "max": 12,
-   "default": 0,
-   "center": [ 962, 82 ],
-   "radius": 28,
-   "start_deg": 135,
-   "end_deg": 405,
-   "hit_radius": 42,
-   "pointer": { "inner": 9, "outer": 25, "width": 5.5, "cap": "round", "color": "#ffffff", "color_dim": "#6f7886" },
-   "value": { "x": 962, "baseline": 143, "align": "center", "atlas": "header", "atlas_dim": "header_dim", "format": "db" },
-   "dim_when": "never",
-   "arc": { "radius": 37, "width": 6, "cap": "round", "origin_value": 0, "color": "#fff3e0", "hidden_when_dim": true }
-  },
-  {
-   "param": "drive",
-   "label": "DRIVE",
-   "group": "pedal",
-   "min": 0,
-   "max": 10,
-   "default": 5,
-   "center": [ 116, 264 ],
-   "radius": 33,
-   "start_deg": 135,
-   "end_deg": 405,
-   "hit_radius": 47,
-   "pointer": { "inner": 7.26, "outer": 29.04, "width": 7, "cap": "round", "color": "#ffffff", "color_dim": "#b9b6b3" },
-   "value": { "x": 116, "baseline": 322, "align": "center", "atlas": "pedal", "atlas_dim": "pedal_dim", "format": "knob" },
-   "dim_when": "od_off",
-   "dots": {
-    "radius": 4.1,
-    "color": "#ffffff",
-    "color_dim": "#bdb9b6",
-    "points": [
-     [ 84.89, 295.11 ],
-     [ 74.15, 277.6 ],
-     [ 72.54, 257.12 ],
-     [ 80.4, 238.14 ],
-     [ 96.02, 224.8 ],
-     [ 116, 220 ],
-     [ 135.98, 224.8 ],
-     [ 151.6, 238.14 ],
-     [ 159.46, 257.12 ],
-     [ 157.85, 277.6 ],
-     [ 147.11, 295.11 ]
-    ]
-   }
-  },
-  {
-   "param": "level",
-   "label": "OD LEVEL",
-   "group": "pedal",
-   "min": 0,
-   "max": 10,
-   "default": 5,
-   "center": [ 236, 264 ],
-   "radius": 33,
-   "start_deg": 135,
-   "end_deg": 405,
-   "hit_radius": 47,
-   "pointer": { "inner": 7.26, "outer": 29.04, "width": 7, "cap": "round", "color": "#ffffff", "color_dim": "#b9b6b3" },
-   "value": { "x": 236, "baseline": 322, "align": "center", "atlas": "pedal", "atlas_dim": "pedal_dim", "format": "knob" },
-   "dim_when": "od_off",
-   "dots": {
-    "radius": 4.1,
-    "color": "#ffffff",
-    "color_dim": "#bdb9b6",
-    "points": [
-     [ 204.89, 295.11 ],
-     [ 194.15, 277.6 ],
-     [ 192.54, 257.12 ],
-     [ 200.4, 238.14 ],
-     [ 216.02, 224.8 ],
-     [ 236, 220 ],
-     [ 255.98, 224.8 ],
-     [ 271.6, 238.14 ],
-     [ 279.46, 257.12 ],
-     [ 277.85, 277.6 ],
-     [ 267.11, 295.11 ]
-    ]
-   }
-  },
-  {
-   "param": "tone",
-   "label": "TONE",
-   "group": "pedal",
-   "min": 0,
-   "max": 10,
-   "default": 5,
-   "center": [ 176, 403 ],
-   "radius": 31,
-   "start_deg": 135,
-   "end_deg": 405,
-   "hit_radius": 45,
-   "pointer": { "inner": 6.82, "outer": 27.28, "width": 7, "cap": "round", "color": "#ffffff", "color_dim": "#b9b6b3" },
-   "value": { "x": 176, "baseline": 462, "align": "center", "atlas": "pedal", "atlas_dim": "pedal_dim", "format": "knob" },
-   "dim_when": "od_off",
-   "dots": {
-    "radius": 4.1,
-    "color": "#ffffff",
-    "color_dim": "#bdb9b6",
-    "points": [
-     [ 146.3, 432.7 ],
-     [ 136.06, 415.98 ],
-     [ 134.52, 396.43 ],
-     [ 142.02, 378.31 ],
-     [ 156.93, 365.58 ],
-     [ 176, 361 ],
-     [ 195.07, 365.58 ],
-     [ 209.98, 378.31 ],
-     [ 217.48, 396.43 ],
-     [ 215.94, 415.98 ],
-     [ 205.7, 432.7 ]
-    ]
-   }
-  },
-  {
-   "param": "gain",
-   "label": "GAIN",
-   "group": "amp",
-   "min": 0,
-   "max": 10,
-   "default": 5,
-   "center": [ 540, 355 ],
-   "radius": 33,
-   "start_deg": 135,
-   "end_deg": 405,
-   "hit_radius": 47,
-   "pointer": { "inner": 7.26, "outer": 29.04, "width": 7, "cap": "round", "color": "#ffffff", "color_dim": "#ffffff" },
-   "value": { "x": 540, "baseline": 420, "align": "center", "atlas": "amp", "atlas_dim": "amp", "format": "knob" },
-   "dim_when": "never",
-   "dots": {
-    "radius": 4.3,
-    "color": "#07080a",
-    "color_dim": "#07080a",
-    "points": [
-     [ 508.89, 386.11 ],
-     [ 498.15, 368.6 ],
-     [ 496.54, 348.12 ],
-     [ 504.4, 329.14 ],
-     [ 520.02, 315.8 ],
-     [ 540, 311 ],
-     [ 559.98, 315.8 ],
-     [ 575.6, 329.14 ],
-     [ 583.46, 348.12 ],
-     [ 581.85, 368.6 ],
-     [ 571.11, 386.11 ]
-    ]
-   }
-  },
-  {
-   "param": "bass",
-   "label": "BASS",
-   "group": "amp",
-   "min": 0,
-   "max": 10,
-   "default": 5,
-   "center": [ 666, 355 ],
-   "radius": 33,
-   "start_deg": 135,
-   "end_deg": 405,
-   "hit_radius": 47,
-   "pointer": { "inner": 7.26, "outer": 29.04, "width": 7, "cap": "round", "color": "#ffffff", "color_dim": "#ffffff" },
-   "value": { "x": 666, "baseline": 420, "align": "center", "atlas": "amp", "atlas_dim": "amp", "format": "knob" },
-   "dim_when": "never",
-   "dots": {
-    "radius": 4.3,
-    "color": "#07080a",
-    "color_dim": "#07080a",
-    "points": [
-     [ 634.89, 386.11 ],
-     [ 624.15, 368.6 ],
-     [ 622.54, 348.12 ],
-     [ 630.4, 329.14 ],
-     [ 646.02, 315.8 ],
-     [ 666, 311 ],
-     [ 685.98, 315.8 ],
-     [ 701.6, 329.14 ],
-     [ 709.46, 348.12 ],
-     [ 707.85, 368.6 ],
-     [ 697.11, 386.11 ]
-    ]
-   }
-  },
-  {
-   "param": "mid",
-   "label": "MID",
-   "group": "amp",
-   "min": 0,
-   "max": 10,
-   "default": 5,
-   "center": [ 792, 355 ],
-   "radius": 33,
-   "start_deg": 135,
-   "end_deg": 405,
-   "hit_radius": 47,
-   "pointer": { "inner": 7.26, "outer": 29.04, "width": 7, "cap": "round", "color": "#ffffff", "color_dim": "#ffffff" },
-   "value": { "x": 792, "baseline": 420, "align": "center", "atlas": "amp", "atlas_dim": "amp", "format": "knob" },
-   "dim_when": "never",
-   "dots": {
-    "radius": 4.3,
-    "color": "#07080a",
-    "color_dim": "#07080a",
-    "points": [
-     [ 760.89, 386.11 ],
-     [ 750.15, 368.6 ],
-     [ 748.54, 348.12 ],
-     [ 756.4, 329.14 ],
-     [ 772.02, 315.8 ],
-     [ 792, 311 ],
-     [ 811.98, 315.8 ],
-     [ 827.6, 329.14 ],
-     [ 835.46, 348.12 ],
-     [ 833.85, 368.6 ],
-     [ 823.11, 386.11 ]
-    ]
-   }
-  },
-  {
-   "param": "treble",
-   "label": "TREBLE",
-   "group": "amp",
-   "min": 0,
-   "max": 10,
-   "default": 5,
-   "center": [ 918, 355 ],
-   "radius": 33,
-   "start_deg": 135,
-   "end_deg": 405,
-   "hit_radius": 47,
-   "pointer": { "inner": 7.26, "outer": 29.04, "width": 7, "cap": "round", "color": "#ffffff", "color_dim": "#ffffff" },
-   "value": { "x": 918, "baseline": 420, "align": "center", "atlas": "amp", "atlas_dim": "amp", "format": "knob" },
-   "dim_when": "never",
-   "dots": {
-    "radius": 4.3,
-    "color": "#07080a",
-    "color_dim": "#07080a",
-    "points": [
-     [ 886.89, 386.11 ],
-     [ 876.15, 368.6 ],
-     [ 874.54, 348.12 ],
-     [ 882.4, 329.14 ],
-     [ 898.02, 315.8 ],
-     [ 918, 311 ],
-     [ 937.98, 315.8 ],
-     [ 953.6, 329.14 ],
-     [ 961.46, 348.12 ],
-     [ 959.85, 368.6 ],
-     [ 949.11, 386.11 ]
-    ]
-   }
-  }
- ],
- "presets": [
-  {
-   "index": 0,
-   "name": "CLEAN",
-   "hit": [ 258, 34, 140, 84 ],
-   "active": { "file": "preset-0.png", "x": 258, "y": 34, "w": 140, "h": 84 }
-  },
-  {
-   "index": 1,
-   "name": "CRUNCH",
-   "hit": [ 406, 34, 140, 84 ],
-   "active": { "file": "preset-1.png", "x": 406, "y": 34, "w": 140, "h": 84 }
-  },
-  {
-   "index": 2,
-   "name": "LEAD",
-   "hit": [ 554, 34, 140, 84 ],
-   "active": { "file": "preset-2.png", "x": 554, "y": 34, "w": 140, "h": 84 }
-  },
-  {
-   "index": 3,
-   "name": "HEAVY",
-   "hit": [ 702, 34, 140, 84 ],
-   "active": { "file": "preset-3.png", "x": 702, "y": 34, "w": 140, "h": 84 }
-  }
- ],
- "footswitch": {
-  "param": "od",
-  "hit": [ 58, 552, 248, 94 ]
+ "layers": {
+  "pedal_off": [
+   130,
+   446,
+   80,
+   80
+  ],
+  "cab_off": [
+   900,
+   194,
+   140,
+   88
+  ],
+  "presets": [
+   [
+    355,
+    38,
+    90,
+    30
+   ],
+   [
+    455,
+    38,
+    90,
+    30
+   ],
+   [
+    555,
+    38,
+    90,
+    30
+   ],
+   [
+    655,
+    38,
+    90,
+    30
+   ]
+  ]
  },
- "cab": {
-  "param": "cab",
-  "hit": [ 366, 455, 698, 225 ]
+ "knobs": {
+  "INPUT": {
+   "cx": 64.0,
+   "cy": 36.0,
+   "r": 17,
+   "label": {
+    "x0": 46.09,
+    "x1": 82.33,
+    "y0": 66.8,
+    "y1": 74.1
+   }
+  },
+  "GATE": {
+   "cx": 164.0,
+   "cy": 36.0,
+   "r": 17,
+   "label": {
+    "x0": 147.8,
+    "x1": 180.02,
+    "y0": 66.7,
+    "y1": 74.1
+   }
+  },
+  "OUTPUT": {
+   "cx": 1036.0,
+   "cy": 36.0,
+   "r": 17,
+   "label": {
+    "x0": 1011.03,
+    "x1": 1061.07,
+    "y0": 66.7,
+    "y1": 74.1
+   }
+  },
+  "DRIVE": {
+   "cx": 118.0,
+   "cy": 236.0,
+   "r": 31.0,
+   "label": {
+    "x0": 97.57,
+    "x1": 138.46,
+    "y0": 276.19,
+    "y1": 284.0
+   }
+  },
+  "LEVEL": {
+   "cx": 222.0,
+   "cy": 236.0,
+   "r": 31.0,
+   "label": {
+    "x0": 200.83,
+    "x1": 243.29,
+    "y0": 276.19,
+    "y1": 284.0
+   }
+  },
+  "TONE": {
+   "cx": 170.0,
+   "cy": 330.0,
+   "r": 31.0,
+   "label": {
+    "x0": 151.53,
+    "x1": 188.13,
+    "y0": 378.08,
+    "y1": 386.11
+   }
+  },
+  "GAIN": {
+   "cx": 640.0,
+   "cy": 238.0,
+   "r": 27.0,
+   "label": {
+    "x0": 623.53,
+    "x1": 656.13,
+    "y0": 281.97,
+    "y1": 290.11
+   }
+  },
+  "BASS": {
+   "cx": 740.0,
+   "cy": 238.0,
+   "r": 27.0,
+   "label": {
+    "x0": 723.12,
+    "x1": 757.3,
+    "y0": 281.96,
+    "y1": 290.1
+   }
+  },
+  "MID": {
+   "cx": 840.0,
+   "cy": 238.0,
+   "r": 27.0,
+   "label": {
+    "x0": 828.11,
+    "x1": 852.23,
+    "y0": 282.08,
+    "y1": 290.0
+   }
+  },
+  "TREBLE": {
+   "cx": 940.0,
+   "cy": 238.0,
+   "r": 27.0,
+   "label": {
+    "x0": 913.88,
+    "x1": 965.81,
+    "y0": 282.08,
+    "y1": 290.0
+   }
+  }
  },
  "meters": [
   {
-   "id": "input",
-   "block_count": 7,
-   "blocks": [
-    {
-     "rect": [ 12, 128, 20, 12 ],
-     "db": -48,
-     "color": "#4fd98f"
-    },
-    {
-     "rect": [ 12, 113, 20, 12 ],
-     "db": -36,
-     "color": "#4fd98f"
-    },
-    {
-     "rect": [ 12, 98, 20, 12 ],
-     "db": -24,
-     "color": "#4fd98f"
-    },
-    {
-     "rect": [ 12, 83, 20, 12 ],
-     "db": -18,
-     "color": "#4fd98f"
-    },
-    {
-     "rect": [ 12, 68, 20, 12 ],
-     "db": -12,
-     "color": "#ffb02e"
-    },
-    {
-     "rect": [ 12, 53, 20, 12 ],
-     "db": -6,
-     "color": "#ffb02e"
-    },
-    {
-     "rect": [ 12, 38, 20, 12 ],
-     "db": -3,
-     "color": "#ff3b52"
-    }
-   ],
-   "corner_radius": 2.5,
-   "clip": {
-    "rect": [ 12, 14, 20, 20 ],
-    "db": 0,
-    "color": "#ff2038",
-    "corner_radius": 3.5,
-    "latched": true,
-    "hit": [ 8, 10, 28, 30 ]
-   }
+   "x0": 22.0,
+   "x1": 28.0,
+   "y0": 14.0,
+   "y1": 70.0
   },
   {
-   "id": "output",
-   "block_count": 7,
-   "blocks": [
-    {
-     "rect": [ 1068, 128, 20, 12 ],
-     "db": -48,
-     "color": "#4fd98f"
-    },
-    {
-     "rect": [ 1068, 113, 20, 12 ],
-     "db": -36,
-     "color": "#4fd98f"
-    },
-    {
-     "rect": [ 1068, 98, 20, 12 ],
-     "db": -24,
-     "color": "#4fd98f"
-    },
-    {
-     "rect": [ 1068, 83, 20, 12 ],
-     "db": -18,
-     "color": "#4fd98f"
-    },
-    {
-     "rect": [ 1068, 68, 20, 12 ],
-     "db": -12,
-     "color": "#ffb02e"
-    },
-    {
-     "rect": [ 1068, 53, 20, 12 ],
-     "db": -6,
-     "color": "#ffb02e"
-    },
-    {
-     "rect": [ 1068, 38, 20, 12 ],
-     "db": -3,
-     "color": "#ff3b52"
-    }
-   ],
-   "corner_radius": 2.5,
-   "clip": {
-    "rect": [ 1068, 14, 20, 20 ],
-    "db": 0,
-    "color": "#ff2038",
-    "corner_radius": 3.5,
-    "latched": true,
-    "hit": [ 1064, 10, 28, 30 ]
-   }
+   "x0": 1072.0,
+   "x1": 1078.0,
+   "y0": 14.0,
+   "y1": 70.0
   }
  ],
- "images": {
-  "bg": "bg.png",
-  "pedal_off": { "file": "pedal-off.png", "x": 2, "y": 151, "w": 348, "h": 529 },
-  "cab_off": { "file": "cab-off.png", "x": 366, "y": 455, "w": 698, "h": 225 }
+ "footswitch": {
+  "cx": 170.0,
+  "cy": 534.0,
+  "r": 26.1
  },
- "atlases": {
-  "header": {
-   "file": "atlas-header.png",
-   "size": 24,
-   "weight": 700,
-   "color": "#f6f8fa",
-   "height": 34,
-   "baseline": 24,
-   "glyphs": {
-    "0": { "x": 0, "w": 24, "advance": 16, "left": 4 },
-    "1": { "x": 24, "w": 24, "advance": 16, "left": 4 },
-    "2": { "x": 48, "w": 24, "advance": 16, "left": 4 },
-    "3": { "x": 72, "w": 24, "advance": 16, "left": 4 },
-    "4": { "x": 96, "w": 24, "advance": 16, "left": 4 },
-    "5": { "x": 120, "w": 24, "advance": 16, "left": 4 },
-    "6": { "x": 144, "w": 24, "advance": 16, "left": 4 },
-    "7": { "x": 168, "w": 24, "advance": 16, "left": 4 },
-    "8": { "x": 192, "w": 24, "advance": 16, "left": 4 },
-    "9": { "x": 216, "w": 24, "advance": 16, "left": 4 },
-    ".": { "x": 240, "w": 15, "advance": 7, "left": 4 },
-    "-": { "x": 255, "w": 20, "advance": 12, "left": 4 },
-    "+": { "x": 275, "w": 21, "advance": 13, "left": 4 },
-    " ": { "x": 296, "w": 13, "advance": 5, "left": 4 },
-    "d": { "x": 309, "w": 23, "advance": 15, "left": 4 },
-    "B": { "x": 332, "w": 24, "advance": 16, "left": 4 },
-    "O": { "x": 356, "w": 27, "advance": 19, "left": 4 },
-    "F": { "x": 383, "w": 22, "advance": 14, "left": 4 },
-    "N": { "x": 405, "w": 25, "advance": 17, "left": 4 }
-   }
-  },
-  "header_dim": {
-   "file": "atlas-header-dim.png",
-   "size": 24,
-   "weight": 700,
-   "color": "#8c95a3",
-   "height": 34,
-   "baseline": 24,
-   "glyphs": {
-    "0": { "x": 0, "w": 24, "advance": 16, "left": 4 },
-    "1": { "x": 24, "w": 24, "advance": 16, "left": 4 },
-    "2": { "x": 48, "w": 24, "advance": 16, "left": 4 },
-    "3": { "x": 72, "w": 24, "advance": 16, "left": 4 },
-    "4": { "x": 96, "w": 24, "advance": 16, "left": 4 },
-    "5": { "x": 120, "w": 24, "advance": 16, "left": 4 },
-    "6": { "x": 144, "w": 24, "advance": 16, "left": 4 },
-    "7": { "x": 168, "w": 24, "advance": 16, "left": 4 },
-    "8": { "x": 192, "w": 24, "advance": 16, "left": 4 },
-    "9": { "x": 216, "w": 24, "advance": 16, "left": 4 },
-    ".": { "x": 240, "w": 15, "advance": 7, "left": 4 },
-    "-": { "x": 255, "w": 20, "advance": 12, "left": 4 },
-    "+": { "x": 275, "w": 21, "advance": 13, "left": 4 },
-    " ": { "x": 296, "w": 13, "advance": 5, "left": 4 },
-    "d": { "x": 309, "w": 23, "advance": 15, "left": 4 },
-    "B": { "x": 332, "w": 24, "advance": 16, "left": 4 },
-    "O": { "x": 356, "w": 27, "advance": 19, "left": 4 },
-    "F": { "x": 383, "w": 22, "advance": 14, "left": 4 },
-    "N": { "x": 405, "w": 25, "advance": 17, "left": 4 }
-   }
-  },
-  "amp": {
-   "file": "atlas-amp.png",
-   "size": 28,
-   "weight": 700,
-   "color": "#0e1013",
-   "height": 38,
-   "baseline": 27,
-   "glyphs": {
-    "0": { "x": 0, "w": 27, "advance": 19, "left": 4 },
-    "1": { "x": 27, "w": 27, "advance": 19, "left": 4 },
-    "2": { "x": 54, "w": 27, "advance": 19, "left": 4 },
-    "3": { "x": 81, "w": 27, "advance": 19, "left": 4 },
-    "4": { "x": 108, "w": 27, "advance": 19, "left": 4 },
-    "5": { "x": 135, "w": 27, "advance": 19, "left": 4 },
-    "6": { "x": 162, "w": 27, "advance": 19, "left": 4 },
-    "7": { "x": 189, "w": 27, "advance": 19, "left": 4 },
-    "8": { "x": 216, "w": 27, "advance": 19, "left": 4 },
-    "9": { "x": 243, "w": 27, "advance": 19, "left": 4 },
-    ".": { "x": 270, "w": 16, "advance": 8, "left": 4 },
-    "-": { "x": 286, "w": 22, "advance": 14, "left": 4 },
-    "+": { "x": 308, "w": 23, "advance": 15, "left": 4 },
-    " ": { "x": 331, "w": 13, "advance": 5, "left": 4 },
-    "d": { "x": 344, "w": 26, "advance": 18, "left": 4 },
-    "B": { "x": 370, "w": 26, "advance": 18, "left": 4 },
-    "O": { "x": 396, "w": 30, "advance": 22, "left": 4 },
-    "F": { "x": 426, "w": 25, "advance": 17, "left": 4 },
-    "N": { "x": 451, "w": 28, "advance": 20, "left": 4 }
-   }
-  },
-  "pedal": {
-   "file": "atlas-pedal.png",
-   "size": 26,
-   "weight": 700,
-   "color": "#ffffff",
-   "height": 37,
-   "baseline": 26,
-   "glyphs": {
-    "0": { "x": 0, "w": 26, "advance": 18, "left": 4 },
-    "1": { "x": 26, "w": 26, "advance": 18, "left": 4 },
-    "2": { "x": 52, "w": 26, "advance": 18, "left": 4 },
-    "3": { "x": 78, "w": 26, "advance": 18, "left": 4 },
-    "4": { "x": 104, "w": 26, "advance": 18, "left": 4 },
-    "5": { "x": 130, "w": 26, "advance": 18, "left": 4 },
-    "6": { "x": 156, "w": 26, "advance": 18, "left": 4 },
-    "7": { "x": 182, "w": 26, "advance": 18, "left": 4 },
-    "8": { "x": 208, "w": 26, "advance": 18, "left": 4 },
-    "9": { "x": 234, "w": 26, "advance": 18, "left": 4 },
-    ".": { "x": 260, "w": 15, "advance": 7, "left": 4 },
-    "-": { "x": 275, "w": 21, "advance": 13, "left": 4 },
-    "+": { "x": 296, "w": 22, "advance": 14, "left": 4 },
-    " ": { "x": 318, "w": 13, "advance": 5, "left": 4 },
-    "d": { "x": 331, "w": 24, "advance": 16, "left": 4 },
-    "B": { "x": 355, "w": 25, "advance": 17, "left": 4 },
-    "O": { "x": 380, "w": 29, "advance": 21, "left": 4 },
-    "F": { "x": 409, "w": 23, "advance": 15, "left": 4 },
-    "N": { "x": 432, "w": 27, "advance": 19, "left": 4 }
-   }
-  },
-  "pedal_dim": {
-   "file": "atlas-pedal-dim.png",
-   "size": 26,
-   "weight": 700,
-   "color": "#c4c0bd",
-   "height": 37,
-   "baseline": 26,
-   "glyphs": {
-    "0": { "x": 0, "w": 26, "advance": 18, "left": 4 },
-    "1": { "x": 26, "w": 26, "advance": 18, "left": 4 },
-    "2": { "x": 52, "w": 26, "advance": 18, "left": 4 },
-    "3": { "x": 78, "w": 26, "advance": 18, "left": 4 },
-    "4": { "x": 104, "w": 26, "advance": 18, "left": 4 },
-    "5": { "x": 130, "w": 26, "advance": 18, "left": 4 },
-    "6": { "x": 156, "w": 26, "advance": 18, "left": 4 },
-    "7": { "x": 182, "w": 26, "advance": 18, "left": 4 },
-    "8": { "x": 208, "w": 26, "advance": 18, "left": 4 },
-    "9": { "x": 234, "w": 26, "advance": 18, "left": 4 },
-    ".": { "x": 260, "w": 15, "advance": 7, "left": 4 },
-    "-": { "x": 275, "w": 21, "advance": 13, "left": 4 },
-    "+": { "x": 296, "w": 22, "advance": 14, "left": 4 },
-    " ": { "x": 318, "w": 13, "advance": 5, "left": 4 },
-    "d": { "x": 331, "w": 24, "advance": 16, "left": 4 },
-    "B": { "x": 355, "w": 25, "advance": 17, "left": 4 },
-    "O": { "x": 380, "w": 29, "advance": 21, "left": 4 },
-    "F": { "x": 409, "w": 23, "advance": 15, "left": 4 },
-    "N": { "x": 432, "w": 27, "advance": 19, "left": 4 }
-   }
-  }
+ "toggle": {
+  "cx": 1000.0,
+  "cy": 238.0,
+  "r": 15
+ },
+ "glyphs": {
+  "chars": "0123456789.-+ dBOFN",
+  "height": 18,
+  "baseline": 13,
+  "cells": [
+   [
+    2,
+    7.82
+   ],
+   [
+    14,
+    7.82
+   ],
+   [
+    26,
+    7.82
+   ],
+   [
+    38,
+    7.82
+   ],
+   [
+    50,
+    7.82
+   ],
+   [
+    62,
+    7.82
+   ],
+   [
+    74,
+    7.82
+   ],
+   [
+    86,
+    7.82
+   ],
+   [
+    98,
+    7.82
+   ],
+   [
+    110,
+    7.82
+   ],
+   [
+    122,
+    3.36
+   ],
+   [
+    130,
+    5.92
+   ],
+   [
+    140,
+    6.36
+   ],
+   [
+    151,
+    2.61
+   ],
+   [
+    158,
+    7.19
+   ],
+   [
+    170,
+    7.49
+   ],
+   [
+    182,
+    9.13
+   ],
+   [
+    196,
+    7.02
+   ],
+   [
+    208,
+    8.49
+   ]
+  ]
+ },
+ "colors": {
+  "orange": "#ff8a2a",
+  "label": "#9aa0a7"
  }
 }

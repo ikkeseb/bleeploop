@@ -2,14 +2,15 @@
 //! (the parent module) feeds it frames and pointer input and uploads the regions it reports.
 //!
 //! The canvas is the baked layers the state asks for (`base`), with each control drawn over its own
-//! rect of them: a change restores that rect from `base` and draws the control again.
+//! rect of them: a change restores that rect from `base` and draws the control again. A knob held
+//! in a drag shows its value in a pill over its label.
 
 mod art;
 mod presets;
 #[cfg(test)]
 mod tests;
 
-use self::art::{BLOCK_DB, KNOBS};
+use self::art::{bar_height, KNOBS, METER_FLOOR_DB};
 use crate::params::{CAB, OD, PARAMS, PARAM_COUNT};
 
 pub const WIDTH: u16 = 1100;
@@ -55,8 +56,6 @@ const DOUBLE_CLICK_MS: u32 = 400;
 const CLICK_SLOP: u16 = 4;
 /// How far a meter falls per frame (about 30 dB a second); it rises at once.
 const METER_FALL_DB: f32 = 1.0;
-/// Where a silent meter rests, below its lowest block.
-const METER_FLOOR_DB: f32 = -60.0;
 
 /// The baked layers in use.
 #[derive(Clone, Copy, PartialEq)]
@@ -86,13 +85,9 @@ impl Meter {
         self.clipped |= peak >= 1.0;
     }
 
-    /// What shows: the lit blocks and the clip block.
-    fn shows(self) -> (usize, bool) {
-        let lit = BLOCK_DB
-            .iter()
-            .filter(|&&db| self.level_db >= db - 0.01)
-            .count();
-        (lit, self.clipped)
+    /// What shows: the bar's height in pixels and the clip latch.
+    fn shows(self) -> (u16, bool) {
+        (bar_height(self.level_db), self.clipped)
     }
 }
 
@@ -125,7 +120,7 @@ enum Target {
     /// A switch, by parameter index.
     Switch(usize),
     Preset(usize),
-    /// A meter's clip block.
+    /// A meter's clip latch.
     Clip(usize),
 }
 
@@ -136,9 +131,9 @@ pub struct View {
     dirty: Vec<Rect>,
     /// What the canvas shows; `layers` is `None` before the first frame.
     layers: Option<Layers>,
-    /// Per knob of `KNOBS`: the value's bits and whether it is dimmed.
-    knobs: [Option<(u64, bool)>; KNOBS.len()],
-    shown: [Option<(usize, bool)>; 2],
+    /// Per knob of `KNOBS`: the value's bits, whether it is dimmed and whether its pill shows.
+    knobs: [Option<(u64, bool, bool)>; KNOBS.len()],
+    shown: [Option<(u16, bool)>; 2],
     meters: [Meter; 2],
     drag: Option<Drag>,
     click: Option<Click>,
@@ -179,7 +174,8 @@ impl View {
             let param = &PARAMS[knob.param];
             let value = values[knob.param];
             let dim = knob.dimmed(value, od);
-            let key = Some((value.to_bits(), dim));
+            let held = self.drag.is_some_and(|drag| drag.index == knob.param);
+            let key = Some((value.to_bits(), dim, held));
             if self.knobs[i] == key {
                 continue;
             }
@@ -191,9 +187,9 @@ impl View {
                 &mut self.canvas,
                 knob,
                 value.clamp(param.min, param.max),
-                share(value),
-                share(0.0),
+                (share(value), share(0.0)),
                 dim,
+                held,
             );
             self.report(rect);
         }
@@ -427,8 +423,10 @@ fn target_at(x: i16, y: i16) -> Option<Target> {
     if let Some(meter) = art::CLIP_HIT.iter().position(inside) {
         return Some(Target::Clip(meter));
     }
-    if inside(&art::FOOTSWITCH_HIT) {
+    if art::FOOTSWITCH.hit(x, y, art::FOOTSWITCH_GROW) {
         return Some(Target::Switch(OD));
     }
-    inside(&art::CAB_HIT).then_some(Target::Switch(CAB))
+    art::TOGGLE
+        .hit(x, y, art::TOGGLE_GROW)
+        .then_some(Target::Switch(CAB))
 }

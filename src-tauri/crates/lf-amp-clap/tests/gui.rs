@@ -41,16 +41,16 @@ const SIZE: (u16, u16) = (1100, 680);
 /// Where the host window sits on the screen, so the pointer can leave it on every side.
 const ORIGIN: (i16, i16) = (200, 100);
 // The middles of the controls used here.
-const GAIN_KNOB: (i16, i16) = (540, 355);
-const BASS_KNOB: (i16, i16) = (666, 355);
-const DRIVE_KNOB: (i16, i16) = (116, 264);
-const FOOTSWITCH: (i16, i16) = (176, 598);
-const LEAD_PRESET: (i16, i16) = (624, 76);
+const GAIN_KNOB: (i16, i16) = (640, 238);
+const BASS_KNOB: (i16, i16) = (740, 238);
+const DRIVE_KNOB: (i16, i16) = (118, 236);
+const FOOTSWITCH: (i16, i16) = (170, 534);
+const LEAD_PRESET: (i16, i16) = (600, 53);
 /// The pointer travel that crosses a knob's whole range.
 const FULL_TRAVEL: f64 = 200.0;
 /// The input meter's columns, and its rows.
-const METER: std::ops::Range<usize> = 12..32;
-const METER_ROWS: std::ops::Range<usize> = 14..140;
+const METER: std::ops::Range<usize> = 22..28;
+const METER_ROWS: std::ops::Range<usize> = 14..70;
 
 const GAIN: u32 = 1;
 const BASS: u32 = 2;
