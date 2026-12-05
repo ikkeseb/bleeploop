@@ -36,7 +36,7 @@ for (const name of all) {
   const source = readFileSync(join(probesDir, `${name}.mjs`), 'utf8');
   const reason = source.match(/@no-ci\s+(.+)/)?.[1];
   if (reason) noCi.set(name, reason.replace(/\s*\*\/\s*$/, '').trim());
-  if (/@alone\b/.test(source)) aloneNames.add(name);
+  if (/^\s*\*\s*@alone\s/m.test(source)) aloneNames.add(name);
 }
 
 const args = process.argv.slice(2);
@@ -127,6 +127,7 @@ const sideBySide = Math.min(jobs, selected.length) > 1;
 // side by side, it runs first, alone, and the rest after it, side by side.
 const alone = sideBySide ? selected.filter((n) => aloneNames.has(n)) : [];
 const pass = selected.filter((n) => !alone.includes(n));
+const passSideBySide = Math.min(jobs, pass.length) > 1;
 const stream = selected.length === 1;
 mkdirSync(logDir, { recursive: true });
 
@@ -162,7 +163,7 @@ try {
   // both; the summary names every probe that passed only alone.
   // The first run's log is kept above the second's, and on CI a probe that passed only alone is a warning
   // on the run's page.
-  if (sideBySide) {
+  if (passSideBySide) {
     for (const [i, row] of rows.entries()) {
       if (row.ok || i < firstSideBySide) continue;
       const again = await run(row.name);

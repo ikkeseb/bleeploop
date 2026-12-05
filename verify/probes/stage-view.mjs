@@ -1944,10 +1944,10 @@ await probe(async ({ browser, open }) => {
     });
   }
 
-  // Open thread: the heap bar leans on the groups before these. Run without them (`--case=budget-*` here,
-  // 2026-12-05, 3 of 3 runs), orbit, strata and ember read 34 to 57 bytes a frame, `phaseValue` and
+  // Open thread: the heap bar leans on the groups before these. Run without them (`--case=budget-orbit,budget-strata,…`
+  // here, 2026-12-05, 3 of 3 runs), orbit, strata and ember read 34 to 57 bytes a frame, `phaseValue` and
   // `levelValue` (engine-store.ts) boxing apart where the whole run has them inlined (10 to 26 bytes a
-  // frame); ten warm-up bursts fixed strata only. So `--case=budget-<look>` alone is no verdict, and the
+  // frame); ten warm-up bursts fixed strata only. So a `--case=` of budget groups alone is no verdict, and the
   // runner runs this probe whole (`@alone`). Next check: does the looper's own rAF loop, run a few seconds
   // before the hand warm-up, give the whole run's numbers?
   for (const v of VIEWS) {
