@@ -24,4 +24,12 @@ Fonts, once (variable font pinned to weights, then advances for letter-by-letter
     uv run --with fonttools python -m fontTools.varLib.instancer $F wght=600 -o out/InstrumentSans-SemiBold.ttf
     uv run --with fonttools python fontmetrics.py out
 
+The pedal's name in another font (a draft for a font round; the default is Instrument Sans Medium, tracked):
+`--name-font <ttf> [--name-text overbite] [--name-width 168] [--name-base 456] [--name-track 1.0]` sets one
+kerned text object scaled to the width in px, centred on the pedal, baseline at `--name-base`. The
+candidates of the font round are OFL instances pinned with the instancer above: Bricolage Grotesque
+(`opsz=96 wdth=90 wght=780`, lowercase, width 168, base 456), Archivo (`wdth=125 wght=800`, caps, width
+168, base 450, track 1.04) and Instrument Serif Italic (`Overbite`, width 162, base 458), all from
+github.com/google/fonts `ofl/`.
+
 Light levels are `--keyw --fillw --rimw --pkeyw --worlds --wallk` overrides.

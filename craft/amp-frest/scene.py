@@ -315,6 +315,22 @@ class Type:
             pen += a + tr
         return objs
 
+    def fitted(self, s, font_path, cx, ybase, width, mat, z=0.0, track=1.0):
+        """One kerned text object in any font, scaled to `width` px, centred on cx, baseline at ybase."""
+        c = bpy.data.curves.new("name_" + s, "FONT")
+        c.body = s
+        c.font = bpy.data.fonts.load(font_path)
+        c.size = 1.0
+        c.space_character = track
+        c.align_x = "CENTER"
+        ob = bpy.data.objects.new("name_" + s, c)
+        bpy.context.scene.collection.objects.link(ob)
+        bpy.context.view_layer.update()
+        c.size = S(width) / ob.dimensions.x
+        ob.location = (S(cx), S(-ybase), S(z))
+        ob.data.materials.append(mat)
+        return [ob]
+
     def word(self, s, x, ybase, mat, weight="Medium", px=22.0, z=0.0, align="left"):
         """Untracked: one text object (keeps kerning)."""
         m = self.m[weight]
@@ -556,7 +572,11 @@ def build(od, cab, preset, samples, path):
         knob("P" + nm, x, y, 31, 20, pedal_front)
         lb = ty.text(nm, x, 284 if nm != "TONE" else 386, ink_dark, "SemiBold", px=11, track=0.2, z=pedal_front + 0.35)
         reg["label_" + nm] = ("textrect", lb)
-    ov = ty.text("OVERBITE", 170, 452, ink_name, "Medium", cap=26, track=0.05, z=pedal_front + 0.35)
+    if NAME["font"]:
+        ov = ty.fitted(NAME["text"], NAME["font"], 170, NAME["base"], NAME["width"], ink_name,
+                       z=pedal_front + 0.35, track=NAME["track"])
+    else:
+        ov = ty.text("OVERBITE", 170, 452, ink_name, "Medium", cap=26, track=0.05, z=pedal_front + 0.35)
     reg["name_OVERBITE"] = ("textrect", ov)
     # loop light ring on the pedal
     # crisp ring: emission only on the annulus, dark recessed well inside, thin polished bezel round it
@@ -856,6 +876,9 @@ def layout(sc, cam, reg):
     return out
 
 
+NAME = {"font": None, "text": "OVERBITE", "width": 190.0, "base": 452.0, "track": 1.0}
+
+
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     os.makedirs(OUT, exist_ok=True)
@@ -865,6 +888,10 @@ def main():
     for nm in ("KEYW", "FILLW", "RIMW", "WORLDS", "WALLK", "PKEYW"):
         if "--" + nm.lower() in argv:
             globals()[nm] = float(argv[argv.index("--" + nm.lower()) + 1])
+    # the pedal's name in another font: --name-font <ttf> [--name-text S] [--name-width px] [--name-base px] [--name-track f]
+    for k, conv in (("font", str), ("text", str), ("width", float), ("base", float), ("track", float)):
+        if "--name-" + k in argv:
+            NAME[k] = conv(argv[argv.index("--name-" + k) + 1])
     if "--bake" in argv:
         bake(samples)
         return
