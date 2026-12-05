@@ -1,4 +1,5 @@
-//! A mono guitar preamp, tone stack, power stage and closed-back 4×12. Gain blends in an
+//! A mono guitar preamp, tone stack, power stage and closed-back 4×12, behind an input trim, a noise
+//! gate and an overdrive pedal ([`super::drive`]), in that order. Gain blends in an
 //! 88 Hz input cut and a broad 850 Hz lift. The clean end retains the low strings. The 45 dB
 //! drive range is shared by two biased soft saturators, with capacitive coupling and a voicing
 //! low-pass between them. A three-band active EQ feeds a lightly driven power stage.
@@ -8,7 +9,14 @@
 //! The cabinet stays warm through the bypass fade. Static drive compensation follows the two
 //! stages' compression at a reference DI level, preserving the player's dynamics. Filter tuning
 //! and control glide times use a minimum host sample rate of 16 kHz.
+//!
+//! With the pedal on, the raw signal is resampled beside the voiced one: the pedal and then the input
+//! voicing run at 8×, and the result crossfades into the first stage's input. With the trim, gate and
+//! pedal at their defaults the output is, bit for bit, that of the amp without them.
 
+use super::drive::{
+    gate_threshold, pedal_highpass, pedal_level, pedal_tone, Drive, Gate, GateTiming, Pedal,
+};
 use std::f64::consts::{PI, TAU};
 
 const OS: usize = 8;
@@ -31,6 +39,18 @@ pub struct AmpParams {
     pub level_db: f32,
     /// Enable the closed-back 4×12 cabinet.
     pub cab: bool,
+    /// Switch the overdrive pedal in.
+    pub drive_on: bool,
+    /// Pedal drive, 0 (a clean boost) to 10.
+    pub drive: f32,
+    /// Pedal tone, 0 (dark) to 10.
+    pub tone: f32,
+    /// Pedal volume, 0 (silent) to 10, unity at 5.
+    pub od_level: f32,
+    /// Noise gate threshold, 0 (off) to 10.
+    pub gate: f32,
+    /// Input trim ahead of everything, in dB, −12 to +24.
+    pub input_db: f32,
 }
 
 impl Default for AmpParams {
@@ -42,12 +62,18 @@ impl Default for AmpParams {
             treble: 5.0,
             level_db: 0.0,
             cab: true,
+            drive_on: false,
+            drive: 5.0,
+            tone: 5.0,
+            od_level: 5.0,
+            gate: 0.0,
+            input_db: 0.0,
         }
     }
 }
 
 #[inline]
-fn flush(x: f64) -> f64 {
+pub(super) fn flush(x: f64) -> f64 {
     if x.abs() < 1e-25 {
         0.0
     } else {
@@ -58,11 +84,11 @@ fn flush(x: f64) -> f64 {
 // TPT integrators. The tone shelves mix the low or high output with dry, moving the pole
 // with gain to keep the shelf midpoint at its panel frequency for both boost and cut.
 #[derive(Default)]
-struct Pole(f64);
+pub(super) struct Pole(f64);
 
 impl Pole {
     #[inline]
-    fn low(&mut self, x: f64, coef: f64) -> f64 {
+    pub(super) fn low(&mut self, x: f64, coef: f64) -> f64 {
         let step = (x - self.0) * coef;
         let y = self.0 + step;
         self.0 = flush(y + step);
@@ -70,7 +96,7 @@ impl Pole {
     }
 }
 
-fn pole(g: f64) -> f64 {
+pub(super) fn pole(g: f64) -> f64 {
     g / (1.0 + g)
 }
 
@@ -146,6 +172,11 @@ struct Controls {
     treble_pole: f64,
     trim: f64,
     cab: f64,
+    input: f64,
+    pedal: f64,
+    drive: Drive,
+    tone: f64,
+    level: f64,
 }
 
 impl Controls {
@@ -163,6 +194,11 @@ impl Controls {
             treble_pole: pole((PI * 3000.0 / high_rate).tan() * treble.sqrt()),
             trim: 10f64.powf(f64::from(p.level_db) / 20.0),
             cab: u8::from(p.cab) as f64,
+            input: 10f64.powf(f64::from(p.input_db) / 20.0),
+            pedal: u8::from(p.drive_on) as f64,
+            drive: Drive::new(f64::from(p.drive) / 10.0),
+            tone: pedal_tone(p.tone, high_rate),
+            level: pedal_level(p.od_level),
         }
     }
 
@@ -185,10 +221,22 @@ impl Controls {
         glide(&mut self.treble_pole, target.treble_pole);
         glide(&mut self.trim, target.trim);
         glide(&mut self.cab, target.cab);
+        glide(&mut self.input, target.input);
+        glide(&mut self.pedal, target.pedal);
+        if self.drive.knob != target.drive.knob {
+            let knob = self.drive.knob + k * (target.drive.knob - self.drive.knob);
+            self.drive = if (knob - target.drive.knob).abs() < 1e-12 {
+                target.drive
+            } else {
+                Drive::new(knob)
+            };
+        }
+        glide(&mut self.tone, target.tone);
+        glide(&mut self.level, target.level);
     }
 }
 
-fn saturate(x: f64) -> f64 {
+pub(super) fn saturate(x: f64) -> f64 {
     x / (1.0 + x * x).sqrt()
 }
 
@@ -197,11 +245,46 @@ fn triode(x: f64, bias: f64) -> f64 {
     saturate(x + bias) - saturate(bias)
 }
 
+// The amp's input voicing, at the host rate for the guitar and at 8× for the pedal's output.
+#[derive(Clone, Copy)]
+struct Voice {
+    clean_hp: f64,
+    tight_hp: f64,
+    hump: Tuning,
+}
+
+impl Voice {
+    fn new(rate: f64) -> Self {
+        Self {
+            clean_hp: pole((PI * 12.0 / rate).tan()),
+            tight_hp: pole((PI * 88.0 / rate).tan()),
+            hump: Tuning::new(rate, 850.0, 0.73),
+        }
+    }
+}
+
 #[derive(Default)]
-struct Memory {
+struct Voicing {
     input: Pole,
     tight: Pole,
     hump: Resonator,
+}
+
+impl Voicing {
+    #[inline]
+    fn tick(&mut self, x: f64, v: Voice, amount: f64) -> f64 {
+        let clean = x - self.input.low(x, v.clean_hp);
+        let tight = clean - self.tight.low(clean, v.tight_hp);
+        let hump = self.hump.bands(tight, v.hump).0;
+        flush(clean + amount * (tight - clean + 0.55 * hump))
+    }
+}
+
+#[derive(Default)]
+struct Memory {
+    voicing: Voicing,
+    pedal: Pedal,
+    boosted: Voicing,
     coupling: Pole,
     rolloff: Pole,
     dc: Pole,
@@ -212,6 +295,18 @@ struct Memory {
     output_dc: Pole,
 }
 
+// The eight phases of one host frame, from the last `TAPS` frames (1/8 of full scale).
+#[inline]
+fn upsample(history: &[f32], kernel: &[[f32; OS]; TAPS]) -> [f32; OS] {
+    let mut phases = [0.0; OS];
+    for (&sample, row) in history.iter().zip(kernel.iter().rev()) {
+        for (phase, &h) in phases.iter_mut().zip(row) {
+            *phase += sample * h;
+        }
+    }
+    phases
+}
+
 /// A mono amp. Each instance owns its filter memories and fixed-size resampling workspace.
 pub struct Amp {
     rate: f64,
@@ -219,17 +314,22 @@ pub struct Amp {
     control: Controls,
     target: Controls,
     glide: f64,
-    clean_hp: f64,
-    tight_hp: f64,
+    voice: Voice,
+    high_voice: Voice,
+    pedal_hp: f64,
+    threshold: Option<f64>,
+    gate_timing: GateTiming,
+    gate: Gate,
     coupling_hp: f64,
     dc_hp: f64,
     output_hp: f64,
-    hump: Tuning,
     mid: Tuning,
     cabinet: [Tuning; 6],
     mem: Memory,
     kernel: [[f32; OS]; TAPS],
     input: [f32; HISTORY + BLOCK],
+    // The pedal's input: the trimmed, gated signal, kept whether or not the pedal is on.
+    raw: [f32; HISTORY + BLOCK],
     shaped: [[f32; OS]; HISTORY + BLOCK],
 }
 
@@ -255,12 +355,15 @@ impl Amp {
             control: target,
             target,
             glide: 1.0 - (-1.0 / (0.005 * rate)).exp(),
-            clean_hp: pole((PI * 12.0 / rate).tan()),
-            tight_hp: pole((PI * 88.0 / rate).tan()),
+            voice: Voice::new(rate),
+            high_voice: Voice::new(high_rate),
+            pedal_hp: pedal_highpass(high_rate),
+            threshold: gate_threshold(params.gate),
+            gate_timing: GateTiming::new(rate),
+            gate: Gate::new(gate_threshold(params.gate)),
             coupling_hp: pole((PI * 12.0 / high_rate).tan()),
             dc_hp: pole((PI * 6.0 / high_rate).tan()),
             output_hp: pole((PI * 5.0 / rate).tan()),
-            hump: tune(850.0, 0.73),
             mid: Tuning::new(high_rate, 650.0, 0.84),
             cabinet: [
                 tune(75.0, 0.85),
@@ -273,6 +376,7 @@ impl Amp {
             mem: Memory::default(),
             kernel,
             input: [0.0; HISTORY + BLOCK],
+            raw: [0.0; HISTORY + BLOCK],
             shaped: [[0.0; OS]; HISTORY + BLOCK],
         }
     }
@@ -293,9 +397,16 @@ impl Amp {
             treble: knob(p.treble, old.treble, 0.0, 10.0),
             level_db: knob(p.level_db, old.level_db, -24.0, 12.0),
             cab: p.cab,
+            drive_on: p.drive_on,
+            drive: knob(p.drive, old.drive, 0.0, 10.0),
+            tone: knob(p.tone, old.tone, 0.0, 10.0),
+            od_level: knob(p.od_level, old.od_level, 0.0, 10.0),
+            gate: knob(p.gate, old.gate, 0.0, 10.0),
+            input_db: knob(p.input_db, old.input_db, -12.0, 24.0),
         };
         if params != old {
             self.target = Controls::new(params, self.rate);
+            self.threshold = gate_threshold(params.gate);
             self.params = params;
         }
     }
@@ -304,7 +415,9 @@ impl Amp {
     pub fn reset(&mut self) {
         self.control = self.target;
         self.mem = Memory::default();
+        self.gate = Gate::new(self.threshold);
         self.input.fill(0.0);
+        self.raw.fill(0.0);
         self.shaped.fill([0.0; OS]);
     }
 
@@ -338,20 +451,30 @@ impl Amp {
                 self.control.glide(&self.target, self.glide, self.rate);
                 let c = self.control;
                 let m = &mut self.mem;
-                let clean = x - m.input.low(x, self.clean_hp);
-                let tight = clean - m.tight.low(clean, self.tight_hp);
-                let hump = m.hump.bands(tight, self.hump).0;
-                self.input[HISTORY + i] =
-                    flush(clean + c.gain.tight * (tight - clean + 0.55 * hump)) as f32;
+                let x = x * c.input;
+                let x = flush(x * self.gate.gain(x, self.threshold, &self.gate_timing));
+                self.raw[HISTORY + i] = x as f32;
+                self.input[HISTORY + i] = m.voicing.tick(x, self.voice, c.gain.tight) as f32;
 
-                let mut phases = [0.0; OS];
-                for (&sample, row) in self.input[i..i + TAPS].iter().zip(self.kernel.iter().rev()) {
-                    for (phase, &h) in phases.iter_mut().zip(row) {
-                        *phase += sample * h;
+                let mut phases = upsample(&self.input[i..i + TAPS], &self.kernel);
+                // A bypassed pedal costs nothing and starts from silence when it is next switched in.
+                let pedal = c.pedal > 0.0;
+                let raw = if pedal {
+                    upsample(&self.raw[i..i + TAPS], &self.kernel)
+                } else {
+                    m.pedal = Pedal::default();
+                    m.boosted = Voicing::default();
+                    [0.0; OS]
+                };
+                for (phase, raw) in phases.iter_mut().zip(raw) {
+                    let mut x = f64::from(*phase) * OS as f64;
+                    if pedal {
+                        let raw = f64::from(raw) * OS as f64;
+                        let od = m.pedal.tick(raw, c.drive, self.pedal_hp, c.tone) * c.level;
+                        let od = m.boosted.tick(od, self.high_voice, c.gain.tight);
+                        x += c.pedal * (od - x);
                     }
-                }
-                for phase in &mut phases {
-                    let x = triode(f64::from(*phase) * OS as f64 * c.gain.drive, 0.11);
+                    let x = triode(x * c.gain.drive, 0.11);
                     let ac = x - m.coupling.low(x, self.coupling_hp);
                     let x = triode(m.rolloff.low(ac, c.gain.cut) * c.gain.drive, -0.065);
                     let x = x - m.dc.low(x, self.dc_hp);
@@ -381,6 +504,7 @@ impl Amp {
                 r[i] = l[i];
             }
             self.input.copy_within(l.len()..l.len() + HISTORY, 0);
+            self.raw.copy_within(l.len()..l.len() + HISTORY, 0);
             self.shaped.copy_within(l.len()..l.len() + HISTORY, 0);
         }
     }

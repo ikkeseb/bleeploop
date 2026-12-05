@@ -12,5 +12,16 @@ crate-type = ["cdylib", "rlib"]
 clap-sys = "=0.5.0"
 lf-engine = { path = "../lf-engine" }
 
+# The editor (`src/gui/`), X11 embedded only.
+[target.'cfg(target_os = "linux")'.dependencies]
+rtrb = "0.3.4"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }
+x11rb = { version = "0.14", default-features = false }
+
 [dev-dependencies]
 assert_no_alloc = { version = "1.1", features = ["warn_debug"] }
+
+# `tests/gui.rs`: a fake host's `poll()`, and a pointer driven on a private Xvfb.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
+x11rb = { version = "0.14", default-features = false, features = ["xtest"] }

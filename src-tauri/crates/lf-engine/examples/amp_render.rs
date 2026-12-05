@@ -1,5 +1,7 @@
-//! Bounce a deterministic electric-guitar DI and three latency-aligned amp settings for listening.
-//! All takes are intentionally RMS level-matched for tone comparison.
+//! Bounce a deterministic electric-guitar DI and five latency-aligned amp settings for listening:
+//! clean, crunch and lead, then crunch and lead with the overdrive pedal on.
+//! All takes are intentionally RMS level-matched for tone comparison; each amp take's line also
+//! gives its level before the match.
 //! From src-tauri: cargo run --release -p lf-engine --example amp_render -- target/amp-render
 
 use lf_engine::dsp::amp::{Amp, AmpParams};
@@ -213,11 +215,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         *x *= scale as f32;
     }
     let mut tracks = vec![("dry", None, dry)];
-    for (name, gain) in [("clean", 1.5), ("crunch", 5.0), ("lead", 8.5)] {
+    for (name, gain, drive_on) in [
+        ("clean", 1.5, false),
+        ("crunch", 5.0, false),
+        ("lead", 8.5, false),
+        ("crunch-pedal", 5.0, true),
+        ("lead-pedal", 8.5, true),
+    ] {
         let dry = &tracks[0].2;
         let mut amp = Amp::new(RATE);
         amp.set_params(&AmpParams {
             gain,
+            drive_on,
             ..AmpParams::default()
         });
         amp.reset();
@@ -241,6 +250,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     println!("Takes are intentionally RMS level-matched for tone comparison.");
     for ((name, gain, mut signal), (r, tp)) in tracks.into_iter().zip(levels) {
+        let unmatched = db(r);
         let trim = target / r;
         for x in &mut signal {
             *x *= trim as f32;
@@ -248,7 +258,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         write_wav(&dir.join(format!("{name}.wav")), &signal)?;
         let gain = gain.map_or_else(|| "DI".into(), |v| format!("{v:.1}"));
         println!(
-            "{name}.wav  RMS {:.2} dBFS  peak {:.2} dBFS  true peak {:.2} dBTP  GAIN {gain}",
+            "{name}.wav  RMS {:.2} dBFS  peak {:.2} dBFS  true peak {:.2} dBTP  GAIN {gain}  (unmatched RMS {unmatched:.2})",
             db(rms(&signal)),
             db(peak(&signal)),
             db(tp * trim)

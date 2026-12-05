@@ -1,0 +1,743 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>loading</title>
+<style>html,body{margin:0;padding:0;background:#000}canvas{display:block}</style>
+<script>
+'use strict';
+/* BleepLoop Amp window art. Source of every PNG and number in the parent folder; export.mjs drives it.
+   Two halves: renderStatic() paints what gets baked, drawMoving() paints what the plugin draws itself,
+   from the same LAYOUT object that is written to layout.json. */
+const W = 1100, H = 680, TAU = Math.PI * 2, RAD = Math.PI / 180;
+let ctx;
+function surface(w = W, h = H) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  return [c, x];
+}
+
+/* ---------- palette ---------- */
+const C = {
+  room: '#0b0d11', ink: '#f6f8fa', label: '#e4e8ee', engaged: '#fff3e0', flame: '#ff8a2a',
+  pedalHi: '#f2691f', pedalMid: '#d94c12', pedalLo: '#a93408',
+  alu0: '#e3e6ea', alu1: '#c4c9d0', alu2: '#a8aeb7', plateInk: '#0e1013',
+  meterG: '#4fd98f', meterY: '#ffb02e', meterR: '#ff3b52'
+};
+
+/* ---------- geometry shared by the baked and the moving half ---------- */
+const PRESETS = ['CLEAN', 'CRUNCH', 'LEAD', 'HEAVY'];
+const PRESET_RECT = i => [258 + i * 148, 34, 140, 84];
+const METER_X = { in: 12, out: 1068 };
+const METER_DB = [-48, -36, -24, -18, -12, -6, -3];       // bottom to top
+const meterColor = db => db >= -3 ? C.meterR : db >= -12 ? C.meterY : C.meterG;
+const meterBlock = (x, i) => [x, 128 - i * 15, 20, 12];
+const meterClip = x => [x, 14, 20, 20];
+
+const KNOBS = [
+  // header (flat)
+  { param: 'input', label: 'INPUT', kind: 'flat', x: 94, y: 82, r: 28, min: -12, max: 24, def: 0, origin: 0, format: 'db' },
+  { param: 'gate', label: 'GATE', kind: 'flat', x: 194, y: 82, r: 28, min: 0, max: 10, def: 0, origin: 0, format: 'gate' },
+  { param: 'output', label: 'OUTPUT', kind: 'flat', x: 962, y: 82, r: 28, min: -24, max: 12, def: 0, origin: 0, format: 'db' },
+  // pedal
+  { param: 'drive', label: 'DRIVE', kind: 'pedal', x: 116, y: 264, r: 33, min: 0, max: 10, def: 5, format: 'knob', labelY: 210, valueY: 322 },
+  { param: 'level', label: 'OD LEVEL', kind: 'pedal', x: 236, y: 264, r: 33, min: 0, max: 10, def: 5, format: 'knob', labelY: 210, valueY: 322 },
+  { param: 'tone', label: 'TONE', kind: 'pedal', x: 176, y: 403, r: 31, min: 0, max: 10, def: 5, format: 'knob', labelY: 351, valueY: 462 },
+  // amp
+  ...['gain', 'bass', 'mid', 'treble'].map((p, i) => ({
+    param: p, label: p.toUpperCase(), kind: 'amp', x: 540 + i * 126, y: 355, r: 33, min: 0, max: 10, def: 5, format: 'knob', labelY: 301, valueY: 420
+  }))
+];
+const SWEEP = { start: 135, end: 405 };                    // screen degrees: 0 = +x, clockwise
+const t01 = (k, v) => (v - k.min) / (k.max - k.min);
+const angleOf = t => (SWEEP.start + t * (SWEEP.end - SWEEP.start)) * RAD;
+const FLAT = { arcR: 37, arcW: 6 };
+const dotR = k => k.r + 11;
+const dotPos = (k, i) => [+(k.x + Math.cos(angleOf(i / 10)) * dotR(k)).toFixed(2), +(k.y + Math.sin(angleOf(i / 10)) * dotR(k)).toFixed(2)];
+
+const STYLE = {
+  flat: { pointer: { inner: 9, outer: 25, width: 5.5, color: '#ffffff', dim: '#6f7886' }, atlas: 'header', atlasDim: 'header_dim', valueY: 143 },
+  pedal: { pointer: { inner: .22, outer: .88, width: 7, color: '#ffffff', dim: '#b9b6b3' }, atlas: 'pedal', atlasDim: 'pedal_dim',
+    dots: { r: 4.1, color: '#ffffff', dim: '#bdb9b6' } },
+  amp: { pointer: { inner: .22, outer: .88, width: 7, color: '#ffffff', dim: '#ffffff' }, atlas: 'amp', atlasDim: 'amp',
+    dots: { r: 4.3, color: '#07080a', dim: '#07080a' } }
+};
+const ATLASES = {
+  header: { size: 24, weight: 700, color: '#f6f8fa' },
+  header_dim: { size: 24, weight: 700, color: '#8c95a3' },
+  amp: { size: 28, weight: 700, color: '#0e1013' },
+  pedal: { size: 26, weight: 700, color: '#ffffff', shadow: 'rgba(55,10,0,.75)' },
+  pedal_dim: { size: 26, weight: 700, color: '#c4c0bd', shadow: 'rgba(0,0,0,.8)' }
+};
+const GLYPHS = '0123456789.-+ dBOFN';
+
+/* =====================================================================================
+   helpers
+   ===================================================================================== */
+function rng(seed) {                                       // mulberry32
+  let a = seed >>> 0;
+  return function () {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function lg(x0, y0, x1, y1, stops) { const g = ctx.createLinearGradient(x0, y0, x1, y1); for (const [o, c] of stops) g.addColorStop(o, c); return g; }
+function rg(x0, y0, r0, x1, y1, r1, stops) { const g = ctx.createRadialGradient(x0, y0, r0, x1, y1, r1); for (const [o, c] of stops) g.addColorStop(o, c); return g; }
+function rrPath(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+function fillRR(x, y, w, h, r, fill) { rrPath(x, y, w, h, r); ctx.fillStyle = fill; ctx.fill(); }
+function strokeRR(x, y, w, h, r, style, lw) { rrPath(x, y, w, h, r); ctx.strokeStyle = style; ctx.lineWidth = lw; ctx.stroke(); }
+function circle(x, y, r, fill) { ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fillStyle = fill; ctx.fill(); }
+function oval(x, y, rx, ry, fill) { ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, TAU); ctx.fillStyle = fill; ctx.fill(); }
+function ring(x, y, r, style, lw) { ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.strokeStyle = style; ctx.lineWidth = lw; ctx.stroke(); }
+function line(x0, y0, x1, y1, style, lw, cap) {
+  ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1);
+  ctx.strokeStyle = style; ctx.lineWidth = lw; ctx.lineCap = cap || 'butt'; ctx.stroke(); ctx.lineCap = 'butt';
+}
+function shadowed(blur, dx, dy, color, fn) {
+  ctx.save(); ctx.shadowBlur = blur; ctx.shadowOffsetX = dx; ctx.shadowOffsetY = dy; ctx.shadowColor = color; fn(); ctx.restore();
+}
+function blurred(px, fn) { ctx.save(); ctx.filter = `blur(${px}px)`; fn(); ctx.restore(); }
+function clipped(x, y, w, h, r, fn) { ctx.save(); rrPath(x, y, w, h, r); ctx.clip(); fn(); ctx.restore(); }
+function innerShadow(x, y, w, h, r, blur, dy, color) {     // shade falling into a recess
+  clipped(x, y, w, h, r, () => shadowed(blur, 0, dy, color, () => {
+    ctx.beginPath(); ctx.rect(x - 60, y - 60, w + 120, h + 120); ctx.roundRect(x, y, w, h, r);
+    ctx.fillStyle = '#000'; ctx.fill('evenodd');
+  }));
+}
+function text(s, x, y, size, weight, color, track = 0) {   // centred, y = baseline
+  ctx.save();
+  ctx.font = `${weight} ${size}px IS`; ctx.fillStyle = color; ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+  ctx.letterSpacing = `${track}px`; ctx.wordSpacing = `${s.includes(' ') ? 3 : 0}px`;
+  const w = ctx.measureText(s).width - track;
+  ctx.fillText(s, x - w / 2, y);
+  ctx.restore();
+  return w;
+}
+
+/* ---------- textures: quiet on purpose ---------- */
+function tolexGrain(x, y, w, h, r, seed) {
+  clipped(x, y, w, h, r, () => {
+    const R = rng(seed), n = Math.floor(w * h / 20);
+    for (let i = 0; i < n; i++) {
+      const px = x + R() * w, py = y + R() * h, s = 0.8 + R() * 1.2;
+      circle(px, py + 0.8, s, `rgba(0,0,0,${0.18 + R() * 0.2})`);
+      circle(px, py - 0.3, s * 0.7, `rgba(190,202,220,${0.02 + R() * 0.045})`);
+    }
+  });
+}
+function brushed(x, y, w, h, r, seed, count) {
+  clipped(x, y, w, h, r, () => {
+    const R = rng(seed);
+    for (let i = 0; i < count; i++) {
+      const isL = R() > 0.5, a = R() * (isL ? 0.12 : 0.04);
+      const px = x + R() * w - 60, py = y + R() * h, len = 60 + R() * 220;
+      line(px, py, px + len, py, isL ? `rgba(255,255,255,${a})` : `rgba(0,0,0,${a})`, 0.8);
+    }
+  });
+}
+function flake(x, y, w, h, r, seed) {
+  clipped(x, y, w, h, r, () => {
+    const R = rng(seed), n = Math.floor(w * h / 40);
+    for (let i = 0; i < n; i++) {
+      ctx.fillStyle = R() > 0.45 ? `rgba(255,220,170,${R() * 0.12})` : `rgba(80,18,0,${R() * 0.12})`;
+      ctx.fillRect(x + R() * w, y + R() * h, 1.4, 1.4);
+    }
+  });
+}
+function screw(x, y, r, angle) {
+  shadowed(3, 0, 1.5, 'rgba(0,0,0,.7)', () => circle(x, y, r, lg(x, y - r, x, y + r, [[0, '#d9dde3'], [1, '#5d636d']])));
+  const c = Math.cos(angle) * r * 0.65, s = Math.sin(angle) * r * 0.65;
+  line(x - c, y - s, x + c, y + s, '#25282e', 1.6, 'round');
+  line(x + s, y - c, x - s, y + c, '#25282e', 1.6, 'round');
+}
+
+/* =====================================================================================
+   room + header
+   ===================================================================================== */
+function drawRoom(S) {
+  ctx.fillStyle = C.room; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = rg(715, 290, 0, 715, 290, 520, [[0, 'rgba(86,112,158,.30)'], [0.55, 'rgba(52,68,100,.12)'], [1, 'rgba(0,0,0,0)']]);
+  ctx.fillRect(344, 150, W - 344, H - 150);
+  // soft join so the wash has no edge at the pedal's side
+  ctx.fillStyle = rg(715, 290, 0, 715, 290, 520, [[0, 'rgba(86,112,158,.30)'], [0.55, 'rgba(52,68,100,.12)'], [1, 'rgba(0,0,0,0)']]);
+  ctx.fillRect(0, 150, 344, H - 150);
+  if (S.pedalOn) clipped(0, 150, 344, H - 150, 0, () => {  // warm spill, dies out before x = 344
+    ctx.translate(176, 430); ctx.scale(168 / 300, 1);
+    ctx.fillStyle = rg(0, 0, 0, 0, 0, 300, [[0, 'rgba(255,112,36,.34)'], [0.55, 'rgba(255,112,36,.17)'], [1, 'rgba(255,112,36,0)']]);
+    ctx.fillRect(-310, -300, 620, 600);
+  });
+}
+
+function drawFlatKnobStatic(k) {
+  const { x: cx, y: cy, r } = k;
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.arc(cx, cy, FLAT.arcR, angleOf(0), angleOf(1)); ctx.strokeStyle = '#3d4553'; ctx.lineWidth = FLAT.arcW; ctx.stroke();
+  ctx.lineCap = 'butt';
+  shadowed(10, 0, 5, 'rgba(0,0,0,.65)', () => circle(cx, cy, r, lg(cx, cy - r, cx, cy + r, [[0, '#4a525f'], [1, '#252a33']])));
+  ring(cx, cy, r - 0.5, 'rgba(255,255,255,.16)', 1);
+  if (k.format === 'db') {                                 // the 0 dB tick, always lit
+    const a = angleOf(t01(k, 0));
+    line(cx + Math.cos(a) * 43, cy + Math.sin(a) * 43, cx + Math.cos(a) * 50, cy + Math.sin(a) * 50, C.engaged, 4.5, 'round');
+  }
+}
+
+function drawMeterStatic(x) {
+  fillRR(x - 4, 10, 28, 134, 6, '#050608');
+  ctx.save();
+  ctx.globalAlpha = 0.17;
+  METER_DB.forEach((db, i) => fillRR(...meterBlock(x, i), 2.5, meterColor(db)));
+  ctx.globalAlpha = 0.26;
+  fillRR(...meterClip(x), 3.5, C.meterR);
+  ctx.restore();
+  strokeRR(...meterClip(x), 3.5, 'rgba(255,90,110,.40)', 1);
+}
+
+function drawPresets(active) {
+  fillRR(251, 27, 598, 98, 16, '#06070a');
+  line(262, 125.5, 838, 125.5, 'rgba(255,255,255,.09)', 1);
+  PRESETS.forEach((name, i) => {
+    const [x, y, w, h] = PRESET_RECT(i);
+    const on = i === active;
+    fillRR(x, y, w, h, 10, on ? lg(0, y, 0, y + h, [[0, '#6a5038'], [1, '#493523']]) : lg(0, y, 0, y + h, [[0, '#2b323c'], [1, '#1c2128']]));
+    if (on) strokeRR(x + 1.25, y + 1.25, w - 2.5, h - 2.5, 9, '#e8c9a0', 2.5);
+    else line(x + 8, y + 0.8, x + w - 8, y + 0.8, 'rgba(255,255,255,.12)', 1);
+    text(name, x + w / 2, y + h / 2 + 9.5, 27, 700, on ? '#ffffff' : '#c6ced9', 1);
+  });
+}
+
+function drawHeader(S) {
+  ctx.fillStyle = lg(0, 0, 0, 150, [[0, '#181c23'], [1, '#101318']]);
+  ctx.fillRect(0, 0, W, 150);
+  ctx.fillStyle = '#050607'; ctx.fillRect(0, 149, W, 2);
+  ctx.fillStyle = 'rgba(255,255,255,.07)'; ctx.fillRect(0, 151, W, 1);
+  line(242.5, 18, 242.5, 132, 'rgba(255,255,255,.10)', 1);
+  line(857.5, 18, 857.5, 132, 'rgba(255,255,255,.10)', 1);
+  drawMeterStatic(METER_X.in); drawMeterStatic(METER_X.out);
+  for (const k of KNOBS.filter(k => k.kind === 'flat')) {
+    text(k.label, k.x, 29, 22, 700, C.label, 1.4);
+    drawFlatKnobStatic(k);
+  }
+  drawPresets(S.preset);
+}
+
+/* =====================================================================================
+   hardware knob body + unlit scale
+   ===================================================================================== */
+function drawHwKnobStatic(k, dotColor) {
+  const { x: cx, y: cy, r } = k;
+  for (let i = 0; i <= 10; i++) circle(...dotPos(k, i), 2.8, dotColor);
+  shadowed(18, 3, 11, 'rgba(0,0,0,.62)', () => circle(cx, cy, r, '#121316'));
+  shadowed(4, 0, 2, 'rgba(0,0,0,.8)', () => circle(cx, cy, r, '#121316'));
+  circle(cx, cy, r, lg(cx - r, cy - r, cx + r, cy + r, [[0, '#4d525c'], [0.5, '#1d1f24'], [1, '#08090b']]));
+  for (let i = 0; i < 40; i++) {                           // knurled skirt, lit from the upper left
+    const t = i / 40 * TAU, lum = 0.5 - 0.5 * Math.cos(t + 2.2);
+    line(cx + Math.cos(t) * r * 0.84, cy + Math.sin(t) * r * 0.84, cx + Math.cos(t) * (r - 0.8), cy + Math.sin(t) * (r - 0.8),
+      `rgba(255,255,255,${0.02 + 0.18 * (1 - lum)})`, 2);
+  }
+  const cr = r * 0.81;
+  shadowed(6, 1, 3, 'rgba(0,0,0,.7)', () => circle(cx, cy, cr, '#17191d'));
+  circle(cx, cy, cr, lg(cx - cr * 0.7, cy - cr, cx + cr * 0.7, cy + cr, [[0, '#383d46'], [0.45, '#1e2127'], [1, '#111317']]));
+  circle(cx, cy, cr, rg(cx - cr * 0.35, cy - cr * 0.5, 0, cx - cr * 0.35, cy - cr * 0.5, cr * 1.1, [[0, 'rgba(255,255,255,.12)'], [1, 'rgba(255,255,255,0)']]));
+  ring(cx, cy, cr - 0.7, 'rgba(255,255,255,.16)', 1.2);
+}
+
+/* =====================================================================================
+   jacks, cables, footswitch, LED
+   ===================================================================================== */
+function drawSideJack(x, cy, dir) {
+  const bx = dir > 0 ? x : x - 12;
+  fillRR(bx, cy - 24, 12, 48, 3, lg(0, cy - 24, 0, cy + 24, [[0, '#4b5059'], [0.28, '#e8ebef'], [0.55, '#8e949e'], [1, '#2c3037']]));
+  const px = dir > 0 ? x + 12 : x - 28;
+  shadowed(8, 0, 5, 'rgba(0,0,0,.6)', () => fillRR(px, cy - 15, 16, 30, 4, lg(0, cy - 15, 0, cy + 15, [[0, '#2b2e34'], [0.3, '#5a606a'], [1, '#101215']])));
+}
+function drawCable(path, width) {
+  ctx.lineCap = 'round';
+  shadowed(12, 4, 12, 'rgba(0,0,0,.55)', () => { path(); ctx.strokeStyle = '#090a0c'; ctx.lineWidth = width; ctx.stroke(); });
+  path(); ctx.strokeStyle = '#1c1f25'; ctx.lineWidth = width * 0.7; ctx.stroke();
+  ctx.save(); ctx.translate(-1.2, -2.4); path(); ctx.strokeStyle = 'rgba(190,200,215,.28)'; ctx.lineWidth = 1.8; ctx.stroke(); ctx.restore();
+  ctx.lineCap = 'butt';
+}
+function drawFootswitch(cx, cy) {
+  shadowed(12, 0, 6, 'rgba(0,0,0,.6)', () => circle(cx, cy, 40, lg(cx, cy - 40, cx, cy + 40, [[0, '#eef0f4'], [1, '#686e78']])));
+  ring(cx, cy, 38.5, 'rgba(255,255,255,.45)', 1);
+  ctx.beginPath();
+  for (let i = 0; i < 6; i++) { const t = i / 6 * TAU + 0.26; ctx[i ? 'lineTo' : 'moveTo'](cx + Math.cos(t) * 33, cy + Math.sin(t) * 33); }
+  ctx.closePath();
+  ctx.fillStyle = lg(cx - 33, cy - 33, cx + 33, cy + 33, [[0, '#ffffff'], [0.35, '#a7adb7'], [0.65, '#d5d9df'], [1, '#565c66']]);
+  ctx.fill(); ctx.strokeStyle = 'rgba(20,22,26,.6)'; ctx.lineWidth = 1; ctx.stroke();
+  circle(cx, cy, 24, '#4a4f58');
+  shadowed(8, 0, 5, 'rgba(0,0,0,.6)', () => circle(cx, cy - 1, 21, '#9ca2ac'));
+  circle(cx, cy - 1, 21, lg(cx - 15, cy - 21, cx + 15, cy + 21, [[0, '#fdfdfe'], [0.4, '#b9bec7'], [0.55, '#e9ebef'], [1, '#666c76']]));
+  circle(cx, cy - 2, 14, rg(cx - 6, cy - 10, 0, cx, cy - 2, 17, [[0, '#ffffff'], [0.5, '#c9ced6'], [1, '#7e848e']]));
+}
+function drawLed(cx, cy, on) {
+  if (on) {
+    ctx.save(); ctx.globalCompositeOperation = 'screen';
+    ctx.fillStyle = rg(cx, cy, 0, cx, cy, 52, [[0, 'rgba(255,248,225,1)'], [0.36, 'rgba(255,236,170,.90)'], [0.6, 'rgba(255,196,80,.42)'], [1, 'rgba(255,170,40,0)']]);
+    ctx.fillRect(cx - 52, cy - 52, 104, 104);
+    ctx.restore();
+  }
+  shadowed(5, 0, 2, 'rgba(0,0,0,.6)', () => circle(cx, cy, 18, lg(cx, cy - 18, cx, cy + 18, [[0, '#f1f3f6'], [0.5, '#8d939d'], [1, '#454a53']])));
+  circle(cx, cy, 15, '#120808');
+  if (on) {
+    shadowed(22, 0, 0, '#fff0c0', () => circle(cx, cy, 14, '#fffbe8'));
+    circle(cx, cy, 14, rg(cx - 2, cy - 2, 0, cx, cy, 14, [[0, '#ffffff'], [0.6, '#fffbe4'], [1, '#ffd66e']]));
+  } else {
+    circle(cx, cy, 13, rg(cx - 4, cy - 5, 0, cx, cy, 14, [[0, '#5a3a30'], [0.5, '#2a1712'], [1, '#150b09']]));
+    oval(cx - 4, cy - 5, 4, 2.6, 'rgba(255,255,255,.28)');
+  }
+}
+
+/* =====================================================================================
+   pedal
+   ===================================================================================== */
+function drawPedal(S) {
+  const x = 40, y = 165, w = 272, h = 503, cx = x + w / 2, on = S.pedalOn;
+  const main = ctx;
+  const [layer, lctx] = surface();
+  ctx = lctx;                                              // the box and its hardware, dimmed as one when bypassed
+  drawSideJack(x, 574, -1);
+  drawSideJack(x + w, 574, 1);
+  fillRR(x, y, w, h, 24, lg(x, 0, x + w, 0, [[0, '#8d2a06'], [0.5, '#7a2203'], [1, '#561703']]));
+  const fx = x + 5, fy = y + 3, fw = w - 10, fh = h - 14;
+  fillRR(fx, fy, fw, fh, 19, lg(fx, fy, fx + fw * 0.55, fy + fh, [[0, C.pedalHi], [0.45, C.pedalMid], [1, C.pedalLo]]));
+  flake(fx, fy, fw, fh, 19, 7);
+  clipped(fx, fy, fw, fh, 19, () => {
+    ctx.fillStyle = rg(fx + 40, fy + 10, 0, fx + 40, fy + 10, 330, [[0, 'rgba(255,225,190,.24)'], [1, 'rgba(255,225,190,0)']]);
+    ctx.fillRect(fx, fy, fw, fh);
+  });
+  strokeRR(fx + 0.75, fy + 0.75, fw - 1.5, fh - 1.5, 18.5, lg(0, fy, 0, fy + fh, [[0, 'rgba(255,214,180,.85)'], [0.25, 'rgba(255,214,180,.20)'], [1, 'rgba(0,0,0,.30)']]), 1.5);
+  [[fx + 13, fy + 13, 0.5], [fx + fw - 13, fy + 13, 1.9], [fx + 13, fy + fh - 13, 2.6], [fx + fw - 13, fy + fh - 13, 0.9]].forEach(([a, b, c]) => screw(a, b, 5, c));
+  for (const k of KNOBS.filter(k => k.kind === 'pedal')) drawHwKnobStatic(k, 'rgba(45,9,0,.62)');
+  drawFootswitch(176, 598);
+  ctx = main;
+
+  shadowed(40, 10, 22, 'rgba(0,0,0,.75)', () => fillRR(x, y, w, h, 24, '#1a0a04'));
+  ctx.save();
+  if (!on) ctx.filter = 'saturate(0.28) brightness(0.46)';
+  ctx.drawImage(layer, 0, 0);
+  ctx.restore();
+
+  const shade = on ? 'rgba(60,12,0,.75)' : 'rgba(0,0,0,.8)';
+  const print = (s, tx, ty, size, color, track) => shadowed(3, 0, 1.5, shade, () => text(s, tx, ty, size, 700, color, track));
+  for (const k of KNOBS.filter(k => k.kind === 'pedal')) print(k.label, k.x, k.labelY, 22, on ? '#ffffff' : '#c4c0bd', k.param === 'level' ? 0.7 : 1.4);
+  print('OVERBITE', cx, 523, 40, on ? '#ffffff' : '#aaa5a2', 4.5);
+
+  drawLed(87, 598, on);
+  const px = 229, py = 578, pw = 70, ph = 40;
+  if (on) {
+    shadowed(8, 0, 2, 'rgba(60,12,0,.6)', () => fillRR(px, py, pw, ph, 20, '#fff6e8'));
+    text('ON', px + pw / 2, py + 29, 26, 700, '#15100a', 1);
+  } else {
+    fillRR(px, py, pw, ph, 20, '#0d0b0a');
+    strokeRR(px + 1, py + 1, pw - 2, ph - 2, 19, 'rgba(230,225,220,.55)', 2);
+    text('OFF', px + pw / 2, py + 29, 25, 700, '#f0eeec', 1);
+  }
+}
+
+/* =====================================================================================
+   amp head
+   ===================================================================================== */
+function drawCorner(x, y, sx, sy) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(sx, sy);
+  ctx.beginPath();
+  ctx.moveTo(0, 12); ctx.quadraticCurveTo(0, 0, 12, 0); ctx.lineTo(34, 0); ctx.lineTo(34, 11);
+  ctx.quadraticCurveTo(12, 11, 11, 34); ctx.lineTo(0, 34); ctx.closePath();
+  shadowed(5, 1, 2, 'rgba(0,0,0,.7)', () => { ctx.fillStyle = lg(0, 0, 26, 26, [[0, '#aab0ba'], [0.35, '#4d535d'], [0.7, '#6a707b'], [1, '#1b1e23']]); ctx.fill(); });
+  ctx.strokeStyle = 'rgba(0,0,0,.55)'; ctx.lineWidth = 1; ctx.stroke();
+  for (const [a, b] of [[6, 22], [22, 6]]) { circle(a, b, 2.4, '#0e1013'); circle(a - .5, b - .5, 1.2, '#8b919b'); }
+  ctx.restore();
+}
+function drawHandle(cx, topY) {
+  const strap = () => {
+    ctx.beginPath(); ctx.moveTo(cx - 112, topY + 4);
+    ctx.bezierCurveTo(cx - 92, topY - 18, cx - 60, topY - 15, cx, topY - 15);
+    ctx.bezierCurveTo(cx + 60, topY - 15, cx + 92, topY - 18, cx + 112, topY + 4);
+  };
+  shadowed(10, 0, 6, 'rgba(0,0,0,.7)', () => { strap(); ctx.strokeStyle = '#1d2127'; ctx.lineWidth = 15; ctx.stroke(); });
+  ctx.save(); ctx.translate(0, -3); strap(); ctx.strokeStyle = 'rgba(120,132,150,.28)'; ctx.lineWidth = 6; ctx.filter = 'blur(1.5px)'; ctx.stroke(); ctx.restore();
+  ctx.save(); ctx.setLineDash([5, 4]); strap(); ctx.strokeStyle = 'rgba(190,200,215,.22)'; ctx.lineWidth = 1; ctx.stroke(); ctx.restore();
+  for (const s of [-1, 1]) {
+    const hx = cx + s * 114;
+    shadowed(4, 0, 2, 'rgba(0,0,0,.6)', () => fillRR(hx - 20, topY - 6, 40, 11, 4, lg(0, topY - 6, 0, topY + 5, [[0, '#e8ebf0'], [0.4, '#8c929d'], [1, '#3a3f48']])));
+    circle(hx + s * 10, topY - 0.5, 2.4, '#2a2e35');
+  }
+}
+
+function drawValve(cx, top, base, tw, heat) {              // base = the chassis floor the socket sits on
+  const x = cx - tw / 2, mid = (top + base) / 2 + 3;
+  // light thrown on the back wall
+  ctx.save(); ctx.globalCompositeOperation = 'screen';
+  ctx.fillStyle = rg(cx, mid, 0, cx, mid, 58, [[0, `rgba(255,122,34,${0.20 + 0.34 * heat})`], [0.45, `rgba(190,66,16,${0.08 + 0.12 * heat})`], [1, 'rgba(120,40,0,0)']]);
+  ctx.fillRect(cx - 60, top - 12, 120, base - top + 20);
+  ctx.restore();
+  // reflection in the chassis
+  blurred(3, () => oval(cx, base + 3, tw * 0.62, 5, `rgba(255,140,50,${0.24 + 0.2 * heat})`));
+  const glass = () => {
+    ctx.beginPath(); ctx.moveTo(x, base - 9); ctx.lineTo(x, top + tw * 0.5);
+    ctx.bezierCurveTo(x, top - tw * 0.13, x + tw, top - tw * 0.13, x + tw, top + tw * 0.5);
+    ctx.lineTo(x + tw, base - 9); ctx.closePath();
+  };
+  glass(); ctx.fillStyle = lg(x, 0, x + tw, 0, [[0, 'rgba(255,222,200,.30)'], [0.12, 'rgba(70,46,40,.50)'], [0.45, 'rgba(26,16,14,.30)'], [0.86, 'rgba(70,44,38,.50)'], [1, 'rgba(255,214,190,.24)']]); ctx.fill();
+  ctx.save(); glass(); ctx.clip();
+  // getter silvering in the dome
+  ctx.fillStyle = lg(0, top, 0, top + 20, [[0, 'rgba(214,222,236,.85)'], [0.45, 'rgba(120,128,146,.45)'], [1, 'rgba(90,96,112,0)']]);
+  ctx.fillRect(x, top - 4, tw, 24);
+  // heater glow behind the anode
+  const high = base - top, ay = top + high * 0.34, ah = high * 0.40;
+  blurred(5, () => fillRR(cx - tw * 0.34, ay - 2, tw * 0.68, ah + 4, 6, `rgba(255,134,32,${0.55 + 0.45 * heat})`));
+  // anode: a cylinder with a seam and fins
+  const aw = tw * 0.48, ax = cx - aw / 2;
+  fillRR(ax, ay, aw, ah, 3, lg(ax, 0, ax + aw, 0, [[0, '#1c130f'], [0.28, '#6d5a50'], [0.42, '#8d796c'], [0.68, '#3c2c25'], [1, '#150e0b']]));
+  for (const s of [-1, 1]) fillRR(cx + s * aw * 0.5 - (s < 0 ? 3 : 0), ay + 3, 3, ah - 6, 1, '#2c1f19');
+  line(cx, ay + 2, cx, ay + ah - 2, 'rgba(0,0,0,.45)', 1.2);
+  fillRR(cx - 3, ay + ah * 0.3, 6, ah * 0.4, 2, 'rgba(10,6,4,.8)');
+  blurred(1.5, () => fillRR(cx - 1, ay + ah * 0.34, 2, ah * 0.32, 1, '#ffb35a'));
+  // mica spacers, rods, filament tips
+  for (const my of [ay - 3, ay + ah + 3]) {
+    oval(cx, my, tw * 0.40, 3.6, 'rgba(196,164,130,.62)');
+    oval(cx, my - 1, tw * 0.40, 3, 'rgba(255,226,190,.34)');
+  }
+  for (const s of [-1, 1]) line(cx + s * tw * 0.31, top + 15, cx + s * tw * 0.31, base - 12, 'rgba(235,190,150,.34)', 1.1);
+  shadowed(8, 0, 0, '#ffa63c', () => { circle(cx, ay - 6, 2.2, '#ffe2a8'); circle(cx, ay + ah + 7, 1.8, '#ffc470'); });
+  // inner shading toward the rim
+  ctx.fillStyle = lg(x, 0, x + tw, 0, [[0, 'rgba(0,0,0,0)'], [0.14, 'rgba(0,0,0,.28)'], [0.3, 'rgba(0,0,0,0)'], [0.72, 'rgba(0,0,0,0)'], [0.9, 'rgba(0,0,0,.32)'], [1, 'rgba(0,0,0,0)']]);
+  ctx.fillRect(x, top - 5, tw, base - top);
+  ctx.restore();
+  // glass skin: rim, long window reflection, dome glint
+  glass(); ctx.strokeStyle = lg(0, top, 0, base, [[0, 'rgba(226,234,250,.62)'], [0.5, 'rgba(255,206,170,.28)'], [1, 'rgba(255,190,150,.40)']]); ctx.lineWidth = 1.2; ctx.stroke();
+  blurred(0.8, () => line(x + 5.5, top + 17, x + 5.5, base - 18, 'rgba(255,255,255,.55)', 2.6, 'round'));
+  blurred(0.6, () => line(x + tw - 5, top + 24, x + tw - 5, base - 30, 'rgba(255,236,224,.26)', 1.4, 'round'));
+  blurred(1, () => { ctx.save(); ctx.translate(cx - tw * 0.18, top + 8); ctx.rotate(-0.5); oval(0, 0, 7, 3, 'rgba(255,255,255,.55)'); ctx.restore(); });
+  // base and socket
+  fillRR(x - 2, base - 11, tw + 4, 11, 2, lg(x, 0, x + tw, 0, [[0, '#16181c'], [0.3, '#5d636e'], [0.45, '#3a3f47'], [1, '#0e1013']]));
+  line(x - 1, base - 10.5, x + tw + 1, base - 10.5, 'rgba(255,196,140,.45)', 1);
+}
+
+function drawValveWindow(x, y, w, h) {
+  fillRR(x, y, w, h, 7, lg(0, y, 0, y + h, [[0, '#07080a'], [0.6, '#100b09'], [1, '#1a100b']]));
+  clipped(x, y, w, h, 7, () => {
+    for (let vx = x + 14; vx < x + w; vx += 22) fillRR(vx, y + 10, 6, h - 30, 3, 'rgba(0,0,0,.45)');   // vent slots, far back
+    const floor = y + h - 9;
+    ctx.fillStyle = lg(0, floor - 3, 0, y + h, [[0, '#4a4e57'], [0.25, '#262930'], [1, '#0c0d10']]);
+    ctx.fillRect(x, floor - 2, w, y + h - floor + 2);
+    for (const vx of [436, 516, 914, 994]) drawValve(vx, y + 6, floor + 1, 42, 0.8);
+    for (const vx of [590, 840]) drawValve(vx, y + 22, floor + 1, 26, 0.55);
+    // perforated front, thin and quiet
+    const pw = 54, ph = h / 3;
+    for (let row = 0; row < 3; row++) for (let col = -1; col * pw < w + pw; col++) {
+      const sx = x + col * pw + ((row & 1) ? pw / 2 : 0), sy = y + row * ph;
+      strokeRR(sx, sy, pw, ph, ph / 2, 'rgba(7,8,10,.46)', 2.4);
+      line(sx + ph / 2, sy - 0.6, sx + pw - ph / 2, sy - 0.6, 'rgba(190,200,222,.13)', 1);
+    }
+    // the pane in front
+    ctx.fillStyle = lg(x, y, x + 260, y + 190, [[0, 'rgba(180,200,235,0)'], [0.40, 'rgba(180,200,235,0)'], [0.50, 'rgba(180,200,235,.07)'], [0.62, 'rgba(180,200,235,0)'], [1, 'rgba(180,200,235,0)']]);
+    ctx.fillRect(x, y, w, h);
+  });
+  innerShadow(x, y, w, h, 7, 14, 5, 'rgba(0,0,0,.95)');
+}
+
+function drawBadge(cx, cy) {
+  const w = 164, h = 36, x = cx - w / 2, y = cy - h / 2;
+  shadowed(12, 0, 5, 'rgba(0,0,0,.8)', () => fillRR(x, y, w, h, 18, lg(0, y, 0, y + h, [[0, '#e3e7ec'], [0.5, '#8d939d'], [1, '#585e68']])));
+  fillRR(x + 2.5, y + 2.5, w - 5, h - 5, 16, lg(0, y, 0, y + h, [[0, '#1d2026'], [1, '#0b0c0f']]));
+  for (const dx of [-1.55, -0.35]) strokeRR(x + 31 + dx * 7, cy - 4.4, 13.3, 8.8, 4.4, C.engaged, 2.2);
+  ctx.save(); ctx.font = '700 20px IS'; ctx.fillStyle = C.engaged; ctx.letterSpacing = '0.3px'; ctx.fillText('BleepLoop', x + 53, cy + 7); ctx.restore();
+}
+
+function drawPilot(cx, cy) {
+  shadowed(6, 0, 3, 'rgba(0,0,0,.55)', () => circle(cx, cy, 15, lg(cx, cy - 15, cx, cy + 15, [[0, '#f7f8fa'], [1, '#6a707a']])));
+  circle(cx, cy, 11, '#3a1604');
+  shadowed(10, 0, 0, 'rgba(255,130,30,.6)', () => circle(cx, cy, 9, '#e4701c'));
+  circle(cx, cy, 9, rg(cx - 3, cy - 4, 0, cx, cy, 10, [[0, '#ffe0b0'], [0.35, '#f08a30'], [1, '#a93e06']]));
+  for (let i = 0; i < 8; i++) { const t = i / 8 * TAU; line(cx + Math.cos(t) * 3.5, cy + Math.sin(t) * 3.5, cx + Math.cos(t) * 8.5, cy + Math.sin(t) * 8.5, 'rgba(120,35,0,.35)', 1); }
+}
+
+function shell(x, y, w, h, r, seed, grainH) {              // a tolex box with rounded, lit edges
+  fillRR(x, y, w, h, r, lg(0, y, 0, y + h, [[0, '#2c3039'], [0.1, '#1d2027'], [1, '#111317']]));
+  tolexGrain(x, y, w, grainH, r, seed);
+  clipped(x, y, w, h, r, () => {
+    ctx.fillStyle = lg(x, 0, x + w, 0, [[0, 'rgba(0,0,0,.55)'], [0.012, 'rgba(150,170,205,.16)'], [0.05, 'rgba(0,0,0,0)'], [0.95, 'rgba(0,0,0,0)'], [0.988, 'rgba(0,0,0,.35)'], [1, 'rgba(0,0,0,.65)']]);
+    ctx.fillRect(x, y, w, grainH);
+    ctx.fillStyle = lg(0, y, 0, y + 14, [[0, 'rgba(170,190,225,.30)'], [0.45, 'rgba(170,190,225,.07)'], [0.55, 'rgba(0,0,0,.30)'], [1, 'rgba(0,0,0,0)']]);
+    ctx.fillRect(x, y, w, 14);
+  });
+  strokeRR(x + 0.75, y + 0.75, w - 1.5, h - 1.5, r - 0.5, lg(0, y, 0, y + h, [[0, 'rgba(210,222,245,.42)'], [0.2, 'rgba(210,222,245,.07)'], [1, 'rgba(0,0,0,.4)']]), 1.5);
+}
+
+function drawAmpHead() {
+  const x = 354, y = 178, w = 722, h = 268, cx = x + w / 2;
+  drawHandle(cx, y);
+  for (const fx of [x + 60, x + w - 112]) fillRR(fx, y + h - 3, 52, 11, 4, lg(0, y + h, 0, y + h + 8, [[0, '#31353d'], [1, '#08090b']]));
+  shadowed(30, 6, 16, 'rgba(0,0,0,.8)', () => fillRR(x, y, w, h, 16, '#181a1f'));
+  shell(x, y, w, h, 16, 11, h);
+
+  const ix = x + 16, iw = w - 32;
+  fillRR(ix - 4, y + 12, iw + 8, h - 24, 11, lg(0, y + 12, 0, y + h - 12, [[0, '#4b515c'], [0.35, '#b3b9c3'], [0.6, '#6a707b'], [1, '#3b404a']]));
+  fillRR(ix - 1.5, y + 14.5, iw + 3, h - 29, 9, '#050506');
+
+  const gy = y + 16, gh = 76;
+  drawValveWindow(ix, gy, iw, gh);
+  drawBadge(cx, gy + gh / 2);
+
+  const py = gy + gh + 5, ph = y + h - 16 - py;
+  fillRR(ix, py, iw, ph, 6, lg(0, py, 0, py + ph, [[0, C.alu0], [0.5, C.alu1], [1, C.alu2]]));
+  brushed(ix, py, iw, ph, 6, 23, 280);
+  fillRR(ix, py, iw, ph, 6, lg(ix, 0, ix + iw, 0, [[0, 'rgba(0,0,0,.10)'], [0.18, 'rgba(255,255,255,.20)'], [0.36, 'rgba(255,255,255,0)'], [0.66, 'rgba(255,255,255,0)'], [0.82, 'rgba(255,255,255,.16)'], [1, 'rgba(0,0,0,.12)']]));
+  line(ix + 5, py + 1, ix + iw - 5, py + 1, 'rgba(255,255,255,.85)', 1.4);
+  line(ix + 5, py + ph - 1, ix + iw - 5, py + ph - 1, 'rgba(0,0,0,.35)', 1.4);
+  screw(ix + 14, py + 14, 5, 0.3); screw(ix + iw - 14, py + 14, 5, 1.4);
+  screw(ix + 14, py + ph - 14, 5, 2.2); screw(ix + iw - 14, py + ph - 14, 5, 0.8);
+
+  for (const k of KNOBS.filter(k => k.kind === 'amp')) {
+    text(k.label, k.x, k.labelY, 24, 700, C.plateInk, 1.2);
+    drawHwKnobStatic(k, 'rgba(14,16,19,.46)');
+  }
+  drawPilot(1028, 355);
+}
+
+function drawInputJack(cx, cy) {
+  shadowed(6, 1, 4, 'rgba(0,0,0,.55)', () => circle(cx, cy, 19, lg(cx, cy - 19, cx, cy + 19, [[0, '#fbfcfd'], [1, '#5d636d']])));
+  circle(cx, cy, 13, '#16181c'); ring(cx, cy, 13, 'rgba(0,0,0,.6)', 1.5);
+}
+function drawPlug(cx, cy) {
+  shadowed(10, 3, 8, 'rgba(0,0,0,.6)', () => circle(cx, cy + 2, 12.5, '#1a1c21'));
+  circle(cx, cy + 2, 12.5, rg(cx - 4, cy - 3, 0, cx, cy + 2, 13, [[0, '#747b87'], [0.55, '#2c3037'], [1, '#0d0e11']]));
+}
+
+/* =====================================================================================
+   cabinet
+   ===================================================================================== */
+function drawSpeaker(cx, cy, r) {
+  blurred(9, () => circle(cx + 4, cy + 7, r + 10, 'rgba(0,0,0,.75)'));
+  // pressed steel frame
+  circle(cx, cy, r + 9, lg(cx - r, cy - r, cx + r, cy + r, [[0, '#59616f'], [0.5, '#1c1f25'], [1, '#0a0b0e']]));
+  ring(cx, cy, r + 5, 'rgba(0,0,0,.6)', 3);
+  for (let i = 0; i < 8; i++) {
+    const t = i / 8 * TAU + 0.39, bx = cx + Math.cos(t) * (r + 3), by = cy + Math.sin(t) * (r + 3);
+    circle(bx, by, 3, '#0b0c0f'); circle(bx - .6, by - .8, 1.9, '#8d95a3');
+  }
+  // rolled surround
+  circle(cx, cy, r - 2, '#0c0d10');
+  const sur = ctx.createConicGradient(-135 * RAD, cx, cy);
+  [[0, 'rgba(150,165,192,.50)'], [0.18, 'rgba(90,100,120,.16)'], [0.5, 'rgba(150,165,192,.26)'], [0.8, 'rgba(70,80,100,.10)'], [1, 'rgba(150,165,192,.50)']].forEach(s => sur.addColorStop(...s));
+  blurred(1.5, () => ring(cx, cy, r - 7, sur, 6));
+  // dished cone with a conic sheen
+  const rc = r - 13;
+  const cone = ctx.createConicGradient(-100 * RAD, cx, cy);
+  [[0, '#232831'], [0.14, '#14171c'], [0.40, '#4a5364'], [0.55, '#252b35'], [0.72, '#101216'], [0.90, '#3a414e'], [1, '#232831']].forEach(s => cone.addColorStop(...s));
+  circle(cx, cy, rc, cone);
+  circle(cx, cy, rc, rg(cx, cy, 0, cx, cy, rc, [[0, 'rgba(0,0,0,.80)'], [0.38, 'rgba(0,0,0,.55)'], [0.80, 'rgba(0,0,0,0)'], [1, 'rgba(0,0,0,.45)']]));
+  for (let k = 1; k <= 4; k++) { ring(cx, cy, rc - k * 6.5, 'rgba(0,0,0,.28)', 1.2); ring(cx, cy, rc - k * 6.5 - 1.2, 'rgba(160,176,206,.07)', 1); }
+  // domed dust cap
+  const dr = r * 0.34;
+  blurred(4, () => circle(cx + 4, cy + 6, dr, 'rgba(0,0,0,.8)'));
+  circle(cx, cy, dr, rg(cx - dr * 0.4, cy - dr * 0.5, 0, cx, cy, dr * 1.15, [[0, '#7f8a9d'], [0.4, '#333a47'], [1, '#0b0c0f']]));
+  blurred(2, () => oval(cx - dr * 0.36, cy - dr * 0.46, dr * 0.24, dr * 0.16, 'rgba(220,232,255,.55)'));
+}
+function drawGrilleCloth(x, y, w, h, seed) {
+  clipped(x, y, w, h, 8, () => {
+    ctx.fillStyle = 'rgba(10,11,14,.10)'; ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = 'rgba(0,0,0,.16)';
+    for (let i = 0; i < h; i += 4) ctx.fillRect(x, y + i, w, 1.5);
+    for (let i = 0; i < w; i += 4) ctx.fillRect(x + i, y, 1.3, h);
+    const R = rng(seed), n = Math.floor(w * h / 60);
+    for (let i = 0; i < n; i++) {
+      ctx.fillStyle = `rgba(176,190,214,${0.03 + R() * 0.05})`;
+      ctx.fillRect(x + Math.floor(R() * w / 4) * 4 + 1.5, y + Math.floor(R() * h / 4) * 4 + 1.5, 2.5, 2);
+    }
+  });
+}
+function drawCabSwitch(cx, cy, on) {                       // bat-handle toggle on its own plate
+  const w = 156, h = 142, x = cx - w / 2, y = cy - h / 2;
+  shadowed(20, 3, 10, 'rgba(0,0,0,.85)', () => fillRR(x, y, w, h, 12, '#20242b'));
+  fillRR(x, y, w, h, 12, lg(0, y, 0, y + h, [[0, '#eef0f3'], [0.45, '#8f959f'], [1, '#50555f']]));
+  fillRR(x + 3, y + 3, w - 6, h - 6, 10, lg(0, y, 0, y + h, [[0, '#262a32'], [1, '#0f1115']]));
+  screw(x + 14, y + 14, 4.5, 0.4); screw(x + w - 14, y + 14, 4.5, 1.7);
+  const ty = y + 52;                                       // pivot
+  // collar and hex nut
+  shadowed(8, 2, 5, 'rgba(0,0,0,.7)', () => circle(cx, ty, 27, lg(cx - 20, ty - 24, cx + 20, ty + 24, [[0, '#f4f6f9'], [0.5, '#8b919b'], [1, '#3d424b']])));
+  ctx.beginPath();
+  for (let i = 0; i < 6; i++) { const t = i / 6 * TAU; ctx[i ? 'lineTo' : 'moveTo'](cx + Math.cos(t) * 22, ty + Math.sin(t) * 22); }
+  ctx.closePath(); ctx.fillStyle = lg(cx - 22, ty - 22, cx + 22, ty + 22, [[0, '#ffffff'], [0.35, '#9aa0aa'], [0.65, '#d2d6dd'], [1, '#4a505a']]); ctx.fill();
+  circle(cx, ty, 14, '#2a2e35'); circle(cx, ty, 11, lg(0, ty - 11, 0, ty + 11, [[0, '#0c0d10'], [1, '#585e68']]));
+  // lever: up = on, down = off
+  const d = on ? -1 : 1, tip = ty + d * 31;
+  blurred(5, () => line(cx + 5, ty + 6, cx + 10, tip + 12, 'rgba(0,0,0,.65)', 16, 'round'));
+  ctx.beginPath(); ctx.moveTo(cx - 6, ty); ctx.lineTo(cx - 10, tip); ctx.lineTo(cx + 10, tip); ctx.lineTo(cx + 6, ty); ctx.closePath();
+  const chrome = lg(cx - 10, 0, cx + 10, 0, [[0, '#6b727d'], [0.28, '#ffffff'], [0.5, '#c4c9d2'], [0.75, '#7a808b'], [1, '#d5d9e0']]);
+  ctx.fillStyle = chrome; ctx.fill();
+  circle(cx, tip, 11.5, rg(cx - 4, tip - 4, 0, cx, tip, 13, [[0, '#ffffff'], [0.45, '#c8cdd6'], [1, '#585e68']]));
+  circle(cx, ty, 6, chrome);
+  text(on ? 'CAB ON' : 'CAB OFF', cx, y + h - 17, 26, 700, '#ffffff', 1.4);
+}
+function drawCab(on) {
+  const x = 366, y = 455, w = 698, h = 300, cx = x + w / 2 ;
+  shadowed(34, 6, 14, 'rgba(0,0,0,.8)', () => fillRR(x, y, w, h, 16, '#16181d'));
+  shell(x, y, w, h, 16, 31, H - y);
+  const bx = x + 18, by = y + 18, bw = w - 36, bh = h - 36;
+  fillRR(bx - 5, by - 5, bw + 10, bh + 10, 12, lg(0, by, 0, by + 70, [[0, '#b9bfc9'], [1, '#434953']]));
+  fillRR(bx - 2, by - 2, bw + 4, bh + 4, 10, '#050506');
+  fillRR(bx, by, bw, bh, 8, lg(0, by, 0, by + 220, [[0, '#1b1f27'], [1, '#0d0f13']]));
+  clipped(bx, by, bw, bh, 8, () => {
+    for (const sx of [cx - 196, cx + 196]) { drawSpeaker(sx, 564, 80); drawSpeaker(sx, 744, 80); }
+  });
+  drawGrilleCloth(bx, by, bw, bh, 5);
+  clipped(bx, by, bw, bh, 8, () => {
+    ctx.save(); ctx.globalCompositeOperation = 'screen';
+    for (const sx of [cx - 196, cx + 196]) {
+      ctx.fillStyle = rg(sx - 40, 510, 0, sx - 40, 510, 170, [[0, 'rgba(120,150,205,.22)'], [1, 'rgba(120,150,205,0)']]);
+      ctx.fillRect(bx, by, bw, bh);
+    }
+    ctx.restore();
+  });
+  innerShadow(bx, by, bw, bh, 8, 20, 8, 'rgba(0,0,0,.9)');
+  blurred(6, () => fillRR(x + 30, y - 6, w - 60, 12, 6, 'rgba(0,0,0,.75)'));   // the head's contact shadow
+  drawCorner(x, y, 1, 1);
+  drawCorner(x + w, y, -1, 1);
+  if (!on) fillRR(x, y, w, h, 16, 'rgba(7,8,11,.76)');
+  drawCabSwitch(cx, 564, on);
+}
+
+/* =====================================================================================
+   static frame: everything baked. preset = -1 means none active.
+   ===================================================================================== */
+function renderStatic(S) {
+  const [canvas, c] = surface();
+  ctx = c;
+  drawRoom(S);
+  drawCable(() => { ctx.beginPath(); ctx.moveTo(14, 574); ctx.bezierCurveTo(-4, 574, -2, 640, -20, 668); }, 12);
+  drawCab(S.cabOn);
+  drawAmpHead();
+  drawInputJack(420, 372);
+  drawPedal(S);
+  drawCable(() => {
+    ctx.beginPath(); ctx.moveTo(338, 574);
+    ctx.bezierCurveTo(400, 576, 336, 470, 372, 430);
+    ctx.bezierCurveTo(395, 405, 420, 404, 420, 376);
+  }, 12);
+  drawPlug(420, 372);
+  drawHeader(S);
+  ctx.fillStyle = lg(0, 630, 0, 680, [[0, 'rgba(0,0,0,0)'], [1, 'rgba(0,0,0,.40)']]);
+  ctx.fillRect(352, 630, W - 352, 50);
+  return canvas;
+}
+
+/* =====================================================================================
+   glyph atlases: cells in one row; digits share one advance so values do not jitter
+   ===================================================================================== */
+function renderAtlas(spec) {
+  const pad = 4, baseline = Math.ceil(spec.size * 0.82) + pad, height = baseline + Math.ceil(spec.size * 0.24) + pad;
+  const [, m] = surface(1, 1);
+  const font = `${spec.weight} ${spec.size}px IS`;
+  m.font = font;
+  const digit = Math.round(Math.max(...[...'0123456789'].map(d => m.measureText(d).width)));
+  const glyphs = {};
+  let x = 0;
+  for (const ch of GLYPHS) {
+    const own = m.measureText(ch).width;
+    const advance = ch >= '0' && ch <= '9' ? digit : Math.round(own);
+    const w = advance + pad * 2;
+    glyphs[ch] = { x, w, advance, left: pad };
+    x += w;
+  }
+  const [canvas, c] = surface(x, height);
+  ctx = c;
+  ctx.font = font; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = spec.color;
+  if (spec.shadow) { ctx.shadowColor = spec.shadow; ctx.shadowBlur = 3; ctx.shadowOffsetY = 1.5; }
+  for (const ch of GLYPHS) {
+    const g = glyphs[ch];
+    ctx.save(); ctx.beginPath(); ctx.rect(g.x, 0, g.w, height); ctx.clip();
+    ctx.fillText(ch, g.x + pad + (g.advance - m.measureText(ch).width) / 2, baseline);
+    ctx.restore();
+  }
+  return { canvas, meta: { size: spec.size, weight: spec.weight, color: spec.color, height, baseline, glyphs } };
+}
+
+/* =====================================================================================
+   the layout the plugin reads
+   ===================================================================================== */
+function layoutKnobs() {
+  return KNOBS.map(k => {
+    const s = STYLE[k.kind], flat = k.kind === 'flat';
+    const p = s.pointer;
+    const out = {
+      param: k.param, label: k.label, group: k.kind, min: k.min, max: k.max, default: k.def,
+      center: [k.x, k.y], radius: k.r, start_deg: SWEEP.start, end_deg: SWEEP.end,
+      hit_radius: flat ? 42 : k.r + 14,
+      pointer: { inner: +(flat ? p.inner : p.inner * k.r).toFixed(2), outer: +(flat ? p.outer : p.outer * k.r).toFixed(2), width: p.width, cap: 'round', color: p.color, color_dim: p.dim },
+      value: { x: k.x, baseline: flat ? s.valueY : k.valueY, align: 'center', atlas: s.atlas, atlas_dim: s.atlasDim, format: k.format },
+      dim_when: k.kind === 'pedal' ? 'od_off' : k.format === 'gate' ? 'value_zero' : 'never'
+    };
+    if (flat) {
+      out.arc = { radius: FLAT.arcR, width: FLAT.arcW, cap: 'round', origin_value: k.origin, color: C.engaged, hidden_when_dim: true };
+    } else {
+      out.dots = { radius: s.dots.r, color: s.dots.color, color_dim: s.dots.dim, points: Array.from({ length: 11 }, (_, i) => dotPos(k, i)) };
+    }
+    return out;
+  });
+}
+const meterLayout = (id, x) => ({
+  id, block_count: METER_DB.length, blocks: METER_DB.map((db, i) => ({ rect: meterBlock(x, i), db, color: meterColor(db) })), corner_radius: 2.5,
+  clip: { rect: meterClip(x), db: 0, color: '#ff2038', corner_radius: 3.5, latched: true, hit: [x - 4, 10, 28, 30] }
+});
+const LAYOUT = {
+  window: [W, H],
+  angles: 'degrees in screen space: 0 = +x, positive = clockwise; angle = start + (value - min) / (max - min) * (end - start)',
+  dots_rule: 'dot i of 0..10 is lit when i / 10 <= (value - min) / (max - min) + 0.001; unlit dots are baked',
+  glyph_rule: 'pen = round(value.x - sum(advance) / 2); for each char blit atlas rect [x, 0, w, height] at (pen - left, value.baseline - atlas.baseline); pen += advance',
+  formats: { knob: '%.1f', db: '"+%.1f dB" above 0, "-%.1f dB" below, "0.0 dB" within 0.05 of 0', gate: '"OFF" at 0, else %.1f' },
+  knobs: layoutKnobs(),
+  presets: PRESETS.map((name, i) => ({ index: i, name, hit: PRESET_RECT(i) })),
+  footswitch: { param: 'od', hit: [58, 552, 248, 94] },
+  cab: { param: 'cab', hit: [366, 455, 698, 225] },
+  meters: [meterLayout('input', METER_X.in), meterLayout('output', METER_X.out)]
+};
+
+/* =====================================================================================
+   moving parts, drawn from the layout only (the reference for the plugin's renderer)
+   ===================================================================================== */
+function drawMoving(c, layout, atlases, state) {
+  ctx = c;
+  for (const k of layout.knobs) {
+    const v = state.values[k.param];
+    const dim = (k.dim_when === 'od_off' && !state.od) || (k.dim_when === 'value_zero' && v === 0);
+    const at = val => (k.start_deg + (val - k.min) / (k.max - k.min) * (k.end_deg - k.start_deg)) * RAD;
+    const [cx, cy] = k.center, a = at(v);
+    if (k.arc && !(dim && k.arc.hidden_when_dim)) {
+      const o = at(k.arc.origin_value);
+      if (Math.abs(a - o) > 0.02) {
+        ctx.beginPath(); ctx.arc(cx, cy, k.arc.radius, Math.min(a, o), Math.max(a, o));
+        ctx.strokeStyle = k.arc.color; ctx.lineWidth = k.arc.width; ctx.lineCap = k.arc.cap; ctx.stroke(); ctx.lineCap = 'butt';
+      }
+    }
+    if (k.dots) {
+      const t = (v - k.min) / (k.max - k.min);
+      k.dots.points.forEach(([x, y], i) => { if (i / 10 <= t + 0.001) circle(x, y, k.dots.radius, dim ? k.dots.color_dim : k.dots.color); });
+    }
+    const p = k.pointer;
+    line(cx + Math.cos(a) * p.inner, cy + Math.sin(a) * p.inner, cx + Math.cos(a) * p.outer, cy + Math.sin(a) * p.outer, dim ? p.color_dim : p.color, p.width, p.cap);
+    const name = dim ? k.value.atlas_dim : k.value.atlas, atlas = atlases[name];
+    const f = k.value.format;
+    const s = f === 'gate' && v === 0 ? 'OFF' : f === 'db' ? (Math.abs(v) < 0.05 ? '0.0' : (v > 0 ? '+' : '') + v.toFixed(1)) + ' dB' : v.toFixed(1);
+    let pen = Math.round(k.value.x - [...s].reduce((n, ch) => n + atlas.meta.glyphs[ch].advance, 0) / 2);
+    for (const ch of s) {
+      const g = atlas.meta.glyphs[ch];
+      ctx.drawImage(atlas.image, g.x, 0, g.w, atlas.meta.height, pen - g.left, k.value.baseline - atlas.meta.baseline, g.w, atlas.meta.height);
+      pen += g.advance;
+    }
+  }
+  for (const m of layout.meters) {
+    const st = state.meters[m.id];
+    for (const b of m.blocks) if (st.db >= b.db) fillRR(...b.rect, m.corner_radius, b.color);
+    if (st.clip) fillRR(...m.clip.rect, m.clip.corner_radius, m.clip.color);
+  }
+}
+
+const ready = new FontFace('IS', "url('../../../../../src/assets/fonts/InstrumentSans-Variable.ttf')", { weight: '400 700', stretch: '75% 100%' })
+  .load().then(f => { document.fonts.add(f); document.title = 'ready'; });
+</script>
+</html>

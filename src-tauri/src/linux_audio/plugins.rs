@@ -926,7 +926,7 @@ mod tests {
         assert!(delta(&dry, &input) < 0.001, "the empty slot passes the sine dry");
         let handle = load(&rig);
         let params = handle.list_params().expect("list BleepLoop Amp parameters");
-        assert_eq!(params.len(), 6);
+        assert_eq!(params.len(), 12);
         let gain = params.iter().find(|p| p.name == "Gain").expect("Gain is exposed");
         assert_eq!((gain.id, gain.value), (1, 5.0));
         let wet = settled(&mut rig);
@@ -939,14 +939,17 @@ mod tests {
             handle.list_params().unwrap().into_iter().map(|p| (p.id, p.value)).collect::<Vec<_>>()
         };
         let saved = values(&handle);
-        assert_eq!(saved, [(1, 10.0), (2, 5.0), (3, 5.0), (4, 5.0), (5, 0.0), (6, 1.0)]);
+        assert_eq!(saved, [
+            (1, 10.0), (2, 5.0), (3, 5.0), (4, 5.0), (5, 0.0), (6, 1.0),
+            (7, 0.0), (8, 5.0), (9, 5.0), (10, 5.0), (11, 0.0), (12, 0.0),
+        ]);
         let tone = handle.take_tone().expect("save the slot tone");
         assert!(!tone.is_empty());
         handle.unload().expect("unload the first amp");
 
         let handle = load(&rig);
         assert!(handle.tone().is_some(), "the load found the saved tone");
-        assert_eq!(values(&handle), saved, "reload recovers all six plain values");
+        assert_eq!(values(&handle), saved, "reload recovers every plain value");
         let recalled = settled(&mut rig);
         let reload_delta = delta(&driven, &recalled);
         assert!(reload_delta < 0.00001, "the restored tone renders like the saved one: {reload_delta}");
