@@ -43,4 +43,4 @@ jobs:
       # Every probe without an `@no-ci` header line, three at once, the longest first, a probe marked
       # `@alone` alone before them; `pnpm probe` starts and stops its own Vite and prints a failing
       # probe's full output.
-      - run: pnpm probe --ci -j 2
+      - run: pnpm probe --ci -j 4
