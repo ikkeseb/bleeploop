@@ -16,7 +16,7 @@ For ports, invocation and the meaning of PASS, see [the Linux device probe](../d
 |---|---|---|
 | Runs in | plain Node: no browser, no audio hardware | headless Chromium against the real UI on a Vite dev server, on the engine fake |
 | Command | `pnpm verify` (part of `pnpm check`; CI runs it on every push) | `pnpm probe <name>` · `--all` · `--ci` · `--changed [<rev>]` · `--list`, `-j <n>` |
-| CI | `ci.yml` | `browser-lifecycle.yml` runs `pnpm probe --ci -j 3` |
+| CI | `ci.yml` | `browser-lifecycle.yml` runs `pnpm probe --ci -j 4` |
 | Speed | a few seconds for all | seconds to minutes each |
 | Sees | the real source's logic, file formats, the engine wire, repository contracts | the running UI through `window.__lf` and the DOM: the commands a gesture sends, the screen a feed frame draws, IndexedDB, the export's archive, rendered layout |
 | Documented in | the header of each guard | the header of each probe: what it drives, what it proves, what it cannot see |

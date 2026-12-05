@@ -40,7 +40,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium
-      # Every probe without an `@no-ci` header line, three at once, the longest first, a probe marked
+      # Every probe without an `@no-ci` header line, four at once, the longest first, a probe marked
       # `@alone` alone before them; `pnpm probe` starts and stops its own Vite and prints a failing
       # probe's full output.
       - run: pnpm probe --ci -j 4
