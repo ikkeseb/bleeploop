@@ -42,13 +42,11 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::api::{Action, ChainSeat, Command, CompactMix, Event, InputSend, InputSendParam, NoteTarget, Pair, ProcessContext, Refusal, SlotEventKind, SlotKind, TimedCommand, Toggle, UnitId, UnitMeter, UnitParam, SLOT_COUNT, TRACK_COUNT, UNIT_METER_CAPACITY};
 use crate::clock::Clock;
-use crate::dsp::buffer_source::AudioBuffer;
 use crate::dsp::ceiling::safety_knee;
 use crate::dsp::compressor::Compressor;
-use crate::dsp::noise::NoiseTables;
+use crate::dsp::noise;
 use crate::dsp::ott::Setting;
 use crate::dsp::param::QUANTUM;
-use crate::dsp::rng::Mulberry32;
 use crate::effects::{self, LaneFx};
 use crate::grid::Frame;
 use crate::input_fx::InputFx;
@@ -354,10 +352,8 @@ impl Engine {
         let (evt_tx, evt_rx) = RingBuffer::new(config.event_capacity);
         let capacity = (config.max_loop_seconds * config.sample_rate as f64).ceil() as Frame;
         // Tone generates its noise tables once; the drum kit and the reverb IR share them.
-        let NoiseTables { white, pink } = NoiseTables::generate(&mut Mulberry32::new(NOISE_SEED));
-        let table = |[l, r]: [Vec<f32>; 2]| Arc::new(AudioBuffer::new(config.sample_rate as f32, vec![l, r]));
-        let (white, pink) = (table(white), table(pink));
-        let ir = effects::reverb_ir(config.sample_rate, &white);
+        let [white, pink] = noise::shared(NOISE_SEED, config.sample_rate);
+        let ir = effects::shared_reverb_ir(config.sample_rate);
         let (rack, slots, unit_meters) = Rack::new(config.sample_rate, config.max_block, config.max_input_frames, config.unit_meter_capacity);
         let looper = Looper::new(config.sample_rate, capacity);
         let overview = looper.overview().clone();

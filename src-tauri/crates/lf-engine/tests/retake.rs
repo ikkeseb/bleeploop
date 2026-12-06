@@ -322,7 +322,7 @@ const APPROVED: u32 = 4;
 const BARS_137: Frame = 8;
 
 fn roll_played_to(align: Frame, marks: Vec<Frame>) -> (Rig, Frame, Vec<Frame>) {
-    let mut rig = Rig::with(common::Opts { sr: 48000, start: 48000, align, ..Default::default() });
+    let mut rig = Rig::with(common::Opts { sr: 48000, start: 48000, align, loop_seconds: 20.0, ..Default::default() });
     rig.set(Command::SetBpm(137.0));
     rig.set(Command::SetMetronome(true));
     rig.set(Command::SetFixedLength(true));

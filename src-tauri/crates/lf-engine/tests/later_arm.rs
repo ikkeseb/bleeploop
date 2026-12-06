@@ -33,7 +33,7 @@ fn a_later_takes_land_frame_exact_on_the_master_grid() {
     for sr in [44100u32, 48000] {
         for bpm in [60u32, 97, 137, 220] {
             for bars in [1, 2] {
-                let mut rig = Rig::with(common::Opts { sr, start: sr as Frame / 3, ..Default::default() });
+                let mut rig = Rig::with(common::Opts { sr, start: sr as Frame / 3, loop_seconds: 20.0, ..Default::default() });
                 rig.set(Command::SetBpm(bpm as f64));
                 rig.set_level(0.5);
                 let master = rig.record_first_take(0, bars, 1000);
@@ -121,7 +121,9 @@ fn arm_1_stopping_an_armed_later_lane_aborts_to_empty() {
 
 #[test]
 fn arm_2_3_a_later_take_records_from_frame_0_and_a_short_one_tiles() {
-    let (mut rig, master) = with_master();
+    let mut rig = Rig::with(Opts { loop_seconds: 20.0, ..Default::default() });
+    rig.set_level(0.4);
+    let master = rig.record_first_take(0, 4, 2400);
     rig.set_level(0.7);
     rig.advance(rig.seconds(0.9));
     rig.press(Command::RecDub(1));

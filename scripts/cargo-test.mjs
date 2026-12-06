@@ -11,7 +11,7 @@
 //   node scripts/cargo-test.mjs --workspace --no-default-features
 //
 // `--jobs` is how many binaries run at once. The default is one per logical processor, but no more than
-// the free memory holds at 4 GiB a binary (`units` peaked at 5.9 GB on the dev PC's 16 threads), at
+// the free memory holds at 4 GiB a binary (`units` peaks at about 4.5 GB on 16 threads), at
 // least 1; on 16 processors with the memory free that ran the workspace's 47 binaries in 143 s against
 // cargo's 443. `--jobs 1` runs them one at a time. `--shard I/N` runs the I-th of N parts, split by
 // WEIGHTS so the parts take about as long (CI's matrix jobs); the doc-tests run in part 1 only, and not

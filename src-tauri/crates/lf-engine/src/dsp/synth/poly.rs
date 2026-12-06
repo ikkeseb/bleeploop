@@ -163,7 +163,7 @@ pub(crate) struct ModulationBus {
 impl ModulationBus {
     pub(crate) fn new(sample_rate: f32, lfo_wave_rate: f32, now: f64, frame: u64) -> Self {
         let rate = sample_rate as f64;
-        let wave = Arc::new(Lfo::sine_wave(-90.0, lfo_wave_rate));
+        let wave = Lfo::sine_wave(-90.0, lfo_wave_rate);
         ModulationBus {
             dry: GainNode::new(rate, 1.0, Units::Gain, frame),
             wet: GainNode::new(rate, 0.0, Units::Gain, frame),
@@ -233,7 +233,7 @@ impl PolySynth {
     /// 48 k ones.
     pub fn with_lfo_wave_rate(kind: PolyKind, sample_rate: f32, lfo_wave_rate: f32, now: f64, frame: u64) -> Self {
         let spec = kind.spec();
-        let wave = |t: OscillatorType| Arc::new(PeriodicWave::basic(t, sample_rate));
+        let wave = |t: OscillatorType| PeriodicWave::shared(t, sample_rate);
         let voices = match spec.voice {
             VoiceSpec::Synth { oscillator, envelope } => {
                 let w = wave(oscillator);

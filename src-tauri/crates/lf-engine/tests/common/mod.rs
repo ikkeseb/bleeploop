@@ -62,12 +62,14 @@ pub fn frame_of(sample: f32, near: Frame) -> Frame {
 /// A plugin stand-in: an effect whose output is its input `latency` frames late, each side.
 pub struct Delay {
     pub latency: Frame,
+    /// Each side's last `latency` inputs, a ring: `at` holds the oldest.
     line: [Vec<f32>; 2],
+    at: usize,
 }
 
 impl Delay {
     pub fn new(latency: Frame) -> Self {
-        Delay { latency, line: [vec![0.0; latency as usize], vec![0.0; latency as usize]] }
+        Delay { latency, line: [vec![0.0; latency as usize], vec![0.0; latency as usize]], at: 0 }
     }
 }
 
@@ -77,15 +79,18 @@ impl UnitProcessor for Delay {
     }
 
     fn process(&mut self, _cx: &UnitCx, input: [&[f32]; 2], _events: &[SlotEvent], out: [&mut [f32]; 2]) {
+        let start = self.at;
         for ((line, input), out) in self.line.iter_mut().zip(input).zip(out) {
+            let mut at = start;
             for (w, &x) in out.iter_mut().zip(input) {
                 if line.is_empty() {
                     *w = x;
                 } else {
-                    *w = line.remove(0);
-                    line.push(x);
+                    *w = std::mem::replace(&mut line[at], x);
+                    at = if at + 1 == line.len() { 0 } else { at + 1 };
                 }
             }
+            self.at = at;
         }
     }
 
@@ -184,7 +189,7 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { sr: 48000, start: 48000, loop_seconds: 20.0, block: 128, align: 0 }
+        Opts { sr: 48000, start: 48000, loop_seconds: 10.0, block: 128, align: 0 }
     }
 }
 

@@ -43,7 +43,7 @@
 //!
 //! Ported from Chromium (Blink), Copyright The Chromium Authors, BSD-3-Clause.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::gain::GainNode;
 use super::param::{self, time_to_sample_frame, AudioParam, Rate, Rounding, Timeline, Units, QUANTUM};
@@ -132,6 +132,12 @@ impl PeriodicWave {
         wave
     }
 
+    /// [`PeriodicWave::basic`], built once per process for each kind and rate, then shared: a wave never
+    /// changes once built. The first call for a kind and rate allocates: call off the audio thread.
+    pub fn shared(kind: OscillatorType, sample_rate: f32) -> Arc<PeriodicWave> {
+        shared_wave(kind, 0.0, sample_rate, || PeriodicWave::basic(kind, sample_rate))
+    }
+
     fn empty(sample_rate: f32) -> Self {
         let size = if sample_rate <= 24000.0 {
             2048
@@ -205,6 +211,23 @@ impl PeriodicWave {
         let range_index2 = if range_index1 < self.number_of_ranges - 1 { range_index1 + 1 } else { range_index1 };
         (&self.tables[range_index2], &self.tables[range_index1], pitch_range - range_index1 as f32)
     }
+}
+
+/// The wave Tone's Oscillator plays for `kind` at `phase_degrees` and `sample_rate`, from `build` the
+/// first time it is asked for, then shared ([`PeriodicWave::shared`], `Lfo::wave`). Building one takes
+/// about 2 ms and every engine plays dozens (each lane's pitch shifter, every synth), so they are made
+/// once per process. The first call for a key allocates: call off the audio thread.
+pub(crate) fn shared_wave(kind: OscillatorType, phase_degrees: f64, sample_rate: f32, build: impl FnOnce() -> PeriodicWave) -> Arc<PeriodicWave> {
+    type Key = (OscillatorType, u64, u32);
+    static WAVES: Mutex<Vec<(Key, Arc<PeriodicWave>)>> = Mutex::new(Vec::new());
+    let key = (kind, phase_degrees.to_bits(), sample_rate.to_bits());
+    let mut waves = WAVES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, wave)) = waves.iter().find(|(k, _)| *k == key) {
+        return Arc::clone(wave);
+    }
+    let wave = Arc::new(build());
+    waves.push((key, Arc::clone(&wave)));
+    wave
 }
 
 /// An iterative radix-2 complex FFT in f64, used once per table when a wave is built.

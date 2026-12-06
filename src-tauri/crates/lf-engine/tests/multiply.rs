@@ -265,7 +265,7 @@ fn d_undo_after_a_multiply_gives_the_loop_from_before_the_dub_tiled() {
 /// the take's musical start (`None`: at its window end). Returns the rig (settled), the old loop and the
 /// take's first frame.
 fn early_stop(align: Frame, fixed: Option<f64>, stop: Option<(f64, bool)>) -> (Rig, Vec<f32>, Frame) {
-    let mut rig = Rig::with(Opts { align, ..Default::default() });
+    let mut rig = Rig::with(Opts { align, loop_seconds: 20.0, ..Default::default() });
     master_of(&mut rig, 2, code);
     let old = rig.pcm(0);
     rig.set_input(|f| -code(f));
@@ -343,7 +343,7 @@ fn e_an_early_stop_keeps_the_nearest_whole_loops_past_the_master_and_whole_bars_
         }
         // FIXED 3 over a 2-bar master is a 2-bar take: whole loops only.
         let fpb = Rig::new().fpb();
-        let mut rig = Rig::with(Opts { align, ..Default::default() });
+        let mut rig = Rig::with(Opts { align, loop_seconds: 20.0, ..Default::default() });
         master_of(&mut rig, 2, code);
         let (start, end) = arm_fixed(&mut rig, 1, 3.0);
         assert_eq!(end - start, 2 * fpb, "FIXED 3 records the master's two bars");
@@ -507,7 +507,7 @@ fn i_the_most_jobs_a_multiply_starts_fit_and_every_step_stays_small() {
 #[test]
 fn j_a_free_later_take_runs_to_the_longest_multiply_and_closes_there_by_itself() {
     for align in [0, 480] {
-        let mut rig = Rig::with(Opts { align, ..Default::default() });
+        let mut rig = Rig::with(Opts { align, loop_seconds: 20.0, ..Default::default() });
         let master = master_of(&mut rig, 2, code);
         let old = rig.pcm(0);
         rig.set_input(|f| -code(f));

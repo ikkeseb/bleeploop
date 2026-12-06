@@ -27,6 +27,11 @@ fn rig() -> Rig {
     rig_with(128)
 }
 
+/// [`rig`] with the 20 s loop buffer an 8-bar loop needs.
+fn long_rig() -> Rig {
+    Rig::with(Opts { sr: SR, start: SR as Frame, loop_seconds: 20.0, ..Default::default() })
+}
+
 /// `bars` bars of the frame code committed on lane 0 (lane 0 PLAYING), then the input silent. Returns the
 /// master.
 fn loop_of(rig: &mut Rig, bars: Frame) -> Frame {
@@ -98,7 +103,7 @@ fn a_a_trim_keeps_the_first_bars_as_heard_tiled_and_undo_toggles_it() {
     for reversed in [false, true] {
         for bars in [1, 3, 4, 7] {
             let tag = format!("reversed={reversed} bars={bars}");
-            let mut rig = rig();
+            let mut rig = long_rig();
             let master = loop_of(&mut rig, 8);
             let fpb = rig.fpb();
             if reversed {
@@ -328,7 +333,7 @@ fn h_a_second_trim_before_the_boundary_is_heard_there_instead_of_the_first() {
             // Pressed while the first trim's job runs, and after it is done.
             for late in [false, true] {
                 let tag = format!("reversed={reversed} trims {first} then {second}, late={late}");
-                let mut rig = rig();
+                let mut rig = long_rig();
                 let master = loop_of(&mut rig, 8);
                 let gap = if late { 2 * job_frames(master) } else { 1 };
                 let fpb = rig.fpb();

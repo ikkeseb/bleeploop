@@ -363,8 +363,8 @@ impl DrumKit {
     /// the source of the noise start offsets; `now` is Tone's time and `frame` the frame being
     /// rendered.
     pub fn new(sample_rate: f32, white: &Arc<AudioBuffer>, pink: &Arc<AudioBuffer>, rng: Mulberry32, now: f64, frame: u64) -> Self {
-        let sine = Arc::new(PeriodicWave::basic(OscillatorType::Sine, sample_rate));
-        let square = Arc::new(PeriodicWave::basic(OscillatorType::Square, sample_rate));
+        let sine = PeriodicWave::shared(OscillatorType::Sine, sample_rate);
+        let square = PeriodicWave::shared(OscillatorType::Square, sample_rate);
         let sr = sample_rate;
         let membrane = |volume_db, pitch_decay, octaves, attack, decay, release| {
             let adsr = Adsr::new(attack, decay, 0.0, release);

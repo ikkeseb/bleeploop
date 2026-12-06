@@ -15,14 +15,13 @@
 //! Left out because they add exact zeros: FeedbackEffect's feedback Gain (gain 0, so the send is the
 //! input plus 0) and the unity Gains around the effect (input, send, return).
 //!
-//! Tone builds the PitchShift at the enable; this port builds it with the chain (its delay lines and
-//! wave tables allocate) and starts it at the enable, which renders the same: every event Tone
-//! schedules while building sits at time 0, which Blink holds until the first quantum it renders, and
-//! the node is connected, so it renders, from the enable's context frame ([`param::context_frame`]).
+//! Tone builds the PitchShift at the enable; this port builds it with the chain (its delay lines
+//! allocate; its wave tables are built once per process, then shared) and starts it at the enable,
+//! which renders the same: every event Tone schedules while building sits at time 0, which Blink holds
+//! until the first quantum it renders, and the node is connected, so it renders, from the enable's
+//! context frame ([`param::context_frame`]).
 //! Its LFOs start at the enable's `now`. The custom LFO waves are built at the chain's rate, where
 //! Tone reuses the first context's (`Oscillator._periodicWaveCache`; the app has one live context).
-
-use std::sync::Arc;
 
 use super::{Ctl, FxState, RAMP};
 use crate::dsp::crossfade::CrossFade;
@@ -54,7 +53,7 @@ struct PitchShift {
 
 impl PitchShift {
     fn new(sample_rate: f32, frame: u64) -> Self {
-        let wave = |kind, phase| Arc::new(Lfo::wave(kind, phase, sample_rate));
+        let wave = |kind, phase| Lfo::wave(kind, phase, sample_rate);
         // Each LFO's frequency Signal is overridden by `_frequency.fan(...)` (connectSignal), so its
         // default rate ("4n", 2 Hz at Tone's 120 bpm) never sounds.
         let lfo = |wave, min, max| {

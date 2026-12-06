@@ -15,8 +15,6 @@
 //! Every attack is nudged one sample past the previous one, so Tone never restarts its source at its
 //! last start time. Time and frame rules are [`super::poly`]'s.
 
-use std::sync::Arc;
-
 use super::poly::{midi_to_freq, ModulationBus};
 use crate::dsp::biquad::FilterType;
 use crate::dsp::envelope::{Adsr, AmplitudeEnvelope, FrequencyEnvelope};
@@ -64,7 +62,7 @@ pub struct MonoSynth {
 impl MonoSynth {
     /// `new MonoSynth({...})` with `createBass`'s options (allocates the square wave's tables).
     pub fn bass(sample_rate: f32, frame: u64) -> Self {
-        let wave = Arc::new(PeriodicWave::basic(OscillatorType::Square, sample_rate));
+        let wave = PeriodicWave::shared(OscillatorType::Square, sample_rate);
         let mut filter = Filter::new(sample_rate, FilterType::Lowpass, FILTER_FREQUENCY, FILTER_Q, Rolloff::Db24, frame);
         // `filterEnvelope.connect(filter.frequency)`.
         filter.frequency.param.connect_signal(true, frame);

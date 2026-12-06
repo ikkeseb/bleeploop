@@ -174,7 +174,7 @@ fn only_colliding_commands_wait() {
 fn a_device_jump_moves_the_jobs_instead_of_owing_their_work_to_one_callback() {
     // A multiply's eight extension jobs (four lanes, each with an undo target), pending when the device
     // frame counter jumps past all of them (the WASAPI join adding the frames it lost).
-    let mut rig = Rig::with(Opts { sr: 8000, start: 8000, ..Default::default() });
+    let mut rig = Rig::with(Opts { sr: 8000, start: 8000, loop_seconds: 20.0, ..Default::default() });
     rig.set_input(code);
     let master = rig.record_first_take(0, 1, 240);
     rig.set_level(0.0);

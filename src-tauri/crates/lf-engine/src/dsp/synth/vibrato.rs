@@ -20,7 +20,7 @@ use crate::dsp::crossfade::pan_gains;
 use crate::dsp::delay::DelayNode;
 use crate::dsp::fdlibm;
 use crate::dsp::gain::GainNode;
-use crate::dsp::oscillator::{OscillatorType, PeriodicWave, ToneOscillator};
+use crate::dsp::oscillator::{self, OscillatorType, PeriodicWave, ToneOscillator};
 use crate::dsp::param::{Units, QUANTUM};
 use crate::dsp::signal::{Scale, Signal, WaveShaper};
 
@@ -46,17 +46,23 @@ impl Lfo {
     /// reuses the wave the first one built, tables, rate scale and all: `sample_rate` is that first
     /// context's rate. An oscillator in a context at another rate then runs at `frequency * its rate /
     /// sample_rate`.
-    pub fn sine_wave(phase_degrees: f64, sample_rate: f32) -> PeriodicWave {
+    pub fn sine_wave(phase_degrees: f64, sample_rate: f32) -> Arc<PeriodicWave> {
         Self::wave(OscillatorType::Sine, phase_degrees, sample_rate)
     }
 
     /// The wave Tone's Oscillator plays for a basic `kind` at `phase` degrees (its `type` setter): the
-    /// native wave at phase 0, else a custom wave of 2048 coefficients from `_getRealImaginary`.
-    pub fn wave(kind: OscillatorType, phase_degrees: f64, sample_rate: f32) -> PeriodicWave {
+    /// native wave at phase 0, else a custom wave of 2048 coefficients from `_getRealImaginary`. Built
+    /// once per process for each kind, phase and rate, then shared.
+    pub fn wave(kind: OscillatorType, phase_degrees: f64, sample_rate: f32) -> Arc<PeriodicWave> {
         let phase = (phase_degrees * std::f64::consts::PI) / 180.0;
         if phase == 0.0 {
-            return PeriodicWave::basic(kind, sample_rate);
+            return PeriodicWave::shared(kind, sample_rate);
         }
+        oscillator::shared_wave(kind, phase_degrees, sample_rate, || Self::custom_wave(kind, phase, sample_rate))
+    }
+
+    /// [`Lfo::wave`] built, at `phase` radians, not 0.
+    fn custom_wave(kind: OscillatorType, phase: f64, sample_rate: f32) -> PeriodicWave {
         const SIZE: usize = 2048;
         let mut real = vec![0.0f32; SIZE];
         let mut imag = vec![0.0f32; SIZE];

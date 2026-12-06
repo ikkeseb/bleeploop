@@ -2,6 +2,9 @@
 //! pink noise, generated once from the random source in Tone's order. Tone stamps them with the rate of
 //! the context that first needed them, so they play back at that rate whatever the table length says.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
+use super::buffer_source::AudioBuffer;
 use super::rng::Mulberry32;
 
 /// Frames per table channel (Tone's `BUFFER_LENGTH`, independent of the sample rate).
@@ -38,4 +41,20 @@ impl NoiseTables {
         });
         NoiseTables { white, pink }
     }
+}
+
+/// The white and pink tables [`NoiseTables::generate`] draws from `seed`, as buffers stamped at
+/// `sample_rate`: generated once per process for each seed and rate, then shared (they never change).
+/// Every engine and SYNTH unit plays them. The first call for a rate allocates: call off the audio thread.
+pub fn shared(seed: u32, sample_rate: u32) -> [Arc<AudioBuffer>; 2] {
+    type Tables = [Arc<AudioBuffer>; 2];
+    static TABLES: Mutex<Vec<((u32, u32), Tables)>> = Mutex::new(Vec::new());
+    let mut tables = TABLES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, made)) = tables.iter().find(|(key, _)| *key == (seed, sample_rate)) {
+        return made.clone();
+    }
+    let NoiseTables { white, pink } = NoiseTables::generate(&mut Mulberry32::new(seed));
+    let made = [white, pink].map(|[l, r]| Arc::new(AudioBuffer::new(sample_rate as f32, vec![l, r])));
+    tables.push(((seed, sample_rate), made.clone()));
+    made
 }

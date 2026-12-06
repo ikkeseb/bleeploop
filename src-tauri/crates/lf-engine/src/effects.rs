@@ -41,13 +41,15 @@
 //! the target: no glide from the old one.
 
 use std::f64::consts::{FRAC_PI_4, SQRT_2};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::api::TRACK_COUNT;
 use crate::dsp::buffer_source::AudioBuffer;
 use crate::dsp::fx::{default_fx_states, Ctl, FxChain, FxKind, FxParam, FxParamDef, FxState, FxTiming, ReverbBus, REVERB_DECAY, REVERB_PRE_DELAY};
+use crate::dsp::noise;
 use crate::dsp::param::QUANTUM;
 use crate::dsp::reverb_ir;
+use crate::engine::NOISE_SEED;
 use crate::grid::{frames_per_bar, Frame, Meter};
 
 /// `value` within `def`'s range, an integer param rounded half up first.
@@ -129,10 +131,25 @@ pub struct LaneFx {
 }
 
 /// The bus reverb's IR, from `white`, Tone's white noise table (the one the drum kit plays too:
-/// `Instruments::new`). Allocates: `Engine::new` builds it once, for this bus and the input sends'
-/// reverb (`input_fx`).
+/// `Instruments::new`). Allocates: `Engine::new` takes it from [`shared_reverb_ir`], for this bus and
+/// the input sends' reverb (`input_fx`).
 pub fn reverb_ir(sample_rate: u32, white: &Arc<AudioBuffer>) -> [Vec<f32>; 2] {
     reverb_ir::generate(white, sample_rate as f32, REVERB_DECAY, REVERB_PRE_DELAY, IR_DRAWS)
+}
+
+/// [`reverb_ir()`] over the engine's white noise ([`noise::shared`]): made once per process for each rate,
+/// then shared (it never changes). The first call for a rate allocates: call off the audio thread.
+pub fn shared_reverb_ir(sample_rate: u32) -> Arc<[Vec<f32>; 2]> {
+    type Ir = Arc<[Vec<f32>; 2]>;
+    static IRS: Mutex<Vec<(u32, Ir)>> = Mutex::new(Vec::new());
+    let mut irs = IRS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, ir)) = irs.iter().find(|(rate, _)| *rate == sample_rate) {
+        return Arc::clone(ir);
+    }
+    let [white, _] = noise::shared(NOISE_SEED, sample_rate);
+    let ir = Arc::new(reverb_ir(sample_rate, &white));
+    irs.push((sample_rate, Arc::clone(&ir)));
+    ir
 }
 
 impl LaneFx {

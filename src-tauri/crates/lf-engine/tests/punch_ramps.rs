@@ -302,7 +302,7 @@ fn a_snapshot_spanning_a_punch_out_says_so_and_one_after_it_holds_the_faded_loop
     // The snapshot pins the loop while it plays; a layer begins and punches out while it copies. (While a
     // lane overdubs a snapshot pins its loop before the layer, and it pins the live loop again only once
     // the punch-out has run: the punch-out's own write count is the peaks test's dirty bins.)
-    let mut rig = Rig::with(Opts { sr: 8000, start: 8000, ..Default::default() });
+    let mut rig = Rig::with(Opts { sr: 8000, start: 8000, loop_seconds: 20.0, ..Default::default() });
     let n = ramp(8000);
     rig.set(Command::SetBpm(60.0));
     rig.set_input(code);

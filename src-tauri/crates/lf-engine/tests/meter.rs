@@ -21,7 +21,11 @@ use lf_engine::{Action, Command, Event, InputSend, InputSendParam, LaneMix, Lane
 const BPM: u32 = 100;
 
 fn rig_in(meter: Meter) -> Rig {
-    let mut rig = Rig::new();
+    in_meter(Rig::new(), meter)
+}
+
+/// [`rig_in`] on `rig`.
+fn in_meter(mut rig: Rig, meter: Meter) -> Rig {
     rig.set(Command::SetMeter(meter));
     rig.set(Command::SetBpm(BPM as f64));
     assert_eq!(rig.meter(), meter);
@@ -155,7 +159,7 @@ fn the_accents_land_on_the_bar_lines_across_a_multiply() {
 #[test]
 fn trim_and_halve_keep_whole_bars_of_the_meter() {
     for meter in Meter::OFFERED {
-        let mut rig = rig_in(meter);
+        let mut rig = in_meter(Rig::with(Opts { loop_seconds: 20.0, ..Default::default() }), meter);
         rig.set_input(code);
         first_take(&mut rig, 4, 200);
         let fpb = rig.fpb();

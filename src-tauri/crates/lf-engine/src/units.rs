@@ -48,10 +48,9 @@ use crate::api::{
 };
 use crate::dsp::buffer_source::AudioBuffer;
 use crate::dsp::fx::Ctl;
-use crate::dsp::noise::NoiseTables;
+use crate::dsp::noise;
 use crate::dsp::ott::{Setting, StereoOtt};
 use crate::dsp::param::QUANTUM;
-use crate::dsp::rng::Mulberry32;
 use crate::effects;
 use crate::engine::NOISE_SEED;
 use crate::grid::frames_per_bar;
@@ -311,18 +310,16 @@ impl UnitProcessor for RingUnit {
     }
 }
 
-/// Generates the engine's standard stereo reverb impulse response at `sample_rate` (identical to
-/// [`crate::Engine::new`]). Allocates: call off the audio thread.
+/// The engine's standard stereo reverb impulse response at `sample_rate`, a copy of the one
+/// [`crate::Engine::new`] shares ([`effects::shared_reverb_ir`]). Allocates: call off the audio thread.
 pub fn default_reverb_ir(sample_rate: u32) -> [Vec<f32>; 2] {
-    let [white, _] = tone_noise(sample_rate);
-    effects::reverb_ir(sample_rate, &white)
+    effects::shared_reverb_ir(sample_rate).as_ref().clone()
 }
 
-/// Tone's white and pink noise tables at `sample_rate`, as [`crate::Engine::new`] generates them (the
-/// drum kit's and the reverb IR's). Allocates: call off the audio thread.
+/// Tone's white and pink noise tables at `sample_rate`, the ones [`crate::Engine::new`] shares (the
+/// drum kit's and the reverb IR's): [`noise::shared`]. Allocates: call off the audio thread.
 pub fn tone_noise(sample_rate: u32) -> [Arc<AudioBuffer>; 2] {
-    let NoiseTables { white, pink } = NoiseTables::generate(&mut Mulberry32::new(NOISE_SEED));
-    [white, pink].map(|[l, r]| Arc::new(AudioBuffer::new(sample_rate as f32, vec![l, r])))
+    noise::shared(NOISE_SEED, sample_rate)
 }
 
 /// Stereo REVERB insert unit (`UnitKind::Reverb`): feeds the pair's mean ([`crate::fold`]) to its
@@ -343,7 +340,7 @@ impl ReverbUnit {
     /// Allocates the impulse response and convolver: build off the audio thread. Starts active (not
     /// bypassed) at the default REVERB parameter (level `0.5`).
     pub fn new(sample_rate: u32) -> Self {
-        let ir = default_reverb_ir(sample_rate);
+        let ir = effects::shared_reverb_ir(sample_rate);
         ReverbUnit::with_ir(sample_rate, [&ir[0], &ir[1]])
     }
 

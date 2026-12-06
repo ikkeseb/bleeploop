@@ -225,7 +225,7 @@ fn a_load_outside_the_tempo_range_is_refused_before_it_changes_anything() {
 /// Five lanes of one eight-bar loop at 120 BPM (768000 frames each): lane 0 the frame code with its
 /// DELAY on, lanes 1 to 4 its copies, lane 1 reversed and lane 2 stopped; the click on.
 fn five_long_lanes() -> Rig {
-    let mut rig = Rig::new();
+    let mut rig = Rig::with(common::Opts { loop_seconds: 20.0, ..Default::default() });
     rig.set_input(code);
     rig.record_first_take(0, 8, 2400);
     rig.set_level(0.0);

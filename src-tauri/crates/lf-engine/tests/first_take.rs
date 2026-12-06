@@ -259,7 +259,7 @@ fn fixed_h_42_bpm_32_bars_clamp_and_a_later_take_fills_the_master() {
 
 #[test]
 fn fixed_j_a_later_fixed_take_selects_its_bars_retake_keeps_the_master() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::with(Opts { loop_seconds: 20.0, ..Default::default() });
     rig.set_level(0.5);
     let master = rig.record_first_take(0, 8, 2400);
     let fpb = rig.fpb();

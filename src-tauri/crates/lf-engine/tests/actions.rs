@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{code, Rig};
+use common::{code, Opts, Rig};
 use lf_engine::grid::Frame;
 use lf_engine::{Action, Command, Event, LaneState, Refusal};
 
@@ -131,7 +131,11 @@ fn at_once(rig: &mut Rig, commands: &[Command]) {
 
 /// `bars` bars of the frame code on lane 0, copied to lane 1: two playing lanes.
 fn two_lanes(bars: Frame) -> Rig {
-    let mut rig = Rig::new();
+    two_lanes_on(Rig::new(), bars)
+}
+
+/// [`two_lanes`] on `rig`.
+fn two_lanes_on(mut rig: Rig, bars: Frame) -> Rig {
     rig.set_input(code);
     rig.record_first_take(0, bars, 2400);
     rig.set_level(0.0);
@@ -185,7 +189,9 @@ fn mute_reverse_and_copy_say_why_they_are_refused() {
 
 #[test]
 fn halve_trims_the_lane_selected_in_the_same_block_to_half_the_loop_as_it_stands() {
-    let mut rig = two_lanes(4);
+    // Seven bars and a six-bar multiply outgrow the rig's default 10 s buffer.
+    let long = || Rig::with(Opts { loop_seconds: 20.0, ..Default::default() });
+    let mut rig = two_lanes_on(long(), 4);
     let fpb = rig.fpb();
     let before = rig.pcm(1);
     rig.press(Command::SelectTrack(0));
@@ -195,7 +201,7 @@ fn halve_trims_the_lane_selected_in_the_same_block_to_half_the_loop_as_it_stands
     let halved: Vec<f32> = (0..before.len()).map(|k| before[k % (2 * fpb) as usize]).collect();
     assert_eq!(rig.pcm(1), halved, "its first two of four bars, repeated");
     // A 7-bar loop halves to 3, rounded down; a named lane leaves the selection be.
-    let mut rig = two_lanes(7);
+    let mut rig = two_lanes_on(long(), 7);
     let before = rig.pcm(1);
     rig.press(Command::SelectTrack(0));
     rig.press(Command::ActionOn(1, Action::Halve));
@@ -204,7 +210,7 @@ fn halve_trims_the_lane_selected_in_the_same_block_to_half_the_loop_as_it_stands
     assert_eq!(rig.engine.looper().selected(), 0);
     // A multiply on the press's own frame, not yet on any feed: the new loop's half (three of six bars),
     // not the old one's (one of two), and held for the extension with those bars.
-    let mut rig = two_lanes(2);
+    let mut rig = two_lanes_on(long(), 2);
     let old = rig.pcm(0);
     rig.set(Command::SetFixedLength(true));
     rig.set(Command::SetFixedBars(6.0));
