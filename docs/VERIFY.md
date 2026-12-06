@@ -514,6 +514,17 @@ build keeps rig.dev.json), and `rig.lock` is free after exit; a launch with `BLE
 leaves rig.json byte-identical. The
 release log (`com.bleeploop.app/logs/bleeploop.log`) names neither mode: a clean rig open logs nothing.
 
+**An AppImage built on Arch never runs on the owner's profile.** It bundles Arch's WebKitGTK, which on its first
+launch moves the profile's IndexedDB (`databases/indexeddb/v1/tauri_localhost_0/…/IndexedDB.sqlite3`) to a newer
+metadata format that the release's WebKitGTK (Ubuntu 22.04's) cannot open: every later release launch logs `Jam
+recovery could not be restored UnknownError: Unable to establish IDB database file`, the loops never come back
+and nothing autosaves (met 2026-12-06 after the owner played Arch-built AppImages). Run such a build on a
+private HOME, as the runners do. A debug build is safe: its dev-server origin keeps a database of its own. Repair,
+with every app closed and the file backed up: `sqlite3 <file> "update IDBDatabaseInfo set value='1' where
+key='MetadataVersion'; update IDBDatabaseInfo set value='bleeploop' where key='DatabaseName'"` (the newer WebKit
+stores the name as UTF-16; its extra empty `FileSystemHandleRecords` table can stay). Proven on a copy of that
+profile: the release then loaded its saved loop.
+
 ### The package driven: `appimage-chain.mjs`
 
 `verify/linux-app/appimage-chain.mjs` drives the release AppImage itself, as a player gets it: WebKitWebDriver
