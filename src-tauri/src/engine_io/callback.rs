@@ -1235,8 +1235,8 @@ fn fade(gain: &mut f32, step: f32, target: f32, left: &mut [f32], right: &mut [f
 }
 
 /// Stereo out: left and right on the device's first two channels, any others silent; a mono device
-/// gets their mean. Whether a value it converted was past full scale: the monitor joins the master
-/// after the limiter, so nothing upstream bounds the sum.
+/// gets their mean. Whether a value it converted was past full scale: the engine's safety knee holds
+/// its final sum under it (`lf_engine::dsp::ceiling`), so a count here is a regression upstream.
 fn write<T: SizedSample + FromSample<f32>>(data: &mut [T], channels: usize, left: &[f32], right: &[f32]) -> bool {
     let mut peak = 0.0f32;
     for ((frame, &l), &r) in data.chunks_exact_mut(channels).zip(left).zip(right) {

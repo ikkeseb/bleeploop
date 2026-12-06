@@ -1497,7 +1497,7 @@ fn a_monitor_sum_past_full_scale_is_held_by_the_safety_knee_and_counts_no_clippe
     assert_heard(&h, 0.5, 0.8, "the monitor is heard");
     assert_eq!(h.host.diag().clipped_blocks, 0);
     h.fake.set_input(|_| 0.3);
-    h.play(RATE / 2);
+    assert_heard(&h, 0.5, lf_engine::dsp::ceiling::safety_knee(1.2), "the sum is held by the knee");
     let diag = h.host.diag();
     assert_eq!(diag.clipped_blocks, 0, "{diag:?}");
 }

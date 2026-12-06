@@ -42,6 +42,7 @@ use std::f64::consts::{FRAC_1_SQRT_2, LN_10, PI};
 use std::rc::Rc;
 
 use common::{Delay, Opts, Rig};
+use lf_engine::dsp::ceiling::SAFETY_KNEE;
 use lf_engine::dsp::compressor::Compressor;
 use lf_engine::dsp::ott::{ceiling, gain_db, model_time, release_tau, MonoOtt, Setting, StereoOtt, CEILING, CEILING_KNEE, DEFAULT_DEPTH, FADE_SECONDS, HIGH_SPLIT, LOW_SPLIT};
 use lf_engine::grid::Frame;
@@ -1469,6 +1470,10 @@ fn playing_over_a_loop_leaves_the_device_and_the_share_under_the_safety_knees_to
             let (device, share, _, _, over) = over_a_loop(&pluck::RIFF_A, amp, dubs, depth);
             for (name, x) in [("device", device), ("Share", share)] {
                 assert!(x as f32 <= top, "riff at {amp} with {dubs} dubs, OTT {depth:?}: the {name} at {:+.2} dBFS ({over} device samples over full scale)", db(x));
+            }
+            // The hot cases reach the knee, so a sum that bypassed it would show here.
+            if dubs > 0 {
+                assert!(device > SAFETY_KNEE, "riff at {amp} with {dubs} dubs, OTT {depth:?}: the device at {:+.2} dBFS never reached the knee", db(device));
             }
         }
     }
