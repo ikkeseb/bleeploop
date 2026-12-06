@@ -123,8 +123,10 @@ anything else that needs the interface or a real plugin.
   take the mouse and redraw inside BleepLoop on the owner's desktop and on Windows? Clean, Crunch and Lead
   are own-built voices, level-matched with Classic on real DI clips, and the Overbite's DRIVE starts at 2
   in the plugin. Lead is rebuilt after real high-gain preamps (lows cut ahead of the first stage, a cold
-  clipper in the middle, stages that stay straight under a knee): does a softly played note and a note
-  dying away clean up, and is it a lead tone worth playing at GAIN 5 and at 10? (machine: `lf-engine` `tests/amp.rs`, `tests/amp_voices.rs`, `tests/ambience.rs`,
+  clipper in the middle, stages that stay straight under a knee) and plays through a recorded Celestion
+  Vintage 30 cabinet: does a softly played note and a note dying away clean up, and is it a lead tone
+  worth playing at GAIN 5 and at 10? Clean and Crunch still play through the built-in cabinet: should
+  they keep it or take the V30 too? (machine: `lf-engine` `tests/amp.rs`, `tests/amp_voices.rs`, `tests/ambience.rs`,
   `lf-amp-clap`'s tests and its Xvfb editor test; heard only as clips on a listening page)
 - Linux plugins on the EVO 4: a real CLAP or VST3 effect in slot A through LIVE (the AppImage, `scripts/linux-appimage.sh`): does it sound and play as on Windows, and is its tone back after a restart? Its editor window opened from the slot on the owner's desktop and drew (Surge XT, 2026-11-27), but at the screen's top left; it now asks for the centre of the monitor BleepLoop is on: does it open there, take the mouse and close by its close button? Machine-proven on a private Xvfb (no window manager): Surge XT's CLAP and VST3 editors open from the slot in the app, draw, take an XTEST drag, survive an engine rebuild and close by the app and by `WM_DELETE_WINDOW` (`docs/VERIFY.md` § Linux plugin hosting); never on XWayland under a real compositor. The owner's amp-sim waits on its licensing under Wine.
 - Linux plugin flow on the EVO 4: play through an effect in slot A with LIVE, record two bars and load a plugin in B while the loop plays, change A's tone, close, reopen, compare. Does loading click, and do loop and tone come back as left? Machine-proven on a private graph, never heard: autosave retries after a storage failure (`session-state-roundtrip`), a second AppImage on the same profile exits without touching the first (`verify/linux-app/appimage-smoke.sh`).

@@ -6,9 +6,9 @@
 //! dependency tree: `scripts/engine-deny.mjs` fails the tree on the tauri and clack families, cpal,
 //! windows, windows-core, clap-sys and vst3 (`pnpm rust:check` runs it, and `ci.yml`'s `engine` job with
 //! `cargo test -p lf-engine` on Linux). Its dependencies are `rtrb` and `rustfft` (the convolution
-//! reverb); dev-only `assert_no_alloc`, `proptest` (without its fork feature), and `serde`,
-//! `serde_json` and `sha2` for the reference fixtures. It builds as
-//! one codegen unit (`src-tauri/Cargo.toml` says why).
+//! reverb, and the amp's recorded cabinet); dev-only `assert_no_alloc`, `proptest` (without its fork
+//! feature), and `serde`, `serde_json` and `sha2` for the reference fixtures. It builds as one codegen
+//! unit (`src-tauri/Cargo.toml` says why).
 //!
 //! The "Ported from" column and the modules' headers name the Web Audio TypeScript each port copied by
 //! its path under `src/audio` (`engine.ts`, `looper/machine.ts`), deleted in Stage 6; git history keeps

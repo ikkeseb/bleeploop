@@ -1,5 +1,7 @@
 //! Blink's ConvolverNode at Chromium 153.0.8010.12, for the one shape the product builds: a mono input
-//! into a stereo impulse response ([`Convolver`]).
+//! into a stereo impulse response ([`Convolver`]). [`MonoConvolver`] is one response channel of the
+//! same stages without the node around it (no normalization, no tail or silence rule, no frame
+//! clock), for a filter given as its response: the amp's recorded cabinet.
 //!
 //! Ports `modules/webaudio/convolver_handler.cc` (the node, its tail and the silence rule of
 //! `audio_handler.cc`), `platform/audio/reverb.cc` (the normalization, and the 1 → 2 → 2 case: one
@@ -24,6 +26,14 @@
 //! two 8192-point FFT pairs plus one each of 128 … 4096 (the 128 twice). One quantum's work stops
 //! growing with the response's length until the response passes 32 × 4096 frames (2.7 s at 48 k).
 //!
+//! **The mono convolver** stops doubling at 2048 points (`MONO_MAX_FFT_SIZE`). Blink's sizes would
+//! end the cabinet's 7 200 frames in a 4096 and an 8192 stage with no pre-delay, transforming with
+//! all the smaller ones in one quantum every 4096 frames. Capped, the response past 2048 frames is
+//! covered by 1024-frame stages that the pre-delays stagger, so no quantum runs more than two
+//! 2048-point FFT pairs plus one each of 128 … 1024 (the 128 twice): a worst block about a third
+//! lighter, for a slightly heavier mean. The stagger has eight phases, so a response with more
+//! 1024-frame stages than that (the cabinet above 48 k) puts some of them in one quantum.
+//!
 //! # FFT
 //!
 //! Chromium 153's FFTFrame runs RustFFT (the `WebAudioRustFft` feature is stable): `rustfft_ffi.rs`
@@ -43,10 +53,12 @@
 //! renders what the same convolver renders when fed that silence and then the call's frames. A
 //! continuous stream never takes it, and an inactive quantum skips whole quanta. A cell of the
 //! accumulation buffer gets its contributions in the same order at any block size: stages with equal
-//! post-delays write in one call in stage order, and unequal ones are ≥ 2 944 frames apart.
+//! post-delays write in one call in stage order, and unequal ones are ≥ 2 944 frames apart (≥ 256 in
+//! the mono convolver), more than a quantum, so they never write one cell in the same call. The mono
+//! convolver takes blocks of any length and splits them where its stream crosses a quantum.
 //!
 //! Construction allocates (plans, spectra, buffers): build a convolver off the audio thread.
-//! [`Convolver::process`] never allocates.
+//! [`Convolver::process`], [`MonoConvolver::process`] and [`MonoConvolver::reset`] never allocate.
 //!
 //! Ported from Chromium (Blink), Copyright The Chromium Authors, BSD-3-Clause.
 
@@ -60,6 +72,9 @@ use super::param::QUANTUM;
 
 /// ConvolverHandler's `kMaxFftSize`.
 const MAX_FFT_SIZE: usize = 8192;
+/// [`MonoConvolver`]'s largest FFT: past it the response is covered by equal stages that the pre-delays
+/// stagger, so no quantum transforms more than two of them.
+const MONO_MAX_FFT_SIZE: usize = 2048;
 /// ReverbConvolver's `kMinFFTSize`: the first stage's FFT size.
 const MIN_FFT_SIZE: usize = 128;
 
@@ -497,7 +512,7 @@ struct ReverbConvolver {
 }
 
 impl ReverbConvolver {
-    fn new(response: &[f32], convolver_render_phase: usize, scale: f32, sizes: &mut Vec<FftSize>) -> Self {
+    fn new(response: &[f32], convolver_render_phase: usize, scale: f32, max_fft_size: usize, sizes: &mut Vec<FftSize>) -> Self {
         let total = response.len();
         let mut stages = Vec::new();
         let (mut offset, mut i, mut fft_size) = (0, 0, MIN_FFT_SIZE);
@@ -507,7 +522,7 @@ impl ReverbConvolver {
             stages.push(Stage::new(response, StageLayout { offset, length, fft_size, render_phase }, scale, sizes));
             // The direct stage takes the first 64 frames and leaves the first FFT stage at 128.
             if offset != 0 {
-                fft_size = (fft_size * 2).min(MAX_FFT_SIZE);
+                fft_size = (fft_size * 2).min(max_fft_size);
             }
             offset += length;
             i += 1;
@@ -520,6 +535,26 @@ impl ReverbConvolver {
             stage.process(source, sizes, temp, &mut self.accumulation);
         }
         self.accumulation.read_and_clear(dest);
+    }
+
+    /// Back to the silence it was built with.
+    fn reset(&mut self) {
+        for stage in &mut self.stages {
+            match &mut stage.kernel {
+                Kernel::Direct(d) => d.buffer.fill(0.0),
+                Kernel::Fft(f) => {
+                    f.input.fill(0.0);
+                    f.output.fill(0.0);
+                    f.overlap.fill(0.0);
+                    f.index = 0;
+                }
+            }
+            stage.pre_delay.fill(0.0);
+            stage.pre_index = 0;
+            stage.frames_processed = 0;
+        }
+        self.accumulation.buffer.fill(0.0);
+        self.accumulation.read = 0;
     }
 }
 
@@ -551,8 +586,8 @@ impl Convolver {
         let scale = if normalize { normalization_scale(&response, sample_rate) } else { 1.0 };
         let mut sizes = Vec::new();
         // Reverb starts each channel's convolver a quantum further along its render phase.
-        let left = ReverbConvolver::new(response[0], 0, scale, &mut sizes);
-        let right = ReverbConvolver::new(response[1], QUANTUM, scale, &mut sizes);
+        let left = ReverbConvolver::new(response[0], 0, scale, MAX_FFT_SIZE, &mut sizes);
+        let right = ReverbConvolver::new(response[1], QUANTUM, scale, MAX_FFT_SIZE, &mut sizes);
         Convolver {
             channels: [left, right],
             sizes,
@@ -613,6 +648,47 @@ impl Convolver {
     }
 }
 
+/// A mono signal convolved with one response, as given and with no latency: [`Convolver`]'s stages
+/// (a 64-tap direct head, then FFT stages from 128 points) for one channel, capped at 2048 points.
+pub struct MonoConvolver {
+    stages: ReverbConvolver,
+    sizes: Vec<FftSize>,
+    temp: [f32; QUANTUM],
+    /// Frames streamed into the open quantum: where the stages' pre-delay rings stand.
+    phase: usize,
+}
+
+impl MonoConvolver {
+    /// Allocates: build it off the audio thread.
+    pub fn new(response: &[f32]) -> Self {
+        assert!(!response.is_empty(), "an empty response");
+        let mut sizes = Vec::new();
+        let stages = ReverbConvolver::new(response, 0, 1.0, MONO_MAX_FFT_SIZE, &mut sizes);
+        MonoConvolver { stages, sizes, temp: [0.0; QUANTUM], phase: 0 }
+    }
+
+    /// Convolves the next `input.len()` frames into `output`, the same bits however the stream is cut
+    /// into blocks: a block is split where the stream's own count of frames crosses a quantum, which
+    /// is where the pre-delay rings wrap.
+    pub fn process(&mut self, input: &[f32], output: &mut [f32]) {
+        debug_assert_eq!(input.len(), output.len());
+        let mut at = 0;
+        while at < input.len() {
+            let n = (input.len() - at).min(QUANTUM - self.phase);
+            let span = at..at + n;
+            self.stages.process(&input[span.clone()], &mut output[span], &mut self.sizes, &mut self.temp[..n]);
+            self.phase = (self.phase + n) % QUANTUM;
+            at += n;
+        }
+    }
+
+    /// Forgets everything streamed: the next frame is the first.
+    pub fn reset(&mut self) {
+        self.stages.reset();
+        self.phase = 0;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,7 +697,7 @@ mod tests {
     fn stages_cover_the_response_with_zero_latency() {
         let response = vec![0.5f32; 125_760];
         let mut sizes = Vec::new();
-        let c = ReverbConvolver::new(&response, 0, 1.0, &mut sizes);
+        let c = ReverbConvolver::new(&response, 0, 1.0, MAX_FFT_SIZE, &mut sizes);
         assert_eq!(c.stages.len(), 37, "a direct stage, FFT 128 … 4096, then 30 stages of 8192");
         assert_eq!(sizes.iter().map(|s| s.plan.size).collect::<Vec<_>>(), [128, 256, 512, 1024, 2048, 4096, 8192]);
         let mut offset = 0;
@@ -636,7 +712,7 @@ mod tests {
         assert_eq!(offset, response.len());
         // Block-size independence (module doc): distinct post-delays never meet within one quantum.
         for phase in [0, QUANTUM] {
-            let c = ReverbConvolver::new(&response, phase, 1.0, &mut sizes);
+            let c = ReverbConvolver::new(&response, phase, 1.0, MAX_FFT_SIZE, &mut sizes);
             let mut posts: Vec<usize> = c.stages.iter().map(|s| s.post_delay).collect();
             posts.sort_unstable();
             posts.dedup();
@@ -663,6 +739,60 @@ mod tests {
             let err = got.iter().zip(want.iter()).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
             assert!(err < 1e-5, "max error {err}");
             assert!(got[response.len()..].iter().all(|v| v.abs() < 1e-5), "a tail past the response");
+        }
+    }
+
+    #[test]
+    fn the_mono_convolver_renders_its_response_the_same_at_any_block_size() {
+        // The amp's cabinet at 48 k (7200 frames), and one long enough for many staggered 2048 stages.
+        for length in [7200, 20_000] {
+            let response: Vec<f32> = (0..length).map(|k| ((k * 7919 % 1000) as f32 / 500.0 - 1.0) * 0.9998f32.powi(k as i32)).collect();
+            let mut c = MonoConvolver::new(&response);
+            assert_eq!(c.sizes.iter().map(|s| s.plan.size).collect::<Vec<_>>(), [128, 256, 512, 1024, 2048]);
+            // Zero latency: each stage's FFT latency and both delays add up to its offset.
+            let mut offset = 0;
+            for (i, s) in c.stages.stages.iter().enumerate() {
+                let (latency, taps) = match &s.kernel {
+                    Kernel::Direct(d) => (0, d.reversed.len()),
+                    Kernel::Fft(f) => (f.input.len(), f.input.len()),
+                };
+                assert_eq!(latency + s.pre_delay.len() + s.post_delay, offset, "{length}: stage {i}");
+                offset += taps.min(length - offset);
+            }
+            assert_eq!(offset, length);
+            // Calls never cross a quantum, so distinct post-delays at least a quantum apart never write
+            // one accumulation cell in the same call: a cell's sum runs in the same order at any block size.
+            let mut posts: Vec<usize> = c.stages.stages.iter().map(|s| s.post_delay).collect();
+            posts.sort_unstable();
+            posts.dedup();
+            let gap = posts.windows(2).map(|w| w[1] - w[0]).min().unwrap();
+            assert!(gap >= QUANTUM, "{length}: {posts:?}");
+            let frames = length + 300;
+            let mut impulse = vec![0.0f32; frames];
+            impulse[0] = 1.0;
+            let mut whole = vec![0.0f32; frames];
+            c.process(&impulse, &mut whole);
+            let err = whole.iter().zip(&response).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+            assert!(err < 1e-5, "{length}: max error {err}");
+            assert!(whole[length..].iter().all(|v| v.abs() < 1e-5), "{length}: a tail past the response");
+            // Reset, then uneven blocks that straddle the quanta, on a signal: the same bits.
+            let signal: Vec<f32> = (0..frames).map(|k| (k * 104_729 % 2000) as f32 / 1000.0 - 1.0).collect();
+            c.reset();
+            c.process(&signal, &mut whole);
+            // A reset mid-quantum leaves nothing behind: a new convolver renders the same.
+            let mut fresh = vec![0.0f32; frames];
+            MonoConvolver::new(&response).process(&signal, &mut fresh);
+            assert!(whole == fresh, "{length}: a reset keeps something");
+            c.reset();
+            let mut uneven = vec![0.0f32; frames];
+            let (mut at, mut k) = (0, 0);
+            while at < frames {
+                let n = [1, 63, 64, 100, 128, 129, 480, 7][k % 8].min(frames - at);
+                c.process(&signal[at..at + n], &mut uneven[at..at + n]);
+                at += n;
+                k += 1;
+            }
+            assert!(whole == uneven, "{length}: the render depends on the block size");
         }
     }
 

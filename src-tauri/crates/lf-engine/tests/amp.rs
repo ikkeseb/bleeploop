@@ -165,18 +165,24 @@ fn reset_mono_mean_and_uneven_blocks() {
         input_db: 6.0,
         ..Default::default()
     };
-    a.set_params(&p);
-    b.set_params(&p);
-    let whole = render(&mut a, &input);
-    let mut split = Vec::new();
-    for size in [1, 127, 93, 480, 4096, 3].into_iter().cycle() {
-        let tail = &input[split.len()..];
-        split.extend(render(&mut b, &tail[..size.min(tail.len())]));
-        if split.len() == whole.len() {
-            break;
+    // Classic, and Lead through its recorded cabinet, whose convolver takes each block whole.
+    for q in [p, AmpParams { voice: AmpVoice::Lead, cab: true, ..p }] {
+        a.set_params(&q);
+        b.set_params(&q);
+        a.reset();
+        b.reset();
+        let whole = render(&mut a, &input);
+        let mut split = Vec::new();
+        for size in [1, 127, 93, 480, 4096, 3].into_iter().cycle() {
+            let tail = &input[split.len()..];
+            split.extend(render(&mut b, &tail[..size.min(tail.len())]));
+            if split.len() == whole.len() {
+                break;
+            }
         }
+        assert_eq!(whole, split, "{:?}", q.voice);
     }
-    assert_eq!(whole, split);
+    b.set_params(&p);
     b.reset();
     let opposite: Vec<_> = input.iter().map(|x| -x).collect();
     let mut l = vec![1.0; input.len()];

@@ -12,8 +12,9 @@ publish = false
 # Pure on purpose: no host, device or plugin crate may enter this tree (scripts/engine-deny.mjs).
 [dependencies]
 rtrb = "0.3.4"
-# The convolution reverb (dsp::convolver): Chromium 153's FFTFrame runs this crate at this version, so
-# pinned to the transforms Blink's ConvolverNode computes. Pure Rust; also the fixtures' STFT (refs.rs).
+# The convolution reverb (dsp::convolver), and through its stages the amp's recorded cabinet: Chromium
+# 153's FFTFrame runs this crate at this version, so pinned to the transforms Blink's ConvolverNode
+# computes. Pure Rust; also the fixtures' STFT (refs.rs).
 rustfft = "=6.4.1"
 
 [dev-dependencies]

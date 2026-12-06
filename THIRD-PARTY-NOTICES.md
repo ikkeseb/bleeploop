@@ -116,6 +116,25 @@ and permission notice is `licenses/MIT-faust-xfer_ott.txt`; the installer puts i
 <https://github.com/grame-cncm/faustlibraries>. BleepLoop is not affiliated with or endorsed by Xfer
 Records or Ableton.
 
+### Cabinet impulse response: CC0
+
+BleepLoop Amp's Lead voice (`src-tauri/crates/lf-engine/src/dsp/amp.rs`) plays through a recorded
+cabinet: impulse 12, "World Collider" (`12_World_Collider.wav`, 48 kHz; a Celestion Vintage 30 through
+an SM57), of Jester's Brutal Pack 1.0 by Jester Dyne Productions (Bastian Karschewski). It is
+compiled into the engine as `src-tauri/crates/lf-engine/src/dsp/amp_v30.f32`: cut at 150 ms, its last
+30 ms faded out, scaled to unit energy. The pack's handbook licenses it, verbatim:
+
+> LICENSED 2022 UNDER:
+>
+> CC0 (aka CC Zero) is a public dedication tool, which allows creators to give
+> up their copyright and put their works into the worldwide public domain.
+> CC0 allows reusers to distribute, remix, adapt, and build upon the material
+> in any medium or format, with no conditions.
+
+> All IR’s are completely free to use in your private and commercial Projects.
+
+No attribution is required; this entry credits the pack anyway.
+
 ### System libraries in the Linux AppImage
 
 The Linux AppImage bundles Ubuntu 22.04 system libraries (WebKitGTK, GTK, GStreamer, GLib, ICU,

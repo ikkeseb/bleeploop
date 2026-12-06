@@ -31,9 +31,13 @@
 //! stage with two real poles (163 and 980 Hz) and couples its stages at 30 Hz; its second stage is
 //! biased to clip the negative side first, and GAIN moves the first stage alone.
 //!
-//! Their cabinet is tighter below 95 Hz than Classic's, lifts 2 to 3.5 kHz by 2 to 3 dB and falls
-//! above 4 kHz (−11 dB at 6 kHz, −33 dB at 10 kHz re 1 kHz). A per-voice makeup over GAIN, at the
-//! power stage's output, holds the voices level with each other and with Classic at default knobs.
+//! Clean and Crunch play through a built-in cabinet, tighter below 95 Hz than Classic's, that lifts
+//! 2 to 3.5 kHz by 2 to 3 dB and falls above 4 kHz (−11 dB at 6 kHz, −33 dB at 10 kHz re 1 kHz).
+//! Lead plays through a recorded one, a Celestion Vintage 30 in a 4×12 (`V30`), by zero-latency
+//! convolution ([`super::convolver::MonoConvolver`]); a profile names its voice's cabinet (`Cab`). A
+//! per-voice makeup over GAIN, at the power stage's output, holds the voices level with each other
+//! and with Classic at default knobs: through its cabinet, Lead's integrated loudness on real DI
+//! guitar stays at Crunch's default at every GAIN.
 //! Latency is 39 frames in every voice, pedal on or off. One voice runs at a time: a switch dips
 //! the output to silence over 10 ms with the outgoing voice at its own knobs, starts the next voice
 //! from silence at its knobs and fades it in over 15 ms.
@@ -42,6 +46,7 @@
 //! With both off the two outputs are the mono amp, bit for bit.
 
 use super::ambience::{Ambience, AmbienceParams};
+use super::convolver::MonoConvolver;
 use super::drive::{
     gate_threshold, pedal_highpass, pedal_level, pedal_tone, Drive, Gate, GateTiming, Pedal,
 };
@@ -415,6 +420,16 @@ struct Profile {
     power: f64,
     // The output makeup in dB at GAIN 0, 2.5, 5, 7.5 and 10, matched on real DI guitar.
     makeup_db: [f64; 5],
+    cab: Cab,
+}
+
+// The cabinet a voice plays through.
+#[derive(Clone, Copy, PartialEq)]
+enum Cab {
+    // The built-in 4×12: six filter sections (`VOICED_CAB`).
+    Voiced,
+    // The recorded Celestion Vintage 30 (`V30`), by convolution.
+    V30,
 }
 
 // Clean, Crunch and Lead, in `AmpVoice` order.
@@ -431,6 +446,7 @@ const PROFILES: [Profile; 3] = [
         presence: (7000.0, 0.6, 0.4),
         power: 2.0,
         makeup_db: [39.7, 28.8, 17.9, 7.2, -2.7],
+        cab: Cab::Voiced,
     },
     Profile {
         tight: (140.0, 0.7),
@@ -444,6 +460,7 @@ const PROFILES: [Profile; 3] = [
         presence: (3000.0, 0.8, 0.8),
         power: 0.0,
         makeup_db: [3.2, -4.7, -11.1, -15.5, -18.0],
+        cab: Cab::Voiced,
     },
     Profile {
         tight: (400.0, 0.35),
@@ -456,7 +473,8 @@ const PROFILES: [Profile; 3] = [
         restore: (197.0, 0.638, 1.374),
         presence: (6269.0, 2.0, -0.341),
         power: 0.0,
-        makeup_db: [-22.9, -23.2, -23.1, -22.5, -21.8],
+        makeup_db: [-27.2, -28.0, -28.6, -29.0, -29.2],
+        cab: Cab::V30,
     },
 ];
 
@@ -533,12 +551,60 @@ impl Stages {
     }
 }
 
-// The own-built voices' cabinet: tighter below 95 Hz than Classic's, a broad lift of 2 to 3 dB over
-// 2 to 3.5 kHz with no resonant peak, and a steady fall above 4 kHz. (Hz, Q) per section, and the
-// three bells' amounts.
+// The own-built voices' built-in cabinet: tighter below 95 Hz than Classic's, a broad lift of 2 to
+// 3 dB over 2 to 3.5 kHz with no resonant peak, and a steady fall above 4 kHz. (Hz, Q) per section,
+// and the three bells' amounts.
 const VOICED_CAB: [(f64, f64); 6] =
     [(95.0, 0.85), (110.0, 1.3), (400.0, 0.9), (3000.0, 1.0), (4400.0, 0.6), (4400.0, 1.1)];
 const VOICED_BELLS: [f64; 3] = [0.8, -0.32, 0.5];
+
+// The recorded cabinet: a Celestion Vintage 30 in an oversized 4×12 through an SM57, impulse 12
+// ("World Collider") of Jester's Brutal Pack 1.0 by Jester Dyne Productions (Bastian Karschewski),
+// CC0 (`THIRD-PARTY-NOTICES.md`). The pack's 48 kHz file, cut at 150 ms (what follows is the room),
+// its last 30 ms faded out over a half cosine, scaled to unit energy. It starts on its onset and
+// peaks 7 frames in. Mono, raw little-endian f32.
+const V30: &[u8] = include_bytes!("amp_v30.f32");
+const V30_RATE: f64 = 48000.0;
+
+// The recorded cabinet's response at `rate`: the file as it is at its own rate, else resampled
+// through a Blackman-windowed sinc, 32 zero crossings a side, cut off at the lower rate's Nyquist and
+// scaled by the rates' ratio. From 80 Hz to min(10 kHz, 0.45 × rate) the magnitude response stays
+// within ±0.5 dB of the file's where that is within 20 dB of its peak, and ±1 dB in the notches below
+// (measured at 16, 44.1 and 96 kHz): the response starts on its onset, so the resampled ringing ahead
+// of it is cut, which no window or longer sinc helps and lead-in frames would only fix as delay.
+fn recorded_cab(rate: f64) -> Vec<f32> {
+    const ZEROS: f64 = 32.0;
+    let recorded: Vec<f32> = V30
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect();
+    if rate == V30_RATE {
+        return recorded;
+    }
+    // Recorded frames per frame, the cutoff re the recording's Nyquist, the window's half width.
+    let step = V30_RATE / rate;
+    let cut = (rate / V30_RATE).min(1.0);
+    let reach = ZEROS / cut;
+    let frames = (recorded.len() as f64 / step).ceil() as usize;
+    (0..frames)
+        .map(|frame| {
+            let t = frame as f64 * step;
+            let first = (t - reach).ceil().max(0.0) as usize;
+            let last = ((t + reach).floor() as usize).min(recorded.len() - 1);
+            let sum: f64 = (first..=last)
+                .map(|k| {
+                    let d = t - k as f64;
+                    let w = PI * d / reach;
+                    let window = 0.42 + 0.5 * w.cos() + 0.08 * (2.0 * w).cos();
+                    let x = PI * cut * d;
+                    let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
+                    f64::from(recorded[k]) * window * sinc
+                })
+                .sum();
+            (sum * cut * step) as f32
+        })
+        .collect()
+}
 
 // The own-built chain's memories.
 #[derive(Default)]
@@ -558,6 +624,16 @@ struct Chain {
     treble: Pole,
     speaker: [Resonator; 6],
     output_dc: Pole,
+}
+
+impl Chain {
+    // An own-built voice's last step: the CAB mix of a frame with and without its cabinet, the
+    // output trim and the DC blocker.
+    #[inline]
+    fn output(&mut self, dry: f64, wet: f64, cab: f64, trim: f64, hp: f64) -> f64 {
+        let x = (dry + cab * (wet - dry)) * trim;
+        flush(x - self.output_dc.low(x, hp))
+    }
 }
 
 // A voice switch: the output dips to silence, the next voice starts from silence, and fades in.
@@ -587,6 +663,17 @@ impl Dip {
             (self.level - self.out).max(0.0)
         };
         self.level
+    }
+
+    // The next frame of output at that gain.
+    #[inline]
+    fn fade(&mut self, want: AmpVoice, y: f64) -> f32 {
+        let level = self.step(want);
+        if level < 1.0 {
+            (y * level) as f32
+        } else {
+            y as f32
+        }
     }
 }
 
@@ -662,6 +749,10 @@ pub struct Amp {
     cabinet: [Tuning; 6],
     tuned: [Tuned; 3],
     voiced_cab: [Tuning; 6],
+    // The recorded cabinet, and each frame's glided CAB mix and output trim while its block waits
+    // for the convolution.
+    v30: MonoConvolver,
+    mix: [(f64, f64); BLOCK],
     dip: Dip,
     mem: Memory,
     kernel: [[f32; OS]; TAPS],
@@ -718,6 +809,8 @@ impl Amp {
             ],
             tuned: std::array::from_fn(|k| Tuned::new(&PROFILES[k], high_rate)),
             voiced_cab: VOICED_CAB.map(|(hz, q)| tune(hz, q)),
+            v30: MonoConvolver::new(&recorded_cab(rate)),
+            mix: [(0.0, 0.0); BLOCK],
             dip: Dip::new(rate, params.voice),
             mem: Memory::default(),
             kernel,
@@ -768,6 +861,7 @@ impl Amp {
         self.control = self.target;
         self.threshold = self.target_threshold;
         self.mem = Memory::default();
+        self.v30.reset();
         self.gate = Gate::new(self.threshold);
         self.input.fill(0.0);
         self.raw.fill(0.0);
@@ -799,6 +893,7 @@ impl Amp {
                 self.control = self.target;
                 self.threshold = self.target_threshold;
                 self.mem.clear();
+                self.v30.reset();
                 self.input.fill(0.0);
                 self.shaped.fill([0.0; OS]);
             }
@@ -834,12 +929,37 @@ impl Amp {
                 }
                 let y = match playing {
                     None => self.classic(i, x, &c),
-                    Some(voice) => self.voiced(i, voice, &c),
+                    Some(voice) => {
+                        let dry = self.voiced(i, voice, &c);
+                        match PROFILES[voice].cab {
+                            Cab::Voiced => self.voiced_cab(dry, &c),
+                            // The recorded cabinet takes the block whole, below.
+                            Cab::V30 => {
+                                l[i] = dry;
+                                self.mix[i] = (c.cab, c.trim);
+                                continue;
+                            }
+                        }
+                    }
                 };
-                let level = self.dip.step(self.params.voice);
-                l[i] = if level < 1.0 { (y * level) as f32 } else { y as f32 };
+                l[i] = self.dip.fade(self.params.voice, y);
             }
             let mono = &mut self.mono[..l.len()];
+            // A voice with the recorded cabinet left its block dry: the convolver runs while such a
+            // voice plays, CAB on or off, so the cabinet is warm when CAB fades it in.
+            if playing.is_some_and(|voice| PROFILES[voice].cab == Cab::V30) {
+                self.v30.process(l, mono);
+                for ((y, &wet), &(cab, trim)) in l.iter_mut().zip(mono.iter()).zip(&self.mix) {
+                    let out = self.mem.chain.output(
+                        f64::from(*y),
+                        f64::from(wet),
+                        cab,
+                        trim,
+                        self.output_hp,
+                    );
+                    *y = self.dip.fade(self.params.voice, out);
+                }
+            }
             mono.copy_from_slice(l);
             self.ambience.process(mono, [l, r]);
             self.input.copy_within(l.len()..l.len() + HISTORY, 0);
@@ -891,9 +1011,10 @@ impl Amp {
         flush(x - m.output_dc.low(x, self.output_hp))
     }
 
-    // One host frame of an own-built voice, from the gated input's history at block offset `i`.
+    // One host frame of an own-built voice ahead of its cabinet, from the gated input's history at
+    // block offset `i`.
     #[inline]
-    fn voiced(&mut self, i: usize, voice: usize, c: &Controls) -> f64 {
+    fn voiced(&mut self, i: usize, voice: usize, c: &Controls) -> f32 {
         let (p, t) = (&PROFILES[voice], self.tuned[voice]);
         let m = &mut self.mem;
         let pedal = c.pedal > 0.0;
@@ -940,8 +1061,14 @@ impl Amp {
             *phase = flush(saturate(x * drive) * scale) as f32;
         }
         self.shaped[HISTORY + i] = phases;
-        let dry = f64::from(decimate(&self.shaped[i..i + TAPS], &self.kernel));
-        let ch = &mut m.chain;
+        decimate(&self.shaped[i..i + TAPS], &self.kernel)
+    }
+
+    // That frame through the built-in cabinet, to the output.
+    #[inline]
+    fn voiced_cab(&mut self, dry: f32, c: &Controls) -> f64 {
+        let dry = f64::from(dry);
+        let ch = &mut self.mem.chain;
         let [hp, bump, dip, presence, lp1, lp2] = &mut ch.speaker;
         let cab = &self.voiced_cab;
         let [bump_amount, dip_amount, presence_amount] = VOICED_BELLS;
@@ -951,8 +1078,7 @@ impl Amp {
         let x = x + dip_amount * dip.bands(x, cab[2]).0;
         let x = x + presence_amount * presence.bands(x, cab[3]).0;
         let x = lp2.bands(lp1.bands(x, cab[4]).1, cab[5]).1;
-        let x = (dry + c.cab * (x - dry)) * c.trim;
-        flush(x - ch.output_dc.low(x, self.output_hp))
+        ch.output(dry, x, c.cab, c.trim, self.output_hp)
     }
 }
 
