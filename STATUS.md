@@ -115,18 +115,17 @@ anything else that needs the interface or a real plugin.
   Repeat with a physical unplug and reconnect of the EVO 4, selecting it again in Audio Settings before the new take.
 
 - Linux JACK on the EVO 4: does the dry guitar on In 1 feel immediate through LIVE at the JACK default request of 128 frames (PipeWire pins the graph to it only while the app runs; measured on a private graph, `docs/VERIFY.md` § Linux desktop audio), and do its first take and overdub sit on the click? The desktop audio probe and the normal-priority synth measurement are in `docs/VERIFY.md`.
-- BleepLoop Amp (`src-tauri/crates/lf-amp-clap`, over `lf-engine`'s `dsp::amp`), the guitar's tone on Linux without Wine: GAIN from clean to lead, BASS, MID, TREBLE, CAB. Is it good enough to play through, is its clean clean, does a big GAIN change pop? Machine-proven: aliasing, flatness, no allocation, recall through a Linux slot (`docs/VERIFY.md` § Linux plugin hosting); heard only as a synthetic phrase (`cargo run --release -p lf-engine --example amp_render`).
+- BleepLoop Amp (`src-tauri/crates/lf-amp-clap`, over `lf-engine`'s `dsp::amp`), the guitar's tone on Linux without Wine: GAIN from clean to lead, BASS, MID, TREBLE, CAB. Is it good enough to play through, is its clean clean, does a big GAIN change pop? Machine-proven: aliasing, flatness, no allocation, recall through a Linux slot (`docs/VERIFY.md` § Linux plugin hosting); heard only as rendered clips of real DI guitar on listening pages, never played (a synthetic phrase: `cargo run --release -p lf-engine --example amp_render`).
 - BleepLoop Amp's new window and effects (the plugin on its own and in a slot): the 1280x720 window with
   the amp selector (Classic, Clean, Crunch, Lead), the Overbite pedal, the gate and input trim, and the
   delay and reverb pedals (Callback, Hangtime) after the cab. Is the delay's time and feedback musical,
   does the reverb sit behind the guitar, does an amp switch land without a pop, and does the window open,
   take the mouse and redraw inside BleepLoop on the owner's desktop and on Windows? Clean, Crunch and Lead
-  are own-built voices, level-matched with Classic on real DI clips, and the Overbite's DRIVE starts at 2
-  in the plugin. Lead is rebuilt after real high-gain preamps (lows cut ahead of the first stage, a cold
-  clipper in the middle, stages that stay straight under a knee) and plays through a recorded Celestion
-  Vintage 30 cabinet: does a softly played note and a note dying away clean up, and is it a lead tone
-  worth playing at GAIN 5 and at 10? Clean and Crunch still play through the built-in cabinet: should
-  they keep it or take the V30 too? (machine: `lf-engine` `tests/amp.rs`, `tests/amp_voices.rs`, `tests/ambience.rs`,
+  are own-built voices that play through a recorded Celestion Vintage 30 cabinet and are, at default
+  knobs, level with the CLASSIC tab's start on real DI clips, and the Overbite's DRIVE starts at 2 in the plugin. Lead is
+  rebuilt after real high-gain preamps (lows cut ahead of the first stage, a cold clipper in the middle,
+  stages that stay straight under a knee): does a softly played note and a note dying away clean up, and
+  is it a lead tone worth playing at GAIN 5 and at 10? (machine: `lf-engine` `tests/amp.rs`, `tests/amp_voices.rs`, `tests/ambience.rs`,
   `lf-amp-clap`'s tests and its Xvfb editor test; heard only as clips on a listening page)
 - Linux plugins on the EVO 4: a real CLAP or VST3 effect in slot A through LIVE (the AppImage, `scripts/linux-appimage.sh`): does it sound and play as on Windows, and is its tone back after a restart? Its editor window opened from the slot on the owner's desktop and drew (Surge XT, 2026-11-27), but at the screen's top left; it now asks for the centre of the monitor BleepLoop is on: does it open there, take the mouse and close by its close button? Machine-proven on a private Xvfb (no window manager): Surge XT's CLAP and VST3 editors open from the slot in the app, draw, take an XTEST drag, survive an engine rebuild and close by the app and by `WM_DELETE_WINDOW` (`docs/VERIFY.md` § Linux plugin hosting); never on XWayland under a real compositor. The owner's amp-sim waits on its licensing under Wine.
 - Linux plugin flow on the EVO 4: play through an effect in slot A with LIVE, record two bars and load a plugin in B while the loop plays, change A's tone, close, reopen, compare. Does loading click, and do loop and tone come back as left? Machine-proven on a private graph, never heard: autosave retries after a storage failure (`session-state-roundtrip`), a second AppImage on the same profile exits without touching the first (`verify/linux-app/appimage-smoke.sh`).

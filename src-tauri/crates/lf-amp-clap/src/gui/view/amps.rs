@@ -8,10 +8,11 @@ use crate::params::{BASS, GAIN, GATE, LEVEL, MID, TREBLE, VOICE};
 pub(super) const SECTION: [usize; 6] = [GAIN, BASS, MID, TREBLE, LEVEL, GATE];
 
 /// By VOICE value. CLASSIC is its warm clean at GAIN 1.5; CLEAN, CRUNCH and LEAD start where their
-/// voices were tuned, GAIN 5 and the EQ flat, CRUNCH and LEAD with the gate just open. The LEVELs put
-/// the four at -22.5 LUFS within 0.1 dB on five EGDB DI clips peaking at -6 dBFS, pedal, delay and
-/// reverb off (eleven normal-pickup clips land within 0.9 dB). The selector leaves the pedals as the
-/// player has them, so the match holds with them off: measure again when a voice changes.
+/// voices were tuned, GAIN 5 and the EQ flat, CRUNCH and LEAD with the gate just open. The four starts
+/// have one integrated loudness, within 0.1 dB, as the mean over seven real DI guitar clips, CAB on,
+/// pedal, delay and reverb off; a single clip parts them by up to 2.8 dB. CLASSIC's LEVEL sets that
+/// loudness and the other voices' makeup is fitted to it (`lf-engine`'s `dsp::amp`). The selector leaves
+/// the pedals as the player has them, so the match holds with them off: measure again when a voice changes.
 pub(super) const STARTS: [[f64; 6]; 4] = [
     // CLASSIC: the hand-built amp
     [1.5, 5.0, 5.0, 5.5, 2.7, 0.0],

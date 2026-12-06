@@ -118,8 +118,8 @@ Records or Ableton.
 
 ### Cabinet impulse response: CC0
 
-BleepLoop Amp's Lead voice (`src-tauri/crates/lf-engine/src/dsp/amp.rs`) plays through a recorded
-cabinet: impulse 12, "World Collider" (`12_World_Collider.wav`, 48 kHz; a Celestion Vintage 30 through
+BleepLoop Amp's Clean, Crunch and Lead voices (`src-tauri/crates/lf-engine/src/dsp/amp.rs`) play through a
+recorded cabinet: impulse 12, "World Collider" (`12_World_Collider.wav`, 48 kHz; a Celestion Vintage 30 through
 an SM57), of Jester's Brutal Pack 1.0 by Jester Dyne Productions (Bastian Karschewski). It is
 compiled into the engine as `src-tauri/crates/lf-engine/src/dsp/amp_v30.f32`: cut at 150 ms, its last
 30 ms faded out, scaled to unit energy. The pack's handbook licenses it, verbatim:

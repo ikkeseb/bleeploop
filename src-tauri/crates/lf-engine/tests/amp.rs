@@ -165,7 +165,8 @@ fn reset_mono_mean_and_uneven_blocks() {
         input_db: 6.0,
         ..Default::default()
     };
-    // Classic, and Lead through its recorded cabinet, whose convolver takes each block whole.
+    // Classic, and an own-built voice through the recorded cabinet, whose convolver takes each
+    // block whole.
     for q in [p, AmpParams { voice: AmpVoice::Lead, cab: true, ..p }] {
         a.set_params(&q);
         b.set_params(&q);
