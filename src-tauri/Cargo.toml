@@ -20,7 +20,9 @@ members = [".", "crates/lf-engine", "crates/lf-rig", "crates/lf-amp-clap"]
 
 [lib]
 name = "app_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# rlib only: the desktop app links it into its binary; the template's staticlib and cdylib were for
+# mobile targets, and building them took ~1.4 GB of disk and ~1-3 s per debug build.
+crate-type = ["rlib"]
 
 [features]
 # P11.3: the cpal ASIO backend, the engine's low-latency tier. OFF by default because it needs a build
