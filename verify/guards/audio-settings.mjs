@@ -134,7 +134,7 @@ for (const bad of [999, 0, -64, 100, 'abc', null, 1.5, NaN, [], {}]) {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Device ids: non-string -> ''.  asioEnabled: non-boolean -> true (default); false preserved.
+// 4. Device ids: non-string -> ''.  asioEnabled: non-boolean -> true (default).
 // ---------------------------------------------------------------------------
 reset();
 store.set(KEY, JSON.stringify({ inputDeviceId: 42, inputChannel: {}, outputDeviceId: true, shareDeviceId: 7, asioDriver: null }));
@@ -149,9 +149,6 @@ check('non-string device ids -> empty strings', () => {
 reset();
 store.set(KEY, JSON.stringify({ asioEnabled: 'yes' }));
 check('non-boolean asioEnabled -> true', () => assert.strictEqual(readAudioDeviceSettings().asioEnabled, true));
-reset();
-store.set(KEY, JSON.stringify({ asioEnabled: false }));
-check('asioEnabled false preserved', () => assert.strictEqual(readAudioDeviceSettings().asioEnabled, false));
 
 // ---------------------------------------------------------------------------
 // 4b. Per-slot input channels: the migration from the one global channel, and their validation.

@@ -72,8 +72,10 @@ Harness auto-load of nested files is not reliable: open the briefing yourself.
   (`docs/VERIFY.md`).
 - **`main` is the live dev line;** while agents work with the owner away, they integrate on `dev`
   (CI runs there too), and the owner's word fast-forwards `main` to it. Commit and push
-  whenever the gates are green. A writer runs what its change reaches: `pnpm typecheck`,
-  `pnpm lint`, the one guard `node verify/guards/<name>.mjs`, `pnpm test:engine`. Once on the integrated tree, never per writer: `pnpm rust:check` (Windows: cargo check
+  whenever the gates are green. A writer runs what its change reaches: `pnpm typecheck`, `pnpm lint`,
+  the one guard `node verify/guards/<name>.mjs`, `pnpm test:engine --changed` and `pnpm probe --changed`
+  (each picks what the change reaches and says when nothing does); the whole round (`pnpm test:engine`,
+  `pnpm probe --ci`) is CI's, on every push its path filters reach, and gates a release. Once on the integrated tree, never per writer: `pnpm rust:check` (Windows: cargo check
   asio/no-asio + tests; CI's `linux-audio-probe` tests the Linux build) when the change reaches the native build or its tests (`src-tauri/`,
   `verify/fixtures/`, Cargo config or dependencies); `pnpm build` when the frontend changed.
   The pre-push hook runs `pnpm check:push` (typecheck and lint, seconds); CI runs the rest on every push

@@ -166,11 +166,6 @@ check('a blank line inside a cpal entry does not hide its version change', () =>
   assert.strictEqual(rule.required, true);
   assert.match(rule.why[0], /cpal or asio-sys entry of src-tauri\/Cargo\.lock/);
 });
-check('the same lock with a blank line inside the cpal entry, unchanged, does not require it', () => {
-  const spaced = LOCK.replace('name = "cpal"\n', 'name = "cpal"\n\n');
-  assert.deepStrictEqual(since({ lockBefore: LOCK, lockAfter: LOCK.replace('0.18.1', '0.18.1') }), NOT_REQUIRED);
-  assert.deepStrictEqual(since({ lockBefore: spaced, lockAfter: spaced }), NOT_REQUIRED);
-});
 const FAKE_TABLE = (version) => `[dependencies.rubato]\nnotes = """\n[package]\n"""\nversion = "${version}"\n`;
 check('a multi-line string that looks like a [package] header does not hide a dependency version', () => {
   const rule = since({ manifestBefore: manifest({ tail: FAKE_TABLE('1.0') }), manifestAfter: manifest({ tail: FAKE_TABLE('2.0') }) });

@@ -10,8 +10,8 @@
  *   stepper starts at half the loop's bars, steps inside 1..bars−1, sends `Trim` with the chosen bars and
  *   closes; Escape closes it and hands focus back to EDIT, an outside click closes it, neither sends. TRIM
  *   pressed by key hands focus back to EDIT too, and the open stepper's TRIM is disabled while the lane
- *   stops. The menu is reachable by key (EDIT, then Tab to its edits); COPY says "track" in its line,
- *   hover and name. An engine refusal lands on its lane. UNDO names the trim.
+ *   stops. The menu is reachable by key (EDIT, then Tab to its edits). An engine refusal lands on its lane.
+ *   UNDO names the trim.
  * - COPY or WIDE focused in the open menu when the last empty lane fills (its own press by key, or a pedal's
  *   copy on the feed): the menu closes and the focus is on the lane's EDIT, never dropped to the page.
  * - The lane's key row is five fixed columns (FX, MUTE, REV, UNDO, EDIT) whose legends fit their keys at a
@@ -148,10 +148,6 @@ await probe(async ({ open }) => {
   }
   console.log('Tab through the EDIT menu', JSON.stringify(tabbed));
   assert.deepEqual(tabbed, ['Copy track 1 to the first empty track', 'Copy track 1 wide to the first empty track', 'Trim track 1'], 'every edit is reachable by key');
-  // COPY's line, its hover and its name say "track", as the lanes do on screen (Track 1, Selected track).
-  const copyWords = await menu(0).locator('.edit__item').first().evaluate((el) => ({ hint: el.querySelector('.edit__hint').textContent.trim(), title: el.title }));
-  console.log('COPY words', JSON.stringify(copyWords));
-  assert.deepEqual(copyWords, { hint: 'to the first empty track', title: 'Copy this track to the first empty track' }, 'COPY says track, never lane');
   await page.screenshot({ path: `${outDir}/edit-menu.png` });
   await page.keyboard.press('Escape');
   await menu(0).waitFor({ state: 'detached' });

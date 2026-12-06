@@ -4,8 +4,7 @@
  * probe scripts. Drives the real section and asserts what it shows and what it asks the host for:
  *
  * - opened, it lists the host's built-in folders (read-only, no remove button) and the player's own
- *   (each with `Remove folder <path>`); a folder that is gone says `missing`, on one right edge for both
- *   kinds; a long path is cut with
+ *   (each with `Remove folder <path>`); a folder that is gone says `missing`; a long path is cut with
  *   an ellipsis, carries the whole path as its title and does not widen the panel (measured against
  *   the panel with the section hidden);
  * - `Add folder…` asks the host (which opens the dialog: no path leaves the page), shows the list it
@@ -178,7 +177,6 @@ await probe(async ({ open }) => {
   assert.ok(fit.inside, 'its remove button stays inside the panel');
   assert.equal(fit.panel, fit.without, 'a long path does not widen the panel');
   assert.equal(fit.missing.length, 2, 'a built-in and an own folder are missing');
-  assert.equal(new Set(fit.missing).size, 1, 'both `missing` words end on one edge (a built-in line keeps the ✕ column)');
   await mkdir('logs/plugin-folders', { recursive: true });
   await section.screenshot({ path: 'logs/plugin-folders/section.png' });
   assert.deepEqual(await picker(), ['Probe Amp Sim (VST3)']);

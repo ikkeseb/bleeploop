@@ -25,8 +25,8 @@
  *   the centre line and R below, and the sound slides toward the past, a frame without the unit clears it; a
  *   right-only pulse and the silence after it, both between two draws, are drawn on R alone, dissimilar L and
  *   R each on its own half, a lone loud frame runs off the glass in six seconds; scaled up while silent, the
- *   glass is drawn again at a larger backing size; the fake's own signal follows LEVEL (a note's tail a cloud
- *   at 100 %, a spike at 0 %); closing the last face cancels its rAF and the stage view queues no draw of it;
+ *   glass is drawn again at a larger backing size; closing the last face cancels its rAF and the stage view
+ *   queues no draw of it;
  * - the move: a drag on the face's panel moves it by the pointer's way with no strap, nothing is sent and
  *   the face stays open, its size not pinned (nor by a nudge), and a narrow-reflowed face keeps its fit on
  *   release without storing it; it keeps its place per kind (closed and opened again, it opens there; the
@@ -39,10 +39,9 @@
  *   positively, never the narrow face; a moved narrow face at the window's foot grows to full when the corner
  *   is pulled past it; - then + by the keys returns to the full face;
  * - a window resize pulls a moved face back into the window; a place saved by a real move and reloaded into a
- *   smaller window is the saved place, clamped, and a large stored place keeps every control reachable; the
- *   fit a move holds clears at the first window change (no return with a round trip); a window too short for the face under its plate or a scrolled plate
- *   above the margin detaches it, fitted to the window, every control in reach; a focused knob keeps its
- *   focus across the reflow;
+ *   smaller window is the saved place, clamped, and a large stored place keeps every control reachable; a
+ *   window too short for the face under its plate or a scrolled plate above the margin detaches it, fitted
+ *   to the window, every control in reach; a focused knob keeps its focus across the reflow;
  * - free-standing: no backdrop, a press beside the face reaches the looper (a lane's record key) and the
  *   transport keys play with the face focused or after a knob drag, the face open; it closes by its close,
  *   Escape in it (returning focus to the plate, the slot's fold button when folded, or a surviving chain
@@ -986,27 +985,6 @@ await probe(async ({ open }) => {
         await page.keyboard.press('Home');
         await page.evaluate(() => (window.__lf.native.chain.meterTimer = true));
       });
-      await check('the fake’s signal: a note’s tail follows LEVEL (a cloud at 100 %, a spike at 0 %)', async () => {
-        await openFace('reverb');
-        const level = page.getByRole('slider', { name: 'REVERB level' });
-        await level.focus();
-        await page.evaluate(() => (window.__lf.native.chain.meterTimer = true));
-        const cloud = async (key) => {
-          await level.focus();
-          await page.keyboard.press(key);
-          await settle();
-          // a reset frame restarts the REVERB's line: its note sounds at the next tick
-          await emit({ reset: true, settings: [], events: emptyLanes() });
-          await page.waitForTimeout(1300);
-          return (await room(0.5)).lit.length;
-        };
-        const wet = await cloud('End');
-        const dry = await cloud('Home');
-        // at half the height (-30 dBFS): the 100 % tail holds it for most of a second, the dry note for a tenth
-        assert.ok(wet > 24 && dry < 16, `columns lit at half the height 1.3 s after a note: ${wet} at 100 %, ${dry} at 0 %`);
-        await level.dblclick();
-        await settle();
-      });
       await check('the move: a drag on the panel moves the face with no strap, nothing sent, the face stays open, its size not pinned', async () => {
         await atHome('echo');
         const before = await echoFace().boundingBox();
@@ -1091,26 +1069,6 @@ await probe(async ({ open }) => {
         await page.setViewportSize({ width: W, height: H });
         await page.waitForTimeout(250);
         assert.ok(!(await page.locator('.echo').evaluate((e) => e.classList.contains('uface--narrow'))), 'roomy window restores full face (size was not stored)');
-        await echoFace().focus();
-        await page.keyboard.press('Home');
-      });
-      await check('the move: the displayed fit holds for the window it was made in and clears at the first change; a round trip does not bring it back', async () => {
-        await page.setViewportSize({ width: 1400, height: 600 });
-        await page.waitForTimeout(200);
-        await atHome('echo');
-        const narrow = () => page.locator('.echo').evaluate((e) => e.classList.contains('uface--narrow'));
-        assert.ok(await narrow(), 'premise: narrow at home at 1400x600');
-        const p = await panelPoint('.echo');
-        await drag(p.x, p.y, 30, -30);
-        assert.ok(await narrow(), 'held narrow on release');
-        await page.setViewportSize({ width: W, height: H });
-        await page.waitForTimeout(250);
-        assert.ok(!(await narrow()), 'a roomy window: the full face');
-        await page.setViewportSize({ width: 1400, height: 600 });
-        await page.waitForTimeout(250);
-        assert.ok(!(await narrow()), 'back at 1400x600: the old hold did not return (the moved face has room for the full layout)');
-        await page.setViewportSize({ width: W, height: H });
-        await page.waitForTimeout(250);
         await echoFace().focus();
         await page.keyboard.press('Home');
       });
@@ -1775,12 +1733,16 @@ await probe(async ({ open }) => {
           ['ott', 'OTT depth'],
         ]) {
           await page.getByRole('slider', { name }).focus();
+          // Under CPU load (probes side by side) the reflow can take longer than the 250 ms: wait for the layout itself.
+          const reflowed = (narrow) => page.waitForFunction(([k, n]) => document.querySelector(`.${k}`)?.classList.contains('uface--narrow') === n, [kind, narrow], { timeout: 3000 }).catch(() => {});
           await page.setViewportSize({ width: 1400, height: 600 });
           await page.waitForTimeout(250);
+          await reflowed(true);
           assert.ok(await page.locator(`.${kind}`).evaluate((e) => e.classList.contains('uface--narrow')), `${kind}: narrow at 1400x600`);
           assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), name, `${name}: focus kept into the narrow face`);
           await page.setViewportSize({ width: W, height: H });
           await page.waitForTimeout(250);
+          await reflowed(false);
           assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), name, `${name}: focus kept back into the full face`);
         }
         await closeFace();

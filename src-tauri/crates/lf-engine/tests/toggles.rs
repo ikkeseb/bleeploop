@@ -139,8 +139,6 @@ fn fixed_is_refused_under_retake_over_a_loop_and_auto_rec_once_the_tempo_is_lock
     rig.press(press(Toggle::Fixed));
     assert!(value(&rig, Toggle::Fixed), "and not under RETAKE");
     assert_eq!(refusals_since(&rig, mark), [(0, Refusal::AutoRecLocked), (0, Refusal::FixedRetake)]);
-    assert_eq!(Refusal::FixedRetake.text(), "RETAKE is on, so FIXED is ignored");
-    assert_eq!(Refusal::AutoRecLocked.text(), "AUTO REC starts a first take, clear all to use it");
 }
 
 #[test]

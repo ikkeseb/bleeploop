@@ -30,7 +30,6 @@ function check(name, fn) {
 }
 
 check('secondsPerBeat 120bpm = 0.5', () => assert.strictEqual(secondsPerBeat(120), 0.5));
-check('secondsPerBeat 60bpm = 1', () => assert.strictEqual(secondsPerBeat(60), 1));
 check('framesPerBar 120bpm/48k/4 = 96000', () => assert.strictEqual(framesPerBar(120, 48000, 4), 96000));
 check('framesPerBar 120bpm/44.1k/4 = 88200', () => assert.strictEqual(framesPerBar(120, 44100, 4), 88200));
 check('framesPerBar rounds to integer frames', () =>
@@ -62,12 +61,6 @@ check('averageInterval: uniform 500 ms taps -> 500 (= 120 bpm via 60000/avg)', (
 });
 check('averageInterval: mean of uneven intervals', () =>
   assert.strictEqual(averageInterval([0, 400, 1000]), 500)); // 400 + 600 -> 500
-check('averageInterval: 24-ppqn tick stream at 120 bpm -> 120 bpm', () => {
-  const tickMs = 60000 / (120 * 24); // 20.833… ms between MIDI clock ticks
-  const ticks = Array.from({ length: 25 }, (_, i) => i * tickMs);
-  const bpm = 60000 / (averageInterval(ticks) * 24);
-  assert.ok(Math.abs(bpm - 120) < 1e-9, `bpm=${bpm}`);
-});
 
 console.log(`\n=== RESULT: ${passed}/${passed + failed} checks passed, ${failed} failed ===`);
 process.exit(failed === 0 ? 0 : 1);

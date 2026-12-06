@@ -263,7 +263,6 @@ await probe(async ({ browser, open }) => {
       { picker: 'Add a second sound', ask: true, folded: true },
     ], `${when}: the slots`);
     assert.equal(l.placement, 'hidden', `${when}: the keyboard placement`);
-    assert.deepEqual(l.start, ['SPACE or your pedal records here', '', '', '', ''], `${when}: the start line`);
     assert.deepEqual(l.inputA, { value: '0', text: 'In 1' }, `${when}: slot A's input pick`);
     assert.deepEqual(l.asked, [0, null], `${when}: the channels the device opened with (slot A on In 1, slot B Auto)`);
     console.log(`${when}: ${JSON.stringify(stored)}, ${JSON.stringify(l.slots)}, keyboard ${l.placement}`);

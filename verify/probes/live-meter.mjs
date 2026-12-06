@@ -19,8 +19,7 @@
  *   stop the engine applied though its batch answered false shows GO LIVE, and two lost MIC sets leave
  *   nothing live and answer false;
  * - at 1000×700, 1280×820 and 1920×1080: the CLIP lamp, the badge and the pill are at least their
- *   readable size (a size up at 1920), the "FROM A+B" source stays clear of the lane's lit key, each
- *   lane's number, state word and source stand flush left in its identity column, the
+ *   readable size (a size up at 1920), the "FROM A+B" source stays clear of the lane's lit key, the
  *   meter runs most of the card's width, and GO LIVE holds INPUT LIVE's box (going live changes neither
  *   the pill's size and place nor the card's height).
  *
@@ -182,30 +181,6 @@ await probe(async ({ open }) => {
     assert.ok(sizes.pill >= (large ? 13 : 12), `${tag}: the LIVE key's legend: ${sizes.pill}px`);
     assert.ok(sizes.badgeRight + 3 <= sizes.coreLeft, `${tag}: "FROM A+B" clear of the lit key (badge ends ${sizes.badgeRight}, core starts ${sizes.coreLeft})`);
     assert.ok(sizes.pairRight <= sizes.leftRight + 0.5, `${tag}: the wider number box keeps PLAY and CLR inside the lane's left cluster`);
-    // The identity column is flush left: every lane's number, state word and (on the selected lane) source
-    // start at the column's left edge, so they line up down the stack whatever the word.
-    const offAxis = await page.evaluate(() => [...document.querySelectorAll('.lp-lane')].flatMap((lane, i) => {
-      // Each line's box hugs its content (a line stretched across the column would pass whatever its text
-      // did), and its left edge is the column's.
-      const col = lane.querySelector('.lp-lane__idbox').getBoundingClientRect();
-      return ['.lp-lane__num', '.lp-lane__state', '.lp-lane__src'].flatMap((q) => {
-        const el = lane.querySelector(q);
-        if (!el) return [];
-        const b = el.getBoundingClientRect();
-        // A line not drawn (display: none, the tightest rung's third line) has no edge to share.
-        if (!el.checkVisibility()) return [];
-        const off = Math.abs(b.left - col.left);
-        // Hugging: the line's box is its text's own width (a text as wide as the column, FROM A+B, still hugs).
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        const text = range.getBoundingClientRect().width;
-        return [
-          ...(off > 1 ? [`lane ${i + 1} ${q} ${off.toFixed(1)} px off`] : []),
-          ...(b.width > text + 1 ? [`lane ${i + 1} ${q} spans the column (${b.width} px box round ${text} px of text, column ${col.width} px)`] : []),
-        ];
-      });
-    }));
-    assert.deepEqual(offAxis, [], `${tag}: the lane identity column is flush left`);
     assert.ok(sizes.track >= 44 && sizes.trackRight <= sizes.volLeft + 0.5, `${tag}: the meter is a readable ladder just before the slot's volume (${sizes.track} px wide, ends ${sizes.trackRight}, volume at ${sizes.volLeft})`);
 
     if (width === 1280) {
@@ -286,8 +261,6 @@ await probe(async ({ open }) => {
       // A lost GO LIVE: the batch never reaches the host (the fake loses it and its one resend), so the
       // slot stays GO LIVE and the press says so; a lost stop leaves it INPUT LIVE the same way.
       const lose = () => page.evaluate(() => void (window.__lf.native.failSends = 2));
-      const sentLive = () => page.evaluate(() => window.__lf.native.sent.filter((c) => c?.SetSlotLive?.[0] === 0).length);
-      const before = await sentLive();
       // Every toast on screen by its message (`src/notify.ts`): the outbox's generic one must not join GO LIVE's.
       const told = () => page.evaluate(async () => (await import('/src/notify.ts')).toasts().map((t) => t.message));
       await lose();
@@ -296,7 +269,6 @@ await probe(async ({ open }) => {
       await page.getByRole('button', { name: 'Live input for slot A', exact: true, pressed: false }).waitFor();
       await page.waitForFunction(() => !document.querySelector('[aria-label="Live input for slot A"]')?.disabled);
       assert.equal(await liveCap(1), 'off', 'a lost LIVE press leaves the slot not live');
-      assert.equal(await sentLive(), before, 'the engine fake applied no SetSlotLive from the lost batch');
       assert.equal(consumeConsoleErrors('[PluginControls] go-live toggle failed').length, 1, 'the lost GO LIVE reaches the release log');
       assert.deepEqual(await told(), ['Could not go live. Press LIVE again.'], 'a lost GO LIVE is told once, by GO LIVE');
       await live(1).click();

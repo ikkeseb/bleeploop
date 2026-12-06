@@ -1,20 +1,45 @@
 // scripts/engine-test.mjs — the engine's tests on demand: `cargo test -p lf-engine -p lf-rig
-// --no-default-features` from src-tauri/ (the pure engine crate and the rig record's rules, no device, no SDK). Not in
-// `pnpm check`: minutes on Windows even warm and side by side (scripts/cargo-test.mjs), so the pre-push
-// hook leaves them to CI's engine job, which runs them on a push to main or dev, or a pull request into main, that
-// touches native code (scripts/ci-changes.mjs). Where cargo is absent (the Mac has no Rust toolchain) it warns and skips; a cargo that is there but
-// fails (a broken toolchain, a refused spawn, a signal) fails the run with its error.
+// --no-default-features` from src-tauri/ (the pure engine crate and the rig record's rules, no device, no SDK),
+// the binaries side by side as memory allows (scripts/cargo-test.mjs). Not in `pnpm check`: minutes even
+// warm, so the pre-push hook leaves them to CI's engine job, which runs them on a push to main or dev, or a
+// pull request into main, that touches native code (scripts/ci-changes.mjs). Where cargo is absent (the Mac
+// has no Rust toolchain) it warns and skips; a cargo that is there but fails (a broken toolchain, a refused
+// spawn, a signal) fails the run with its error.
 //
-//   pnpm test:engine
+//   pnpm test:engine                    every test
+//   pnpm test:engine --changed [<rev>]  what the files changed since <rev> reach (default: the merge-base
+//                                       with the upstream, else origin/dev, else HEAD; uncommitted and untracked files
+//                                       included): nothing under the two crates, their runner scripts, verify/fixtures/ or the
+//                                       Cargo files skips; only test files `tests/<x>.rs` runs those; else all
 
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { cargoTest } from './cargo-test.mjs';
+import { changedSince } from '../verify/harness/probe-select.mjs';
+import { cargoTest, defaultJobs } from './cargo-test.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const cwd = join(root, 'src-tauri');
 const args = ['test', '-p', 'lf-engine', '-p', 'lf-rig', '--no-default-features'];
+
+const REACHES = /^(scripts\/(cargo|engine)-test\.mjs$|verify\/harness\/probe-select\.mjs$|src-tauri\/crates\/lf-(engine|rig)\/|verify\/fixtures\/|src-tauri\/(Cargo\.(toml|lock)|rust-toolchain|\.cargo\/)|\.cargo\/|rust-toolchain)/;
+
+/**
+ * What a change's files ask of the engine's tests: `null` to skip, else cargo test's extra arguments
+ * (none: every test).
+ * @param {string[]} files root-relative, `/`-separated
+ * @returns {string[] | null}
+ */
+export function engineSelection(files) {
+  const reached = files.filter((f) => REACHES.test(f) && !f.endsWith('.md'));
+  if (reached.length === 0) return null;
+  const tests = reached.map((f) => /^src-tauri\/crates\/(lf-engine|lf-rig)\/tests\/(\w+)\.rs$/.exec(f));
+  if (!tests.every(Boolean)) return [];
+  const live = tests.filter((m) => existsSync(join(root, m[0])));
+  if (live.length === 0) return null;
+  return [...new Set(live.map((m) => m[1]))].flatMap((crate) => ['-p', crate]).concat(live.flatMap((m) => ['--test', m[2]]));
+}
 
 /**
  * What `cargo --version`'s outcome means for the run: `skip` only when no cargo executable exists
@@ -33,6 +58,18 @@ export function cargoPresence(probe) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const at = process.argv.indexOf('--changed');
+  if (at >= 0) {
+    const rev = process.argv[at + 1];
+    const files = changedSince(rev);
+    const extra = engineSelection(files);
+    if (extra === null) {
+      console.log(`  SKIP  test:engine --changed  (${files.length} changed file(s): none under lf-engine, lf-rig, verify/fixtures/ or the Cargo files, or only removed test files)`);
+      process.exit(0);
+    }
+    if (extra.length) args.splice(1, 4, ...extra);
+    console.log(`  test:engine --changed: ${files.length} changed file(s) reach ${extra.length ? 'only the test files below' : 'the whole engine: every test'}`);
+  }
   const presence = cargoPresence(spawnSync('cargo', ['--version'], { cwd, encoding: 'utf8' }));
   if (presence.verdict === 'skip') {
     console.warn(`  SKIP  cargo ${args.join(' ')}  (no cargo on this machine: ${presence.why})`);
@@ -43,8 +80,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     process.exit(1);
   }
 
+  const jobs = defaultJobs();
+  console.log(`  cargo ${args.join(' ')}  (${jobs} binaries at once)`);
   const started = Date.now();
-  const { code, out, passed } = await cargoTest(args.slice(1));
+  // A `--test` pick may be a rig whose tests are all `#[ignore]`d (tests/listen.rs): none passing is no failure there.
+  const { code, out, passed } = await cargoTest(args.slice(1), { jobs, requirePass: !args.includes('--test') });
   const seconds = ((Date.now() - started) / 1000).toFixed(0);
   console.log(`  ${code === 0 ? 'PASS' : 'FAIL'}  cargo ${args.join(' ')}  ${seconds} s, ${passed} tests passed`);
   if (code !== 0) process.stderr.write(`${out.trim().slice(-4000)}\n`);

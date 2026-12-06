@@ -12,6 +12,9 @@ shown otherwise, the ASIO preopen written for the Focusrite included (`src-tauri
 EVO 4 has shown: `release:smoke` with an input take (7/7, 8/8 since v0.9.0) (2026-10-16 for v0.8.5 through the cable,
 2026-10-17 to 10-26 for v0.8.6 to v0.8.8 and 2026-11-21 for v0.9.0 with the guitar in its place), so its driver runs
 and its input reaches a loop.
+v0.10.0 (2026-12-05, Windows and Linux) went out on the owner's word without `release:smoke`, for this release only:
+nothing of it has run on the Windows PC, and its guitar input over ASIO is untried until a play or a smoke run says
+otherwise (the release notes say so).
 Not measured on it: where a take lands against the click (`native:engine-loopback`, `--channel=0` for
 input 1) and the round trip. Cabling and EVO Control's settings for a rig run: `docs/VERIFY.md` § The
 owner's loopback run.
@@ -42,8 +45,9 @@ said yet: the next jam's notes). None of § Next jam's checks was answered.
 
 ## Next jam
 
-Install the latest release, v0.9.0 (published 2026-11-21 and CI-built, it holds every check below;
-an installed v0.8.x offers it through the UPDATE pill), not `pnpm dev:asio`. In Audio Settings pick
+Install the latest release, v0.10.0 (published 2026-12-05 and CI-built, it holds every check below;
+an installed v0.8.x or v0.9.0 offers it through the UPDATE pill; untried on Windows hardware, so go back to v0.9.0
+if the guitar does not come in), not `pnpm dev:asio`. In Audio Settings pick
 the Audient ASIO driver (a saved Focusrite pick toasts as not installed) at buffer 128 and check the
 guitar's slot is on In 1; turn EVO Control's monitor mix fully clockwise. Play a real jam with these in
 it and say what felt off. After the jam, agents note what it tried under "Last play", drop what it

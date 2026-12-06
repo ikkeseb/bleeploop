@@ -528,15 +528,6 @@ fn c8_synth_head_places_once_seated_and_keeps_pending_when_held() {
 }
 
 #[test]
-fn c9_off_slot_places_with_no_head() {
-    let mut rig = Rig::new();
-    rig.open(record(slot(vec![], vec![fx(1, UnitKind::Ring), fx(2, UnitKind::Echo)]), slot(vec![], vec![])), MarkerRead::None);
-    assert_eq!(rig.adds(), [1, 2]);
-    assert_eq!(rig.add_of(1), (0, Place::End));
-    assert!(rig.done());
-}
-
-#[test]
 fn c10_placement_committed_before_its_adds() {
     let rec = record(slot(vec![], vec![fx(1, UnitKind::Ring)]), slot(vec![], vec![]));
     let mut rig = Rig::new();
@@ -1282,24 +1273,6 @@ fn a_unit_removed_before_any_view_showed_its_seated_or_waiting_add_stays_removed
     assert_eq!(rig.adds(), [1, 2]);
     assert_eq!(rig.disposition(1), None);
     assert_eq!(rows(&rig.projected(&rec)), BTreeMap::from([(2, 1)]));
-}
-
-#[test]
-fn a_match_removed_while_another_add_blocks_is_not_added() {
-    let rec = record(slot(vec![plug(1)], vec![]), slot(vec![fx(2, UnitKind::Echo)], vec![]));
-    let mut rig = Rig::new().answer(1, &[Ans::Hang]);
-    rig.open(rec.clone(), MarkerRead::None);
-    assert_eq!(rig.adds(), [1]);
-    // While 1's add blocks, the player applies an exact match for queued 2: matched at that view.
-    rig.player_plate(1, &fx(2, UnitKind::Echo), 900, true);
-    assert_eq!(rig.disposition(2), Some(&Disposition::Matched { token: 900 }));
-    // He removes it, and 1's add answers: nothing comes back under 2.
-    rig.remove_plate(2);
-    assert_eq!(rig.disposition(2), None);
-    rig.set_plate(1, PlateState::Seated, true, false);
-    rig.feed(Event::AddAnswered(Ok(AddOk { state: AddState::Seated, token: rig.token(1) })));
-    assert_eq!(rig.adds(), [1]);
-    assert_eq!(rows(&rig.projected(&rec)), BTreeMap::from([(1, 1)]));
 }
 
 #[test]

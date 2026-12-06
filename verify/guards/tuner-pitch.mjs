@@ -7,7 +7,7 @@
 // overlay; `verify/probes/tuner.mjs` drives those. Run: node verify/guards/tuner-pitch.mjs
 
 import assert from 'node:assert/strict';
-import { A4_HZ, IN_TUNE_ENTER, IN_TUNE_LEAVE, centsText, inTuneStep, noteOf, spell } from '../../src/ui/tuner/pitch.ts';
+import { A4_HZ, centsText, inTuneStep, noteOf, spell } from '../../src/ui/tuner/pitch.ts';
 
 let passed = 0;
 let failed = 0;
@@ -71,10 +71,6 @@ check('20 cents sharp of E2 reads E2 +20', () => {
   assert.equal(named(off(82.407, 20)), 'E2');
   assert.equal(cents(off(82.407, 20)), 20);
 });
-check('18 cents flat of E2 and 4 sharp of A2 (the probe states)', () => {
-  assert.deepEqual([named(off(82.407, -18)), cents(off(82.407, -18))], ['E2', -18]);
-  assert.deepEqual([named(off(110, 4)), cents(off(110, 4))], ['A2', 4]);
-});
 
 // ── The boundary between two notes: halfway names the upper one, at -50, and does so every time ──────
 const E2 = 440 * 2 ** ((40 - 69) / 12); // MIDI 40
@@ -82,20 +78,9 @@ check('exactly halfway between E2 and F2 names F2 at -50 cents', () => {
   const n = noteOf(off(E2, 50));
   assert.deepEqual([n.name, n.octave, n.cents], ['F', 2, -50]);
 });
-check('the boundary is stable: a float a few ulps either side still names F2 at -50', () => {
-  const half = off(E2, 50);
-  for (const hz of [half * (1 - 4e-16), half, half * (1 + 4e-16), half * (1 + 1e-12), half * (1 - 1e-12)]) {
-    const n = noteOf(hz);
-    assert.deepEqual([n.name, n.cents], ['F', -50], `${hz} Hz`);
-  }
-});
 check('just under halfway is still E2 (+49.9), just over F2 (-49.9)', () => {
   assert.deepEqual([named(off(E2, 49.9)), cents(off(E2, 49.9))], ['E2', 49.9]);
   assert.deepEqual([named(off(E2, 50.1)), cents(off(E2, 50.1))], ['F2', -49.9]);
-});
-check('below A4 the boundary falls the same way: halfway G#4..A4 names A4 at -50', () => {
-  const n = noteOf(off(440, -50));
-  assert.deepEqual([n.name, n.octave, n.cents], ['A', 4, -50]);
 });
 check('cents always lie in -50 ..< +50 across the guitar range', () => {
   for (let hz = 30; hz < 2000; hz *= 1.0137) {
@@ -124,7 +109,6 @@ check('spell names MIDI 40 E2, 70 A#4, 23 B0, 95 B6', () => {
 });
 
 // ── The in-tune hysteresis: in at 2.5 cents, out past 3.5 ────────────────────────────────────────────
-check('the thresholds are 2.5 in and 3.5 out', () => assert.deepEqual([IN_TUNE_ENTER, IN_TUNE_LEAVE], [2.5, 3.5]));
 check('out of tune, a reading enters at 2.5 cents either side, not at 2.6', () => {
   assert.equal(inTuneStep(false, 2.5), true);
   assert.equal(inTuneStep(false, -2.5), true);

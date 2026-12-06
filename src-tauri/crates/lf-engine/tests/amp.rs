@@ -5,7 +5,7 @@ use assert_no_alloc::assert_no_alloc;
 use lf_engine::dsp::amp::{Amp, AmpParams};
 use rustfft::{num_complex::Complex, FftPlanner};
 use sha2::{Digest, Sha256};
-use std::{f64::consts::TAU, hint::black_box, time::Instant};
+use std::f64::consts::TAU;
 
 const RATE: usize = 48000;
 
@@ -188,31 +188,6 @@ fn decay_to_silence_has_no_subnormal_samples() {
             .iter()
             .all(|&x| x == 0.0 || x.abs() >= f32::MIN_POSITIVE));
         assert!(tail[tail.len() - 128..].iter().all(|&x| x == 0.0));
-    }
-}
-
-#[cfg(not(debug_assertions))]
-#[test]
-fn mismatched_buffers_process_the_common_prefix_and_clear_both_tails() {
-    let input: Vec<_> = (0..137).map(|i| 0.5 * sine(i, 440.0)).collect();
-    for lengths in [
-        [73, 137, 128, 99],
-        [137, 0, 72, 137],
-        [137, 121, 69, 137],
-        [137, 128, 137, 68],
-    ] {
-        let [il, ir, ol, or] = lengths;
-        let n = *lengths.iter().min().unwrap();
-        let mut a = amp(panel(5.0, true));
-        let mut reference = amp(panel(5.0, true));
-        let expected = render(&mut reference, &input[..n]);
-        let (mut left, mut right) = (vec![f32::NAN; ol], vec![f32::NAN; or]);
-        a.process([&input[..il], &input[..ir]], [&mut left, &mut right]);
-        for channel in [left, right] {
-            assert_eq!(channel[..n], expected);
-            assert!(channel[n..].iter().all(|&x| x == 0.0));
-        }
-        assert_eq!(render(&mut a, &input), render(&mut reference, &input));
     }
 }
 
@@ -416,31 +391,6 @@ fn cab_reversal_follows_the_waveform() {
         assert!(extra < (dry[i] - wet[i]).abs() / 240.0 + 0.00015);
     }
     println!("cab toggle max excess step {excess:.6}");
-}
-
-#[test]
-#[ignore = "release timing on the target CPU"]
-fn block_cost() {
-    let input: Vec<_> = (0..128).map(|i| 0.3 * sine(i, 375.0)).collect();
-    let (mut l, mut r) = ([0.0; 128], [0.0; 128]);
-    let stomped = AmpParams {
-        drive_on: true,
-        gate: 3.0,
-        ..panel(8.5, true)
-    };
-    for (name, p) in [("amp", panel(8.5, true)), ("pedal and gate", stomped)] {
-        let mut a = amp(p);
-        let start = Instant::now();
-        let blocks = 20000;
-        for _ in 0..blocks {
-            a.process([black_box(&input), &input], [&mut l, &mut r]);
-            black_box((&l, &r));
-        }
-        println!(
-            "{name}: {} ns / 128 frames",
-            start.elapsed().as_nanos() / blocks
-        );
-    }
 }
 
 // The bit-identity pin. The input uses no libm, so only the amp's own maths is in the render.

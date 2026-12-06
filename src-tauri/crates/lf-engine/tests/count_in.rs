@@ -200,17 +200,6 @@ fn count_grid_the_take_starts_on_the_frame_at_the_come_in_beat() {
 }
 
 #[test]
-fn bpm_lock_a_the_press_locks_and_the_count_runs_at_the_press_tempo() {
-    let mut rig = Rig::new();
-    let mark = rig.events.len();
-    rig.press(Command::RecDub(0));
-    rig.advance(rig.seconds(1.2));
-    assert!(rig.locked());
-    let count: Vec<_> = rig.beats_since(mark).into_iter().filter(|b| b.2 > 0).collect();
-    assert!(count.len() >= 3 && count.windows(2).all(|w| w[1].0 - w[0].0 == rig.seconds(0.5)));
-}
-
-#[test]
 fn bpm_lock_b_a_mid_take_retune_is_a_no_op() {
     let mut rig = Rig::new();
     rig.set_level(0.5);

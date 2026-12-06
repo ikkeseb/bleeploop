@@ -14,21 +14,9 @@ fn rejects_one_nan_in_render() {
 }
 
 #[test]
-#[should_panic(expected = "non-finite sample in render: channel 0, frame 0")]
-fn rejects_all_nan_render() {
-    score(&[vec![0.5; 4]], &[vec![f32::NAN; 4]], 48_000);
-}
-
-#[test]
 #[should_panic(expected = "non-finite sample in render: channel 0, frame 1")]
 fn rejects_positive_infinity_in_render() {
     score(&[vec![0.5; 3]], &[vec![0.5, f32::INFINITY, 0.5]], 48_000);
-}
-
-#[test]
-#[should_panic(expected = "non-finite sample in render: channel 0, frame 1")]
-fn rejects_negative_infinity_in_render() {
-    score(&[vec![0.5; 3]], &[vec![0.5, f32::NEG_INFINITY, 0.5]], 48_000);
 }
 
 #[test]

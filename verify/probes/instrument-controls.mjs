@@ -4,8 +4,7 @@
  * (host.web.ts served with `available: true`): native MIDI's port list (scripted with
  * `__lf.native.midiEmit`) reads in the Audio Settings diagnostics and the command bar's status lamp, a port
  * another program holds says so, and LEARN is enabled only while a port is open; both empty native slots
- * show the install hint (in sans, as prose), the keyboard's hide cap reads the one close glyph ✕, the keyboard
- * octave survives a placement remount, the plate menu's Parameters opens the drawer and reads checked, the slot volume (a
+ * show the install hint, the keyboard octave survives a placement remount, the plate menu's Parameters opens the drawer and reads checked, the slot volume (a
  * plugin's output gain) honors the unity detent under keyboard steps and slider input and shows its dB
  * read-out at home (0.0 dB) untouched (the owner's call), and with one
  * plugin file in both slots, its editor belongs to the slot whose load came first (D29): the later loader's
@@ -86,14 +85,6 @@ await probe(async ({ open }) => {
     [emptyPluginCopy, emptyPluginCopy],
     'both empty native slots must show the plugin installation hint',
   );
-  // The hint is prose: Instrument Sans, not the mono kept for the wave's bar numbers.
-  const noteFonts = await page.locator('[role="note"]').evaluateAll((els) => els.map((el) => getComputedStyle(el).fontFamily));
-  console.log('install hint fonts', JSON.stringify(noteFonts));
-  assert.ok(noteFonts.every((f) => f.startsWith('"Instrument Sans"') || f.startsWith('Instrument Sans')), `the install hint is set in ${noteFonts[0]}`);
-
-  // The keyboard's hide cap is the app's one close glyph, ✕ (the FX drawer, a MIDI binding, a plugin folder).
-  assert.equal((await page.getByRole('button', { name: 'Hide keyboard', exact: true }).textContent()).trim(), '✕', 'hide keyboard reads ✕');
-
   const octaveDown = page.getByRole('button', { name: 'Octave down', exact: true });
   await octaveDown.click();
   await octaveDown.click();

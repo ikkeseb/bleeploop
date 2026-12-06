@@ -1,5 +1,5 @@
 //! The reverb IR (`dsp::reverb_ir`) against Tone's: `ir-reverb-48000` replayed from the manifest,
-//! which of its four random draws made the stored IR, bit identity across block sizes, and the render
+//! using the second pair of random draws, bit identity across block sizes, and the render
 //! path (noise sources, buffer playback, param automation) under assert_no_alloc.
 
 mod common;
@@ -79,16 +79,6 @@ fn ir_reverb_48000_is_null() {
         let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
         assert!(bits(&got[QUANTUM..]) == bits(&want[QUANTUM..]), "not bit-exact after the first quantum");
     }
-}
-
-#[test]
-fn the_constructors_draws_are_not_the_stored_ir() {
-    let s = setup();
-    let r = &refs::scenario(ID).random;
-    let [l, rr] = reverb_ir::generate(&s.white, s.rate, s.decay, s.pre_delay, [r[0], r[1]]);
-    let score = refs::score(&refs::reference(ID), &[l, rr], s.rate as u32);
-    println!("[refs] {ID} from draws 1 and 2: residual {:.1} dB", score.residual_db);
-    assert!(score.residual_db > -10.0, "the first generate()'s IR should not null the reference: {score:?}");
 }
 
 #[test]

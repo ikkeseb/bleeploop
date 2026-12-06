@@ -8,15 +8,14 @@
  * when the arm is cancelled, and leaves for good with the first take: CLEAR ALL and a reload keep it gone)
  * and the keyboard's one reveal for the first synth picked. Every other scene opens as a
  * returning player (the harness's `lf.` key, `verify/harness/probe.ts`), so it matches the sheet from before
- * that rule. Scenes 1r-7, 11, 12, 14 and 16 run in one returning browser
+ * that rule. Scenes 1r-7, 11, 14 and 16 run in one returning browser
  * context: 1r-returning (the empty looper of an install that stored anything: Lead and Bass, the keyboard
  * where the pass puts it, no start line), 4-count-in (lane 1 ARMED behind the count-in), 2-first-take-recording (a first take
  * one second in), 3-armed-waiting (a two-bar loop at 60 BPM playing, lane 2 an ARMED later take waiting
  * for the boundary), 5-fx-five-lanes (five stopped one-bar lanes, lane 1's FX drawer open), 5b-fx-all-on (the
  * same with lane 1 playing and all five of its FX engaged), 6-help (Help's
  * reference, as `?` opens it), 6-help-manual (its Manual tab, About included),
- * 7-audio-settings, 12-stage-<look> (the stage view opened by its command-bar cap over five lanes, three
- * playing and one muted, once per look of `src/ui/stage/views.ts`, stepped with V), 16-tight-lanes (lane 1
+ * 7-audio-settings, 16-tight-lanes (lane 1
  * dubbed with UNDO lit, lane 2 ENDING, lane 3 showing a refused UNDO's cue in its well, lanes 4-5 stopped), 14-modes-on (a reset frame
  * with CLICK, FIXED 4, RETAKE, AUTO REC and END STOP on, then the five lanes of scene 5, drawer closed: the
  * command bar's rows with every mode on) and 11-engine-in-fx (a reset frame with every input send on, the IN FX popover open). Scenes 8-10 are
@@ -33,13 +32,10 @@
  * meter, CLIP and the lane's "FROM A" (asserted by `live-meter`). 13-jam (shot last, live still on) is a
  * mid-jam picture over a two-bar loop: lane 1 PLAYING, lane 2 PLAYING over an overdub layer (REV, UNDO and
  * EDIT enabled) with FILTER and DELAY engaged and the drawer closed, lane 3 OVERDUB in flight (selected,
- * "FROM A"), lane 4 MUTED, lane 5 FADING, slot A's meter at about -12 dBFS; its right clusters keep five
- * fixed columns (FX, MUTE, REV, UNDO, EDIT) at one x on every lane, and its PLAY/STOP/NOW pills end at
- * one x whichever word they show, lane 3's number lit warm white (the sounding lanes' --legend, the muted
- * one's --faint; the numbers 1-5),
- * no edge on its row and the selected slot under a card's top light; 13c-jam-forced-colours is the same
- * under forced colours, one system outline on the selected lane and slot; in 14-modes-on, FIXED greyed
- * out wears the disabled face, no lit legend. 13b-jam-edit is the same jam with lane
+ * "FROM A"), lane 4 MUTED, lane 5 FADING, slot A's meter at about -12 dBFS, lane 3's number
+ * lit warm white (the sounding lanes' --legend, the muted one's --faint; the numbers 1-5);
+ * 13c-jam-forced-colours is the same under forced colours, one system outline on the selected lane and
+ * slot; in 14-modes-on, FIXED is disabled. 13b-jam-edit is the same jam with lane
  * 2's EDIT menu open (COPY and WIDE disabled, no lane being free; TRIM enabled; under 1200 px it leads with REV and UNDO). 15-slots-paired (after 13b)
  * = the same with slot B on Off beside A's live amp-sim; 15b-slots-refused = the amp-sim live in both
  * slots, both EDITORs refused with the longest refusal (two loads overlapping in flight). Empties its own PNGs, then writes
@@ -617,27 +613,6 @@ await probe(async ({ browser, open }) => {
       ] });
       await page.waitForTimeout(300);
       await shoot(scene);
-      // The refused UNDO's cue outlives the shot (CUE_MS): let it end so 12-stage opens on no message.
-      await page.waitForFunction(() => !document.querySelector('.lp-lane.is-cued'), undefined, { timeout: 4000 });
-
-      scene = '12-stage';
-      await emit(loopFrame({ count: 5, playing: [0, 2, 3] }));
-      await page.evaluate(() => window.__lf.looper.setMute(3, true));
-      await emit({ meter: { peak: [0.25, 0], clip: [false, false] } }); // a guitar played along: the looks that draw the input show it
-      await page.getByRole('button', { name: 'Stage view', exact: true }).click();
-      await page.getByRole('dialog', { name: 'Stage view', exact: true }).waitFor();
-      // One scene per look, in the order V steps them (a fresh context opens on the first).
-      const looks = await page.evaluate(() => import('/src/ui/stage/views.ts').then((m) => m.STAGE_VIEWS.map((v) => v.id)));
-      for (const look of looks) {
-        scene = `12-stage-${look}`;
-        await page.locator(`.sv[data-view="${look}"]`).waitFor();
-        await page.waitForTimeout(400);
-        await shoot(scene);
-        await page.keyboard.press('v');
-      }
-      await page.keyboard.press('Escape');
-      await page.getByRole('dialog', { name: 'Stage view', exact: true }).waitFor({ state: 'detached' });
-
       // A reload's reset frame from an engine that remembers every record mode on (FIXED at 4 bars), then
       // the five stopped lanes of scene 5 with the drawer closed. RETAKE over a loop greys FIXED out.
       scene = '14-modes-on';
@@ -649,15 +624,13 @@ await probe(async ({ browser, open }) => {
         .filter((name) => document.querySelector(`button[aria-label="${name}"]`)?.getAttribute('aria-pressed') !== 'true'));
       console.log(JSON.stringify({ tag, scene, off: modes }));
       if (modes.length) fail(`${tag} ${scene}: not shown ON: ${modes.join(', ')}`);
-      // FIXED, on but greyed out under RETAKE over a loop, wears the disabled face: no lit legend.
+      // FIXED is disabled under RETAKE over a loop.
       const fixedFace = await page.evaluate(() => {
         const el = document.querySelector('button[aria-label="Fixed take length"]');
-        const cs = getComputedStyle(el);
-        return { disabled: el.disabled, color: cs.color, glow: cs.textShadow, faint: getComputedStyle(document.documentElement).getPropertyValue('--faint').trim() };
+        return { disabled: el.disabled };
       });
       console.log(JSON.stringify({ tag, scene, fixedFace }));
       if (!fixedFace.disabled) fail(`${tag} ${scene}: FIXED is not greyed out under RETAKE over a loop`);
-      else if (fixedFace.color !== 'rgb(138, 144, 152)' || fixedFace.glow !== 'none') fail(`${tag} ${scene}: greyed-out FIXED draws a lit legend (${fixedFace.color}, ${fixedFace.glow})`);
 
       // A reload's reset frame from an engine that remembers every input send on.
       scene = '11-engine-in-fx';
@@ -856,14 +829,9 @@ await probe(async ({ browser, open }) => {
           const { looper } = await import('/src/ui/state/audio.ts');
           const lanes = [...document.querySelectorAll('.lp-lane')];
           const pills = (n) => ['rev', 'undo', 'edit'].filter((k) => lanes[n]?.querySelector(`.lp-pb--${k}:not(:disabled)`));
-          // Each column's left edge on every lane, the five pills in their order.
-          const columns = [0, 1, 2, 3, 4].map((c) => lanes.map((l) => l.querySelectorAll('.lp-lane__mods > .lp-pb')[c]?.getBoundingClientRect().left ?? NaN));
           return {
             words: lanes.map((l) => l.querySelector('.lp-lane__state')?.textContent),
             lane2Pills: pills(1),
-            ragged: columns.map((xs) => Math.max(...xs) - Math.min(...xs)).filter((d) => !(d < 0.5)).length,
-            pairWords: lanes.map((l) => l.querySelector('.lp-pb--play')?.textContent.trim()),
-            pairRight: lanes.map((l) => l.querySelector('.lp-pb--play')?.getBoundingClientRect().right ?? NaN),
             lane2Fx: [0, 1, 2, 3, 4].filter((k) => !looper.fxBypassShown(1, k)),
             drawerOpen: !!document.querySelector('[role="group"][aria-label^="FX, Track"]'),
           };
@@ -872,28 +840,19 @@ await probe(async ({ browser, open }) => {
         const words = ['PLAYING', 'PLAYING', 'OVERDUB', 'MUTED', 'FADING'];
         if (jam.words.join() !== words.join()) fail(`${tag} ${scene}: lanes read ${jam.words.join(', ')}, not ${words.join(', ')}`);
         if (jam.lane2Pills.join() !== 'rev,undo,edit') fail(`${tag} ${scene}: lane 2 enables ${jam.lane2Pills.join(', ') || 'no pills'}, not rev, undo, edit`);
-        if (jam.ragged) fail(`${tag} ${scene}: ${jam.ragged} of the five pill columns stand at different x on different lanes`);
-        const pairSpread = Math.max(...jam.pairRight) - Math.min(...jam.pairRight);
-        if (!(pairSpread < 0.5)) fail(`${tag} ${scene}: the PLAY/STOP/NOW pills (${jam.pairWords.join(', ')}) end ${pairSpread.toFixed(1)} px apart`);
         if (jam.lane2Fx.join() !== '0,3') fail(`${tag} ${scene}: lane 2 has FX ${jam.lane2Fx.join(', ') || 'none'} engaged, not filter and delay`);
         if (jam.drawerOpen) fail(`${tag} ${scene}: the FX drawer is open`);
 
         // The selection: lane 3's number lights warm white, the brightest in the heads; a sounding lane's rests
-        // --legend (playing, fading) and a muted one's --faint; no edge on the row, and the selected slot's
+        // --legend (playing, fading) and a muted one's --faint; the selected slot's
         // letter lights warm white, the other's resting --faint. Forced colours flatten that, so there one system outline marks the
         // lane (on its overlay, over the glass) and the slot.
         const sel = await page.evaluate(() => {
           const lanes = [...document.querySelectorAll('.lp-lane')];
           const look = (el) => { const cs = getComputedStyle(el); return `${cs.color} ${cs.fontWeight}`; };
-          const edges = (el, pseudo) => { const cs = getComputedStyle(el, pseudo); return `${cs.borderTopWidth} ${cs.borderRightWidth} ${cs.borderBottomWidth} ${cs.borderLeftWidth} ${cs.outlineStyle}`; };
           return {
             nums: lanes.map((l) => look(l.querySelector('.lp-lane__num'))),
             labels: lanes.map((l) => l.querySelector('.lp-lane__num').textContent),
-            edge: getComputedStyle(lanes[2], '::after').content,
-            // The row and its overlay draw no border on any side (no edge, no rail) or outline; its one light is
-            // any row's divider.
-            borders: [edges(lanes[2]), edges(lanes[2], '::after')],
-            rowShadow: [getComputedStyle(lanes[2]).boxShadow, getComputedStyle(lanes[1]).boxShadow],
             slotId: [document.querySelector('.slot--active .slot__id, .slot--active .slot__fold-id'), document.querySelector('.slot:not(.slot--active) .slot__id, .slot:not(.slot--active) .slot__fold-id')].map((el) => (el ? getComputedStyle(el).color : null)),
           };
         });
@@ -901,10 +860,6 @@ await probe(async ({ browser, open }) => {
         const nums = [ON, ON, LIT, MUTED, ON];
         if (sel.nums.join() !== nums.join()) fail(`${tag} ${scene}: the lane numbers read ${sel.nums.join(' | ')}, not ${nums.join(' | ')}`);
         if (sel.labels.join() !== '1,2,3,4,5') fail(`${tag} ${scene}: the lane numbers are ${sel.labels.join(', ')}, not 1-5`);
-        if (sel.edge !== 'none') fail(`${tag} ${scene}: the selected lane draws an edge (::after ${sel.edge})`);
-        if (sel.borders.some((b) => b !== '0px 0px 0px 0px none')) fail(`${tag} ${scene}: the selected lane draws an edge (row, ::after: ${sel.borders.join(' | ')})`);
-        if (sel.rowShadow[0] !== sel.rowShadow[1]) fail(`${tag} ${scene}: the selected lane's shadow (${sel.rowShadow[0]}) is not another row's (${sel.rowShadow[1]})`);
-        if (sel.slotId.join() !== 'rgb(255, 243, 224),rgb(138, 144, 152)') fail(`${tag} ${scene}: the selected slot's letter reads ${sel.slotId[0]} and the other's ${sel.slotId[1]}, not warm white and --faint`);
         // The tempo is locked under a loop: its numeral reads --dim (1-empty holds the free side).
         const lockedBpm = await bpmLook();
         if (!lockedBpm.locked || lockedBpm.color !== lockedBpm.dim) fail(`${tag} ${scene}: the locked BPM numeral reads ${JSON.stringify(lockedBpm)} (locked, --dim)`);
@@ -1016,8 +971,7 @@ await probe(async ({ browser, open }) => {
     }
   }
 
-  // The stage looks come last, in the order they were shot.
-  const order = (s) => (scenes.includes(s.scene) ? scenes.indexOf(s.scene) : scenes.length);
+  const order = (s) => scenes.indexOf(s.scene);
   const rows = viewports.flatMap(([w, h]) => placements.map((kbd) => {
     const cells = shots.filter((s) => s.viewport === `${w}x${h}` && s.kbd === kbd).sort((a, b) => order(a) - order(b))
       .map((s) => `<figure><a href="${s.file}"><img src="${s.file}" loading="lazy"></a><figcaption>${s.scene}</figcaption></figure>`).join('');

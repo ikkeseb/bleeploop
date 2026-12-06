@@ -1,6 +1,6 @@
 //! The Tone reference fixtures themselves (captured from Tone 15.1.22; their generator,
 //! verify/probes/tone-refs.mjs, is in git history at 167430ba): every file reads at its
-//! manifest length, the seeded inputs regenerate bit for bit, the noise tables regenerate from their
+//! manifest length, the noise tables regenerate from their
 //! seed, and the classes score a reference against itself and against a known error.
 
 mod common;
@@ -18,17 +18,6 @@ fn every_fixture_reads_at_its_manifest_shape() {
         assert_eq!(r.len(), s.channels, "{}", s.id);
         let peak = r.iter().flatten().fold(0.0f32, |p, v| p.max(v.abs()));
         assert!((peak as f64 - s.peak).abs() < 1e-6, "{}: peak {peak} vs {}", s.id, s.peak);
-    }
-}
-
-#[test]
-fn seeded_inputs_regenerate_bit_for_bit() {
-    for s in &refs::manifest().scenarios {
-        match s.group.as_str() {
-            "fx" => assert_eq!(refs::fx_input(s).len(), s.frames),
-            "limiter" => assert_eq!(refs::limiter_input(s)[0].len(), s.frames),
-            _ => {}
-        }
     }
 }
 

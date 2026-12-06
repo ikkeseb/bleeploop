@@ -4,7 +4,7 @@
 // lists both sides of a move, so a file moved into `docs/` still counts as a source change.
 // `native` fails open the same way: false only for a readable diff with no file the `rust` and
 // `engine` jobs read (src-tauri/, a cargo config or toolchain file above it, fixtures, the engine
-// job's deny script, this classifier or its workflow), and never on a tag: a release's call runs
+// job's deny script and test runner, this classifier or its workflow), and never on a tag: a release's call runs
 // every job. Partial stdout from a failed git command is never a readable diff.
 
 import { spawnSync } from 'node:child_process';
@@ -20,7 +20,7 @@ export function classifyFiles(files, refType = '') {
     docs_only = false;
     if (file.startsWith('src-tauri/') || file.startsWith('.cargo/') ||
         file.startsWith('rust-toolchain') || file.startsWith('verify/fixtures/') ||
-        file === 'scripts/engine-deny.mjs' || file === 'scripts/ci-changes.mjs' ||
+        file === 'scripts/engine-deny.mjs' || file === 'scripts/cargo-test.mjs' || file === 'scripts/ci-changes.mjs' ||
         file === '.github/workflows/ci.yml') native = true;
   }
   return { docs_only, native };

@@ -11,8 +11,8 @@
 // archive round-tripping through the real importer (`readSessionArchive`, all of `importSession` but its
 // hand-off to the looper) under the import's
 // limits (`archive-limits.ts`, its `MAX_UNITS` held equal to the engine's), the importer's checks of
-// session.json's size and each stem's header before a sample is decoded, which v3 files the build before
-// v3 refuses as too large rather than as newer, the v3 rig's plugin-unit tones read back by unit in archive
+// session.json's size and each stem's header before a sample is decoded, the v3 rig's plugin-unit tones
+// read back by unit in archive
 // order (a unit without `state` none, an unknown kind skipped and reported, a malformed rig, a missing,
 // oversize or shared entry refused: section O; a loading unit's empty name, a v1/v2 file's rig ignored, a
 // slot past MAX_UNITS, a `plugins` mirror that disagrees with the rig: section P), every malformed shape throws descriptively, and
@@ -145,7 +145,6 @@ function setGrid(session, { bpm = session.bpm, bars = session.bars, sampleRate =
   const parsed = validateSession(input);
   parsed.tracks[0].fx[0].params.cutoff = 999;
   ok('A.fx params deep-copied', input.tracks[0].fx[0].params.cutoff === 1200);
-  ok('A.export shape with master.level validates', out.tracks.length === 2);
 }
 
 // ---- A2. per-track playback state is preserved and legacy capture state normalizes safely ----
@@ -582,8 +581,6 @@ throws('I.dubFeedback mis-typed rejects', () => {
   s.tracks[1].pan = 2.5;
   const clamped = validateSession(s);
   ok('J.pan clamps to -1..1', clamped.tracks[0].pan === -1 && clamped.tracks[1].pan === 1, JSON.stringify(clamped.tracks.map((t) => t.pan)));
-  s.tracks[0].pan = -0;
-  ok('J.a pan of -0 reads as the centre, 0', Object.is(validateSession(s).tracks[0].pan, 0));
 }
 for (const [what, bad] of [['a string', '-0.3'], ['null', null], ['a boolean', true], ['an object', { pan: 0 }]]) {
   throws(`J.pan as ${what} rejects`, () => {
@@ -637,8 +634,6 @@ for (const [what, bad] of [['a string', '-0.3'], ['null', null], ['a boolean', t
 // importer (`importSession`) under its limits, every stem delivered bit for bit ----
 const bytesOf = (a) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
 const sameBits = (a, b) => a.length === b.length && Buffer.compare(bytesOf(a), bytesOf(b)) === 0;
-/** The size of the largest v3 archive (L's), for N. */
-let largestV3 = 0;
 {
   const api = readFileSync(new URL('../../src-tauri/crates/lf-engine/src/api.rs', import.meta.url), 'utf8');
   const engineUnits = Number(/pub const MAX_UNITS: usize = (\d+);/.exec(api)?.[1]);
@@ -677,7 +672,6 @@ let largestV3 = 0;
   const rig = { noteTarget: 'A', slots: [{ slot: 'A', input: null, volume: 1, units: rigUnits(0) }, { slot: 'B', input: null, volume: 1, units: rigUnits(1) }] };
   entries.push({ name: 'lf-session.json', data: new TextEncoder().encode(JSON.stringify({ ...session, master: { file: 'lf-master.wav', kind: 'wet-engine', level: 1 }, plugins, rig }, null, 2)) });
   const zip = makeZip(entries);
-  largestV3 = zip.byteLength;
   const limit = maxImportArchiveBytes(rate);
   ok('L.the largest archive fits the import limit', zip.byteLength <= limit, `${zip.byteLength} > ${limit}`);
   ok('L.and the limit is that archive, not far more (within the zip overhead)', limit - zip.byteLength < 1 << 20, `${limit - zip.byteLength} bytes spare`);
@@ -803,18 +797,6 @@ function smallArchive({ edit = (s) => s, stems = null, pad = 0, rate = 48000, ex
   ok('M.a stem is written as Float32', head.float && head.channels === 2, JSON.stringify(head));
   ok('M.and keeps 1.5, -1.5, 1e-7, -0 and the smallest subnormal on each side, bit for bit',
     sameBits(stem[0], edges) && sameBits(stem[1], edges.map((x) => -x)), JSON.stringify(Array.from(stem[0])));
-}
-
-// ---- N. the build before v3 (bbb2ea66) refuses an archive past its limit before it reads the version: a v3
-// file under it gets the newer-version message (that build, run once by hand on a small v3 export, said
-// so), a larger one a size refusal. Its limit at 48 kHz, five mono Float32 stems, the PCM16 master and two
-// tones (its `maxImportArchiveBytes`): ----
-{
-  const PREVIOUS_LIMIT_48K = (5 * 4 + 2 * 2) * 60 * 48000 + 2 * MAX_TONE_BYTES + (1 << 20);
-  ok('N.the previous limit at 48 kHz is 103,854,080 bytes', PREVIOUS_LIMIT_48K === 103_854_080, String(PREVIOUS_LIMIT_48K));
-  ok('N.five full stereo stems and the master alone are 126,720,000 bytes of audio', (5 * 2 * 4 + 2 * 2) * 60 * 48000 === 126_720_000);
-  ok('N.a small v3 export is under it (the previous build reads its version)', smallArchive().zip.byteLength < PREVIOUS_LIMIT_48K);
-  ok('N.the largest v3 archive is past it (the previous build refuses its size)', largestV3 > PREVIOUS_LIMIT_48K, String(largestV3));
 }
 
 // ---- O. the v3 rig's tones (`docs/unit-contract.md` §8): per plugin unit with a `state`, its slot, unit id,

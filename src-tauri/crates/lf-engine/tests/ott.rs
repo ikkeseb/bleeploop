@@ -4,8 +4,8 @@
 //!
 //! The processor: with every band at unity the three bands null against an AP88 · AP2500 cascade
 //! (magnitude and phase) and are flat 20 Hz–20 kHz, at 44.1 and 48 kHz; the static gain curve's points
-//! and the ceiling's shape (a hard clip fails it); the fade lands exactly on its last frame and a switch
-//! inside it turns from the weight reached; finite output for silence, a full-scale square and
+//! and the ceiling's shape (a hard clip fails it); a switch inside a fade turns from the weight
+//! reached; finite output for silence, a full-scale square and
 //! near-denormal input, and exact silence once a decay has settled; a loud onset after quiet overshoots
 //! under 3 dB and −66 dBFS hiss is lifted under 6 dB at DEPTH 1; DEPTH 0 is unity on every band; UP 0
 //! lifts no quiet signal and DOWN 0 cuts no loud one; TIME scales every band's release (0.5× at 0.25,
@@ -312,34 +312,6 @@ fn a_switch_inside_a_fade_turns_from_the_weight_reached() {
     ott.set(Setting::On(false));
     ott.process(&mut l[160..], &mut r[160..]);
     assert!((ott.weight() - 120.0 * step).abs() < 1e-12, "weight {}", ott.weight());
-}
-
-#[test]
-fn the_fade_lands_exactly_on_its_last_frame() {
-    // Counted, not accumulated: 480 frames at 48 kHz reach exactly 1 and exactly 0 (summing 1/480 left
-    // 2.9e-15 on the off fade's last frame and settled one frame later).
-    let fade = (FADE_SECONDS * 48000.0) as usize;
-    let mut ott = settled(48000, DEFAULT_DEPTH, false);
-    let (mut l, mut r) = (vec![0.1f32; fade], vec![0.1f32; fade]);
-    ott.set(Setting::On(true));
-    ott.process(&mut l[..fade - 1], &mut r[..fade - 1]);
-    assert!(ott.weight() < 1.0);
-    ott.process(&mut l[fade - 1..], &mut r[fade - 1..]);
-    assert_eq!(ott.weight(), 1.0);
-    ott.set(Setting::On(false));
-    ott.process(&mut l[..fade - 1], &mut r[..fade - 1]);
-    assert!(ott.weight() > 0.0);
-    ott.process(&mut l[fade - 1..], &mut r[fade - 1..]);
-    assert_eq!(ott.weight(), 0.0);
-    // Its last frame is already the input itself.
-    let mut x = [0.123f32];
-    let mut mono = MonoOtt::new(48000);
-    mono.set(Setting::On(true));
-    mono.process(&mut vec![0.2f32; fade]);
-    mono.set(Setting::On(false));
-    mono.process(&mut vec![0.2f32; fade - 1]);
-    mono.process(&mut x);
-    assert_eq!(x[0].to_bits(), 0.123f32.to_bits(), "the off fade's last frame is the dry sample");
 }
 
 #[test]

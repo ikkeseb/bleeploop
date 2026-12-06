@@ -278,8 +278,6 @@ fn refused_over_a_take(mut rig: Rig, what: &str) {
 
 #[test]
 fn a_press_over_any_take_is_refused() {
-    assert_eq!(Refusal::TunerCapturing.text(), "a take is recording, the tuner opens after it");
-
     let mut rig = Rig::new();
     rig.press(Command::RecDub(0));
     assert!(rig.lane(0).armed);

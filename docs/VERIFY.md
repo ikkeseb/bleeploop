@@ -4,7 +4,7 @@
 
 The app is verified by **driving it and measuring**, not by reading code or trusting a typecheck.
 Static checks first (the ones the change can reach; root `AGENTS.md`, the `main` line), then the runtime probe below. The engine's
-behaviour is `cargo test -p lf-engine -p lf-rig` (`pnpm test:engine`, with the rig record's rules; CI runs it on a push to `main` or `dev`, or a pull
+behaviour is `cargo test -p lf-engine -p lf-rig` (`pnpm test:engine`, with the rig record's rules; `--changed` for what a change reaches; CI runs it on a push to `main` or `dev`, or a pull
 request into `main`, that changes native code, not on Markdown alone); the frontend's
 deterministic guards and browser probes live in `verify/` (see `verify/README.md`).
 
@@ -754,7 +754,7 @@ blocks until the verdict, so an agent harness should run it in the background.
 ### The owner's loopback run (`release:smoke` with the cable, EVO 4)
 
 The owner cables and sets the levels; an agent may run step 2 from WSL (the `pnpm` wrapper) while the
-owner watches EVO Control. Last passed 8/8 with an input take for v0.9.0 on 2026-11-21 (v0.8.9 went out without one, on the owner's word), the owner's
+owner watches EVO Control. Last passed 8/8 with an input take for v0.9.0 on 2026-11-21 (v0.8.9 went out without one, and v0.10.0 without any run, each on the owner's word), the owner's
 guitar standing in for the cable (step 1); with the cable on 2026-10-16 (8a18e5ad, ASIO 128 at
 44.1 kHz).
 

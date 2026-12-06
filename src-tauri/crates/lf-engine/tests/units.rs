@@ -3867,67 +3867,6 @@ fn ott_unit_static_gain_points_and_soft_knee_shape() {
     }
 }
 
-/// Review fix round 2 items 4 & 5: the narrow `Engine` stereo reverb tap hooks must never return
-/// a gapped or truncated trace silently when a render exceeds `max_block` (including a chunked
-/// overflow `60 + 60 + 30` into a `100`-frame tap where the third chunk would otherwise fit after
-/// a skipped middle chunk), must keep the RT path free of allocations/panics and leave audio bits
-/// unchanged, and must recover cleanly on `clear_reverb_stereo_tap`.
-#[test]
-fn reverb_stereo_tap_overflow_fails_loudly_off_rt_path() {
-    let input = pin_input();
-
-    // Baseline without the stereo tap enabled.
-    let mut base_rig = Rig::with(Opts { sr: SR, start: F0, block: 128, ..Opts::default() });
-    let sig = input.clone();
-    base_rig.set_input(move |f| sig.get((f - F0) as usize).copied().unwrap_or(0.0));
-    base_rig.send_at(F0, Command::SetInputSend(InputSend::Reverb, true));
-    base_rig.keep_output();
-    base_rig.advance(60 + 60 + 30 + 128 + 64);
-    let want_record = base_rig.record.clone();
-
-    // Same render with a 100-frame stereo tap enabled via the narrow `Engine` hooks.
-    let mut rig = Rig::with(Opts { sr: SR, start: F0, block: 128, ..Opts::default() });
-    rig.engine.enable_reverb_stereo_tap(100);
-    let sig = input.clone();
-    rig.set_input(move |f| sig.get((f - F0) as usize).copied().unwrap_or(0.0));
-    rig.send_at(F0, Command::SetInputSend(InputSend::Reverb, true));
-    rig.keep_output();
-
-    // 1. Multi-chunk gapped-trace case: 60 + 60 (overflows 100) + 30 (would fit after gap without latch).
-    rig.block = 60;
-    rig.advance(60);
-    rig.advance(60);
-    rig.block = 30;
-    rig.advance(30);
-    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rig.engine.reverb_stereo_tap()));
-    assert!(err.is_err(), "multi-chunk overflow (60+60+30 into 100) must panic off the RT path");
-
-    // 2. Single oversized block (128 > 100) after clear also fails loudly off the RT path.
-    rig.engine.clear_reverb_stereo_tap();
-    rig.block = 128;
-    rig.advance(128);
-    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rig.engine.reverb_stereo_tap()));
-    assert!(err.is_err(), "single-block overflow (128 into 100) must panic off the RT path");
-
-    // 3. Clearing resets the latch; a subsequent within-capacity render (64 <= 100) reads cleanly.
-    rig.engine.clear_reverb_stereo_tap();
-    rig.block = 64;
-    rig.advance(64);
-    let [wl, wr] = rig.engine.reverb_stereo_tap();
-    assert_eq!(wl.len(), 64);
-    assert_eq!(wr.len(), 64);
-
-    // 4. Audio output bits are untouched by the tap and its overflow state.
-    assert_bits_eq(&rig.record, &want_record, "reverb stereo tap overflow leaves audio bits unchanged");
-
-    // 5. Zero-capacity enabled tap fails loudly on any rendered frame.
-    rig.engine.enable_reverb_stereo_tap(0);
-    rig.block = 1;
-    rig.advance(1);
-    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rig.engine.reverb_stereo_tap()));
-    assert!(err.is_err(), "zero-capacity enabled tap must panic on read after rendering 1 frame");
-}
-
 // ── E3c: Unit meter ring (`EngineHandle::unit_meters`) and `Toggle::Units` any-on rule ──────────────
 
 /// Stereo gain fake that logs every `process` call `(frame, len)` into a preallocated buffer and

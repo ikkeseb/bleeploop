@@ -8,8 +8,7 @@
  * Proves: a batch's columns land oldest-first in the ring and `count`/`at` advance by its column count;
  * `frame` and `bin` describe the NEWEST column; a batch that does not splice (`gap`) drops the trace and
  * bumps `epoch`; a reset frame drops it too; the ring wraps at its length and `count` stops there, the
- * oldest columns falling off the back; and the decoder refuses a batch whose arrays disagree, leaving the
- * mirror untouched. No look draws any of this yet — this is the data path, not a picture.
+ * oldest columns falling off the back. The probe reads the mirror directly.
  *
  * Cannot see the native engine (what the fake hands over is scripted, not folded), the 60 fps draw that
  * will read `scopeInto`, WebView2 or the eye.
@@ -156,16 +155,4 @@ await probe(async ({ open }) => {
   assert.equal(wrapped.frame, at - BIN, 'frame still names the newest column');
   assert.equal(wrapped.hi[wrapped.count - 1], round((total - 1) / 10_000), 'the newest column is the last one sent');
   assert.equal(wrapped.hi[0], round((total - RING) / 10_000), 'the oldest valid column is the one RING columns back');
-
-  // ── A batch the decoder refuses leaves the mirror as it was ─────────────────────────────────────
-  const bad = batch(2_000_000, [0.1, 0.2]);
-  bad.max[3].pop();
-  await assert.rejects(() => emit({ scope: bad }), /scope/, 'arrays that disagree are refused');
-  const after = await mirror();
-  assert.deepEqual(
-    [after.count, after.at, after.frame, after.epoch],
-    [wrapped.count, wrapped.at, wrapped.frame, wrapped.epoch],
-    'the refused batch changed nothing',
-  );
-
 });

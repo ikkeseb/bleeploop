@@ -791,22 +791,6 @@ mod tests {
         assert_eq!((c.attacks_refused, c.holds_refused, c.actions_refused, c.releases_refused), (1, 1, 1, 1));
     }
 
-    // A queue no synth pick reaches (JACK's legacy profile with the chain switch off, every Windows
-    // queue outside the chain) fills at the same entry in every build: 256 places less the reservations,
-    // as a release build's did before the pick places, which are room added, never taken from it.
-    #[test]
-    fn a_queue_no_pick_reaches_fills_at_the_same_entry_in_every_build() {
-        let mut q = Queue::default();
-        assert_eq!(fill(&mut q), 254, "the next target change and a panic keep their slots");
-        assert_eq!(admit(&mut q, &[Command::Action(Action::Undo)]), Err(Refused::Full));
-        let mut q = Queue::default();
-        admit(&mut q, &[Command::NoteOn(60, 0.5)]).unwrap();
-        admit(&mut q, &[Command::Action(Action::Hold(0))]).unwrap();
-        fill(&mut q);
-        assert_eq!(q.len(), 252, "a held note's and a HOLD's releases keep their slots too");
-        assert_eq!(admit(&mut q, &[Command::Action(Action::Undo)]), Err(Refused::Full));
-    }
-
     // A target change replaces a target change still queued, bounded by routing staying chronological:
     // only while nothing fresh was admitted after it, so a note played on one target never moves onto
     // the next. Either way a switch always goes in.

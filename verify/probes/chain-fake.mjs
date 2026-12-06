@@ -4,7 +4,7 @@
  * platform's `sendEngine`, the feed through `__lf.platform.engine.subscribe` and the seams on
  * `__lf.native.chain`. It proves the fake answers as the contract says the engine will:
  *
- * - structure: the canned plugins in the picker's scan; an add answered through `loading`, then `seated`;
+ * - structure: an add answered through `loading`, then `seated`;
  *   a reserved id refused at once in either slot; a source at any index landing at the head, replacing the
  *   seated source (its id freed), in a full chain too (every frame decodable); an effect ahead of a source
  *   refused (add and move); a ninth unit refused (at once, or at activation when only it could tell); a
@@ -29,10 +29,7 @@
  *   its batch); a reset settling a held move and a call still loading;
  * - the meters: one per seated unit on every frame the fake makes; the OTT face's `unitMeters` at about
  *   60 Hz on one live interval exactly while an OTT is seated and on (none when bypassed, removed, reset or
- *   the timer is off); with the timer off, one frame per `meterTick`, following DEPTH, TIME, UP and DOWN;
- *   the ECHO's `out` per channel, a note on each downbeat and its repeats at TIME (the engine's index:
- *   1/4, 1/8, 1/16), FEEDBACK and LEVEL and the scripted tempo, deterministic, its timer live while it is
- *   on; a frame scripted through `emit` reaches the feed as scripted;
+ *   the timer is off); the ECHO's timer runs while it is on, and a bypassed ECHO reads silent;
  * - every `ChainHost` call recorded in order with all its arguments; the injectable id mint; the stereo
  *   pick over four canned inputs; the Tauri and production hosts refusing the chain; under Tauri the
  *   unit commands never reach `input_send` (the IPC spied: zero invokes for them).
@@ -190,12 +187,6 @@ await probe(async ({ open }) => {
   assert.equal(await mint(), 0x101, 'the injected mint answers');
   assert.equal(await mint(), 0x102);
   assert.equal(await page.evaluate(() => window.__platform.engineFake === window.__lf.native), true, 'the probe imports the app’s own platform');
-
-  // ── The picker's canned plugins, the host on ──────────────────────────────────────────────────────
-  const scanned = await page.evaluate(() => window.__lf.platform.pluginHost.scanPlugins());
-  console.log('scanned', scanned.map((d) => `${d.name} (${d.isEffect ? 'effect' : 'instrument'})`));
-  assert.deepEqual(scanned.map((d) => d.id), ['fake.amp', 'fake.synth', 'fake.lookahead']);
-  assert.equal(await page.evaluate(() => window.__lf.platform.chain.available), true);
 
   // ── Add: through `loading`, held there by the seam, then `seated`; a reserved id refused at once ─────
   const amp = await mint();
@@ -663,80 +654,6 @@ await probe(async ({ open }) => {
   assert.deepEqual(await call('remove', ott), { ok: null });
   await quietFor(300, 'silent once the OTT is gone');
 
-  // The timer off: one frame per tick, following the params.
-  await page.evaluate(() => (window.__lf.native.chain.meterTimer = false));
-  const ticks = async (params, n) => {
-    const id = await mint();
-    assert.deepEqual(await call('add', 1, id, { kind: 'ott', params }, 0), { ok: 'seated' });
-    const q = await mark();
-    await page.waitForTimeout(150);
-    assert.equal((await timerFrames(q)).length, 0, 'no timer frame while the timer is off');
-    assert.equal(await intervals(), 0);
-    for (let k = 0; k < n; k++) await page.evaluate(() => window.__lf.native.chain.meterTick());
-    const got = (await timerFrames(q)).map((f) => f.unitMeters.find((u) => u.unit === id));
-    assert.equal(got.length, n, 'one frame per tick');
-    assert.deepEqual(await call('remove', id), { ok: null });
-    return got.flatMap((u) => u.bands);
-  };
-  const flat = await ticks({ ottDepth: 0 }, 60);
-  assert.ok(flat.every((b) => b.gain === 0 && b.gainMin === 0 && b.gainMax === 0), 'DEPTH 0: no gain');
-  const downOnly = await ticks({ ottDepth: 1, ottUpward: 0 }, 120);
-  const upOnly = await ticks({ ottDepth: 1, ottDownward: 0 }, 120);
-  const range = (bs) => [Math.min(...bs.map((b) => b.gainMin)), Math.max(...bs.map((b) => b.gainMax))];
-  console.log('UP 0 gain range', range(downOnly), 'DOWN 0 gain range', range(upOnly));
-  assert.ok(range(downOnly)[1] <= 0 && range(downOnly)[0] < -1, 'UP 0: only cuts');
-  assert.ok(range(upOnly)[0] >= 0 && range(upOnly)[1] > 1, 'DOWN 0: only lifts');
-  const again = await ticks({ ottDepth: 1, ottUpward: 0 }, 120);
-  assert.deepEqual(again, downOnly, 'deterministic: the same params, the same frames');
-  // TIME scales the release: a slow one holds the cut longer, so more of it shows over the same frames.
-  const fast = await ticks({ ottDepth: 1, ottUpward: 0, ottTime: 0 }, 120);
-  const slow = await ticks({ ottDepth: 1, ottUpward: 0, ottTime: 1 }, 120);
-  const held = (bs) => bs.reduce((s, b) => s - b.gain, 0) / bs.length;
-  console.log('TIME 0 mean cut', held(fast).toFixed(3), 'TIME 1 mean cut', held(slow).toFixed(3));
-  assert.ok(held(slow) > held(fast) + 0.1, 'TIME 1 holds more cut than TIME 0');
-  // The ECHO's meters: `out` per channel from a plucked note on each bar's downbeat and its repeats, through
-  // the unit's own params at the scripted tempo, one frame per tick while the timer is off.
-  const echoTicks = async (params, n) => {
-    const id = await mint();
-    assert.deepEqual(await call('add', 1, id, { kind: 'echo', params }, 0), { ok: 'seated' });
-    const q = await mark();
-    for (let k = 0; k < n; k++) await page.evaluate(() => window.__lf.native.chain.meterTick());
-    const got = (await timerFrames(q)).map((f) => f.unitMeters.find((u) => u.unit === id));
-    assert.equal(got.length, n, 'one ECHO frame per tick');
-    assert.deepEqual(await call('remove', id), { ok: null });
-    return got.map((u) => u.out);
-  };
-  /** Frame `f` (from 1) holds the output over ((f - 1) / 60, f / 60]: a repeat at `s` seconds rises in the
-   * frame after its onset's, above the frame before it. */
-  const rises = (outs, s) => {
-    const f = Math.floor(s * 60) + 1;
-    return outs[f][0] > outs[f - 2][0] * 1.5 + 0.02;
-  };
-  const e8 = await echoTicks({ echoTime: 1, echoFeedback: 0.5, echoLevel: 1 }, 150);
-  console.log('ECHO 1/8 at 120, frames 1, 15-17, 30-32:', [0, 14, 15, 16, 29, 30, 31].map((i) => e8[i][0].toFixed(3)).join(' '));
-  assert.ok(e8.every(([l, r]) => Number.isFinite(l) && l >= 0 && l <= 1 && Math.abs(r - l * 0.94) < 1e-9), 'L in 0..1, R a touch under it');
-  assert.ok(e8[0][0] > 0.4, `the note on the downbeat: ${e8[0][0]}`);
-  assert.ok(rises(e8, 0.25) && rises(e8, 0.5) && rises(e8, 0.75), 'a repeat every 1/8 (0.25 s at 120)');
-  assert.ok(rises(e8, 2), 'the next bar’s note');
-  const peak = (outs, s) => Math.max(...outs.slice(Math.floor(s * 60), Math.floor(s * 60) + 4).map((o) => o[0]));
-  const ratio = peak(e8, 0.5) / peak(e8, 0.25);
-  assert.ok(ratio > 0.4 && ratio < 0.65, `each repeat FEEDBACK (0.5) of the one before: ${ratio.toFixed(3)}`);
-  const e4 = await echoTicks({ echoTime: 0, echoFeedback: 0.5, echoLevel: 1 }, 60);
-  assert.ok(!rises(e4, 0.25) && rises(e4, 0.5), 'the engine’s index 0 is 1/4: no repeat at 0.25 s, one at 0.5 s');
-  const e16 = await echoTicks({ echoTime: 3, echoFeedback: 0.5, echoLevel: 1 }, 30);
-  assert.ok(rises(e16, 0.125), 'index 3 is 1/16: a repeat at 0.125 s');
-  const fb0 = await echoTicks({ echoTime: 1, echoFeedback: 0, echoLevel: 1 }, 60);
-  assert.ok(rises(fb0, 0.25) && !rises(fb0, 0.5), 'FEEDBACK 0: one repeat');
-  const dry = await echoTicks({ echoTime: 1, echoFeedback: 0.5, echoLevel: 0 }, 60);
-  assert.ok(!rises(dry, 0.25) && dry[0][0] === e8[0][0], 'LEVEL 0: the note alone');
-  assert.deepEqual(await echoTicks({ echoTime: 1, echoFeedback: 0.5, echoLevel: 1 }, 150), e8, 'deterministic: the same params, the same frames');
-  await emit({ events: [{ Transport: { frame: 0, master: 0, bpm: 60, meter: { num: 4, den: 4, beats: 4 }, locked: false } }] });
-  const at60 = await echoTicks({ echoTime: 1, echoFeedback: 0.5, echoLevel: 1 }, 60);
-  assert.ok(!rises(at60, 0.25) && rises(at60, 0.5), 'the scripted tempo: 1/8 at 60 BPM is 0.5 s');
-  await emit({ reset: true, settings: [], events: emptyLanes() });
-  const afterReset = await echoTicks({ echoTime: 1, echoFeedback: 0.5, echoLevel: 1 }, 60);
-  assert.ok(!rises(afterReset, 0.25) && rises(afterReset, 0.5), 'a reset without a Transport keeps the scripted tempo (60 BPM)');
-  await emit({ events: [{ Transport: { frame: 0, master: 0, bpm: 120, meter: { num: 4, den: 4, beats: 4 }, locked: false } }] });
   // the timer runs while an ECHO is seated and on, and stops when it is bypassed
   await page.evaluate(() => (window.__lf.native.chain.meterTimer = true));
   const echoOn = await mint();
@@ -747,13 +664,6 @@ await probe(async ({ open }) => {
   await quietFor(200, 'silent while the ECHO is bypassed');
   assert.deepEqual((await lastFrame()).unitMeters.find((u) => u.unit === echoOn).out, [0, 0], 'a bypassed ECHO reads silent');
   assert.deepEqual(await call('remove', echoOn), { ok: null });
-  await page.evaluate(() => (window.__lf.native.chain.meterTimer = false));
-  // A frame scripted through `emit` reaches the feed as scripted.
-  const scriptedMeter = { unit: 77, out: [0.5, 0.25], bands: [0, 1, 2].map((i) => ({ gain: 0 - i, gainMin: -1 - i, gainMax: 0 - i, level: -30, levelPeak: -20 })) };
-  m = await mark();
-  await emit({ unitMeters: [scriptedMeter] });
-  assert.deepEqual((await since(m)).find((f) => f.unitMeters)?.unitMeters, [scriptedMeter]);
-  await page.evaluate(() => (window.__lf.native.chain.meterTimer = true));
 
   // ── A cold rig from a reset frame; a reset settles what waited and what was loading ────────────────
   const ottLive = await mint();

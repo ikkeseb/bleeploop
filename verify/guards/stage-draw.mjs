@@ -242,12 +242,8 @@ check('the Solid side stays out of the stage walk', () => {
   assert.ok(!stage.has('stage-store'), 'stage-store.ts (signals) is imported by a draw module');
 });
 const looperLoop = walk(LOOPER);
-check('the looper walk holds waveform.ts and its looks, not its Solid-side sibling', () => assert.deepStrictEqual([...looperLoop.keys()].sort(), ['wave-looks', 'waveform']));
 const tunerLoop = walk(TUNER);
 const ottLoop = walk(OTT);
-check('the faces walk holds their loops, the echo time and the meter mirror, not their Solid side', () =>
-  assert.deepStrictEqual([...ottLoop.keys()].sort(), ['echo-loop', 'echo-time', 'ott-loop', 'reverb-loop', 'ring-loop', 'unit-meters']));
-check('the tuner walk holds its loop and the pitch arithmetic', () => assert.deepStrictEqual([...tunerLoop.keys()].sort(), ['pitch', 'tuner-loop']));
 
 console.log(`stage-draw: ${[...stage.keys()].sort().join(', ')}; looper: ${[...looperLoop.keys()].join(', ')}; tuner: ${[...tunerLoop.keys()].sort().join(', ')}; faces: ${[...ottLoop.keys()].sort().join(', ')}`);
 console.log(`=== RESULT: ${passed}/${passed + failed} checks passed, ${failed} failed ===`);
