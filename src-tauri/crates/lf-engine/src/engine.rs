@@ -14,8 +14,9 @@
 //! then the master limiter (`dsp::compressor`) → stereo out. The wet signal and the sends' output (the monitor) join the output
 //! after the limiter, under the same master volume and the tuner's mute (theirs alone: `tuner`): the
 //! played instrument is heard without the limiter's pre-delay, as the old native monitor was, and like
-//! it is not limited; the sends are heard on the frame they are recorded. Ported from `engine.ts` and
-//! `master.ts`.
+//! it is not limited; the sends are heard on the frame they are recorded. The sum then passes the safety
+//! knee (`dsp::ceiling`: a stateless soft ceiling, the identity up to −1 dBFS, never past −0.1), the one
+//! bound on playing over loops. Ported from `engine.ts` and `master.ts`.
 //!
 //! The limiter delays everything it carries by its pre-delay, the click included, so a take's alignment
 //! is `align_frames` + the largest live effect's latency + the limiter's. The sends add no term: the dry
@@ -23,9 +24,9 @@
 //!
 //! The Share mix (`Engine::share`, what Share output mirrors) splits from the master bus before the
 //! click: the same master volume, a limiter of its own with the same pre-delay, then the same monitor
-//! (not limited there either). A stream hears the jam on the device output's frames and never the
-//! click. On a mix hot enough that the click pushes the limiter, the device output dips with each click
-//! (and recovers after it) where the Share mix does not. Nothing of the device output's own path changes
+//! (not limited there either) and the same safety knee. A stream hears the jam on the device output's
+//! frames and never the click. On a mix hot enough that the click pushes the limiter, the device output
+//! dips with each click (and recovers after it) where the Share mix does not. Nothing of the device output's own path changes
 //! with it (`tests/share_mix.rs`).
 //!
 //! `process` renders a block in chunks that end wherever something happens: a command's frame, a
@@ -42,6 +43,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use crate::api::{Action, ChainSeat, Command, CompactMix, Event, InputSend, InputSendParam, NoteTarget, Pair, ProcessContext, Refusal, SlotEventKind, SlotKind, TimedCommand, Toggle, UnitId, UnitMeter, UnitParam, SLOT_COUNT, TRACK_COUNT, UNIT_METER_CAPACITY};
 use crate::clock::Clock;
 use crate::dsp::buffer_source::AudioBuffer;
+use crate::dsp::ceiling::safety_knee;
 use crate::dsp::compressor::Compressor;
 use crate::dsp::noise::NoiseTables;
 use crate::dsp::ott::Setting;
@@ -318,8 +320,8 @@ pub struct Engine {
     rendered: usize,
     limiter: Compressor,
     /// The Share mix: the master bus before the click, under the master volume, then through
-    /// `share_limiter` and the monitor added. Both always run, so the Share mix is warm when Share
-    /// output turns on and the same at any block size.
+    /// `share_limiter`, the monitor added and the safety knee. Both always run, so the Share mix is warm
+    /// when Share output turns on and the same at any block size.
     share: [Vec<f32>; 2],
     share_limiter: Compressor,
     master_volume: f32,
@@ -484,7 +486,8 @@ impl Engine {
         self.limiter.latency() as Frame
     }
 
-    /// The last block before the limiter. The output is `limiter(bus) + monitor` on each side.
+    /// The last block before the limiter. The output is `safety_knee(limiter(bus) + monitor)` on each side
+    /// (`dsp::ceiling`: bit for bit `limiter(bus) + monitor` wherever that stays under −1 dBFS).
     pub fn taps(&self) -> Taps<'_> {
         let n = self.rendered;
         let looper = n.min(self.looper_mix[0].len());
@@ -1075,16 +1078,18 @@ impl Engine {
         right.copy_from_slice(mix_r);
         self.limiter.process(start, left, right);
         let [mon_l, mon_r] = &self.monitor;
+        // Nothing else bounds the sum of the limited bus and the unlimited monitor: the safety knee is
+        // its last step, before the scope reads it (`dsp::ceiling`).
         for ((l, r), (a, b)) in left.iter_mut().zip(right.iter_mut()).zip(mon_l[..n].iter().zip(&mon_r[..n])) {
-            *l += a;
-            *r += b;
+            *l = safety_knee(*l + a);
+            *r = safety_knee(*r + b);
         }
         let [share_l, share_r] = &mut self.share;
         let (share_l, share_r) = (&mut share_l[..n], &mut share_r[..n]);
         self.share_limiter.process(start, share_l, share_r);
         for ((l, r), (a, b)) in share_l.iter_mut().zip(share_r.iter_mut()).zip(mon_l[..n].iter().zip(&mon_r[..n])) {
-            *l += a;
-            *r += b;
+            *l = safety_knee(*l + a);
+            *r = safety_knee(*r + b);
         }
         // The scope's master column: what the device takes, now that it is final. Each chunk in the
         // order it played, so the columns stay one sequence (`crate::scope`).

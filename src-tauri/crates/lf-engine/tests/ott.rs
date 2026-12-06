@@ -9,21 +9,25 @@
 //! ceiling's shape (a hard clip fails it); a switch inside a fade turns from the weight reached; finite
 //! output under the ceiling for silence, a full-scale square and near-denormal input, and exact silence
 //! once a decay has settled; DEPTH 0 is unity on every band; UP 0 lifts no band over its makeup and
-//! DOWN 0 cuts none under it; TIME sets every band's release to the model's (its 25, 100 and 400 %),
-//! measured on the follower; every glided control set while off and settled is in force from the first
-//! frame on; a control that is no number is dropped and one out of range clamps.
+//! DOWN 0 cuts none under it; TIME sets every band's release to the model's (its 25, about 71, 100 and
+//! 400 %), measured on the follower; a left-only onset rises on the stereo mean square (3 dB under the
+//! same on both sides) at the fitted attack, frame for frame against a reference follower; every glided
+//! control set while off and settled is in force from the first frame on; a control that is no number
+//! is dropped and one out of range clamps.
 //!
 //! In the engine: what is heard is what is recorded (the take is the monitor, OTT and all, shifted by
 //! the alignment); each slot's instance is a standalone OTT on the slot's output with every control on
 //! its frame, after the slot's gain; a stamped toggle inside a block switches it on its setter's frame
-//! at any block size; off (the default, settings moved while off, or switched off and settled) leaves the
-//! monitor and the take bit for bit; a control lands on its own frame on the monitor and the bus; the
-//! OTT on, every control moved and a fade reversed off the quanta render bit-identical at block sizes 1,
-//! 64, 127 and 480; the built-in instruments' instance is on what the bus hears and the take records;
-//! the loops and the click never pass it; a plugin instrument's hard square onset leaves the device and
-//! the Share under −0.3 dBFS and a square on the live input leaves the (unlimited) monitor under the
-//! ceiling; an impulse and a pluck arrive on the same frame with the OTT on as off, on the monitor and in
-//! the take (the crossover network's group delay is printed beside it).
+//! at any block size; off (the default, settings moved while off, or switched off and settled) leaves
+//! the monitor and the take bit for bit; a control lands on its own frame on the monitor and the bus;
+//! the OTT on, every control moved and a fade reversed off the quanta render bit-identical at block
+//! sizes 1, 64, 127 and 480; the built-in instruments' instance is on what the bus hears and the take
+//! records; the loops and the click never pass it; a plugin instrument's hard square onset leaves the
+//! device and the Share under −0.3 dBFS and a square on the live input leaves the (unlimited) monitor
+//! under the ceiling; a riff played over its loop and overdubs leaves the device and the Share under
+//! the safety knee's top (−0.1 dBFS), the OTT off and on; an impulse and a pluck arrive on the same
+//! frame with the OTT on as off, on the monitor and in the take (the crossover network's group delay is
+//! printed beside it).
 //!
 //! `measurements` (ignored) prints the numbers the design was accepted on: run it with
 //! `cargo test -p lf-engine --release --test ott -- --ignored --nocapture measurements`.
@@ -464,16 +468,71 @@ fn time_sets_every_bands_release_to_the_models() {
     // TIME is the plug-in's Time 25 %..400 %, 100 % at 0.5.
     assert_eq!([model_time(0.0), model_time(0.5), model_time(1.0)], [0.25, 1.0, 4.0]);
     // The model's release at 100 % per band, its law below it (25 %: a quarter of the way from 0 to 50 %
-    // on `tr`'s first segment, then halfway) and Time times it above.
-    let pinned = [[0.01242715, 0.030877, 4.0 * 0.030877], [0.01462015, 0.030877, 4.0 * 0.030877], [0.00702632, 0.0103717, 4.0 * 0.0103717]];
+    // on `tr`'s first segment, then halfway; TIME 0.375, Time 50·√2 ≈ 70.7 %: that far along its second
+    // segment, from 50 to 100 %) and Time times it above.
+    let second = |at50: f64, at100: f64| at50 + (at100 - at50) * (50.0 * std::f64::consts::SQRT_2 - 50.0) / 50.0;
+    let pinned = [
+        [0.01242715, second(0.0148167, 0.030877), 0.030877, 4.0 * 0.030877],
+        [0.01462015, second(0.0174314, 0.030877), 0.030877, 4.0 * 0.030877],
+        [0.00702632, second(0.00702632, 0.0103717), 0.0103717, 4.0 * 0.0103717],
+    ];
     for (name, freq, band) in [("low, 50 Hz", 50.0, 0), ("mid, 1 kHz", 1000.0, 1), ("high, 6 kHz", 6000.0, 2)] {
-        for (i, time) in [0.0, 0.5, 1.0].into_iter().enumerate() {
+        for (i, time) in [0.0, 0.375, 0.5, 1.0].into_iter().enumerate() {
             let want = pinned[band][i];
             assert!((release_tau(band, time) - want).abs() < 1e-12, "{name} TIME {time}: τ {}", release_tau(band, time));
             let got = measured_release(freq, band, time);
             println!("{name}: TIME {time}: release τ {:.2} ms measured, {:.2} ms the model's", got * 1e3, want * 1e3);
             assert!((got / want - 1.0).abs() < 0.03, "{name} TIME {time}: τ {:.2} ms measured, want {:.2} ms", got * 1e3, want * 1e3);
         }
+    }
+}
+
+#[test]
+fn a_left_only_onset_rises_on_the_stereo_mean_square_at_the_fitted_attack() {
+    // A note in every band (50 Hz, 1 kHz, 6 kHz) on the left alone, out of settled silence, at DEPTH 1.
+    // A reference follower, written here from the model (attack `TA` while the band's mean square across
+    // both sides is above it, the TIME 0.5 release otherwise), is held against the OTT's frame for frame,
+    // and so is each band's gain at that level. A sine's square dips under the follower twice a cycle,
+    // so no single time constant can be read off the rise: the reference switches as the model does.
+    const TA: [f64; 3] = [0.00621537, 0.006, 0.0096577];
+    let sr = 48000;
+    let coef = |tau: f64| -(-1.0 / (tau * sr as f64)).exp_m1();
+    let n = sr as usize / 5;
+    let x: Vec<f32> = (0..n)
+        .map(|k| {
+            let t = k as f64 / sr as f64;
+            (0.2 * ((2.0 * PI * 50.0 * t).sin() + (2.0 * PI * 1000.0 * t).sin() + (2.0 * PI * 6000.0 * t).sin())) as f32
+        })
+        .collect();
+    let (mut left_only, mut both) = (settled(sr, 1.0, true), settled(sr, 1.0, true));
+    let mut ms = [0.0f64; 3];
+    for (k, &v) in x.iter().enumerate() {
+        left_only.frame([v, 0.0]);
+        both.frame([v, v]);
+        let bands = left_only.bands();
+        for b in 0..3 {
+            let [l, r] = bands[b];
+            assert_eq!(r, 0.0, "frame {k}: the silent right side's band {b}");
+            let x2 = (l * l + r * r) / 2.0;
+            let c = if x2 > ms[b] { coef(TA[b]) } else { coef(release_tau(b, 0.5)) };
+            ms[b] += c * (x2 - ms[b]);
+            if ms[b] < 1e-30 {
+                ms[b] = 0.0;
+            }
+            let got = left_only.env()[b].powi(2);
+            assert!((got - ms[b]).abs() <= 1e-9 * ms[b], "frame {k}, band {b}: the follower at {got:e}, the reference at {:e}", ms[b]);
+            let want = (gain_db(b, 10.0 * ms[b].max(1e-20).log10(), 1.0, 1.0, 1.0) * (LN_10 / 20.0)).exp();
+            assert!((left_only.gains()[b] / want - 1.0).abs() < 1e-9, "frame {k}, band {b}: gain {} against {want}", left_only.gains()[b]);
+            // The same note on both sides reads twice the mean square: 3 dB more, frame for frame.
+            if ms[b] > 1e-12 {
+                let lift = 20.0 * (both.env()[b] / left_only.env()[b]).log10();
+                assert!((lift - 10.0 * 2f64.log10()).abs() < 1e-6, "frame {k}, band {b}: both sides read {lift:+.4} dB over the left alone");
+            }
+        }
+    }
+    // The rise was real: every band's follower ends far above silence.
+    for b in 0..3 {
+        assert!(ms[b] > 1e-4, "band {b} never rose: {:e}", ms[b]);
     }
 }
 
@@ -1355,5 +1414,62 @@ fn measurements() {
     for depth in [DEFAULT_DEPTH, 1.0] {
         let mut ott = settled(sr, depth, true);
         println!("  DEPTH {depth}: {:.1} dB", thd(&mut ott, 82.4, -12.0, sr));
+    }
+}
+
+// ── Playing over a loop ────────────────────────────────────────────────────────────────────────────
+
+/// A guitar-like phrase on the input at `amp` peak, a one-bar loop of it on lane 0 with `dubs` overdub
+/// passes on top, then two bars of playing over the loop: the device's, the Share's, the monitor's and
+/// the bus's peaks (linear) and how many device samples pass full scale. The OTT at `depth` (None: off)
+/// from the start, so the loop holds what the OTT made of the phrase.
+fn over_a_loop(notes: &'static [pluck::Note], amp: f32, dubs: usize, depth: Option<f64>) -> (f64, f64, f64, f64, usize) {
+    let mut rig = Rig::new();
+    rig.set(Command::SetMetronome(false));
+    let p = pluck::periodic(notes, 12000.0, 48000, 8.0, amp);
+    rig.set_input(move |f| p[f.rem_euclid(p.len() as Frame) as usize]);
+    ott_on(&mut rig, depth);
+    let master = rig.record_first_take(0, 1, 2400);
+    for _ in 0..dubs {
+        rig.press(Command::RecDub(0));
+        rig.advance(master);
+        rig.press(Command::RecDub(0));
+        rig.advance(rig.seconds(0.25));
+    }
+    rig.keep_output();
+    rig.advance(2 * master);
+    let both = |a: &[f32], b: &[f32]| peak(a).max(peak(b)) as f64;
+    let over = rig.heard.iter().zip(&rig.heard_right).filter(|(l, r)| l.abs() > 1.0 || r.abs() > 1.0).count();
+    (both(&rig.heard, &rig.heard_right), both(&rig.share, &rig.share_right), both(&rig.monitor, &rig.monitor_right), both(&rig.bus, &rig.bus_right), over)
+}
+
+#[test]
+#[ignore = "a measurement: the device's peak while playing over a loop"]
+fn measure_playing_over_a_loop() {
+    for (name, notes) in [("riff", &pluck::RIFF_A[..]), ("stabs", &pluck::STABS[..])] {
+        for amp in [0.3f32, 0.5, 0.9] {
+            for dubs in [0usize, 2] {
+                for depth in [None, Some(0.5), Some(1.0)] {
+                    let (device, share, monitor, bus, over) = over_a_loop(notes, amp, dubs, depth);
+                    println!("{name} amp {amp} dubs {dubs} depth {depth:?}: device {:+.2} dBFS, Share {:+.2}, monitor {:+.2}, bus {:+.2}, {over} samples over full scale", db(device), db(share), db(monitor), db(bus));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn playing_over_a_loop_leaves_the_device_and_the_share_under_the_safety_knees_top() {
+    // The monitor joins after the limiter, so nothing but the safety knee bounds what leaves: a riff
+    // played over its own loop and overdubs, the OTT off and on. Its top is −0.1 dBFS; compared in f32,
+    // as the engine rounds it, so no sample can pass full scale either.
+    let top = 10f64.powf(-0.1 / 20.0) as f32;
+    for (amp, dubs) in [(0.5f32, 0usize), (0.3, 2), (0.9, 2)] {
+        for depth in [None, Some(0.5), Some(1.0)] {
+            let (device, share, _, _, over) = over_a_loop(&pluck::RIFF_A, amp, dubs, depth);
+            for (name, x) in [("device", device), ("Share", share)] {
+                assert!(x as f32 <= top, "riff at {amp} with {dubs} dubs, OTT {depth:?}: the {name} at {:+.2} dBFS ({over} device samples over full scale)", db(x));
+            }
+        }
     }
 }

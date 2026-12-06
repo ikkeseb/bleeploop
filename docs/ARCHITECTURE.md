@@ -80,9 +80,10 @@ crate briefing (`src-tauri/crates/lf-engine/src/lib.rs`); the device side's are
   master limiter → out.
 - **Live input:** each slot's input → the slot while it is live (an effect, or dry when empty) → the
   input OTT → the wet signal; the input sends (ECHO, REVERB, RING MOD) render wet only from it. The
-  monitor (wet + sends) joins the output after the limiter under the same master volume: unlimited, and
-  without the limiter's pre-delay. The record tap is the wet signal, aligned, plus the sends and the
-  instruments.
+  monitor (wet + sends) joins the output after the limiter under the same master volume: unlimited by
+  it, and without the limiter's pre-delay; the sum then passes a soft ceiling (identity under −1 dBFS,
+  never past −0.1 dBFS; `src-tauri/crates/lf-engine/src/dsp/ceiling.rs`). The record tap is the wet
+  signal, aligned, plus the sends and the instruments.
 - **The input OTT** (off by default; IN FX's fourth row): a three-band upward/downward compressor with
   a soft ceiling at −1.5 dBFS and no lookahead, so no added latency samples; its crossovers turn the
   phase, which delays the lows (about 4.6 ms at 100 Hz, 0.24 ms at 1 kHz; `src-tauri/crates/lf-engine/src/dsp/ott.rs`).
@@ -109,9 +110,10 @@ crate briefing (`src-tauri/crates/lf-engine/src/lib.rs`); the device side's are
 
 **Output headroom:** the master limiter is a literal port of the Web Audio compressor the app used
 before (E6), a finite-ratio compressor, not a guaranteed 0 dBFS ceiling: an offline 48 kHz render of a
-440 Hz sine at amplitude 5 peaked at 1.116 after it. Summed lanes can therefore clip at the sink; gain
-staging remains necessary, and a true ceiling needs an explicit distortion/latency choice and another
-latency measurement. The live wet signal joins after the limiter and is not limited.
+440 Hz sine at amplitude 5 peaked at 1.116 after it. The live wet signal joins after the limiter and
+is not limited by it; the final device and Share sums pass a stateless soft ceiling, the identity under
+−1 dBFS and never past −0.1 dBFS, with no latency. Past its knee it is a soft clip, so gain staging
+remains necessary; a transparent ceiling would need a lookahead and another latency measurement.
 
 **Session files** (`src/session/`): export writes a zip of Float32 WAV stems, each lane's two sides as
 the engine holds them (format v3: `docs/unit-contract.md` §8; a v1 or v2 session's mono stem loads onto both

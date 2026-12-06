@@ -1485,10 +1485,11 @@ fn an_asio_overload_whose_report_one_stream_lost_still_counts_once_and_flags_the
 }
 
 #[test]
-fn an_output_past_full_scale_counts_clipped_blocks_and_a_normal_one_none() {
+fn a_monitor_sum_past_full_scale_is_held_by_the_safety_knee_and_counts_no_clipped_block() {
     let h = Harness::new();
     // The monitor joins the master after the limiter, and two live slots on input 2 sum it: input 2 at
-    // 0.4 plays at 0.8, at 0.6 at 1.2 (the device's input itself stays under full scale).
+    // 0.4 plays at 0.8, at 0.6 it would play at 1.2 (the device's input itself stays under full scale).
+    // The engine's safety knee holds that sum under full scale, so the device is handed no clipped block.
     h.fake.set_input(|_| 0.2);
     h.open(asio(Some(256)));
     h.send(Command::SetSlotLive(0, true));
@@ -1498,7 +1499,7 @@ fn an_output_past_full_scale_counts_clipped_blocks_and_a_normal_one_none() {
     h.fake.set_input(|_| 0.3);
     h.play(RATE / 2);
     let diag = h.host.diag();
-    assert!(diag.clipped_blocks > 0, "{diag:?}");
+    assert_eq!(diag.clipped_blocks, 0, "{diag:?}");
 }
 
 #[test]

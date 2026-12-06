@@ -43,8 +43,9 @@
 //! −1.5 dBFS. The monitor has no limiter, and the master limiter after the bus is a k-rate compressor
 //! with a 6 ms pre-delay that lets a fast spike through; the model overshoots an onset after quiet by
 //! 10–20 dB (its attack takes 6–10 ms while the quiet's lift is still on), and the crossovers' phase
-//! turns a hard edge into a spike of its own. The ceiling holds both under full scale at the device and
-//! the monitor (`tests/ott.rs`). It is a function of the sample alone: no state, no lookahead. Where it
+//! turns a hard edge into a spike of its own. The ceiling holds both under full scale on the OTT's own
+//! signal, at the device and the monitor (`tests/ott.rs`); played over loops, the sum leaving the engine
+//! is held by its safety knee instead ([`super::ceiling::safety_knee`]). It is a function of the sample alone: no state, no lookahead. Where it
 //! engages it is a soft clip, and the model's output is no longer the plug-in's there; how often it does
 //! on real clips is measured by `examples/ott_compare.rs`.
 //!
@@ -183,16 +184,10 @@ pub fn release_tau(band: usize, time: f64) -> f64 {
     held * t.max(1.0)
 }
 
-/// The wet path's soft ceiling on one sample: `x` up to `CEILING_KNEE` in magnitude, then
-/// `knee + (CEILING − knee) · tanh((|x| − knee) / (CEILING − knee))` with `x`'s sign. Stateless, so it
-/// changes nothing about block-size identity.
+/// The wet path's soft ceiling on one sample: [`super::ceiling::soft_ceiling`] from `CEILING_KNEE` to
+/// `CEILING`.
 pub fn ceiling(x: f64) -> f64 {
-    let a = x.abs();
-    if a <= CEILING_KNEE {
-        return x;
-    }
-    let room = CEILING - CEILING_KNEE;
-    (CEILING_KNEE + room * ((a - CEILING_KNEE) / room).tanh()).copysign(x)
+    super::ceiling::soft_ceiling(x, CEILING_KNEE, CEILING)
 }
 
 /// A 2nd-order section's coefficients, normalised by a0.
