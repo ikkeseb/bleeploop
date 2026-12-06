@@ -16,6 +16,7 @@ import { Toasts } from './ui/toast/Toasts';
 import { FaceHost } from './ui/units/FaceHost';
 import { Confirm } from './ui/confirm/Confirm';
 import { StageView } from './ui/stage/StageView';
+import { suspendStageDraw } from './ui/stage/stage-loop';
 import { currentStageView, setStageOpen, stageOpen, toggleStage } from './ui/stage/stage-store';
 import { TunerView } from './ui/tuner/TunerView';
 import * as layoutStore from './ui/layout/layout-store';
@@ -119,6 +120,9 @@ export function App() {
     if (prevOpen && !open && !lastInputWasPointer()) transportKeys?.returnFocus(updateBtn);
     return open;
   }, false);
+  // The stage view's draw loop idles under the tuner, which covers it (the unit faces': `FaceHost`). The
+  // looper's keeps running under both: it is cheap, and it must see each overdub start to draw its layer.
+  createEffect(() => suspendStageDraw(looper.tunerOn()));
   // The stage view (`src/ui/stage/`) hides the popovers with the rest of the normal UI, so opening it
   // closes them; a keyboard close returns focus to its command-bar cap, as the popovers do.
   createEffect<boolean>((prevOpen) => {

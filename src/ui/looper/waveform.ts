@@ -135,6 +135,8 @@ interface Lane {
   cssW: number;
   cssH: number;
   dpr: number;
+  /** The element or the device-pixel ratio moved since the last measure (`sizes`, `markAllResized`). */
+  resized: boolean;
   /** Dirty trackers — re-rasterise the bitmap when any of these change. */
   lastVersion: number;
   lastWaiting: boolean;
@@ -379,7 +381,7 @@ export function registerCardMeter(slot: 0 | 1, el: HTMLElement): void {
   // A clip or a peak from before the slot went live is not this meter's.
   looper.takePeak(slot);
   cardMeters[slot] = { el, slot, lvl: -1, pk: -1, held: 0, heldAt: 0, clips: looper.clipCount(slot), clipUntil: 0, clip: false };
-  if (rafId === 0) rafId = requestAnimationFrame(frame);
+  startLoop();
 }
 
 /** Unregister slot `slot`'s card meter and leave it dark; stops the loop when nothing else is registered. */
@@ -405,7 +407,7 @@ export function setGridBeats(beats: number): void {
 /** Register the record-level meter element (Transport.tsx). */
 export function registerInputMeter(el: HTMLElement): void {
   meter = { el, last: -1, hot: false, ariaTick: 0 };
-  if (rafId === 0) rafId = requestAnimationFrame(frame);
+  startLoop();
 }
 
 /** Unregister the record-level meter; stops the loop if nothing else is registered. */
@@ -417,7 +419,7 @@ export function unregisterInputMeter(): void {
 /** Register the ring-dial arc (Transport.tsx). Starts the shared rAF loop if nothing else has. */
 export function registerPhaseDial(el: SVGCircleElement, circumference: number): void {
   dial = { el, circumference, last: -1 };
-  if (rafId === 0) rafId = requestAnimationFrame(frame);
+  startLoop();
 }
 
 /** Unregister the ring-dial arc; stops the loop when no lane is registered either. */
@@ -452,13 +454,18 @@ function drawPosition(): void {
 /** Register the display's position read-out (Transport.tsx). Starts the shared rAF loop if nothing else has. */
 export function registerPositionReadout(el: HTMLElement, grid: { total: number; beats: number }): void {
   position = { el, grid, last: '' };
-  if (rafId === 0) rafId = requestAnimationFrame(frame);
+  startLoop();
 }
 
 /** Unregister the position read-out; stops the loop when nothing else is registered. */
 export function unregisterPositionReadout(): void {
   position = null;
   stopIfIdle();
+}
+
+/** Start the shared rAF loop unless it runs. */
+function startLoop(): void {
+  if (rafId === 0) rafId = requestAnimationFrame(frame);
 }
 
 function stopIfIdle(): void {
@@ -514,6 +521,15 @@ function waveColor(c: LaneColors, state: TrackState, muted: boolean): string {
     default:
       return c.empty;
   }
+}
+
+/**
+ * A lane is re-measured only when a ResizeObserver or the window's resize (a zoom or a monitor change moves
+ * the device-pixel ratio) says it moved, never by reading its size every frame.
+ */
+let sizes: ResizeObserver | null = null;
+function markAllResized(): void {
+  for (const lane of lanes.values()) lane.resized = true;
 }
 
 /** Re-measure the canvas and (re)size both backing stores to device pixels. Returns true if changed. */
@@ -1414,7 +1430,8 @@ export function setLaneFade(index: number, stopAt: number | null): void {
 /** The single rAF loop: draw every registered lane, then schedule the next frame. */
 function frame(now: number): void {
   for (const lane of lanes.values()) {
-    const sizeChanged = syncSize(lane);
+    const sizeChanged = lane.resized && syncSize(lane);
+    lane.resized = false;
     const state = looper.stateOf(lane.index);
     const muted = looper.mutedOf(lane.index);
     const master = looper.masterFramesValue();
@@ -1492,6 +1509,7 @@ export function registerLane(index: number, canvas: HTMLCanvasElement): void {
     cssW: -1,
     cssH: -1,
     dpr: 0,
+    resized: false,
     lastVersion: -2,
     lastWaiting: false,
     lastState: '',
@@ -1538,9 +1556,19 @@ export function registerLane(index: number, canvas: HTMLCanvasElement): void {
   };
   syncSize(lane);
   lanes.set(canvas, lane);
+  if (!sizes) {
+    sizes = new ResizeObserver((entries) => {
+      for (const e of entries) {
+        const resized = lanes.get(e.target as HTMLCanvasElement);
+        if (resized) resized.resized = true;
+      }
+    });
+    window.addEventListener('resize', markAllResized);
+  }
+  sizes.observe(canvas);
   askGridFont(lane.gridFont);
 
-  if (rafId === 0) rafId = requestAnimationFrame(frame);
+  startLoop();
 }
 
 /**
@@ -1557,5 +1585,6 @@ export function drawnSpan(index: number): number {
 /** Unregister a canvas. Stops the shared rAF loop when nothing is registered any more. */
 export function unregisterLane(canvas: HTMLCanvasElement): void {
   lanes.delete(canvas);
+  sizes?.unobserve(canvas);
   stopIfIdle();
 }

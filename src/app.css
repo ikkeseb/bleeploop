@@ -273,7 +273,10 @@ optgroup {
    transparent flex columns holding the cards (the command bar sits above the stage), so the app
    reads as one surface — no boxy per-zone frame. */
 .stage {
-  flex: 1 1 auto;
+  /* basis 0, not auto: it takes what the command bar leaves either way, and with auto every layout of the
+     bar (BAR.BEAT written each beat, waveform.ts) measured the whole looper for its basis, a 15-30 ms
+     layout a beat (pnpm probe frame-cost) */
+  flex: 1 1 0;
   display: flex;
   padding: clamp(8px, 1.2vh, 16px) clamp(16px, 2vw, 28px) clamp(10px, 1.6vh, 18px);
   min-height: 0;

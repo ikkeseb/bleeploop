@@ -20,7 +20,7 @@ import { closeFace, openFaces, plateOf, type OpenFace } from './face-store';
  * plays as ever. A face closes when its unit stops being seated or leaves its chain (the focus that was in
  * it goes to the plate's menu, or a surviving chain control / fold button through `returnFocus`). While the
  * stage view is open the face layer is hidden and inert and the faces' draw loops queue nothing, and the
- * same faces return on exit; under the tuner the layer is inert too.
+ * same faces return on exit; under the tuner the layer is inert and its draw loops idle too.
  */
 /** The slot each open face's unit last stood in (a unit gone from the feed still closes its face by it);
  * pruned to the open faces. */
@@ -71,7 +71,8 @@ export function FaceHost(props: { inert?: boolean; returnFocus?: (el: HTMLElemen
     }
   });
   createEffect(() => {
-    const hidden = stageOpen();
+    // covered by the stage view, or inert under the tuner that covers it
+    const hidden = stageOpen() || !!props.inert;
     suspendEchoDraw(hidden);
     suspendOttDraw(hidden);
     suspendRingDraw(hidden);

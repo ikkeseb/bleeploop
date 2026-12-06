@@ -1,9 +1,10 @@
 import { DPR_CAP, readPalette, resetLight, stepLight, type StageViewDef, type Surface, type ViewDraw } from './visual';
 
 /**
- * OWNS: the stage's one requestAnimationFrame loop and its canvas. Started when the stage view mounts
- * and stopped when it unmounts; the canvas is sized on resize (a ResizeObserver, and the window's
- * resize for a zoom or a monitor change), never per frame, at a device-pixel ratio capped at `DPR_CAP`.
+ * OWNS: the stage's one requestAnimationFrame loop and its canvas. Started when the stage view mounts,
+ * stopped when it unmounts and idle while the tuner covers it (`suspendStageDraw`); the canvas is sized
+ * on resize (a ResizeObserver, and the window's resize for a zoom or a monitor change), never per frame,
+ * at a device-pixel ratio capped at `DPR_CAP`.
  *
  * Invariant 6: `stageFrame` and everything it reaches read the plain feed (`stage-feed.ts`) and the
  * looper's non-reactive getters only, and allocate nothing in the steady state. Solid lives in
@@ -29,6 +30,25 @@ interface Run {
 
 let run: Run | null = null;
 let rafId = 0;
+/** The tuner covers the stage (`src/app.tsx`): the loop idles until it closes. */
+let suspended = false;
+
+/**
+ * Idle the stage's loop while the tuner covers it; it resumes on the next frame with the canvas kept,
+ * from the feed as it stands (`resetLight`, as a start does): the phase from before the tuner would
+ * otherwise read as a beat crossed and flash a pulse off the click.
+ */
+export function suspendStageDraw(on: boolean): void {
+  if (on === suspended) return;
+  suspended = on;
+  if (on) {
+    if (rafId !== 0) cancelAnimationFrame(rafId);
+    rafId = 0;
+  } else if (run !== null && rafId === 0) {
+    resetLight();
+    rafId = requestAnimationFrame(stageFrame);
+  }
+}
 
 function stageFrame(now: number): void {
   rafId = requestAnimationFrame(stageFrame);
@@ -85,7 +105,7 @@ export function startStage(canvas: HTMLCanvasElement, host: HTMLElement, def: St
   void document.fonts.ready.then(() => {
     if (run === mine) place(mine);
   });
-  if (rafId === 0) rafId = requestAnimationFrame(stageFrame);
+  if (rafId === 0 && !suspended) rafId = requestAnimationFrame(stageFrame);
   return {
     setView(next) {
       if (run !== mine || next === mine.def) return;
