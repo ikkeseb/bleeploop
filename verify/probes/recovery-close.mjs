@@ -7,7 +7,7 @@
  * - after the player's CLEAR ALL of a saved jam, a failed recovery deletion must not approve the close
  *   and shows the failure notice; a retry once the deletion works approves and clears the stale jam;
  * - closing DURING the very first take (the feed shows RECORDING, nothing committed, no master grid yet)
- *   must approve with no failure notice at all and save nothing.
+ *   must approve without asking, with no failure notice at all, and save nothing.
  *
  * Browser proof of frontend close approval: cannot see Rust/WebView2 window events or the native engine.
  * Run: pnpm probe recovery-close
@@ -131,7 +131,8 @@ await probe(async ({ open }) => {
   const firstTake = await firstTakePage.evaluate(async () => {
     const lf = window.__lf;
     await lf.autosave.ready();
-    window.confirm = () => true; // the user's "yes, close" — the notice under test is the failure one
+    let asks = 0;
+    window.confirm = () => { asks++; return true; }; // a close with loops in asks nothing
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const waitFor = async (predicate, label, ms = 10000) => {
       const deadline = performance.now() + ms;
@@ -163,8 +164,9 @@ await probe(async ({ open }) => {
       approvals,
       visibleError,
       savedAfterClose,
+      asks,
       pass: stateAtClose === 'RECORDING' && masterFramesAtClose === 0 && flushError === null
-        && approvals === 1 && !visibleError && !savedAfterClose,
+        && approvals === 1 && !visibleError && !savedAfterClose && asks === 0,
     };
   });
   const autosaveErrors = firstTakeErrors.filter((text) => text.includes('[autosave]') || text.includes('[app] autosave'));

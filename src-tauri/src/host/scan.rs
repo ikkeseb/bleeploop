@@ -46,7 +46,10 @@ const SCAN_STDERR_CAP: usize = 64 * 1024;
 
 /// Linux: the scan child leads its own process group (`run_gated_child` spawns it so), and the guard
 /// kills that group when dropped, which reaches whatever the plugin started under it, as the Windows
-/// Job does. A descendant that leaves the group on purpose (`setsid`) is beyond it.
+/// Job does. A descendant that leaves the group on purpose (`setsid`) is beyond the group, and Wine
+/// starts every process that way (a yabridge plugin's wineserver, its services, a licence dialog), so
+/// the child is also their subreaper (`await_scan_gate`) and a child that never exited has its whole
+/// tree killed first (`kill_descendants`).
 #[cfg(target_os = "linux")]
 struct KillOnCloseJob(std::sync::atomic::AtomicI32);
 
@@ -61,6 +64,71 @@ impl KillOnCloseJob {
         self.0.store(pid, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
+
+    /// Kill every process descended from the scan child, whatever its group or session, while the
+    /// child is still unreaped (a timeout), so its pid is not reused. The child is stopped first: it
+    /// starts nothing more, and as the subreaper it keeps every orphan of a killed process in its
+    /// tree for the next round. Only processes born under the child are reached; a wineserver or
+    /// yabridge host that existed before the scan is not its descendant.
+    fn kill_descendants(&self) {
+        let root = self.0.load(std::sync::atomic::Ordering::Relaxed);
+        if root <= 0 {
+            return;
+        }
+        // SAFETY: signals to the unreaped scan child and to processes found under it just now.
+        unsafe {
+            libc::kill(root, libc::SIGSTOP);
+        }
+        for _ in 0..100 {
+            let live = live_descendants(root);
+            if live.is_empty() {
+                return;
+            }
+            for pid in live {
+                // SAFETY: as above.
+                unsafe {
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        log::warn!("[scan] processes under a timed-out scan child outlived 100 kill rounds");
+    }
+}
+
+/// Every process under `root`, read from `/proc`; empty once none of them is still running.
+#[cfg(target_os = "linux")]
+fn live_descendants(root: i32) -> Vec<i32> {
+    let mut children: std::collections::HashMap<i32, Vec<(i32, bool)>> = std::collections::HashMap::new();
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else {
+            continue;
+        };
+        // Bytes, not UTF-8: the kernel may cut a process name mid-character.
+        let Ok(stat) = std::fs::read(entry.path().join("stat")) else {
+            continue;
+        };
+        let stat = String::from_utf8_lossy(&stat);
+        // `pid (comm) state ppid ...`; comm may hold spaces and parentheses, so read after the last ')'.
+        let mut rest = stat.rsplit_once(')').map_or("", |(_, r)| r).split_whitespace();
+        let (Some(state), Some(ppid)) = (rest.next(), rest.next().and_then(|p| p.parse::<i32>().ok())) else {
+            continue;
+        };
+        children.entry(ppid).or_default().push((pid, matches!(state, "Z" | "X")));
+    }
+    // A zombie is signalled too (a leader whose main thread exited can still hold live threads),
+    // but only a running process keeps the rounds going.
+    let mut found = Vec::new();
+    let mut any_running = false;
+    let mut queue = vec![root];
+    while let Some(parent) = queue.pop() {
+        for &(pid, dead) in children.get(&parent).map_or(&[][..], Vec::as_slice) {
+            any_running |= !dead;
+            found.push(pid);
+            queue.push(pid);
+        }
+    }
+    if any_running { found } else { Vec::new() }
 }
 
 #[cfg(target_os = "linux")]
@@ -501,6 +569,65 @@ fn scan_paths_with(
 #[cfg(all(test, target_os = "linux"))]
 mod linux_tests {
     use super::*;
+
+    const FIXTURE_PID_FILE_ENV: &str = "LF_SCAN_FIXTURE_PID_FILE";
+
+    /// The child half of the timeout test: this test exe re-invoked through the production gate. It
+    /// starts a process in its own session, as Wine starts each of its processes, writes that pid
+    /// down and hangs like a plugin waiting on a licence dialog. A no-op in a normal run.
+    #[test]
+    #[ignore = "child half of the scan-timeout test"]
+    fn scan_timeout_fixture_child() {
+        let Some(pid_file) = std::env::var_os(FIXTURE_PID_FILE_ENV) else {
+            return;
+        };
+        await_scan_gate().expect("released at the gate");
+        let out = Command::new("sh")
+            .args(["-c", "setsid sleep 300 </dev/null >/dev/null 2>&1 & echo $!"])
+            .output()
+            .expect("start the detached process");
+        std::fs::write(pid_file, out.stdout).expect("write its pid");
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    /// A scan child that times out takes down what it started in another session too, a yabridge
+    /// plugin's wineserver and licence dialog among them (2026-12-06, Archetype Petrucci X).
+    #[test]
+    fn a_timed_out_scan_child_takes_its_detached_processes_down() {
+        let pid_file = std::env::temp_dir().join(format!("lf-scan-detached-{}", std::process::id()));
+        let mut cmd = Command::new(std::env::current_exe().unwrap());
+        cmd.args([
+            "--exact",
+            "host::scan::linux_tests::scan_timeout_fixture_child",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(FIXTURE_PID_FILE_ENV, &pid_file);
+        let outcome = run_gated_child(cmd, Duration::from_secs(3), || {});
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or_else(|| panic!("the fixture child wrote no pid ({outcome:?})"));
+        let _ = std::fs::remove_file(&pid_file);
+        assert!(matches!(&outcome, Err(ScanError::Bundle(e)) if e.starts_with("timed out")), "{outcome:?}");
+        let gone = || {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .map_or(true, |s| matches!(s.rsplit_once(')').and_then(|(_, r)| r.split_whitespace().next()), Some("Z" | "X")))
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !gone() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let survived = !gone();
+        if survived {
+            // SAFETY: the fixture's own detached sleep, read from its pid file just now.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+        assert!(!survived, "the detached process {pid} outlived the timed-out scan child");
+    }
 
     #[test]
     fn v3_cache_retries_only_unreadable_child_reports() {
@@ -1953,6 +2080,14 @@ pub fn await_scan_gate() -> Result<(), String> {
     if std::env::var_os(SCAN_GATE_ENV).is_none() {
         return Ok(());
     }
+    // Linux: what the plugin starts and orphans (Wine detaches every process it starts) stays
+    // under this child, where a timeout's `kill_descendants` finds it. Should this fail, the scan
+    // still runs; only that cleanup misses the detached processes.
+    #[cfg(target_os = "linux")]
+    // SAFETY: a process attribute of this process alone.
+    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } != 0 {
+        eprintln!("scan_one: PR_SET_CHILD_SUBREAPER: {}", std::io::Error::last_os_error());
+    }
     let mut byte = [0u8; 1];
     match std::io::stdin().read(&mut byte) {
         Ok(1) => Ok(()),
@@ -2032,7 +2167,12 @@ fn run_gated_child(
     };
     // Close the job BEFORE joining readers: this terminates the direct child on errors and any
     // descendants on every path, closing inherited pipe handles. Kill/wait remains as a direct-child
-    // fallback and reaper if the outcome was not a clean exit.
+    // fallback and reaper if the outcome was not a clean exit. Linux: a child that never exited
+    // first takes down what left its group (Wine's detached processes, `kill_descendants`).
+    #[cfg(target_os = "linux")]
+    if outcome.is_err() {
+        job.kill_descendants();
+    }
     drop(job);
     if outcome.is_err() {
         let _ = child.kill();

@@ -1,12 +1,5 @@
 # src-tauri/: open threads (no gate)
 
-- Linux scan, a yabridge plugin under Wine (2026-12-04, the v0.10.0 CI AppImage on a real Wayland desktop, a fresh
-  profile): the scan child for a yabridge-bridged VST3 timed out after 20 s and was killed ("killed process tree"),
-  but the Wine processes it started (wineserver, its services and the plugin's licence installer, whose dialog
-  stayed on screen) kept running, reparented to the session's init. Not understood: whether the kill reaches only
-  the child's own process group while yabridge's host and wineserver detach into their own. Next check: launch a
-  scan of one yabridge bundle, read the process tree before the timeout (`ps -o pid,ppid,pgid,sid`) and after the
-  kill (`host/scan.rs`, the timeout branch near `killed process tree`).
 - Linux, Surge XT VST3: a preset picked inside the plugin's own window saves and recalls its tone, but the
   slot's parameter drawer shows no new values (0 edit events; after a user-preset recall the probe read the
   edited value, 0.796, not the saved 1). Not understood: whether Surge raises `kParamValuesChanged` or the host

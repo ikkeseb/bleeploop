@@ -77,7 +77,7 @@ answered and refill this list from § Not heard yet: at most five, and the docs 
 Built, and proven by machine where a probe reaches, but never played. A line leaves when a jam answers
 it, or when it ages out (`AGENTS.md` § Standing rules).
 
-Everything built before 2026-11-21 that no jam answered and no line below names is machine-verified,
+Everything built before 2026-11-22 that no jam answered and no line below names is machine-verified,
 never heard; git history holds the older lines.
 
 ### On the listening sheet
@@ -103,6 +103,13 @@ settles.
 Guitar in, ASIO or JACK, a pedal where named: feel, latency, devices, drivers, plugins, MIDI hardware, and
 anything else that needs the interface or a real plugin.
 
+- The input OTT on a fitted model of Xfer's OTT (IN FX, and the chain's OTT unit; DEPTH starts at 50 %): on the
+  guitar at DEPTH 50 % and 100 %, clean and with gain: does it sound like the OTT you know, and is the hiss it lifts
+  between notes fine once it sits in a loop? Heard only as rendered clips on a listening page, where it was judged
+  clearly better than the old one. (machine: `tests/ott.rs`, `examples/ott_compare.rs` against the reference model)
+- Playing over loops no longer passes full scale at the device: the final sum goes through a soft ceiling (identity
+  under −1 dBFS, never past −0.1 dBFS, no latency), the OTT on or off. Played hard over three or more loud loops:
+  is the output free of crackle, and do the loudest moments stay clean enough? (machine: `tests/ott.rs`, `tests/mixer.rs`)
 - Loop recovery on Windows/ASIO (both checks untested on hardware): save two distinct loops at 48 kHz,
   switch to 44.1 kHz and back in Audio Settings, then record a third lane and reopen at 48 kHz. Can you hear all three?
   Repeat with a physical unplug and reconnect of the EVO 4, selecting it again in Audio Settings before the new take.
@@ -119,16 +126,11 @@ anything else that needs the interface or a real plugin.
 - Linux chain across restarts (the same app): build a chain in slot A with a real effect or two, set their knobs and the faders, close, reopen: is every unit back in its place with its tone and level, and does a plugin missing at launch come back at its place once it is found again? (machine: `verify/linux-app/rig-restart.mjs`, sixteen launches and 99 checks on private JACK with the CLAP gain, VST3 square and test tone fixtures only)
 - Linux, a session with Windows plugin tones: the import says the tones must be set up again, and the loops are kept: does the message read? (machine: `session-tones`)
 - The Linux AppImage on a real desktop (a Wayland compositor, pipewire-jack, the EVO 4): downloaded from the release, made executable and started, does it open, find JACK and the interface, open a plugin's own window (XWayland) where it should, and later offer the next release through the UPDATE pill? (machine: the release job's `appimage-smoke.sh` and `appimage-chain.mjs` on ubuntu-22.04 under Xvfb, and the CI build started on Arch under Xvfb; never under a real compositor or by ear)
-- A plugin with latency (not a zero-latency amp-sim) loaded or unloaded during a take now waits for the
-  take's end: does the take stay on the click, and does the wait read as clear rather than broken?
-  (machine: `lf-engine` `tests/chain.rs`)
 - The amp-sim as players get it, the chain commands riding along unused (the app still plays through
   the legacy slot path; the chain host answers only behind a DEV flag): load, unload and swap it, let it
   restart (a FabFilter latency-mode change), switch the device and export a session: does each sound as
   before? (machine: the `slot_host.rs`, `plugins.rs` and `engine_slot.rs` tests and the CLAP, VST3 and
   VST2 fixtures; on the PC `native:swap`, `native:recall`, `native:engine-recovery`, `native:tone-recall`)
-- AUTO REC armed while you change a slot's plugin listens again from the change, a moment later: does
-  AUTO still feel immediate, and is no take started by sound from before the change?
 - HORIZON, a fifth stage look (V steps to it after EMBER), the first drawn in WebGL: the five loops as
   lanes of road rolling toward you, the input as the sun. Do the lane states read from where you stand,
   does a take read while it writes away down its lane (and the wave of light when it closes into the
