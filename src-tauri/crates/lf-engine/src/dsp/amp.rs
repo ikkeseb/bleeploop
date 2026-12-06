@@ -24,8 +24,9 @@
 //! power stage. Their cabinet is tighter below 95 Hz than Classic's, peaks near 3.5 kHz and falls
 //! steeper above 5 kHz (−9 dB at 6 kHz, −32 dB at 10 kHz re 1 kHz). A per-voice makeup over GAIN holds
 //! the voices level with each other and with Classic at default knobs. Latency is 39 frames in every
-//! voice, pedal on or off. One voice runs at a time: a switch dips the output to silence over 10 ms,
-//! starts the next voice from silence and fades it in over 15 ms.
+//! voice, pedal on or off. One voice runs at a time: a switch dips the output to silence over 10 ms
+//! with the outgoing voice at its own knobs, starts the next voice from silence at its knobs and
+//! fades it in over 15 ms.
 //!
 //! Last, every voice's output feeds the delay and reverb ([`super::ambience`]), which make it stereo.
 //! With both off the two outputs are the mono amp, bit for bit.
@@ -558,7 +559,9 @@ pub struct Amp {
     voice: Voice,
     high_voice: Voice,
     pedal_hp: f64,
+    // The gate's threshold in play, and the one the panel asks for.
     threshold: Option<f64>,
+    target_threshold: Option<f64>,
     gate_timing: GateTiming,
     gate: Gate,
     coupling_hp: f64,
@@ -607,6 +610,7 @@ impl Amp {
             high_voice: Voice::new(high_rate),
             pedal_hp: pedal_highpass(high_rate),
             threshold: gate_threshold(params.gate),
+            target_threshold: gate_threshold(params.gate),
             gate_timing: GateTiming::new(rate),
             gate: Gate::new(gate_threshold(params.gate)),
             coupling_hp: pole((PI * 12.0 / high_rate).tan()),
@@ -663,7 +667,7 @@ impl Amp {
         self.ambience.set_params(&p.ambience);
         if params != old {
             self.target = Controls::new(params, self.rate);
-            self.threshold = gate_threshold(params.gate);
+            self.target_threshold = gate_threshold(params.gate);
             self.params = params;
         }
     }
@@ -671,6 +675,7 @@ impl Amp {
     /// Clear all audio history and start the next note at the requested panel positions.
     pub fn reset(&mut self) {
         self.control = self.target;
+        self.threshold = self.target_threshold;
         self.mem = Memory::default();
         self.gate = Gate::new(self.threshold);
         self.input.fill(0.0);
@@ -697,13 +702,21 @@ impl Amp {
         left_tail.fill(0.0);
         right_tail.fill(0.0);
         for (block, (l, r)) in left.chunks_mut(BLOCK).zip(right.chunks_mut(BLOCK)).enumerate() {
-            // A dip that reached silence swaps the voice, which starts from silence.
+            // A dip that reached silence swaps the voice, which starts from silence at its own knobs.
             if self.dip.playing != self.params.voice && self.dip.level == 0.0 {
                 self.dip.playing = self.params.voice;
-                self.control.stages = self.target.stages;
+                self.control = self.target;
+                self.threshold = self.target_threshold;
                 self.mem.clear();
                 self.input.fill(0.0);
                 self.shaped.fill([0.0; OS]);
+            }
+            // While it dips toward another voice, the outgoing one keeps its own controls: its drive
+            // and makeup belong together, and the next voice's knobs would blow it up. A dip that
+            // reverses glides on.
+            let switching = self.dip.playing != self.params.voice;
+            if !switching {
+                self.threshold = self.target_threshold;
             }
             let playing = profile(self.dip.playing);
             for i in 0..l.len() {
@@ -716,7 +729,9 @@ impl Amp {
                     }
                 };
                 let x = flush((read(input[0][at]) + read(input[1][at])) * 0.5);
-                self.control.glide(&self.target, self.glide, self.rate);
+                if !switching {
+                    self.control.glide(&self.target, self.glide, self.rate);
+                }
                 let c = self.control;
                 let x = x * c.input;
                 let x = flush(x * self.gate.gain(x, self.threshold, &self.gate_timing));

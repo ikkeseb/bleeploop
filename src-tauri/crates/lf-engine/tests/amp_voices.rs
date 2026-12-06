@@ -15,7 +15,11 @@ const FADE_OUT: f64 = 0.01 * RATE as f64;
 const FADE_IN: f64 = 0.015 * RATE as f64;
 
 fn amp(p: AmpParams) -> Amp {
-    let mut amp = Amp::new(RATE as u32);
+    amp_at(RATE, p)
+}
+
+fn amp_at(rate: usize, p: AmpParams) -> Amp {
+    let mut amp = Amp::new(rate as u32);
     amp.set_params(&p);
     amp.reset();
     amp
@@ -51,8 +55,12 @@ fn peak(x: &[f32]) -> f64 {
 }
 
 fn sine(hz: f64, amplitude: f64, frames: usize) -> Vec<f32> {
+    sine_at(RATE, hz, amplitude, frames)
+}
+
+fn sine_at(rate: usize, hz: f64, amplitude: f64, frames: usize) -> Vec<f32> {
     (0..frames)
-        .map(|i| (amplitude * (TAU * hz * i as f64 / RATE as f64).sin()) as f32)
+        .map(|i| (amplitude * (TAU * hz * i as f64 / rate as f64).sin()) as f32)
         .collect()
 }
 
@@ -68,7 +76,11 @@ impl Lcg {
 /// A deterministic DI-like phrase: Karplus-Strong plucked strings through a pickup's 3 kHz roll-off, a low riff,
 /// a strummed chord and single notes, peaking at −8 dBFS (real DI peaks −5 to −17 dBFS).
 fn guitar() -> Vec<f32> {
-    let mut out = vec![0.0f64; RATE * 6];
+    guitar_at(RATE)
+}
+
+fn guitar_at(rate: usize) -> Vec<f32> {
+    let mut out = vec![0.0f64; rate * 6];
     let mut noise = Lcg(0x2545f491);
     // (start s, MIDI note, accent, length s): a string rings until the next pick on it.
     let mut notes = vec![];
@@ -83,7 +95,7 @@ fn guitar() -> Vec<f32> {
     }
     for (start, note, accent, length) in notes {
         let hz = 440.0 * 2f64.powf((f64::from(note) - 69.0) / 12.0);
-        let period = (RATE as f64 / hz).round() as usize;
+        let period = (rate as f64 / hz).round() as usize;
         // A pluck's triangle at 15 % of the string, roughened with a little noise.
         let mut line: Vec<f64> = (0..period)
             .map(|i| {
@@ -92,19 +104,19 @@ fn guitar() -> Vec<f32> {
                 accent * (triangle - 0.5 + 0.1 * noise.next())
             })
             .collect();
-        let begin = (start * RATE as f64) as usize;
-        let frames = (length * RATE as f64) as usize;
+        let begin = (start * rate as f64) as usize;
+        let frames = (length * rate as f64) as usize;
         for (k, sample) in out[begin..].iter_mut().take(frames).enumerate() {
             let at = k % period;
             let next = line[(at + 1) % period];
             // A 10 ms damping at the end.
-            let release = ((frames - k) as f64 / (0.01 * RATE as f64)).min(1.0);
+            let release = ((frames - k) as f64 / (0.01 * rate as f64)).min(1.0);
             *sample += release * line[at];
             line[at] = 0.997 * 0.5 * (line[at] + next);
         }
     }
     // The pickup's roll-off: a one-pole low-pass at 3 kHz.
-    let g = (std::f64::consts::PI * 3000.0 / RATE as f64).tan();
+    let g = (std::f64::consts::PI * 3000.0 / rate as f64).tan();
     let mut state = 0.0;
     for x in &mut out {
         let v = (*x - state) * g / (1.0 + g);
@@ -251,6 +263,75 @@ fn voice_and_cab_switches_do_not_click() {
     }
 }
 
+/// The plugin's amp tabs: each sets the voice and its own knob starts in one go.
+fn tabs() -> [(&'static str, AmpParams); 4] {
+    let tab = |voice, gain, treble, level_db, gate| AmpParams {
+        gain,
+        treble,
+        level_db,
+        gate,
+        ..self::voice(voice)
+    };
+    [
+        ("CLASSIC", tab(AmpVoice::Classic, 1.5, 5.5, 2.7, 0.0)),
+        ("CLEAN", tab(AmpVoice::Clean, 5.0, 5.0, 0.0, 0.0)),
+        ("CRUNCH", tab(AmpVoice::Crunch, 5.0, 5.0, 0.0, 1.5)),
+        ("LEAD", tab(AmpVoice::Lead, 5.0, 5.0, 0.0, 2.0)),
+    ]
+}
+
+#[test]
+fn tab_switches_mid_note_stay_under_both_voices() {
+    // A tab moves the voice and its knobs at once. While the outgoing voice fades out it must keep
+    // its own drive and makeup, and the incoming one starts at its own: from the switch until the
+    // incoming voice has settled, the output peaks no more than 1 dB over the louder voice alone
+    // over the same stretch, and steps no further than the click test above allows.
+    let margin = 10f64.powf(1.0 / 20.0);
+    let (mut worst, mut failed) = (f64::MIN, vec![]);
+    for rate in [44100, 48000, 96000] {
+        let (fade_out, fade_in) = (0.01 * rate as f64, 0.015 * rate as f64);
+        // A G3 at a hard pick (−12 dBFS), switched mid-note; the phrase, mid-chord.
+        let inputs = [
+            ("G3", sine_at(rate, 196.0, 0.25, rate), rate / 2),
+            ("phrase", guitar_at(rate)[..rate * 3].to_vec(), rate * 23 / 10),
+        ];
+        for (signal, input, at) in &inputs {
+            let at = at / 64 * 64;
+            // The dip's 25 ms and as long again for the incoming voice to settle.
+            let window = at..at + rate / 20;
+            for (from_name, from) in tabs() {
+                for (to_name, to) in tabs() {
+                    if from_name == to_name {
+                        continue;
+                    }
+                    let alone = |p| render(&mut amp_at(rate, p), input);
+                    let (a, b) = (alone(from), alone(to));
+                    let (peak_a, peak_b) = (peak(&a[window.clone()]), peak(&b[window.clone()]));
+                    let (step_a, step_b) = (step(&a[window.clone()]), step(&b[window.clone()]));
+                    let mut amp = amp_at(rate, from);
+                    let mut out = render(&mut amp, &input[..at]);
+                    amp.set_params(&to);
+                    out.extend(render(&mut amp, &input[at..]));
+                    let switched = &out[window.clone()];
+                    let (top, jump) = (peak(switched), step(&out[at - 1..window.end]));
+                    let over = db(top / peak_a.max(peak_b));
+                    let bound = 1.1 * step_a.max(step_b) + peak_a / fade_out + peak_b / fade_in;
+                    worst = worst.max(over);
+                    println!(
+                        "{rate} {signal} {from_name} -> {to_name}: peak {top:.3} (alone {peak_a:.3} / \
+                         {peak_b:.3}, {over:+.1} dB), step {jump:.4} (bound {bound:.4})"
+                    );
+                    if top > margin * peak_a.max(peak_b) || jump > bound {
+                        failed.push(format!("{rate} {signal} {from_name} -> {to_name}"));
+                    }
+                }
+            }
+        }
+    }
+    println!("worst: {worst:+.1} dB over the louder voice");
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
 #[test]
 fn silence_settles_below_minus_70_dbfs() {
     let pluck = guitar();
@@ -334,9 +415,12 @@ fn aliasing_stays_70_db_under_the_note_in_every_voice() {
             FftPlanner::new().plan_fft_forward(n).process(&mut bins);
             let fundamental = hz as usize * n / RATE;
             let power = |i: usize| bins[i].norm_sqr();
+            // A silent voice would make the ratio NaN, which `max` passes over.
+            let note = power(fundamental);
+            assert!(note.is_finite() && note > 1e-12, "{v:?} at {hz} Hz: fundamental {note:e}");
             // 30 Hz to 20 kHz, off the harmonics.
             let between: f64 = (3..2000).filter(|i| i % fundamental != 0).map(power).sum();
-            worst = worst.max(10.0 * (between / power(fundamental)).log10());
+            worst = worst.max(10.0 * (between / note).log10());
         }
         println!("{v:?}: worst inharmonic {worst:.1} dB re the note");
         assert!(worst < -70.0, "{v:?}");
