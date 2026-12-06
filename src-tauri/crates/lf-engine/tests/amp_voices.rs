@@ -1,17 +1,18 @@
-//! The amp's captured voices at its plugin seam, at 48 kHz (the captures' own rate). Each test passes
-//! at once in a build without the local capture files (`CAPTURES`), where those voices play Classic.
+//! The amp's voices at its plugin seam, at 48 kHz: what a player would notice breaking when the
+//! voice, the cabinet, the pedal or GAIN moves. Classic's own sound is `tests/amp.rs`'.
 mod common;
 
 use assert_no_alloc::assert_no_alloc;
-use lf_engine::dsp::amp::{Amp, AmpParams, AmpVoice, CAPTURES};
-use nam_rs::{Model, ModelConfig, NamModel};
+use lf_engine::dsp::amp::{Amp, AmpParams, AmpVoice};
+use rustfft::{num_complex::Complex, FftPlanner};
 use std::f64::consts::TAU;
 
 const RATE: usize = 48000;
-const CAPTURED: [AmpVoice; 3] = [AmpVoice::Clean, AmpVoice::Crunch, AmpVoice::Lead];
+const OWN: [AmpVoice; 3] = [AmpVoice::Clean, AmpVoice::Crunch, AmpVoice::Lead];
 const ALL: [AmpVoice; 4] = [AmpVoice::Classic, AmpVoice::Clean, AmpVoice::Crunch, AmpVoice::Lead];
-// The switch's crossfade, in frames (`amp_voice.rs`).
-const FADE: f64 = 0.02 * RATE as f64;
+// The switch's dip: out over 10 ms, in over 15 ms (`amp.rs`), in frames.
+const FADE_OUT: f64 = 0.01 * RATE as f64;
+const FADE_IN: f64 = 0.015 * RATE as f64;
 
 fn amp(p: AmpParams) -> Amp {
     let mut amp = Amp::new(RATE as u32);
@@ -116,12 +117,9 @@ fn guitar() -> Vec<f32> {
 }
 
 #[test]
-fn captured_voices_render_finite_audio_without_allocating() {
-    if !CAPTURES {
-        return;
-    }
+fn voices_render_finite_audio_without_allocating() {
     let input = guitar();
-    for v in CAPTURED {
+    for v in ALL {
         for (cab, drive_on) in [(true, false), (false, false), (true, true)] {
             let p = AmpParams {
                 cab,
@@ -138,10 +136,15 @@ fn captured_voices_render_finite_audio_without_allocating() {
                 .zip(right.chunks_mut(480))
                 .enumerate()
             {
-                // A voice switch, a cab toggle and back, mid-phrase.
+                // GAIN swept up and back, a voice switch, a cab toggle and back, mid-phrase.
                 let p = match k {
+                    100..160 => AmpParams {
+                        gain: (k - 100) as f32 / 6.0,
+                        ..p
+                    },
                     200..260 => voice(AmpVoice::Lead),
                     260..320 => AmpParams { cab: !cab, ..p },
+                    320..380 => voice(AmpVoice::Clean),
                     _ => p,
                 };
                 assert_no_alloc(|| {
@@ -160,60 +163,36 @@ fn captured_voices_render_finite_audio_without_allocating() {
     }
 }
 
-/// The full-width model the amp runs for one capture, built straight from its file.
-fn capture(name: &str) -> Model {
-    let bytes = std::fs::read(format!("{}/assets/amp/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    let file = NamModel::from_slice(&bytes).unwrap();
-    let file = match file.config {
-        ModelConfig::Slimmable(c) => c.submodels.into_iter().last().unwrap().model,
-        _ => file,
-    };
-    Model::from_nam(&file).unwrap()
-}
-
 #[test]
 fn latency_is_39_frames_in_every_voice_pedal_on_and_off() {
-    if !CAPTURES {
-        return;
-    }
-    // White noise through the amp, correlated with the same noise through the bare capture: the lag
-    // of the best match is the amp's transport delay. GAIN 5 sets the drive both runs share.
-    let mut noise = Lcg(99);
-    let input: Vec<f32> = (0..RATE / 2).map(|_| (0.1 * noise.next()) as f32).collect();
-    for (v, file, drive_db) in [
-        (AmpVoice::Clean, "clean-cab.nam", -12.0),
-        (AmpVoice::Crunch, "crunch-cab.nam", -9.0),
-        (AmpVoice::Lead, "lead-cab.nam", -12.0),
-    ] {
-        let mut reference: Vec<f32> = input.iter().map(|x| x * 10f32.powf(drive_db / 20.0)).collect();
-        capture(file).process_buffer(&mut reference);
+    for v in ALL {
         for drive_on in [false, true] {
-            // The pedal as a clean boost with its tone open, so its own filters move the match least.
+            // The pedal as a clean boost with its tone open, so its own filters move the peak least.
             let mut a = amp(AmpParams {
+                gain: 0.0,
+                cab: false,
                 drive_on,
                 drive: 0.0,
                 tone: 10.0,
                 ..voice(v)
             });
             assert_eq!(a.latency(), 39);
-            let out = render(&mut a, &input);
-            let lag = (0..100)
-                .max_by(|&p, &q| {
-                    let c = |lag: usize| {
-                        out[lag..]
-                            .iter()
-                            .zip(&reference)
-                            .map(|(&y, &r)| f64::from(y) * f64::from(r))
-                            .sum::<f64>()
-                    };
-                    c(p).total_cmp(&c(q))
-                })
-                .unwrap();
-            println!("{v:?} pedal {drive_on}: best match at {lag}");
-            if drive_on {
-                assert!((39..=40).contains(&lag), "{v:?} with the pedal: {lag}");
-            } else {
-                assert_eq!(lag, 39, "{v:?}");
+            let mut impulse = [0.0; 128];
+            impulse[0] = 0.0001;
+            let output = render(&mut a, &impulse);
+            let at = output
+                .iter()
+                .enumerate()
+                .max_by(|(_, x), (_, y)| x.abs().total_cmp(&y.abs()))
+                .unwrap()
+                .0;
+            println!("{v:?} pedal {drive_on}: impulse peak at {at}");
+            // The transport delay is 39 frames. The pedal's filters and the own-built voices' filters
+            // around their stages add phase that leans the peak up to two frames later (42 µs).
+            match (v, drive_on) {
+                (AmpVoice::Classic, false) => assert_eq!(at, 39),
+                (AmpVoice::Classic, true) => assert!((39..=40).contains(&at), "{v:?} with the pedal: {at}"),
+                _ => assert!((39..=41).contains(&at), "{v:?} pedal {drive_on}: {at}"),
             }
         }
     }
@@ -228,19 +207,17 @@ fn step(x: &[f32]) -> f64 {
 
 #[test]
 fn voice_and_cab_switches_do_not_click() {
-    if !CAPTURES {
-        return;
-    }
-    // A sustained G3 at a DI's level. A crossfade y = (1 − g)·a + g·b steps by at most the larger
-    // step of a or b plus |b − a|·Δg, and |b − a| ≤ the sum of their peaks, Δg = 1/FADE. So the
-    // switch may step no further than either source does on its own, plus that term; 10 % over the
-    // sources' own steps covers the incoming capture, which has heard only its 50 ms run-in.
+    // A sustained G3 at a DI's level. The dip scales one source down by 1/FADE_OUT a frame and the
+    // other up by 1/FADE_IN, so a switch steps no further than either source does on its own plus
+    // its peak times that; 10 % over the sources' own steps covers the incoming voice's first
+    // moments from silence.
     let input = sine(196.0, 0.25, RATE * 3 / 2);
     let at = RATE / 2 / 64 * 64;
     for (from, to) in [
         (voice(AmpVoice::Clean), voice(AmpVoice::Lead)),
         (voice(AmpVoice::Classic), voice(AmpVoice::Crunch)),
         (voice(AmpVoice::Lead), voice(AmpVoice::Classic)),
+        (voice(AmpVoice::Crunch), voice(AmpVoice::Clean)),
         (
             voice(AmpVoice::Crunch),
             AmpParams {
@@ -260,13 +237,13 @@ fn voice_and_cab_switches_do_not_click() {
         a.set_params(&to);
         out.extend(render(&mut a, &input[at..]));
         let switched = step(&out[at - 1..at + RATE / 5]);
-        let bound = 1.1 * step_a.max(step_b) + (peak_a + peak_b) / FADE;
+        let bound = 1.1 * step_a.max(step_b) + peak_a / FADE_OUT + peak_b / FADE_IN;
         println!(
             "{:?} cab {} -> {:?} cab {}: step {switched:.4}, alone {step_a:.4} / {step_b:.4}, bound {bound:.4}",
             from.voice, from.cab, to.voice, to.cab
         );
         assert!(switched <= bound);
-        // And the switch lands: the end sounds like the incoming source alone.
+        // And the switch lands: the end sounds like the incoming voice alone.
         let alone = render(&mut amp(to), &input);
         let tail = RATE * 5 / 4..RATE * 3 / 2;
         let diff: Vec<f32> = out[tail.clone()].iter().zip(&alone[tail.clone()]).map(|(x, y)| x - y).collect();
@@ -276,11 +253,8 @@ fn voice_and_cab_switches_do_not_click() {
 
 #[test]
 fn silence_settles_below_minus_70_dbfs() {
-    if !CAPTURES {
-        return;
-    }
     let pluck = guitar();
-    for v in CAPTURED {
+    for v in OWN {
         for (cab, drive_on) in [(true, false), (false, false), (false, true)] {
             let mut a = amp(AmpParams {
                 gain: 10.0,
@@ -300,49 +274,40 @@ fn silence_settles_below_minus_70_dbfs() {
     }
 }
 
-/// The share of a steady sine's output that is not the fundamental, in dB.
-fn distortion(out: &[f32], hz: f64) -> f64 {
+/// The fundamental's amplitude in a steady sine's output, re its input `amplitude`, in dB.
+fn gain_at(p: AmpParams, hz: f64, amplitude: f64) -> f64 {
+    let out = render(&mut amp(p), &sine(hz, amplitude, RATE));
+    let tail = &out[RATE / 2..];
     let (mut c, mut s) = (0.0, 0.0);
-    for (i, &y) in out.iter().enumerate() {
+    for (i, &y) in tail.iter().enumerate() {
         let w = TAU * hz * i as f64 / RATE as f64;
         c += f64::from(y) * w.cos();
         s += f64::from(y) * w.sin();
     }
-    let fundamental = 2.0 * (c * c + s * s) / (out.len() as f64).powi(2);
-    let total = rms(out).powi(2);
-    10.0 * ((total - fundamental).max(1e-30) / total).log10()
+    db(2.0 * (c * c + s * s).sqrt() / tail.len() as f64 / amplitude)
 }
 
 #[test]
 fn gain_drives_each_voice_harder() {
-    if !CAPTURES {
-        return;
-    }
-    // 220 Hz at −20 dBFS, the amp alone; 0.5 s holds a whole number of cycles.
-    let input = sine(220.0, 0.1, RATE);
-    for v in CAPTURED {
-        let thd = |gain| {
-            let out = render(
-                &mut amp(AmpParams {
-                    gain,
-                    cab: false,
-                    ..voice(v)
-                }),
-                &input,
-            );
-            distortion(&out[RATE / 2..], 220.0)
+    // G3, 196 Hz, amp alone: the compression at a hard pick (−12 dBFS) against a whisper (−60 dBFS).
+    // 0.5 s holds a whole number of cycles.
+    for v in OWN {
+        let compression = |gain| {
+            let p = AmpParams {
+                gain,
+                cab: false,
+                ..voice(v)
+            };
+            gain_at(p, 196.0, 0.001) - gain_at(p, 196.0, 0.25)
         };
-        let (low, high) = (thd(0.0), thd(10.0));
-        println!("{v:?}: distortion {low:.1} dB at GAIN 0, {high:.1} dB at 10");
-        assert!(high > low + 6.0);
+        let (low, high) = (compression(0.0), compression(10.0));
+        println!("{v:?}: compression {low:.1} dB at GAIN 0, {high:.1} dB at 10");
+        assert!(high > low + 3.0);
     }
 }
 
 #[test]
 fn default_knobs_match_loudness_within_3_db() {
-    if !CAPTURES {
-        return;
-    }
     let input = guitar();
     let levels: Vec<f64> = ALL
         .iter()
@@ -352,4 +317,28 @@ fn default_knobs_match_loudness_within_3_db() {
     println!("default loudness, dBFS RMS: {levels:.1?}");
     let spread = levels.iter().fold(f64::MIN, |m, &x| m.max(x)) - levels.iter().fold(f64::MAX, |m, &x| m.min(x));
     assert!(spread <= 3.0, "{spread:.1} dB");
+}
+
+#[test]
+fn aliasing_stays_70_db_under_the_note_in_every_voice() {
+    // Notes from E4 to past the top fret at a hard pick (−12 dBFS), cab on, default knobs. Each is a
+    // whole number of 10 Hz bins, so every harmonic lands on a bin and whatever lands between them
+    // folded back from above Nyquist.
+    let n = 4800;
+    for v in ALL {
+        let mut worst = f64::MIN;
+        for hz in [330, 660, 1320, 2530, 3700, 5000] {
+            let input = sine(f64::from(hz), 0.25, RATE + n);
+            let out = render(&mut amp(voice(v)), &input);
+            let mut bins: Vec<_> = out[RATE..].iter().map(|&x| Complex::new(f64::from(x), 0.0)).collect();
+            FftPlanner::new().plan_fft_forward(n).process(&mut bins);
+            let fundamental = hz as usize * n / RATE;
+            let power = |i: usize| bins[i].norm_sqr();
+            // 30 Hz to 20 kHz, off the harmonics.
+            let between: f64 = (3..2000).filter(|i| i % fundamental != 0).map(power).sum();
+            worst = worst.max(10.0 * (between / power(fundamental)).log10());
+        }
+        println!("{v:?}: worst inharmonic {worst:.1} dB re the note");
+        assert!(worst < -70.0, "{v:?}");
+    }
 }

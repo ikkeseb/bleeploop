@@ -14,24 +14,23 @@
 //! voicing run at 8×, and the result crossfades into the first stage's input. With the trim, gate and
 //! pedal at their defaults the output is, bit for bit, that of the amp without them.
 //!
-//! That hand-built amp is the voice [`AmpVoice::Classic`], the default, unchanged bit for bit. The
-//! other voices run Neural Amp Modeler captures of amps ([`super::amp_voice`]), local files that a
-//! build without them replaces with Classic ([`CAPTURES`]): trim, gate and pedal as above, the
-//! pedal's 8× output decimated back to the host rate (off, the gated signal takes the same 39-frame
-//! delay, so latency is 39 frames in every voice and switching the pedal does not move the signal in
-//! time), then GAIN as drive into the capture (the voicing filters are not applied), CAB choosing the
-//! amp+cab capture or the amp alone, a DC blocker, BASS, MID and TREBLE as a ±6 dB post EQ, a static
-//! makeup and LEVEL. The captures are 48 kHz models and run unresampled at the host rate: at any other
-//! rate their filtering scales with it (44.1 kHz puts every resonance 8 % lower, 96 kHz an octave
-//! higher), a known limit. Building an amp builds all six captures it has (about 40 ms, allocating);
-//! a switch of voice or cabinet runs the incoming capture muted for 50 ms, then crossfades over
-//! 20 ms, and costs up to two captures at once meanwhile.
+//! That amp is the voice [`AmpVoice::Classic`], the default. Clean, Crunch and Lead share a second
+//! chain and differ only by a profile of constants (`PROFILES`), measured on real DI guitar. Trim,
+//! gate and pedal as above; then, all at 8× from the raw signal (the pedal's output crossfaded in
+//! ahead of it): the 12 Hz coupling and a voice's 2nd-order high-pass, so bass reaches the clippers
+//! tamed, and a mid bell; three biased soft stages, antiderivative-antialiased as the pedal is, each
+//! with its own drive range over GAIN, a coupling high-pass and a low-pass between them; a bell that
+//! puts the bass back after the clipping and one that voices the upper mids; Classic's tone stack and
+//! power stage. Their cabinet is tighter below 95 Hz than Classic's, peaks near 3.5 kHz and falls
+//! steeper above 5 kHz (−9 dB at 6 kHz, −32 dB at 10 kHz re 1 kHz). A per-voice makeup over GAIN holds
+//! the voices level with each other and with Classic at default knobs. Latency is 39 frames in every
+//! voice, pedal on or off. One voice runs at a time: a switch dips the output to silence over 10 ms,
+//! starts the next voice from silence and fades it in over 15 ms.
 //!
 //! Last, every voice's output feeds the delay and reverb ([`super::ambience`]), which make it stereo.
 //! With both off the two outputs are the mono amp, bit for bit.
 
 use super::ambience::{Ambience, AmbienceParams};
-use super::amp_voice::{eq_db, Source, Switch, Voices};
 use super::drive::{
     gate_threshold, pedal_highpass, pedal_level, pedal_tone, Drive, Gate, GateTiming, Pedal,
 };
@@ -42,20 +41,17 @@ const TAPS: usize = 40; // per phase
 pub(super) const BLOCK: usize = 64;
 const HISTORY: usize = TAPS - 1;
 
-/// Whether this build holds the amp captures. Without them Clean, Crunch and Lead play Classic.
-pub const CAPTURES: bool = cfg!(lf_amp_captures);
-
-/// Which amp plays: the hand-built one, or a captured amp.
+/// Which amp plays.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AmpVoice {
-    /// The hand-built preamp, tone stack, power stage and cabinet.
+    /// The first hand-built amp: a warm clean that GAIN takes to a thick overdrive.
     #[default]
     Classic,
-    /// A captured clean amp: near linear at low GAIN, breaking up toward 10.
+    /// A glassy, open clean with headroom for hard strums, breaking up gently past GAIN 7.
     Clean,
-    /// A captured crunch amp.
+    /// A mid-forward crunch that cleans up when played softly.
     Crunch,
-    /// A captured high-gain lead amp.
+    /// A tight, singing lead.
     Lead,
 }
 
@@ -206,6 +202,7 @@ impl Gain {
 #[derive(Clone, Copy)]
 struct Controls {
     gain: Gain,
+    stages: Stages,
     bass: f64,
     bass_pole: f64,
     mid: f64,
@@ -228,6 +225,7 @@ impl Controls {
         let treble = tone(p.treble);
         Self {
             gain: Gain::new(f64::from(p.gain) / 10.0, rate),
+            stages: Stages::new(profile(p.voice).unwrap_or(0), f64::from(p.gain) / 10.0),
             bass: bass - 1.0,
             bass_pole: pole((PI * 100.0 / high_rate).tan() / bass.sqrt()),
             mid: tone(p.mid) - 1.0,
@@ -253,6 +251,14 @@ impl Controls {
                 target.gain
             } else {
                 Gain::new(tight, rate)
+            };
+        }
+        if self.stages.tight != target.stages.tight {
+            let tight = self.stages.tight + k * (target.stages.tight - self.stages.tight);
+            self.stages = if (tight - target.stages.tight).abs() < 1e-12 {
+                target.stages
+            } else {
+                Stages::new(target.stages.voice, tight)
             };
         }
         glide(&mut self.bass, target.bass);
@@ -321,6 +327,177 @@ impl Voicing {
     }
 }
 
+// The own-built voices share one chain and differ by these constants. Filters are (Hz, Q) and a
+// bell adds its band times an amount.
+struct Profile {
+    // The 2nd-order high-pass ahead of the first stage (0 Hz: none), so the bass does not mush.
+    tight: (f64, f64),
+    hump: (f64, f64, f64),
+    // Each stage's drive in dB at GAIN 0 and 10, and its bias.
+    drive_db: [(f64, f64); 3],
+    bias: [f64; 3],
+    // The coupling high-pass and the low-pass after each of the first two stages.
+    couple_hz: f64,
+    stage_lp: [f64; 2],
+    // After the clipping: the bass put back, then the upper mids voiced.
+    restore: (f64, f64, f64),
+    presence: (f64, f64, f64),
+    // The output makeup in dB at GAIN 0, 2.5, 5, 7.5 and 10, matched on real DI guitar.
+    makeup_db: [f64; 5],
+}
+
+// Clean, Crunch and Lead, in `AmpVoice` order.
+const PROFILES: [Profile; 3] = [
+    Profile {
+        tight: (0.0, 0.7),
+        hump: (600.0, 0.7, 0.0),
+        drive_db: [(-14.0, 10.0), (-8.0, 4.0), (-12.0, 0.0)],
+        bias: [0.15, -0.1, 0.0],
+        couple_hz: 20.0,
+        stage_lp: [14000.0, 12000.0],
+        restore: (100.0, 0.7, 0.0),
+        presence: (5000.0, 0.7, -0.35),
+        makeup_db: [34.7, 23.7, 12.7, 2.2, -6.9],
+    },
+    Profile {
+        tight: (140.0, 0.7),
+        hump: (800.0, 0.8, 1.0),
+        drive_db: [(5.0, 23.0), (2.0, 14.0), (-12.0, 0.0)],
+        bias: [0.25, -0.15, 0.0],
+        couple_hz: 60.0,
+        stage_lp: [12000.0, 9000.0],
+        restore: (100.0, 0.7, 0.8),
+        presence: (3300.0, 0.9, 0.8),
+        makeup_db: [3.3, -4.7, -11.1, -15.6, -18.4],
+    },
+    Profile {
+        tight: (250.0, 1.0),
+        hump: (800.0, 0.8, 0.5),
+        drive_db: [(20.0, 30.0), (18.0, 22.0), (-4.0, 4.0)],
+        bias: [0.7, 0.5, 0.3],
+        couple_hz: 150.0,
+        stage_lp: [12000.0, 9000.0],
+        restore: (90.0, 0.7, 2.0),
+        presence: (2800.0, 0.9, 0.0),
+        makeup_db: [-17.6, -18.7, -19.4, -19.6, -19.5],
+    },
+];
+
+fn profile(voice: AmpVoice) -> Option<usize> {
+    match voice {
+        AmpVoice::Classic => None,
+        voice => Some(voice as usize - 1),
+    }
+}
+
+// A profile's filters at the 8× rate, and each stage's quiescent output.
+#[derive(Clone, Copy)]
+struct Tuned {
+    tight: Option<Tuning>,
+    hump: Tuning,
+    couple: f64,
+    stage_lp: [f64; 2],
+    rest: [f64; 3],
+    restore: Tuning,
+    presence: Tuning,
+}
+
+impl Tuned {
+    fn new(p: &Profile, high_rate: f64) -> Self {
+        let tune = |(hz, q, _): (f64, f64, f64)| Tuning::new(high_rate, hz, q);
+        let low = |hz: f64| pole((PI * hz / high_rate).tan());
+        Self {
+            tight: (p.tight.0 > 0.0).then(|| Tuning::new(high_rate, p.tight.0, p.tight.1)),
+            hump: tune(p.hump),
+            couple: low(p.couple_hz),
+            stage_lp: p.stage_lp.map(low),
+            rest: p.bias.map(saturate),
+            restore: tune(p.restore),
+            presence: tune(p.presence),
+        }
+    }
+}
+
+// What GAIN sets in an own-built voice: each stage's drive and the output makeup.
+#[derive(Clone, Copy)]
+struct Stages {
+    voice: usize,
+    tight: f64,
+    drive: [f64; 3],
+    makeup: f64,
+}
+
+impl Stages {
+    fn new(voice: usize, tight: f64) -> Self {
+        let p = &PROFILES[voice];
+        let at = (tight * 4.0).clamp(0.0, 4.0);
+        let i = (at as usize).min(3);
+        let makeup = p.makeup_db[i] + (at - i as f64) * (p.makeup_db[i + 1] - p.makeup_db[i]);
+        Self {
+            voice,
+            tight,
+            drive: p.drive_db.map(|(lo, hi)| 10f64.powf((lo + (hi - lo) * tight) / 20.0)),
+            makeup: 10f64.powf(makeup / 20.0),
+        }
+    }
+}
+
+// The own-built voices' cabinet: tighter below 95 Hz, a presence peak near 3.5 kHz and a steeper
+// fall above 5 kHz than Classic's. (Hz, Q) per section, and the three bells' amounts.
+const VOICED_CAB: [(f64, f64); 6] =
+    [(95.0, 0.85), (110.0, 1.3), (400.0, 0.9), (3000.0, 1.2), (4400.0, 0.6), (4400.0, 2.0)];
+const VOICED_BELLS: [f64; 3] = [0.8, -0.32, 0.5];
+
+// The own-built chain's memories.
+#[derive(Default)]
+struct Chain {
+    coupling: Pole,
+    tight: Resonator,
+    hump: Resonator,
+    // Each stage's last input, for its antiderivative.
+    last: [f64; 3],
+    couple: [Pole; 2],
+    stage_lp: [Pole; 2],
+    dc: Pole,
+    restore: Resonator,
+    presence: Resonator,
+    bass: Pole,
+    mid: Resonator,
+    treble: Pole,
+    speaker: [Resonator; 6],
+    output_dc: Pole,
+}
+
+// A voice switch: the output dips to silence, the next voice starts from silence, and fades in.
+struct Dip {
+    playing: AmpVoice,
+    level: f64,
+    out: f64,
+    into: f64,
+}
+
+impl Dip {
+    fn new(rate: f64, voice: AmpVoice) -> Self {
+        Self {
+            playing: voice,
+            level: 1.0,
+            out: 1.0 / (0.01 * rate),
+            into: 1.0 / (0.015 * rate),
+        }
+    }
+
+    // The output's gain at the next frame: exactly 1 for as long as no switch runs.
+    #[inline]
+    fn step(&mut self, want: AmpVoice) -> f64 {
+        self.level = if want == self.playing {
+            (self.level + self.into).min(1.0)
+        } else {
+            (self.level - self.out).max(0.0)
+        };
+        self.level
+    }
+}
+
 #[derive(Default)]
 struct Memory {
     voicing: Voicing,
@@ -334,23 +511,16 @@ struct Memory {
     treble: Pole,
     speaker: [Resonator; 6],
     output_dc: Pole,
+    chain: Chain,
 }
 
 impl Memory {
-    // The hand-built amp starts again from silence; the pedal, which the captures share, runs on.
-    fn clear_classic(&mut self) {
+    // A voice starts again from silence; the pedal, which every voice shares, runs on.
+    fn clear(&mut self) {
         *self = Memory {
             pedal: std::mem::take(&mut self.pedal),
             ..Memory::default()
         };
-    }
-}
-
-fn source(p: &AmpParams) -> Source {
-    match p.voice {
-        AmpVoice::Classic => Source::Classic,
-        _ if !CAPTURES => Source::Classic,
-        voice => Source::Capture((voice as usize - 1) * 2 + usize::from(p.cab)),
     }
 }
 
@@ -396,22 +566,15 @@ pub struct Amp {
     output_hp: f64,
     mid: Tuning,
     cabinet: [Tuning; 6],
+    tuned: [Tuned; 3],
+    voiced_cab: [Tuning; 6],
+    dip: Dip,
     mem: Memory,
     kernel: [[f32; OS]; TAPS],
     input: [f32; HISTORY + BLOCK],
-    // The pedal's input: the trimmed, gated signal, kept whether or not the pedal is on.
+    // The trimmed, gated signal: the pedal's input, and the own-built voices'.
     raw: [f32; HISTORY + BLOCK],
     shaped: [[f32; OS]; HISTORY + BLOCK],
-    // The pedal's 8× output, decimated for the captures.
-    boosted: [[f32; OS]; HISTORY + BLOCK],
-    voices: Voices,
-    switch: Switch,
-    // One block of the captured path's inputs, per frame.
-    captured: [f32; BLOCK],
-    tight: [f64; BLOCK],
-    trim: [f64; BLOCK],
-    fade: [f32; BLOCK],
-    voiced: [f32; BLOCK],
     ambience: Ambience,
     // One block of the mono amp, the ambience's dry.
     mono: [f32; BLOCK],
@@ -458,19 +621,14 @@ impl Amp {
                 tune(4900.0, 0.5411961),
                 tune(4900.0, 1.306563),
             ],
+            tuned: std::array::from_fn(|k| Tuned::new(&PROFILES[k], high_rate)),
+            voiced_cab: VOICED_CAB.map(|(hz, q)| tune(hz, q)),
+            dip: Dip::new(rate, params.voice),
             mem: Memory::default(),
             kernel,
             input: [0.0; HISTORY + BLOCK],
             raw: [0.0; HISTORY + BLOCK],
             shaped: [[0.0; OS]; HISTORY + BLOCK],
-            boosted: [[0.0; OS]; HISTORY + BLOCK],
-            voices: Voices::new(rate, glide),
-            switch: Switch::new(rate, source(&params)),
-            captured: [0.0; BLOCK],
-            tight: [0.0; BLOCK],
-            trim: [0.0; BLOCK],
-            fade: [0.0; BLOCK],
-            voiced: [0.0; BLOCK],
             ambience: Ambience::new(sample_rate),
             mono: [0.0; BLOCK],
         }
@@ -506,7 +664,6 @@ impl Amp {
         if params != old {
             self.target = Controls::new(params, self.rate);
             self.threshold = gate_threshold(params.gate);
-            self.voices.set_eq([eq_db(params.bass), eq_db(params.mid), eq_db(params.treble)]);
             self.params = params;
         }
     }
@@ -519,9 +676,7 @@ impl Amp {
         self.input.fill(0.0);
         self.raw.fill(0.0);
         self.shaped.fill([0.0; OS]);
-        self.boosted.fill([0.0; OS]);
-        self.voices.reset();
-        self.switch.settle(source(&self.params));
+        self.dip = Dip::new(self.rate, self.params.voice);
         self.ambience.reset();
     }
 
@@ -542,22 +697,15 @@ impl Amp {
         left_tail.fill(0.0);
         right_tail.fill(0.0);
         for (block, (l, r)) in left.chunks_mut(BLOCK).zip(right.chunks_mut(BLOCK)).enumerate() {
-            match self.switch.begin(source(&self.params)) {
-                Some(Source::Classic) => {
-                    self.mem.clear_classic();
-                    self.input.fill(0.0);
-                    self.shaped.fill([0.0; OS]);
-                }
-                Some(Source::Capture(capture)) => {
-                    if !self.switch.runs_other_capture(capture) {
-                        self.voices.reset_post();
-                    }
-                    self.voices.reset_capture(capture);
-                }
-                None => {}
+            // A dip that reached silence swaps the voice, which starts from silence.
+            if self.dip.playing != self.params.voice && self.dip.level == 0.0 {
+                self.dip.playing = self.params.voice;
+                self.control.stages = self.target.stages;
+                self.mem.clear();
+                self.input.fill(0.0);
+                self.shaped.fill([0.0; OS]);
             }
-            let classic = self.switch.runs(Source::Classic);
-            let captured = self.switch.runs_capture();
+            let playing = profile(self.dip.playing);
             for i in 0..l.len() {
                 let at = block * BLOCK + i;
                 let read = |x: f32| {
@@ -570,111 +718,125 @@ impl Amp {
                 let x = flush((read(input[0][at]) + read(input[1][at])) * 0.5);
                 self.control.glide(&self.target, self.glide, self.rate);
                 let c = self.control;
-                let m = &mut self.mem;
                 let x = x * c.input;
                 let x = flush(x * self.gate.gain(x, self.threshold, &self.gate_timing));
                 self.raw[HISTORY + i] = x as f32;
-
                 // A bypassed pedal costs nothing and starts from silence when it is next switched in.
-                let pedal = c.pedal > 0.0;
-                let raw = if pedal {
-                    upsample(&self.raw[i..i + TAPS], &self.kernel)
-                } else {
-                    m.pedal = Pedal::default();
-                    m.boosted = Voicing::default();
-                    [0.0; OS]
+                if c.pedal <= 0.0 {
+                    self.mem.pedal = Pedal::default();
+                    self.mem.boosted = Voicing::default();
+                }
+                let y = match playing {
+                    None => self.classic(i, x, &c),
+                    Some(voice) => self.voiced(i, voice, &c),
                 };
-                let mut phases = [0.0; OS];
-                if classic {
-                    self.input[HISTORY + i] = m.voicing.tick(x, self.voice, c.gain.tight) as f32;
-                    phases = upsample(&self.input[i..i + TAPS], &self.kernel);
-                }
-                let mut boosted = [0.0; OS];
-                for ((phase, raw), boost) in phases.iter_mut().zip(raw).zip(&mut boosted) {
-                    let od = if pedal {
-                        let raw = f64::from(raw) * OS as f64;
-                        m.pedal.tick(raw, c.drive, self.pedal_hp, c.tone) * c.level
-                    } else {
-                        0.0
-                    };
-                    *boost = od as f32;
-                    if !classic {
-                        continue;
-                    }
-                    let mut x = f64::from(*phase) * OS as f64;
-                    if pedal {
-                        let od = m.boosted.tick(od, self.high_voice, c.gain.tight);
-                        x += c.pedal * (od - x);
-                    }
-                    let x = triode(x * c.gain.drive, 0.11);
-                    let ac = x - m.coupling.low(x, self.coupling_hp);
-                    let x = triode(m.rolloff.low(ac, c.gain.cut) * c.gain.drive, -0.065);
-                    let x = x - m.dc.low(x, self.dc_hp);
-                    let x = x + c.bass * m.bass.low(x, c.bass_pole);
-                    let x = x + c.mid * m.mid.bands(x, self.mid).0;
-                    let x = x + c.treble * (x - m.treble.low(x, c.treble_pole));
-                    *phase = flush(saturate(x * 0.38) / 0.38) as f32;
-                }
-                self.boosted[HISTORY + i] = boosted;
-                if classic {
-                    self.shaped[HISTORY + i] = phases;
-                    // Symmetry makes the decimator's phase-seven dot use the rows in forward order.
-                    let dry = f64::from(decimate(&self.shaped[i..i + TAPS], &self.kernel));
-                    let [hp, bump, dip, presence, lp1, lp2] = &mut m.speaker;
-                    let (band, low) = hp.bands(dry, self.cabinet[0]);
-                    let x = dry - band - low;
-                    let x = x + 0.58 * bump.bands(x, self.cabinet[1]).0;
-                    let x = x - 0.32 * dip.bands(x, self.cabinet[2]).0;
-                    let x = x + 0.45 * presence.bands(x, self.cabinet[3]).0;
-                    let x = lp2.bands(lp1.bands(x, self.cabinet[4]).1, self.cabinet[5]).1;
-                    let x = (dry + c.cab * (x - dry)) * (c.gain.makeup * c.trim);
-                    l[i] = flush(x - m.output_dc.low(x, self.output_hp)) as f32;
-                } else {
-                    l[i] = 0.0;
-                }
-                self.fade[i] = self.switch.step();
-                if captured {
-                    // The raw signal HISTORY frames ago, or the pedal's output resampled to the same delay.
-                    let dry = f64::from(self.raw[i]);
-                    let x = if pedal {
-                        let od = f64::from(decimate(&self.boosted[i..i + TAPS], &self.kernel));
-                        dry + c.pedal * (od - dry)
-                    } else {
-                        dry
-                    };
-                    self.captured[i] = x as f32;
-                    self.tight[i] = c.gain.tight;
-                    self.trim[i] = c.trim;
-                }
-            }
-            if captured {
-                let n = l.len();
-                self.voices.render(
-                    &self.switch,
-                    &self.captured[..n],
-                    &self.tight[..n],
-                    &self.trim[..n],
-                    &self.fade[..n],
-                    &mut self.voiced[..n],
-                );
-                let weight = |fade: f32| match (self.switch.from, self.switch.to) {
-                    (Source::Classic, Some(_)) => 1.0 - fade,
-                    (_, Some(Source::Classic)) => fade,
-                    _ => 0.0,
-                };
-                for ((y, &fade), &voiced) in l.iter_mut().zip(&self.fade).zip(&self.voiced) {
-                    let classic = f64::from(weight(fade));
-                    *y = flush(f64::from(*y) * classic + f64::from(voiced) * (1.0 - classic)) as f32;
-                }
+                let level = self.dip.step(self.params.voice);
+                l[i] = if level < 1.0 { (y * level) as f32 } else { y as f32 };
             }
             let mono = &mut self.mono[..l.len()];
             mono.copy_from_slice(l);
             self.ambience.process(mono, [l, r]);
-            self.switch.end();
             self.input.copy_within(l.len()..l.len() + HISTORY, 0);
             self.raw.copy_within(l.len()..l.len() + HISTORY, 0);
             self.shaped.copy_within(l.len()..l.len() + HISTORY, 0);
-            self.boosted.copy_within(l.len()..l.len() + HISTORY, 0);
         }
+    }
+
+    // One host frame of Classic, from the gated input `x` at block offset `i`.
+    #[inline]
+    fn classic(&mut self, i: usize, x: f64, c: &Controls) -> f64 {
+        let m = &mut self.mem;
+        let pedal = c.pedal > 0.0;
+        let raw = if pedal {
+            upsample(&self.raw[i..i + TAPS], &self.kernel)
+        } else {
+            [0.0; OS]
+        };
+        self.input[HISTORY + i] = m.voicing.tick(x, self.voice, c.gain.tight) as f32;
+        let mut phases = upsample(&self.input[i..i + TAPS], &self.kernel);
+        for (phase, raw) in phases.iter_mut().zip(raw) {
+            let mut x = f64::from(*phase) * OS as f64;
+            if pedal {
+                let raw = f64::from(raw) * OS as f64;
+                let od = m.pedal.tick(raw, c.drive, self.pedal_hp, c.tone) * c.level;
+                let od = m.boosted.tick(od, self.high_voice, c.gain.tight);
+                x += c.pedal * (od - x);
+            }
+            let x = triode(x * c.gain.drive, 0.11);
+            let ac = x - m.coupling.low(x, self.coupling_hp);
+            let x = triode(m.rolloff.low(ac, c.gain.cut) * c.gain.drive, -0.065);
+            let x = x - m.dc.low(x, self.dc_hp);
+            let x = x + c.bass * m.bass.low(x, c.bass_pole);
+            let x = x + c.mid * m.mid.bands(x, self.mid).0;
+            let x = x + c.treble * (x - m.treble.low(x, c.treble_pole));
+            *phase = flush(saturate(x * 0.38) / 0.38) as f32;
+        }
+        self.shaped[HISTORY + i] = phases;
+        // Symmetry makes the decimator's phase-seven dot use the rows in forward order.
+        let dry = f64::from(decimate(&self.shaped[i..i + TAPS], &self.kernel));
+        let [hp, bump, dip, presence, lp1, lp2] = &mut m.speaker;
+        let (band, low) = hp.bands(dry, self.cabinet[0]);
+        let x = dry - band - low;
+        let x = x + 0.58 * bump.bands(x, self.cabinet[1]).0;
+        let x = x - 0.32 * dip.bands(x, self.cabinet[2]).0;
+        let x = x + 0.45 * presence.bands(x, self.cabinet[3]).0;
+        let x = lp2.bands(lp1.bands(x, self.cabinet[4]).1, self.cabinet[5]).1;
+        let x = (dry + c.cab * (x - dry)) * (c.gain.makeup * c.trim);
+        flush(x - m.output_dc.low(x, self.output_hp))
+    }
+
+    // One host frame of an own-built voice, from the gated input's history at block offset `i`.
+    #[inline]
+    fn voiced(&mut self, i: usize, voice: usize, c: &Controls) -> f64 {
+        let (p, t) = (&PROFILES[voice], self.tuned[voice]);
+        let m = &mut self.mem;
+        let pedal = c.pedal > 0.0;
+        let mut phases = upsample(&self.raw[i..i + TAPS], &self.kernel);
+        for phase in &mut phases {
+            let mut x = f64::from(*phase) * OS as f64;
+            if pedal {
+                let od = m.pedal.tick(x, c.drive, self.pedal_hp, c.tone) * c.level;
+                x += c.pedal * (od - x);
+            }
+            let ch = &mut m.chain;
+            let mut x = x - ch.coupling.low(x, self.coupling_hp);
+            if let Some(tight) = t.tight {
+                let (band, low) = ch.tight.bands(x, tight);
+                x -= band + low;
+            }
+            x += p.hump.2 * ch.hump.bands(x, t.hump).0;
+            for k in 0..3 {
+                // The mean of the biased stage over the step (its antiderivative, as the pedal's).
+                let v = flush(x * c.stages.drive[k]);
+                let u = std::mem::replace(&mut ch.last[k], v);
+                let (u, v) = (u + p.bias[k], v + p.bias[k]);
+                x = (u + v) / ((1.0 + u * u).sqrt() + (1.0 + v * v).sqrt()) - t.rest[k];
+                if k < 2 {
+                    x -= ch.couple[k].low(x, t.couple);
+                    x = ch.stage_lp[k].low(x, t.stage_lp[k]);
+                }
+            }
+            let x = x - ch.dc.low(x, self.dc_hp);
+            let x = x + p.restore.2 * ch.restore.bands(x, t.restore).0;
+            let x = x + p.presence.2 * ch.presence.bands(x, t.presence).0;
+            let x = x + c.bass * ch.bass.low(x, c.bass_pole);
+            let x = x + c.mid * ch.mid.bands(x, self.mid).0;
+            let x = x + c.treble * (x - ch.treble.low(x, c.treble_pole));
+            *phase = flush(saturate(x * 0.38) / 0.38) as f32;
+        }
+        self.shaped[HISTORY + i] = phases;
+        let dry = f64::from(decimate(&self.shaped[i..i + TAPS], &self.kernel));
+        let ch = &mut m.chain;
+        let [hp, bump, dip, presence, lp1, lp2] = &mut ch.speaker;
+        let cab = &self.voiced_cab;
+        let [bump_amount, dip_amount, presence_amount] = VOICED_BELLS;
+        let (band, low) = hp.bands(dry, cab[0]);
+        let x = dry - band - low;
+        let x = x + bump_amount * bump.bands(x, cab[1]).0;
+        let x = x + dip_amount * dip.bands(x, cab[2]).0;
+        let x = x + presence_amount * presence.bands(x, cab[3]).0;
+        let x = lp2.bands(lp1.bands(x, cab[4]).1, cab[5]).1;
+        let x = (dry + c.cab * (x - dry)) * (c.stages.makeup * c.trim);
+        flush(x - ch.output_dc.low(x, self.output_hp))
     }
 }

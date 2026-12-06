@@ -7,21 +7,20 @@ use crate::params::{BASS, GAIN, GATE, LEVEL, MID, TREBLE, VOICE};
 /// What an amp sets with itself, in `STARTS`' order.
 pub(super) const SECTION: [usize; 6] = [GAIN, BASS, MID, TREBLE, LEVEL, GATE];
 
-/// By VOICE value. The LEVELs were matched with each amp's former preset, which also set the pedals
-/// (LEAD and CLASSIC with the OD pedal on, LEAD with the delay, CLEAN, CRUNCH and LEAD with the
-/// reverb): those put the four within 0.3 dB of -21.4 dBFS RMS on `amp_render`'s phrase at its DI
-/// level, delay and reverb tails included, with 4 dB or more to full scale (CLEAN, the least
-/// compressed, sets that). The selector leaves the pedals as the player has them, so the match holds
-/// only with those settings: measure again when a voice changes.
+/// By VOICE value. CLASSIC is its warm clean at GAIN 1.5; CLEAN, CRUNCH and LEAD start where their
+/// voices were tuned, GAIN 5 and the EQ flat, CRUNCH and LEAD with the gate just open. The LEVELs put
+/// the four at -22.5 LUFS within 0.1 dB on five EGDB DI clips peaking at -6 dBFS, pedal, delay and
+/// reverb off (eleven normal-pickup clips land within 0.8 dB). The selector leaves the pedals as the
+/// player has them, so the match holds with them off: measure again when a voice changes.
 pub(super) const STARTS: [[f64; 6]; 4] = [
     // CLASSIC: the hand-built amp
-    [8.0, 5.0, 4.0, 6.0, -2.3, 4.0],
+    [1.5, 5.0, 5.0, 5.5, 2.7, 0.0],
     // CLEAN
-    [3.0, 5.0, 5.0, 5.5, -3.1, 0.0],
+    [5.0, 5.0, 5.0, 5.0, 0.0, 0.0],
     // CRUNCH
-    [7.0, 5.0, 6.0, 5.5, -0.2, 2.0],
+    [5.0, 5.0, 5.0, 5.0, 0.0, 1.5],
     // LEAD
-    [7.0, 5.0, 6.5, 5.5, 1.2, 3.0],
+    [5.0, 5.0, 5.0, 5.0, 0.0, 2.0],
 ];
 
 /// What a press on `amp` sets, VOICE first: (index, value).

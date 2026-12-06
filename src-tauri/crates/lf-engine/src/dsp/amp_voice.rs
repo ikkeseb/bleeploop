@@ -18,6 +18,9 @@
 //! crossfade, so the onset of its history never sounds. Only the playing source runs, and the
 //! incoming one during a switch.
 
+// No voice routes here any more since the amp's own Clean, Crunch and Lead; the module goes next.
+#![allow(dead_code)]
+
 use super::amp::{flush, pole, Pole, BLOCK};
 use nam_rs::{Model, ModelConfig, NamModel};
 use std::f64::consts::{LN_10, PI};

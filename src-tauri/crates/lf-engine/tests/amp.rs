@@ -3,7 +3,7 @@ mod common;
 
 use assert_no_alloc::assert_no_alloc;
 use lf_engine::dsp::ambience::AmbienceParams;
-use lf_engine::dsp::amp::{Amp, AmpParams, AmpVoice, CAPTURES};
+use lf_engine::dsp::amp::{Amp, AmpParams, AmpVoice};
 use rustfft::{num_complex::Complex, FftPlanner};
 use sha2::{Digest, Sha256};
 use std::f64::consts::TAU;
@@ -122,8 +122,7 @@ fn delay_and_reverb_ring_on_in_stereo_and_off_leave_the_amp_mono() {
     for (i, x) in input[..RATE / 2].iter_mut().enumerate() {
         *x = 0.3 * sine(i, 220.0);
     }
-    // Clean only where the build holds the captures; without them it is Classic again.
-    for voice in [AmpVoice::Classic, AmpVoice::Clean].into_iter().take(1 + usize::from(CAPTURES)) {
+    for voice in [AmpVoice::Classic, AmpVoice::Clean] {
         let p = AmpParams {
             voice,
             ..Default::default()
@@ -145,22 +144,6 @@ fn delay_and_reverb_ring_on_in_stereo_and_off_leave_the_amp_mono() {
         assert!(rms(&dry[tail.clone()]) < 1e-4, "{voice:?}");
         assert!(rms(&left[tail.clone()]) > 1e-3, "{voice:?}");
         assert_ne!(left[tail.clone()], right[tail]);
-    }
-}
-
-#[test]
-fn without_the_captures_every_voice_plays_classic() {
-    if CAPTURES {
-        return;
-    }
-    let input: Vec<f32> = (0..RATE / 2).map(|i| 0.3 * sine(i, 220.0)).collect();
-    let classic = render(&mut amp(AmpParams::default()), &input);
-    for voice in [AmpVoice::Clean, AmpVoice::Crunch, AmpVoice::Lead] {
-        let p = AmpParams {
-            voice,
-            ..Default::default()
-        };
-        assert_eq!(render(&mut amp(p), &input), classic, "{voice:?}");
     }
 }
 
