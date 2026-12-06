@@ -3,8 +3,7 @@
 use super::art::{self, KNOBS};
 use super::*;
 use crate::params::{
-    BASS, DELAY, DELAY_FEEDBACK, DELAY_MIX, DELAY_TIME, GAIN, GATE, INPUT, LEVEL, MID, OD_DRIVE,
-    OD_LEVEL, OD_TONE, REVERB, REVERB_MIX, REVERB_SIZE, TREBLE, VOICE,
+    BASS, DELAY_FEEDBACK, DELAY_TIME, GAIN, GATE, INPUT, LEVEL, MID, OD_DRIVE, OD_TONE, REVERB_MIX,
 };
 
 const PILL_FILL_BGR: [u8; 3] = [0x17, 0x14, 0x12];
@@ -46,6 +45,25 @@ fn click(view: &mut View, (x, y): (i16, i16), time: u32, values: &[f64; PARAM_CO
     out
 }
 
+fn knob(index: usize) -> &'static art::Knob {
+    KNOBS.iter().find(|k| k.param == index).expect("a knob")
+}
+
+/// A rect's middle.
+fn middle(rect: Rect) -> (i16, i16) {
+    ((rect.x + rect.w / 2) as i16, (rect.y + rect.h / 2) as i16)
+}
+
+/// Where a footswitch is, by the switch it flips.
+fn footswitch(switch: usize) -> (i16, i16) {
+    art::FOOTSWITCHES
+        .iter()
+        .find(|(_, s)| *s == switch)
+        .expect("a footswitch")
+        .0
+        .center()
+}
+
 fn gesture(index: usize, value: f64) -> [Edit; 3] {
     [
         Edit::Begin(index),
@@ -63,56 +81,62 @@ fn every_control_is_hit_where_it_is_drawn() {
             assert_eq!(target_at(at.0, at.1), Some(Target::Knob(knob.param)));
         }
     }
-    for (preset, x) in [400, 500, 600, 700].into_iter().enumerate() {
-        assert_eq!(target_at(x, 53), Some(Target::Preset(preset)));
+    for (amp, &rect) in art::SELECTOR.iter().enumerate() {
+        let (x, y) = middle(rect);
+        let (left, right) = (rect.x as i16, (rect.x + rect.w) as i16);
+        assert_eq!(target_at(x, y), Some(Target::Amp(amp)));
+        assert_eq!(target_at(left, y), Some(Target::Amp(amp)));
+        assert_eq!(target_at(left - 1, y), None);
+        assert_eq!(target_at(right, y), None);
     }
-    // The footswitch's centre and its edge, 6 px out.
-    for at in [(170, 534), (170, 508), (202, 534)] {
-        assert_eq!(target_at(at.0, at.1), Some(Target::Switch(OD)), "{at:?}");
+    // Each footswitch's centre, and its reach below it; then just past that.
+    for (disc, switch) in &art::FOOTSWITCHES {
+        let (x, y) = disc.center();
+        let reach = disc.square(art::FOOTSWITCH_GROW).h as i16 / 2 - 1;
+        assert_eq!(target_at(x, y), Some(Target::Switch(*switch)));
+        assert_eq!(target_at(x, y + reach), Some(Target::Switch(*switch)));
+        assert_eq!(target_at(x, y + reach + 2), None);
     }
-    // The cab's toggle and its edge, 9 px out.
-    for at in [(1000, 238), (1024, 238), (1000, 214)] {
+    let (x, y) = art::TOGGLE.center();
+    let reach = art::TOGGLE.square(art::TOGGLE_GROW).h as i16 / 2 - 1;
+    for at in [(x, y), (x, y + reach), (x, y - reach)] {
         assert_eq!(target_at(at.0, at.1), Some(Target::Switch(CAB)), "{at:?}");
     }
     // A meter's slot, widened by 6 px.
-    for at in [(25, 40), (16, 8), (33, 75)] {
-        assert_eq!(target_at(at.0, at.1), Some(Target::Clip(0)), "{at:?}");
+    for meter in 0..2 {
+        let hit = art::CLIP_HIT[meter];
+        for at in [
+            middle(art::meter_rect(meter)),
+            (hit.x as i16, hit.y as i16),
+            ((hit.x + hit.w - 1) as i16, (hit.y + hit.h - 1) as i16),
+        ] {
+            assert_eq!(target_at(at.0, at.1), Some(Target::Clip(meter)), "{at:?}");
+        }
     }
-    assert_eq!(target_at(1075, 40), Some(Target::Clip(1)));
-    // The speaker, the loop ring, the pedal's name, below a meter, and outside the window.
-    for at in [
-        (800, 500),
-        (170, 440),
-        (25, 100),
-        (-1, 36),
-        (64, -1),
-        (1100, 340),
-        (640, 680),
-        (1040, 238),
-        (170, 570),
-    ] {
+    // Outside the window, and the window's middle under the head (the cab).
+    let (w, h) = (WIDTH as i16, HEIGHT as i16);
+    for at in [(-1, 36), (64, -1), (w, 340), (640, h), (w / 2, h - 40)] {
         assert_eq!(target_at(at.0, at.1), None, "{at:?}");
     }
 }
 
 #[test]
-fn no_two_controls_share_a_pixel() {
-    let mut rects: Vec<Rect> = KNOBS.iter().map(art::Knob::rect).collect();
-    rects.extend([art::meter_rect(0), art::meter_rect(1)]);
-    rects.extend(art::PRESETS);
-    rects.push(art::FOOTSWITCH.square(art::FOOTSWITCH_GROW));
-    rects.push(art::TOGGLE.square(art::TOGGLE_GROW));
-    for (i, &a) in rects.iter().enumerate() {
-        assert!(holds(WINDOW, a), "{a:?}");
-        for &b in &rects[i + 1..] {
-            assert!(!overlap(a, b), "{a:?} {b:?}");
+fn the_controls_stay_in_the_window_and_the_meters_clear_of_the_knobs() {
+    let knobs: Vec<Rect> = KNOBS.iter().map(art::Knob::rect).collect();
+    for meter in 0..2 {
+        let slot = art::meter_rect(meter);
+        assert!(holds(WINDOW, slot), "{slot:?}");
+        for &knob in &knobs {
+            assert!(holds(WINDOW, knob), "{knob:?}");
+            assert!(!overlap(slot, knob), "{slot:?} {knob:?}");
         }
     }
 }
 
-/// No pixel is in the hit area of two knobs, the footswitch or the toggle (a press has one meaning).
+/// No pixel is in the reach of two knobs, switches or amp names (a press has one meaning). A meter's
+/// clip latch gives way to the knob beside it.
 #[test]
-fn no_two_hit_circles_share_a_pixel() {
+fn no_two_controls_reach_one_pixel() {
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
             let (px, py) = (i32::from(x), i32::from(y));
@@ -121,12 +145,46 @@ fn no_two_hit_circles_share_a_pixel() {
                 let dy = py - i32::from(knob.center.1);
                 dx * dx + dy * dy <= knob.hit_radius() * knob.hit_radius()
             });
+            let at = Rect { x, y, w: 1, h: 1 };
             let (x, y) = (x as i16, y as i16);
             let hits = knobs.count()
-                + usize::from(art::FOOTSWITCH.hit(x, y, art::FOOTSWITCH_GROW))
+                + art::SELECTOR
+                    .iter()
+                    .filter(|&&rect| holds(rect, at))
+                    .count()
+                + art::FOOTSWITCHES
+                    .iter()
+                    .filter(|(disc, _)| disc.hit(x, y, art::FOOTSWITCH_GROW))
+                    .count()
                 + usize::from(art::TOGGLE.hit(x, y, art::TOGGLE_GROW));
-            assert!(hits <= 1, "{hits} hit circles at ({x}, {y})");
+            assert!(hits <= 1, "{hits} controls reach ({x}, {y})");
         }
+    }
+}
+
+/// Every knob, the pedals' new ones included, takes a drag from its centre.
+#[test]
+fn every_knob_takes_a_drag() {
+    let values = defaults();
+    for knob in &KNOBS {
+        let param = &PARAMS[knob.param];
+        let mut view = View::new();
+        let (x, y) = knob.center;
+        let mut out = Vec::new();
+        view.press(x, y, false, 0, &values, &mut out);
+        view.motion(x, y - 20, false, &mut out);
+        view.release(&mut out);
+        let to = (values[knob.param] + (param.max - param.min) / 10.0).min(param.max);
+        assert_eq!(
+            out,
+            [
+                Edit::Begin(knob.param),
+                Edit::Set(knob.param, to),
+                Edit::End(knob.param)
+            ],
+            "{}",
+            knob.param
+        );
     }
 }
 
@@ -219,8 +277,17 @@ fn the_wheel_steps_on_the_tenths_and_waits_for_a_drag() {
     out.clear();
     view.scroll(x, y, 1, false, &values, &mut out);
     // Nor on a switch.
-    view.scroll(170, 534, 1, false, &values, &mut out);
+    let (fx, fy) = footswitch(OD);
+    view.scroll(fx, fy, 1, false, &values, &mut out);
     assert_eq!(out, [], "at the end of its range");
+    // Delay time steps in whole ms.
+    let (tx, ty) = centre(DELAY_TIME);
+    view.scroll(tx, ty, 1, false, &values, &mut out);
+    view.scroll(tx, ty, -1, true, &values, &mut out);
+    let mut ms = gesture(DELAY_TIME, 330.0).to_vec();
+    ms.extend(gesture(DELAY_TIME, 319.0));
+    assert_eq!(out, ms);
+    out.clear();
     let (gx, gy) = centre(GAIN);
     view.press(gx, gy, false, 0, &values, &mut out);
     out.clear();
@@ -232,82 +299,108 @@ fn the_wheel_steps_on_the_tenths_and_waits_for_a_drag() {
 fn the_switches_toggle() {
     let mut view = View::new();
     let mut values = defaults();
-    assert_eq!(click(&mut view, (170, 534), 0, &values), gesture(OD, 1.0));
-    assert_eq!(click(&mut view, (1000, 238), 0, &values), gesture(CAB, 0.0));
-    values[OD] = 1.0;
+    let toggle = art::TOGGLE.center();
+    for switch in [OD, DELAY, REVERB] {
+        assert_eq!(values[switch], 0.0);
+        assert_eq!(
+            click(&mut view, footswitch(switch), 0, &values),
+            gesture(switch, 1.0)
+        );
+        values[switch] = 1.0;
+        assert_eq!(
+            click(&mut view, footswitch(switch), 0, &values),
+            gesture(switch, 0.0)
+        );
+    }
+    assert_eq!(click(&mut view, toggle, 0, &values), gesture(CAB, 0.0));
     values[CAB] = 0.0;
-    assert_eq!(click(&mut view, (150, 534), 0, &values), gesture(OD, 0.0));
-    assert_eq!(click(&mut view, (1000, 250), 0, &values), gesture(CAB, 1.0));
+    assert_eq!(click(&mut view, toggle, 0, &values), gesture(CAB, 1.0));
 }
 
+/// Every baked layer is its rect's size and inside the window: the images and `layout.rs` come from
+/// one bake.
 #[test]
-fn a_preset_sets_all_but_input_and_reads_active_only_while_all_match() {
-    assert_eq!(presets::active(&defaults()), None);
-    for preset in 0..4 {
+fn every_layer_fits_its_rect() {
+    let art = art::art();
+    let size = |image: &tiny_skia::Pixmap| (image.width() as u16, image.height() as u16);
+    assert_eq!(size(&art.bg), (WIDTH, HEIGHT));
+    let mut layers = vec![
+        (&art.pedal_off, art::PEDAL_OFF),
+        (&art.delay_off, art::DELAY_OFF),
+        (&art.reverb_off, art::REVERB_OFF),
+    ];
+    layers.extend(art.amps.iter().map(|image| (image, art::AMP)));
+    layers.extend(art.cab_off.iter().map(|image| (image, art::CAB_OFF)));
+    for (image, rect) in layers {
+        assert_eq!(size(image), (rect.w, rect.h), "{rect:?}");
+        assert!(holds(WINDOW, rect), "{rect:?}");
+    }
+}
+
+/// A press on an amp's name sets VOICE and that amp's section, and leaves INPUT and the pedals; a
+/// press on the amp already playing does nothing.
+#[test]
+fn an_amp_sets_its_section_and_leaves_the_pedals() {
+    for amp in 0..4 {
         let mut view = View::new();
         let mut values = defaults();
+        values[VOICE] = ((amp + 1) % 4) as f64;
+        // The player's own: INPUT and every pedal parameter.
         values[INPUT] = 7.5;
-        let x = art::PRESETS[preset].x as i16 + 45;
-        let edits = click(&mut view, (x, 53), 0, &values);
-        let expected: Vec<Edit> = presets::sets(preset)
+        for index in OD..PARAM_COUNT {
+            if ![GATE, INPUT, VOICE].contains(&index) {
+                values[index] = PARAMS[index]
+                    .normalize(PARAMS[index].max)
+                    .expect("a number");
+            }
+        }
+        let before = values;
+        let edits = click(&mut view, middle(art::SELECTOR[amp]), 0, &values);
+        let expected: Vec<Edit> = amps::sets(amp)
             .flat_map(|(index, value)| gesture(index, value))
             .collect();
-        assert_eq!(expected.len(), 3 * (PARAM_COUNT - 1));
         assert_eq!(edits, expected);
         apply(&mut values, &edits);
-        assert_eq!(values[INPUT], 7.5);
-        assert_eq!(presets::active(&values), Some(preset));
-        values[INPUT] = -3.0;
-        assert_eq!(
-            presets::active(&values),
-            Some(preset),
-            "INPUT is the player's"
-        );
-        for (index, _) in presets::sets(preset) {
-            let mut off = values;
-            off[index] = if PARAMS[index].kind == crate::params::Kind::Switch {
-                1.0 - off[index]
-            } else {
-                off[index] + 0.1
-            };
-            assert_ne!(presets::active(&off), Some(preset), "parameter {index}");
+        assert_eq!(values[VOICE], amp as f64);
+        for (index, start) in amps::SECTION.into_iter().zip(amps::STARTS[amp]) {
+            assert_eq!(values[index], start, "{amp}: {index}");
         }
-        // As a host that keeps singles hands them back.
-        let rounded = values.map(|v| f64::from(v as f32));
-        assert_eq!(presets::active(&rounded), Some(preset));
+        for index in (0..PARAM_COUNT).filter(|i| *i != VOICE && !amps::SECTION.contains(i)) {
+            assert_eq!(values[index], before[index], "{amp}: {index} moved");
+        }
+        assert_eq!(click(&mut view, middle(art::SELECTOR[amp]), 0, &values), []);
     }
-    // The values asked for.
-    let [clean, crunch, lead, classic] = presets::PRESETS;
-    for (preset, gain, bass, mid, treble, gate, voice) in [
-        (clean, 3.0, 5.0, 5.0, 5.5, 0.0, 1.0),
-        (crunch, 7.0, 5.0, 6.0, 5.5, 2.0, 2.0),
-        (lead, 7.0, 5.0, 6.5, 5.5, 3.0, 3.0),
-        (classic, 8.0, 5.0, 4.0, 6.0, 4.0, 0.0),
-    ] {
-        let got = [GAIN, BASS, MID, TREBLE, GATE, VOICE].map(|i| preset[i]);
-        assert_eq!(got, [gain, bass, mid, treble, gate, voice]);
-        assert_eq!(preset[CAB], 1.0);
+    // The starting values asked for, by VOICE value: gain, bass, mid, treble, level, gate.
+    assert_eq!(
+        amps::STARTS,
+        [
+            [8.0, 5.0, 4.0, 6.0, -2.3, 4.0],
+            [3.0, 5.0, 5.0, 5.5, -3.1, 0.0],
+            [7.0, 5.0, 6.0, 5.5, -0.2, 2.0],
+            [7.0, 5.0, 6.5, 5.5, 1.2, 3.0],
+        ]
+    );
+}
+
+/// The amp shown, and so its lit name, follows VOICE alone, as a host's automation sets it.
+#[test]
+fn the_lit_amp_follows_voice() {
+    let art = art::art();
+    let mut view = View::new();
+    let mut values = defaults();
+    for amp in [2, 0, 3, 1, 1, 0] {
+        values[VOICE] = amp as f64;
+        view.update(&frame(values, [0.0; 2]));
+        for &rect in &art::SELECTOR {
+            let mut want = art.bg.data().to_vec();
+            if amp > 0 {
+                art::stamp(&mut want, &art.amps[amp - 1], art::AMP, rect);
+            }
+            let mut got = want.clone();
+            art::restore(&mut got, view.pixels(), rect);
+            assert!(got == want, "amp {amp}: the selector at {rect:?}");
+        }
     }
-    assert_eq!(
-        [clean[OD], crunch[OD], lead[OD], classic[OD]],
-        [0.0, 0.0, 1.0, 1.0]
-    );
-    assert_eq!(
-        [OD_DRIVE, OD_TONE, OD_LEVEL].map(|i| lead[i]),
-        [5.0, 5.5, 6.0]
-    );
-    assert_eq!(
-        [OD_DRIVE, OD_TONE, OD_LEVEL].map(|i| classic[i]),
-        [2.0, 6.0, 7.0]
-    );
-    let delay = [DELAY, DELAY_TIME, DELAY_FEEDBACK, DELAY_MIX];
-    assert_eq!(delay.map(|i| lead[i]), [1.0, 380.0, 3.0, 3.0]);
-    assert_eq!([clean[DELAY], crunch[DELAY], classic[DELAY]], [0.0; 3]);
-    let reverb = [REVERB, REVERB_SIZE, REVERB_MIX];
-    assert_eq!(reverb.map(|i| clean[i]), [1.0, 5.0, 3.5]);
-    assert_eq!(reverb.map(|i| crunch[i]), [1.0, 4.0, 2.5]);
-    assert_eq!(reverb.map(|i| lead[i]), [1.0, 5.5, 3.0]);
-    assert_eq!(classic[REVERB], 0.0);
 }
 
 #[test]
@@ -325,6 +418,7 @@ fn the_values_read_as_the_layout_formats_them() {
     assert_eq!(text(GATE, 0.0), "OFF");
     assert_eq!(text(GATE, 3.0), "3.0");
     assert_eq!(text(GAIN, -0.0), "0.0");
+    assert_eq!(text(DELAY_TIME, 320.4), "320 ms");
 }
 
 #[test]
@@ -346,25 +440,22 @@ fn a_change_reports_its_own_region_alone() {
     let mut values = defaults();
     view.update(&frame(values, [0.0; 2]));
     values[GAIN] = 6.0;
-    let gain = KNOBS
-        .iter()
-        .find(|k| k.param == GAIN)
-        .expect("a knob")
-        .rect();
-    assert_eq!(view.update(&frame(values, [0.0; 2])), [gain]);
+    assert_eq!(view.update(&frame(values, [0.0; 2])), [knob(GAIN).rect()]);
     assert_eq!(
         view.update(&frame(values, [0.5, 0.0])),
         [art::meter_rect(0)]
     );
     values[CAB] = 0.0;
     let changed = view.update(&frame(values, [0.5, 0.0])).to_vec();
-    // The TREBLE knob stands on the cab's layer, and its pill reaches below it.
-    let treble = KNOBS
-        .iter()
-        .find(|k| k.param == TREBLE)
-        .expect("a knob")
-        .rect();
-    assert_eq!(changed, [art::CAB_OFF, treble]);
+    // The layer, and the knobs that stand on it but reach past it.
+    let mut expected = vec![art::CAB_OFF];
+    expected.extend(
+        KNOBS
+            .iter()
+            .map(art::Knob::rect)
+            .filter(|&rect| overlap(rect, art::CAB_OFF) && !holds(art::CAB_OFF, rect)),
+    );
+    assert_eq!(changed, expected);
 }
 
 #[test]
@@ -385,7 +476,9 @@ fn meters_rise_at_once_fall_readably_and_latch_the_clip() {
     }
     assert_eq!(view.shown, [Some((0, false)), Some((0, true))]);
     // Pressing near the slot clears it.
-    assert_eq!(click(&mut view, (1075, 24), 0, &values), []);
+    let top = art::meter_rect(1);
+    let near = ((top.x + top.w / 2) as i16, (top.y + 10) as i16);
+    assert_eq!(click(&mut view, near, 0, &values), []);
     assert_eq!(view.update(&frame(values, [0.0; 2])), [art::meter_rect(1)]);
     assert_eq!(view.shown[1], Some((0, false)));
     view.update(&frame(values, [f32::INFINITY, 0.999]));
@@ -400,13 +493,13 @@ fn redrawing_what_changed_equals_drawing_afresh() {
     let mut view = View::new();
     view.update(&frame(values, [0.0; 2]));
     type Step = fn(&mut [f64; PARAM_COUNT]);
-    let steps: [Step; 10] = [
+    let steps: [Step; 13] = [
         |v| v[INPUT] = 24.0,
         |v| v[OD] = 1.0,
         |v| v[OD_TONE] = 8.0,
         |v| v[CAB] = 0.0,
-        |v| presets::sets(2).for_each(|(i, x)| v[i] = x),
-        |v| presets::sets(0).for_each(|(i, x)| v[i] = x),
+        |v| amps::sets(2).for_each(|(i, x)| v[i] = x),
+        |v| amps::sets(1).for_each(|(i, x)| v[i] = x),
         |v| v[GAIN] = 0.0,
         |v| v[LEVEL] = -24.0,
         |v| {
@@ -414,7 +507,18 @@ fn redrawing_what_changed_equals_drawing_afresh() {
             v[CAB] = 0.0;
             v[INPUT] = -12.0;
         },
-        |v| presets::sets(3).for_each(|(i, x)| v[i] = x),
+        |v| {
+            v[DELAY] = 0.0;
+            v[REVERB] = 1.0;
+            v[DELAY_TIME] = 60.0;
+        },
+        |v| v[VOICE] = 3.0,
+        |v| {
+            v[CAB] = 1.0;
+            v[VOICE] = 0.0;
+            v[DELAY] = 1.0;
+        },
+        |v| amps::sets(3).for_each(|(i, x)| v[i] = x),
     ];
     for (n, step) in steps.iter().enumerate() {
         step(&mut values);
@@ -461,14 +565,17 @@ fn code_drawn(x: usize, y: usize) -> bool {
 /// layers stamped) match them outside the rects the code draws over.
 #[test]
 fn the_layers_match_the_composed_targets() {
-    // The target shows CRUNCH lit with the pedal on, which CRUNCH's own values never have.
+    // CRUNCH with everything on, and Classic with everything off.
     let mut on = defaults();
-    on[OD] = 1.0;
-    on[CAB] = 1.0;
+    for switch in [OD, CAB, DELAY, REVERB] {
+        on[switch] = 1.0;
+    }
+    on[VOICE] = 2.0;
     let mut off = defaults();
-    off[OD] = 0.0;
-    off[CAB] = 0.0;
-    assert_eq!(presets::active(&off), None);
+    for switch in [OD, CAB, DELAY, REVERB] {
+        off[switch] = 0.0;
+    }
+    off[VOICE] = 0.0;
     let targets: [(&str, &[u8], [f64; PARAM_COUNT]); 2] = [
         ("on", include_bytes!("../../../assets/composed-on.png"), on),
         (
@@ -480,9 +587,6 @@ fn the_layers_match_the_composed_targets() {
     for (name, png, values) in targets {
         let mut view = View::new();
         view.update(&frame(values, [0.0; 2]));
-        if name == "on" {
-            art::stamp(&mut view.canvas, &art::art().presets[1], art::PRESETS[1]);
-        }
         let target = tiny_skia::Pixmap::decode_png(png).expect("the target");
         let (mut worst, mut at) = (0u8, (0, 0));
         for (n, (ours, theirs)) in view
@@ -511,7 +615,14 @@ fn the_layers_match_the_composed_targets() {
         if let Some(dir) = std::env::var_os("LF_AMP_RENDER_DIR") {
             // The layers with the code's pointers and meters, as the player sees them.
             let mut shown = values;
-            for (index, value) in [(OD_DRIVE, 6.5), (OD_LEVEL, 7.0), (GAIN, 6.0), (MID, 6.5)] {
+            for (index, value) in [
+                (OD_DRIVE, 6.5),
+                (GAIN, 6.0),
+                (MID, 6.5),
+                (DELAY_TIME, 900.0),
+                (DELAY_FEEDBACK, 7.0),
+                (REVERB_MIX, 8.0),
+            ] {
                 shown[index] = value;
             }
             shown[INPUT] = 4.5;
@@ -522,14 +633,52 @@ fn the_layers_match_the_composed_targets() {
                 [-30.0, -24.0]
             };
             view.update(&frame(shown, hear.map(amplitude)));
-            if name == "on" {
-                art::stamp(&mut view.canvas, &art::art().presets[1], art::PRESETS[1]);
-            }
             save(
                 view.pixels(),
                 &std::path::Path::new(&dir).join(format!("render-{name}.png")),
             );
         }
+    }
+}
+
+/// With `LF_AMP_RENDER_DIR` set: one picture per amp, each knob at its own value, for a look at every
+/// layer as the player sees it (Classic all on; Clean; Crunch with the delay off; Lead with the cab
+/// off and GAIN held, so its readout shows).
+#[test]
+fn every_amp_renders_for_a_look() {
+    let Some(dir) = std::env::var_os("LF_AMP_RENDER_DIR") else {
+        return;
+    };
+    for (amp, name) in [(0, "classic"), (1, "clean"), (2, "crunch"), (3, "lead")] {
+        let mut values = defaults();
+        for switch in [OD, CAB, DELAY, REVERB] {
+            values[switch] = 1.0;
+        }
+        values[VOICE] = f64::from(amp);
+        if amp == 2 {
+            values[DELAY] = 0.0;
+        }
+        if amp == 3 {
+            values[CAB] = 0.0;
+        }
+        for (n, knob) in KNOBS.iter().enumerate() {
+            let p = &PARAMS[knob.param];
+            let share = [0.2, 0.75, 0.45, 0.9, 0.05, 0.6][(n + amp as usize) % 6];
+            values[knob.param] = p.min + share * (p.max - p.min);
+        }
+        let mut view = View::new();
+        view.update(&frame(values, [amplitude(-14.0), amplitude(-9.0)]));
+        if amp == 3 {
+            let (x, y) = centre(GAIN);
+            let mut out = Vec::new();
+            view.press(x, y, false, 0, &values, &mut out);
+            values[GAIN] = 7.0;
+            view.update(&frame(values, [amplitude(-14.0), amplitude(-9.0)]));
+        }
+        save(
+            view.pixels(),
+            &std::path::Path::new(&dir).join(format!("{name}.png")),
+        );
     }
 }
 
@@ -544,15 +693,14 @@ fn a_held_knob_shows_its_value_and_release_restores_the_label() {
     let mut out = Vec::new();
     view.press(x, y, false, 0, &values, &mut out);
     values[OD_DRIVE] = 6.5;
-    let drive = KNOBS
-        .iter()
-        .find(|k| k.param == OD_DRIVE)
-        .expect("a knob")
-        .rect();
-    assert_eq!(view.update(&frame(values, [0.0; 2])), [drive]);
+    assert_eq!(
+        view.update(&frame(values, [0.0; 2])),
+        [knob(OD_DRIVE).rect()]
+    );
     let held = view.pixels().to_vec();
     // The pill is dark where the label was.
-    let label = (118, 280);
+    let [x0, x1, y0, y1] = knob(OD_DRIVE).ink();
+    let label = (((x0 + x1) / 2.0) as usize, ((y0 + y1) / 2.0) as usize);
     let at = (label.1 * usize::from(WIDTH) + label.0) * 4;
     assert_ne!(held[at..at + 3], before[at..at + 3]);
     if let Some(dir) = std::env::var_os("LF_AMP_RENDER_DIR") {
@@ -562,31 +710,6 @@ fn a_held_knob_shows_its_value_and_release_restores_the_label() {
     values[OD_DRIVE] = defaults()[OD_DRIVE];
     view.update(&frame(values, [0.0; 2]));
     assert!(view.pixels() == before, "the label did not come back");
-}
-
-/// A knob's label ink (x0, x1, y0, y1) as `assets/layout.json` has it.
-fn label_ink(name: &str) -> [f32; 4] {
-    let json = include_str!("../../../assets/layout.json");
-    let knob = &json[json.find(&format!("\"{name}\": {{")).expect("a knob")..];
-    let label = &knob[knob.find("\"label\"").expect("a label")..];
-    ["x0", "x1", "y0", "y1"].map(|key| {
-        let at = label.find(&format!("\"{key}\": ")).expect("a bound") + key.len() + 4;
-        let number = &label[at..];
-        let end = number.find([',', '\n']).expect("the number's end");
-        number[..end].trim().parse().expect("a number")
-    })
-}
-
-fn layout_name(param: usize) -> &'static str {
-    match param {
-        INPUT => "INPUT",
-        GATE => "GATE",
-        LEVEL => "OUTPUT",
-        OD_DRIVE => "DRIVE",
-        OD_LEVEL => "LEVEL",
-        OD_TONE => "TONE",
-        other => ["GAIN", "BASS", "MID", "TREBLE"][other - GAIN],
-    }
 }
 
 /// Every held knob's pill hides all its label's ink; letting go brings the whole knob rect back.
@@ -600,14 +723,7 @@ fn a_pill_hides_the_whole_label_and_the_knob_rect_comes_back() {
             .all(|(&a, b)| a.abs_diff(b) <= 8)
     };
     for knob in &KNOBS {
-        let ink = label_ink(layout_name(knob.param));
-        for (got, want) in knob.ink().iter().zip(ink) {
-            assert!(
-                (got - want).abs() < 0.005,
-                "{}: ink {got} {want}",
-                knob.param
-            );
-        }
+        let ink = knob.ink();
         let param = &PARAMS[knob.param];
         for held_value in [param.min, param.max] {
             let mut view = View::new();
@@ -634,7 +750,7 @@ fn a_pill_hides_the_whole_label_and_the_knob_rect_comes_back() {
                 }
             }
             if let Some(dir) = std::env::var_os("LF_AMP_RENDER_DIR") {
-                let name = format!("held-{}-{held_value}.png", layout_name(knob.param));
+                let name = format!("held-{}-{held_value}.png", knob.param);
                 save(held, &std::path::Path::new(&dir).join(name));
             }
             view.release(&mut out);
@@ -667,7 +783,8 @@ fn a_knob_paints_inside_its_rect() {
             for (dim, pill) in [(false, false), (false, true), (true, false), (true, true)] {
                 let share = ((value - param.min) / (param.max - param.min)) as f32;
                 let mut canvas = base.clone();
-                art::draw_knob(&mut canvas, knob, value, (share, 0.5), dim, pill);
+                let ink = knob.pointer(dim, 0);
+                art::draw_knob(&mut canvas, knob, value, (share, 0.5), (dim, ink), pill);
                 art::restore(&mut canvas, &base, knob.rect());
                 assert!(canvas == base, "param {} value {value}", knob.param);
             }
@@ -683,9 +800,13 @@ fn a_meter_keeps_bar_and_latch_apart_and_inside_its_rect() {
     let values = defaults();
     view.update(&frame(values, [0.0; 2]));
     let orange = [0x2a, 0x8a, 0xff];
+    // The slot's rows from its top: 0..4 the latch, 4..6 the gap, 6.. the bar.
     let slot = |meter: usize, rows: std::ops::Range<usize>| -> Vec<(usize, usize)> {
-        let x = usize::from(art::meter_rect(meter).x);
-        rows.flat_map(|y| (x..x + 6).map(move |x| (x, y))).collect()
+        let rect = art::meter_rect(meter);
+        let (x, top) = (usize::from(rect.x), usize::from(rect.y));
+        let w = usize::from(rect.w);
+        rows.flat_map(|y| (x..x + w).map(move |x| (x, top + y)))
+            .collect()
     };
     let pixel = |bytes: &[u8], (x, y): (usize, usize)| {
         let at = (y * usize::from(WIDTH) + x) * 4;
@@ -703,32 +824,28 @@ fn a_meter_keeps_bar_and_latch_apart_and_inside_its_rect() {
             "{what}: a pixel outside the meter's rect changed"
         );
     };
-    // Hot, not clipped: the bar fills y 20..70 and the latch rows are the baked slot.
+    // Hot, not clipped: the bar fills the slot below the gap and the latch rows are the baked slot.
     view.update(&frame(values, [0.999, 0.999]));
     assert_eq!(view.shown, [Some((50, false)); 2]);
     for meter in 0..2 {
-        for at in slot(meter, 14..18) {
+        for at in slot(meter, 0..4) {
             assert_eq!(pixel(view.pixels(), at), pixel(&view.base, at), "{at:?}");
         }
-        assert_eq!(
-            pixel(
-                view.pixels(),
-                (usize::from(art::meter_rect(meter).x) + 3, 22)
-            ),
-            orange
-        );
+        let rect = art::meter_rect(meter);
+        let bar = (usize::from(rect.x) + 3, usize::from(rect.y) + 8);
+        assert_eq!(pixel(view.pixels(), bar), orange);
     }
     outside_is_base(&view, "hot");
     // Clipped: the latch is orange.
     view.update(&frame(values, [1.0, 1.0]));
     for meter in 0..2 {
         let x = usize::from(art::meter_rect(meter).x);
-        for y in 14..18 {
+        for (_, y) in slot(meter, 0..1).into_iter().chain(slot(meter, 3..4)) {
             for x in [x + 2, x + 3] {
                 assert_eq!(pixel(view.pixels(), (x, y)), orange, "({x}, {y})");
             }
         }
-        for at in slot(meter, 18..20) {
+        for at in slot(meter, 4..6) {
             assert_eq!(pixel(view.pixels(), at), pixel(&view.base, at), "{at:?}");
         }
     }
@@ -743,8 +860,9 @@ fn a_meter_keeps_bar_and_latch_apart_and_inside_its_rect() {
     for step in 0..120 {
         view.update(&frame(values, [0.0; 2]));
         if step == 60 {
-            click(&mut view, (25, 40), 0, &values);
-            click(&mut view, (1075, 40), 0, &values);
+            for meter in 0..2 {
+                click(&mut view, middle(art::meter_rect(meter)), 0, &values);
+            }
         }
         outside_is_base(&view, &format!("falling {step}"));
     }

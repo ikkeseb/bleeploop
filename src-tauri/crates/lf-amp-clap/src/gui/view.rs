@@ -5,16 +5,15 @@
 //! rect of them: a change restores that rect from `base` and draws the control again. A knob held
 //! in a drag shows its value in a pill over its label.
 
+mod amps;
 mod art;
-mod presets;
+mod layout;
 #[cfg(test)]
 mod tests;
 
-use self::art::{bar_height, KNOBS, METER_FLOOR_DB};
-use crate::params::{CAB, OD, PARAMS, PARAM_COUNT};
-
-pub const WIDTH: u16 = 1100;
-pub const HEIGHT: u16 = 680;
+use self::art::{bar_height, Rgb, KNOBS, METER_FLOOR_DB};
+pub use self::layout::{HEIGHT, WIDTH};
+use crate::params::{Kind, CAB, DELAY, OD, PARAMS, PARAM_COUNT, REVERB, VOICE};
 
 /// What to draw: the plain parameter values, and the input and output linear peaks since the last
 /// frame.
@@ -51,18 +50,77 @@ const DRAG_PIXELS: f64 = 200.0;
 /// One wheel step of a knob, in its own unit (panel steps or dB), and with Shift.
 const WHEEL_STEP: f64 = 0.5;
 const WHEEL_FINE: f64 = 0.1;
+/// The same for delay time, in ms.
+const WHEEL_MS: (f64, f64) = (10.0, 1.0);
 const DOUBLE_CLICK_MS: u32 = 400;
 /// How far the pointer may stray and a press still count towards a double-click.
 const CLICK_SLOP: u16 = 4;
 /// How far a meter falls per frame (about 30 dB a second); it rises at once.
 const METER_FALL_DB: f32 = 1.0;
 
-/// The baked layers in use.
+/// The baked layers in use: the switches, and the amp shown (by VOICE value).
 #[derive(Clone, Copy, PartialEq)]
 struct Layers {
     od: bool,
+    delay: bool,
+    reverb: bool,
     cab: bool,
-    preset: Option<usize>,
+    amp: usize,
+}
+
+impl Layers {
+    /// What `bg.png` shows.
+    const BG: Layers = Layers {
+        od: true,
+        delay: true,
+        reverb: true,
+        cab: true,
+        amp: 0,
+    };
+
+    fn of(values: &[f64; PARAM_COUNT]) -> Layers {
+        Layers {
+            od: values[OD] >= 0.5,
+            delay: values[DELAY] >= 0.5,
+            reverb: values[REVERB] >= 0.5,
+            cab: values[CAB] >= 0.5,
+            amp: voice(values),
+        }
+    }
+
+    /// The images stacked over `bg.png`, bottom first, each with its rect.
+    fn stack(self) -> impl Iterator<Item = (&'static tiny_skia::Pixmap, Rect)> {
+        let art = art::art();
+        [
+            (self.amp > 0).then(|| (&art.amps[self.amp - 1], art::AMP)),
+            (!self.cab).then_some((&art.cab_off[self.amp], art::CAB_OFF)),
+            (!self.od).then_some((&art.pedal_off, art::PEDAL_OFF)),
+            (!self.delay).then_some((&art.delay_off, art::DELAY_OFF)),
+            (!self.reverb).then_some((&art.reverb_off, art::REVERB_OFF)),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    /// The rects whose picture differs from `self` to `to`.
+    fn changes(self, to: Layers) -> impl Iterator<Item = Rect> {
+        let amp = self.amp != to.amp;
+        let cab = self.cab != to.cab || (amp && !(self.cab && to.cab));
+        [
+            (amp, art::AMP),
+            (cab, art::CAB_OFF),
+            (self.od != to.od, art::PEDAL_OFF),
+            (self.delay != to.delay, art::DELAY_OFF),
+            (self.reverb != to.reverb, art::REVERB_OFF),
+        ]
+        .into_iter()
+        .filter_map(|(changed, rect)| changed.then_some(rect))
+    }
+}
+
+/// The amp VOICE plays.
+fn voice(values: &[f64; PARAM_COUNT]) -> usize {
+    (values[VOICE].round().max(0.0) as usize).min(amps::STARTS.len() - 1)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -119,7 +177,8 @@ enum Target {
     Knob(usize),
     /// A switch, by parameter index.
     Switch(usize),
-    Preset(usize),
+    /// An amp's name on the selector, by VOICE value.
+    Amp(usize),
     /// A meter's clip latch.
     Clip(usize),
 }
@@ -131,8 +190,9 @@ pub struct View {
     dirty: Vec<Rect>,
     /// What the canvas shows; `layers` is `None` before the first frame.
     layers: Option<Layers>,
-    /// Per knob of `KNOBS`: the value's bits, whether it is dimmed and whether its pill shows.
-    knobs: [Option<(u64, bool, bool)>; KNOBS.len()],
+    /// Per knob of `KNOBS`: the value's bits, whether it is dimmed, whether its pill shows, and its
+    /// pointer's ink.
+    knobs: [Option<(u64, bool, bool, Rgb)>; KNOBS.len()],
     shown: [Option<(u16, bool)>; 2],
     meters: [Meter; 2],
     drag: Option<Drag>,
@@ -164,34 +224,25 @@ impl View {
         self.dirty.clear();
         let first = self.layers.is_none();
         let values = &frame.values;
-        let od = values[OD] >= 0.5;
-        self.lay(Layers {
-            od,
-            cab: values[CAB] >= 0.5,
-            preset: presets::active(values),
-        });
+        let layers = Layers::of(values);
+        self.lay(layers);
+        let mut redraw = [false; KNOBS.len()];
         for (i, knob) in KNOBS.iter().enumerate() {
-            let param = &PARAMS[knob.param];
-            let value = values[knob.param];
-            let dim = knob.dimmed(value, od);
+            let dim = knob.dimmed(values);
             let held = self.drag.is_some_and(|drag| drag.index == knob.param);
-            let key = Some((value.to_bits(), dim, held));
-            if self.knobs[i] == key {
-                continue;
-            }
-            self.knobs[i] = key;
-            let rect = knob.rect();
-            art::restore(&mut self.canvas, &self.base, rect);
-            let share = |v: f64| ((v - param.min) / (param.max - param.min)).clamp(0.0, 1.0) as f32;
-            art::draw_knob(
-                &mut self.canvas,
-                knob,
-                value.clamp(param.min, param.max),
-                (share(value), share(0.0)),
+            let key = Some((
+                values[knob.param].to_bits(),
                 dim,
                 held,
-            );
-            self.report(rect);
+                knob.pointer(dim, layers.amp),
+            ));
+            if self.knobs[i] != key {
+                self.knobs[i] = key;
+                redraw[i] = true;
+            }
+        }
+        if redraw.contains(&true) {
+            self.draw_knobs(values, redraw);
         }
         for (i, &peak) in frame.meters.iter().enumerate() {
             self.meters[i].hear(peak);
@@ -212,30 +263,71 @@ impl View {
         &self.dirty
     }
 
+    /// Draw the knobs `redraw` marks, and every knob whose rect meets one of theirs (a held knob's
+    /// pill may reach over a neighbour's label): all their rects restored first, the held knob last.
+    fn draw_knobs(&mut self, values: &[f64; PARAM_COUNT], mut redraw: [bool; KNOBS.len()]) {
+        let rects: [Rect; KNOBS.len()] = std::array::from_fn(|i| KNOBS[i].rect());
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for i in 0..KNOBS.len() {
+                if !redraw[i] && (0..KNOBS.len()).any(|j| redraw[j] && overlap(rects[i], rects[j]))
+                {
+                    redraw[i] = true;
+                    grew = true;
+                }
+            }
+        }
+        for (i, &rect) in rects.iter().enumerate() {
+            if redraw[i] {
+                art::restore(&mut self.canvas, &self.base, rect);
+            }
+        }
+        for (i, last) in (0..KNOBS.len())
+            .map(|i| (i, false))
+            .chain((0..KNOBS.len()).map(|i| (i, true)))
+        {
+            let Some((_, dim, held, ink)) = self.knobs[i] else {
+                continue;
+            };
+            if !redraw[i] || held != last {
+                continue;
+            }
+            let knob = &KNOBS[i];
+            let param = &PARAMS[knob.param];
+            let value = values[knob.param];
+            let share = |v: f64| ((v - param.min) / (param.max - param.min)).clamp(0.0, 1.0) as f32;
+            art::draw_knob(
+                &mut self.canvas,
+                knob,
+                value.clamp(param.min, param.max),
+                (share(value), share(0.0)),
+                (dim, ink),
+                held,
+            );
+            self.report(rects[i]);
+        }
+    }
+
     /// Bring the baked layers to `wanted`, and forget what was drawn over any that changed.
     fn lay(&mut self, wanted: Layers) {
         let had = self.layers.replace(wanted);
         if had == Some(wanted) {
             return;
         }
-        let art = art::art();
+        let bg = art::art().bg.data();
         if had.is_none() {
-            self.base.copy_from_slice(art.bg.data());
-            self.canvas.copy_from_slice(art.bg.data());
+            self.base.copy_from_slice(bg);
+            self.canvas.copy_from_slice(bg);
         }
-        let was = had.unwrap_or(Layers {
-            od: true,
-            cab: true,
-            preset: None,
-        });
-        // A layer that is off is the background again.
-        let mut change = |rect: Rect, layer: Option<&tiny_skia::Pixmap>| {
-            match layer {
-                Some(image) => art::stamp(&mut self.base, image, rect),
-                None => art::restore(&mut self.base, art.bg.data(), rect),
+        for rect in had.unwrap_or(Layers::BG).changes(wanted) {
+            // The background, and every layer the state stacks over it.
+            art::restore(&mut self.base, bg, rect);
+            for (image, at) in wanted.stack() {
+                art::stamp(&mut self.base, image, at, rect);
             }
             art::restore(&mut self.canvas, &self.base, rect);
-            self.dirty.push(rect);
+            self.report(rect);
             for (knob, drawn) in KNOBS.iter().zip(&mut self.knobs) {
                 if overlap(knob.rect(), rect) {
                     *drawn = None;
@@ -245,20 +337,6 @@ impl View {
                 if overlap(art::meter_rect(meter), rect) {
                     *drawn = None;
                 }
-            }
-        };
-        if was.od != wanted.od {
-            change(art::PEDAL_OFF, (!wanted.od).then_some(&art.pedal_off));
-        }
-        if was.cab != wanted.cab {
-            change(art::CAB_OFF, (!wanted.cab).then_some(&art.cab_off));
-        }
-        if was.preset != wanted.preset {
-            if let Some(old) = was.preset {
-                change(art::PRESETS[old], None);
-            }
-            if let Some(new) = wanted.preset {
-                change(art::PRESETS[new], Some(&art.presets[new]));
             }
         }
     }
@@ -315,14 +393,15 @@ impl View {
                 let flipped = if values[index] >= 0.5 { 0.0 } else { 1.0 };
                 set(index, flipped, out);
             }
-            Some(Target::Preset(preset)) => {
-                for (index, value) in presets::sets(preset) {
+            Some(Target::Amp(amp)) if amp != voice(values) => {
+                for (index, value) in amps::sets(amp) {
                     set(index, value, out);
                 }
             }
             // The next frame draws it dark.
             Some(Target::Clip(meter)) => self.meters[meter].clipped = false,
-            None => {}
+            // The amp already playing.
+            Some(Target::Amp(_)) | None => {}
         }
     }
 
@@ -370,9 +449,13 @@ impl View {
         };
         self.click = None;
         let param = &PARAMS[index];
-        let step = if shift { WHEEL_FINE } else { WHEEL_STEP };
-        // On the tenths the value reads in.
-        let target = ((values[index] + f64::from(steps) * step) * 10.0).round() / 10.0;
+        // Steps, and how many of the unit the value reads in: tenths, or whole ms.
+        let (step, fine, per) = match param.kind {
+            Kind::Milliseconds => (WHEEL_MS.0, WHEEL_MS.1, 1.0),
+            _ => (WHEEL_STEP, WHEEL_FINE, 10.0),
+        };
+        let step = if shift { fine } else { step };
+        let target = ((values[index] + f64::from(steps) * step) * per).round() / per;
         let target = target.clamp(param.min, param.max);
         if target != values[index] {
             set(index, target, out);
@@ -417,14 +500,17 @@ fn target_at(x: i16, y: i16) -> Option<Target> {
     if let Some(knob) = knob {
         return Some(Target::Knob(knob.param));
     }
-    if let Some(preset) = art::PRESETS.iter().position(inside) {
-        return Some(Target::Preset(preset));
+    if let Some(amp) = art::SELECTOR.iter().position(inside) {
+        return Some(Target::Amp(amp));
     }
     if let Some(meter) = art::CLIP_HIT.iter().position(inside) {
         return Some(Target::Clip(meter));
     }
-    if art::FOOTSWITCH.hit(x, y, art::FOOTSWITCH_GROW) {
-        return Some(Target::Switch(OD));
+    if let Some((_, switch)) = art::FOOTSWITCHES
+        .iter()
+        .find(|(disc, _)| disc.hit(x, y, art::FOOTSWITCH_GROW))
+    {
+        return Some(Target::Switch(*switch));
     }
     art::TOGGLE
         .hit(x, y, art::TOGGLE_GROW)

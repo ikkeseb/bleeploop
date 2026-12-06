@@ -1,4 +1,4 @@
-//! The picture's numbers (transcribed from `assets/layout.json`) and its painting. The baked layers
+//! The picture's numbers (`layout.rs`, which the bake writes) and its painting. The baked layers
 //! are `assets/*.png` (see `assets/README.md`); code draws only what moves: the knobs' pointers,
 //! the header knobs' value arcs, the value pill of a knob held in a drag, and the meters.
 //!
@@ -12,8 +12,11 @@ use tiny_skia::{
     FillRule, LineCap, Paint, Path, PathBuilder, Pixmap, PixmapMut, Stroke, Transform,
 };
 
-use super::{Rect, HEIGHT, WIDTH};
-use crate::params::{BASS, GAIN, GATE, INPUT, LEVEL, MID, OD_DRIVE, OD_LEVEL, OD_TONE, TREBLE};
+use super::{layout, Rect, HEIGHT, WIDTH};
+use crate::params::{
+    BASS, DELAY, DELAY_FEEDBACK, DELAY_MIX, DELAY_TIME, GAIN, GATE, INPUT, LEVEL, MID, OD,
+    OD_DRIVE, OD_LEVEL, OD_TONE, PARAM_COUNT, REVERB, REVERB_MIX, REVERB_SIZE, TREBLE,
+};
 
 // ---- layout ---------------------------------------------------------------------------------------
 
@@ -21,20 +24,47 @@ const fn rect(x: u16, y: u16, w: u16, h: u16) -> Rect {
     Rect { x, y, w, h }
 }
 
-pub(super) const PEDAL_OFF: Rect = rect(130, 446, 80, 80);
-pub(super) const CAB_OFF: Rect = rect(900, 194, 140, 88);
-pub(super) const PRESETS: [Rect; 4] = [
-    rect(355, 38, 90, 30),
-    rect(455, 38, 90, 30),
-    rect(555, 38, 90, 30),
-    rect(655, 38, 90, 30),
-];
+const fn area([x, y, w, h]: [u16; 4]) -> Rect {
+    rect(x, y, w, h)
+}
 
-/// A circle: the footswitch and the CAB toggle.
+pub(super) const PEDAL_OFF: Rect = area(layout::LAYER_PEDAL_OFF);
+pub(super) const DELAY_OFF: Rect = area(layout::LAYER_DELAY_OFF);
+pub(super) const REVERB_OFF: Rect = area(layout::LAYER_REVERB_OFF);
+/// The head, for amps 1 to 3 (amp 0 is the background's).
+pub(super) const AMP: Rect = area(layout::LAYER_AMP);
+/// Round the CAB toggle, one image per amp.
+pub(super) const CAB_OFF: Rect = area(layout::LAYER_CAB_OFF);
+
+/// How far outside an amp's name and LED a press still picks it.
+const SELECTOR_GROW: u16 = 4;
+
+/// Each amp's name and LED, grown by `SELECTOR_GROW`, by VOICE value.
+pub(super) const SELECTOR: [Rect; 4] = {
+    let mut out = [rect(0, 0, 0, 0); 4];
+    let mut amp = 0;
+    while amp < out.len() {
+        let [x, y, w, h] = layout::SELECTOR[amp];
+        out[amp] = rect(
+            x - SELECTOR_GROW,
+            y - SELECTOR_GROW,
+            w + 2 * SELECTOR_GROW,
+            h + 2 * SELECTOR_GROW,
+        );
+        amp += 1;
+    }
+    out
+};
+
+/// A circle: a footswitch and the CAB toggle.
 pub(super) struct Disc {
     cx: f32,
     cy: f32,
     r: f32,
+}
+
+const fn disc((cx, cy, r): (f32, f32, f32)) -> Disc {
+    Disc { cx, cy, r }
 }
 
 impl Disc {
@@ -56,28 +86,31 @@ impl Disc {
             (2.0 * reach).ceil() as u16 + 1,
         )
     }
+
+    #[cfg(test)]
+    pub(super) fn center(&self) -> (i16, i16) {
+        (self.cx.round() as i16, self.cy.round() as i16)
+    }
 }
 
-pub(super) const FOOTSWITCH: Disc = Disc {
-    cx: 170.0,
-    cy: 534.0,
-    r: 26.1,
-};
-pub(super) const TOGGLE: Disc = Disc {
-    cx: 1000.0,
-    cy: 238.0,
-    r: 15.0,
-};
-pub(super) const FOOTSWITCH_GROW: f32 = 6.0;
+/// Each pedal's footswitch, with the switch it flips.
+pub(super) const FOOTSWITCHES: [(Disc, usize); 3] = [
+    (disc(layout::FOOTSWITCH_OD), OD),
+    (disc(layout::FOOTSWITCH_DELAY), DELAY),
+    (disc(layout::FOOTSWITCH_REVERB), REVERB),
+];
+/// The CAB toggle's ring.
+pub(super) const TOGGLE: Disc = disc(layout::TOGGLE);
+pub(super) const FOOTSWITCH_GROW: f32 = 9.0;
 pub(super) const TOGGLE_GROW: f32 = 9.0;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Group {
     /// The header's knobs: a value arc and a pointer on the baked ring.
     Flat,
-    /// The pedal's: an orange pointer, dimmed while the pedal is off.
-    Pedal,
-    /// The amp's: an orange pointer.
+    /// A pedal's: an orange pointer, dimmed while the pedal (this switch) is off.
+    Pedal(usize),
+    /// The amp's: a pointer in the shown amp's ink.
     Amp,
 }
 
@@ -90,7 +123,7 @@ pub(super) struct Knob {
     ink: [f32; 4],
 }
 
-const fn knob(param: usize, group: Group, x: i16, y: i16, radius: f32, ink: [f32; 4]) -> Knob {
+const fn knob(param: usize, group: Group, (x, y, radius, ink): (i16, i16, f32, [f32; 4])) -> Knob {
     Knob {
         param,
         group,
@@ -100,80 +133,26 @@ const fn knob(param: usize, group: Group, x: i16, y: i16, radius: f32, ink: [f32
     }
 }
 
-pub(super) const KNOBS: [Knob; 10] = [
-    knob(INPUT, Group::Flat, 64, 36, 17.0, [46.09, 82.33, 66.8, 74.1]),
+pub(super) const KNOBS: [Knob; 15] = [
+    knob(INPUT, Group::Flat, layout::KNOB_INPUT),
+    knob(GATE, Group::Flat, layout::KNOB_GATE),
+    knob(LEVEL, Group::Flat, layout::KNOB_LEVEL),
+    knob(OD_DRIVE, Group::Pedal(OD), layout::KNOB_OD_DRIVE),
+    knob(OD_LEVEL, Group::Pedal(OD), layout::KNOB_OD_LEVEL),
+    knob(OD_TONE, Group::Pedal(OD), layout::KNOB_OD_TONE),
+    knob(GAIN, Group::Amp, layout::KNOB_GAIN),
+    knob(BASS, Group::Amp, layout::KNOB_BASS),
+    knob(MID, Group::Amp, layout::KNOB_MID),
+    knob(TREBLE, Group::Amp, layout::KNOB_TREBLE),
+    knob(DELAY_TIME, Group::Pedal(DELAY), layout::KNOB_DELAY_TIME),
     knob(
-        GATE,
-        Group::Flat,
-        164,
-        36,
-        17.0,
-        [147.8, 180.02, 66.7, 74.1],
+        DELAY_FEEDBACK,
+        Group::Pedal(DELAY),
+        layout::KNOB_DELAY_FEEDBACK,
     ),
-    knob(
-        LEVEL,
-        Group::Flat,
-        1036,
-        36,
-        17.0,
-        [1011.03, 1061.07, 66.7, 74.1],
-    ),
-    knob(
-        OD_DRIVE,
-        Group::Pedal,
-        118,
-        236,
-        31.0,
-        [97.57, 138.46, 276.19, 284.0],
-    ),
-    knob(
-        OD_LEVEL,
-        Group::Pedal,
-        222,
-        236,
-        31.0,
-        [200.83, 243.29, 276.19, 284.0],
-    ),
-    knob(
-        OD_TONE,
-        Group::Pedal,
-        170,
-        330,
-        31.0,
-        [151.53, 188.13, 378.08, 386.11],
-    ),
-    knob(
-        GAIN,
-        Group::Amp,
-        640,
-        238,
-        27.0,
-        [623.53, 656.13, 281.97, 290.11],
-    ),
-    knob(
-        BASS,
-        Group::Amp,
-        740,
-        238,
-        27.0,
-        [723.12, 757.3, 281.96, 290.1],
-    ),
-    knob(
-        MID,
-        Group::Amp,
-        840,
-        238,
-        27.0,
-        [828.11, 852.23, 282.08, 290.0],
-    ),
-    knob(
-        TREBLE,
-        Group::Amp,
-        940,
-        238,
-        27.0,
-        [913.88, 965.81, 282.08, 290.0],
-    ),
+    knob(DELAY_MIX, Group::Pedal(DELAY), layout::KNOB_DELAY_MIX),
+    knob(REVERB_SIZE, Group::Pedal(REVERB), layout::KNOB_REVERB_SIZE),
+    knob(REVERB_MIX, Group::Pedal(REVERB), layout::KNOB_REVERB_MIX),
 ];
 
 // Screen degrees: 0 = +x, clockwise.
@@ -188,14 +167,12 @@ const POINTER_TO: f32 = 0.80;
 const ARC_WIDTH: f32 = 2.0;
 const FLAT_POINTER: (f32, f32, f32) = (5.0, 12.0, 2.0);
 
-/// The input and output meters' slots (x0, x1) and their rows.
-const METER_X: [u16; 2] = [22, 1072];
-const METER_W: u16 = 6;
-const METER_TOP: u16 = 14;
-const METER_BOTTOM: u16 = 70;
+/// The input and output meters' slots.
+const METER: [Rect; 2] = [area(layout::METERS[0]), area(layout::METERS[1])];
+// One bar height serves both meters.
+const _: () = assert!(METER[0].h == METER[1].h);
 /// The bar lives below the clip latch: the slot's top `CLIP_H` rows and two more are the latch's.
-const BAR_TOP: u16 = METER_TOP + CLIP_H as u16 + 2;
-const METER_H: f32 = (METER_BOTTOM - BAR_TOP) as f32;
+const METER_H: f32 = (METER[0].h - CLIP_H as u16 - 2) as f32;
 const METER_RADIUS: f32 = 2.0;
 /// Where a meter's bar turns orange.
 const METER_HOT_DB: f32 = -6.0;
@@ -203,20 +180,16 @@ const CLIP_H: f32 = 4.0;
 /// A press this far outside a slot resets its clip latch.
 const CLIP_GROW: u16 = 6;
 
-pub(super) const CLIP_HIT: [Rect; 2] = [
+pub(super) const CLIP_HIT: [Rect; 2] = [clip_hit(METER[0]), clip_hit(METER[1])];
+
+const fn clip_hit(slot: Rect) -> Rect {
     rect(
-        METER_X[0] - CLIP_GROW,
-        METER_TOP - CLIP_GROW,
-        METER_W + 2 * CLIP_GROW,
-        METER_BOTTOM - METER_TOP + 2 * CLIP_GROW,
-    ),
-    rect(
-        METER_X[1] - CLIP_GROW,
-        METER_TOP - CLIP_GROW,
-        METER_W + 2 * CLIP_GROW,
-        METER_BOTTOM - METER_TOP + 2 * CLIP_GROW,
-    ),
-];
+        slot.x - CLIP_GROW,
+        slot.y - CLIP_GROW,
+        slot.w + 2 * CLIP_GROW,
+        slot.h + 2 * CLIP_GROW,
+    )
+}
 
 /// The bar's height in whole pixels for a level (-60 dB: empty, 0 dB: full).
 pub(super) fn bar_height(level_db: f32) -> u16 {
@@ -227,10 +200,10 @@ pub(super) const METER_FLOOR_DB: f32 = -60.0;
 
 /// All a meter redraws: its slot, bar and latch.
 pub(super) const fn meter_rect(meter: usize) -> Rect {
-    rect(METER_X[meter], METER_TOP, METER_W, METER_BOTTOM - METER_TOP)
+    METER[meter]
 }
 
-type Rgb = [u8; 3];
+pub(super) type Rgb = [u8; 3];
 
 const ORANGE: Rgb = [0xff, 0x8a, 0x2a];
 const POINTER_LIGHT: Rgb = [0xcf, 0xd2, 0xd6];
@@ -242,32 +215,12 @@ const PILL_TEXT: Rgb = [0xe8, 0xea, 0xed];
 
 // ---- the readout's font ---------------------------------------------------------------------------
 
-/// `glyphs.png`'s cells, in one row: each glyph's x in the atlas (its own pixel columns, with room
-/// for anti-aliasing on both sides) and its advance.
-const CHARS: &[u8; 19] = b"0123456789.-+ dBOFN";
-const CELLS: [(u16, f32); 19] = [
-    (2, 7.82),
-    (14, 7.82),
-    (26, 7.82),
-    (38, 7.82),
-    (50, 7.82),
-    (62, 7.82),
-    (74, 7.82),
-    (86, 7.82),
-    (98, 7.82),
-    (110, 7.82),
-    (122, 3.36),
-    (130, 5.92),
-    (140, 6.36),
-    (151, 2.61),
-    (158, 7.19),
-    (170, 7.49),
-    (182, 9.13),
-    (196, 7.02),
-    (208, 8.49),
-];
-/// The columns of a cell before its glyph's x.
-const BLEED: u16 = 2;
+/// `glyphs.png`'s characters and cells, in one row: each glyph's x in the atlas (its own pixel
+/// columns, with room for anti-aliasing on both sides) and its advance.
+const CHARS: &[u8] = layout::GLYPH_CHARS;
+const CELLS: &[(u16, f32)] = &layout::GLYPH_CELLS;
+/// The columns of a cell before its glyph's x (the bake's atlas padding).
+const BLEED: u16 = layout::GLYPH_PAD;
 const PILL_H: u16 = 18;
 const PILL_MIN_W: u16 = 40;
 const PILL_PAD: f32 = 16.0;
@@ -297,13 +250,28 @@ impl Knob {
             INPUT | LEVEL if value > 0.0 => format!("+{value:.1} dB"),
             INPUT | LEVEL => format!("{value:.1} dB"),
             GATE if value == 0.0 => "OFF".into(),
+            DELAY_TIME => format!("{value:.0} ms"),
             // Adding zero turns a negative zero positive.
             _ => format!("{:.1}", value + 0.0),
         }
     }
 
-    pub fn dimmed(&self, value: f64, od: bool) -> bool {
-        (self.group == Group::Pedal && !od) || (self.param == GATE && value == 0.0)
+    pub fn dimmed(&self, values: &[f64; PARAM_COUNT]) -> bool {
+        match self.group {
+            Group::Pedal(switch) => values[switch] < 0.5,
+            _ => self.param == GATE && values[GATE] == 0.0,
+        }
+    }
+
+    /// The pointer's ink; `amp` is the amp shown.
+    pub fn pointer(&self, dim: bool, amp: usize) -> Rgb {
+        match (self.group, dim) {
+            (Group::Flat, false) => POINTER_LIGHT,
+            (Group::Flat, true) => POINTER_DIM,
+            (Group::Pedal(_), false) => ORANGE,
+            (Group::Pedal(_), true) => ORANGE_DIM,
+            (Group::Amp, _) => layout::AMP_INK[amp],
+        }
     }
 
     /// The pill for `words`, centred on the label: it holds the text and hides all the label's ink.
@@ -332,12 +300,13 @@ impl Knob {
         match self.param {
             INPUT | LEVEL => &["+24.0 dB", "-24.0 dB"],
             GATE => &["OFF", "10.0"],
+            DELAY_TIME => &["1200 ms", "60 ms"],
             _ => &["10.0"],
         }
     }
 
-    /// All the knob redraws: pointer or arc, and the widest pill it can show. No two controls'
-    /// rects overlap.
+    /// All the knob redraws: pointer or arc, and the widest pill it can show. A neighbour's rect may
+    /// meet it (a wide pill over a near label): the view redraws the two together.
     pub fn rect(&self) -> Rect {
         let pill = self
             .texts()
@@ -360,8 +329,12 @@ impl Knob {
 pub(super) struct Art {
     pub bg: Pixmap,
     pub pedal_off: Pixmap,
-    pub cab_off: Pixmap,
-    pub presets: [Pixmap; 4],
+    pub delay_off: Pixmap,
+    pub reverb_off: Pixmap,
+    /// Amps 1 to 3 (amp 0 is `bg`'s), at `AMP`.
+    pub amps: [Pixmap; 3],
+    /// By amp, at `CAB_OFF`.
+    pub cab_off: [Pixmap; 4],
     glyphs: Pixmap,
 }
 
@@ -379,12 +352,18 @@ pub(super) fn art() -> &'static Art {
     ART.get_or_init(|| Art {
         bg: decode(include_bytes!("../../../assets/bg.png")),
         pedal_off: decode(include_bytes!("../../../assets/pedal-off.png")),
-        cab_off: decode(include_bytes!("../../../assets/cab-off.png")),
-        presets: [
-            decode(include_bytes!("../../../assets/preset-0.png")),
-            decode(include_bytes!("../../../assets/preset-1.png")),
-            decode(include_bytes!("../../../assets/preset-2.png")),
-            decode(include_bytes!("../../../assets/preset-3.png")),
+        delay_off: decode(include_bytes!("../../../assets/delay-off.png")),
+        reverb_off: decode(include_bytes!("../../../assets/reverb-off.png")),
+        amps: [
+            decode(include_bytes!("../../../assets/amp-1.png")),
+            decode(include_bytes!("../../../assets/amp-2.png")),
+            decode(include_bytes!("../../../assets/amp-3.png")),
+        ],
+        cab_off: [
+            decode(include_bytes!("../../../assets/cab-off-0.png")),
+            decode(include_bytes!("../../../assets/cab-off-1.png")),
+            decode(include_bytes!("../../../assets/cab-off-2.png")),
+            decode(include_bytes!("../../../assets/cab-off-3.png")),
         ],
         glyphs: decode(include_bytes!("../../../assets/glyphs.png")),
     })
@@ -405,12 +384,19 @@ pub(super) fn restore(to: &mut [u8], from: &[u8], rect: Rect) {
     }
 }
 
-/// Copy the opaque `image`, which is `rect`'s size, to `rect` of the window-sized `to`.
-pub(super) fn stamp(to: &mut [u8], image: &Pixmap, rect: Rect) {
-    let row = usize::from(rect.w) * 4;
-    for (line, from) in image.data().chunks_exact(row).enumerate() {
-        let at = offset(rect.x, rect.y + line as u16, WIDTH);
-        to[at..at + row].copy_from_slice(from);
+/// Copy what falls inside `part` of the opaque `image`, which is `at`'s size, to the same place in
+/// the window-sized `to`.
+pub(super) fn stamp(to: &mut [u8], image: &Pixmap, at: Rect, part: Rect) {
+    let (x0, x1) = (at.x.max(part.x), (at.x + at.w).min(part.x + part.w));
+    let (y0, y1) = (at.y.max(part.y), (at.y + at.h).min(part.y + part.h));
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let row = usize::from(x1 - x0) * 4;
+    for y in y0..y1 {
+        let from = offset(x0 - at.x, y - at.y, at.w);
+        let into = offset(x0, y, WIDTH);
+        to[into..into + row].copy_from_slice(&image.data()[from..from + row]);
     }
 }
 
@@ -536,14 +522,14 @@ fn text(canvas: &mut [u8], text: &str, mut pen: f32, top: u16) {
 }
 
 /// Draw what moves of `knob` onto the restored background. `share` is the value's place in its
-/// range, `zero` the place of the arc's origin (the header knobs). `pill`: the value covers the
-/// label.
+/// range, `zero` the place of the arc's origin (the header knobs). `ink` is the pointer's
+/// (`Knob::pointer`). `pill`: the value covers the label.
 pub(super) fn draw_knob(
     canvas: &mut [u8],
     knob: &Knob,
     value: f64,
     (share, zero): (f32, f32),
-    dim: bool,
+    (dim, ink): (bool, Rgb),
     pill: bool,
 ) {
     let angle = |share: f32| (START_DEG + share * SWEEP_DEG) * (PI / 180.0);
@@ -559,16 +545,14 @@ pub(super) fn draw_knob(
                 let path = arc(center, knob.radius, a.min(origin), a.max(origin));
                 stroke(&mut pixels, path, ARC_WIDTH, ORANGE);
             }
-            let color = if dim { POINTER_DIM } else { POINTER_LIGHT };
-            line(&mut pixels, center, FLAT_POINTER, a, color);
+            line(&mut pixels, center, FLAT_POINTER, a, ink);
         } else {
-            let color = if dim { ORANGE_DIM } else { ORANGE };
             let ends = (
                 POINTER_FROM * knob.radius,
                 POINTER_TO * knob.radius,
                 POINTER_WIDTH,
             );
-            line(&mut pixels, center, ends, a, color);
+            line(&mut pixels, center, ends, a, ink);
         }
     }
     if pill {
@@ -597,9 +581,10 @@ pub(super) fn draw_meter(canvas: &mut [u8], meter: usize, height: u16, clipped: 
     let Some(mut pixels) = PixmapMut::from_bytes(canvas, WIDTH.into(), HEIGHT.into()) else {
         return;
     };
-    let x = f32::from(METER_X[meter]);
-    let w = f32::from(METER_W);
-    let bottom = f32::from(METER_BOTTOM);
+    let slot = METER[meter];
+    let x = f32::from(slot.x);
+    let w = f32::from(slot.w);
+    let bottom = f32::from(slot.y + slot.h);
     let h = f32::from(height);
     if height > 0 {
         let radius = METER_RADIUS.min(h / 2.0);
@@ -617,7 +602,7 @@ pub(super) fn draw_meter(canvas: &mut [u8], meter: usize, height: u16, clipped: 
         }
     }
     if clipped {
-        let top = f32::from(METER_TOP);
+        let top = f32::from(slot.y);
         fill(
             &mut pixels,
             rounded(x, top, w, CLIP_H, METER_RADIUS, 0.0),

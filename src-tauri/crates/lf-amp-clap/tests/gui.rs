@@ -6,7 +6,7 @@
 //!     cargo test -p lf-amp-clap --test gui -- --ignored
 //!
 //! `LF_AMP_GUI_SHOT=<file.png>` also saves the window as the server shows it.
-//! The pointer positions below follow `assets/layout.json`.
+//! The pointer positions below come from the bake's `src/gui/view/layout.rs`.
 #![cfg(target_os = "linux")]
 
 use std::cell::RefCell;
@@ -37,26 +37,47 @@ use x11rb::rust_connection::RustConnection;
 
 // ---- the picture ----------------------------------------------------------------------------------
 
-const SIZE: (u16, u16) = (1100, 680);
+#[allow(dead_code)]
+mod layout {
+    include!("../src/gui/view/layout.rs");
+}
+
+const SIZE: (u16, u16) = (layout::WIDTH, layout::HEIGHT);
 /// Where the host window sits on the screen, so the pointer can leave it on every side.
 const ORIGIN: (i16, i16) = (200, 100);
 // The middles of the controls used here.
-const GAIN_KNOB: (i16, i16) = (640, 238);
-const BASS_KNOB: (i16, i16) = (740, 238);
-const DRIVE_KNOB: (i16, i16) = (118, 236);
-const FOOTSWITCH: (i16, i16) = (170, 534);
-const LEAD_PRESET: (i16, i16) = (600, 53);
+const GAIN_KNOB: (i16, i16) = (layout::KNOB_GAIN.0, layout::KNOB_GAIN.1);
+const BASS_KNOB: (i16, i16) = (layout::KNOB_BASS.0, layout::KNOB_BASS.1);
+const DRIVE_KNOB: (i16, i16) = (layout::KNOB_OD_DRIVE.0, layout::KNOB_OD_DRIVE.1);
+const FOOTSWITCH: (i16, i16) = disc(layout::FOOTSWITCH_OD);
+const DELAY_FOOTSWITCH: (i16, i16) = disc(layout::FOOTSWITCH_DELAY);
+const LEAD_NAME: (i16, i16) = {
+    let [x, y, w, h] = layout::SELECTOR[3];
+    ((x + w / 2) as i16, (y + h / 2) as i16)
+};
 /// The pointer travel that crosses a knob's whole range.
 const FULL_TRAVEL: f64 = 200.0;
 /// The input meter's columns, and its rows.
-const METER: std::ops::Range<usize> = 22..28;
-const METER_ROWS: std::ops::Range<usize> = 14..70;
+const METER: std::ops::Range<usize> = {
+    let [x, _, w, _] = layout::METERS[0];
+    x as usize..(x + w) as usize
+};
+const METER_ROWS: std::ops::Range<usize> = {
+    let [_, y, _, h] = layout::METERS[0];
+    y as usize..(y + h) as usize
+};
+
+const fn disc((x, y, _): (f32, f32, f32)) -> (i16, i16) {
+    (x as i16, y as i16)
+}
 
 const GAIN: u32 = 1;
 const BASS: u32 = 2;
 const MID: u32 = 3;
 const OD: u32 = 7;
 const OD_DRIVE: u32 = 8;
+const VOICE: u32 = 13;
+const DELAY: u32 = 14;
 
 // ---- a private X server ---------------------------------------------------------------------------
 
@@ -619,11 +640,15 @@ fn the_editor_draws_takes_the_pointer_and_reports_edits() {
     assert_eq!(seen.last(), Some(&Seen::End(GAIN)), "{seen:?}");
     assert!(seen.contains(&Seen::Value(GAIN, 5.0)), "{seen:?}");
 
-    // The footswitch.
+    // The footswitches.
     hand.click(FOOTSWITCH);
     plugin.run(80);
     assert_eq!(plugin.value(OD), 1.0);
     assert_gesture(&plugin.process(), OD, 1.0);
+    hand.click(DELAY_FOOTSWITCH);
+    plugin.run(80);
+    assert_eq!(plugin.value(DELAY), 1.0);
+    assert_gesture(&plugin.process(), DELAY, 1.0);
 
     // The meters follow the audio.
     let meters = |image: Vec<u8>| -> Vec<u8> {
@@ -645,12 +670,13 @@ fn the_editor_draws_takes_the_pointer_and_reports_edits() {
     });
     assert!(moved, "the meters never moved");
 
-    // A preset: every parameter but INPUT, a gesture each.
+    // An amp's name: VOICE and the amp's six, a gesture each.
     plugin.process();
-    hand.click(LEAD_PRESET);
+    hand.click(LEAD_NAME);
     plugin.run(80);
     let seen = plugin.process();
-    assert_eq!(seen.len(), 3 * 19, "{seen:?}");
+    assert_eq!(seen.len(), 3 * 7, "{seen:?}");
+    assert_eq!(plugin.value(VOICE), 3.0);
     assert_eq!((plugin.value(GAIN), plugin.value(MID)), (7.0, 6.5));
     for _ in 0..8 {
         plugin.process();
