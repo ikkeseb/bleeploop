@@ -200,10 +200,13 @@ fn latency_is_39_frames_in_every_voice_pedal_on_and_off() {
                 .0;
             println!("{v:?} pedal {drive_on}: impulse peak at {at}");
             // The transport delay is 39 frames. The pedal's filters and the own-built voices' filters
-            // around their stages add phase that leans the peak up to two frames later (42 µs).
+            // around their stages add phase that leans the peak up to two frames later (42 µs); Lead,
+            // with 5 and 2.2 kHz low-passes between its stages, peaks two frames late and three with
+            // the pedal (62 µs).
             match (v, drive_on) {
                 (AmpVoice::Classic, false) => assert_eq!(at, 39),
                 (AmpVoice::Classic, true) => assert!((39..=40).contains(&at), "{v:?} with the pedal: {at}"),
+                (AmpVoice::Lead, true) => assert!((39..=42).contains(&at), "{v:?} with the pedal: {at}"),
                 _ => assert!((39..=41).contains(&at), "{v:?} pedal {drive_on}: {at}"),
             }
         }

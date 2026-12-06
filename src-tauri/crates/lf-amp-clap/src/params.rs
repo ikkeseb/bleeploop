@@ -58,9 +58,10 @@ pub(crate) const PARAMS: [Param; PARAM_COUNT] = [
     Param::decibels(c"Level", -24.0, 12.0),
     Param::switch(c"Cab", 1.0),
     Param::switch(c"OD", 0.0),
-    // A boost into the amp rather than a second distortion: at 5 into Lead the pedal adds 8.9 dB of
-    // compression and brings a chord's intermodulation up to -6.6 dB re its notes, at 2 5.1 dB and
-    // -12.6 dB. The engine's `AmpParams::default()` keeps 5; a saved state keeps its own value.
+    // A boost into the amp rather than a second distortion: at 5 into Lead (GAIN 5, the pedal's TONE
+    // and LEVEL at 5) the pedal adds 8.8 dB of compression and brings a chord's intermodulation up
+    // to -9.3 dB re its notes, at 2 5.1 dB and -11.2 dB. The engine's `AmpParams::default()` keeps
+    // 5; a saved state keeps its own value.
     Param::knob(c"OD Drive", 2.0),
     Param::knob(c"OD Tone", 5.0),
     Param::knob(c"OD Level", 5.0),

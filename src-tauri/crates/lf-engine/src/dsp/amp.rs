@@ -18,17 +18,25 @@
 //! chain and differ only by a profile of constants (`PROFILES`), measured on real DI guitar. Trim,
 //! gate and pedal as above; then, all at 8× from the raw signal (the pedal's output crossfaded in
 //! ahead of it): the 12 Hz coupling and a voice's 2nd-order high-pass, so bass reaches the clippers
-//! tamed, and a mid bell; three biased soft stages, antiderivative-antialiased as the pedal is,
-//! each with its own drive range over GAIN, a coupling high-pass and a low-pass between them; after
-//! the clipping a bell that voices the lows and one that voices the top; Classic's tone stack and
-//! power stage (Clean's driven in step with its makeup, so it rounds the pick transients at one
-//! output level). Their cabinet is tighter below 95 Hz than Classic's, lifts 2 to 3.5 kHz by 2 to 3
-//! dB and falls above 4 kHz (−11 dB at 6 kHz, −33 dB at 10 kHz re 1 kHz). A per-voice makeup over
-//! GAIN, at the power stage's output, holds the voices level with each other and with Classic at
-//! default knobs. Latency is 39
-//! frames in every voice, pedal on or off. One voice runs at a time: a switch dips the output to
-//! silence over 10 ms with the outgoing voice at its own knobs, starts the next voice from silence
-//! at its knobs and fades it in over 15 ms.
+//! tamed, and a mid bell (none in Lead); three biased clipping stages, antiderivative-antialiased as
+//! the pedal is, each with its own drive range over GAIN, a coupling high-pass and a low-pass
+//! between them; after the clipping a bell that voices the lows and one that voices the top;
+//! Classic's tone stack and power stage (Clean's driven in step with its makeup, so it rounds the
+//! pick transients at one output level).
+//!
+//! Clean's and Crunch's stages follow Classic's curve, which bends from zero. Lead's are straight
+//! up to 0.7 of their ceiling and bend into it over a quadratic knee (`Profile::knee`), so a stage
+//! adds nothing to a signal that stays under its knee: the lower GAIN is and the softer the note,
+//! the cleaner it comes out, and the distortion grows with the pick. Lead cuts its lows ahead of the first
+//! stage with two real poles (163 and 980 Hz) and couples its stages at 30 Hz; its second stage is
+//! biased to clip the negative side first, and GAIN moves the first stage alone.
+//!
+//! Their cabinet is tighter below 95 Hz than Classic's, lifts 2 to 3.5 kHz by 2 to 3 dB and falls
+//! above 4 kHz (−11 dB at 6 kHz, −33 dB at 10 kHz re 1 kHz). A per-voice makeup over GAIN, at the
+//! power stage's output, holds the voices level with each other and with Classic at default knobs.
+//! Latency is 39 frames in every voice, pedal on or off. One voice runs at a time: a switch dips
+//! the output to silence over 10 ms with the outgoing voice at its own knobs, starts the next voice
+//! from silence at its knobs and fades it in over 15 ms.
 //!
 //! Last, every voice's output feeds the delay and reverb ([`super::ambience`]), which make it stereo.
 //! With both off the two outputs are the mono amp, bit for bit.
@@ -296,6 +304,57 @@ fn triode(x: f64, bias: f64) -> f64 {
     saturate(x + bias) - saturate(bias)
 }
 
+// How far a straight line runs over the knee curve, `t` past the knee's start: nothing up to it, a
+// parabola across the knee's width `w`, t − w/2 beyond.
+fn excess(t: f64, w: f64) -> f64 {
+    let knee = t.clamp(0.0, w);
+    knee * knee / (2.0 * w) + (t - w).max(0.0)
+}
+
+// The antiderivative of `excess`.
+fn excess_integral(t: f64, w: f64) -> f64 {
+    if t <= 0.0 {
+        0.0
+    } else if t < w {
+        t * t * t / (6.0 * w)
+    } else {
+        0.5 * t * (t - w) + w * w / 6.0
+    }
+}
+
+// A clipping stage that is straight up to ±knee and flat at ±1 past ±(2 − knee).
+fn knee_curve(x: f64, knee: f64) -> f64 {
+    let w = 2.0 * (1.0 - knee);
+    x - excess(x - knee, w) + excess(-x - knee, w)
+}
+
+// The mean of `excess` from p to q: the step's share of the antialiased knee stage. Where both ends
+// lie on one piece of the curve the mean is written out, so no step size divides by zero and none
+// cancels; a step across a piece's end divides the antiderivative's difference by the step, and one
+// too short to divide by (which then lies within a millionth of that end) takes the midpoint's value.
+#[inline]
+fn excess_mean(p: f64, q: f64, w: f64) -> f64 {
+    let (low, high) = if p <= q { (p, q) } else { (q, p) };
+    if high <= 0.0 {
+        0.0
+    } else if low >= w {
+        0.5 * (p + q) - 0.5 * w
+    } else if low >= 0.0 && high <= w {
+        (p * p + p * q + q * q) / (6.0 * w)
+    } else if high - low >= 1e-6 {
+        (excess_integral(q, w) - excess_integral(p, w)) / (q - p)
+    } else {
+        excess(0.5 * (p + q), w)
+    }
+}
+
+// The mean of `knee_curve` from u to v, the knee's width `w` given: the curve is the input less its
+// excess past the knee on either side.
+#[inline]
+fn knee_mean(u: f64, v: f64, knee: f64, w: f64) -> f64 {
+    0.5 * (u + v) - excess_mean(u - knee, v - knee, w) + excess_mean(-u - knee, -v - knee, w)
+}
+
 // The amp's input voicing, at the host rate for the guitar and at 8× for the pedal's output.
 #[derive(Clone, Copy)]
 struct Voice {
@@ -335,12 +394,15 @@ impl Voicing {
 // bell adds its band times an amount.
 struct Profile {
     // The 2nd-order high-pass ahead of the first stage (0 Hz: none), so the bass does not mush, then
-    // the mid bell: a hump into the clipping, or a scoop when negative.
+    // the mid bell: a hump into the clipping, a scoop when negative, none at 0.
     tight: (f64, f64),
     hump: (f64, f64, f64),
     // Each stage's drive in dB at GAIN 0 and 10, and its bias.
     drive_db: [(f64, f64); 3],
     bias: [f64; 3],
+    // The three stages' curve. 0: `saturate`, which bends from zero. Between 0 and 1: straight up
+    // to ±knee, a quadratic knee from there to ±(2 − knee), flat at ±1 beyond (`knee_curve`).
+    knee: f64,
     // The coupling high-pass and the low-pass after each of the first two stages.
     couple_hz: f64,
     stage_lp: [f64; 2],
@@ -362,6 +424,7 @@ const PROFILES: [Profile; 3] = [
         hump: (520.0, 0.6, -0.55),
         drive_db: [(-14.0, 10.0), (-8.0, 4.0), (-12.0, 0.0)],
         bias: [0.15, -0.1, 0.0],
+        knee: 0.0,
         couple_hz: 20.0,
         stage_lp: [14000.0, 12000.0],
         restore: (220.0, 0.7, -0.35),
@@ -374,6 +437,7 @@ const PROFILES: [Profile; 3] = [
         hump: (800.0, 0.8, 1.0),
         drive_db: [(5.0, 23.0), (2.0, 14.0), (-12.0, 0.0)],
         bias: [0.25, -0.15, 0.0],
+        knee: 0.0,
         couple_hz: 60.0,
         stage_lp: [12000.0, 9000.0],
         restore: (100.0, 0.7, 0.8),
@@ -382,16 +446,17 @@ const PROFILES: [Profile; 3] = [
         makeup_db: [3.2, -4.7, -11.1, -15.5, -18.0],
     },
     Profile {
-        tight: (250.0, 1.0),
-        hump: (800.0, 0.8, 0.5),
-        drive_db: [(18.0, 28.0), (18.0, 22.0), (-8.0, 0.0)],
-        bias: [0.7, 0.5, 0.3],
-        couple_hz: 150.0,
-        stage_lp: [12000.0, 9000.0],
-        restore: (90.0, 0.7, 2.0),
-        presence: (7500.0, 1.2, -0.55),
+        tight: (400.0, 0.35),
+        hump: (800.0, 0.8, 0.0),
+        drive_db: [(17.0, 35.0), (6.0, 6.0), (12.0, 12.0)],
+        bias: [0.4, -0.5, 0.1],
+        knee: 0.7,
+        couple_hz: 30.0,
+        stage_lp: [5000.0, 2200.0],
+        restore: (197.0, 0.638, 1.374),
+        presence: (6269.0, 2.0, -0.341),
         power: 0.0,
-        makeup_db: [-13.4, -15.0, -16.2, -16.9, -17.4],
+        makeup_db: [-22.9, -23.2, -23.1, -22.5, -21.8],
     },
 ];
 
@@ -423,7 +488,13 @@ impl Tuned {
             hump: tune(p.hump),
             couple: low(p.couple_hz),
             stage_lp: p.stage_lp.map(low),
-            rest: p.bias.map(saturate),
+            rest: p.bias.map(|bias| {
+                if p.knee > 0.0 {
+                    knee_curve(bias, p.knee)
+                } else {
+                    saturate(bias)
+                }
+            }),
             restore: tune(p.restore),
             presence: tune(p.presence),
         }
@@ -826,6 +897,8 @@ impl Amp {
         let (p, t) = (&PROFILES[voice], self.tuned[voice]);
         let m = &mut self.mem;
         let pedal = c.pedal > 0.0;
+        // The knee's width, from ±knee to ±(2 − knee).
+        let width = 2.0 * (1.0 - p.knee);
         let mut phases = upsample(&self.raw[i..i + TAPS], &self.kernel);
         for phase in &mut phases {
             let mut x = f64::from(*phase) * OS as f64;
@@ -841,11 +914,17 @@ impl Amp {
             }
             x += p.hump.2 * ch.hump.bands(x, t.hump).0;
             for k in 0..3 {
-                // The mean of the biased stage over the step (its antiderivative, as the pedal's).
+                // The mean of the biased stage over the step (its antiderivative, as the pedal's),
+                // less its quiescent output.
                 let v = flush(x * c.stages.drive[k]);
                 let u = std::mem::replace(&mut ch.last[k], v);
                 let (u, v) = (u + p.bias[k], v + p.bias[k]);
-                x = (u + v) / ((1.0 + u * u).sqrt() + (1.0 + v * v).sqrt()) - t.rest[k];
+                let mean = if p.knee > 0.0 {
+                    knee_mean(u, v, p.knee, width)
+                } else {
+                    (u + v) / ((1.0 + u * u).sqrt() + (1.0 + v * v).sqrt())
+                };
+                x = mean - t.rest[k];
                 if k < 2 {
                     x -= ch.couple[k].low(x, t.couple);
                     x = ch.stage_lp[k].low(x, t.stage_lp[k]);
@@ -874,5 +953,51 @@ impl Amp {
         let x = lp2.bands(lp1.bands(x, cab[4]).1, cab[5]).1;
         let x = (dry + c.cab * (x - dry)) * c.trim;
         flush(x - ch.output_dc.low(x, self.output_hp))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Lead's knee stage averages its curve over each 8× step, by a formula per piece of the curve.
+    // A wrong piece or a cancelling quotient is a glitch in the note, so every kind of step (inside
+    // a piece, across one end or both, forward and back, from a billionth to a full-drive swing) is
+    // held against the curve integrated piece by piece, where Simpson's rule is exact.
+    #[test]
+    fn the_knee_stage_averages_its_curve_over_any_step() {
+        let w = 2.0 * (1.0 - 0.7);
+        let integral = |a: f64, b: f64| {
+            (b - a) / 6.0 * (excess(a, w) + 4.0 * excess(0.5 * (a + b), w) + excess(b, w))
+        };
+        let brute = |p: f64, q: f64| {
+            let (low, high) = (p.min(q), p.max(q));
+            let cuts = [low, 0.0f64.clamp(low, high), w.clamp(low, high), high];
+            cuts.windows(2).map(|c| integral(c[0], c[1])).sum::<f64>() / (high - low)
+        };
+        let starts =
+            [-60.0, -1.3, -1e-3, -1e-7, 0.0, 1e-7, 0.2, w - 1e-7, w, w + 1e-7, 0.9, 7.0, 60.0];
+        let steps = [1e-9, 9.9e-7, 1.1e-6, 1e-4, 0.05, 0.3, w, 1.0, 10.0, 100.0];
+        let mut worst = 0.0f64;
+        for p in starts {
+            for step in steps {
+                for q in [p + step, p - step] {
+                    for (p, q) in [(p, q), (q, p)] {
+                        let (got, want) = (excess_mean(p, q, w), brute(p, q));
+                        worst = worst.max((got - want).abs());
+                        assert!((got - want).abs() < 1e-10, "{p} to {q}: {got} against {want}");
+                    }
+                }
+            }
+        }
+        println!("worst {worst:e}");
+        // A step that does not move is the curve itself.
+        for x in [-2.0, -0.7, 0.0, 0.69, 1.0, 1.3, 5.0] {
+            assert!((knee_mean(x, x, 0.7, w) - knee_curve(x, 0.7)).abs() < 1e-15);
+        }
+        // Straight to the knee, flat at the ceiling past it.
+        for (x, y) in [(0.7, 0.7), (1.3, 1.0), (-9.0, -1.0)] {
+            assert!((knee_curve(x, 0.7) - y).abs() < 1e-14);
+        }
     }
 }
