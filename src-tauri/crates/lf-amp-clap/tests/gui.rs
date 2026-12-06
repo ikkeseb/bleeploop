@@ -650,7 +650,7 @@ fn the_editor_draws_takes_the_pointer_and_reports_edits() {
     hand.click(LEAD_PRESET);
     plugin.run(80);
     let seen = plugin.process();
-    assert_eq!(seen.len(), 3 * 11, "{seen:?}");
+    assert_eq!(seen.len(), 3 * 19, "{seen:?}");
     assert_eq!((plugin.value(GAIN), plugin.value(MID)), (7.0, 6.5));
     for _ in 0..8 {
         plugin.process();

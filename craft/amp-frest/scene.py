@@ -530,7 +530,7 @@ def build(od, cab, preset, samples, path):
         o = rect_plane(nm, x0, x0 + 6, 14, 70, 2.0, slot_m)
         reg[nm] = ("rect", [o])
     ty.text("PRESETS", 550, 26, t_cap, "Medium", px=9, track=0.22, z=2.4)
-    for i, (nm, x) in enumerate((("CLEAN", 400), ("CRUNCH", 500), ("LEAD", 600), ("HEAVY", 700))):
+    for i, (nm, x) in enumerate((("CLEAN", 400), ("CRUNCH", 500), ("LEAD", 600), ("CLASSIC", 700))):
         objs = ty.text(nm, x, 56, t_sel if i == preset else t_name, "Medium", px=14, track=0.14, z=2.4)
         reg["preset_" + nm] = ("textrect", objs)
         if i == preset:

@@ -1,6 +1,6 @@
 # amp-frest: Blender draft of the BleepLoop Amp editor (direction Frest)
 
-Rebuild the drafts (needs `out/InstrumentSans-Medium.ttf`, `-SemiBold.ttf`, `out/fonts.json` and
+Rebuild the drafts (needs `out/InstrumentSans-Medium.ttf`, `-SemiBold.ttf`, a `fonts.json` beside them and
 `out/InstrumentSerif-Italic.ttf`, see below):
 
     flock /tmp/bleeploop-od-gpu.lock ~/.local/opt/Blender-5.2/blender --background --python scene.py -- --draft [--samples 64] [--only on|off]

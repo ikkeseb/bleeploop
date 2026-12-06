@@ -2,7 +2,8 @@
 mod common;
 
 use assert_no_alloc::assert_no_alloc;
-use lf_engine::dsp::amp::{Amp, AmpParams};
+use lf_engine::dsp::ambience::AmbienceParams;
+use lf_engine::dsp::amp::{Amp, AmpParams, AmpVoice, CAPTURES};
 use rustfft::{num_complex::Complex, FftPlanner};
 use sha2::{Digest, Sha256};
 use std::f64::consts::TAU;
@@ -92,6 +93,12 @@ fn arbitrary_blocks_are_finite_and_allocation_free() {
                     od_level: 100.0,
                     gate: if kind == 2 { 100.0 } else { f32::NAN },
                     input_db: if kind == 4 { f32::NAN } else { 100.0 },
+                    ambience: AmbienceParams {
+                        delay_on: kind % 2 == 1,
+                        reverb_on: kind % 2 == 1,
+                        ..Default::default()
+                    },
+                    ..Default::default()
                 };
                 let before = common::violation_count();
                 assert_no_alloc(|| {
@@ -99,7 +106,6 @@ fn arbitrary_blocks_are_finite_and_allocation_free() {
                     amp.process([&input, &input], [&mut left, &mut right]);
                 });
                 assert_eq!(before, common::violation_count());
-                assert_eq!(left, right);
                 for &x in &left {
                     assert!(x.is_finite() && x.abs() < 8.0);
                     peak = peak.max(x.abs());
@@ -108,6 +114,54 @@ fn arbitrary_blocks_are_finite_and_allocation_free() {
         }
     }
     println!("stress peak {peak:.3}");
+}
+
+#[test]
+fn delay_and_reverb_ring_on_in_stereo_and_off_leave_the_amp_mono() {
+    let mut input = vec![0.0f32; RATE * 2];
+    for (i, x) in input[..RATE / 2].iter_mut().enumerate() {
+        *x = 0.3 * sine(i, 220.0);
+    }
+    // Clean only where the build holds the captures; without them it is Classic again.
+    for voice in [AmpVoice::Classic, AmpVoice::Clean].into_iter().take(1 + usize::from(CAPTURES)) {
+        let p = AmpParams {
+            voice,
+            ..Default::default()
+        };
+        let dry = render(&mut amp(p), &input);
+        let mut wet = amp(AmpParams {
+            ambience: AmbienceParams {
+                delay_on: true,
+                reverb_on: true,
+                ..Default::default()
+            },
+            ..p
+        });
+        let mut left = vec![0.0; input.len()];
+        let mut right = left.clone();
+        wet.process([&input, &input], [&mut left, &mut right]);
+        // Half a second after the note stops, the dry amp is silent and the tail still sounds.
+        let tail = RATE..RATE + RATE / 2;
+        assert!(rms(&dry[tail.clone()]) < 1e-4, "{voice:?}");
+        assert!(rms(&left[tail.clone()]) > 1e-3, "{voice:?}");
+        assert_ne!(left[tail.clone()], right[tail]);
+    }
+}
+
+#[test]
+fn without_the_captures_every_voice_plays_classic() {
+    if CAPTURES {
+        return;
+    }
+    let input: Vec<f32> = (0..RATE / 2).map(|i| 0.3 * sine(i, 220.0)).collect();
+    let classic = render(&mut amp(AmpParams::default()), &input);
+    for voice in [AmpVoice::Clean, AmpVoice::Crunch, AmpVoice::Lead] {
+        let p = AmpParams {
+            voice,
+            ..Default::default()
+        };
+        assert_eq!(render(&mut amp(p), &input), classic, "{voice:?}");
+    }
 }
 
 #[test]

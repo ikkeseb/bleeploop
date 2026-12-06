@@ -24,7 +24,7 @@ use clap_sys::ext::audio_ports::{
 use clap_sys::ext::latency::{clap_plugin_latency, CLAP_EXT_LATENCY};
 use clap_sys::ext::params::{
     clap_host_params, clap_param_info, clap_plugin_params, CLAP_EXT_PARAMS,
-    CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_STEPPED, CLAP_PARAM_RESCAN_VALUES,
+    CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_ENUM, CLAP_PARAM_IS_STEPPED, CLAP_PARAM_RESCAN_VALUES,
 };
 use clap_sys::ext::state::{clap_plugin_state, CLAP_EXT_STATE};
 use clap_sys::factory::plugin_factory::{clap_plugin_factory, CLAP_PLUGIN_FACTORY_ID};
@@ -39,7 +39,8 @@ use clap_sys::process::{
 };
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::{clap_version_is_compatible, CLAP_VERSION};
-use lf_engine::dsp::amp::{Amp, AmpParams};
+use lf_engine::dsp::ambience::AmbienceParams;
+use lf_engine::dsp::amp::{Amp, AmpParams, AmpVoice};
 
 use params::*;
 
@@ -160,6 +161,21 @@ fn amp_params(values: [f64; PARAM_COUNT]) -> AmpParams {
         od_level: knob(OD_LEVEL),
         gate: knob(GATE),
         input_db: knob(INPUT),
+        voice: match values[VOICE] as usize {
+            0 => AmpVoice::Classic,
+            1 => AmpVoice::Clean,
+            2 => AmpVoice::Crunch,
+            _ => AmpVoice::Lead,
+        },
+        ambience: AmbienceParams {
+            delay_on: values[DELAY] == 1.0,
+            delay_ms: knob(DELAY_TIME),
+            delay_feedback: knob(DELAY_FEEDBACK),
+            delay_mix: knob(DELAY_MIX),
+            reverb_on: values[REVERB] == 1.0,
+            reverb_size: knob(REVERB_SIZE),
+            reverb_mix: knob(REVERB_MIX),
+        },
     }
 }
 
@@ -492,10 +508,12 @@ unsafe extern "C" fn params_info(
         if info.is_null() {
             return false;
         }
-        let mut flags = CLAP_PARAM_IS_AUTOMATABLE;
-        if param.kind == Kind::Switch {
-            flags |= CLAP_PARAM_IS_STEPPED;
-        }
+        let flags = CLAP_PARAM_IS_AUTOMATABLE
+            | match param.kind {
+                Kind::Switch => CLAP_PARAM_IS_STEPPED,
+                Kind::Choice(_) => CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_ENUM,
+                _ => 0,
+            };
         unsafe {
             info.write(clap_param_info {
                 id: index + 1,
@@ -540,11 +558,7 @@ unsafe extern "C" fn params_to_text(
         let Some(value) = PARAMS[index].normalize(value) else {
             return false;
         };
-        let text = match PARAMS[index].kind {
-            Kind::Knob => format!("{value:.1}"),
-            Kind::Decibels => format!("{value:.1} dB"),
-            Kind::Switch => if value == 1.0 { "On" } else { "Off" }.into(),
-        };
+        let text = PARAMS[index].text(value);
         if out.is_null() || text.len() >= size as usize {
             return false;
         }
@@ -607,10 +621,13 @@ static PARAM_API: clap_plugin_params = clap_plugin_params {
 };
 
 // Magic, little-endian u32 version, then little-endian f64 values in ID order: all of them in
-// version 2, the first six in version 1.
+// version 3, the first twelve in version 2, the first six in version 1.
 const STATE_MAGIC: [u8; 4] = *b"LFAP";
-const STATE_VERSION: u32 = 2;
-const STATE_V1_COUNT: usize = 6;
+const STATE_VERSION: u32 = 3;
+const _: () = assert!(
+    PARAM_COUNT == 20,
+    "a new parameter needs a new state version"
+);
 const STATE_HEADER_SIZE: usize = 8;
 const STATE_SIZE: usize = STATE_HEADER_SIZE + PARAM_COUNT * size_of::<f64>();
 
@@ -671,10 +688,15 @@ unsafe extern "C" fn state_load(plugin: *const clap_plugin, stream: *const clap_
             return false;
         }
         let stored = match u32::from_le_bytes([header[4], header[5], header[6], header[7]]) {
-            1 => STATE_V1_COUNT,
-            STATE_VERSION => PARAM_COUNT,
+            1 => 6,
+            2 => 12,
+            3 => 20,
             _ => return false,
         };
+        // A sound saved before the voices plays the amp it was made on.
+        if stored <= VOICE {
+            values[VOICE] = 0.0;
+        }
         for (value, param) in values.iter_mut().zip(&PARAMS).take(stored) {
             let mut bytes = [0; 8];
             if !read_full(&mut bytes) {

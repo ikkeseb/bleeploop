@@ -316,7 +316,7 @@ impl View {
                 set(index, flipped, out);
             }
             Some(Target::Preset(preset)) => {
-                for (index, &value) in presets::PRESETS[preset].iter().enumerate() {
+                for (index, value) in presets::sets(preset) {
                     set(index, value, out);
                 }
             }

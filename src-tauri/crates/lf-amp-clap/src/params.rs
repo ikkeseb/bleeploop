@@ -9,7 +9,14 @@ pub(crate) enum Kind {
     Decibels,
     /// 0 (off) or 1 (on).
     Switch,
+    /// Delay time, in ms.
+    Milliseconds,
+    /// One of the named positions 0, 1, …
+    Choice(&'static [&'static str]),
 }
+
+/// The amp voices in `AmpVoice` order.
+pub(crate) const VOICES: [&str; 4] = ["Classic", "Clean", "Crunch", "Lead"];
 
 pub(crate) struct Param {
     pub name: &'static CStr,
@@ -33,7 +40,15 @@ pub(crate) const OD_TONE: usize = 8;
 pub(crate) const OD_LEVEL: usize = 9;
 pub(crate) const GATE: usize = 10;
 pub(crate) const INPUT: usize = 11;
-pub(crate) const PARAM_COUNT: usize = 12;
+pub(crate) const VOICE: usize = 12;
+pub(crate) const DELAY: usize = 13;
+pub(crate) const DELAY_TIME: usize = 14;
+pub(crate) const DELAY_FEEDBACK: usize = 15;
+pub(crate) const DELAY_MIX: usize = 16;
+pub(crate) const REVERB: usize = 17;
+pub(crate) const REVERB_SIZE: usize = 18;
+pub(crate) const REVERB_MIX: usize = 19;
+pub(crate) const PARAM_COUNT: usize = 20;
 
 pub(crate) const PARAMS: [Param; PARAM_COUNT] = [
     Param::knob(c"Gain", 5.0),
@@ -48,6 +63,28 @@ pub(crate) const PARAMS: [Param; PARAM_COUNT] = [
     Param::knob(c"OD Level", 5.0),
     Param::knob(c"Gate", 0.0),
     Param::decibels(c"Input", -12.0, 24.0),
+    // A fresh instance and an old state both play Classic (`state_load`), the hand-built amp. A build
+    // without the local captures keeps all four positions and plays Classic for the other three.
+    Param {
+        name: c"Amp",
+        min: 0.0,
+        max: (VOICES.len() - 1) as f64,
+        default: 0.0,
+        kind: Kind::Choice(&VOICES),
+    },
+    Param::switch(c"Delay", 0.0),
+    Param {
+        name: c"Delay Time",
+        min: 60.0,
+        max: 1200.0,
+        default: 320.0,
+        kind: Kind::Milliseconds,
+    },
+    Param::knob(c"Delay Feedback", 2.4),
+    Param::knob(c"Delay Mix", 3.75),
+    Param::switch(c"Reverb", 0.0),
+    Param::knob(c"Reverb Size", 5.0),
+    Param::knob(c"Reverb Mix", 3.2),
 ];
 
 impl Param {
@@ -88,9 +125,20 @@ impl Param {
         }
         let value = value.clamp(self.min, self.max);
         Some(match self.kind {
-            Kind::Switch => value.round(),
+            Kind::Switch | Kind::Choice(_) => value.round(),
             _ => value,
         })
+    }
+
+    /// The text a host shows for a plain value.
+    pub fn text(&self, value: f64) -> String {
+        match self.kind {
+            Kind::Knob => format!("{value:.1}"),
+            Kind::Decibels => format!("{value:.1} dB"),
+            Kind::Milliseconds => format!("{value:.0} ms"),
+            Kind::Switch => if value == 1.0 { "On" } else { "Off" }.into(),
+            Kind::Choice(names) => names[value as usize].into(),
+        }
     }
 
     pub fn parse(&self, text: &str) -> Option<f64> {
@@ -98,6 +146,16 @@ impl Param {
         let value = match self.kind {
             Kind::Switch if text.eq_ignore_ascii_case("on") => 1.0,
             Kind::Switch if text.eq_ignore_ascii_case("off") => 0.0,
+            Kind::Choice(names) => match names.iter().position(|n| n.eq_ignore_ascii_case(text)) {
+                Some(index) => index as f64,
+                None => text.parse().ok()?,
+            },
+            Kind::Milliseconds => text
+                .strip_suffix("ms")
+                .unwrap_or(text)
+                .trim_end()
+                .parse()
+                .ok()?,
             Kind::Decibels => text
                 .strip_suffix("dB")
                 .unwrap_or(text)

@@ -2,7 +2,10 @@
 
 use super::art::{self, KNOBS};
 use super::*;
-use crate::params::{BASS, GAIN, GATE, INPUT, LEVEL, MID, OD_DRIVE, OD_LEVEL, OD_TONE, TREBLE};
+use crate::params::{
+    BASS, DELAY, DELAY_FEEDBACK, DELAY_MIX, DELAY_TIME, GAIN, GATE, INPUT, LEVEL, MID, OD_DRIVE,
+    OD_LEVEL, OD_TONE, REVERB, REVERB_MIX, REVERB_SIZE, TREBLE, VOICE,
+};
 
 const PILL_FILL_BGR: [u8; 3] = [0x17, 0x14, 0x12];
 
@@ -246,11 +249,10 @@ fn a_preset_sets_all_but_input_and_reads_active_only_while_all_match() {
         values[INPUT] = 7.5;
         let x = art::PRESETS[preset].x as i16 + 45;
         let edits = click(&mut view, (x, 53), 0, &values);
-        let expected: Vec<Edit> = presets::PRESETS[preset]
-            .iter()
-            .enumerate()
-            .flat_map(|(index, &value)| gesture(index, value))
+        let expected: Vec<Edit> = presets::sets(preset)
+            .flat_map(|(index, value)| gesture(index, value))
             .collect();
+        assert_eq!(expected.len(), 3 * (PARAM_COUNT - 1));
         assert_eq!(edits, expected);
         apply(&mut values, &edits);
         assert_eq!(values[INPUT], 7.5);
@@ -261,7 +263,7 @@ fn a_preset_sets_all_but_input_and_reads_active_only_while_all_match() {
             Some(preset),
             "INPUT is the player's"
         );
-        for index in 0..INPUT {
+        for (index, _) in presets::sets(preset) {
             let mut off = values;
             off[index] = if PARAMS[index].kind == crate::params::Kind::Switch {
                 1.0 - off[index]
@@ -275,19 +277,19 @@ fn a_preset_sets_all_but_input_and_reads_active_only_while_all_match() {
         assert_eq!(presets::active(&rounded), Some(preset));
     }
     // The values asked for.
-    let [clean, crunch, lead, heavy] = presets::PRESETS;
-    for (preset, gain, bass, mid, treble, gate) in [
-        (clean, 1.5, 5.0, 5.0, 5.5, 0.0),
-        (crunch, 5.0, 5.0, 6.0, 5.5, 2.0),
-        (lead, 7.0, 5.0, 6.5, 5.5, 3.0),
-        (heavy, 8.0, 5.0, 4.0, 6.0, 4.0),
+    let [clean, crunch, lead, classic] = presets::PRESETS;
+    for (preset, gain, bass, mid, treble, gate, voice) in [
+        (clean, 3.0, 5.0, 5.0, 5.5, 0.0, 1.0),
+        (crunch, 7.0, 5.0, 6.0, 5.5, 2.0, 2.0),
+        (lead, 7.0, 5.0, 6.5, 5.5, 3.0, 3.0),
+        (classic, 8.0, 5.0, 4.0, 6.0, 4.0, 0.0),
     ] {
-        let got = [GAIN, BASS, MID, TREBLE, GATE].map(|i| preset[i]);
-        assert_eq!(got, [gain, bass, mid, treble, gate]);
+        let got = [GAIN, BASS, MID, TREBLE, GATE, VOICE].map(|i| preset[i]);
+        assert_eq!(got, [gain, bass, mid, treble, gate, voice]);
         assert_eq!(preset[CAB], 1.0);
     }
     assert_eq!(
-        [clean[OD], crunch[OD], lead[OD], heavy[OD]],
+        [clean[OD], crunch[OD], lead[OD], classic[OD]],
         [0.0, 0.0, 1.0, 1.0]
     );
     assert_eq!(
@@ -295,9 +297,17 @@ fn a_preset_sets_all_but_input_and_reads_active_only_while_all_match() {
         [5.0, 5.5, 6.0]
     );
     assert_eq!(
-        [OD_DRIVE, OD_TONE, OD_LEVEL].map(|i| heavy[i]),
+        [OD_DRIVE, OD_TONE, OD_LEVEL].map(|i| classic[i]),
         [2.0, 6.0, 7.0]
     );
+    let delay = [DELAY, DELAY_TIME, DELAY_FEEDBACK, DELAY_MIX];
+    assert_eq!(delay.map(|i| lead[i]), [1.0, 380.0, 3.0, 3.0]);
+    assert_eq!([clean[DELAY], crunch[DELAY], classic[DELAY]], [0.0; 3]);
+    let reverb = [REVERB, REVERB_SIZE, REVERB_MIX];
+    assert_eq!(reverb.map(|i| clean[i]), [1.0, 5.0, 3.5]);
+    assert_eq!(reverb.map(|i| crunch[i]), [1.0, 4.0, 2.5]);
+    assert_eq!(reverb.map(|i| lead[i]), [1.0, 5.5, 3.0]);
+    assert_eq!(classic[REVERB], 0.0);
 }
 
 #[test]
@@ -395,8 +405,8 @@ fn redrawing_what_changed_equals_drawing_afresh() {
         |v| v[OD] = 1.0,
         |v| v[OD_TONE] = 8.0,
         |v| v[CAB] = 0.0,
-        |v| v[..INPUT].copy_from_slice(&presets::PRESETS[2]),
-        |v| v[..INPUT].copy_from_slice(&presets::PRESETS[0]),
+        |v| presets::sets(2).for_each(|(i, x)| v[i] = x),
+        |v| presets::sets(0).for_each(|(i, x)| v[i] = x),
         |v| v[GAIN] = 0.0,
         |v| v[LEVEL] = -24.0,
         |v| {
@@ -404,7 +414,7 @@ fn redrawing_what_changed_equals_drawing_afresh() {
             v[CAB] = 0.0;
             v[INPUT] = -12.0;
         },
-        |v| v[..INPUT].copy_from_slice(&presets::PRESETS[3]),
+        |v| presets::sets(3).for_each(|(i, x)| v[i] = x),
     ];
     for (n, step) in steps.iter().enumerate() {
         step(&mut values);
