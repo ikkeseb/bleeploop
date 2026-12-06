@@ -1,7 +1,7 @@
 import { For, onCleanup, onMount } from 'solid-js';
 import type { UnitState } from '../../platform';
 import { FaceKnob, UnitFace, type KnobDef } from './UnitFace';
-import { ottGeometry, registerOttGlass } from './ott-loop';
+import { OTT_SPAN, ottGeometry, registerOttGlass } from './ott-loop';
 import './ott-face.css';
 
 /**
@@ -11,7 +11,8 @@ import './ott-face.css';
  * bold wordmark and steel stomp footswitch below.
  */
 
-const GLASS = { w: 546, wide: { y0: 88, px: 4.6 }, narrow: { y0: 64, px: 3.1 } };
+/** The glass: its 0 dB line (`y0`) and px per dB (`px`), the span's half-height (55.2 px wide, 37.2 narrow) over `OTT_SPAN`. */
+const GLASS = { w: 546, wide: { y0: 88, px: 55.2 / OTT_SPAN }, narrow: { y0: 64, px: 37.2 / OTT_SPAN } };
 const KNOBS: readonly KnobDef[] = [
   { param: 'ottDepth', label: 'DEPTH', name: 'depth', def: 0.5, wide: { x: 96, y: 286, size: 90 }, narrow: { x: 96, y: 212, size: 58 }, hero: true },
   { param: 'ottTime', label: 'TIME', name: 'time', def: 0.5, wide: { x: 244, y: 292, size: 70 }, narrow: { x: 244, y: 216, size: 50 } },
@@ -40,7 +41,7 @@ function Glass(props: { unit: number; y0: number; px: number }) {
   let canvas!: HTMLCanvasElement;
   onMount(() => onCleanup(registerOttGlass(canvas, values, props.unit)));
   const G = ottGeometry(GLASS.w);
-  const dbs = [12, 0, -12];
+  const dbs = [OTT_SPAN, 0, -OTT_SPAN];
   return (
     <div class="uface__bezel">
       <div class="uface__glass">

@@ -627,7 +627,7 @@ await probe(async ({ open }) => {
     assert.equal(mt.out[0], mt.out[1]);
     assert.equal(mt.bands.length, 3);
     for (const b of mt.bands) {
-      assert.ok(b.gainMin <= b.gain && b.gain <= b.gainMax && b.gainMin >= -12 && b.gainMax <= 12, JSON.stringify(b));
+      assert.ok(b.gainMin <= b.gain && b.gain <= b.gainMax && b.gainMin >= -26 && b.gainMax <= 50, JSON.stringify(b));
       assert.ok(b.level >= -120 && b.level <= b.levelPeak, JSON.stringify(b));
     }
   }

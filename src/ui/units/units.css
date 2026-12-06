@@ -199,7 +199,7 @@
   color: var(--dim);
 }
 /* the OTT's miniature: three band bars from the window's middle line, up warm white, down amber, the
-   band's gain now (--g0..--g2 in dB, ±12, written by ott-loop.ts) */
+   band's gain now (--g0..--g2 in dB, clamped to ±36, written by ott-loop.ts; 36 is its OTT_SPAN) */
 .unit-mini--ott > i {
   --g: var(--g0, 0);
   position: relative;
@@ -220,12 +220,12 @@
   position: absolute;
   left: 0;
   right: 0;
-  height: calc(max(0, var(--g)) / 12 * 50%);
+  height: calc(max(0, var(--g)) / 36 * 50%);
   bottom: calc(50% + 1px);
   background: repeating-linear-gradient(to top, var(--engaged) 0 2px, transparent 2px 3px);
 }
 .unit-mini--ott > i::after {
-  height: calc(max(0, -1 * var(--g)) / 12 * 50%);
+  height: calc(max(0, -1 * var(--g)) / 36 * 50%);
   top: calc(50% + 1px);
   bottom: auto;
   background: repeating-linear-gradient(to bottom, var(--meter-y) 0 2px, transparent 2px 3px);

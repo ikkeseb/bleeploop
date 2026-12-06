@@ -468,10 +468,10 @@ await probe(async ({ open }) => {
         await page.waitForTimeout(100);
         const band = (gain) => ({ gain, gainMin: gain, gainMax: gain, level: -20, levelPeak: -18 });
         // a second of the same reading fills the right of each band's history
-        for (let i = 0; i < 60; i++) await emit({ unitMeters: [{ unit: ott, out: [0.5, 0.5], bands: [band(6), band(-4), band(0)] }] });
+        for (let i = 0; i < 60; i++) await emit({ unitMeters: [{ unit: ott, out: [0.5, 0.5], bands: [band(18), band(-12), band(0)] }] });
         await page.waitForTimeout(150);
         const read = await page.$$eval('.ott__gv', (els) => els.map((e) => `${e.firstChild.textContent}|${e.dataset.dir}`));
-        assert.deepEqual(read, ['+6.0|up', '−4.0|dn', '0.0|']);
+        assert.deepEqual(read, ['+18.0|up', '−12.0|dn', '0.0|']);
         const pixels = () =>
           page.evaluate(() => {
             const cv = document.querySelector('.ott__canvas');
@@ -489,17 +489,19 @@ await probe(async ({ open }) => {
             const bx = (i) => X0 + BW * i;
             const mx = (i) => Math.round(bx(i + 1)) - 8 - 5;
             const lx = (i) => mx(i) - 6 - LAD;
-            const cellH = Math.max(1.8, PX - 1.5);
-            const yu2 = Y0 - 2 * PX + 0.75 + cellH / 2;
-            const yd2 = Y0 + 1 * PX + 1.5 + cellH / 2;
+            // the NOW ladder: 3 dB a cell, the glass ±36 dB (ott-loop.ts OTT_SPAN)
+            const pitch = 3 * PX;
+            const cellH = Math.max(1.8, pitch - 1.5);
+            const yu2 = Y0 - 2 * pitch + 0.75 + cellH / 2;
+            const yd2 = Y0 + 1 * pitch + 1.5 + cellH / 2;
             return {
               up: at(lx(0) + LAD / 2, yu2),
               dn: at(lx(1) + LAD / 2, yd2),
               still: at(lx(2) + LAD / 2, yu2),
-              hist0: near(lx(0) - 14, Y0 - 4 * PX),
-              hist1: near(lx(1) - 14, Y0 + 3 * PX),
-              meterLo: at(mx(0) + 2.5, Y0 + 12 * PX - 6),
-              meterHi: at(mx(0) + 2.5, Y0 - 12 * PX + 4),
+              hist0: near(lx(0) - 14, Y0 - 9 * PX),
+              hist1: near(lx(1) - 14, Y0 + 9 * PX),
+              meterLo: at(mx(0) + 2.5, Y0 + 36 * PX - 6),
+              meterHi: at(mx(0) + 2.5, Y0 - 36 * PX + 4),
             };
           });
         const px = await pixels();
@@ -515,7 +517,7 @@ await probe(async ({ open }) => {
           const r = e.getBoundingClientRect();
           return { g: [0, 1, 2].map((b) => e.style.getPropertyValue(`--g${b}`)), up0: h(0, '::before'), dn1: h(1, '::after'), up2: h(2, '::before'), seen: r.width > 0 && r.height > 0 };
         });
-        assert.deepEqual(mini.g, ['6', '-4', '0'], "the plate's miniature reads the bands");
+        assert.deepEqual(mini.g, ['18', '-12', '0'], "the plate's miniature reads the bands");
         assert.ok(mini.seen && mini.up0 > 3 && mini.dn1 > 2 && mini.up2 === 0, `and draws them: ${JSON.stringify(mini)}`);
         await emit({ unitMeters: [{ unit: ott, out: [0.5, 0.5], bands: [band(-2), band(3), band(1)] }] });
         await page.waitForTimeout(150);

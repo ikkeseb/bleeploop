@@ -23,6 +23,16 @@ const glasses = new Set<Glass>();
 const minis = new Set<Mini>();
 let rafId = 0;
 
+/**
+ * The glass's and the miniature's span: ±36 dB around 0, symmetric, every trace and cell clamped there (a
+ * band's gain runs from about −26 to +50 dB; the read-out keeps the true number). The miniature's CSS
+ * (`units.css`, `.unit-mini--ott`) divides by the same 36.
+ */
+export const OTT_SPAN = 36;
+/** The "now" ladder's cells each way from 0 dB, so 3 dB a cell. */
+const CELLS = 12;
+const CELL_DB = OTT_SPAN / CELLS;
+
 /** Frames in the held level peak: the last second. */
 const PEAK_FRAMES = 60;
 
@@ -111,12 +121,13 @@ function frame(): void {
     const version = v ? v.version : 0;
     if (version === m.drawn) continue;
     m.drawn = version;
-    for (let b = 0; b < 3; b++) m.el.style.setProperty(`--g${b}`, String(v?.bands ? clamp(v.gain[b], -12, 12) : 0));
+    for (let b = 0; b < 3; b++) m.el.style.setProperty(`--g${b}`, String(v?.bands ? span(v.gain[b]) : 0));
   }
   rafId = requestAnimationFrame(frame);
 }
 
 const clamp = (x: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, x));
+const span = (db: number): number => clamp(db, -OTT_SPAN, OTT_SPAN);
 
 function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
   const cv = gl.canvas;
@@ -133,17 +144,19 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
   const g = cv.getContext('2d');
   if (!g) return false;
   const Y0 = Number(cv.dataset.y0) || 88;
-  const PX = Number(cv.dataset.px) || 4.6;
+  const PX = Number(cv.dataset.px) || 55.2 / OTT_SPAN;
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
   const G = ottGeometry(W);
   const { X0, X1, LAD, MW, bx, band } = G;
   const Y = (db: number): number => Y0 - db * PX;
 
-  // Grid: ±6 and ±12 as fine lines, engraved 0 dB line, band dividers, one-second ticks
-  for (const d of [12, 6, -6, -12]) {
-    g.fillStyle = Math.abs(d) === 12 ? 'rgba(255,255,255,.06)' : 'rgba(255,255,255,.04)';
+  // Grid: ±12 and ±24 as fine lines, ±36 (the span's edge) stronger, engraved 0 dB line, band dividers,
+  // one-second ticks
+  for (const d of [OTT_SPAN, (OTT_SPAN * 2) / 3, OTT_SPAN / 3]) {
+    g.fillStyle = d === OTT_SPAN ? 'rgba(255,255,255,.06)' : 'rgba(255,255,255,.04)';
     g.fillRect(X0 - 4, Y(d), X1 - X0 + 4, 1);
+    g.fillRect(X0 - 4, Y(-d), X1 - X0 + 4, 1);
   }
   g.fillStyle = '#000';
   g.fillRect(X0 - 4, Y0 + 1, X1 - X0 + 4, 1);
@@ -154,7 +167,7 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
   g.fillStyle = 'rgba(255,255,255,.16)';
   for (let i = 0; i < 3; i++) {
     const { tx0, tx1 } = band(i);
-    for (let s = 0; s <= 3; s++) g.fillRect(Math.round(tx1 - ((tx1 - tx0) * s) / 3), Y(-12) + 1, 1, 4);
+    for (let s = 0; s <= 3; s++) g.fillRect(Math.round(tx1 - ((tx1 - tx0) * s) / 3), Y(-OTT_SPAN) + 1, 1, 4);
   }
 
   const n = v ? Math.min(v.count, HISTORY) : 0;
@@ -178,7 +191,7 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
         const lo = v.gainMin[i][k];
         const f = fade(x + 1);
         if (hi > 0.05) {
-          const ye = Y(Math.min(hi, 12));
+          const ye = Y(Math.min(hi, OTT_SPAN));
           const gr = g.createLinearGradient(0, Y0, 0, ye);
           gr.addColorStop(0, rgba(LIFT, 0.1 * f));
           gr.addColorStop(0.55, rgba(LIFT, 0.42 * f));
@@ -187,7 +200,7 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
           g.fillRect(tx0 + x, ye, 2, Y0 - ye);
         }
         if (lo < -0.05) {
-          const ye = Y(Math.max(lo, -12));
+          const ye = Y(Math.max(lo, -OTT_SPAN));
           const gr = g.createLinearGradient(0, Y0, 0, ye);
           gr.addColorStop(0, rgba(CUT, 0.1 * f));
           gr.addColorStop(0.55, rgba(CUT, 0.42 * f));
@@ -207,10 +220,10 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
           [CUT, Math.min(0, hi), lo],
         ] as const) {
           if (c === LIFT ? b <= 0.05 : b >= -0.05) continue;
-          let y0 = Math.min(Y(clamp(a, -12, 12)), Y(clamp(b, -12, 12)));
-          let y1 = Math.max(Y(clamp(a, -12, 12)), Y(clamp(b, -12, 12)));
+          let y0 = Math.min(Y(span(a)), Y(span(b)));
+          let y1 = Math.max(Y(span(a)), Y(span(b)));
           if (y1 - y0 < 1.5) {
-            const m = c === LIFT ? Y(clamp(b, -12, 12)) + 0.75 : Y(clamp(b, -12, 12)) - 0.75;
+            const m = c === LIFT ? Y(span(b)) + 0.75 : Y(span(b)) - 0.75;
             y0 = m - 0.75;
             y1 = m + 0.75;
           }
@@ -220,15 +233,16 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
       }
     }
 
-    // NOW ladder: 12 cells of 1 dB each way from 0 dB
+    // NOW ladder: CELLS cells of CELL_DB each way from 0 dB
     const gv = v?.bands ? v.gain[i] : 0;
     const up = gv >= 0;
     const col = up ? LIFT : CUT;
-    const mag = Math.abs(gv);
-    const cellH = Math.max(1.8, PX - 1.5);
-    for (let k = 1; k <= 12; k++) {
-      const yu = Y0 - k * PX + 0.75;
-      const yd = Y0 + (k - 1) * PX + 1.5;
+    const mag = Math.abs(gv) / CELL_DB;
+    const pitch = CELL_DB * PX;
+    const cellH = Math.max(1.8, pitch - 1.5);
+    for (let k = 1; k <= CELLS; k++) {
+      const yu = Y0 - k * pitch + 0.75;
+      const yd = Y0 + (k - 1) * pitch + 1.5;
       g.fillStyle = UNLIT;
       g.fillRect(lx, yu, LAD, cellH);
       g.fillRect(lx, yd, LAD, cellH);
@@ -240,8 +254,8 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
     }
 
     // Band level meter
-    const top = Y(12) + 1;
-    const bot = Y(-12);
+    const top = Y(OTT_SPAN) + 1;
+    const bot = Y(-OTT_SPAN);
     const nc = Math.max(1, Math.floor((bot - top) / 4));
     const dbc = 60 / nc;
     const cells = (db: number): number => (db + 60) / dbc;

@@ -22,7 +22,7 @@
  *   (`dropped`); a SYNTH pick (`InputEvent.pickSynth`) reaches the model as the router's `SetUnitParam`;
  * - the meters (§2): one per seated unit on every frame it makes; the faces' on the fake's own 60 Hz timer
  *   while an OTT, an ECHO, a REVERB or a RING MOD is seated and on: the OTT's bands from the accepted mockup's simulated guitar
- *   part through the same curve (`docs/redesign/ott.js`, SIM-BEGIN to SIM-END), following its four params;
+ *   part (`docs/redesign/ott.js`, SIM-BEGIN to SIM-END) through the engine OTT's gain law (`ottGain`), following its four params;
  *   the ECHO's `out` per channel from a plucked note on every bar's downbeat through an echo of its own
  *   params at the tempo the scripted frames set; the REVERB's from the same downbeat note, short and dry, and
  *   a tail of about 2.5 s (a 60 dB fall) that LEVEL scales, its two channels' tails a touch apart; the RING MOD's `out` per channel from a plucked note on
@@ -198,8 +198,6 @@ interface SimBand {
   slope: number;
   floor: number;
   seed: number;
-  tu: number;
-  td: number;
   att: number;
   rel: number;
 }
@@ -208,10 +206,23 @@ const hash = (n: number): number => {
   return x - Math.floor(x);
 };
 const SIM_BANDS: readonly SimBand[] = [
-  { step: 2, pat: [1, 0], ex: [1.62], A: -17, acc: 0, fall: 20, ft: 0.3, slope: 3.2, floor: -41, seed: 1, tu: -30, td: -12, att: 0.06, rel: 0.32 },
-  { step: 0.25, pat: [1, 1, 0, 1, 1, 0, 1, 1], A: -13, acc: 1.5, fall: 4, ft: 0.06, slope: 6, floor: -40, seed: 2, tu: -32, td: -24, att: 0.045, rel: 0.17 },
-  { step: 0.25, pat: [1, 0, 0, 1, 0, 0, 1, 0], A: -20, acc: 1, fall: 22, ft: 0.085, slope: 5, floor: -42, seed: 3, tu: -32, td: -14, att: 0.03, rel: 0.07 },
+  { step: 2, pat: [1, 0], ex: [1.62], A: -17, acc: 0, fall: 20, ft: 0.3, slope: 3.2, floor: -41, seed: 1, att: 0.06, rel: 0.32 },
+  { step: 0.25, pat: [1, 1, 0, 1, 1, 0, 1, 1], A: -13, acc: 1.5, fall: 4, ft: 0.06, slope: 6, floor: -40, seed: 2, att: 0.045, rel: 0.17 },
+  { step: 0.25, pat: [1, 0, 0, 1, 0, 0, 1, 0], A: -20, acc: 1, fall: 22, ft: 0.085, slope: 5, floor: -42, seed: 3, att: 0.03, rel: 0.07 },
 ];
+/**
+ * The engine OTT's gain law per band (its fitted model of Xfer's OTT), hard-kneed: makeup `OTT_MK`·m(depth), an
+ * upward lift below −46.5 dB up to 36 dB, a downward cut above `OTT_TD` (dB, mean square), floored at −26 dB.
+ */
+const OTT_MK = [14.0, 9.1, 14.1] as const;
+const OTT_TD = [-38.9, -34.8, -41.7] as const;
+function ottGain(i: number, E: number, p: OttParams): number {
+  const d = p.depth;
+  const m = d * (1.84 - 1.21 * d + 0.38 * d * d);
+  const lift = Math.min(36, d * p.up * 0.75 * Math.max(0, -46.5 - E));
+  const cut = Math.min(1, d * p.down) * Math.max(0, E - OTT_TD[i]);
+  return Math.max(-26, OTT_MK[i] * m + lift - cut);
+}
 /** A band's level (dBFS) at `t` seconds into the part: the mockup's `level`. */
 function simLevel(b: SimBand, t: number): number {
   let L = b.floor + 0.8 * Math.sin(t * 1.3 + b.seed) + 0.5 * Math.sin(t * 3.1 + b.seed * 2);
@@ -242,17 +253,14 @@ interface OttSim {
   g2: [number, number, number];
 }
 type OttParams = { depth: number; time: number; up: number; down: number };
-/** Advance `sim` by one sample: each band's gain follows the mockup's curve; returns each band's level. */
+/** Advance `sim` by one sample: each band's gain follows the engine OTT's law (`ottGain`); returns each band's level. */
 function simStep(sim: OttSim, p: OttParams, levels: number[]): void {
   const tt = sim.sample / SIM_FS;
   const a = (tau: number) => 1 - Math.exp(-1 / (SIM_FS * tau));
   SIM_BANDS.forEach((b, i) => {
     const L = simLevel(b, tt);
     const rel = b.rel * (0.5 + p.time);
-    const k = 2 * p.depth;
-    const down = L > b.td ? -(L - b.td) * 0.6 : 0;
-    const up = L < b.tu ? Math.min(14, (b.tu - L) * 0.7) * Math.min(1, Math.max(0, (L + 66) / 8)) : 0;
-    const target = Math.max(-12, Math.min(12, k * (p.up * up + p.down * down)));
+    const target = ottGain(i, L, p);
     sim.g1[i] += (target - sim.g1[i]) * a(target < sim.g1[i] ? b.att : rel);
     sim.g2[i] += (sim.g1[i] - sim.g2[i]) * a(sim.g1[i] < sim.g2[i] ? b.att : rel);
     levels[i] = L;
