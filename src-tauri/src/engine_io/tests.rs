@@ -2227,7 +2227,7 @@ fn a_tempo_and_meter_sent_while_a_rebuild_swaps_the_engine_reach_the_new_one() {
 fn the_input_sends_are_kept_before_the_first_open_and_replayed_into_a_new_engine() {
     use lf_engine::{InputSend, InputSendParam};
     let h = Harness::new();
-    h.fake.set_input(|_| 0.25);
+    h.fake.set_input(|_| 0.2);
     for command in [
         Command::SetInputSendParam(InputSendParam::EchoFeedback, 0.0),
         Command::SetInputSendParam(InputSendParam::EchoLevel, 1.0),
@@ -2236,19 +2236,20 @@ fn the_input_sends_are_kept_before_the_first_open_and_replayed_into_a_new_engine
     ] {
         assert!(h.host.send(TimedCommand { frame: None, command }).is_ok(), "a setting is kept while no engine exists");
     }
-    // The input (0.5 on the fake's second channel) and its echo at level 1, one 1/8 at 120 BPM later.
+    // The input (0.4 on the fake's second channel) and its echo at level 1, one 1/8 at 120 BPM later: their
+    // sum, 0.8, stays under the engine's safety knee.
     let heard = |h: &Harness| {
         h.play(RATE / 2);
         let at = h.frame();
         h.fake.heard(at - 64..at)
     };
     h.open(asio(Some(256)));
-    assert!(heard(&h).iter().all(|s| (s - 1.0).abs() < 1e-3), "the first engine echoes the input");
+    assert!(heard(&h).iter().all(|s| (s - 0.8).abs() < 1e-3), "the first engine echoes the input");
     h.fake.asio.lock().unwrap().as_mut().unwrap().rate = 44_100;
     h.open(asio(Some(128)));
-    assert!(heard(&h).iter().all(|s| (s - 1.0).abs() < 1e-3), "a new engine gets the sends back");
+    assert!(heard(&h).iter().all(|s| (s - 0.8).abs() < 1e-3), "a new engine gets the sends back");
     h.send(Command::SetInputSend(InputSend::Echo, false));
-    assert!(heard(&h).iter().all(|s| (s - 0.5).abs() < 1e-3), "off, the dry input alone");
+    assert!(heard(&h).iter().all(|s| (s - 0.4).abs() < 1e-3), "off, the dry input alone");
 }
 
 #[test]

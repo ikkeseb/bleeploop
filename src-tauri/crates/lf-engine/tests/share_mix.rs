@@ -101,7 +101,9 @@ fn sha256(channels: &[&[f32]]) -> String {
 /// the jam's lane 1 runs that delay). Windows: the synths, the click and the limiter call the platform's
 /// maths library, so Linux renders other last bits. The same bits are the same timing: the play path's
 /// latency did not move. A later change to what the jam renders re-pins this, hashed on its own parent.
-const DEVICE_BEFORE: &str = "5399c2e097eb89dee38746ab5274ca407bd02423a1582bb4cf8fca118100fa5a";
+/// Re-pinned when the final sum took the safety knee (`dsp::ceiling`), which shapes this hot jam's peaks:
+/// the hash is CI's Windows render at that commit (94691e4).
+const DEVICE_BEFORE: &str = "3a700ab1e5b086edc6312d9709e0642db5cbb0c3fd8f4eae8b8104d66eb28993";
 
 #[test]
 #[cfg_attr(not(windows), ignore = "the pinned hash is the Windows render's")]
