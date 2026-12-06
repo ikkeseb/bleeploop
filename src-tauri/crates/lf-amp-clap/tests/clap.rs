@@ -15,7 +15,7 @@ use clap_sys::ext::audio_ports::{
 use clap_sys::ext::latency::{clap_plugin_latency, CLAP_EXT_LATENCY};
 use clap_sys::ext::params::{
     clap_param_info, clap_plugin_params, CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE,
-    CLAP_PARAM_IS_STEPPED,
+    CLAP_PARAM_IS_ENUM, CLAP_PARAM_IS_STEPPED,
 };
 use clap_sys::ext::state::{clap_plugin_state, CLAP_EXT_STATE};
 use clap_sys::factory::plugin_factory::{clap_plugin_factory, CLAP_PLUGIN_FACTORY_ID};
@@ -27,13 +27,20 @@ use clap_sys::process::{
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
 use lf_amp_clap::clap_entry;
-use lf_engine::dsp::amp::{Amp, AmpParams};
+use lf_engine::dsp::ambience::AmbienceParams;
+use lf_engine::dsp::amp::{Amp, AmpParams, AmpVoice};
 
 #[global_allocator]
 static ALLOCATOR: AllocDisabler = AllocDisabler;
 
 const PLUGIN_ID: &CStr = c"dev.bleeploop.amp";
-const DEFAULTS: [f64; 6] = [5.0, 5.0, 5.0, 5.0, 0.0, 1.0];
+const COUNT: usize = 20;
+const DEFAULTS: [f64; COUNT] = [
+    5.0, 5.0, 5.0, 5.0, 0.0, 1.0, 0.0, 5.0, 5.0, 5.0, 0.0, 0.0, // the amp
+    0.0, // Classic
+    0.0, 320.0, 2.4, 3.75, 0.0, 5.0, 3.2, // delay and reverb
+];
+const VOICE: usize = 12;
 const RATE: u32 = 48_000;
 const MAX_BLOCK: usize = 4096;
 
@@ -122,7 +129,7 @@ impl Plugin {
         value
     }
 
-    fn values(&self) -> [f64; 6] {
+    fn values(&self) -> [f64; COUNT] {
         std::array::from_fn(|i| self.value(i as u32 + 1))
     }
 
@@ -263,6 +270,13 @@ fn event_list(events: &&[clap_event_param_value]) -> clap_input_events {
     }
 }
 
+/// The amp a fresh plugin plays: the Classic voice at default knobs.
+fn fresh_amp(rate: u32) -> Amp {
+    let mut amp = Amp::new(rate);
+    amp.reset();
+    amp
+}
+
 fn sine(rate: u32, frames: usize) -> [Vec<f32>; 2] {
     let w = std::f32::consts::TAU * 220.0 / rate as f32;
     [
@@ -297,7 +311,9 @@ fn descriptor_ports_and_parameter_text_are_exposed() {
         assert_eq!(CStr::from_ptr(features[1]), c"stereo");
         assert_eq!(CStr::from_ptr(features[2]), c"distortion");
         assert!(features[3].is_null());
-        assert!(plugin.extension(c"clap.gui").is_null());
+        for id in [c"clap.gui", c"clap.timer-support", c"clap.posix-fd-support"] {
+            assert_eq!(!plugin.extension(id).is_null(), cfg!(target_os = "linux"));
+        }
 
         let ports = &*plugin
             .extension(CLAP_EXT_AUDIO_PORTS)
@@ -316,11 +332,53 @@ fn descriptor_ports_and_parameter_text_are_exposed() {
         }
 
         let params = plugin.params();
-        assert_eq!(params.count.unwrap()(plugin.raw), 6);
-        let names = [c"Gain", c"Bass", c"Mid", c"Treble", c"Level", c"Cab"];
-        let bounds = [(0.0, 10.0); 4]
-            .into_iter()
-            .chain([(-24.0, 12.0), (0.0, 1.0)]);
+        assert_eq!(params.count.unwrap()(plugin.raw), COUNT as u32);
+        let names = [
+            c"Gain",
+            c"Bass",
+            c"Mid",
+            c"Treble",
+            c"Level",
+            c"Cab",
+            c"OD",
+            c"OD Drive",
+            c"OD Tone",
+            c"OD Level",
+            c"Gate",
+            c"Input",
+            c"Amp",
+            c"Delay",
+            c"Delay Time",
+            c"Delay Feedback",
+            c"Delay Mix",
+            c"Reverb",
+            c"Reverb Size",
+            c"Reverb Mix",
+        ];
+        let knob = (0.0, 10.0);
+        let switch = (0.0, 1.0);
+        let bounds = [
+            knob,
+            knob,
+            knob,
+            knob,
+            (-24.0, 12.0),
+            switch,
+            switch,
+            knob,
+            knob,
+            knob,
+            knob,
+            (-12.0, 24.0),
+            (0.0, 3.0),
+            switch,
+            (60.0, 1200.0),
+            knob,
+            knob,
+            switch,
+            knob,
+            knob,
+        ];
         for (index, (name, bounds)) in names.into_iter().zip(bounds).enumerate() {
             let mut info = MaybeUninit::<clap_param_info>::uninit();
             assert!(params.get_info.unwrap()(
@@ -334,7 +392,11 @@ fn descriptor_ports_and_parameter_text_are_exposed() {
             assert_eq!((info.min_value, info.max_value), bounds);
             assert_eq!(info.default_value, DEFAULTS[index]);
             assert_ne!(info.flags & CLAP_PARAM_IS_AUTOMATABLE, 0);
-            assert_eq!(info.flags & CLAP_PARAM_IS_STEPPED != 0, index == 5);
+            assert_eq!(
+                info.flags & CLAP_PARAM_IS_STEPPED != 0,
+                [5, 6, 12, 13, 17].contains(&index)
+            );
+            assert_eq!(info.flags & CLAP_PARAM_IS_ENUM != 0, index == VOICE);
         }
         assert_eq!(plugin.values(), DEFAULTS);
         for (id, value, expected) in [
@@ -342,6 +404,14 @@ fn descriptor_ports_and_parameter_text_are_exposed() {
             (5, -3.0, c"-3.0 dB"),
             (6, 1.0, c"On"),
             (6, 0.0, c"Off"),
+            (7, 1.0, c"On"),
+            (11, 2.5, c"2.5"),
+            (12, 18.0, c"18.0 dB"),
+            (13, 0.0, c"Classic"),
+            (13, 1.0, c"Clean"),
+            (13, 2.0, c"Crunch"),
+            (13, 3.0, c"Lead"),
+            (15, 380.0, c"380 ms"),
         ] {
             let mut text = [0 as c_char; 16];
             assert!(params.value_to_text.unwrap()(
@@ -361,6 +431,29 @@ fn descriptor_ports_and_parameter_text_are_exposed() {
             ));
             assert_eq!(parsed, value);
         }
+        // The amp by name in any case, or by number.
+        for (text, value) in [
+            (c"crunch", 2.0),
+            (c"LEAD", 3.0),
+            (c" 1 ", 1.0),
+            (c"2.4", 2.0),
+        ] {
+            let mut parsed = f64::NAN;
+            assert!(params.text_to_value.unwrap()(
+                plugin.raw,
+                13,
+                text.as_ptr(),
+                &mut parsed
+            ));
+            assert_eq!(parsed, value, "{text:?}");
+        }
+        let mut parsed = f64::NAN;
+        assert!(!params.text_to_value.unwrap()(
+            plugin.raw,
+            13,
+            c"Vox".as_ptr(),
+            &mut parsed
+        ));
     }
 }
 
@@ -369,7 +462,7 @@ fn rates_block_sizes_and_latency_match_the_amp() {
     for rate in [RATE, 44_100] {
         for size in [1, 127, 128, MAX_BLOCK] {
             let plugin = Plugin::running(rate);
-            let mut amp = Amp::new(rate);
+            let mut amp = fresh_amp(rate);
             let latency = unsafe {
                 &*plugin
                     .extension(CLAP_EXT_LATENCY)
@@ -410,7 +503,7 @@ fn gain_automation_starts_at_the_event_frame() {
     plugin.reset();
     let automated = render(&plugin, input, &[event(at as u32, 1, 10.0)]);
 
-    let mut amp = Amp::new(RATE);
+    let mut amp = fresh_amp(RATE);
     let (mut want_l, mut want_r) = (vec![0.0; l.len()], vec![0.0; l.len()]);
     amp.process([&l[..at], &r[..at]], [&mut want_l[..at], &mut want_r[..at]]);
     amp.set_params(&AmpParams {
@@ -603,20 +696,36 @@ fn load_state(plugin: &Plugin, mut bytes: &[u8]) -> bool {
     unsafe { plugin.state().load.unwrap()(plugin.raw, &stream) }
 }
 
-#[test]
-fn state_round_trips_clamps_and_refuses_bad_input() {
-    let original = Plugin::new();
-    let values = [9.5, 1.25, 3.0, 8.5, -3.0, 0.0];
-    let changes: [_; 6] = std::array::from_fn(|i| event(0, i as u32 + 1, values[i]));
-    original.flush(&changes);
-    assert_eq!(original.values(), values);
-
+fn save_state(plugin: &Plugin) -> Vec<u8> {
     let mut bytes: Vec<u8> = Vec::new();
     let stream = clap_ostream {
         ctx: ptr::from_mut(&mut bytes).cast(),
         write: Some(write_state),
     };
-    assert!(unsafe { original.state().save.unwrap()(original.raw, &stream) });
+    assert!(unsafe { plugin.state().save.unwrap()(plugin.raw, &stream) });
+    bytes
+}
+
+fn set_all(plugin: &Plugin, values: [f64; COUNT]) {
+    let changes: [_; COUNT] = std::array::from_fn(|i| event(0, i as u32 + 1, values[i]));
+    plugin.flush(&changes);
+    assert_eq!(plugin.values(), values);
+}
+
+const CHANGED: [f64; COUNT] = [
+    9.5, 1.25, 3.0, 8.5, -3.0, 0.0, 1.0, 7.0, 2.0, 6.5, 1.5, 12.0, // the amp
+    2.0,  // Crunch
+    1.0, 60.0, 5.0, 6.0, 1.0, 7.0, 4.0, // delay and reverb
+];
+
+#[test]
+fn state_round_trips_clamps_and_refuses_bad_input() {
+    let original = Plugin::new();
+    let values = CHANGED;
+    set_all(&original, values);
+    let mut bytes = save_state(&original);
+    assert_eq!(&bytes[..8], b"LFAP\x03\0\0\0");
+    assert_eq!(bytes.len(), 8 + COUNT * 8);
 
     let mut recalled = Plugin::new();
     assert!(load_state(&recalled, &bytes));
@@ -625,9 +734,9 @@ fn state_round_trips_clamps_and_refuses_bad_input() {
     let mut bad_magic = bytes.clone();
     bad_magic[0] ^= 1;
     let mut bad_version = bytes.clone();
-    bad_version[4] ^= 2;
+    bad_version[4] = 4;
     let mut nonfinite = bytes.clone();
-    nonfinite[48..56].copy_from_slice(&f64::NAN.to_le_bytes());
+    nonfinite[96..104].copy_from_slice(&f64::NAN.to_le_bytes());
     for corrupt in [
         &bad_magic[..],
         &bad_version,
@@ -641,12 +750,80 @@ fn state_round_trips_clamps_and_refuses_bad_input() {
     recalled.start(RATE);
     let [l, r] = sine(RATE, 1024);
     let before = render(&recalled, [&l, &r], &[]);
-    let out_of_range: [f64; 6] = [20.0, -1.0, 50.0, -2.0, -30.0, 2.0];
+    let out_of_range: [f64; COUNT] = [
+        20.0, -1.0, 50.0, -2.0, -30.0, 2.0, 0.6, 11.0, -1.0, 99.0, -3.0, 40.0, 9.0, 0.6, 5000.0,
+        11.0, -1.0, 0.4, 20.0, -5.0,
+    ];
     for (dst, value) in bytes[8..].chunks_exact_mut(8).zip(out_of_range) {
         dst.copy_from_slice(&value.to_le_bytes());
     }
     assert!(load_state(&recalled, &bytes));
-    assert_eq!(recalled.values(), [10.0, 0.0, 10.0, 0.0, -24.0, 1.0]);
+    assert_eq!(
+        recalled.values(),
+        [
+            10.0, 0.0, 10.0, 0.0, -24.0, 1.0, 1.0, 10.0, 0.0, 10.0, 0.0, 24.0, 3.0, 1.0, 1200.0,
+            10.0, 0.0, 0.0, 10.0, 0.0
+        ]
+    );
     recalled.reset();
     assert_ne!(render(&recalled, [&l, &r], &[]), before);
+}
+
+/// A sound saved before the voices and the ambience plays as it did: the Classic amp, dry.
+#[test]
+fn version_1_and_2_states_load_as_the_classic_amp_without_delay_or_reverb() {
+    for (version, stored) in [(1, 6), (2, 12)] {
+        let mut bytes = b"LFAP\0\0\0\0".to_vec();
+        bytes[4] = version;
+        for value in &CHANGED[..stored] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        let plugin = Plugin::new();
+        set_all(&plugin, CHANGED);
+        assert!(load_state(&plugin, &bytes));
+        let mut want = DEFAULTS;
+        want[..stored].copy_from_slice(&CHANGED[..stored]);
+        want[VOICE] = 0.0;
+        assert_eq!(plugin.values(), want, "version {version}");
+        assert!(!load_state(&plugin, &bytes[..bytes.len() - 1]));
+    }
+}
+
+#[test]
+fn the_pedal_gate_input_voice_and_ambience_parameters_reach_the_amp() {
+    let plugin = Plugin::running(RATE);
+    // Long enough for the reverb's first reflections.
+    let [l, r] = sine(RATE, MAX_BLOCK);
+    let changes: [_; 14] = std::array::from_fn(|i| event(0, i as u32 + 7, CHANGED[i + 6]));
+    let got = render(&plugin, [&l, &r], &changes);
+    assert_ne!(got[0], got[1], "the ambience is stereo");
+
+    let mut amp = fresh_amp(RATE);
+    amp.set_params(&AmpParams {
+        drive_on: true,
+        drive: 7.0,
+        tone: 2.0,
+        od_level: 6.5,
+        gate: 1.5,
+        input_db: 12.0,
+        voice: AmpVoice::Crunch,
+        ambience: AmbienceParams {
+            delay_on: true,
+            delay_ms: 60.0,
+            delay_feedback: 5.0,
+            delay_mix: 6.0,
+            reverb_on: true,
+            reverb_size: 7.0,
+            reverb_mix: 4.0,
+        },
+        ..AmpParams::default()
+    });
+    let (mut want_l, mut want_r) = (vec![0.0; l.len()], vec![0.0; l.len()]);
+    amp.process([&l, &r], [&mut want_l, &mut want_r]);
+    assert_eq!(got, [want_l, want_r]);
+    plugin.reset();
+    assert_ne!(
+        render(&plugin, [&l, &r], &[]),
+        render(&Plugin::running(RATE), [&l, &r], &[])
+    );
 }

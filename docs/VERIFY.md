@@ -484,7 +484,15 @@ XVFB=/usr/bin/Xvfb node verify/linux-app/plugin-probe.mjs src-tauri/target/debug
 BleepLoop Amp, the built-in guitar amp as a CLAP effect (`src-tauri/crates/lf-amp-clap` over
 `lf-engine`'s `dsp::amp`): `sh scripts/build-amp-clap.sh <dir>` writes `<dir>/BleepLoop Amp.clap`
 (copy it to `~/.clap` for the app to scan it). Its own tests run in-process
-(`cargo test -p lf-amp-clap`); the real-host test scans, loads, drives and recalls it through a Linux slot:
+(`cargo test -p lf-amp-clap`, which holds the window's picture to `assets/composed-*.png`;
+`LF_AMP_RENDER_DIR=<dir>` writes the renders). The window on a private Xvfb of the test's own
+(`LF_AMP_GUI_SHOT=<file.png>` saves it):
+
+```sh
+cargo test -p lf-amp-clap --test gui -- --ignored
+```
+
+The real-host test scans, loads, drives and recalls it through a Linux slot:
 
 ```sh
 LF_AMP_CLAP="<dir>/BleepLoop Amp.clap" cargo test --lib --no-default-features linux_audio::plugins::tests::amp_clap_round_trip -- --ignored --nocapture --test-threads=1

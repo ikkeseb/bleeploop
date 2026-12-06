@@ -35,14 +35,20 @@
 //!   modulation, the bass and the drum kit ([`synth`]); the per-track FX chain with its filter, pitch shift,
 //!   stutter and feedback delay, and the shared reverb bus ([`fx`]); the reverb IR ([`reverb_ir`]); the
 //!   master limiter ([`compressor`]).
-//! - The guitar amp ([`amp`]) models a preamp, tone stack, power stage and switchable 4×12 cabinet.
+//! - The guitar amp ([`amp`]) models a preamp, tone stack, power stage and switchable 4×12 cabinet,
+//!   behind an input trim, a noise gate and an overdrive pedal (`drive.rs`).
+//!   Its Clean, Crunch and Lead voices run neural captures (`amp_voice.rs`, through `nam-rs`) from
+//!   local files that are not part of the repository; a build without them plays Classic for those;
+//!   [`ambience`] is the delay and reverb that follow it.
 //! - The input OTT ([`ott`]): a three-band upward and downward compressor on a fitted model of Xfer's
 //!   OTT, one instance on each plugin slot's output and one on the built-in instruments' sum (its
 //!   properties: `tests/ott.rs`; the model held against an independent port: `examples/ott_compare.rs`).
 //!
 //! The crate briefing (`lib.rs`) lists what is not built yet.
 
+pub mod ambience;
 pub mod amp;
+mod amp_voice;
 pub mod biquad;
 pub mod buffer_source;
 pub mod ceiling;
@@ -50,6 +56,7 @@ pub mod compressor;
 pub mod convolver;
 pub mod crossfade;
 pub mod delay;
+mod drive;
 pub mod envelope;
 pub mod fdlibm;
 pub mod filter;

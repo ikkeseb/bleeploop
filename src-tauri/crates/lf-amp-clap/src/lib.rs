@@ -1,4 +1,9 @@
-//! CLAP effect wrapper for the engine's guitar amp and cabinet.
+//! CLAP effect wrapper for the engine's guitar amp and cabinet, with its pedal, gate and input trim.
+//! The parameter table is `params`; the editor (Linux) is `gui`.
+
+#[cfg(target_os = "linux")]
+mod gui;
+mod params;
 
 use std::cell::UnsafeCell;
 use std::ffi::{c_char, c_void, CStr};
@@ -19,7 +24,7 @@ use clap_sys::ext::audio_ports::{
 use clap_sys::ext::latency::{clap_plugin_latency, CLAP_EXT_LATENCY};
 use clap_sys::ext::params::{
     clap_host_params, clap_param_info, clap_plugin_params, CLAP_EXT_PARAMS,
-    CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_STEPPED, CLAP_PARAM_RESCAN_VALUES,
+    CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_ENUM, CLAP_PARAM_IS_STEPPED, CLAP_PARAM_RESCAN_VALUES,
 };
 use clap_sys::ext::state::{clap_plugin_state, CLAP_EXT_STATE};
 use clap_sys::factory::plugin_factory::{clap_plugin_factory, CLAP_PLUGIN_FACTORY_ID};
@@ -34,7 +39,10 @@ use clap_sys::process::{
 };
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::{clap_version_is_compatible, CLAP_VERSION};
-use lf_engine::dsp::amp::{Amp, AmpParams};
+use lf_engine::dsp::ambience::AmbienceParams;
+use lf_engine::dsp::amp::{Amp, AmpParams, AmpVoice};
+
+use params::*;
 
 const PLUGIN_ID: &CStr = c"dev.bleeploop.amp";
 const MAX_FRAMES: u32 = 1 << 20;
@@ -62,83 +70,6 @@ static DESCRIPTOR: clap_plugin_descriptor = clap_plugin_descriptor {
     features: FEATURES.0.as_ptr(),
 };
 
-#[derive(Clone, Copy)]
-enum Unit {
-    Knob,
-    Decibels,
-    Switch,
-}
-
-struct Param {
-    name: &'static CStr,
-    min: f64,
-    max: f64,
-    default: f64,
-    unit: Unit,
-}
-
-// The table order defines the public IDs (index + 1) and the v1 state layout.
-const PARAMS: [Param; 6] = [
-    Param::knob(c"Gain"),
-    Param::knob(c"Bass"),
-    Param::knob(c"Mid"),
-    Param::knob(c"Treble"),
-    Param {
-        name: c"Level",
-        min: -24.0,
-        max: 12.0,
-        default: 0.0,
-        unit: Unit::Decibels,
-    },
-    Param {
-        name: c"Cab",
-        min: 0.0,
-        max: 1.0,
-        default: 1.0,
-        unit: Unit::Switch,
-    },
-];
-const PARAM_COUNT: usize = PARAMS.len();
-
-impl Param {
-    const fn knob(name: &'static CStr) -> Self {
-        Self {
-            name,
-            min: 0.0,
-            max: 10.0,
-            default: 5.0,
-            unit: Unit::Knob,
-        }
-    }
-
-    fn normalize(&self, value: f64) -> Option<f64> {
-        if !value.is_finite() {
-            return None;
-        }
-        let value = value.clamp(self.min, self.max);
-        Some(match self.unit {
-            Unit::Switch => value.round(),
-            _ => value,
-        })
-    }
-
-    fn parse(&self, text: &str) -> Option<f64> {
-        let text = text.trim();
-        let value = match self.unit {
-            Unit::Switch if text.eq_ignore_ascii_case("on") => 1.0,
-            Unit::Switch if text.eq_ignore_ascii_case("off") => 0.0,
-            Unit::Decibels => text
-                .strip_suffix("dB")
-                .unwrap_or(text)
-                .trim_end()
-                .parse()
-                .ok()?,
-            _ => text.parse().ok()?,
-        };
-        self.normalize(value)
-    }
-}
-
 fn param_index(id: clap_id) -> Option<usize> {
     let index = id.checked_sub(1)? as usize;
     (index < PARAM_COUNT).then_some(index)
@@ -152,6 +83,11 @@ struct Instance {
     // CLAP serializes process/reset with activation and deactivation for this instance.
     // Main-thread parameter and state calls only share the atomics with the audio thread.
     audio: UnsafeCell<Option<Audio>>,
+    #[cfg(target_os = "linux")]
+    link: gui::link::Link,
+    /// Main thread only.
+    #[cfg(target_os = "linux")]
+    editor: gui::Slot,
 }
 
 impl Instance {
@@ -169,27 +105,77 @@ impl Instance {
         self.values[index].store(value.to_bits(), Relaxed);
     }
 
-    unsafe fn rescan_values(&self) {
-        let Some(get_extension) = (unsafe { (*self.host).get_extension }) else {
-            return;
+    /// A value from the host. One for a knob the player is holding is dropped, so it cannot jump
+    /// back under their hand.
+    fn host_set(&self, index: usize, value: f64) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.link.is_held(index) {
+            return false;
+        }
+        self.set(index, value);
+        true
+    }
+
+    /// Send the editor's queued edits to `out`.
+    ///
+    /// # Safety
+    /// Only from `process` or `params.flush`, with that call's list.
+    unsafe fn send_edits(&self, out: *const clap_output_events) {
+        #[cfg(target_os = "linux")]
+        unsafe {
+            self.link.drain(out, |index| {
+                f64::from_bits(self.values[index].load(Relaxed))
+            })
         };
-        let extension = unsafe { get_extension(self.host, CLAP_EXT_PARAMS.as_ptr()) };
-        if let Some(rescan) = unsafe { extension.cast::<clap_host_params>().as_ref() }
-            .and_then(|params| params.rescan)
-        {
+        #[cfg(not(target_os = "linux"))]
+        let _ = out;
+    }
+
+    /// The host's table for extension `id`, copied. `T` must be the type CLAP gives that id.
+    unsafe fn host_extension<T: Copy>(&self, id: &CStr) -> Option<T> {
+        let get_extension = unsafe { (*self.host).get_extension }?;
+        let extension = unsafe { get_extension(self.host, id.as_ptr()) };
+        unsafe { extension.cast::<T>().as_ref() }.copied()
+    }
+
+    unsafe fn rescan_values(&self) {
+        let params: Option<clap_host_params> = unsafe { self.host_extension(CLAP_EXT_PARAMS) };
+        if let Some(rescan) = params.and_then(|params| params.rescan) {
             unsafe { rescan(self.host, CLAP_PARAM_RESCAN_VALUES) };
         }
     }
 }
 
-fn amp_params([gain, bass, mid, treble, level_db, cab]: [f64; PARAM_COUNT]) -> AmpParams {
+fn amp_params(values: [f64; PARAM_COUNT]) -> AmpParams {
+    let knob = |index: usize| values[index] as f32;
     AmpParams {
-        gain: gain as f32,
-        bass: bass as f32,
-        mid: mid as f32,
-        treble: treble as f32,
-        level_db: level_db as f32,
-        cab: cab == 1.0,
+        gain: knob(GAIN),
+        bass: knob(BASS),
+        mid: knob(MID),
+        treble: knob(TREBLE),
+        level_db: knob(LEVEL),
+        cab: values[CAB] == 1.0,
+        drive_on: values[OD] == 1.0,
+        drive: knob(OD_DRIVE),
+        tone: knob(OD_TONE),
+        od_level: knob(OD_LEVEL),
+        gate: knob(GATE),
+        input_db: knob(INPUT),
+        voice: match values[VOICE] as usize {
+            0 => AmpVoice::Classic,
+            1 => AmpVoice::Clean,
+            2 => AmpVoice::Crunch,
+            _ => AmpVoice::Lead,
+        },
+        ambience: AmbienceParams {
+            delay_on: values[DELAY] == 1.0,
+            delay_ms: knob(DELAY_TIME),
+            delay_feedback: knob(DELAY_FEEDBACK),
+            delay_mix: knob(DELAY_MIX),
+            reverb_on: values[REVERB] == 1.0,
+            reverb_size: knob(REVERB_SIZE),
+            reverb_mix: knob(REVERB_MIX),
+        },
     }
 }
 
@@ -298,6 +284,10 @@ impl Audio {
             _ => return None,
         };
         let mono = left == right;
+        // SAFETY: this is the process call, and the list is its own.
+        unsafe { instance.send_edits(block.out_events) };
+        #[cfg(target_os = "linux")]
+        instance.link.publish_peak(0, input);
         let left = unsafe { output_slice(left, frames) };
         let right = if mono {
             &mut self.mono_output[..frames]
@@ -324,12 +314,15 @@ impl Audio {
                     render(&mut self.amp, start, at);
                     start = at;
                 }
-                instance.set(index, plain);
-                values[index] = plain;
-                self.amp.set_params(&amp_params(values));
+                if instance.host_set(index, plain) {
+                    values[index] = plain;
+                    self.amp.set_params(&amp_params(values));
+                }
             });
         }
         render(&mut self.amp, start, frames);
+        #[cfg(target_os = "linux")]
+        instance.link.publish_peak(1, [left, right]);
 
         // CLAP's constant-mask hint applies to the output this call produced.
         unsafe { (*block.audio_outputs).constant_mask = 0 };
@@ -365,6 +358,9 @@ unsafe extern "C" fn destroy(plugin: *const clap_plugin) {
     ffi_or((), || {
         if let Some(plugin) = unsafe { plugin.as_ref() } {
             if !plugin.plugin_data.is_null() {
+                // A host that skipped `gui.destroy` still gets its registrations back.
+                #[cfg(target_os = "linux")]
+                gui::close(unsafe { &*plugin.plugin_data.cast::<Instance>() });
                 unsafe { drop(Box::from_raw(plugin.plugin_data.cast::<Instance>())) };
             }
         }
@@ -512,10 +508,12 @@ unsafe extern "C" fn params_info(
         if info.is_null() {
             return false;
         }
-        let mut flags = CLAP_PARAM_IS_AUTOMATABLE;
-        if matches!(param.unit, Unit::Switch) {
-            flags |= CLAP_PARAM_IS_STEPPED;
-        }
+        let flags = CLAP_PARAM_IS_AUTOMATABLE
+            | match param.kind {
+                Kind::Switch => CLAP_PARAM_IS_STEPPED,
+                Kind::Choice(_) => CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_ENUM,
+                _ => 0,
+            };
         unsafe {
             info.write(clap_param_info {
                 id: index + 1,
@@ -560,11 +558,7 @@ unsafe extern "C" fn params_to_text(
         let Some(value) = PARAMS[index].normalize(value) else {
             return false;
         };
-        let text = match PARAMS[index].unit {
-            Unit::Knob => format!("{value:.1}"),
-            Unit::Decibels => format!("{value:.1} dB"),
-            Unit::Switch => if value == 1.0 { "On" } else { "Off" }.into(),
-        };
+        let text = PARAMS[index].text(value);
         if out.is_null() || text.len() >= size as usize {
             return false;
         }
@@ -603,11 +597,16 @@ unsafe extern "C" fn params_from_text(
 unsafe extern "C" fn params_flush(
     plugin: *const clap_plugin,
     events: *const clap_input_events,
-    _: *const clap_output_events,
+    out: *const clap_output_events,
 ) {
     ffi_or((), || {
         if let Some(instance) = unsafe { Instance::get(plugin) } {
-            unsafe { param_events(events, |_, index, value| instance.set(index, value)) };
+            unsafe {
+                instance.send_edits(out);
+                param_events(events, |_, index, value| {
+                    instance.host_set(index, value);
+                });
+            }
         }
     });
 }
@@ -621,9 +620,16 @@ static PARAM_API: clap_plugin_params = clap_plugin_params {
     flush: Some(params_flush),
 };
 
-// Magic, little-endian u32 version, then six little-endian f64 values in ID order.
-const STATE_HEADER: &[u8; 8] = b"LFAP\x01\x00\x00\x00";
-const STATE_SIZE: usize = STATE_HEADER.len() + PARAM_COUNT * size_of::<f64>();
+// Magic, little-endian u32 version, then little-endian f64 values in ID order: all of them in
+// version 3, the first twelve in version 2, the first six in version 1.
+const STATE_MAGIC: [u8; 4] = *b"LFAP";
+const STATE_VERSION: u32 = 3;
+const _: () = assert!(
+    PARAM_COUNT == 20,
+    "a new parameter needs a new state version"
+);
+const STATE_HEADER_SIZE: usize = 8;
+const STATE_SIZE: usize = STATE_HEADER_SIZE + PARAM_COUNT * size_of::<f64>();
 
 unsafe extern "C" fn state_save(plugin: *const clap_plugin, stream: *const clap_ostream) -> bool {
     ffi_or(false, || {
@@ -636,8 +642,9 @@ unsafe extern "C" fn state_save(plugin: *const clap_plugin, stream: *const clap_
             return false;
         };
         let mut bytes = [0; STATE_SIZE];
-        bytes[..STATE_HEADER.len()].copy_from_slice(STATE_HEADER);
-        for (dest, value) in bytes[STATE_HEADER.len()..]
+        bytes[..4].copy_from_slice(&STATE_MAGIC);
+        bytes[4..STATE_HEADER_SIZE].copy_from_slice(&STATE_VERSION.to_le_bytes());
+        for (dest, value) in bytes[STATE_HEADER_SIZE..]
             .chunks_exact_mut(8)
             .zip(instance.values())
         {
@@ -665,8 +672,8 @@ unsafe extern "C" fn state_load(plugin: *const clap_plugin, stream: *const clap_
         let Some(read) = stream.read else {
             return false;
         };
-        let mut header = [0; STATE_HEADER.len()];
-        let mut values = [0.0; PARAM_COUNT];
+        let mut header = [0; STATE_HEADER_SIZE];
+        let mut values = PARAMS.map(|param| param.default);
         let read_full = |mut bytes: &mut [u8]| {
             while !bytes.is_empty() {
                 let n = unsafe { read(stream, bytes.as_mut_ptr().cast(), bytes.len() as u64) };
@@ -677,10 +684,20 @@ unsafe extern "C" fn state_load(plugin: *const clap_plugin, stream: *const clap_
             }
             true
         };
-        if !read_full(&mut header) || &header != STATE_HEADER {
+        if !read_full(&mut header) || header[..4] != STATE_MAGIC {
             return false;
         }
-        for (value, param) in values.iter_mut().zip(&PARAMS) {
+        let stored = match u32::from_le_bytes([header[4], header[5], header[6], header[7]]) {
+            1 => 6,
+            2 => 12,
+            3 => 20,
+            _ => return false,
+        };
+        // A sound saved before the voices plays the amp it was made on.
+        if stored <= VOICE {
+            values[VOICE] = 0.0;
+        }
+        for (value, param) in values.iter_mut().zip(&PARAMS).take(stored) {
             let mut bytes = [0; 8];
             if !read_full(&mut bytes) {
                 return false;
@@ -726,6 +743,9 @@ unsafe extern "C" fn get_extension(_: *const clap_plugin, id: *const c_char) -> 
         } else if id == CLAP_EXT_LATENCY {
             ptr::from_ref(&LATENCY).cast()
         } else {
+            #[cfg(target_os = "linux")]
+            return gui::extension(id);
+            #[cfg(not(target_os = "linux"))]
             ptr::null()
         }
     })
@@ -778,6 +798,10 @@ unsafe extern "C" fn factory_create(
             values: PARAMS.map(|param| AtomicU64::new(param.default.to_bits())),
             latency: AtomicU32::new(0),
             audio: UnsafeCell::new(None),
+            #[cfg(target_os = "linux")]
+            link: gui::link::Link::new(),
+            #[cfg(target_os = "linux")]
+            editor: gui::Slot::default(),
         }));
         unsafe {
             (*instance).plugin.plugin_data = instance.cast();
@@ -807,6 +831,9 @@ unsafe extern "C" fn entry_factory(id: *const c_char) -> *const c_void {
         }
     })
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod edit_tests;
 
 #[no_mangle]
 pub static clap_entry: clap_plugin_entry = clap_plugin_entry {

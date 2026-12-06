@@ -2,8 +2,10 @@
 mod common;
 
 use assert_no_alloc::assert_no_alloc;
-use lf_engine::dsp::amp::{Amp, AmpParams};
+use lf_engine::dsp::ambience::AmbienceParams;
+use lf_engine::dsp::amp::{Amp, AmpParams, AmpVoice, CAPTURES};
 use rustfft::{num_complex::Complex, FftPlanner};
+use sha2::{Digest, Sha256};
 use std::f64::consts::TAU;
 
 const RATE: usize = 48000;
@@ -85,6 +87,18 @@ fn arbitrary_blocks_are_finite_and_allocation_free() {
                     treble: f32::INFINITY,
                     level_db: 100.0,
                     cab: kind % 2 == 0,
+                    drive_on: kind != 3,
+                    drive: if kind == 4 { f32::NAN } else { 100.0 },
+                    tone: if kind % 2 == 0 { 100.0 } else { -100.0 },
+                    od_level: 100.0,
+                    gate: if kind == 2 { 100.0 } else { f32::NAN },
+                    input_db: if kind == 4 { f32::NAN } else { 100.0 },
+                    ambience: AmbienceParams {
+                        delay_on: kind % 2 == 1,
+                        reverb_on: kind % 2 == 1,
+                        ..Default::default()
+                    },
+                    ..Default::default()
                 };
                 let before = common::violation_count();
                 assert_no_alloc(|| {
@@ -92,7 +106,6 @@ fn arbitrary_blocks_are_finite_and_allocation_free() {
                     amp.process([&input, &input], [&mut left, &mut right]);
                 });
                 assert_eq!(before, common::violation_count());
-                assert_eq!(left, right);
                 for &x in &left {
                     assert!(x.is_finite() && x.abs() < 8.0);
                     peak = peak.max(x.abs());
@@ -101,6 +114,54 @@ fn arbitrary_blocks_are_finite_and_allocation_free() {
         }
     }
     println!("stress peak {peak:.3}");
+}
+
+#[test]
+fn delay_and_reverb_ring_on_in_stereo_and_off_leave_the_amp_mono() {
+    let mut input = vec![0.0f32; RATE * 2];
+    for (i, x) in input[..RATE / 2].iter_mut().enumerate() {
+        *x = 0.3 * sine(i, 220.0);
+    }
+    // Clean only where the build holds the captures; without them it is Classic again.
+    for voice in [AmpVoice::Classic, AmpVoice::Clean].into_iter().take(1 + usize::from(CAPTURES)) {
+        let p = AmpParams {
+            voice,
+            ..Default::default()
+        };
+        let dry = render(&mut amp(p), &input);
+        let mut wet = amp(AmpParams {
+            ambience: AmbienceParams {
+                delay_on: true,
+                reverb_on: true,
+                ..Default::default()
+            },
+            ..p
+        });
+        let mut left = vec![0.0; input.len()];
+        let mut right = left.clone();
+        wet.process([&input, &input], [&mut left, &mut right]);
+        // Half a second after the note stops, the dry amp is silent and the tail still sounds.
+        let tail = RATE..RATE + RATE / 2;
+        assert!(rms(&dry[tail.clone()]) < 1e-4, "{voice:?}");
+        assert!(rms(&left[tail.clone()]) > 1e-3, "{voice:?}");
+        assert_ne!(left[tail.clone()], right[tail]);
+    }
+}
+
+#[test]
+fn without_the_captures_every_voice_plays_classic() {
+    if CAPTURES {
+        return;
+    }
+    let input: Vec<f32> = (0..RATE / 2).map(|i| 0.3 * sine(i, 220.0)).collect();
+    let classic = render(&mut amp(AmpParams::default()), &input);
+    for voice in [AmpVoice::Clean, AmpVoice::Crunch, AmpVoice::Lead] {
+        let p = AmpParams {
+            voice,
+            ..Default::default()
+        };
+        assert_eq!(render(&mut amp(p), &input), classic, "{voice:?}");
+    }
 }
 
 #[test]
@@ -115,6 +176,11 @@ fn reset_mono_mean_and_uneven_blocks() {
         treble: 1.5,
         level_db: -3.0,
         cab: false,
+        drive_on: true,
+        drive: 7.0,
+        gate: 3.0,
+        input_db: 6.0,
+        ..Default::default()
     };
     a.set_params(&p);
     b.set_params(&p);
@@ -157,8 +223,17 @@ fn impulse_peak_matches_reported_latency() {
 
 #[test]
 fn decay_to_silence_has_no_subnormal_samples() {
-    for cab in [false, true] {
-        let mut a = amp(panel(10.0, cab));
+    for (cab, drive_on, gate) in [
+        (false, false, 0.0),
+        (true, false, 0.0),
+        (true, true, 0.0),
+        (true, true, 5.0),
+    ] {
+        let mut a = amp(AmpParams {
+            drive_on,
+            gate,
+            ..panel(10.0, cab)
+        });
         let pick: Vec<_> = (0..RATE / 10).map(|i| 0.5 * sine(i, 110.0)).collect();
         render(&mut a, &pick);
         let tail = render(&mut a, &vec![0.0; RATE * 3]);
@@ -370,4 +445,485 @@ fn cab_reversal_follows_the_waveform() {
         assert!(extra < (dry[i] - wet[i]).abs() / 240.0 + 0.00015);
     }
     println!("cab toggle max excess step {excess:.6}");
+}
+
+// The bit-identity pin. The input uses no libm, so only the amp's own maths is in the render.
+fn pinned_input(n: usize) -> Vec<f32> {
+    let mut seed = 9127u32;
+    (0..n)
+        .map(|i| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let noise = (seed as i32) as f32 / 2147483648.0;
+            // Picked notes: a decaying triangle plus a little noise, then a rest with a faint floor.
+            let at = i % 6000;
+            let triangle = ((i % 437) as f32 / 437.0 - 0.5).abs() * 4.0 - 1.0;
+            let envelope = if at < 4500 {
+                1.0 - at as f32 / 4500.0
+            } else {
+                0.0
+            };
+            0.4 * envelope * envelope * (triangle + 0.1 * noise) + 0.0002 * noise
+        })
+        .collect()
+}
+
+/// The amp as it was before the input trim, gate and pedal: panel recalls mid-stream, uneven blocks.
+fn pinned_render() -> Vec<f32> {
+    let panels = [
+        AmpParams::default(),
+        panel(0.0, false),
+        AmpParams {
+            gain: 10.0,
+            bass: 8.0,
+            mid: 3.0,
+            treble: 7.5,
+            level_db: -4.0,
+            ..Default::default()
+        },
+        AmpParams {
+            gain: 2.5,
+            level_db: 6.0,
+            ..Default::default()
+        },
+    ];
+    let input = pinned_input(24000);
+    let mut all = Vec::new();
+    for rate in [44100, RATE, 96000] {
+        let mut a = Amp::new(rate as u32);
+        let mut at = 0;
+        for (i, size) in [1, 127, 93, 480, 4096, 3, 64]
+            .into_iter()
+            .cycle()
+            .enumerate()
+        {
+            if i % 5 == 0 {
+                a.set_params(&panels[i / 5 % panels.len()]);
+            }
+            let end = (at + size).min(input.len());
+            all.extend(render(&mut a, &input[at..end]));
+            at = end;
+            if at == input.len() {
+                break;
+            }
+        }
+    }
+    all
+}
+
+// Captured from the amp before it had an input trim, a gate and a pedal. The hash is Linux x86-64's
+// (debug and release agree); another libm may differ in a last bit, so every OS also holds the
+// sparse samples.
+const PIN: &str = "773ebd80216cb54b5639e6cd4bf1e41a50a35dd8250977eb84b10a60ab4697d3";
+const PIN_SAMPLES: [(usize, f32); 24] = [
+    (137, -1.5467706e-1),
+    (3136, -7.5178795e-2),
+    (6135, 6.7075156e-2),
+    (9134, 1.5894425e-1),
+    (12133, 1.7174625e-1),
+    (15132, 3.5305034e-2),
+    (18131, -1.6230947e-1),
+    (21130, -2.1449293e-1),
+    (24129, -9.855175e-2),
+    (27128, -5.119817e-2),
+    (30127, 7.579725e-2),
+    (33126, 2.0952529e-1),
+    (36125, 5.0206844e-2),
+    (39124, -1.297863e-3),
+    (42123, -1.8334992e-1),
+    (45122, -2.3641154e-1),
+    (48121, -1.5440813e-2),
+    (51120, 6.070584e-2),
+    (54119, 7.462336e-2),
+    (57118, 5.9700314e-2),
+    (60117, -1.0897973e-1),
+    (63116, -7.9107314e-2),
+    (66115, -1.8236405e-1),
+    (69114, -2.3812165e-2),
+];
+
+#[test]
+fn defaults_render_the_amp_without_the_stompboxes_bit_for_bit() {
+    let defaults = AmpParams::default();
+    assert_eq!(
+        (defaults.drive_on, defaults.gate, defaults.input_db),
+        (false, 0.0, 0.0)
+    );
+    assert_eq!(
+        (defaults.drive, defaults.tone, defaults.od_level),
+        (5.0, 5.0, 5.0)
+    );
+    let out = pinned_render();
+    for (i, expected) in PIN_SAMPLES {
+        assert!(
+            (out[i] - expected).abs() < 1e-5,
+            "{i}: {} vs {expected}",
+            out[i]
+        );
+    }
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        let bytes: Vec<_> = out.iter().flat_map(|x| x.to_bits().to_le_bytes()).collect();
+        let hash: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(hash, PIN);
+    }
+    // The knobs of a bypassed pedal are silent too.
+    let input = pinned_input(4000);
+    let turned = AmpParams {
+        drive: 10.0,
+        tone: 0.0,
+        od_level: 10.0,
+        ..Default::default()
+    };
+    assert_eq!(
+        render(&mut amp(turned), &input),
+        render(&mut amp(defaults), &input)
+    );
+}
+
+fn pedal(gain: f32, drive: f32) -> AmpParams {
+    AmpParams {
+        drive_on: true,
+        drive,
+        ..panel(gain, true)
+    }
+}
+
+#[test]
+fn stompboxes_add_no_latency() {
+    for rate in [44100, RATE, 96000] {
+        let p = AmpParams {
+            drive_on: true,
+            drive: 0.0,
+            tone: 10.0,
+            gate: 1.0,
+            input_db: 24.0,
+            ..panel(0.0, false)
+        };
+        let mut a = amp_at(p, rate);
+        assert_eq!(a.latency(), 39);
+        // The gate opens on the impulse itself: -80 dBFS threshold, a -56 dBFS impulse.
+        let mut impulse = [0.0; 128];
+        impulse[0] = 0.0001;
+        let output = render(&mut a, &impulse);
+        let peak = output
+            .iter()
+            .enumerate()
+            .max_by(|(_, x), (_, y)| x.abs().total_cmp(&y.abs()))
+            .unwrap()
+            .0;
+        // The pedal's own filters may lean the peak one frame late; the transport delay is 39.
+        println!("{rate} Hz pedal impulse peak at {peak}");
+        assert!((39..=40).contains(&peak));
+    }
+}
+
+#[test]
+fn pedal_alias_spurs_at_full_drive() {
+    // Into the clean amp with everything on the pedal at 10, and into the driven amp at LEVEL 5.
+    // LEVEL 10 into GAIN 10 is the amp's own aliasing with an input 12 dB hotter.
+    let n = 4800;
+    for (gain, od_level) in [(0.0, 10.0), (10.0, 5.0)] {
+        for hz in [3500, 7000] {
+            let input: Vec<_> = (0..n * 4).map(|i| 0.9 * sine(i, hz as f64)).collect();
+            let p = AmpParams {
+                tone: 10.0,
+                od_level,
+                cab: false,
+                ..pedal(gain, 10.0)
+            };
+            let out = render(&mut amp(p), &input);
+            let bins = spectrum(&out[3 * n..]);
+            let fundamental = hz * n / RATE;
+            assert!(bins[fundamental] > 0.01 * n as f64);
+            let spur = bins
+                .iter()
+                .enumerate()
+                .skip(1)
+                .filter(|(i, _)| i % fundamental != 0)
+                .map(|(_, &a)| a)
+                .fold(0.0, f64::max);
+            let dbc = db(spur / bins[fundamental]);
+            println!("pedal, gain {gain} level {od_level}, {hz} Hz strongest alias {dbc:.2} dBc");
+            assert!(dbc < -50.0);
+        }
+    }
+}
+
+// A low A with a pickup's overtones, at about the DI level the amp's compensation assumes.
+fn di(n: usize) -> Vec<f32> {
+    (0..n)
+        .map(|i| {
+            0.16 * sine(i, 110.0)
+                + 0.075 * sine(i, 220.0)
+                + 0.045 * sine(i, 330.0)
+                + 0.02 * sine(i, 880.0)
+                + 0.012 * sine(i, 1760.0)
+        })
+        .collect()
+}
+
+#[test]
+fn pedal_at_level_five_is_about_unity_or_a_bit_louder() {
+    let input = di(RATE / 2);
+    let level = |p| db(rms(&render(&mut amp(p), &input)[RATE / 4..]));
+    for gain in [0.0, 1.5, 5.0, 8.5] {
+        let off = level(panel(gain, true));
+        let deltas: Vec<_> = [0.0, 2.5, 5.0, 7.5, 10.0]
+            .iter()
+            .map(|&drive| level(pedal(gain, drive)) - off)
+            .collect();
+        println!("gain {gain}: pedal on-off at drive 0..10 {deltas:.2?} dB");
+        assert!(deltas.iter().all(|d| (-1.5..=4.5).contains(d)));
+    }
+}
+
+#[test]
+fn pedal_drive_tone_and_level_do_their_jobs() {
+    let n = 4800;
+    let input: Vec<_> = (0..n * 4).map(|i| 0.15 * sine(i, 800.0)).collect();
+    let bins = |p| spectrum(&render(&mut amp(p), &input)[3 * n..]);
+    let clean = |drive, tone, od_level| AmpParams {
+        tone,
+        od_level,
+        cab: false,
+        ..pedal(0.0, drive)
+    };
+    let third = |b: &[f64]| db(b[240] / b[80]);
+    let boost = third(&bins(clean(0.0, 5.0, 5.0)));
+    let lead = third(&bins(clean(10.0, 5.0, 5.0)));
+    println!("third harmonic: drive 0 {boost:.1} dBc, drive 10 {lead:.1} dBc");
+    assert!(boost < -30.0 && lead > -22.0);
+    let dark = third(&bins(clean(10.0, 0.0, 5.0)));
+    let bright = third(&bins(clean(10.0, 10.0, 5.0)));
+    assert!(bright - dark > 4.0, "tone {dark:.1} to {bright:.1}");
+    // LEVEL is the pedal's volume: silent at 0.
+    assert!(bins(clean(5.0, 5.0, 0.0))[80] < 1e-6);
+    assert!(bins(clean(5.0, 5.0, 10.0))[80] > 1.5 * bins(clean(5.0, 5.0, 5.0))[80]);
+}
+
+#[test]
+fn input_trim_is_a_gain_ahead_of_the_amp() {
+    let input: Vec<_> = (0..RATE / 2).map(|i| 0.001 * sine(i, 500.0)).collect();
+    let level = |input_db| {
+        let p = AmpParams {
+            input_db,
+            ..panel(0.0, false)
+        };
+        db(rms(&render(&mut amp(p), &input)[RATE / 4..]))
+    };
+    for (knob, expected) in [
+        (-12.0, -12.0),
+        (6.0, 6.0),
+        (24.0, 24.0),
+        (-99.0, -12.0),
+        (99.0, 24.0),
+    ] {
+        let delta = level(knob) - level(0.0);
+        assert!(
+            (delta - expected).abs() < 0.3,
+            "trim {knob}: {delta:+.2} dB"
+        );
+    }
+}
+
+fn max_step(x: &[f32]) -> f32 {
+    x.windows(2)
+        .map(|v| (v[1] - v[0]).abs())
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn stompbox_switches_and_knobs_follow_the_waveform() {
+    let n = RATE / 5;
+    let base = pedal(2.0, 5.0);
+    let off = AmpParams {
+        drive_on: false,
+        ..base
+    };
+    let cases = [
+        ("pedal switch", off, base, 0.15),
+        (
+            "pedal switch, high gain",
+            panel(8.5, true),
+            pedal(8.5, 10.0),
+            0.15,
+        ),
+        ("drive", pedal(2.0, 0.0), pedal(2.0, 10.0), 0.15),
+        (
+            "tone",
+            AmpParams { tone: 0.0, ..base },
+            AmpParams { tone: 10.0, ..base },
+            0.15,
+        ),
+        (
+            "level",
+            AmpParams {
+                od_level: 0.0,
+                ..base
+            },
+            AmpParams {
+                od_level: 10.0,
+                ..base
+            },
+            0.15,
+        ),
+        (
+            "input",
+            AmpParams {
+                input_db: -12.0,
+                ..panel(2.0, true)
+            },
+            AmpParams {
+                input_db: 24.0,
+                ..panel(2.0, true)
+            },
+            0.05,
+        ),
+        // Below the knob-10 threshold, so the gate holds it shut until it is switched off.
+        (
+            "gate switch",
+            panel(2.0, true),
+            AmpParams {
+                gate: 10.0,
+                ..panel(2.0, true)
+            },
+            0.02,
+        ),
+    ];
+    for (name, low, high, amplitude) in cases {
+        // An integer number of cycles per section keeps the DI continuous at each recall.
+        let input: Vec<_> = (0..n).map(|i| amplitude * sine(i, 200.0)).collect();
+        let mut a = amp(low);
+        let mut before = render(&mut a, &input);
+        let mut reference = amp(high);
+        render(&mut reference, &input);
+        let settled = render(&mut reference, &input);
+        let natural = max_step(&before).max(max_step(&settled));
+        for target in [high, low, high, low] {
+            a.set_params(&target);
+            let after = render(&mut a, &input);
+            let step = max_step(&after).max((after[0] - before[n - 1]).abs());
+            println!("{name}: step {step:.5}, settled {natural:.5}");
+            assert!(
+                step <= 1.25 * natural,
+                "{name}: step {step:.5} vs {natural:.5}"
+            );
+            before = after;
+        }
+    }
+}
+
+fn hiss(n: usize, peak: f32) -> Vec<f32> {
+    let mut seed = 40503u32;
+    (0..n)
+        .map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            peak * (seed as i32) as f32 / 2147483648.0
+        })
+        .collect()
+}
+
+// Knob 5 opens at -55 dBFS and closes below -61.
+fn gated(gate: f32) -> AmpParams {
+    AmpParams {
+        gate,
+        ..panel(0.0, false)
+    }
+}
+
+#[test]
+fn gate_silences_noise_below_its_threshold() {
+    // -63 dBFS peak: under the close threshold too, so an open gate shuts on it.
+    let noise = hiss(RATE, 0.0007);
+    assert!(rms(&render(&mut amp(gated(0.0)), &noise)) > 1e-4);
+    assert!(render(&mut amp(gated(5.0)), &noise)
+        .iter()
+        .all(|&x| x == 0.0));
+    // Engaged on a running amp, it closes and stays closed.
+    let mut a = amp(gated(0.0));
+    render(&mut a, &noise);
+    a.set_params(&gated(5.0));
+    let tail = render(&mut a, &noise);
+    assert!(rms(&tail[RATE / 2..]) < 1e-9);
+    // The knob moves the threshold: a -50 dBFS tone passes at 4 and not at 8.
+    let tone: Vec<_> = (0..RATE / 2).map(|i| 0.00316 * sine(i, 220.0)).collect();
+    assert!(rms(&render(&mut amp(gated(4.0)), &tone)[RATE / 4..]) > 0.001);
+    assert!(render(&mut amp(gated(8.0)), &tone)
+        .iter()
+        .all(|&x| x == 0.0));
+}
+
+#[test]
+fn gate_keeps_the_pick_attack() {
+    // A note that starts on its crest after silence.
+    let mut input = vec![0.0; RATE / 10];
+    input.extend((0..RATE / 10).map(|i| 0.2 * sine(i + 109, 110.0)));
+    let open = render(&mut amp(gated(0.0)), &input);
+    let shut = render(&mut amp(gated(5.0)), &input);
+    let from = RATE / 10 + 39;
+    for ms in [2, 5, 20] {
+        let window = from..from + RATE * ms / 1000;
+        let delta = db(rms(&shut[window.clone()]) / rms(&open[window]));
+        println!("first {ms} ms of a pick through the gate {delta:+.2} dB");
+        assert!(delta > if ms == 2 { -2.0 } else { -0.5 });
+    }
+}
+
+#[test]
+fn gate_engaged_over_hum_between_its_thresholds_mutes_it() {
+    // Gate 5 opens above -55 dBFS and closes below -61; this sits between the two.
+    let hum: Vec<_> = (0..RATE).map(|i| 0.0012 * sine(i, 100.0)).collect();
+    let mut amp = amp(gated(0.0));
+    render(&mut amp, &hum);
+    amp.set_params(&gated(5.0));
+    let out = render(&mut amp, &hum);
+    assert!(rms(&out[RATE / 2..]) < 1e-6);
+}
+
+#[test]
+fn gate_opened_by_its_knob_fades_in() {
+    // Muted at gate 7 (-45 dBFS), then let through by turning down to 5, mid-waveform.
+    let note: Vec<_> = (0..RATE).map(|i| 0.003 * sine(i, 82.0)).collect();
+    let mut amp = amp(gated(7.0));
+    render(&mut amp, &note);
+    amp.set_params(&gated(5.0));
+    let out = render(&mut amp, &note[..RATE / 100]);
+    let settled = render(&mut amp, &note);
+    let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    // 1 ms after the turn (behind the 39-frame delay) the note is still fading in.
+    let early = peak(&out[39..39 + RATE / 1000]);
+    assert!(early < 0.35 * peak(&settled[RATE / 2..]), "{early}");
+}
+
+#[test]
+fn gate_releases_a_decaying_note_once_without_chatter() {
+    // Two close partials beat by about 5 dB while the note dies into a hiss under the threshold.
+    let n = RATE * 5;
+    let input: Vec<_> = hiss(n, 0.0004)
+        .into_iter()
+        .enumerate()
+        .map(|(i, noise)| {
+            let decay = (-(i as f64) / (0.5 * RATE as f64)).exp() as f32;
+            0.2 * decay * (sine(i, 110.0) + 0.28 * sine(i, 113.0)) + noise
+        })
+        .collect();
+    let open = render(&mut amp(gated(0.0)), &input);
+    let shut = render(&mut amp(gated(5.0)), &input);
+    let window = RATE / 50;
+    let gains: Vec<_> = shut
+        .chunks(window)
+        .zip(open.chunks(window))
+        .map(|(a, b)| rms(a) / rms(b))
+        .collect();
+    let release = gains.iter().position(|&g| g < 0.99).unwrap();
+    let seconds = release as f64 * window as f64 / RATE as f64;
+    println!("gate releases at {seconds:.2} s");
+    // The note crosses -55 dBFS near 2.4 s and -61 dBFS near 2.8 s.
+    assert!((2.2..3.2).contains(&seconds));
+    for pair in gains[release..].windows(2) {
+        assert!(pair[1] <= pair[0] + 0.01, "the gate reopened: {pair:?}");
+    }
+    assert!(*gains.last().unwrap() < 1e-6);
 }
