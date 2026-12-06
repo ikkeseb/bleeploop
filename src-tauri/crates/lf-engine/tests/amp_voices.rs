@@ -333,6 +333,34 @@ fn tab_switches_mid_note_stay_under_both_voices() {
 }
 
 #[test]
+fn gain_drops_mid_note_stay_under_the_louder_setting() {
+    // A preset recall or the CLEAN tab drops GAIN in one step on a held A2 at −12 dBFS. The makeup
+    // glides up as GAIN glides down; the filters' memory from the louder setting must not be
+    // amplified by it: the drop peaks no more than 3 dB over the louder settled setting (it reached
+    // +22 dB in Clean with the makeup after the cabinet; +1.5 dB with it at the power stage).
+    let input = sine(110.0, 0.25, RATE * 3 / 2);
+    let at = RATE / 2 / 64 * 64;
+    let margin = 10f64.powf(3.0 / 20.0);
+    let mut failed = vec![];
+    for v in OWN {
+        for to in [0.0, 5.0] {
+            let p = |gain| AmpParams { gain, cab: true, ..voice(v) };
+            let settled = |gain| peak(&render(&mut amp(p(gain)), &input)[RATE..]);
+            let louder = settled(10.0).max(settled(to));
+            let mut a = amp(p(10.0));
+            render(&mut a, &input[..at]);
+            a.set_params(&p(to));
+            let top = peak(&render(&mut a, &input[at..])[..RATE / 4]);
+            println!("{v:?} GAIN 10 -> {to}: peak {top:.3}, louder settled {louder:.3} ({:+.1} dB)", db(top / louder));
+            if top > margin * louder {
+                failed.push(format!("{v:?} GAIN 10 -> {to}"));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:?}");
+}
+
+#[test]
 fn silence_settles_below_minus_70_dbfs() {
     let pluck = guitar();
     for v in OWN {

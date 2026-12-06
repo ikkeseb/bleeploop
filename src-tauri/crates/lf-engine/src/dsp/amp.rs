@@ -18,15 +18,17 @@
 //! chain and differ only by a profile of constants (`PROFILES`), measured on real DI guitar. Trim,
 //! gate and pedal as above; then, all at 8× from the raw signal (the pedal's output crossfaded in
 //! ahead of it): the 12 Hz coupling and a voice's 2nd-order high-pass, so bass reaches the clippers
-//! tamed, and a mid bell; three biased soft stages, antiderivative-antialiased as the pedal is, each
-//! with its own drive range over GAIN, a coupling high-pass and a low-pass between them; a bell that
-//! puts the bass back after the clipping and one that voices the upper mids; Classic's tone stack and
-//! power stage. Their cabinet is tighter below 95 Hz than Classic's, peaks near 3.5 kHz and falls
-//! steeper above 5 kHz (−9 dB at 6 kHz, −32 dB at 10 kHz re 1 kHz). A per-voice makeup over GAIN holds
-//! the voices level with each other and with Classic at default knobs. Latency is 39 frames in every
-//! voice, pedal on or off. One voice runs at a time: a switch dips the output to silence over 10 ms
-//! with the outgoing voice at its own knobs, starts the next voice from silence at its knobs and
-//! fades it in over 15 ms.
+//! tamed, and a mid bell; three biased soft stages, antiderivative-antialiased as the pedal is,
+//! each with its own drive range over GAIN, a coupling high-pass and a low-pass between them; after
+//! the clipping a bell that voices the lows and one that voices the top; Classic's tone stack and
+//! power stage (Clean's driven in step with its makeup, so it rounds the pick transients at one
+//! output level). Their cabinet is tighter below 95 Hz than Classic's, lifts 2 to 3.5 kHz by 2 to 3
+//! dB and falls above 4 kHz (−11 dB at 6 kHz, −33 dB at 10 kHz re 1 kHz). A per-voice makeup over
+//! GAIN, at the power stage's output, holds the voices level with each other and with Classic at
+//! default knobs. Latency is 39
+//! frames in every voice, pedal on or off. One voice runs at a time: a switch dips the output to
+//! silence over 10 ms with the outgoing voice at its own knobs, starts the next voice from silence
+//! at its knobs and fades it in over 15 ms.
 //!
 //! Last, every voice's output feeds the delay and reverb ([`super::ambience`]), which make it stereo.
 //! With both off the two outputs are the mono amp, bit for bit.
@@ -48,7 +50,8 @@ pub enum AmpVoice {
     /// The first hand-built amp: a warm clean that GAIN takes to a thick overdrive.
     #[default]
     Classic,
-    /// A glassy, open clean with headroom for hard strums, breaking up gently past GAIN 7.
+    /// A glassy clean, scooped in the mids and bright on top, with headroom for hard strums, breaking
+    /// up gently past GAIN 7.
     Clean,
     /// A mid-forward crunch that cleans up when played softly.
     Crunch,
@@ -331,7 +334,8 @@ impl Voicing {
 // The own-built voices share one chain and differ by these constants. Filters are (Hz, Q) and a
 // bell adds its band times an amount.
 struct Profile {
-    // The 2nd-order high-pass ahead of the first stage (0 Hz: none), so the bass does not mush.
+    // The 2nd-order high-pass ahead of the first stage (0 Hz: none), so the bass does not mush, then
+    // the mid bell: a hump into the clipping, or a scoop when negative.
     tight: (f64, f64),
     hump: (f64, f64, f64),
     // Each stage's drive in dB at GAIN 0 and 10, and its bias.
@@ -340,9 +344,13 @@ struct Profile {
     // The coupling high-pass and the low-pass after each of the first two stages.
     couple_hz: f64,
     stage_lp: [f64; 2],
-    // After the clipping: the bass put back, then the upper mids voiced.
+    // After the clipping: a bell on the lows (the bass put back, or the low mids thinned), then one
+    // on the top (the upper mids or the air lifted, or the fizz cut).
     restore: (f64, f64, f64),
     presence: (f64, f64, f64),
+    // The power stage's drive re the output (times the makeup), so it rounds the pick transients at
+    // one output level at every GAIN; 0: Classic's fixed drive.
+    power: f64,
     // The output makeup in dB at GAIN 0, 2.5, 5, 7.5 and 10, matched on real DI guitar.
     makeup_db: [f64; 5],
 }
@@ -350,15 +358,16 @@ struct Profile {
 // Clean, Crunch and Lead, in `AmpVoice` order.
 const PROFILES: [Profile; 3] = [
     Profile {
-        tight: (0.0, 0.7),
-        hump: (600.0, 0.7, 0.0),
+        tight: (90.0, 0.7),
+        hump: (520.0, 0.6, -0.55),
         drive_db: [(-14.0, 10.0), (-8.0, 4.0), (-12.0, 0.0)],
         bias: [0.15, -0.1, 0.0],
         couple_hz: 20.0,
         stage_lp: [14000.0, 12000.0],
-        restore: (100.0, 0.7, 0.0),
-        presence: (5000.0, 0.7, -0.35),
-        makeup_db: [34.7, 23.7, 12.7, 2.2, -6.9],
+        restore: (220.0, 0.7, -0.35),
+        presence: (7000.0, 0.6, 0.4),
+        power: 2.0,
+        makeup_db: [39.7, 28.8, 17.9, 7.2, -2.7],
     },
     Profile {
         tight: (140.0, 0.7),
@@ -368,19 +377,21 @@ const PROFILES: [Profile; 3] = [
         couple_hz: 60.0,
         stage_lp: [12000.0, 9000.0],
         restore: (100.0, 0.7, 0.8),
-        presence: (3300.0, 0.9, 0.8),
-        makeup_db: [3.3, -4.7, -11.1, -15.6, -18.4],
+        presence: (3000.0, 0.8, 0.8),
+        power: 0.0,
+        makeup_db: [3.2, -4.7, -11.1, -15.5, -18.0],
     },
     Profile {
         tight: (250.0, 1.0),
         hump: (800.0, 0.8, 0.5),
-        drive_db: [(20.0, 30.0), (18.0, 22.0), (-4.0, 4.0)],
+        drive_db: [(18.0, 28.0), (18.0, 22.0), (-8.0, 0.0)],
         bias: [0.7, 0.5, 0.3],
         couple_hz: 150.0,
         stage_lp: [12000.0, 9000.0],
         restore: (90.0, 0.7, 2.0),
-        presence: (2800.0, 0.9, 0.0),
-        makeup_db: [-17.6, -18.7, -19.4, -19.6, -19.5],
+        presence: (7500.0, 1.2, -0.55),
+        power: 0.0,
+        makeup_db: [-13.4, -15.0, -16.2, -16.9, -17.4],
     },
 ];
 
@@ -419,13 +430,15 @@ impl Tuned {
     }
 }
 
-// What GAIN sets in an own-built voice: each stage's drive and the output makeup.
+// What GAIN sets in an own-built voice: each stage's drive, and the power stage's drive and output
+// scale, which carries the output makeup. The makeup acts ahead of the decimator and the cabinet, so
+// their memory is at output level and a GAIN drop cannot amplify what a louder setting left there.
 #[derive(Clone, Copy)]
 struct Stages {
     voice: usize,
     tight: f64,
     drive: [f64; 3],
-    makeup: f64,
+    power: (f64, f64),
 }
 
 impl Stages {
@@ -433,20 +446,27 @@ impl Stages {
         let p = &PROFILES[voice];
         let at = (tight * 4.0).clamp(0.0, 4.0);
         let i = (at as usize).min(3);
-        let makeup = p.makeup_db[i] + (at - i as f64) * (p.makeup_db[i + 1] - p.makeup_db[i]);
+        let makeup = 10f64.powf(
+            (p.makeup_db[i] + (at - i as f64) * (p.makeup_db[i + 1] - p.makeup_db[i])) / 20.0,
+        );
         Self {
             voice,
             tight,
             drive: p.drive_db.map(|(lo, hi)| 10f64.powf((lo + (hi - lo) * tight) / 20.0)),
-            makeup: 10f64.powf(makeup / 20.0),
+            power: if p.power > 0.0 {
+                (p.power * makeup, 1.0 / p.power)
+            } else {
+                (0.38, makeup / 0.38)
+            },
         }
     }
 }
 
-// The own-built voices' cabinet: tighter below 95 Hz, a presence peak near 3.5 kHz and a steeper
-// fall above 5 kHz than Classic's. (Hz, Q) per section, and the three bells' amounts.
+// The own-built voices' cabinet: tighter below 95 Hz than Classic's, a broad lift of 2 to 3 dB over
+// 2 to 3.5 kHz with no resonant peak, and a steady fall above 4 kHz. (Hz, Q) per section, and the
+// three bells' amounts.
 const VOICED_CAB: [(f64, f64); 6] =
-    [(95.0, 0.85), (110.0, 1.3), (400.0, 0.9), (3000.0, 1.2), (4400.0, 0.6), (4400.0, 2.0)];
+    [(95.0, 0.85), (110.0, 1.3), (400.0, 0.9), (3000.0, 1.0), (4400.0, 0.6), (4400.0, 1.1)];
 const VOICED_BELLS: [f64; 3] = [0.8, -0.32, 0.5];
 
 // The own-built chain's memories.
@@ -837,7 +857,8 @@ impl Amp {
             let x = x + c.bass * ch.bass.low(x, c.bass_pole);
             let x = x + c.mid * ch.mid.bands(x, self.mid).0;
             let x = x + c.treble * (x - ch.treble.low(x, c.treble_pole));
-            *phase = flush(saturate(x * 0.38) / 0.38) as f32;
+            let (drive, scale) = c.stages.power;
+            *phase = flush(saturate(x * drive) * scale) as f32;
         }
         self.shaped[HISTORY + i] = phases;
         let dry = f64::from(decimate(&self.shaped[i..i + TAPS], &self.kernel));
@@ -851,7 +872,7 @@ impl Amp {
         let x = x + dip_amount * dip.bands(x, cab[2]).0;
         let x = x + presence_amount * presence.bands(x, cab[3]).0;
         let x = lp2.bands(lp1.bands(x, cab[4]).1, cab[5]).1;
-        let x = (dry + c.cab * (x - dry)) * (c.stages.makeup * c.trim);
+        let x = (dry + c.cab * (x - dry)) * c.trim;
         flush(x - ch.output_dc.low(x, self.output_hp))
     }
 }

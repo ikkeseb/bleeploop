@@ -10,7 +10,7 @@ pub(super) const SECTION: [usize; 6] = [GAIN, BASS, MID, TREBLE, LEVEL, GATE];
 /// By VOICE value. CLASSIC is its warm clean at GAIN 1.5; CLEAN, CRUNCH and LEAD start where their
 /// voices were tuned, GAIN 5 and the EQ flat, CRUNCH and LEAD with the gate just open. The LEVELs put
 /// the four at -22.5 LUFS within 0.1 dB on five EGDB DI clips peaking at -6 dBFS, pedal, delay and
-/// reverb off (eleven normal-pickup clips land within 0.8 dB). The selector leaves the pedals as the
+/// reverb off (eleven normal-pickup clips land within 0.9 dB). The selector leaves the pedals as the
 /// player has them, so the match holds with them off: measure again when a voice changes.
 pub(super) const STARTS: [[f64; 6]; 4] = [
     // CLASSIC: the hand-built amp
