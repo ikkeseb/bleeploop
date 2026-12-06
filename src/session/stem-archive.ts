@@ -1,5 +1,5 @@
-// Pure archive assembly shared by downloads and the recovery worker. No live audio imports; explicit
-// .ts: Node guards import this file.
+// Pure archive assembly shared by downloads and recovery, both encoded in the session worker
+// (`recovery-worker.ts`). No live audio imports; explicit .ts: Node guards import this file.
 import type { ExportSnapshot, TrackState } from '../ui/state/looper-types';
 import { framesPerBar } from '../ui/state/quantize.ts';
 import { encodeWav } from './wav.ts';
@@ -29,13 +29,21 @@ export function exportBase(d = new Date()): string {
 /** The stems and session.json of `snap`: every stem a two-channel Float32 WAV, always (format v3 says
  * so; only the export's master is PCM16). */
 export function prepareStemArchive(snap: StemSnapshot, meta: { bpm: number; bars: number }, base: string) {
-  const entries: ZipEntry[] = [];
+  const { stems, session } = planStemArchive(snap, meta, base);
+  const entries: ZipEntry[] = stems.map((s) => ({ name: s.name, data: encodeWav(s.pcm, snap.sampleRate, 'float32') }));
+  return { entries, session };
+}
+
+/** `prepareStemArchive` before its encode: each stem's entry name and PCM, and session.json. The
+ * export plans on the main thread and encodes in the session worker (`export.ts`). */
+export function planStemArchive(snap: StemSnapshot, meta: { bpm: number; bars: number }, base: string) {
+  const stems: { name: string; pcm: Float32Array[] }[] = [];
   const tracks = snap.tracks.map((t) => {
     const track = t.index + 1;
     const file = `${base}-track${track}.wav`;
     // Both sides, as the engine holds them: a stereo stem (never their mean, which saves `[x, -x]` as
     // silence).
-    entries.push({ name: file, data: encodeWav(t.pcm, snap.sampleRate, 'float32') });
+    stems.push({ name: file, pcm: t.pcm });
     return {
       track, file, channels: 2, volume: t.volume, muted: t.muted, reversed: t.reversed,
       frames: t.pcm[0].length, state: t.state, fx: t.fx, dubFeedback: t.dubFeedback ?? 1, pan: t.pan ?? 0,
@@ -43,7 +51,7 @@ export function prepareStemArchive(snap: StemSnapshot, meta: { bpm: number; bars
   });
   const { num, den, beats } = snap.meter;
   return {
-    entries,
+    stems,
     session: {
       app: 'BleepLoop',
       // Missing versions remain legacy v1; increment only for incompatible schema changes. Format 3

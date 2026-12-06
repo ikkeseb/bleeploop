@@ -125,9 +125,17 @@ function signal(): { settled: Promise<void>; settle: () => void } {
   return { settled: new Promise<void>((resolve) => (settle = resolve)), settle };
 }
 
+/** `inputEpoch`'s value once it settled. A read then takes it as is: racing the settled epoch against
+ * `resubscribed` left two reactions on that pending promise per read (every input batch), held for the
+ * whole session. */
+let settledEpoch: { of: Promise<number>; value: number } | null = null;
+
 /** `epoch` is the page's input epoch from now on. */
 function adopt(epoch: Promise<number>): void {
   inputEpoch = epoch;
+  void epoch.then((value) => {
+    if (inputEpoch === epoch) settledEpoch = { of: epoch, value };
+  });
   const replaced = resubscribed;
   resubscribed = signal();
   replaced.settle();
@@ -138,6 +146,7 @@ function adopt(epoch: Promise<number>): void {
  * learn calls of `src/ui/state/midi.ts`). */
 export async function pageEpoch(): Promise<number> {
   for (;;) {
+    if (settledEpoch?.of === inputEpoch) return settledEpoch.value;
     const current = inputEpoch;
     const epoch = await Promise.race([current, resubscribed.settled.then(() => null)]);
     if (epoch !== null && current === inputEpoch) return epoch;

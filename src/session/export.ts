@@ -11,9 +11,11 @@ import { notifyError } from '../notify';
 import { platform } from '../platform';
 import type { SessionMasterKind } from './session-schema';
 import type { SessionSource } from './session-source';
-import { encodeWav, mixStereo } from './wav';
-import { makeZip } from './zip';
-import { prepareStemArchive, exportBase, snapshotBars } from './stem-archive';
+import { mixStereo } from './wav';
+import type { ZipEntry } from './zip';
+import { planStemArchive, exportBase, snapshotBars } from './stem-archive';
+import { zipInWorker } from './recovery-encode';
+import type { WavEntry } from './recovery-worker';
 import { addRigToArchive } from './rig-archive';
 import { slotLetter, takeChainRig, takeSlotTones } from '../ui/state/slot-tones';
 
@@ -68,7 +70,10 @@ export async function buildExportBundle(
   const base = exportBase();
   const sr = snap.sampleRate;
   const meta = { bpm: snap.bpm, bars: Math.max(1, Math.round(snapshotBars(snap))) };
-  const { entries, session } = prepareStemArchive(snap, meta, base);
+  // Planned here, encoded and zipped in the session worker (`zipInWorker`): the UI never waits on it.
+  const { stems, session } = planStemArchive(snap, meta, base);
+  const entries: (ZipEntry | WavEntry)[] = stems.map(({ name, pcm }) => ({ name, wav: { channels: pcm, sampleRate: sr, format: 'float32' } }));
+  const files: ZipEntry[] = [];
 
   if (withMaster) {
     // The engine's wet master; the dry mixdown as the fallback so one render failure can't lose the
@@ -86,7 +91,7 @@ export async function buildExportBundle(
       masterKind = 'dry-fallback';
     }
     const masterFile = `${base}-master.wav`;
-    entries.push({ name: masterFile, data: encodeWav(masterChannels, sr) });
+    entries.push({ name: masterFile, wav: { channels: masterChannels, sampleRate: sr, format: 'pcm16' } });
     Object.assign(session, {
       master: {
         file: masterFile,
@@ -102,20 +107,21 @@ export async function buildExportBundle(
   if (platform.chain.available) {
     // The rig as it stands, each plugin unit's tone taken fresh (`slot-tones.ts` `takeChainRig`): `rig`, a
     // tone entry per unit, and the `plugins` mirror (`rig-archive.ts`).
-    addRigToArchive({ entries, session }, base, await takeChainRig());
+    addRigToArchive({ entries: files, session }, base, await takeChainRig());
   } else {
     // Each loaded slot's tone, taken fresh (`slot-tones.ts`), as a tone file per slot, and
     // session.json names the plugin it belongs to (`validateSessionPlugins` reads it back).
     const plugins = (await takeSlotTones()).map(({ slot, plugin, bytes }) => {
       const file = `${base}-tone-slot-${slotLetter(slot).toLowerCase()}.bin`;
-      entries.push({ name: file, data: bytes });
+      files.push({ name: file, data: bytes });
       return { slot: slotLetter(slot), ...plugin, file };
     });
     if (plugins.length > 0) Object.assign(session, { plugins });
   }
-  entries.push({ name: `${base}-session.json`, data: new TextEncoder().encode(JSON.stringify(session, null, 2)) });
+  files.push({ name: `${base}-session.json`, data: new TextEncoder().encode(JSON.stringify(session, null, 2)) });
 
-  return { zipBytes: makeZip(entries), base };
+  // The snapshot's PCM goes to the worker (`zipInWorker` owns it): it is this export's own copy.
+  return { zipBytes: await zipInWorker([...entries, ...files]), base };
 }
 
 /** Export = build the bundle + save it as ONE .zip. Resolves with where the file landed once it is

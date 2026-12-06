@@ -1,6 +1,6 @@
 // src/session/import.ts
 // SESSION-IMPORT coordinator: the read-back mate of export.ts. Takes the bytes of an exported
-// BleepLoop .zip, reads and checks it (`archive-read.ts`: session.json, each stem WAV, the tones) and
+// BleepLoop .zip, reads and checks it (`archive-read.ts`, in the session worker: session.json, each stem WAV, the tones) and
 // hands the assembled payload to the source's loadSession (the engine, which re-validates its own
 // preconditions and establishes the master grid). The tones the session carries (the `plugins` list's one
 // per slot, the v3 rig's one per plugin unit) come back for the caller to store once the loops are in
@@ -10,7 +10,7 @@
 // input / drag-drop), no downloads.
 import { TIME_SIGNATURES } from '../platform';
 import type { SessionTones } from '../ui/state/slot-tones';
-import { readSessionArchive } from './archive-read.ts';
+import { readArchiveInWorker } from './recovery-encode';
 import type { SessionSource } from './session-source';
 
 /**
@@ -22,9 +22,17 @@ import type { SessionSource } from './session-source';
  * know is skipped with a log line (`docs/unit-contract.md` §8). Resolves with the tones the session
  * carries (none for an older export or a recovery), checked against session.json but not yet stored
  * anywhere: the caller hands them to `restoreSessionTones`.
+ * The archive is read in the session worker (`readArchiveInWorker`), so the UI stays live while it parses
+ * and decodes: an ArrayBuffer is handed to it and detached here (the file's bytes, the saved recovery's),
+ * a Uint8Array is copied first and stays the caller's.
  */
 export async function importSession(bytes: Uint8Array | ArrayBuffer, source: SessionSource): Promise<SessionTones> {
-  const { payload, tones, unitTones, skippedKinds } = readSessionArchive(bytes, source.sampleRate(), TIME_SIGNATURES);
+  const owned = bytes instanceof ArrayBuffer ? bytes : bytes.slice().buffer;
+  const { payload, tones, unitTones, skippedKinds } = await readArchiveInWorker(owned, source.sampleRate(), TIME_SIGNATURES);
+  // The meter is one of the offered list, as the reader returned it: by identity again past the worker's
+  // copy (a 4/4 load names no meter, `engine-store.ts` `loadSession`).
+  const { meter } = payload;
+  if (meter) payload.meter = TIME_SIGNATURES.find((m) => m.num === meter.num && m.den === meter.den && m.beats === meter.beats) ?? meter;
   if (skippedKinds.length > 0) {
     console.warn(`[import] the session's rig holds units of a kind this build does not know (${skippedKinds.join(', ')}); skipped`);
   }

@@ -18,7 +18,7 @@
  */
 import { notifyError, notifyNote } from '../notify';
 import { encodeRecovery } from './recovery-encode';
-import { exportBase, prepareStemArchive, snapshotBars, type StemSnapshot } from './stem-archive';
+import { exportBase, snapshotBars, type StemSnapshot } from './stem-archive';
 import { importSession } from './import';
 import type { ClearToken, SessionSource } from './session-source';
 import type { FxState } from '../ui/state/fx-metadata';
@@ -378,59 +378,34 @@ async function persistCurrent(snapshot = inspectJam()): Promise<string> {
   return persistedFingerprint(snapshot, committed);
 }
 
-function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
-
-/** `LATEST` holds `committed`: the stems to the byte, and the session but for when it was written, every
- * number as an f32 holds it (`mixPart`). Anything unreadable answers no: a needless save costs less than a
- * lost take. */
-async function latestHolds(committed: StemSnapshot): Promise<boolean> {
-  if (latestRate === null || elsewhere(latestRate, committed.sampleRate)) return false;
-  try {
-    const latest = await readRecord(LATEST);
-    if (!latest) return false;
-    const entries = parseZip(new Uint8Array(latest.bytes));
-    const json = entries.find((e) => e.name.endsWith('-session.json'));
-    if (!json) return false;
-    const base = json.name.slice(0, -'-session.json'.length);
-    const meta = { bpm: committed.bpm, bars: snapshotBars(committed) };
-    const { entries: stems, session } = prepareStemArchive(committed, meta, base);
-    const shape = (value: unknown) =>
-      JSON.stringify(value, (key, v: unknown) => (key === 'exported' ? '' : typeof v === 'number' ? Math.fround(v) : v));
-    if (entries.length !== stems.length + 1) return false;
-    if (shape(JSON.parse(new TextDecoder().decode(json.data))) !== shape(session)) return false;
-    return stems.every((stem) => {
-      const entry = entries.find((e) => e.name === stem.name);
-      return entry !== undefined && sameBytes(entry.data, stem.data);
-    });
-  } catch {
-    return false;
-  }
+/** `LATEST`'s archive when it may hold a jam at `rate`, for the session worker to compare a snapshot with
+ * (`latestHolds`, `recovery-worker.ts`): the stems to the byte, and the session but for when it was
+ * written, every number as an f32 holds it (`mixPart`). Null when it cannot hold one, or is unreadable: a
+ * needless save costs less than a lost take. */
+async function latestArchive(rate: number): Promise<ArrayBuffer | null> {
+  if (latestRate === null || elsewhere(latestRate, rate)) return null;
+  return (await readRecord(LATEST).catch(() => null))?.bytes ?? null;
 }
 
 /** Save `committed` (it holds a loop) as the latest jam at its rate. */
 async function saveSnapshot(committed: StemSnapshot, compareRestored = false): Promise<void> {
   const rate = committed.sampleRate;
-  // A failed switch may leave the same jam live. Keeping it as its own predecessor would undo CLEAR ALL.
-  if ((compareRestored || unrestoredRates.has(rate)) && await latestHolds(committed)) {
-    unrestoredRates.delete(rate);
-    failedRestoreFingerprint = '';
-    return;
-  }
   const bpm = committed.bpm;
   const masterFrames = committed.masterLengthFrames;
   const bars = snapshotBars(committed);
+  // Before any compare: a saved jam is whole bars, so a grid that is not cannot be one.
   if (!Number.isInteger(bars) || bars < 1) {
     const { num, den } = committed.meter;
     throw new Error(`Current loop grid is not whole bars (${masterFrames} frames at ${bpm} BPM in ${num}/${den})`);
   }
-  // The snapshot holds copies of the PCM with each lane's state as it was read. The serialized save
-  // queue keeps a slow encode/write from overtaking a newer save or CLEAR ALL.
-  const bytes = await encodeRecovery({ snapshot: committed, meta: { bpm, bars }, base: exportBase() });
-  await saveLatest(bytes, committed.sampleRate);
+  // A failed switch may leave the same jam live. Keeping it as its own predecessor would undo CLEAR ALL.
+  const latest = compareRestored || unrestoredRates.has(rate) ? await latestArchive(rate) : null;
+  // The snapshot holds copies of the PCM with each lane's state as it was read; the worker compares and
+  // encodes them off the UI thread. The serialized save queue keeps a slow encode/write from overtaking a
+  // newer save or CLEAR ALL.
+  const bytes = await encodeRecovery({ snapshot: committed, meta: { bpm, bars }, base: exportBase(), ...(latest ? { latest } : {}) });
+  if (bytes) await saveLatest(bytes, rate);
+  else unrestoredRates.delete(rate); // `LATEST` already holds it.
   failedRestoreFingerprint = '';
 }
 
@@ -466,7 +441,8 @@ async function restoreLatestImpl(rebuilt?: SessionSource, startup = false): Prom
       failedRestoreFingerprint = '';
       return { restored: false, keptAt: !saved && elsewhere(latestRate, rate) ? latestRate : null };
     }
-    await importSession(saved.bytes, from);
+    // The import takes the archive's buffer; a kept jam's is written again as the latest (`promote`).
+    await importSession(saved === kept ? new Uint8Array(saved.bytes) : saved.bytes, from);
     if (saved === kept) await promote(kept, rate, latest);
     unrestoredRates.delete(rate);
     restoredUnchecked = true;
@@ -512,10 +488,13 @@ function loopsDropped(rate: number, clear: ClearToken | null): void {
 async function restoreOnOpen(rate: number, previousRate: number, loadSession: SessionSource['loadSession']): Promise<void> {
   if (rate === previousRate) {
     if (!unrestoredRates.has(rate)) return;
-    const intact = await jam().exportSnapshot().then(
-      (snapshot) => snapshot.sampleRate === rate && snapshot.tracks.length > 0 && latestHolds(snapshot),
-      () => false,
-    );
+    // The worker answers null when the latest holds the snapshot (it encodes only one that it does not).
+    const intact = await jam().exportSnapshot().then(async (snapshot) => {
+      if (snapshot.sampleRate !== rate || snapshot.tracks.length === 0) return false;
+      const latest = await latestArchive(rate);
+      const meta = { bpm: snapshot.bpm, bars: snapshotBars(snapshot) };
+      return latest !== null && (await encodeRecovery({ snapshot, meta, base: exportBase(), latest })) === null;
+    }).catch(() => false);
     if (intact) {
       unrestoredRates.delete(rate);
       return;
@@ -613,7 +592,8 @@ function start(from: SessionSource): () => void {
       // If a user-created/imported jam beat restore to the all-empty precondition, make that live
       // state the next autosave candidate instead of assuming the older IndexedDB record matches it.
       // So too after a restore: a take can commit while its load waits, and the feed can show the loops
-      // after it answered, so what inspects now is not known to be the archive (`latestHolds` decides).
+      // after it answered, so what inspects now is not known to be the archive (the first save compares it
+      // with the archive in the session worker, `latestArchive`).
       saveInitial = restored || !inspectJam().blank;
       if (keptAt !== null) reportKept(keptAt);
     })

@@ -7,7 +7,7 @@
  * restorable, a later commit while an encode is pending cannot reach the archive the worker already
  * holds, and a flush in flight with the player's CLEAR ALL behind it leaves recovery cleared rather than
  * resurrecting the older save. A restore is read back from the session the fake engine was asked to
- * load.
+ * load. The export's bundle and its import each run in one worker too.
  *
  * Cannot see the native engine, its snapshot over Tauri IPC, native storage limits or WebView2.
  * Run: pnpm probe recovery-worker
@@ -69,7 +69,7 @@ await probe(async ({ open }) => {
   assert.deepEqual(result.samples, [[0, 1.75, Math.fround(-0.0000001), -1.75], [1.75, 0, 0.5, Math.fround(-0.0000001)]], 'both sides, as copied');
   assert.equal(result.detached, true);
   assert.equal(result.retry, true);
-  assert.equal(result.malformedError, 'Recovery worker returned invalid data');
+  assert.equal(result.malformedError, 'The session worker returned invalid data');
   assert.equal(result.made, 4);
   assert.equal(result.terminated, 4);
   console.log(JSON.stringify(result));
@@ -157,14 +157,27 @@ await probe(async ({ open }) => {
       clearAll();
       const clearFlush = lf.autosave.flush();
       await Promise.all([olderSave, clearFlush]);
+      const clearedAfterSave = !(await lf.autosave.hasSaved());
+
+      // The Export button's bundle and the import of it each hand their archive work (WAVs, zip, CRCs)
+      // to one worker: on the main thread they froze the UI for up to 0.4 s on a full jam.
+      const { session } = await import('/src/ui/state/audio.ts');
+      let workers = 0;
+      window.Worker = class extends originalWorker { constructor(...args) { super(...args); workers++; } };
+      load(0.5);
+      const bundle = await lf.buildExportBundle(session);
+      const exportWorkers = workers;
+      blank();
+      const loads = lf.native.loadedSessions.length;
+      await lf.importSession(bundle.zipBytes, session);
       return { rejected, restoredPrevious: previous.restored, previousExact: previous.exact,
-        restoredSnapshot: snapshot.restored, snapshotExact: snapshot.exact,
-        clearedAfterSave: !(await lf.autosave.hasSaved()) };
+        restoredSnapshot: snapshot.restored, snapshotExact: snapshot.exact, clearedAfterSave,
+        exportWorkers, importWorkers: workers - exportWorkers, imported: lf.native.loadedSessions.length === loads + 1 };
     } finally {
       window.Worker = originalWorker;
     }
   });
   console.log(JSON.stringify(recovery));
   assert.deepEqual(recovery, { rejected: true, restoredPrevious: true, previousExact: true,
-    restoredSnapshot: true, snapshotExact: true, clearedAfterSave: true });
+    restoredSnapshot: true, snapshotExact: true, clearedAfterSave: true, exportWorkers: 1, importWorkers: 1, imported: true });
 });

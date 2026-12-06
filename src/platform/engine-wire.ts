@@ -1276,9 +1276,12 @@ export function splitSessionBytes(buffer: ArrayBuffer): { header: unknown; pcm: 
   const o = obj(header, 'session header');
   const tracks = array(o.tracks, 'session header.tracks');
   let at = 4 + headerLen;
+  // The blocks are views of `buffer` where its samples are 4-byte aligned (no copy of a whole session),
+  // copies where they are not: the caller hands over a buffer of its own.
+  const aligned = at % 4 === 0;
   const block = (frames: number) => {
     if (at + frames * 4 > buffer.byteLength) fail('session PCM runs past the bytes', { at, frames, bytes: buffer.byteLength });
-    const out = new Float32Array(buffer.slice(at, at + frames * 4));
+    const out = aligned ? new Float32Array(buffer, at, frames) : new Float32Array(buffer.slice(at, at + frames * 4));
     at += frames * 4;
     return out;
   };
