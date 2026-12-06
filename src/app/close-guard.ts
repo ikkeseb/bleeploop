@@ -65,8 +65,8 @@ export async function quitWithSave(kind: 'close' | 'update', quit: () => Promise
 
 /**
  * Close guard + recovery: a window close (or tab close/reload on the web tier) must not silently
- * discard a jam. Native tier: Rust vetoes CloseRequested and forwards it here; the frontend confirms,
- * flushes the committed loops, then approves the close. Web tier: the standard beforeunload veto (the
+ * discard a jam. Native tier: Rust vetoes CloseRequested and forwards it here; the frontend saves
+ * the committed loops for recovery, then approves the close. Web tier: the standard beforeunload veto (the
  * browser shows its own generic dialog) — NOT registered under Tauri, where the Rust guard owns close
  * and a beforeunload veto could fight the approved window.close().
  *
@@ -74,8 +74,7 @@ export async function quitWithSave(kind: 'close' | 'update', quit: () => Promise
  */
 export function installCloseGuard(): () => void {
   if (platform.kind === 'tauri') {
-    // confirm() is a synchronous native WebView2 dialog. Save the loops before approving the close
-    // (`quitWithSave`).
+    // Save the loops before approving the close (`quitWithSave`).
     const closeWithRecovery = async () => {
       try {
         await quitWithSave('close', confirmNativeClose);
@@ -84,19 +83,10 @@ export function installCloseGuard(): () => void {
         notifyError('Could not close BleepLoop. Close it again.', error);
       }
     };
+    // No "close?" ask, jam or not: the committed loops come back at the next launch, so the ask was
+    // only an extra click. A take still recording is not saved.
     onNativeCloseRequested(() => {
-      if (quitting) return;
-      if (!jamInProgress()) {
-        void closeWithRecovery();
-        return;
-      }
-      if (
-        window.confirm(
-          'Close BleepLoop? The latest committed loops will be saved locally. Audio still being recorded is not included.',
-        )
-      ) {
-        void closeWithRecovery();
-      }
+      if (!quitting) void closeWithRecovery();
     });
     return () => {};
   }
