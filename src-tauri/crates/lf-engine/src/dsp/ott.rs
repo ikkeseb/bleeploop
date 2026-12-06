@@ -1,89 +1,91 @@
-//! The input OTT: a three-band upward and downward compressor on what the player plays, in the spirit of
-//! Ableton's OTT but simpler (DEPTH, TIME, UP and DOWN). It sits on each source's own sound, before that
-//! sound splits into what is heard and what is recorded, so the monitor and the loop carry the same
-//! processed signal, only shifted in time: one mono instance on each plugin slot's output after its gain
-//! (`slots`: an amp-sim, a plugin synth, an empty live slot's dry input), one stereo instance on the
-//! built-in instruments' sum after their levels (`instruments`). One setting drives every instance from
-//! the same frame (`Command::SetInputSend` with `InputSend::Ott`, the `Ott*` `InputSendParam`s). The
-//! loops, the click and the reverb bus never pass it. The engine's own design: no Tone or Blink
-//! reference, so its tests (`tests/ott.rs`) pin its own properties instead of a render.
+//! The input OTT: a three-band upward and downward compressor on what the player plays, built on a model
+//! of Xfer Records' free OTT (version 1.3.1), the plug-in behind Ableton's "OTT" preset, with four of its
+//! controls (DEPTH, TIME, UP, DOWN). It sits on each source's own sound, before that sound splits into
+//! what is heard and what is recorded, so the monitor and the loop carry the same processed signal, only
+//! shifted in time: one mono instance on each plugin slot's output after its gain (`slots`: an amp-sim, a
+//! plugin synth, an empty live slot's dry input), one stereo instance on the built-in instruments' sum
+//! after their levels (`instruments`). One setting drives every instance from the same frame
+//! (`Command::SetInputSend` with `InputSend::Ott`, the `Ott*` `InputSendParam`s). The loops, the click
+//! and the reverb bus never pass it.
+//!
+//! The model: the Faust libraries' `co.xfer_ott` (`compressors.lib`), by David Braun, MIT licence
+//! (<https://github.com/grame-cncm/faustlibraries>; `THIRD-PARTY-NOTICES.md`), every constant fitted to
+//! measurements of the plug-in binary (static curves within 0.03–0.04 dB median, program material's
+//! 50 ms envelope within about 0.1 dB median at the plug-in's defaults). The constants below keep its
+//! names. BleepLoop is not affiliated with or endorsed by Xfer Records or Ableton. What the model is,
+//! and so what the player hears: quiet material lifted by up to about +36 dB, loud material held by a
+//! near-infinite ratio above about −39 dBFS (mean square, per band), and a makeup of 9–14 dB, all scaled
+//! by DEPTH. That is the sound: dense, bright, noise between notes raised (UP and DEPTH are the player's
+//! handles for that, as on the plug-in). The comparison harness that holds the model against an
+//! independent port of the Faust source is `examples/ott_compare.rs`.
 //!
 //! The split: Linkwitz-Riley 4th-order crossovers (two cascaded 2nd-order Butterworth sections, Q =
-//! 1/√2) at 88 Hz and 2500 Hz. Low = LP88², the rest = HP88²; mid = LP2500²(rest), high =
-//! HP2500²(rest); the low band also passes a 2nd-order allpass at 2500 Hz (Q = 1/√2), which is what
+//! 1/√2) at 88.3 Hz and 2500 Hz, the model's. Low = LP88², the rest = HP88²; mid = LP2500²(rest), high
+//! = HP2500²(rest); the low band also passes a 2nd-order allpass at 2500 Hz (Q = 1/√2), which is what
 //! LP2500² + HP2500² sum to. So with every band at unity the three bands sum to AP88 · AP2500 of the
 //! input: flat in magnitude, only its phase turned. The coefficients are the bilinear transform
-//! prewarped at each crossover (the cookbook forms), so the identity holds for the digital filters too.
+//! prewarped at each crossover (the cookbook forms): the same filters as Faust's `fi.crossover3LR4`,
+//! there built from state-variable sections.
 //!
-//! Each band has a peak follower linked across the instance's channels (the larger of |left| and |right|
-//! on the stereo one; attack while the band is above it, release otherwise) and a static curve in dB
-//! ([`gain_db`]): 4:1 down above −24 dBFS with a 6 dB soft knee, unity from −36 to −27, 3:1 up below −36
-//! capped at +12 dB, the lift faded out between −48 and −60 dBFS so hiss and room tone between notes are
-//! not raised. The followers attack in 1 ms and release slowly: the gain falls fast and rises slowly, so
-//! an onset after a quiet passage never rides the lift the quiet left. TIME scales every band's release
-//! by 4^(2·TIME − 1) (a quarter to four times, exactly 1 at its default 0.5); the attack stays. A band's
-//! gain is DEPTH · (UP · the curve's lift + DOWN · its cut + the makeup), in dB: UP and DOWN scale the
-//! curve's upward and downward parts, DEPTH all of it with the makeup, and DEPTH 0 is unity exactly.
-//! DEPTH, UP and DOWN glide (about 20 ms) so a move never zippers; TIME moves an envelope's coefficient,
-//! not the signal, and is taken on its frame.
+//! Each band has one envelope follower on its mean square across the instance's channels (the sum of
+//! squares over C, as the plug-in links its two channels), a switching one-pole: attack `TA` while the
+//! band is above it, release otherwise. Its level E = 10·log10(env) dB. The band's gain, dB ([`gain_db`]):
+//! makeup + min(CU, DEPTH·UP·SU·soft(WU, TU − E)) − min(1, DNSHAPE(DEPTH)·FDSTR(DOWN))·soft(WD, E − TD),
+//! floored at GMIN, where the makeup is MKSHAPE(DEPTH)·MK and soft is a softplus hinge (0 below, slope 1
+//! above). UP and DOWN are the plug-in's Upwd and Dnwd over 0..100 % (their 100..200 % is not offered),
+//! DEPTH its Depth. DEPTH 0 is unity on every band, exactly. TIME 0..1 is the plug-in's Time 25..400 %
+//! (4^(2·TIME − 1), 100 % at 0.5): the release follows the model's law (piecewise below 100 %,
+//! proportional above); the attack stays. The plug-in's threshold, band gains, in/out gain and branch
+//! bypasses are at their defaults and not offered. DEPTH, UP and DOWN glide (about 20 ms) so a move never
+//! zippers; TIME moves an envelope's coefficient, not the signal, and is taken on its frame.
 //!
-//! The processed signal then passes a soft ceiling ([`ceiling`]): untouched up to −3 dBFS, never
-//! past −1.5 dBFS, so the makeup riding the crossovers' phase spikes on a hard onset can drive neither
-//! the master limiter (which lets a fast spike through) past full scale nor the monitor, which has no
-//! limiter. It is a function of the sample alone: no state, no lookahead.
+//! The processed signal then passes a soft ceiling ([`ceiling`]): untouched up to −3 dBFS, never past
+//! −1.5 dBFS. The monitor has no limiter, and the master limiter after the bus is a k-rate compressor
+//! with a 6 ms pre-delay that lets a fast spike through; the model overshoots an onset after quiet by
+//! 10–20 dB (its attack takes 6–10 ms while the quiet's lift is still on), and the crossovers' phase
+//! turns a hard edge into a spike of its own. The ceiling holds both under full scale at the device and
+//! the monitor (`tests/ott.rs`). It is a function of the sample alone: no state, no lookahead. Where it
+//! engages it is a soft clip, and the model's output is no longer the plug-in's there; how often it does
+//! on real clips is measured by `examples/ott_compare.rs`.
 //!
 //! On and off crossfade dry and processed linearly over 10 ms from the command's frame; a switch inside
 //! a fade turns from the weight reached. Once off and settled the signal passes untouched, bit for bit.
 //! The processor always runs, so a switch on meets warm filters and envelopes. Every state is per frame
 //! and a setting applies on its frame, so any block split renders the same bits. No lookahead: no added
 //! latency samples; the crossovers' phase is a group delay of their own, on the lows above all (about
-//! 4.6 ms at 100 Hz, 0.24 ms at 1 kHz, 0.06 ms at 5 kHz at 48 kHz: `tests/ott.rs`).
-//!
-//! The constants' calibrations below were measured where the OTT first sat, on the master bus, with
-//! one control, AMOUNT (now DEPTH, with UP, DOWN and TIME at their defaults): the five-lane jam's
-//! numbers come from there. At its place on the input, the hard square onset's peak at the device is
-//! pinned again (`tests/ott.rs`).
+//! 4.6 ms at 100 Hz, 0.24 ms at 1 kHz, 0.06 ms at 5 kHz at 48 kHz: `tests/ott.rs`). Filter and envelope
+//! state is flushed to zero near the subnormal range, so a decay into silence ends in exact silence (the
+//! Faust model adds a −600 dB signal instead).
 //!
 //! The crossfade passes a momentary null where dry and AP88 · AP2500 of it are out of phase (near 85 Hz
 //! and 2.6 kHz); a longer fade only lengthens it. Its depth is measured in `tests/ott.rs`.
 
 use std::f64::consts::{FRAC_1_SQRT_2, LN_10, PI};
 
-/// The crossovers, Hz (OTT's defaults).
-pub const LOW_SPLIT: f64 = 88.0;
+/// The crossovers, Hz (the model's `F1`, `F2`).
+pub const LOW_SPLIT: f64 = 88.3;
 pub const HIGH_SPLIT: f64 = 2500.0;
-/// The detectors' time constants, seconds: one fast attack for every band, a release per band (low,
-/// mid, high). The gain may fall fast and rise slowly: with the 13–48 ms attacks this replaced, a
-/// plucked onset passed at the upward gain the quiet before it had left (measured +11.1 dB overshoot
-/// before the limiter on a quiet-to-loud pluck at DEPTH 1, +2.1 dBFS at the device on a five-lane
-/// jam); at 1 ms the lift collapses within the onset (−0.1 dB on the same pluck, before the makeup
-/// was re-calibrated). A separate fast detector for the upward side alone, the slow ones kept for the
-/// downward side, was measured too and rejected: it kept the low-E THD at −57 dB, but the onset met
-/// the makeup with no downward gain yet (+3.6 dB on that pluck at DEPTH 1, over the +3 dB bar).
-const ATTACK: f64 = 0.001;
-const RELEASE: [f64; 3] = [0.282, 0.282, 0.132];
-/// The static curve, dBFS and ratios.
-const DOWN_THRESHOLD: f64 = -24.0;
-const DOWN_RATIO: f64 = 4.0;
-const KNEE: f64 = 6.0;
-const UP_THRESHOLD: f64 = -36.0;
-const UP_RATIO: f64 = 3.0;
-const UP_MAX: f64 = 12.0;
-/// The upward lift is scaled from 0 at `FLOOR` to 1 at `FLOOR + FLOOR_RAMP`, on the detector's level.
-/// A peak follower on noise reads well above its RMS, so the floor sits high: white hiss at −66 dBFS
-/// RMS now leaves raised by the makeup alone (with the floor at −75..−60 and an +18 dB cap it got
-/// +15.8 dB at DEPTH 1). With the +12 dB cap the curve's largest lift is +8 dB, at −48 dBFS: below
-/// −54 the cap times the fade, above it the 3:1 lift is under the cap.
-const FLOOR: f64 = -60.0;
-const FLOOR_RAMP: f64 = 12.0;
-/// The makeup, dB, scaled by DEPTH with the curve. Set by what the master could carry, not by loudness
-/// parity: pink noise at −18 dBFS RMS (`tests/ott.rs` `measurements`: fixed-seed pink noise,
-/// 20 Hz–20 kHz, both sides identical, RMS over seconds 2–12 at 48 kHz, before the limiter) needs
-/// +5.6 dB to leave at DEPTH 1 at the RMS it came in at, but at +5.6 the five-lane jam's peak reached
-/// +0.1 dBFS at the device; the peak moves about 1:1 with the makeup, and the crossovers' phase alone
-/// (on at DEPTH 0) already lifts the jam's pre-limiter peak 2.6 dB. +3.0 keeps the device below
-/// −1 dBFS there, at the cost of steady pink leaving about 2.6 dB quieter than it came in.
-pub const MAKEUP_DB: f64 = 3.0;
+
+// The model's fitted constants per band (low, mid, high), named as in `co.xfer_ott`: the upward knee's
+// threshold (dB), width and slope, the downward knee's threshold and width, the makeup at DEPTH 1 (dB),
+// the upward cap (dB), the floor of the band's gain (dB), the attack (s).
+const TU: [f64; 3] = [-46.0171, -46.5885, -47.4393];
+const WU: [f64; 3] = [0.0552, 0.4509, 0.0338];
+const SU: [f64; 3] = [0.74786, 0.75601, 0.74738];
+const TD: [f64; 3] = [-38.9401, -34.8204, -41.6879];
+const WD: [f64; 3] = [0.5, 0.530023, 0.5];
+const MK: [f64; 3] = [14.0348, 9.05203, 14.064];
+const CU: [f64; 3] = [35.901, 36.285, 35.872];
+const GMIN: [f64; 3] = [-26.26, -31.70, -25.95];
+const TA: [f64; 3] = [0.00621537, 0.006, 0.0096577];
+/// `tr(K, pct)`: the release's time constant, seconds, at Time 0, 50 and 100 %, linear between.
+const TR: [[f64; 3]; 3] = [[0.0100376, 0.0148167, 0.030877], [0.0118089, 0.0174314, 0.030877], [0.00702632, 0.00702632, 0.0103717]];
+/// `mkshape(K, d)` and `dnshape(K, d)`: d · (c0 + d · (c1 + d · c2)), 0 at 0 and 1 at 1.
+const MKSHAPE: [[f64; 3]; 3] = [[1.83819, -1.21424, 0.37606], [1.63851, -0.83224, 0.19373], [1.84440, -1.22723, 0.38284]];
+const DNSHAPE: [[f64; 3]; 3] = [[0.96509, 0.03154, 0.00337], [0.96161, 0.02205, 0.01634], [0.97286, 0.05778, -0.03064]];
+/// `fdstr(p)` over DOWN's 0..1: the downward strength at 0, 0.2, …, 1, linear between.
+const FDSTR: [f64; 6] = [0.0, 0.189716, 0.389364, 0.590038, 0.793116, 1.0];
+
 /// The controls' defaults (the UI's too, `InputSendParam::range`), and the glide's time constant.
 pub const DEFAULT_DEPTH: f64 = 0.5;
 pub const DEFAULT_TIME: f64 = 0.5;
@@ -93,43 +95,92 @@ const GLIDE_TAU: f64 = 0.020;
 /// The on/off crossfade, seconds.
 pub const FADE_SECONDS: f64 = 0.010;
 /// The wet path's soft ceiling, linear: identity up to `CEILING_KNEE`, then a tanh curve that meets it
-/// with slope 1 and no curvature and approaches `CEILING` without reaching it ([`ceiling`]). The
-/// master limiter after it is a k-rate compressor with a 6 ms pre-delay, not a sample-peak brickwall,
-/// and its own makeup lifts what it does not reduce by +0.57 dB: without the ceiling a square at ±0.8
-/// out of silence (a plugin instrument, `tests/ott.rs` `measurements`) left the device at +1.05 dBFS
-/// at DEPTH 1 (200 Hz; +0.45 at 100 Hz), the crossovers' phase spikes at its edges riding the makeup
-/// past the limiter. With the bus held under −1.5 dBFS the device stays at or under −0.93 in every
-/// such case, which is under the same square with the OTT off plus 0.5 dB (−1.37 + 0.5); a ceiling at
-/// −1 dBFS left it at −0.43, 0.94 dB over that. The knee sits at the top of what music reaches: the
-/// five-lane jam at DEPTH 1 peaks at −2.45 dBFS before the limiter, its device peak (−1.88 dBFS) and
-/// RMS (−27.27) moved under a tenth of a dB; a low E at −12 dBFS (THD −53.9 dB) and −66 dBFS hiss
-/// (+3.0 dB) never reach it. A sustained tone hotter than the knee is shaped only at a low DEPTH: the
-/// downward curve takes DEPTH × 17 dB off one at −1 dBFS, enough to pass under the knee from DEPTH
-/// ~0.15 up; below that it leaves soft-clipped (a 200 Hz sine at −1.1 dBFS, DEPTH 0: ~2.6 % THD).
+/// with slope 1 and no curvature and approaches `CEILING` without reaching it ([`ceiling`]). With the bus
+/// held under −1.5 dBFS the master limiter's own +0.57 dB makeup still leaves the device under −0.9
+/// dBFS; a ceiling at −1 dBFS let a square's crossover spikes through to −0.43.
 pub const CEILING: f64 = 0.841_395_141_645_195_1; // −1.5 dBFS
 pub const CEILING_KNEE: f64 = 0.707_945_784_384_137_9; // −3 dBFS
-/// The envelope's floor for the level: −180 dBFS.
-const LEVEL_FLOOR: f64 = 1e-9;
+/// The envelope's floor for the level: E = −200 dB, the model's.
+const ENV_FLOOR: f64 = 1e-20;
 /// Filter and envelope state below this is flushed to zero: a decay into digital silence would
 /// otherwise reach the subnormal range (seconds after the input stops) and slow every frame down.
 const TINY: f64 = 1e-30;
 
-/// The static gain curve, dB, of a band whose envelope reads `level` dBFS: before DEPTH and the makeup.
-pub fn gain_db(level: f64) -> f64 {
-    let knee_lo = DOWN_THRESHOLD - KNEE / 2.0;
-    let knee_hi = DOWN_THRESHOLD + KNEE / 2.0;
-    if level >= knee_hi {
-        (DOWN_THRESHOLD - level) * (1.0 - 1.0 / DOWN_RATIO)
-    } else if level > knee_lo {
-        // The quadratic knee: zero slope at its foot, the ratio's slope at its top.
-        let x = level - knee_lo;
-        -(1.0 - 1.0 / DOWN_RATIO) * x * x / (2.0 * KNEE)
-    } else if level >= UP_THRESHOLD {
-        0.0
+/// The softplus hinge, dB: `max(z, 0) + w · ln(1 + e^(−|z|/w))`, 0 far below the knee and `z` far above.
+/// Past 40 widths the second term is under 1e-17 of a width, and its exp and log are skipped.
+#[inline(always)]
+fn soft(w: f64, z: f64) -> f64 {
+    let r = z.abs() / w;
+    let hinge = z.max(0.0);
+    if r > 40.0 {
+        hinge
     } else {
-        let lift = ((UP_THRESHOLD - level) * (1.0 - 1.0 / UP_RATIO)).min(UP_MAX);
-        lift * ((level - FLOOR) / FLOOR_RAMP).clamp(0.0, 1.0)
+        hinge + w * (-r).exp().ln_1p()
     }
+}
+
+fn cubic(c: [f64; 3], d: f64) -> f64 {
+    d * (c[0] + d * (c[1] + d * c[2]))
+}
+
+/// The downward strength at DOWN `down` (0..1): the model's `fdstr`.
+fn fdstr(down: f64) -> f64 {
+    let x = down.clamp(0.0, 1.0) * 5.0;
+    let i = (x as usize).min(4);
+    FDSTR[i] + (FDSTR[i + 1] - FDSTR[i]) * (x - i as f64)
+}
+
+/// One band's control factors, fixed while DEPTH, UP and DOWN are: the makeup (dB), the upward slope
+/// (DEPTH · UP · SU) and the downward factor.
+#[derive(Clone, Copy, Default)]
+struct Factors {
+    makeup: f64,
+    up: f64,
+    down: f64,
+}
+
+impl Factors {
+    fn new(band: usize, depth: f64, up: f64, down: f64) -> Factors {
+        Factors {
+            makeup: cubic(MKSHAPE[band], depth) * MK[band],
+            up: depth * up * SU[band],
+            down: (cubic(DNSHAPE[band], depth) * fdstr(down)).min(1.0),
+        }
+    }
+
+    /// The band's gain, dB, at level `e` dB. A branch whose factor is 0 is skipped (it adds exactly 0).
+    #[inline(always)]
+    fn gain_db(&self, band: usize, e: f64) -> f64 {
+        let mut g = self.makeup;
+        if self.up != 0.0 {
+            g += (self.up * soft(WU[band], TU[band] - e)).min(CU[band]);
+        }
+        if self.down != 0.0 {
+            g -= self.down * soft(WD[band], e - TD[band]);
+        }
+        g.max(GMIN[band])
+    }
+}
+
+/// The static law: band `band`'s gain (0 low, 1 mid, 2 high), dB, when its envelope reads `level` dB
+/// (10·log10 of its mean square), at DEPTH `depth`, UP `up` and DOWN `down` (each 0..1).
+pub fn gain_db(band: usize, level: f64, depth: f64, up: f64, down: f64) -> f64 {
+    Factors::new(band, depth, up, down).gain_db(band, level)
+}
+
+/// The plug-in's Time (1 = 100 %) at TIME `time`: 4^(2·time − 1), 0.25 at 0, 1 at 0.5 (exactly), 4 at 1.
+pub fn model_time(time: f64) -> f64 {
+    4f64.powf(2.0 * time - 1.0)
+}
+
+/// Band `band`'s release time constant, seconds, at TIME `time`: the model's `tr` at Time up to 100 %,
+/// times Time above it.
+pub fn release_tau(band: usize, time: f64) -> f64 {
+    let t = model_time(time);
+    let pct = 100.0 * t.min(1.0);
+    let [a, b, c] = TR[band];
+    let held = if pct <= 50.0 { a + (b - a) * pct / 50.0 } else { b + (c - b) * (pct - 50.0) / 50.0 };
+    held * t.max(1.0)
 }
 
 /// The wet path's soft ceiling on one sample: `x` up to `CEILING_KNEE` in magnitude, then
@@ -213,19 +264,14 @@ struct Side {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Setting {
     On(bool),
-    /// DEPTH, 0..1: the curve and the makeup together (the old DEPTH).
+    /// DEPTH, 0..1: the model's depth (makeup, upward and downward together).
     Depth(f64),
-    /// TIME, 0..1: every band's release times [`release_scale`].
+    /// TIME, 0..1: the plug-in's Time 25..400 % ([`model_time`]), the release only.
     Time(f64),
-    /// UP, 0..1: the curve's upward part.
+    /// UP, 0..1: the model's upward strength, 0..100 %.
     Upward(f64),
-    /// DOWN, 0..1: the curve's downward part.
+    /// DOWN, 0..1: the model's downward strength, 0..100 %.
     Downward(f64),
-}
-
-/// The release multiplier at TIME `time`: 4^(2·time − 1), a quarter at 0, 1 at 0.5 (exactly), 4 at 1.
-pub fn release_scale(time: f64) -> f64 {
-    4f64.powf(2.0 * time - 1.0)
 }
 
 /// A glided control: its value now and the target it heads for.
@@ -250,15 +296,19 @@ pub struct Ott<const C: usize> {
     hp_hi: Coefs,
     ap_hi: Coefs,
     sides: [Side; C],
-    env: [f64; 3],
+    /// Each band's mean-square follower.
+    ms: [f64; 3],
     sample_rate: f64,
-    attack: f64,
+    attack: [f64; 3],
     release: [f64; 3],
     time: f64,
     depth: Glided,
     up: Glided,
     down: Glided,
     glide_coef: f64,
+    /// The band factors and the (DEPTH, UP, DOWN) they were computed at.
+    factors: [Factors; 3],
+    factors_at: [f64; 3],
     on: bool,
     /// The on/off fade's position, frames: 0 is the literal dry signal, `fade` the processed one alone.
     /// Counted, not accumulated, so the fade's last frame lands exactly on 0 or 1.
@@ -273,6 +323,11 @@ pub struct Ott<const C: usize> {
 pub type MonoOtt = Ott<1>;
 pub type StereoOtt = Ott<2>;
 
+/// A one-pole's coefficient for time constant `tau` seconds: 1 − e^(−1/(τ·sr)).
+fn one_pole(tau: f64, sr: f64) -> f64 {
+    -(-1.0 / (tau * sr)).exp_m1()
+}
+
 impl<const C: usize> Ott<C> {
     /// Off, every control at its default, every coefficient computed for `sample_rate` here.
     pub fn new(sample_rate: u32) -> Ott<C> {
@@ -286,7 +341,6 @@ impl<const C: usize> Ott<C> {
 
     fn build(sample_rate: u32, on: bool) -> Ott<C> {
         let sr = sample_rate as f64;
-        let coef = |tau: f64| (-1.0 / (tau * sr)).exp();
         let fade = ((FADE_SECONDS * sr).round() as u32).max(1);
         let mut ott = Ott {
             lp_lo: Coefs::new(Kind::Lowpass, LOW_SPLIT, sr),
@@ -295,15 +349,17 @@ impl<const C: usize> Ott<C> {
             hp_hi: Coefs::new(Kind::Highpass, HIGH_SPLIT, sr),
             ap_hi: Coefs::new(Kind::Allpass, HIGH_SPLIT, sr),
             sides: [Side::default(); C],
-            env: [0.0; 3],
+            ms: [0.0; 3],
             sample_rate: sr,
-            attack: coef(ATTACK),
+            attack: TA.map(|t| one_pole(t, sr)),
             release: [0.0; 3],
             time: DEFAULT_TIME,
             depth: Glided::new(DEFAULT_DEPTH),
             up: Glided::new(DEFAULT_UPWARD),
             down: Glided::new(DEFAULT_DOWNWARD),
-            glide_coef: coef(GLIDE_TAU),
+            glide_coef: (-1.0 / (GLIDE_TAU * sr)).exp(),
+            factors: [Factors::default(); 3],
+            factors_at: [f64::NAN; 3],
             on,
             pos: if on { fade } else { 0 },
             fade,
@@ -323,9 +379,8 @@ impl<const C: usize> Ott<C> {
 
     /// The release coefficients at the TIME set.
     fn retime(&mut self) {
-        let scale = release_scale(self.time);
-        for (r, tau) in self.release.iter_mut().zip(RELEASE) {
-            *r = (-1.0 / (tau * scale * self.sample_rate)).exp();
+        for (b, r) in self.release.iter_mut().enumerate() {
+            *r = one_pole(release_tau(b, self.time), self.sample_rate);
         }
     }
 
@@ -377,14 +432,14 @@ impl<const C: usize> Ott<C> {
         self.bands
     }
 
-    /// The last frame's linear gain per band (the controls and the makeup applied).
+    /// The last frame's linear gain per band.
     pub fn gains(&self) -> [f64; 3] {
         self.gains
     }
 
-    /// The last frame's linked peak follower per band, linear amplitude.
+    /// The last frame's level per band, linear amplitude: the square root of its mean-square follower.
     pub fn env(&self) -> [f64; 3] {
-        self.env
+        self.ms.map(f64::sqrt)
     }
 
     /// One frame of every channel. Off and settled, it comes back as it went in, bit for bit.
@@ -403,21 +458,24 @@ impl<const C: usize> Ott<C> {
         for g in [&mut self.depth, &mut self.up, &mut self.down] {
             g.value = crate::glide(g.value, g.target, self.glide_coef);
         }
-        let (depth, up, down) = (self.depth.value, self.up.value, self.down.value);
+        let at = [self.depth.value, self.up.value, self.down.value];
+        if at != self.factors_at {
+            self.factors = std::array::from_fn(|b| Factors::new(b, at[0], at[1], at[2]));
+            self.factors_at = at;
+        }
         let mut wet = [0.0f64; C];
         for (b, band) in band.iter().enumerate() {
-            let x = band.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-            let coef = if x > self.env[b] { self.attack } else { self.release[b] };
-            let mut env = x + (self.env[b] - x) * coef;
-            if env < TINY {
-                env = 0.0;
+            let x2 = band.iter().map(|v| v * v).sum::<f64>() / C as f64;
+            let e = self.ms[b];
+            let coef = if x2 > e { self.attack[b] } else { self.release[b] };
+            let mut ms = e + coef * (x2 - e);
+            if ms < TINY {
+                ms = 0.0;
             }
-            self.env[b] = env;
-            let curve = gain_db(20.0 * env.max(LEVEL_FLOOR).log10());
-            // At UP and DOWN 1 the shaped curve is the curve itself, bit for bit.
-            let shaped = up * curve.max(0.0) + down * curve.min(0.0);
+            self.ms[b] = ms;
+            let level = 10.0 * ms.max(ENV_FLOOR).log10();
             // dB to linear: exp(dB · ln 10 / 20). DEPTH 0 gives exp(0), exactly 1.
-            let g = (depth * (shaped + MAKEUP_DB) * (LN_10 / 20.0)).exp();
+            let g = (self.factors[b].gain_db(b, level) * (LN_10 / 20.0)).exp();
             self.gains[b] = g;
             for (w, &v) in wet.iter_mut().zip(band) {
                 *w += v * g;

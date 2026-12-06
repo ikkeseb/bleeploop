@@ -500,7 +500,7 @@ impl OttUnit {
         self.ott.gains()
     }
 
-    /// The last frame's linked peak follower per band, linear amplitude.
+    /// The last frame's linked follower per band, linear amplitude (the root of its mean square).
     pub fn env(&self) -> [f64; 3] {
         self.ott.env()
     }

@@ -36,9 +36,9 @@
 //!   stutter and feedback delay, and the shared reverb bus ([`fx`]); the reverb IR ([`reverb_ir`]); the
 //!   master limiter ([`compressor`]).
 //! - The guitar amp ([`amp`]) models a preamp, tone stack, power stage and switchable 4×12 cabinet.
-//! - The input OTT ([`ott`]): the engine's own three-band compressor, one instance on each plugin slot's
-//!   output and one on the built-in instruments' sum, with no Tone or Blink reference (its properties
-//!   and measurements: `tests/ott.rs`).
+//! - The input OTT ([`ott`]): a three-band upward and downward compressor on a fitted model of Xfer's
+//!   OTT, one instance on each plugin slot's output and one on the built-in instruments' sum (its
+//!   properties: `tests/ott.rs`; the model held against an independent port: `examples/ott_compare.rs`).
 //!
 //! The crate briefing (`lib.rs`) lists what is not built yet.
 

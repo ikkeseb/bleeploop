@@ -1,16 +1,17 @@
 //! The input OTT (`dsp::ott`; `Command::SetInputSend` with `InputSend::Ott`, the `Ott*`
-//! `InputSendParam`s): the engine's own design, so these pin its properties rather than a reference
-//! render.
+//! `InputSendParam`s): a model of Xfer OTT 1.3.1 (the Faust libraries' `co.xfer_ott`). These pin the
+//! properties a player would hear break; the render against an independent port of the model is
+//! `examples/ott_compare.rs`.
 //!
 //! The processor: with every band at unity the three bands null against an AP88 · AP2500 cascade
-//! (magnitude and phase) and are flat 20 Hz–20 kHz, at 44.1 and 48 kHz; the static gain curve's points
-//! and the ceiling's shape (a hard clip fails it); a switch inside a fade turns from the weight
-//! reached; finite output for silence, a full-scale square and
-//! near-denormal input, and exact silence once a decay has settled; a loud onset after quiet overshoots
-//! under 3 dB and −66 dBFS hiss is lifted under 6 dB at DEPTH 1; DEPTH 0 is unity on every band; UP 0
-//! lifts no quiet signal and DOWN 0 cuts no loud one; TIME scales every band's release (0.5× at 0.25,
-//! 4× at 1); every glided control set while off and settled is in force from the first frame on; a
-//! control that is no number is dropped and one out of range clamps.
+//! (magnitude and phase) and are flat 20 Hz–20 kHz, at 44.1 and 48 kHz; the static law is the model's
+//! closed form at a few points per band and never inverts (a louder band never leaves quieter); the
+//! ceiling's shape (a hard clip fails it); a switch inside a fade turns from the weight reached; finite
+//! output under the ceiling for silence, a full-scale square and near-denormal input, and exact silence
+//! once a decay has settled; DEPTH 0 is unity on every band; UP 0 lifts no band over its makeup and
+//! DOWN 0 cuts none under it; TIME sets every band's release to the model's (its 25, 100 and 400 %),
+//! measured on the follower; every glided control set while off and settled is in force from the first
+//! frame on; a control that is no number is dropped and one out of range clamps.
 //!
 //! In the engine: what is heard is what is recorded (the take is the monitor, OTT and all, shifted by
 //! the alignment); each slot's instance is a standalone OTT on the slot's output with every control on
@@ -38,7 +39,7 @@ use std::rc::Rc;
 
 use common::{Delay, Opts, Rig};
 use lf_engine::dsp::compressor::Compressor;
-use lf_engine::dsp::ott::{ceiling, gain_db, release_scale, MonoOtt, Setting, StereoOtt, CEILING, CEILING_KNEE, DEFAULT_DEPTH, FADE_SECONDS, HIGH_SPLIT, LOW_SPLIT, MAKEUP_DB};
+use lf_engine::dsp::ott::{ceiling, gain_db, model_time, release_tau, MonoOtt, Setting, StereoOtt, CEILING, CEILING_KNEE, DEFAULT_DEPTH, FADE_SECONDS, HIGH_SPLIT, LOW_SPLIT};
 use lf_engine::grid::Frame;
 use lf_engine::{Action, Command, InputSend, InputSendParam, Instrument, NoteTarget, SlotEvent, Toggle, UnitCx, UnitInfo, UnitKind, UnitProcessor};
 use rustfft::num_complex::Complex;
@@ -185,10 +186,10 @@ fn first_value_difference(a: &[f32], b: &[f32]) -> Option<usize> {
     a.iter().zip(b).position(|(x, y)| x != y)
 }
 
-/// The linear gain a band gets at DEPTH `depth` when its shaped curve is 0 dB: the makeup alone,
-/// computed as `dsp::ott` computes it.
-fn makeup(depth: f64) -> f64 {
-    (depth * (0.0 + MAKEUP_DB) * (LN_10 / 20.0)).exp()
+/// Band `band`'s makeup at DEPTH `depth`, linear: its gain with UP and DOWN at 0, at any level, turned
+/// linear as `dsp::ott` turns it.
+fn makeup(band: usize, depth: f64) -> f64 {
+    (gain_db(band, -60.0, depth, 0.0, 0.0) * (LN_10 / 20.0)).exp()
 }
 
 // ── The split, the curve, the ceiling ──────────────────────────────────────────────────────────────
@@ -267,35 +268,41 @@ fn the_ceiling_is_the_identity_below_its_knee_smooth_through_it_and_never_reache
 }
 
 #[test]
-fn the_gain_curve_holds_its_static_points() {
+fn the_static_law_is_the_models_closed_form() {
+    // Band, (DEPTH, UP, DOWN), and the gain, dB, at levels −200, −80, −46, −40, −20 and 0 dB: computed
+    // from `co.xfer_ott`'s formulas and constants (compressors.lib) outside this crate. At −200 the
+    // upward cap and the makeup; at −80 the upward slope; around −46 to −40 the knees; at −20 and 0 the
+    // near-infinite ratio, and at 0 on the high band the floor.
+    let levels = [-200.0, -80.0, -46.0, -40.0, -20.0, 0.0];
     let points = [
-        (-90.0, 0.0),
-        (-60.0, 0.0),
-        // Capped at +12 dB below -54, faded in from -60: the cap times the fade.
-        (-57.0, 12.0 * 0.25),
-        (-54.0, 12.0 * 0.5),
-        // Above -54 the 3:1 lift is under the cap; the fade is full at -48.
-        (-51.0, 10.0 * 0.75),
-        (-48.0, 8.0),
-        (-45.0, 6.0),
-        (-36.0, 0.0),
-        (-30.0, 0.0),
-        (-27.0, 0.0),
-        (-24.0, -0.75 * 9.0 / 12.0),
-        (-21.0, -2.25),
-        (-12.0, -9.0),
-        (0.0, -18.0),
+        (0, (1.0, 1.0, 1.0), [49.935940348, 39.449391942, 14.057653425, 13.978251168, -4.905159652, -24.905159652]),
+        (0, (0.5, 1.0, 1.0), [45.199651479, 22.005877276, 9.310008021, 9.270825524, 0.001879719, -9.815145281]),
+        (0, (1.0, 0.5, 0.3), [49.935940348, 26.742166145, 14.046296964, 14.018526563, 8.551023794, 2.760223794]),
+        (1, (1.0, 1.0, 1.0), [45.33703, 34.311458115, 9.133809657, 9.051999942, -5.76837, -25.76837]),
+        (1, (0.5, 1.0, 1.0), [42.036761697, 18.381475755, 5.792651526, 5.75174702, -1.485928847, -11.253128847]),
+        (1, (1.0, 0.5, 0.3), [45.33703, 21.681744057, 9.092919829, 9.052021329, 4.760931384, -1.029868616]),
+        (2, (1.0, 1.0, 1.0), [49.93614064, 38.399356606, 14.064050796, 12.359431019, -7.62375936, -25.95]),
+        (2, (0.5, 1.0, 1.0), [45.19991284, 21.495520823, 9.327868184, 8.480595447, -1.451949415, -11.392849415]),
+        (2, (1.0, 0.5, 0.3), [49.93614064, 26.231748623, 14.064114627, 13.570559016, 7.784626074, 1.993826074]),
     ];
-    for (level, want) in points {
-        assert!((gain_db(level) - want).abs() < 1e-12, "at {level} dBFS: {} dB, want {want}", gain_db(level));
+    for (band, (depth, up, down), want) in points {
+        for (level, want) in levels.into_iter().zip(want) {
+            let got = gain_db(band, level, depth, up, down);
+            assert!((got - want).abs() < 1e-6, "band {band}, DEPTH {depth}, UP {up}, DOWN {down}, at {level} dB: {got} dB, want {want}");
+        }
     }
-    // Continuous, and never an inversion: a louder band always leaves louder.
-    let mut last = f64::NEG_INFINITY;
-    for k in 0..=12000 {
-        let level = -110.0 + k as f64 * 0.01;
-        let out = level + gain_db(level);
-        assert!(out > last, "the curve folds back at {level:.2} dBFS");
-        last = out;
+    // Never an inversion: at every setting a louder band leaves at least as loud (the near-infinite
+    // ratio holds it level, never lower).
+    for band in 0..3 {
+        for (depth, up, down) in [(1.0, 1.0, 1.0), (0.5, 1.0, 1.0), (1.0, 0.0, 1.0), (1.0, 1.0, 0.0), (0.2, 0.7, 0.4)] {
+            let mut last = f64::NEG_INFINITY;
+            for k in 0..=21000 {
+                let level = -200.0 + k as f64 * 0.01;
+                let out = level + gain_db(band, level, depth, up, down);
+                assert!(out >= last - 1e-9, "band {band} at DEPTH {depth}, UP {up}, DOWN {down}: the law folds back at {level:.2} dB");
+                last = out;
+            }
+        }
     }
 }
 
@@ -326,8 +333,8 @@ fn silence_a_full_scale_square_and_near_denormal_input_stay_finite() {
         run(&mut ott, &mut l, &mut r);
         assert!(l.iter().chain(&r).all(|v| v.is_finite()), "{name}: a sample that is no number");
         // The crossovers' phase turns a square's edges into spikes (the cascade alone peaks at +5.2
-        // dBFS) and the makeup rides on them (+2.8 dBFS for this square at DEPTH 1 without the
-        // ceiling): the ceiling holds them under −1.5 dBFS.
+        // dBFS), and an onset out of silence meets the quiet's upward gain before the attack takes it
+        // back: the ceiling holds both under −1.5 dBFS.
         assert!(peak(&l).max(peak(&r)) as f64 <= CEILING, "{name}: peak {}", peak(&l));
     }
     // Twenty seconds after the input stopped every state has been flushed: exact silence.
@@ -367,21 +374,6 @@ fn onset_peaks(x: &[f32], out: &[f32], onset: usize) -> (f64, f64) {
     (peak(&x[w.clone()]) as f64, peak(&out[w]) as f64)
 }
 
-#[test]
-fn an_onset_after_quiet_and_steady_hiss_ride_no_lift() {
-    // The gain falls fast: a loud pluck after quiet ones leaves no more than 3 dB over its input's peak,
-    // the makeup and the crossovers' phase included (11.1 dB with the slow attacks this replaced).
-    let (x, onset) = quiet_to_loud();
-    let mut ott = settled(48000, 1.0, true);
-    let (mut l, mut r) = (x.clone(), x.clone());
-    run(&mut ott, &mut l, &mut r);
-    let (pi, po) = onset_peaks(&x, &l, onset);
-    assert!(db(po) - db(pi) < 3.0, "the onset overshoots {:+.1} dB", db(po) - db(pi));
-    // The noise floor: hiss at −66 dBFS RMS gets no more than 6 dB, the makeup included (15.8 dB before).
-    let lift = hiss_lift(1.0);
-    assert!(lift < 6.0, "hiss lifted {lift:+.1} dB");
-}
-
 /// `x` (mono, both sides) through a fresh, settled OTT with `settings` applied before it switches on;
 /// every frame's band gains.
 fn band_gains(x: &[f32], settings: &[Setting]) -> Vec<[f64; 3]> {
@@ -407,65 +399,80 @@ fn depth_zero_is_unity_on_every_band() {
 }
 
 #[test]
-fn up_zero_lifts_no_quiet_signal() {
-    // A 1 kHz sine at −50 dBFS: its mid band sits where the curve lifts (+9.3 dB at 3:1 under −36), its
-    // other bands are near nothing. With UP at 0 every band gets the makeup alone, exactly; at UP 1
-    // the mid band rides well over it.
-    let x = sine(1000.0, -50.0, 2 * 48000, 48000);
+fn up_zero_lifts_no_band_over_its_makeup() {
+    // A 1 kHz sine at −70 dBFS: its mid band sits about 26 dB under the upward knee (about +20 dB of
+    // lift), its other bands near nothing. With UP at 0 no band gets more than its makeup; at UP 1 the
+    // mid band rides well over it.
+    let x = sine(1000.0, -70.0, 2 * 48000, 48000);
     let settled_from = 48000;
     let flat = band_gains(&x, &[Setting::Depth(1.0), Setting::Upward(0.0)]);
     for (k, g) in flat.iter().enumerate().skip(settled_from) {
-        assert_eq!(*g, [makeup(1.0); 3], "frame {k}: a band lifted with UP at 0");
+        for b in 0..3 {
+            assert!(g[b] <= makeup(b, 1.0), "frame {k}: band {b} lifted over its makeup with UP at 0: {g:?}");
+        }
     }
     let lifted = band_gains(&x, &[Setting::Depth(1.0)]);
     let mid = lifted[settled_from..].iter().map(|g| g[1]).fold(f64::INFINITY, f64::min);
-    assert!(db(mid / makeup(1.0)) > 6.0, "at UP 1 the quiet mid band is lifted only {:+.1} dB", db(mid / makeup(1.0)));
+    assert!(db(mid / makeup(1, 1.0)) > 12.0, "at UP 1 the quiet mid band is lifted only {:+.1} dB", db(mid / makeup(1, 1.0)));
 }
 
 #[test]
-fn down_zero_cuts_no_loud_signal() {
-    // A 1 kHz sine at −6 dBFS: its mid band sits 18 dB over the knee (−13.5 dB of cut at 4:1). With DOWN
-    // at 0 no band gets less than the makeup, and the mid band exactly it; at DOWN 1 it is cut.
+fn down_zero_cuts_no_band_under_its_makeup() {
+    // A 1 kHz sine at −6 dBFS: its mid band sits far above the downward knee. With DOWN at 0 no band gets
+    // less than its makeup, and the mid band exactly it (the upward hinge is 0 that far above); at DOWN 1
+    // it is cut.
     let x = sine(1000.0, -6.0, 2 * 48000, 48000);
     let settled_from = 48000;
     let flat = band_gains(&x, &[Setting::Depth(1.0), Setting::Downward(0.0)]);
     for (k, g) in flat.iter().enumerate().skip(settled_from) {
-        assert!(g.iter().all(|&g| g >= makeup(1.0)), "frame {k}: a band cut with DOWN at 0: {g:?}");
-        assert_eq!(g[1], makeup(1.0), "frame {k}: the loud mid band");
+        for b in 0..3 {
+            assert!(g[b] >= makeup(b, 1.0), "frame {k}: band {b} cut under its makeup with DOWN at 0: {g:?}");
+        }
+        assert_eq!(g[1], makeup(1, 1.0), "frame {k}: the loud mid band");
     }
     let cut = band_gains(&x, &[Setting::Depth(1.0)]);
     let mid = cut[settled_from..].iter().map(|g| g[1]).fold(0.0, f64::max);
-    assert!(db(mid / makeup(1.0)) < -10.0, "at DOWN 1 the loud mid band is cut only {:+.1} dB", db(mid / makeup(1.0)));
+    assert!(db(mid / makeup(1, 1.0)) < -10.0, "at DOWN 1 the loud mid band is cut only {:+.1} dB", db(mid / makeup(1, 1.0)));
 }
 
-/// A sine at `freq` (in band `band`: 0 low, 1 mid, 2 high), −6 dBFS for a second, then −40 dBFS,
-/// through the OTT at DEPTH 1 and TIME `time`: seconds from the step to the first frame that band's gain
-/// is back at the makeup (its envelope fallen under −27 dBFS, where the downward curve ends).
-fn recovery(freq: f64, band: usize, time: f64) -> f64 {
+/// A sine at `freq` (in band `band`: 0 low, 1 mid, 2 high) at −6 dBFS for a second, then silence,
+/// through the OTT at DEPTH 1 and TIME `time`: the band follower's release time constant, seconds, from
+/// how long its level takes to fall from 10 to 40 dB under where it stood at the step (30 dB of a pure
+/// exponential decay, past the crossovers' own ringing).
+fn measured_release(freq: f64, band: usize, time: f64) -> f64 {
     let sr = 48000;
     let step = sr as usize;
-    let x: Vec<f32> = (0..7 * step)
-        .map(|k| {
-            let a = if k < step { 10f64.powf(-6.0 / 20.0) } else { 10f64.powf(-40.0 / 20.0) };
-            (a * (2.0 * PI * freq * k as f64 / sr as f64).sin()) as f32
-        })
-        .collect();
-    let gains = band_gains(&x, &[Setting::Depth(1.0), Setting::Time(time)]);
-    let back = (step..x.len()).find(|&k| gains[k][band] >= makeup(1.0)).expect("the gain never came back");
-    (back - step) as f64 / sr as f64
+    let mut x = sine(freq, -6.0, step, sr);
+    x.resize(3 * step, 0.0);
+    let mut ott = StereoOtt::new(sr);
+    for s in [Setting::Depth(1.0), Setting::Time(time), Setting::On(true)] {
+        ott.set(s);
+    }
+    let level: Vec<f64> = x.iter().map(|&v| {
+        ott.frame([v, v]);
+        db(ott.env()[band])
+    }).collect();
+    let top = level[step - 1];
+    let cross = |under: f64| (step..x.len()).find(|&k| level[k] <= top - under).expect("the level never fell");
+    let frames = (cross(40.0) - cross(10.0)) as f64;
+    // 30 dB of a mean square decaying as e^(−t/τ): t = τ · 3 · ln 10.
+    frames / sr as f64 / (3.0 * std::f64::consts::LN_10)
 }
 
 #[test]
-fn time_scales_every_bands_release() {
-    assert_eq!([release_scale(0.0), release_scale(0.5), release_scale(1.0)], [0.25, 1.0, 4.0]);
+fn time_sets_every_bands_release_to_the_models() {
+    // TIME is the plug-in's Time 25 %..400 %, 100 % at 0.5.
+    assert_eq!([model_time(0.0), model_time(0.5), model_time(1.0)], [0.25, 1.0, 4.0]);
+    // The model's release at 100 % per band, its law below it (25 %: a quarter of the way from 0 to 50 %
+    // on `tr`'s first segment, then halfway) and Time times it above.
+    let pinned = [[0.01242715, 0.030877, 4.0 * 0.030877], [0.01462015, 0.030877, 4.0 * 0.030877], [0.00702632, 0.0103717, 4.0 * 0.0103717]];
     for (name, freq, band) in [("low, 50 Hz", 50.0, 0), ("mid, 1 kHz", 1000.0, 1), ("high, 6 kHz", 6000.0, 2)] {
-        let times = [0.25, 0.5, 1.0].map(|t| recovery(freq, band, t));
-        println!("{name}: recovery from −6 to −40 dBFS (DEPTH 1): TIME 0.25 {:.3} s, TIME 0.5 {:.3} s, TIME 1 {:.3} s", times[0], times[1], times[2]);
-        assert!(times[0] < times[1] && times[1] < times[2], "{name}: a longer TIME recovers no slower: {times:?}");
-        // Release only: the attack is the same at every TIME, so the recovery scales as the release does.
-        for (i, want) in [(0, 0.5), (2, 4.0)] {
-            let ratio = times[i] / times[1];
-            assert!((ratio / want - 1.0).abs() < 0.02, "{name}: TIME {}: {ratio:.3}× the default's recovery, want {want}×", [0.25, 0.5, 1.0][i]);
+        for (i, time) in [0.0, 0.5, 1.0].into_iter().enumerate() {
+            let want = pinned[band][i];
+            assert!((release_tau(band, time) - want).abs() < 1e-12, "{name} TIME {time}: τ {}", release_tau(band, time));
+            let got = measured_release(freq, band, time);
+            println!("{name}: TIME {time}: release τ {:.2} ms measured, {:.2} ms the model's", got * 1e3, want * 1e3);
+            assert!((got / want - 1.0).abs() < 0.03, "{name} TIME {time}: τ {:.2} ms measured, want {:.2} ms", got * 1e3, want * 1e3);
         }
     }
 }
@@ -989,8 +996,9 @@ const DEVICE_CEILING_DB: f64 = -0.3;
 
 #[test]
 fn a_hard_onset_leaves_the_device_the_share_and_the_monitor_under_full_scale() {
-    // A square out of silence: the OTT's makeup on the crossovers' phase spikes took the device to +1.05
-    // dBFS at DEPTH 1 (±0.8, 200 Hz) before the ceiling, where the OTT sat on the master.
+    // A square out of silence: its first milliseconds meet the silence's upward gain (up to about +50 dB
+    // at DEPTH 1) and the crossovers' phase spikes; the ceiling holds the bus under −1.5 dBFS and the
+    // limiter's makeup leaves the device under −0.3.
     for (amp, freq) in [(0.8f32, 100.0), (0.8, 200.0), (1.0, 200.0)] {
         for depth in [0.0, 0.5, 1.0] {
             let (device, share, _) = square_onset(freq, amp, Some(depth));
@@ -1181,7 +1189,7 @@ fn thd(ott: &mut StereoOtt, freq: f64, level: f64, sr: u32) -> f64 {
 #[test]
 #[ignore = "a measurement: prints the numbers the OTT was accepted on"]
 fn measurements() {
-    println!("makeup M = {MAKEUP_DB:+.2} dB, default DEPTH {DEFAULT_DEPTH}");
+    println!("makeup at DEPTH 1 (low / mid / high): {:+.2} / {:+.2} / {:+.2} dB, default DEPTH {DEFAULT_DEPTH}", db(makeup(0, 1.0)), db(makeup(1, 1.0)), db(makeup(2, 1.0)));
 
     println!("\n## Split (unity bands, DEPTH 0, on)");
     for sr in [44100, 48000] {
@@ -1201,7 +1209,7 @@ fn measurements() {
         let mut off = settled(48000, 0.0, true);
         let (mut ol, mut or) = (square.clone(), square);
         run(&mut off, &mut ol, &mut or);
-        // Without the ceiling: +2.8 dBFS, and +5.2 at DEPTH 0 (the crossovers' phase alone).
+        // Without the ceiling, +5.2 at DEPTH 0 (the crossovers' phase alone).
         println!("  peak {:+.1} dBFS (DEPTH 0: {:+.1} dBFS), the ceiling's", db(peak(&l) as f64), db(peak(&ol) as f64));
     }
 
@@ -1221,7 +1229,7 @@ fn measurements() {
         }
     }
 
-    println!("\n## Calibration: pink noise at -18 dBFS RMS, DEPTH 1, RMS over seconds 2-12, 48 kHz, the OTT alone");
+    println!("\n## Pink noise at -18 dBFS RMS, DEPTH 1, RMS over seconds 2-12, 48 kHz, the OTT alone");
     let sr = 48000;
     let n = 12 * sr as usize;
     let settled_from = 2 * sr as usize;
@@ -1233,7 +1241,7 @@ fn measurements() {
         run(&mut ott, &mut ol, &mut or);
         let w = settled_from..n;
         let (i, o) = (0.5 * (db(rms(&l[w.clone()])) + db(rms(&r[w.clone()]))), 0.5 * (db(rms(&ol[w.clone()])) + db(rms(&or[w.clone()]))));
-        println!("{name}: in {i:.2} dBFS, out {o:.2} dBFS, out - in {:+.2} dB (M that zeroes it: {:+.2})", o - i, MAKEUP_DB - (o - i));
+        println!("{name}: in {i:.2} dBFS, out {o:.2} dBFS, out - in {:+.2} dB", o - i);
     }
 
     println!("\n## Per band, RMS dBFS in -> out (low / mid / high), total RMS and peak, 48 kHz, seconds 2-6");
@@ -1336,9 +1344,9 @@ fn measurements() {
         );
     }
 
-    println!("\n## TIME: recovery from -6 to -40 dBFS (1 kHz, DEPTH 1)");
+    println!("\n## TIME: the release per band (low / mid / high), the model's");
     for time in [0.0, 0.25, 0.5, 0.75, 1.0] {
-        println!("  TIME {time}: release × {:.3}, back at the makeup after {:.3} s", release_scale(time), recovery(1000.0, 1, time));
+        println!("  TIME {time} (Time {:.0} %): {:.1} / {:.1} / {:.1} ms", 100.0 * model_time(time), 1e3 * release_tau(0, time), 1e3 * release_tau(1, time), 1e3 * release_tau(2, time));
     }
 
     println!("\n## THD, low E (82.4 Hz) at -12 dBFS, 48 kHz (harmonics 2-10 against the fundamental)");

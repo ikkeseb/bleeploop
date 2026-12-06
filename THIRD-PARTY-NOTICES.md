@@ -107,6 +107,15 @@ Chromium ships it: Copyright (C) 1993-2004 by Sun Microsystems, Inc.; "Permissio
 and distribute this software is freely granted, provided that this notice is preserved." The release
 installer carries this file and `licenses/` beside the exe (`src-tauri/tauri.release.conf.json`).
 
+### OTT model: MIT
+
+The input OTT (`src-tauri/crates/lf-engine/src/dsp/ott.rs`) implements the gain law, the envelope
+follower and the fitted constants of `xfer_ott` in the Faust libraries' `compressors.lib` (by David
+Braun), a model of Xfer Records' OTT 1.3.1, licensed under the MIT licence. Its copyright
+and permission notice is `licenses/MIT-faust-xfer_ott.txt`; the installer puts it beside the exe. Upstream:
+<https://github.com/grame-cncm/faustlibraries>. BleepLoop is not affiliated with or endorsed by Xfer
+Records or Ableton.
+
 ### System libraries in the Linux AppImage
 
 The Linux AppImage bundles Ubuntu 22.04 system libraries (WebKitGTK, GTK, GStreamer, GLib, ICU,
