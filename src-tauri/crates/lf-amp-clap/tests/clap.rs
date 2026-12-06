@@ -36,7 +36,7 @@ static ALLOCATOR: AllocDisabler = AllocDisabler;
 const PLUGIN_ID: &CStr = c"dev.bleeploop.amp";
 const COUNT: usize = 20;
 const DEFAULTS: [f64; COUNT] = [
-    5.0, 5.0, 5.0, 5.0, 0.0, 1.0, 0.0, 5.0, 5.0, 5.0, 0.0, 0.0, // the amp
+    5.0, 5.0, 5.0, 5.0, 0.0, 1.0, 0.0, 2.0, 5.0, 5.0, 0.0, 0.0, // the amp
     0.0, // Classic
     0.0, 320.0, 2.4, 3.75, 0.0, 5.0, 3.2, // delay and reverb
 ];
@@ -271,8 +271,18 @@ fn event_list(events: &&[clap_event_param_value]) -> clap_input_events {
 }
 
 /// The amp a fresh plugin plays: the Classic voice at default knobs.
+/// The engine amp at the plugin's defaults, which differ from `AmpParams::default()` in the pedal's
+/// DRIVE only.
+fn plugin_defaults() -> AmpParams {
+    AmpParams {
+        drive: DEFAULTS[7] as f32,
+        ..AmpParams::default()
+    }
+}
+
 fn fresh_amp(rate: u32) -> Amp {
     let mut amp = Amp::new(rate);
+    amp.set_params(&plugin_defaults());
     amp.reset();
     amp
 }
@@ -508,7 +518,7 @@ fn gain_automation_starts_at_the_event_frame() {
     amp.process([&l[..at], &r[..at]], [&mut want_l[..at], &mut want_r[..at]]);
     amp.set_params(&AmpParams {
         gain: 10.0,
-        ..AmpParams::default()
+        ..plugin_defaults()
     });
     amp.process([&l[at..], &r[at..]], [&mut want_l[at..], &mut want_r[at..]]);
     assert_eq!(&automated[0][..at], &unautomated[0][..at]);
@@ -816,7 +826,7 @@ fn the_pedal_gate_input_voice_and_ambience_parameters_reach_the_amp() {
             reverb_size: 7.0,
             reverb_mix: 4.0,
         },
-        ..AmpParams::default()
+        ..plugin_defaults()
     });
     let (mut want_l, mut want_r) = (vec![0.0; l.len()], vec![0.0; l.len()]);
     amp.process([&l, &r], [&mut want_l, &mut want_r]);

@@ -2161,7 +2161,6 @@ name = "lf-engine"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
- "nam-rs",
  "proptest",
  "rtrb",
  "rustfft",
@@ -2395,17 +2394,6 @@ dependencies = [
  "serde",
  "thiserror 2.0.20",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "nam-rs"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c35c98fe1c187378e23a7e0634668fcc8b883184f3f417260258f17ceb06293"
-dependencies = [
- "serde",
- "serde_json",
- "thiserror 2.0.20",
 ]
 
 [[package]]

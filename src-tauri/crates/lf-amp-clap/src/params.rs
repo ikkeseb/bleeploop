@@ -58,13 +58,15 @@ pub(crate) const PARAMS: [Param; PARAM_COUNT] = [
     Param::decibels(c"Level", -24.0, 12.0),
     Param::switch(c"Cab", 1.0),
     Param::switch(c"OD", 0.0),
-    Param::knob(c"OD Drive", 5.0),
+    // A boost into the amp rather than a second distortion: at 5 into Lead the pedal adds 8.9 dB of
+    // compression and brings a chord's intermodulation up to -6.6 dB re its notes, at 2 5.1 dB and
+    // -12.6 dB. The engine's `AmpParams::default()` keeps 5; a saved state keeps its own value.
+    Param::knob(c"OD Drive", 2.0),
     Param::knob(c"OD Tone", 5.0),
     Param::knob(c"OD Level", 5.0),
     Param::knob(c"Gate", 0.0),
     Param::decibels(c"Input", -12.0, 24.0),
-    // A fresh instance and an old state both play Classic (`state_load`), the hand-built amp. A build
-    // without the local captures keeps all four positions and plays Classic for the other three.
+    // A fresh instance and a state saved before the voices both play Classic (`state_load`).
     Param {
         name: c"Amp",
         min: 0.0,

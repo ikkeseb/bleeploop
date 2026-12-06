@@ -49,9 +49,6 @@ licenses/SOURCE.txt
 # Rust renders written by a failing Stage 3 port test (tests/common/refs.rs), for an ear A/B
 src-tauri/crates/lf-engine/tests/fixtures/tone/out/
 
-# the amp's neural captures, local only (src-tauri/crates/lf-engine/src/dsp/amp_voice.rs names the files)
-src-tauri/crates/lf-engine/assets/amp/
-
 # the maintainer's private files: their own repo, cloned here (docs/VERIFY.md, the hygiene check)
 /maintainer/
 

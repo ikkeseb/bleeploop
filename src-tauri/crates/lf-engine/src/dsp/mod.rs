@@ -37,8 +37,7 @@
 //!   master limiter ([`compressor`]).
 //! - The guitar amp ([`amp`]) models a preamp, tone stack, power stage and switchable 4×12 cabinet,
 //!   behind an input trim, a noise gate and an overdrive pedal (`drive.rs`).
-//!   Its Clean, Crunch and Lead voices run neural captures (`amp_voice.rs`, through `nam-rs`) from
-//!   local files that are not part of the repository; a build without them plays Classic for those;
+//!   Its Classic, Clean, Crunch and Lead voices are all built here, in `amp.rs`;
 //!   [`ambience`] is the delay and reverb that follow it.
 //! - The input OTT ([`ott`]): a three-band upward and downward compressor on a fitted model of Xfer's
 //!   OTT, one instance on each plugin slot's output and one on the built-in instruments' sum (its
@@ -48,7 +47,6 @@
 
 pub mod ambience;
 pub mod amp;
-mod amp_voice;
 pub mod biquad;
 pub mod buffer_source;
 pub mod ceiling;
