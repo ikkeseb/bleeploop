@@ -168,7 +168,6 @@
   and cpal 0.18.1 takes its `asio_streams` mutex in them (`Start` reads the buffer size before either
   stream plays, so the owner does not contend there). Fix: patched ASIO dependencies, with the L1+L2
   latency measurements.
-- Two live slots on the same capture channel sum it (+6 dB).
 - An ASIO period the driver drops without its overload report is not flagged as damage (input and
   output stay in step; the take is spliced there). `asio_phase_slips` counts it in the log only (after a run's first
   second; two in consecutive half-seconds count once), beside a lasting move of the driver's phase, which the host clock cannot tell from a drop (asio-sys drops

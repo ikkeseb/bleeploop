@@ -58,7 +58,9 @@
 //!   the picks in `Run` (one atomic word, changed in place): ASIO copies each slot's two channels into
 //!   its handoff, WASAPI pushes all four interleaved through the one join pipe. A mono pick is its
 //!   channel copied to both sides, at unity, no pan law. The engine hands each slot its pair
-//!   (`Engine::process_inputs`); the meter reads each slot's sides apart.
+//!   (`Engine::process_inputs`); the meter reads each slot's sides apart. Before each block the output
+//!   callback tells the engine whether both slots read the same channels (`Engine::set_shared_input`;
+//!   the JACK host does the same), so two live empty slots on one pick pass it once, not twice.
 //! - **The rate pick (`DeviceRequest::sample_rate`, one of [`SAMPLE_RATES`]; `None` = the device's
 //!   own) never fails an open either.** ASIO runs it when the driver can (`AsioCache::sample_rates`, read
 //!   by the startup probe; cpal sets the driver's rate at the stream build), else the driver's own,

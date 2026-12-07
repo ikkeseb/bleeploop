@@ -423,6 +423,14 @@ impl Engine {
         (engine, EngineHandle { commands: cmd_tx, events: evt_rx, slots, overview, session: session_port, scope: scope_rx, tuner: tuner_rx, unit_meters })
     }
 
+    /// The host's word, before each block, whether both slots read the same capture channels, side for
+    /// side. While they do, two live slots with empty chains pass that dry input once between them
+    /// (slot 1 yields to slot 0, crossfaded on every live toggle and chain change); a slot with a unit
+    /// is parallel processing and never touched. `false` until a host says otherwise.
+    pub fn set_shared_input(&mut self, shared: bool) {
+        self.rack.set_shared_input(shared);
+    }
+
     pub fn config(&self) -> &EngineConfig {
         &self.config
     }

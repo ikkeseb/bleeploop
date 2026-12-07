@@ -1063,6 +1063,74 @@ fn two_live_slots_each_monitor_and_record_only_their_own_input() {
     assert_eq!((a.input_peak(), b.input_peak()), (0.25, 0.5), "each effect takes its own slot's input");
 }
 
+/// Both slots on one capture pick (the host's word before each block: `Engine::set_shared_input`), both
+/// live and empty: the input is heard and recorded once, bit for bit as one live slot alone, never
+/// twice (+6 dB). A live toggle hands it from one slot to the other with no step; an effect beside the
+/// empty slot is parallel processing, so both are heard, the dry slot ramping in and out over the
+/// effect's crossfade. Without the host's word (two inputs) nothing changes:
+/// `two_live_slots_each_monitor_and_record_only_their_own_input` above holds its bits.
+#[test]
+fn two_live_empty_slots_on_one_input_pass_it_once() {
+    let input = |f: Frame| 0.25 + 0.125 * (f as f32 * 0.01).sin();
+    let run = |shared: bool, both: bool| {
+        let mut rig = Rig::new();
+        rig.engine.set_shared_input(shared);
+        rig.set_input(input);
+        rig.set(Command::SetSlotLive(1, both));
+        rig.keep_output();
+        rig.advance(1000);
+        let heard: Vec<u32> = rig.monitor.iter().map(|x| x.to_bits()).collect();
+        rig.set(Command::SetFixedLength(true));
+        rig.set(Command::SetFixedBars(1.0));
+        rig.press(Command::RecDub(0));
+        rig.advance_to(rig.end_frame() + 1);
+        let pcm: Vec<u32> = rig.pcm(0).iter().map(|x| x.to_bits()).collect();
+        (heard, pcm)
+    };
+    let alone = run(false, false);
+    assert!(run(true, false) == alone, "one live slot: the host's word changes no bit");
+    let shared = run(true, true);
+    let level = |x: &[u32]| f32::from_bits(x[0]);
+    assert!(shared.0 == alone.0, "heard once, as one slot alone: at {}x", level(&shared.0) / level(&alone.0));
+    assert!(shared.1 == alone.1, "recorded once, as one slot alone: at {}x", level(&shared.1) / level(&alone.1));
+
+    let mut rig = Rig::new();
+    rig.engine.set_shared_input(true);
+    rig.set_input(input);
+    rig.set(Command::SetSlotLive(1, true));
+    rig.advance(1000);
+    let ratios = |rig: &Rig| -> Vec<f32> {
+        let start = rig.output.as_ref().unwrap().0;
+        rig.monitor.iter().enumerate().map(|(k, &x)| x / input(start + k as Frame)).collect()
+    };
+    for (slot, live) in [(0, false), (0, true), (1, false), (1, true)] {
+        rig.keep_output();
+        rig.set(Command::SetSlotLive(slot, live));
+        rig.advance(1000);
+        assert!(ratios(&rig).iter().all(|r| (r - 1.0).abs() < 1e-5), "slot {slot} live {live}: the input stays heard once");
+    }
+    // A pick change lands hard, with the input it switches: no frame passes the new input twice.
+    rig.engine.set_shared_input(false);
+    rig.advance(1000);
+    rig.engine.set_shared_input(true);
+    rig.keep_output();
+    rig.advance(1000);
+    assert!(ratios(&rig).iter().all(|r| (r - 1.0).abs() < 1e-5), "a slot picked onto the other's input: heard once from its first frame");
+    let probe = Probe::new();
+    rig.keep_output();
+    rig.install(0, Fake::effect(0.0, 1.0, &probe));
+    rig.advance(4800);
+    let rising = ratios(&rig);
+    assert!(rising.windows(2).all(|w| w[1] >= w[0] - 1e-5), "an effect beside it: the dry slot ramps back in");
+    assert!((rising[0] - 1.0).abs() < 1e-5 && (rising[rising.len() - 1] - 2.0).abs() < 1e-5, "from once to the effect plus the dry input");
+    rig.keep_output();
+    rig.remove(0);
+    rig.advance(4800);
+    let falling = ratios(&rig);
+    assert!(falling.windows(2).all(|w| w[1] <= w[0] + 1e-5), "the effect gone: the dry slot ramps out");
+    assert!((falling[falling.len() - 1] - 1.0).abs() < 1e-5, "heard once again");
+}
+
 /// A dry slot and a live effect with latency, each on its own input, played at once (on the heard
 /// downbeat): each is heard as soon as it can be, the dry one at once and the effect its latency
 /// later, and both land together on the take's first frame.

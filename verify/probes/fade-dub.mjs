@@ -19,7 +19,7 @@
  * - `fadeAll` ('Fade out all', `src/app/actions.ts`): in MIDI learn's picker; it sends the engine's
  *   action.
  * - DUB FEEDBACK (the lane's FX drawer, `src/ui/looper/FxPanel.tsx`): the slider starts at 100 %, sends
- *   `SetDubFeedback` as a fraction, its label says what the number keeps (KEEP), reads REPLACE at 0
+ *   `SetDubFeedback` as a fraction, spans its module under its title, reads REPLACE at 0
  *   (and PITCH's parameter beside it reads SHIFT, named "Track 1 pitch shift"); a reset frame's value is adopted, COPY hands the
  *   copy the value the engine's `Copied` says it copied (the source may have moved since), and CLEAR
  *   resets it (`Cleared`), each as the lane's `Mix` the fake reports after it.
@@ -236,7 +236,10 @@ await probe(async ({ browser, open }) => {
   await openFx(0);
   assert.equal(await dub(0).inputValue(), '100', 'DUB FEEDBACK starts at 100 %');
   assert.equal(await dubText(), '100 %');
-  assert.equal(await page.locator('.fxp-dub .fxp-param__label').innerText(), 'KEEP', 'the value says what it keeps: KEEP 100 %');
+  // The title names what the number keeps (DUB FEEDBACK 100 %) over a fader the module's full width.
+  assert.equal(await page.locator('.fxp-dub .fxp-mod__title').innerText(), 'DUB FEEDBACK');
+  const dubBox = await page.locator('.fxp-dub').boundingBox();
+  assert.ok((await dub(0).boundingBox()).width >= dubBox.width - 1, 'the DUB FEEDBACK fader spans its module');
   // PITCH's parameter is named for what it moves (the engine's semitone shift), not PITCH again.
   await page.getByRole('button', { name: 'Pitch, track 1', exact: true }).click();
   const shift = page.getByRole('slider', { name: 'Track 1 pitch shift', exact: true });

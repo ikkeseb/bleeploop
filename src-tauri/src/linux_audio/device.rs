@@ -912,7 +912,10 @@ extern "C" fn process(frames: u32, arg: *mut c_void) -> c_int {
         .store(s.epoch.elapsed().as_micros() as u64, SeqCst);
     s.stamp.seq.fetch_add(1, SeqCst);
     let mut input = [std::ptr::null::<f32>(); 4];
-    for (buf, pick) in input.iter_mut().zip(s.picks.load(Acquire).to_ne_bytes()) {
+    let picks = s.picks.load(Acquire).to_ne_bytes();
+    // Both slots on the same ports, side for side: the engine passes their dry input once.
+    engine.set_shared_input(picks[..2] == picks[2..]);
+    for (buf, pick) in input.iter_mut().zip(picks) {
         if let Some(&port) = s.input.get(usize::from(pick)) {
             *buf = unsafe { jack::jack_port_get_buffer(port, frames) }.cast();
             // Identical input/output buffers work in-place one chunk at a time. A partial

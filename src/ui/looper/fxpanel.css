@@ -2,7 +2,7 @@
    looper.css, which flattens .fxp's own frame to transparent). Each FX module is a flat pane one tone
    off the drawer card with a hairline of top light; its toggle is a key of the one family (the app.css
    header's KEYS: the quiet resting face; engaged = the lit warm-white legend on the face one step up,
-   never cyan) + thin flat sliders. In the lane drawer DUB FEEDBACK is a key-shaped pane on the same face.
+   never cyan) + thin flat sliders. In the lane drawer DUB FEEDBACK is print on the panel beside the keys.
    Colour is spent only on sound, so the chrome here stays monochrome. No audio runs here. */
 
 .fxp {
@@ -86,26 +86,25 @@
   box-shadow: none;
 }
 
-/* a module that is a setting, not an effect (DUB FEEDBACK): its heading and its one param on one line,
-   on the keys' resting face with no rim, so it sits in the key row as one of the family */
+/* a module that is a setting, not an effect (DUB FEEDBACK): the drawer params' anatomy, its title and
+   read-out on one baseline over a fader the module's full width, so the travel is the module's and a
+   wider read-out (REPLACE) never shortens it under the hand; on the keys' resting face with no rim */
 .fxp-dub {
-  flex-direction: row;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: center;
+  align-items: baseline;
+  gap: 2px 8px;
   border-color: transparent;
   border-radius: var(--r-ctl);
   background: var(--key);
   box-shadow: none;
 }
-.fxp-dub .fxp-mod__params {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-.fxp-dub .fxp-param {
-  grid-template-columns: auto 1fr auto;
+.fxp-dub .fxp-param__range {
+  grid-column: 1 / -1;
+  align-self: center;
 }
 .fxp-mod__title {
-  padding: 6px 7px;
-  border: 1px solid transparent;
   color: var(--legend);
   font-size: calc(10.5px * var(--ui));
   font-weight: 600;
@@ -288,8 +287,8 @@
    `--span`) and its group sits under it, so the key is its group's heading and the tags go; a bypassed
    FX leaves its columns empty, so engaging one never moves another. One column gap parts the keys and
    every param, so a read-out never runs into the next label; a group's params sit flush with its key's
-   edges. 1360 px is where all eight columns still give a range 91 px beside DUB FEEDBACK. Narrower, the
-   rows above flow. */
+   edges. 1360 px is where all eight columns still give each FX param's range 91 px beside DUB FEEDBACK's
+   column. Narrower, the rows above flow. */
 @container drawer (min-width: 1360px) {
   .lp-drawer .fxp {
     display: grid;

@@ -99,7 +99,8 @@ function ParamControl(props: { index: number; fxIndex: number; fx: string; def: 
 }
 
 /** DUB FEEDBACK: 100 % keeps every old layer (an overdub sums, as ever), 0 % replaces what the dub passes
- * over; between, continuous dubbing fades the old layers pass by pass. */
+ * over; between, continuous dubbing fades the old layers pass by pass. Its title and read-out share a line
+ * over a fader the module's full width (fxpanel.css `.fxp-dub`). */
 function DubFeedback(props: { index: number }) {
   const pct = () => Math.round(engineDubFeedback.value(props.index) * 100);
   const gesture = mixGesture(props.index, 'dubFeedback');
@@ -108,28 +109,23 @@ function DubFeedback(props: { index: number }) {
       <span class="fxp-mod__title" title="What an overdub keeps of the layers under it, pass by pass. 0 %: the dub replaces them">
         Dub feedback
       </span>
-      <div class="fxp-mod__params">
-        <label class="fxp-param">
-          <span class="fxp-param__label">Keep</span>
-          <input
-            type="range"
-            class="k-fader fxp-param__range"
-            min={0}
-            max={100}
-            step={1}
-            value={pct()}
-            aria-label={`Track ${props.index + 1} dub feedback`}
-            aria-valuetext={pct() === 0 ? '0 percent: the dub replaces the old layers' : `${pct()} percent of the old layers kept`}
-            onInput={(e) => engineDubFeedback.set(props.index, Number(e.currentTarget.value) / 100)}
-            onPointerDown={gesture.onPointerDown}
-            onLostPointerCapture={gesture.onLostPointerCapture}
-            onKeyDown={gesture.onKeyDown}
-            onKeyUp={gesture.onKeyUp}
-            onBlur={gesture.onBlur}
-          />
-          <span class="fxp-param__val">{pct() === 0 ? 'REPLACE' : `${pct()} %`}</span>
-        </label>
-      </div>
+      <span class="fxp-param__val">{pct() === 0 ? 'REPLACE' : `${pct()} %`}</span>
+      <input
+        type="range"
+        class="k-fader fxp-param__range"
+        min={0}
+        max={100}
+        step={1}
+        value={pct()}
+        aria-label={`Track ${props.index + 1} dub feedback`}
+        aria-valuetext={pct() === 0 ? '0 percent: the dub replaces the old layers' : `${pct()} percent of the old layers kept`}
+        onInput={(e) => engineDubFeedback.set(props.index, Number(e.currentTarget.value) / 100)}
+        onPointerDown={gesture.onPointerDown}
+        onLostPointerCapture={gesture.onLostPointerCapture}
+        onKeyDown={gesture.onKeyDown}
+        onKeyUp={gesture.onKeyUp}
+        onBlur={gesture.onBlur}
+      />
     </div>
   );
 }

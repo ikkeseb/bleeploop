@@ -866,7 +866,7 @@
   scrollbar-width: thin;
   scrollbar-color: var(--edge) transparent;
 }
-/* five equal keys, so engaging one never moves a key; DUB FEEDBACK keeps the width its one line needs */
+/* five equal keys, so engaging one never moves a key; DUB FEEDBACK keeps its own width, its fader's travel */
 .lp-drawer .fxp-mod__toggle {
   --kh: var(--drawer-key);
   flex: 1 1 0;
@@ -876,19 +876,19 @@
 .lp-drawer .fxp-params {
   padding-inline: var(--drawer-inset);
 }
+/* DUB FEEDBACK stands the key row's full height with its margins (the key's inset over it, two more under
+   its lip), so its title over its fader adds no height to the row */
 .lp-drawer .fxp-dub {
   flex: 0 0 auto;
+  align-self: stretch;
   width: clamp(272px, 22vw, calc(340px * var(--ui)));
-  height: var(--drawer-key);
-  margin: var(--drawer-inset);
-  padding: 0 10px 0 0;
+  margin: 0 var(--drawer-inset);
+  padding: 0;
   border: 0;
 }
-.lp-drawer .fxp-mod__title {
-  height: var(--drawer-key);
-  padding-block: 0;
-  display: flex;
-  align-items: center;
+.lp-drawer .fxp-dub .fxp-mod__title,
+.lp-drawer .fxp-dub .fxp-param__val {
+  line-height: 1;
 }
 
 /* Visually-hidden screen-reader status line (see Looper.tsx live region). */

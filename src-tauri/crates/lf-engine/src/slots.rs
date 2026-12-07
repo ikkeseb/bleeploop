@@ -1118,6 +1118,17 @@ pub(crate) struct Rack {
     /// A render call has run: from here a live toggle ramps and a bypass crossfades (before it, each
     /// sets the starting state).
     rendered: bool,
+    /// The host's word that both slots read the same capture pick ([`Rack::set_shared_input`]).
+    shared: bool,
+    /// The host's word moved since the last render: the input itself switched hard there, so the overlap
+    /// follows at once, with no ramp that would pass the new input twice meanwhile.
+    shared_moved: bool,
+    /// One dry input between two empty slots on one pick: on while `shared` and both chains are empty,
+    /// a gate as the live gate is (`overlap_end`, `overlap_gain`) but ramped over the bypass fade, against
+    /// the crossfade of the unit whose arrival or departure switched it ([`Rack::render`]).
+    overlap: bool,
+    overlap_end: Frame,
+    overlap_gain: f32,
     gain_coef: f64,
     /// The slot that takes the notes, if a slot is the note target.
     target: Option<usize>,
@@ -1241,6 +1252,11 @@ impl Rack {
             live_frames: (LIVE_SECONDS * sample_rate as f64).round().max(1.0) as Frame,
             max_latency,
             rendered: false,
+            shared: false,
+            shared_moved: false,
+            overlap: false,
+            overlap_end: Frame::MIN,
+            overlap_gain: 0.0,
             gain_coef: (-1.0 / (GAIN_TAU_SECONDS * sample_rate as f64)).exp(),
             target: None,
             wheels: [0.0; 2],
@@ -2140,6 +2156,13 @@ impl Rack {
         }
     }
 
+    /// Whether both slots read the same capture pick (the host's word, before each block): two live
+    /// empty slots then pass its dry input once between them ([`Rack::render`]).
+    pub(crate) fn set_shared_input(&mut self, shared: bool) {
+        self.shared_moved |= shared != self.shared;
+        self.shared = shared;
+    }
+
     pub(crate) fn set_gain(&mut self, slot: usize, gain: f32) {
         if let Some(s) = self.slots.get_mut(slot) {
             s.gain_target = if gain.is_finite() { gain.max(0.0) as f64 } else { 0.0 };
@@ -2173,16 +2196,40 @@ impl Rack {
         }
         record.fill([0.0; 2]);
         let (frame, fade_frames, n) = (self.cursor, self.fade_frames, self.live_frames);
+        // Two empty slots on one pick would pass the same dry input twice (+6 dB): slot 1 passes only
+        // what slot 0's live gate leaves of it, `1 - gate0 * overlap`, so a live toggle on either hands
+        // the input over with no step. A chain with a unit is never touched (parallel processing): its
+        // first unit's arrival turns `overlap` off and its last one's departure on, over the fade.
+        let overlap = self.shared && self.slots.iter().all(|s| s.len == 0);
+        if overlap != self.overlap {
+            let from = live_gate(self.overlap, self.overlap_end, self.overlap_gain, frame, fade_frames as Frame);
+            self.overlap = overlap;
+            let to = if overlap { 1.0 } else { 0.0 };
+            (self.overlap_end, self.overlap_gain) = if !self.rendered || self.shared_moved || from == to { (Frame::MIN, to) } else { (frame + fade_frames as Frame, from) };
+        }
+        self.shared_moved = false;
+        let o = (self.overlap, self.overlap_end, self.overlap_gain);
+        let s0 = &self.slots[0];
+        let g0 = if s0.shut == 0 { (s0.live, s0.live_end, s0.live_gain) } else { (false, Frame::MIN, 0.0) };
         let zeros = &self.zeros[..m];
         self.rendered |= m > 0;
-        for (s, input) in self.slots.iter_mut().zip(inputs) {
+        for (i, (s, input)) in self.slots.iter_mut().zip(inputs).enumerate() {
             let input = [&input[0][..m], &input[1][..m]];
             // The live gate: settled, the input itself or silence; mid-ramp, the input times the gate,
             // frame by frame, into `gated`. It feeds an input-fed chain and an empty slot alike, and it
             // is the dry side of the first seat's crossfade; a unit's output is never gated, so its tail
             // rings.
             let (live, end, from) = if s.shut == 0 { (s.live, s.live_end, s.live_gain) } else { (false, Frame::MIN, 0.0) };
-            if frame < end {
+            let shares = i == 1 && (o.0 || frame < o.1) && (g0.0 || frame < g0.1) && (live || frame < end);
+            if shares {
+                for (c, x) in input.iter().enumerate() {
+                    for (k, (g, &x)) in s.gated[c].iter_mut().zip(x.iter()).enumerate() {
+                        let f = frame + k as Frame;
+                        let left = 1.0 - live_gate(g0.0, g0.1, g0.2, f, n) * live_gate(o.0, o.1, o.2, f, fade_frames as Frame);
+                        *g = x * live_gate(live, end, from, f, n) * left;
+                    }
+                }
+            } else if frame < end {
                 for (c, x) in input.iter().enumerate() {
                     for (k, (g, &x)) in s.gated[c].iter_mut().zip(x.iter()).enumerate() {
                         let f = frame + k as Frame;
@@ -2196,7 +2243,7 @@ impl Rack {
                     }
                 }
             }
-            let gated: [&[f32]; 2] = if frame < end {
+            let gated: [&[f32]; 2] = if shares || frame < end {
                 [&s.gated[0][..m], &s.gated[1][..m]]
             } else if live {
                 input

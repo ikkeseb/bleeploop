@@ -97,6 +97,9 @@ settles.
   window like the command bar's, SCOPE's and STRATA's bays in one glass pane on the same card, STRATA's
   one bar ruler along its top, the selected bay a tone step with no lit edge): does it read as the same
   instrument as the main screen from where you stand?
+- DUB FEEDBACK in a lane's FX drawer: its title and read-out over a fader the module's full width (301 px
+  at 1366, 442 px at 2560; it was 83 to 177 px), the KEEP label gone: can you set it by feel, and does it
+  still say what the number keeps? (machine: `fade-dub`, `contact-sheet`)
 
 ### Only on the rig
 
@@ -114,6 +117,12 @@ anything else that needs the interface or a real plugin.
   switch to 44.1 kHz and back in Audio Settings, then record a third lane and reopen at 48 kHz. Can you hear all three?
   Repeat with a physical unplug and reconnect of the EVO 4, selecting it again in Audio Settings before the new take.
 
+- Both slots LIVE and empty on the same input: the dry input plays and records once (it summed, +6 dB);
+  a slot with a unit beside it still adds its own. Does the level hold when either slot's LIVE toggles, with
+  no click? (machine: `tests/slots.rs`; the Windows callback's side is unplayed)
+- A take reaches the recovery on the first poll after it commits (about 0.5 s; it waited 2 to 3 s), a fader
+  move still after 2 s quiet: record a take, kill the app within a few seconds, reopen: is the take back, and
+  does an overdub start cleanly while that save runs? (machine: `engine-dub-save`)
 - Linux JACK on the EVO 4: does the dry guitar on In 1 feel immediate through LIVE at the JACK default request of 128 frames (PipeWire pins the graph to it only while the app runs; measured on a private graph, `docs/VERIFY.md` § Linux desktop audio), and do its first take and overdub sit on the click? The desktop audio probe and the normal-priority synth measurement are in `docs/VERIFY.md`.
 - BleepLoop Amp (`src-tauri/crates/lf-amp-clap`, over `lf-engine`'s `dsp::amp`), the guitar's tone on Linux without Wine: GAIN from clean to lead, BASS, MID, TREBLE, CAB. Is it good enough to play through, is its clean clean, does a big GAIN change pop? Machine-proven: aliasing, flatness, no allocation, recall through a Linux slot (`docs/VERIFY.md` § Linux plugin hosting); heard only as rendered clips of real DI guitar on listening pages, never played (a synthetic phrase: `cargo run --release -p lf-engine --example amp_render`).
 - BleepLoop Amp's new window and effects (the plugin on its own and in a slot): the 1280x720 window with

@@ -236,6 +236,13 @@ impl Run {
         self.picks.store(pack(picks), Relaxed);
     }
 
+    /// Whether both slots read the same channels, side for side: the engine then passes their dry input
+    /// once (`Engine::set_shared_input`). Every pick lies on the input (`transition::input_channel`).
+    fn shares_input(&self) -> bool {
+        let [a, b] = unpack(self.picks.load(Relaxed));
+        a == b
+    }
+
     /// The channel each side of each slot reads on an input with `channels` channels (a pick past them
     /// reads the last).
     fn picks(&self, channels: usize) -> [[usize; 2]; SLOT_COUNT] {
@@ -931,6 +938,9 @@ impl Render {
             meter(&self.core, slot, pair.map(|input| &input[..avail.min(input.len())]));
         }
         let mut engine = engine.as_mut().filter(|_| !*faulted);
+        if let Some(engine) = engine.as_deref_mut() {
+            engine.set_shared_input(self.run.shares_input());
+        }
         let max_block = self.left.len();
         let target = if fading { 0.0 } else { 1.0 };
         let (mut off, mut clipped) = (0, false);

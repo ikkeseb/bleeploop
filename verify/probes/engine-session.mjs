@@ -175,12 +175,29 @@ await probe(async ({ browser, open }) => {
   }
 
   // ── Recovery: autosave keeps the jam; a fresh page loads it back into the engine ─────────────────
-  // Open thread: side by side on CI (run 47553815529, 2026-12-05) lane 1's recovered mix below came back
-  // as the defaults (1, 1, no pan, not 0.8, 0.4, -0.3), and the lone rerun passed. Unconfirmed reading: an
-  // earlier save made `hasSaved()` true before the save carrying the mix landed. Next check: log the saved
-  // record's lane-1 mix when `hasSaved()` turns true, under `-j 3` with load beside it.
-  for (let t0 = Date.now(); !(await page.evaluate(() => window.__lf.autosave.hasSaved())); ) {
-    assert.ok(Date.now() - t0 < 15000, 'autosave saved the jam within 15 s');
+  // The take's commit saves at once, before the mix moved; the mix's own save follows its quiet window.
+  // Wait for that one: the latest record's lane 1 holds the mix (`hasSaved()` turns true at the first).
+  const savedMix = () =>
+    page.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const r = indexedDB.open('bleeploop');
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      });
+      const record = await new Promise((resolve, reject) => {
+        const r = db.transaction('recovery', 'readonly').objectStore('recovery').get('latest');
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      });
+      db.close();
+      if (!record) return null;
+      const { parseZip } = await import('/src/session/unzip.ts');
+      const entries = parseZip(new Uint8Array(record.bytes));
+      const t = JSON.parse(new TextDecoder().decode(entries.find((e) => e.name.endsWith('-session.json')).data)).tracks[0];
+      return [t.volume, t.dubFeedback, t.pan];
+    });
+  for (let t0 = Date.now(); JSON.stringify(await savedMix()) !== JSON.stringify([0.8, 0.4, -0.3]); ) {
+    assert.ok(Date.now() - t0 < 15000, 'autosave saved the jam with its mix within 15 s');
     await page.waitForTimeout(250);
   }
   const asked = await page.evaluate(() => window.__lf.native.snapshots.slice());

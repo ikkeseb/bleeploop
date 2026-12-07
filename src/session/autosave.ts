@@ -3,7 +3,9 @@
  *
  * - A save holds the committed loops only, and lands while the player keeps capturing: a take in flight
  *   has no loop yet, and a lane mid-overdub is saved as its loop before the layer (the source's
- *   snapshot). It waits for `QUIET_MS` without a committed change, so a long dub costs one save.
+ *   snapshot). Committed audio that changed (a take, a layer landing, an undo: `committedAudio`) saves on
+ *   the next poll, so a take survives an abrupt exit; a mix-only change waits for `QUIET_MS` without
+ *   another change, so a fader drag costs one save.
  *   A failure retries a still-dirty jam with capped backoff.
  * - Only the player's clear that emptied the looper empties the recovery (`SessionSource.clearToken`,
  *   spent by the deletion). A looper that went empty because it was replaced (another sample rate, a
@@ -77,6 +79,11 @@ function laneHead(index: number, state: TrackState, length: number, revision: nu
 function mixPart(volume: number, muted: boolean, dubFeedback: number, pan: number, fx: readonly FxState[]): string {
   const effects = fx.map((s) => [s.bypassed, ...Object.keys(s.params).sort().map((key) => Math.fround(s.params[key]))]);
   return `${Math.fround(volume)}:${Number(muted)}:${Math.fround(dubFeedback)}:${Math.fround(pan)}:${JSON.stringify(effects)}`;
+}
+
+/** The committed audio alone: the master and each loop's length and revision, without transport or mix. */
+function committedAudio(parts: FingerprintParts): string {
+  return `${parts.master}|${parts.lanes.map((l) => (l.loop ? `${l.length}:${l.revision}` : '-')).join('|')}`;
 }
 
 function joinFingerprint(parts: FingerprintParts, mixOf: (i: number) => string): string {
@@ -586,6 +593,9 @@ function start(from: SessionSource): () => void {
   let retryDelay = 0;
   let retryAt = 0;
   let saveInitial = false;
+  let audio = '';
+  /** Committed audio changed since the last save began: save on this poll, no quiet window. */
+  let urgent = false;
 
   readyPromise = serialized(() => restoreLatestImpl(undefined, true))
     .then(({ restored, keptAt }) => {
@@ -607,6 +617,7 @@ function start(from: SessionSource): () => void {
       if (stopped) return;
       const initial = inspectJam();
       observed = initial.value;
+      audio = committedAudio(initial.parts);
       saved = saveInitial ? '' : initial.value;
       quietSince = performance.now();
 
@@ -614,17 +625,28 @@ function start(from: SessionSource): () => void {
         if (saving) return;
         const current = inspectJam();
         const now = performance.now();
+        const nextAudio = committedAudio(current.parts);
+        if (nextAudio !== audio) {
+          audio = nextAudio;
+          urgent = true;
+        }
         if (current.value !== observed) {
           observed = current.value;
           quietSince = now;
-          // A new edit gets its usual quiet window. Returning to the saved jam ends the failure streak.
+          // A new edit gets its usual quiet window, committed audio none. Returning to the saved jam ends
+          // the failure streak.
           retryAt = 0;
           if (observed === saved) retryDelay = 0;
+          if (!urgent) return;
+        }
+        if (current.value === saved) {
+          urgent = false;
           return;
         }
-        if (current.value === saved || now < retryAt || now - quietSince < QUIET_MS) return;
+        if (now < retryAt || (!urgent && now - quietSince < QUIET_MS)) return;
 
         saving = true;
+        urgent = false;
         void serialized(() => persistCurrent(current))
           .then((persisted) => {
             saved = persisted;

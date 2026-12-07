@@ -487,7 +487,7 @@ await probe(async ({ browser, open }) => {
       await emit(loopFrame({ count: 5, playing: [0] }));
       const fxKeys = ['Filter', 'Pitch', 'Stutter', 'Delay', 'Reverb'].map((fx) => page.getByRole('button', { name: `${fx}, track 1`, exact: true }));
       for (const key of fxKeys) await key.click();
-      await page.waitForFunction(() => document.querySelectorAll('.lp-drawer .fxp-param').length >= 9);
+      await page.waitForFunction(() => document.querySelectorAll('.lp-drawer .fxp-params .fxp-param').length >= 8);
       await page.waitForTimeout(250);
       await shoot(scene);
       const allFx = await page.evaluate(() => {
