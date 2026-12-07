@@ -1487,16 +1487,18 @@ fn an_asio_overload_whose_report_one_stream_lost_still_counts_once_and_flags_the
 #[test]
 fn a_monitor_sum_past_full_scale_is_held_by_the_safety_knee_and_counts_no_clipped_block() {
     let h = Harness::new();
-    // The monitor joins the master after the limiter, and two live slots on input 2 sum it: input 2 at
-    // 0.4 plays at 0.8, at 0.6 it would play at 1.2 (the device's input itself stays under full scale).
-    // The engine's safety knee holds that sum under full scale, so the device is handed no clipped block.
+    // The monitor joins the master after the limiter, and two live slots sum their inputs: input 2 at
+    // 0.4 and input 1 at 0.2 play at 0.6, at 0.8 and 0.4 they would play at 1.2 (the device's inputs
+    // themselves stay under full scale). The engine's safety knee holds that sum under full scale, so the
+    // device is handed no clipped block.
     h.fake.set_input(|_| 0.2);
     h.open(asio(Some(256)));
+    h.host.set_slot_input_channel(1, Some(Mono(0))).unwrap();
     h.send(Command::SetSlotLive(0, true));
     h.send(Command::SetSlotLive(1, true));
-    assert_heard(&h, 0.5, 0.8, "the monitor is heard");
+    assert_heard(&h, 0.5, 0.6, "the monitor is heard");
     assert_eq!(h.host.diag().clipped_blocks, 0);
-    h.fake.set_input(|_| 0.3);
+    h.fake.set_input(|_| 0.4);
     assert_heard(&h, 0.5, lf_engine::dsp::ceiling::safety_knee(1.2), "the sum is held by the knee");
     let diag = h.host.diag();
     assert_eq!(diag.clipped_blocks, 0, "{diag:?}");
@@ -1876,7 +1878,7 @@ fn auto_is_input_two_for_each_slot_an_open_takes_auto_for_a_missing_channel_and_
     assert_eq!(h.open(asio(Some(256))).input_channels, [Mono(1), Mono(1)]);
     h.send(Command::SetSlotLive(0, true));
     h.send(Command::SetSlotLive(1, true));
-    assert_heard(&h, 0.1, 0.25 + 0.25, "auto: input 2 for each slot");
+    assert_heard(&h, 0.1, 0.25, "auto: input 2 for each slot, two empty slots passing it once");
     h.host.set_slot_input_channel(1, Some(Mono(0))).unwrap();
     assert_heard(&h, 0.1, 0.25 + 0.125, "slot 1 moves to input 1, slot 0 stays on auto");
     assert!(h.host.set_slot_input_channel(0, Some(Mono(2))).is_err(), "the fake has two inputs");
@@ -1932,7 +1934,7 @@ fn a_reopen_keeps_each_slots_channel_and_one_input_channel_sets_both() {
     // A request with one channel (the Audio Settings pick) sets both slots.
     let one: DeviceRequest = serde_json::from_value(serde_json::json!({ "backend": "Asio", "input": null, "output": null, "inputChannel": 3, "buffer": 128 })).unwrap();
     h.open(one);
-    assert_heard(&h, 0.1, 0.25 + 0.25, "input 4 on both slots");
+    assert_heard(&h, 0.1, 0.25, "input 4 on both slots, passed once");
 }
 
 #[test]
