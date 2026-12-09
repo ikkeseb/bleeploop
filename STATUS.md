@@ -15,9 +15,6 @@ and its input reaches a loop.
 v0.10.0 (2026-12-05, Windows and Linux) went out on the owner's word without `release:smoke`, for this release only:
 nothing of it has run on the Windows PC, and its guitar input over ASIO is untried until a play or a smoke run says
 otherwise (the release notes say so).
-Not measured on it: where a take lands against the click (`native:engine-loopback`, `--channel=0` for
-input 1) and the round trip. Cabling and EVO Control's settings for a rig run: `docs/VERIFY.md` § The
-owner's loopback run.
 
 **What the EVO 4 changes for playing:** the guitar's front instrument jack is channel 1, and a slot's
 Auto input reads In 2 on a device with two or more inputs (`input_channel` in
@@ -41,7 +38,7 @@ the cable needs the owner to cable it.
 
 **Last play: 2026-11-21** (the published v0.9.0, a short try, not a jam): works; the owner expects some of
 the effects that are new and native in it to need tweaking after more playing (which ones and how, not
-said yet: the next jam's notes). None of § Next jam's checks was answered.
+said yet: the next jam's notes). None of § Next jam's checks was answered. (kept 2026-12-09)
 
 ## Next jam
 
@@ -55,29 +52,29 @@ answered and refill this list from § Not heard yet: at most five, and the docs 
 
 1. **The amp-sim live, and takes on the click.** LIVE on the amp-sim's slot (VST3, Petrucci) and record a
    first take, an overdub and a FIXED 4: does the guitar feel immediate, and does every take keep its
-   attacks and endings on the click?
+   attacks and endings on the click? (kept 2026-12-09)
 2. **A MIDI footswitch, if one is plugged (MIDI now runs natively, outside the WebView).** Try the
    pedal you learned before the update, then learn REC/DUB onto it (one tap) and take the jam's
-   records with your foot: does it fire with no relearn, and is every press one action?
+   records with your foot: does it fire with no relearn, and is every press one action? (kept 2026-12-09)
 3. **A later take from stopped loops.** Stop every loop (■ ALL) and press REC on an empty track: one
    bar of count-in clicks (4-3-2-1), then every track starts from the top on the downbeat and the
    take records from there; does it feel like the first take's count-in, and do the old loops and
    the new take sit together? (machine: `tests/later_arm.rs`; no rig probe arms it, so this is its
-   first run on a real device)
+   first run on a real device) (kept 2026-12-09)
 4. **The stage view's new look, SCOPE, over the jam.** B opens the stage view on SCOPE (V still
    reaches Orbit, Strata and Ember), one live scope per bay, what the speaker plays on top with the guitar
    as a cyan line over it and then each lane after its FX: does it say what is locked and what is
-   alive from where you stand, and is it worth leaving open while you play?
+   alive from where you stand, and is it worth leaving open while you play? (kept 2026-12-09)
 5. **End with FADE, then reopen.** FADE (2 bars) while three lanes play, then close and reopen the
    app: are the loops and the plugin back (not live) with the amp-sim's knobs where you left them,
-   and does one LIVE press re-arm?
+   and does one LIVE press re-arm? (kept 2026-12-09)
 
 ## Not heard yet
 
 Built, and proven by machine where a probe reaches, but never played. A line leaves when a jam answers
 it, or when it ages out (`AGENTS.md` § Standing rules).
 
-Everything built before 2026-11-22 that no jam answered and no line below names is machine-verified,
+Everything built before 2026-11-23 that no jam answered and no line below names is machine-verified,
 never heard; git history holds the older lines.
 
 ### On the listening sheet
@@ -146,11 +143,6 @@ anything else that needs the interface or a real plugin.
 - Linux chain across restarts (the same app): build a chain in slot A with a real effect or two, set their knobs and the faders, close, reopen: is every unit back in its place with its tone and level, and does a plugin missing at launch come back at its place once it is found again? (machine: `verify/linux-app/rig-restart.mjs`, sixteen launches and 99 checks on private JACK with the CLAP gain, VST3 square and test tone fixtures only)
 - Linux, a session with Windows plugin tones: the import says the tones must be set up again, and the loops are kept: does the message read? (machine: `session-tones`)
 - The Linux AppImage on a real desktop (a Wayland compositor, pipewire-jack, the EVO 4): downloaded from the release, made executable and started, does it open, find JACK and the interface, open a plugin's own window (XWayland) where it should, and later offer the next release through the UPDATE pill? (machine: the release job's `appimage-smoke.sh` and `appimage-chain.mjs` on ubuntu-22.04 under Xvfb, and the CI build started on Arch under Xvfb; never under a real compositor or by ear)
-- The amp-sim as players get it, the chain commands riding along unused (the app still plays through
-  the legacy slot path; the chain host answers only behind a DEV flag): load, unload and swap it, let it
-  restart (a FabFilter latency-mode change), switch the device and export a session: does each sound as
-  before? (machine: the `slot_host.rs`, `plugins.rs` and `engine_slot.rs` tests and the CLAP, VST3 and
-  VST2 fixtures; on the PC `native:swap`, `native:recall`, `native:engine-recovery`, `native:tone-recall`)
 - HORIZON, a fifth stage look (V steps to it after EMBER), the first drawn in WebGL: the five loops as
   lanes of road rolling toward you, the input as the sun. Do the lane states read from where you stand,
   does a take read while it writes away down its lane (and the wave of light when it closes into the

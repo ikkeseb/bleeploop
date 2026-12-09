@@ -4,15 +4,6 @@
   slot's parameter drawer shows no new values (0 edit events; after a user-preset recall the probe read the
   edited value, 0.796, not the saved 1). Not understood: whether Surge raises `kParamValuesChanged` or the host
   drops it. Next check: log the flags in `RestartFlags::raise` (`host/vst3.rs`) during a Surge patch change.
-- Six timing tests failed once each in a loaded local `pnpm rust:check` (2026-10-16), green alone and on rerun:
-  the CLAP `a_request_from_another_thread_never_waits_for_the_owner`, the `engine_slot` give-up-during-a-restart
-  test, the feed thread's hold test, and three `engine_io` tests that record a first loop. The cause was read
-  from the code, never reproduced: short wall bounds a loaded PC outlasts (500 ms to 5 s waits, the test
-  device's `REMOVE_TIMEOUT` 2 s, and `record_loop`'s 1.5-bar stop sent from the test thread's wake, which the
-  first take's floor to whole bars turns into a 2-bar loop when late). Tests now wait up to 10 to 30 s
-  (`cfg(test)` variants of `REMOVE_TIMEOUT`, `CALLBACK_WAIT`, `START_WAIT`, the owner `ask`; `test_rig::PATIENCE`)
-  and stamp the loop's stop on the engine's frame. Next check, only if one fails again: loop it under a
-  parallel `cargo build` and read the failing line against these bounds.
 - `rig::restore_tests::close_waits_for_a_forget_in_progress_and_none_runs_after` failed once on CI's
   Windows runner (dev 1e519cc, 2026-11-27; green on rerun and on the run before): `forgot` was `[1, 2]`,
   not `[1]`, so unit 2's forget ran after the close, the very thing the test forbids; not a wall bound
