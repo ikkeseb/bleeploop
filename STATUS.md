@@ -97,6 +97,9 @@ settles.
 - DUB FEEDBACK in a lane's FX drawer: its title and read-out over a fader the module's full width (301 px
   at 1366, 442 px at 2560; it was 83 to 177 px), the KEEP label gone: can you set it by feel, and does it
   still say what the number keeps? (machine: `fade-dub`, `contact-sheet`)
+- Closing the app asks «Close BleepLoop?» only while a take or an overdub records (the take would be lost);
+  with loops only playing it closes at once and they come back at the next launch: is that the right line,
+  and does the Windows dialog read well? (machine: `recovery-close`)
 
 ### Only on the rig
 

@@ -13,6 +13,16 @@ export function jamInProgress(): boolean {
   return false;
 }
 
+/** A take is being recorded right now: a lane RECORDING (armed or listening included) or OVERDUBBING.
+ * The recovery saves only committed loops, so that take is what a close would lose. */
+function recordingNow(): boolean {
+  for (let i = 0; i < looper.trackCount; i++) {
+    const state = looper.stateOf(i);
+    if (state === 'RECORDING' || state === 'OVERDUBBING') return true;
+  }
+  return false;
+}
+
 /** A quit is running its sequence (a close's or an update's): the other waits it out by not starting. */
 let quitting = false;
 
@@ -83,10 +93,20 @@ export function installCloseGuard(): () => void {
         notifyError('Could not close BleepLoop. Close it again.', error);
       }
     };
-    // No "close?" ask, jam or not: the committed loops come back at the next launch, so the ask was
-    // only an extra click. A take still recording is not saved.
+    // The committed loops come back at the next launch, so a close asks only while a take is being
+    // recorded, the one thing it would lose. `window.confirm` is synchronous, so a second close cannot
+    // land while it is open.
     onNativeCloseRequested(() => {
-      if (!quitting) void closeWithRecovery();
+      if (quitting) return;
+      if (
+        recordingNow() &&
+        !window.confirm(
+          'Close BleepLoop? The take being recorded now is lost. The loops already recorded come back at the next launch.',
+        )
+      ) {
+        return;
+      }
+      void closeWithRecovery();
     });
     return () => {};
   }

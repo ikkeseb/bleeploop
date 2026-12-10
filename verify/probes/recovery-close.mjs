@@ -7,7 +7,8 @@
  * - after the player's CLEAR ALL of a saved jam, a failed recovery deletion must not approve the close
  *   and shows the failure notice; a retry once the deletion works approves and clears the stale jam;
  * - closing DURING the very first take (the feed shows RECORDING, nothing committed, no master grid yet)
- *   must approve without asking, with no failure notice at all, and save nothing.
+ *   asks first: a no keeps the window, a yes approves with no failure notice at all and saves nothing;
+ * - closing with a loop playing and nothing recording approves without asking.
  *
  * Browser proof of frontend close approval: cannot see Rust/WebView2 window events or the native engine.
  * Run: pnpm probe recovery-close
@@ -132,7 +133,8 @@ await probe(async ({ open }) => {
     const lf = window.__lf;
     await lf.autosave.ready();
     let asks = 0;
-    window.confirm = () => { asks++; return true; }; // a close with loops in asks nothing
+    let answer = false; // the first ask is declined, the second accepted
+    window.confirm = () => { asks++; return answer; };
     const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const waitFor = async (predicate, label, ms = 10000) => {
       const deadline = performance.now() + ms;
@@ -153,6 +155,10 @@ await probe(async ({ open }) => {
       flushError = String(error);
     }
     window.__closeRequest();
+    await wait(200);
+    const approvalsAfterNo = (window.__closeApprovals ?? 0) - approvalsBefore;
+    answer = true;
+    window.__closeRequest();
     await waitFor(() => (window.__closeApprovals ?? 0) > approvalsBefore, 'close approval during the first take');
     const approvals = (window.__closeApprovals ?? 0) - approvalsBefore;
     const visibleError = document.body.textContent.includes('Could not save the loops for recovery before closing.');
@@ -165,11 +171,29 @@ await probe(async ({ open }) => {
       visibleError,
       savedAfterClose,
       asks,
+      approvalsAfterNo,
       pass: stateAtClose === 'RECORDING' && masterFramesAtClose === 0 && flushError === null
-        && approvals === 1 && !visibleError && !savedAfterClose && asks === 0,
+        && approvalsAfterNo === 0 && approvals === 1 && !visibleError && !savedAfterClose && asks === 2,
     };
   });
   const autosaveErrors = firstTakeErrors.filter((text) => text.includes('[autosave]') || text.includes('[app] autosave'));
   console.log(JSON.stringify({ firstTake, autosaveErrors }, null, 2));
   assert.ok(firstTake.pass && autosaveErrors.length === 0, JSON.stringify({ firstTake, autosaveErrors }));
+
+  // ── Closing with a loop playing, nothing recording: no ask ─────────────────────────────
+  const { page: playingPage } = await openGuardedPage();
+  const playing = await playingPage.evaluate(async () => {
+    const lf = window.__lf;
+    await lf.autosave.ready();
+    let asks = 0;
+    window.confirm = () => { asks++; return false; };
+    window.__engine.blank();
+    await window.__engine.commit();
+    window.__closeRequest();
+    const deadline = performance.now() + 5000;
+    while (!(window.__closeApprovals > 0) && performance.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+    return { state: lf.looper.stateOf(0), asks, approvals: window.__closeApprovals ?? 0 };
+  });
+  console.log(JSON.stringify({ playing }, null, 2));
+  assert.ok(playing.state === 'PLAYING' && playing.asks === 0 && playing.approvals === 1, JSON.stringify(playing));
 });
