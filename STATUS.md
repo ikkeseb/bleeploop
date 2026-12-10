@@ -114,9 +114,9 @@ anything else that needs the interface or a real plugin.
   switch to 44.1 kHz and back in Audio Settings, then record a third lane and reopen at 48 kHz. Can you hear all three?
   Repeat with a physical unplug and reconnect of the EVO 4, selecting it again in Audio Settings before the new take.
 
-- Both slots LIVE and empty on the same input: the dry input plays and records once (it summed, +6 dB);
-  a slot with a unit beside it still adds its own. Does the level hold when either slot's LIVE toggles, with
-  no click? (machine: `tests/slots.rs`; the Windows callback's side is unplayed)
+- Both slots LIVE and empty on the same input: the dry input plays and records once, at the louder slot's
+  level (it summed, +6 dB); a slot with a unit beside it still adds its own. Does the level hold when either
+  slot's LIVE toggles or its level moves, with no click? (machine: `tests/slots.rs`; the Windows callback's side is unplayed)
 - A take reaches the recovery on the first poll after it commits (about 0.5 s; it waited 2 to 3 s), a fader
   move still after 2 s quiet: record a take, kill the app within a few seconds, reopen: is the take back, and
   does an overdub start cleanly while that save runs? (machine: `engine-dub-save`)

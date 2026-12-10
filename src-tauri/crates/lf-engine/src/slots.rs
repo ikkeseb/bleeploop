@@ -2196,10 +2196,13 @@ impl Rack {
         }
         record.fill([0.0; 2]);
         let (frame, fade_frames, n) = (self.cursor, self.fade_frames, self.live_frames);
-        // Two empty slots on one pick would pass the same dry input twice (+6 dB): slot 1 passes only
-        // what slot 0's live gate leaves of it, `1 - gate0 * overlap`, so a live toggle on either hands
-        // the input over with no step. A chain with a unit is never touched (parallel processing): its
-        // first unit's arrival turns `overlap` off and its last one's departure on, over the fade.
+        // Two empty slots on one pick would pass the same dry input twice (+6 dB): both live, the louder
+        // slot carries it alone (slot 0 on a tie), and each passes only what the other's claim leaves of
+        // it, `1 - gate_other * overlap * owns_other`, so a live toggle on either hands the input over
+        // with no step. Ownership follows both levels frame by frame along their glides, so a slot
+        // turned down never mutes the other, and the input goes through one slot's OTT, never split
+        // over two. A chain with a unit is never touched (parallel processing): its first unit's
+        // arrival turns `overlap` off and its last one's departure on, over the fade.
         let overlap = self.shared && self.slots.iter().all(|s| s.len == 0);
         if overlap != self.overlap {
             let from = live_gate(self.overlap, self.overlap_end, self.overlap_gain, frame, fade_frames as Frame);
@@ -2209,8 +2212,11 @@ impl Rack {
         }
         self.shared_moved = false;
         let o = (self.overlap, self.overlap_end, self.overlap_gain);
-        let s0 = &self.slots[0];
-        let g0 = if s0.shut == 0 { (s0.live, s0.live_end, s0.live_gain) } else { (false, Frame::MIN, 0.0) };
+        let gate = |s: &Slot| if s.shut == 0 { (s.live, s.live_end, s.live_gain) } else { (false, Frame::MIN, 0.0) };
+        let gates = [gate(&self.slots[0]), gate(&self.slots[1])];
+        // Each level as the frame loop below will glide it: the same steps from the same start.
+        let levels = self.slots.each_ref().map(|s| (s.gain, s.gain_target));
+        let coef = self.gain_coef;
         let zeros = &self.zeros[..m];
         self.rendered |= m > 0;
         for (i, (s, input)) in self.slots.iter_mut().zip(inputs).enumerate() {
@@ -2220,12 +2226,17 @@ impl Rack {
             // is the dry side of the first seat's crossfade; a unit's output is never gated, so its tail
             // rings.
             let (live, end, from) = if s.shut == 0 { (s.live, s.live_end, s.live_gain) } else { (false, Frame::MIN, 0.0) };
-            let shares = i == 1 && (o.0 || frame < o.1) && (g0.0 || frame < g0.1) && (live || frame < end);
+            let other = gates[1 - i];
+            let shares = (o.0 || frame < o.1) && (other.0 || frame < other.1) && (live || frame < end);
             if shares {
+                let [(a, a_to), (b, b_to)] = levels;
                 for (c, x) in input.iter().enumerate() {
+                    let (mut a, mut b) = (a, b);
                     for (k, (g, &x)) in s.gated[c].iter_mut().zip(x.iter()).enumerate() {
                         let f = frame + k as Frame;
-                        let left = 1.0 - live_gate(g0.0, g0.1, g0.2, f, n) * live_gate(o.0, o.1, o.2, f, fade_frames as Frame);
+                        (a, b) = (crate::glide(a, a_to, coef), crate::glide(b, b_to, coef));
+                        let owns_other = if (a >= b) == (i == 1) { 1.0 } else { 0.0 };
+                        let left = 1.0 - live_gate(other.0, other.1, other.2, f, n) * live_gate(o.0, o.1, o.2, f, fade_frames as Frame) * owns_other;
                         *g = x * live_gate(live, end, from, f, n) * left;
                     }
                 }

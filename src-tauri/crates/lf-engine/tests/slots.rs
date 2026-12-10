@@ -1109,6 +1109,31 @@ fn two_live_empty_slots_on_one_input_pass_it_once() {
         rig.advance(1000);
         assert!(ratios(&rig).iter().all(|r| (r - 1.0).abs() < 1e-5), "slot {slot} live {live}: the input stays heard once");
     }
+    // Heard at the louder slot's level, through the glide: slot 0 turned down never mutes slot 1.
+    for gain in [0.0, 0.5, 1.0] {
+        rig.keep_output();
+        rig.set(Command::SetSlotGain(0, gain));
+        rig.advance(9600);
+        assert!(ratios(&rig).iter().all(|r| (r - 1.0).abs() < 1e-4), "slot 0 gliding to {gain}: heard at slot 1's level");
+    }
+    // Through the input OTT the louder slot carries it alone, as if the other were off: never split
+    // over two compressors.
+    let ott = |both: bool| {
+        let mut rig = Rig::new();
+        rig.engine.set_shared_input(true);
+        rig.set_input(input);
+        rig.set(Command::SetInputSendParam(InputSendParam::OttDepth, 1.0));
+        rig.set(Command::SetInputSend(InputSend::Ott, true));
+        rig.set(Command::SetSlotGain(0, 0.5));
+        rig.set(Command::SetSlotLive(0, both));
+        rig.set(Command::SetSlotLive(1, true));
+        rig.advance(48_000);
+        rig.keep_output();
+        rig.advance(1000);
+        rig.monitor.clone()
+    };
+    let (both, alone) = (ott(true), ott(false));
+    assert!(both.iter().zip(&alone).all(|(x, y)| (x - y).abs() < 1e-6), "slot 0 at half: slot 1 carries the input through one OTT");
     // A pick change lands hard, with the input it switches: no frame passes the new input twice.
     rig.engine.set_shared_input(false);
     rig.advance(1000);

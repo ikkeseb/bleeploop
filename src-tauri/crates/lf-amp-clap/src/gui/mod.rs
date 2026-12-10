@@ -84,9 +84,11 @@ impl Batch {
         }
     }
 
-    /// Ask for a flush, and after a finished gesture say the state changed.
+    /// Ask for a flush, and after a finished gesture say the state changed. A flush the host's list
+    /// cut short is asked for again on every wake until it lands, since a stopped host runs no
+    /// `process` to drain it.
     fn notify(&self, instance: &Instance) {
-        if !self.sent {
+        if !self.sent && !instance.link.pending() {
             return;
         }
         let params: Option<clap_host_params> = unsafe { instance.host_extension(CLAP_EXT_PARAMS) };

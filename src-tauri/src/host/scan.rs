@@ -80,15 +80,15 @@ impl KillOnCloseJob {
             libc::kill(root, libc::SIGSTOP);
         }
         for _ in 0..100 {
-            let live = live_descendants(root);
-            if live.is_empty() {
-                return;
-            }
-            for pid in live {
+            let (found, running) = descendants(root);
+            for pid in found {
                 // SAFETY: as above.
                 unsafe {
                     libc::kill(pid, libc::SIGKILL);
                 }
+            }
+            if !running {
+                return;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -96,9 +96,9 @@ impl KillOnCloseJob {
     }
 }
 
-/// Every process under `root`, read from `/proc`; empty once none of them is still running.
+/// Every process under `root`, read from `/proc`, and whether any of them is still running.
 #[cfg(target_os = "linux")]
-fn live_descendants(root: i32) -> Vec<i32> {
+fn descendants(root: i32) -> (Vec<i32>, bool) {
     let mut children: std::collections::HashMap<i32, Vec<(i32, bool)>> = std::collections::HashMap::new();
     for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
         let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else {
@@ -116,8 +116,8 @@ fn live_descendants(root: i32) -> Vec<i32> {
         };
         children.entry(ppid).or_default().push((pid, matches!(state, "Z" | "X")));
     }
-    // A zombie is signalled too (a leader whose main thread exited can still hold live threads),
-    // but only a running process keeps the rounds going.
+    // A zombie is signalled too, at least once (a leader whose main thread exited can still hold
+    // live threads), but only a running process keeps the rounds going.
     let mut found = Vec::new();
     let mut any_running = false;
     let mut queue = vec![root];
@@ -128,7 +128,7 @@ fn live_descendants(root: i32) -> Vec<i32> {
             queue.push(pid);
         }
     }
-    if any_running { found } else { Vec::new() }
+    (found, any_running)
 }
 
 #[cfg(target_os = "linux")]

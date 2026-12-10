@@ -62,6 +62,11 @@ impl Link {
         self.held.load(Acquire) & (1 << index) != 0
     }
 
+    /// An edit or a gesture end the host's list refused waits for the next drain.
+    pub fn pending(&self) -> bool {
+        (self.resync.load(Acquire) | self.unended.load(Relaxed)) != 0
+    }
+
     /// The held parameters, as indices.
     pub fn held(&self) -> impl Iterator<Item = usize> {
         indices(self.held.load(Acquire))
