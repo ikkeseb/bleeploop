@@ -172,6 +172,8 @@ fn key(command: &Command) -> Option<Key> {
         | Command::NoteOff(_)
         | Command::AllNotesOff
         | Command::SetTuner(_)
+        // A setup control judged when it lands (applied only on an EMPTY lane): never replayed.
+        | Command::SetChain(..)
         // No per-unit key (`docs/unit-contract.md` §2): a unit enters an engine carrying its bypass.
         | Command::SetUnitBypass(..)
         | Command::SetUnitParam(..) => return None,

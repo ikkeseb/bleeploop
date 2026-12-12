@@ -308,11 +308,11 @@ function TrackLane(props: {
   const rev = createMemo(() => reverseGate(props.index));
   const undo = createMemo(() => undoGate(props.index));
   // The lane's display state, word, well message and count-in numeral: `lane-state.ts`, shared with the
-  // stage view. An EMPTY lane has no well message: the lit key's ◉ already says "press to record"; the
-  // spoken 'record' action lives on the key's aria-label. A guitar-first install's empty
+  // stage view. An EMPTY lane has no well message but the take chain's: the lit key's ◉ already says
+  // "press to record"; the spoken 'record' action lives on the key's aria-label. A guitar-first install's empty
   // looper adds one start line on the selected lane (`startLine`), naming the key and the pedal, until
   // its first loop.
-  const { displayState, word, stopping, fading, muted, clearArmed, cue, wellMsg, wellCount, startLine } =
+  const { displayState, word, stopping, fading, muted, clearArmed, cue, chain, wellMsg, wellCount, startLine } =
     createLaneView(props.index);
   const fxSelected = () => props.fxTrack === props.index;
   const isEmpty = () => state() === 'EMPTY';
@@ -378,6 +378,19 @@ function TrackLane(props: {
   const playGate = createMemo(() => playStopGate(props.index));
   const playStopGlyph = () => (state() === 'STOPPED' || state() === 'EMPTY' ? '▶' : '■');
   const playStopAction = () => (stopping() ? 'stop now' : playStopGlyph() === '▶' ? 'play' : 'stop');
+  // The take chain's mark: with FIXED on, an EMPTY lane's PLAY (which has nothing to play) is CHAIN, a
+  // latched key whose LED shows the engine's mark (`chained` on the feed), never its own flip. FIXED off,
+  // the key is PLAY again and a mark left on the lane waits, said in PLAY's title.
+  const chained = () => track().chained;
+  const chainKey = () => isEmpty() && looper.fixedLengthEnabled();
+  const chainTitle = () =>
+    looper.retakeEnabled()
+      ? 'Take chain: it records only with RETAKE off'
+      : !looper.chainFits()
+        ? "Take chain: FIXED's bars must repeat across the loop or make whole loops; until they do, a take here is an ordinary take"
+        : chained()
+          ? 'In the take chain: one REC records each chained track in turn, for the bars on FIXED, while the ones before it play. Press to take this track out'
+          : 'Add this track to the take chain: one REC records each chained track in turn, for the bars on FIXED, while the ones before it play';
 
   // Two-step clear: a take is irreversible, so the first press only ARMS (CLR? lit) for a short window;
   // a second press within it actually clears. No blocking window.confirm, which keeps the workflow fast.
@@ -472,22 +485,40 @@ function TrackLane(props: {
         </button>
 
         <div class="lp-lane__pair">
-          <button
-            class="k-key lp-pb lp-pb--play"
-            disabled={!playGate().ok}
-            onClick={() => looper.playStop(props.index)}
-            aria-label={`Track ${props.index + 1} ${playStopAction()}`}
-            title={
-              fading()
-                ? 'Fading out. Press to stop now.'
-                : stopping()
-                  ? 'Stopping at loop end. Press again to stop now.'
-                  : why(playGate())
+          <Show
+            when={chainKey()}
+            fallback={
+              <button
+                class="k-key lp-pb lp-pb--play"
+                disabled={!playGate().ok}
+                onClick={() => looper.playStop(props.index)}
+                aria-label={`Track ${props.index + 1} ${playStopAction()}`}
+                title={
+                  fading()
+                    ? 'Fading out. Press to stop now.'
+                    : stopping()
+                      ? 'Stopping at loop end. Press again to stop now.'
+                      : isEmpty() && chained()
+                        ? 'In the take chain, which records only with FIXED on'
+                        : why(playGate())
+                }
+              >
+                <i class="lp-glyph" classList={{ 'lp-glyph--play': playStopGlyph() === '▶' && !stopping() }} aria-hidden="true" />
+                {stopping() ? 'NOW' : playStopGlyph() === '▶' ? 'PLAY' : 'STOP'}
+              </button>
             }
           >
-            <i class="lp-glyph" classList={{ 'lp-glyph--play': playStopGlyph() === '▶' && !stopping() }} aria-hidden="true" />
-            {stopping() ? 'NOW' : playStopGlyph() === '▶' ? 'PLAY' : 'STOP'}
-          </button>
+            <button
+              class="k-key k-key--latch lp-pb lp-pb--chain"
+              aria-pressed={chained()}
+              onClick={() => looper.setChain(props.index, !chained())}
+              aria-label={`Track ${props.index + 1} take chain`}
+              title={chainTitle()}
+            >
+              <i class="k-led" aria-hidden="true" />
+              CHAIN
+            </button>
+          </Show>
           <button
             ref={clrEl}
             class="k-key k-key--clr lp-pb lp-pb--clr"
@@ -510,7 +541,7 @@ function TrackLane(props: {
       <div class="lp-lane__well">
         <canvas ref={canvasEl} />
         <Show when={wellMsg()}>
-          <div class="lp-lane__wellmsg" classList={{ 'is-cue': cue() !== '' }}>
+          <div class="lp-lane__wellmsg" classList={{ 'is-cue': cue() !== '', 'is-next': cue() === '' && chain() === 'NEXT' }}>
             <Show when={wellCount() > 0}>
               <span class="lp-lane__count" aria-hidden="true">
                 {wellCount()}

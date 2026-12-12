@@ -48,6 +48,7 @@ pub(crate) fn ui_route(command: &Command) -> UiRoute {
         | Command::ActionOn(..)
         | Command::Press
         | Command::SelectTrack(_)
+        | Command::SetChain(..)
         | Command::SetTuner(_)
         | Command::SetUnitBypass(..)
         | Command::SetUnitParam(..) => UiRoute::Queue,

@@ -86,8 +86,9 @@ computer keyboard runs the looper and plays the synths.
 - Record, play, undo, mute, tap tempo, the click, FADE and the looper's other actions can be learned
   onto a MIDI footswitch, key or CC (Windows). A full-window stage view keeps
   the selected track, the bar, the beat and the count-in readable from where you stand.
-- Your loops come back when you reopen. Export a jam before clearing the last track to keep it.
-  One zip holds a WAV stem per track, a mix and the plugin settings.
+- Your loops come back when you reopen. Cleared them by mistake? UNDO (where ✕ ALL sits) brings them back
+  until your next take, an import or closing the app. Export a jam to keep it: one zip holds a WAV stem per track,
+  a mix and the plugin settings.
 
 ### A slot's chain
 
@@ -108,6 +109,10 @@ input, without the faces.*
   count-in too and starts every track from the top.
 - RETAKE keeps recording round the loop until you stop and keeps the last complete pass (the first
   track needs FIXED).
+- The take chain: with FIXED on, an empty track's PLAY key reads CHAIN. Mark the empty tracks you want and
+  press REC once: each records FIXED's bars in turn, from the loop boundary with no count-in, while the
+  ones before it play on, and the loops keep playing after the last. The next one reads NEXT; a press on
+  the recording track ends the chain there.
 - END STOP makes STOP wait for the loop end; a second STOP press stops at once. FADE ends a song
   with a fade: every playing track fades out over 1, 2, 4 or 8 bars and stops on the bar line; the
   tracks keep their volumes, so PLAY ALL brings them back.

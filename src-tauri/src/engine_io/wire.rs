@@ -200,6 +200,7 @@ enum CommandDef {
     SetTuner(bool),
     SetUnitBypass(UnitId, bool),
     SetUnitParam(UnitId, #[serde(with = "unit_param")] UnitParam, f64),
+    SetChain(u8, bool),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -335,6 +336,7 @@ struct LaneInfoDef {
     fading: bool,
     retake_pass: u32,
     clear_armed: bool,
+    chained: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -785,7 +787,7 @@ mod tests {
 
     /// Every `Command` variant, by position: a new variant fails to compile here until it has a
     /// number (bump `COMMANDS`) and an example in the fixture.
-    const COMMANDS: usize = 50;
+    const COMMANDS: usize = 51;
     fn command_index(c: &Command) -> usize {
         use Command::*;
         match c {
@@ -839,6 +841,7 @@ mod tests {
             SetTuner(_) => 47,
             SetUnitBypass(..) => 48,
             SetUnitParam(..) => 49,
+            SetChain(..) => 50,
         }
     }
 
@@ -1269,6 +1272,7 @@ mod tests {
         let toggled = serde_json::to_value(WireEvent(Event::Toggled { frame: 7, toggle: Toggle::Send(InputSend::Echo), on: true })).unwrap();
         assert_eq!(toggled, serde_json::json!({"Toggled":{"frame":7,"toggle":{"Send":"echo"},"on":true}}));
         assert_eq!(command(r#"{"SetDubFeedback":[2,0.5]}"#).unwrap(), Command::SetDubFeedback(2, 0.5));
+        assert_eq!(command(r#"{"SetChain":[2,true]}"#).unwrap(), Command::SetChain(2, true));
         assert_eq!(command(r#"{"SetPan":[3,-0.5]}"#).unwrap(), Command::SetPan(3, -0.5));
         assert!(command(r#"{"SetPan":[3,"left"]}"#).is_err(), "a pan is a number");
         assert_eq!(command(r#"{"SelectInstrument":"Off"}"#).unwrap(), Command::SelectInstrument(NoteTarget::Off));

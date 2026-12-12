@@ -65,6 +65,7 @@
     { "SetVolume": [0, 0.8] },
     { "SetMute": [1, true] },
     { "SetDubFeedback": [2, 0.5] },
+    { "SetChain": [2, true] },
     { "SetPan": [3, -0.5] },
     { "SetFxParam": [0, "cutoff", 2400] },
     { "SetFxParam": [3, "feedback", 0.55] },
@@ -115,7 +116,8 @@
           "stopAt": null,
           "fading": false,
           "retakePass": 0,
-          "clearArmed": true
+          "clearArmed": true,
+          "chained": false
         }
       }
     },
@@ -134,7 +136,8 @@
           "stopAt": 184200,
           "fading": false,
           "retakePass": 2,
-          "clearArmed": false
+          "clearArmed": false,
+          "chained": true
         }
       }
     },
@@ -153,7 +156,8 @@
           "stopAt": 264600,
           "fading": true,
           "retakePass": 0,
-          "clearArmed": false
+          "clearArmed": false,
+          "chained": false
         }
       }
     },
@@ -360,7 +364,8 @@
               "stopAt": null,
               "fading": false,
               "retakePass": 0,
-              "clearArmed": false
+              "clearArmed": false,
+              "chained": false
             }
           }
         },
@@ -379,7 +384,8 @@
               "stopAt": null,
               "fading": false,
               "retakePass": 0,
-              "clearArmed": false
+              "clearArmed": false,
+              "chained": false
             }
           }
         },
@@ -398,7 +404,8 @@
               "stopAt": null,
               "fading": false,
               "retakePass": 0,
-              "clearArmed": false
+              "clearArmed": false,
+              "chained": false
             }
           }
         },
@@ -417,7 +424,8 @@
               "stopAt": null,
               "fading": false,
               "retakePass": 0,
-              "clearArmed": false
+              "clearArmed": false,
+              "chained": false
             }
           }
         },
@@ -436,7 +444,8 @@
               "stopAt": null,
               "fading": false,
               "retakePass": 0,
-              "clearArmed": false
+              "clearArmed": false,
+              "chained": false
             }
           }
         },

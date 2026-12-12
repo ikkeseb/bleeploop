@@ -107,6 +107,12 @@
 //!   cannot cover waits instead. A window not yet open (a press inside `align`) is an ordinary arm.
 //!   END STOP, UNDO and REVERSE still wait for the next boundary: they change what plays from the
 //!   press on, and cannot reach back over what has already sounded.
+//! - **The take chain rides the RETAKE handoff** (`tests/take_chain.rs`): [`Command::SetChain`] flags
+//!   an EMPTY lane (on the feed as [`LaneInfo::chained`]; a commit or CLEAR drops it). A FIXED take with
+//!   no RETAKE roll on a chained lane, its length tiling the loop or whole loops long, closing on its own and committing, hands the recorder to the next
+//!   chained EMPTY lane in lane order from it (wrapping), which records from the seam with no count-in
+//!   and becomes the selected lane ([`Event::Selected`]). A stop press on that take, a punch-out or a
+//!   rejection ends the chain; the lanes after it keep their flags. With no lane chained nothing changes.
 //! - **Decided while porting** (each test file's header names what it changes): the count-in and an
 //!   idle PLAY start on the press frame, with no scheduling lead; a later take armed on an idle transport
 //!   counts in as the first did, restarts every loop from the top on the count's downbeat, and refuses
@@ -232,6 +238,13 @@
 //!   not rendered). The tap carries those frames clean, so a window wholly in them is thrown away:
 //!   conservative, as before. Next check: a frame-rendered test of such a window, then whether a damaged
 //!   block with no jump keeps the device interval at all.
+//! - **A fresh take is heard only from its commit, `align` frames past the boundary** (read from source by
+//!   a review of the take chain, not rendered on the rig): `render` plays PLAYING lanes only, and a take
+//!   commits at its window end, so its first repeat starts `align` frames (the device round trip) into the
+//!   phrase, with a cut, though positions `0..align` were captured long before. Every take, chained or
+//!   not; it may be part of what the next jam's attack check hears. Next check: a frame-rendered test with
+//!   nonzero alignment asserting a committed lane's first repeat sounds from the boundary, then whether
+//!   playing the captured head from the boundary is safe while the tail still writes.
 //! - **`tests/perf.rs`'s ignored Stage 2 bar fails on a loaded PC** (11.4 % and 9.1 % against its 10 %).
 //!   Next check: rerun it on a quiet desktop before reading a failure as a regression.
 //! - **A source inserted ahead of an effect while the input plays switches the route hard** (A8;

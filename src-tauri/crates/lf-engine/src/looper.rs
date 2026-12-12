@@ -142,6 +142,9 @@ struct Lane {
     /// DUB FEEDBACK, 0..1: an overdub writes `input + feedback * old` (ramped at its edges: `punch_in`).
     feedback: f32,
     gain: f64,
+    /// In the take chain (`Looper::set_chain`): set only while EMPTY, dropped by a commit (or a COPY or a
+    /// load into the lane), and by CLEAR with the rest of the lane.
+    chained: bool,
 }
 
 impl Lane {
@@ -168,6 +171,7 @@ impl Lane {
             muted: false,
             feedback: 1.0,
             gain: 1.0,
+            chained: false,
         }
     }
 
@@ -227,6 +231,10 @@ struct Recorder {
     damaged: bool,
     /// RETAKE: the lane whose REC approved the roll records next, from its pass edge.
     handoff: Option<usize>,
+    /// A chain take: a FIXED take with no RETAKE roll on a chained lane (`configure_end`). Its window
+    /// closing on its own hands the recorder to the next chained EMPTY lane (`finish_capture`); a stop
+    /// press or a punch-out clears it, ending the chain there.
+    chain: bool,
     /// Overdub: the loop position of its first input frame, frames summed so far, and the undo state
     /// before it (restored if the layer is discarded).
     first_pos: Frame,
@@ -256,6 +264,7 @@ impl Recorder {
             finishing_kept: false,
             damaged: false,
             handoff: None,
+            chain: false,
             first_pos: 0,
             summed: 0,
             prev_undo_valid: false,
@@ -657,6 +666,7 @@ impl Looper {
             fading: t.fade_from.is_some(),
             retake_pass: rolling.map_or(0, |r| r.pass),
             clear_armed: self.clear_armed.is_some_and(|(lane, _)| lane == i),
+            chained: t.chained,
         }
     }
 
@@ -789,6 +799,17 @@ impl Looper {
 
     pub fn fade_bars(&self) -> u64 {
         self.fade_bars
+    }
+
+    /// `Command::SetChain`: lane `i` joins the take chain or leaves it, only while it is EMPTY (a
+    /// command judged when pressed: otherwise dropped). A FIXED take on a chained lane hands the recorder,
+    /// when its window closes on its own, to the next chained EMPTY lane in lane order from it, which
+    /// records from the seam with no count-in and becomes the selected lane (`finish_capture`).
+    pub fn set_chain(&mut self, i: usize, on: bool) {
+        let t = &mut self.lanes[i];
+        if t.state == LaneState::Empty {
+            t.chained = on;
+        }
     }
 
     pub fn set_retake(&mut self, on: bool) {
@@ -1118,6 +1139,7 @@ impl Looper {
         dst.muted = src.muted;
         dst.feedback = src.feedback;
         dst.state = LaneState::Stopped;
+        dst.chained = false;
         cx.fx.copy(i, j, cx.now);
         if wide {
             cx.fx.widen(i, j);
@@ -1491,11 +1513,16 @@ impl Looper {
             self.capacity
         };
         let roll = self.retake && (master > 0 || self.fixed_length);
+        let chained = self.rec.is_some_and(|r| self.lanes[r.lane].chained);
         let rec = self.rec.as_mut().unwrap();
         rec.end = Some(rec.start.unwrap() + frames);
         if roll {
             rec.roll = Some(Roll { pass: 1, kept: false });
         }
+        // Only a length that tiles the loop or whole loops long chains: a take of 3 bars over 4 would hand
+        // off mid-loop, and the next lane's tiling would start on the wrong bar. Such a take is an ordinary one.
+        let fits = master == 0 || frames % master == 0 || master % frames == 0;
+        rec.chain = chained && fixed && !roll && fits;
     }
 
     fn retake_plan(&self, cx: &Cx, rec: &Recorder) -> RetakeStop {
@@ -1510,6 +1537,8 @@ impl Looper {
             return;
         }
         let Some(mut rec) = self.rec.filter(|r| r.lane == i) else { return };
+        // A stop press on a chain take ends the chain: this take commits as any FIXED stop, nothing after.
+        rec.chain = false;
         let mut end = cx.now + rec.align;
         let mut bar_plan = true;
         if let Some(roll) = rec.roll {
@@ -1566,9 +1595,19 @@ impl Looper {
         }
         self.release_recorder(cx, i);
         self.reset_master_if_blank(cx);
+        if self.lanes[i].state != LaneState::Playing {
+            return;
+        }
         if let (Some(next), Some(seam)) = (rec.handoff, seam) {
-            if self.lanes[i].state == LaneState::Playing {
+            self.start_recording(cx, next, Some(seam));
+        } else if let (true, Some(seam)) = (rec.chain, seam) {
+            // The chain: the next chained EMPTY lane in lane order from this one records from the seam,
+            // its downbeat the boundary this lane starts to play from, and the selection follows it so a
+            // hands-free press acts on the lane that records. Past the last one, nothing records.
+            if let Some(next) = (1..TRACK_COUNT).map(|k| (i + k) % TRACK_COUNT).find(|&k| self.lanes[k].chained && self.lanes[k].state == LaneState::Empty) {
                 self.start_recording(cx, next, Some(seam));
+                self.selected = next;
+                cx.feed.push(Event::Selected { frame: cx.now, lane: next as u8 });
             }
         }
     }
@@ -1605,6 +1644,7 @@ impl Looper {
         // A fresh take starts settled: no D23 edge on its first frame.
         t.voice = Voice::settled(t.audible);
         t.state = if rec.stop_playback { LaneState::Stopped } else { LaneState::Playing };
+        t.chained = false;
         let lo = fill.untouched();
         if lo < master {
             // Start where playback reads next, so the fill stays ahead of it.
@@ -1759,6 +1799,7 @@ impl Looper {
             return;
         }
         rec.handoff = None;
+        rec.chain = false;
         let kept = rec.roll.is_some_and(|r| r.kept) || rec.finishing_kept;
         // Events at a window edge run in the block after it: one ending the last rendered block has
         // not run yet.
@@ -2721,6 +2762,7 @@ impl Looper {
             t.voice = Voice::settled(t.audible);
             t.stop_at = None;
             t.state = if track.playing { LaneState::Playing } else { LaneState::Stopped };
+            t.chained = false;
             let i = track.index as usize;
             let mix = track.mix;
             self.set_volume(i, mix.volume);

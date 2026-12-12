@@ -81,7 +81,8 @@ and a toggle (CLICK, END STOP, FIXED, RETAKE, AUTO REC, a send), which it switch
 engine's gate would on the scripted looper and answers with `Toggled` or `Refused`, and GO LIVE's
 `SetSlotLive`, which it answers with the feed's `live` flags, and the tuner's press and `SetTuner`,
 which it answers with `Tuner` or `Refused` (it does not close the tuner when a scripted take starts:
-that rule is the engine's, `tests/tuner.rs`),
+that rule is the engine's, `tests/tuner.rs`), and the take chain's mark (`SetChain`) on a lane scripted
+EMPTY, which it answers with the lane's `Lane` (the handoff is scripted),
 so a probe proves gesture → command and frame → screen, never the engine
 (`verify/probes/engine-seam.mjs` is the pattern). The chain per slot, which the native engine does not
 speak yet, is modelled whole (`src/platform/chain-fake.ts`, `docs/unit-contract.md` §10), on when the init

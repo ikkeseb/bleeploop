@@ -20,6 +20,7 @@ import {
   type FxParamId,
   type InputPick,
   type ReadPick,
+  type LaneInfo,
   type LaneMix,
   type LaneState,
   type LoadHeader,
@@ -681,12 +682,33 @@ function setToggleValue(t: EngineToggle, on: boolean): void {
  * meters run at (the last scripted `Transport`; 120 at first, a reset without one keeps the tempo in 4/4). */
 const gateView = {
   states: /* @__PURE__ */ Array.from({ length: ENGINE_LANES }, (): LaneState => 'Empty'),
+  /** Each lane's last scripted `LaneInfo` (an EMPTY lane's until one), which a `SetChain` echoes with its
+   * `chained` changed. */
+  lanes: /* @__PURE__ */ Array.from({ length: ENGINE_LANES }, (): LaneInfo => emptyLaneInfo()),
   master: 0,
   locked: false,
   selected: 0,
   bpm: 120,
   meter: FOUR_FOUR,
 };
+
+function emptyLaneInfo(): LaneInfo {
+  return { state: 'Empty', length: 0, armed: false, autoArmed: false, canUndo: false, canReverse: false, reversed: false, stopAt: null, fading: false, retakePass: 0, clearArmed: false, chained: false };
+}
+
+/** The take chain's mark (`SetChain`), as the engine applies it: only on a lane the scripted frames
+ * left EMPTY, answered by that lane's `Lane` (its last scripted info with `chained` changed) a microtask
+ * later, in the toggles' frame; a mark that changes nothing is not answered. The handoff is the engine's
+ * (`tests/take_chain.rs`): a probe scripts a running chain. */
+function applyChainCommand(c: EngineCommand): void {
+  if (typeof c !== 'object' || !('SetChain' in c)) return;
+  const [lane, on] = c.SetChain;
+  const info = gateView.lanes[lane];
+  if (!info || info.state !== 'Empty' || info.chained === on) return;
+  gateView.lanes[lane] = { ...info, chained: on };
+  toggleAnswers.push({ type: 'Lane', frame: 0, lane, info: { ...gateView.lanes[lane] } });
+  scheduleToggleAnswers();
+}
 
 /** The setters that set a toggled setting outright: the setting and the value. */
 function setterToggle(c: EngineCommand): [EngineToggle, boolean] | null {
@@ -790,6 +812,7 @@ function flushToggles(): void {
 function applyToggleFrame(frame: Pick<FeedFrame, 'reset' | 'settings' | 'events'>): void {
   if (frame.reset) {
     gateView.states.fill('Empty');
+    gateView.lanes.forEach((_, i) => (gateView.lanes[i] = emptyLaneInfo()));
     gateView.master = 0;
     gateView.locked = false;
     gateView.selected = 0;
@@ -800,8 +823,10 @@ function applyToggleFrame(frame: Pick<FeedFrame, 'reset' | 'settings' | 'events'
     frame.settings?.forEach(applyToggleCommand);
   }
   for (const ev of frame.events) {
-    if (ev.type === 'Lane') gateView.states[ev.lane] = ev.info.state;
-    else if (ev.type === 'Transport') {
+    if (ev.type === 'Lane') {
+      gateView.states[ev.lane] = ev.info.state;
+      gateView.lanes[ev.lane] = { ...ev.info };
+    } else if (ev.type === 'Transport') {
       gateView.master = ev.master;
       gateView.locked = ev.locked;
       gateView.bpm = ev.bpm;
@@ -813,12 +838,13 @@ function applyToggleFrame(frame: Pick<FeedFrame, 'reset' | 'settings' | 'events'
 }
 
 /** A command as the fake applies it: the chain's (`chain-fake.ts`), a lane's mix, the toggles (GO LIVE's
- * included) and the tuner. */
+ * included), the tuner and the take chain's mark. */
 function applyCommand(c: EngineCommand): void {
   if (chainFake().command(c)) return;
   applyMixCommand(c);
   applyToggleCommand(c);
   applyTunerCommand(c);
+  applyChainCommand(c);
 }
 
 // ── The fake's GO LIVE: each slot's live flag, as the engine's overview holds it ──────────────────────
@@ -1109,8 +1135,9 @@ const chainPluginsOn = (): boolean => engineForced() && (globalThis as { __lfCha
  * probe-scripted frame from `emit()` to the subscribers. Not a second looper: what it answers by itself is
  * a lane's mix, reported as the engine's `Mix` once it changes (a mix command, a scripted COPY, CLEAR or
  * MUTE, a load), a toggle (`{Action:{Toggle}}`), switched or refused as the engine's gate would on the
- * looper the scripted frames show, answered by `Toggled` or `Refused`, and the tuner (`{Action:'Tuner'}`,
- * `SetTuner`), answered by `Tuner` or `Refused` (`applyTunerCommand`), and the chain per slot, modelled
+ * looper the scripted frames show, answered by `Toggled` or `Refused`, the tuner (`{Action:'Tuner'}`,
+ * `SetTuner`), answered by `Tuner` or `Refused` (`applyTunerCommand`), the take chain's mark (`SetChain`),
+ * answered by the lane's `Lane` (`applyChainCommand`), and the chain per slot, modelled
  * whole (`chain-fake.ts`: the platform's `chain`, the unit commands, the OTT's and the ECHO's meters); every other state
  * a probe asserts on is scripted.
  */

@@ -189,6 +189,11 @@ pub enum Command {
     /// An id no seat holds is dropped and counted ([`crate::Diag::unit_commands_dropped`]); a param the
     /// unit answers `None` to is dropped and counted ([`crate::Diag::unit_params_dropped`]).
     SetUnitParam(UnitId, UnitParam, f64),
+    /// The take chain (`lane`, on): a chained EMPTY lane records next, from the seam, when a FIXED take on
+    /// a chained lane closes on its own and commits ([`crate::looper::Looper::set_chain`]). Applied only
+    /// while the lane is EMPTY, otherwise dropped; a lane's commit or CLEAR drops it. A setup control:
+    /// no kept setting (never replayed on a rebuild) and no looper press (it disarms no CLEAR).
+    SetChain(u8, bool),
 }
 
 impl Command {
@@ -649,6 +654,9 @@ pub struct LaneInfo {
     /// the window ends, on any other looper press (a HOLD release that ends a capture too) and when the
     /// device stops (`Looper::action`, `Looper::punch_out`).
     pub clear_armed: bool,
+    /// The lane is in the take chain ([`Command::SetChain`]): set while it is EMPTY, kept while its chain
+    /// take records, dropped by its commit or a CLEAR.
+    pub chained: bool,
 }
 
 /// A lane's mix as the engine applied it: its volume, mute, DUB FEEDBACK and pan (its target, not where a

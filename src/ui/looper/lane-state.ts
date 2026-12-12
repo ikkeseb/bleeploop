@@ -53,8 +53,14 @@ interface LaneView {
   /** A refused press's reason on this lane (gates.ts `refuseOnLane`), while the cue lasts, or CLEAR's arm
    * on it (`clearArmed`); else ''. */
   cue: Accessor<string>;
-  /** The well's message: the cue, else the pending stop, the armed wait or the AUTO REC listen; else ''. */
+  /** The well's message: the cue, else the pending stop, the armed wait, the AUTO REC listen or the take
+   * chain's word; else ''. */
   wellMsg: Accessor<string>;
+  /** The take chain on this EMPTY lane, where it can run (FIXED on, RETAKE off: the engine's
+   * `configure_end`): 'NEXT' while a chain take records and this lane records after it, else 'CHAIN'
+   * (its well says when FIXED's bars do not fit the loop, so a take would not hand off);
+   * null when the lane is not chained, not EMPTY, or the chain cannot run. */
+  chain: Accessor<'CHAIN' | 'NEXT' | null>;
   /** The count-in numeral (4-3-2-1) of an armed take that is counted in; 0 otherwise. */
   wellCount: Accessor<number>;
   /** The empty looper's start line (the looper lanes' only; the stage view has no keys to name). */
@@ -95,9 +101,9 @@ export function createLaneView(i: number): LaneView {
     if (c !== null && c.track === i) return c.text;
     return clearArmed() ? refusalText('ConfirmClear') : '';
   });
-  // Only ARMED/LISTENING and a pending stop carry a well message; an EMPTY lane's says nothing (its
-  // record core already says "press to record"), and the empty looper's start line is apart from it
-  // (`startLine`). A refusal cue outranks every message while it lasts.
+  // Only ARMED/LISTENING, a pending stop and the take chain carry a well message; an EMPTY lane's says
+  // nothing else (its record core already says "press to record"), and the empty looper's start line is
+  // apart from it (`startLine`). A refusal cue outranks every message while it lasts.
   // A take behind the forced count-in → the well counts it down big (4-3-2-1, the numeral is
   // clock.countLeft); a take waiting for the loop boundary → plain text. Which one is the engine's to
   // say: a FIRST take (no master yet) is always counted in, and a LATER take is counted in when the
@@ -106,12 +112,39 @@ export function createLaneView(i: number): LaneView {
   // numeral reads 0 before the first count beat is heard, and between the last one and the take). Never
   // guessed from which lanes play.
   const countedIn = () => displayState() === 'ARMED' && (looper.masterLengthFrames() === 0 || looper.trackCounted(i));
+  // The take chain. A chain runs while a chained lane's take records (not armed: the count-in is not the
+  // chain yet), and the lane after it is the next chained EMPTY one in lane order from it, wrapping, as
+  // the engine hands off (`Looper::finish_capture`). Only where the chain can run: FIXED on and RETAKE
+  // off, the engine's `configure_end` (with FIXED on, RETAKE always rolls, and a rolling take never chains).
+  const chain = createMemo((): 'CHAIN' | 'NEXT' | null => {
+    const t = track();
+    if (t.state !== 'EMPTY' || !t.chained || !looper.fixedLengthEnabled() || looper.retakeEnabled()) return null;
+    const n = looper.trackCount;
+    const rec = Array.from({ length: n }, (_, j) => looper.track(j)()).findIndex(
+      (r) => r.state === 'RECORDING' && r.chained && !r.armed && !r.autoArmed,
+    );
+    if (rec < 0) return 'CHAIN';
+    for (let k = 1; k < n; k++) {
+      const j = (rec + k) % n;
+      const l = looper.track(j)();
+      if (l.chained && l.state === 'EMPTY') return j === i ? 'NEXT' : 'CHAIN';
+    }
+    return 'CHAIN';
+  });
   const wellMsg = () => {
     if (cue()) return cue();
     if (fading()) return 'FADING OUT';
     if (stopping()) return 'STOPPING AT LOOP END';
     if (displayState() === 'ARMED') return countedIn() ? 'COUNT-IN' : 'WAITING FOR DOWNBEAT';
     if (displayState() === 'LISTENING') return 'WAITING FOR INPUT';
+    const c = chain();
+    if (c === 'NEXT') return 'NEXT';
+    if (c === 'CHAIN') {
+      const bars = looper.fixedTakeBars();
+      const word = `${bars} ${bars === 1 ? 'BAR' : 'BARS'}`;
+      // FIXED's bars that neither repeat across the loop nor make whole loops record an ordinary take.
+      return looper.chainFits() ? `CHAIN · ${word}` : `CHAIN · ${word} DO NOT FIT THE LOOP`;
+    }
     return '';
   };
   const wellCount = () => (!cue() && countedIn() ? clock.countLeft() : 0);
@@ -127,5 +160,5 @@ export function createLaneView(i: number): LaneView {
       wellMsg() === '' &&
       Array.from({ length: looper.trackCount }, (_, j) => looper.track(j)().state === 'EMPTY').every(Boolean),
   );
-  return { displayState, word, stopping, fading, muted, clearArmed, cue, wellMsg, wellCount, startLine };
+  return { displayState, word, stopping, fading, muted, clearArmed, cue, chain, wellMsg, wellCount, startLine };
 }

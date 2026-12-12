@@ -1602,6 +1602,13 @@ fn apply(looper: &mut Looper, cx: &mut Cx, at: &mut Apply, command: Command) -> 
             }
             Applied::Done
         }
+        // A setup control, no press: it disarms no CLEAR.
+        Command::SetChain(i, on) => {
+            if let Some(i) = lane(i) {
+                looper.set_chain(i, on);
+            }
+            Applied::Done
+        }
         Command::SetPan(i, pan) => {
             if let Some(i) = lane(i) {
                 cx.fx.set_pan(i, pan);

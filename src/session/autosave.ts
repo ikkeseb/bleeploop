@@ -17,7 +17,11 @@
  *   starting or switching to that rate restores its jam from either, and it becomes the latest.
  *   If a new take beats that restore, its first save keeps the unplayed predecessor separately.
  *   Clearing the new jam brings the predecessor back, including after a relaunch.
+ * - The jam a player's clear deletes stays in memory for one undo (`undoClear`) while the looper stays
+ *   blank: a take, an import or a restore drops it, and so does closing the app. Nothing of it is written,
+ *   so a cleared jam never comes back by itself at the next launch.
  */
+import { createSignal } from 'solid-js';
 import { notifyError, notifyNote } from '../notify';
 import { encodeRecovery } from './recovery-encode';
 import { exportBase, snapshotBars, type StemSnapshot } from './stem-archive';
@@ -138,6 +142,14 @@ let restoredUnchecked = false;
 const unrestoredRates = new Set<number>();
 // A dropped-engine frame can carry a clear already being written on the recovery queue.
 const spentClears = new WeakSet<ClearToken>();
+
+/** The saved jam the player's last clear-to-empty deleted, held for one undo; null when none. */
+let undoCopy: { bytes: ArrayBuffer; rate: number } | null = null;
+const [undoRate, setUndoRate] = createSignal<number | null>(null);
+function holdUndo(copy: { bytes: ArrayBuffer; rate: number } | null): void {
+  undoCopy = copy;
+  setUndoRate(copy?.rate ?? null);
+}
 
 function spendClear(token: ClearToken): void {
   spentClears.add(token);
@@ -356,6 +368,13 @@ function inspectJam(): JamFingerprint {
 async function forgetJam(): Promise<void> {
   const token = jam().clearToken();
   if (token) {
+    // Keep what this clear deletes for one undo. A new take cleared before its first save deletes nothing:
+    // its unplayed predecessor comes back instead (`deleteJam`).
+    if (!unrestoredRates.has(token.rate)) {
+      const key = elsewhere(await latestRateNow(), token.rate) ? keptKey(token.rate) : LATEST;
+      const record = await readRecord(key).catch(() => null);
+      holdUndo(record && { bytes: record.bytes, rate: token.rate });
+    }
     const recover = await deleteJam(token.rate);
     spendClear(token);
     if (recover && jam().sampleRate() === token.rate) await restoreAt(token.rate, jam().loadSession);
@@ -622,8 +641,11 @@ function start(from: SessionSource): () => void {
       quietSince = performance.now();
 
       timer = setInterval(() => {
-        if (saving) return;
         const current = inspectJam();
+        // The undo copy lasts while the looper stays blank. A UI-thread timer, not an audio path, so this
+        // signal write keeps invariant 6.
+        if (undoCopy && !current.blank) holdUndo(null);
+        if (saving) return;
         const now = performance.now();
         const nextAudio = committedAudio(current.parts);
         if (nextAudio !== audio) {
@@ -676,6 +698,20 @@ function start(from: SessionSource): () => void {
   return stopActive;
 }
 
+/** Load the jam the last clear deleted back into the blank looper at its own rate; it then saves as any
+ * live jam does. A failed load keeps the copy for another try. */
+async function undoClearImpl(): Promise<void> {
+  const copy = undoCopy;
+  if (!copy || copy.rate !== jam().sampleRate() || !inspectJam().blank) return;
+  try {
+    // The import takes the buffer it is handed: give it a copy, so a failed load keeps the undo.
+    await importSession(copy.bytes.slice(0), jam());
+    if (undoCopy === copy) holdUndo(null);
+  } catch (error) {
+    reportFailure('Bringing back the cleared jam failed', 'Could not bring back the cleared loops.', error);
+  }
+}
+
 /** Force the latest coherent committed state to disk, including deletion after a player's CLEAR ALL. A
  * no-op before `start`: an empty looper that never tried the restore must not delete the saved jam (engine
  * mode starts recovery only once its device runs). */
@@ -726,6 +762,13 @@ export const autosave = {
     unrestoredRates.clear();
     failedRestoreFingerprint = '';
   }),
+  /** Bring back the jam the last clear deleted (`undoRate`). */
+  undoClear: () => serialized(undoClearImpl),
+  /** The rate of the jam held for `undoClear`, reactive; null when there is none. */
+  undoRate,
+  /** Drop the undo copy: a lane left EMPTY (a take or its count-in, an import), seen on the feed at once
+   * rather than at the next poll. */
+  dropUndo: () => holdUndo(null),
   /** A latest jam is saved (whatever its rate). */
   hasSaved: async () => (await readRecord(LATEST)) !== null,
 } as const;

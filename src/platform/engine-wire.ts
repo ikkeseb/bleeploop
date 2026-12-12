@@ -304,6 +304,9 @@ export type EngineCommand =
   /** TRIM (F16): the lane keeps its first `bars` bars as heard, repeated across the loop. */
   | { Trim: [number, number] }
   | { Clear: number }
+  /** The take chain, `[lane, on]`: applied only while the lane is EMPTY. A FIXED take on a chained lane
+   * that closes on its own hands the recording to the next chained EMPTY lane, from the seam. */
+  | { SetChain: [number, boolean] }
   | { SelectTrack: number }
   | { Action: EngineAction }
   | { ActionOn: [number, EngineAction] }
@@ -441,6 +444,10 @@ export interface LaneInfo {
    * shares (the lane's CLR, the key, a pedal); it drops it on the window's end, any other looper press
    * and a device stop. The native engine always sends it; a scripted probe frame may leave it out. */
   clearArmed: boolean;
+  /** The lane is in the take chain (`SetChain`): set while EMPTY, kept while its chain take records,
+   * dropped by its commit or a CLEAR. The native engine always sends it; a scripted probe frame may leave
+   * it out. */
+  chained: boolean;
 }
 
 /** Rust `lf_engine::Event`, decoded to a `type`-tagged union. */
@@ -663,6 +670,7 @@ function decodeLaneInfo(v: unknown): LaneInfo {
     fading: bool(o.fading, 'LaneInfo.fading'),
     retakePass: int(o.retakePass, 'LaneInfo.retakePass'),
     clearArmed: o.clearArmed === undefined ? false : bool(o.clearArmed, 'LaneInfo.clearArmed'),
+    chained: o.chained === undefined ? false : bool(o.chained, 'LaneInfo.chained'),
   };
 }
 
@@ -1041,6 +1049,12 @@ export function decodeCommand(raw: unknown): EngineCommand {
         const [l, v] = pair('(lane, muted)');
         lane(l, 'SetMute.lane');
         bool(v, 'SetMute.muted');
+        break;
+      }
+      case 'SetChain': {
+        const [l, v] = pair('(lane, on)');
+        lane(l, 'SetChain.lane');
+        bool(v, 'SetChain.on');
         break;
       }
       case 'SetFxParam': {

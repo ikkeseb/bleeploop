@@ -117,8 +117,8 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   actions the UI owns come back through `src/app/midi-actions.ts`) reach them only through it. A new
   looper control gets an action, and native MIDI's `ActionId` the same id (`midi-actions.ts`'s
   typecheck and `verify/fixtures/midi-wire.json` hold the lists equal), so a pedal can learn it. Not yet: CLEAR ALL, a TRIM
-  other than half, the meter (a picker set before a loop, like the typed BPM), and the continuous
-  settings (volumes, pan, FX).
+  other than half, the meter (a picker set before a loop, like the typed BPM), the take chain's marks
+  (CHAIN, set up before the take like the meter), and the continuous settings (volumes, pan, FX).
 - **Error toasts** (`toast/Toasts.tsx` renders `src/notify.ts`) sit ADDITIVELY beside the
   `console.error` sites, which feed the release log. Keep both.
 

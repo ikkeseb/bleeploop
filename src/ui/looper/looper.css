@@ -329,6 +329,24 @@
 .lp-lane__pair > .k-key--clr {
   font-size: calc(12px * var(--ui));
 }
+/* CHAIN (an EMPTY lane's PLAY while FIXED is on, lane-state.ts `chain`): a latched key whose LED sits
+   where PLAY's glyph does, a dot beside the legend (the pair is too short for the bar over it), warm white
+   while the lane is in the take chain */
+.lp-lane__pair > .lp-pb--chain {
+  padding-top: 0;
+  gap: 5px;
+  font-size: calc(12px * var(--ui));
+}
+.lp-lane__pair > .lp-pb--chain > .k-led {
+  position: static;
+  translate: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+.lp-lane__pair > .lp-pb--chain[aria-pressed='true'] {
+  color: var(--engaged);
+}
 /* STOP's glyph: a small square, PLAY's a triangle, in the legend's colour */
 .lp-glyph {
   flex: none;
@@ -464,6 +482,18 @@
   animation: lp-cue-in 0.16s ease-out;
 }
 .lp-lane__wellmsg.is-cue .lp-lane__cue {
+  border-color: color-mix(in srgb, var(--engaged) 60%, transparent);
+}
+/* NEXT (lane-state.ts `chain`): the lane the running take chain records after the take in flight. A cue
+   to read from the guitar: the word a step up at the state word's size, lit warm white in its framed box,
+   standing while the take before it records; no ring round the glass and no entrance, which stay the
+   refusal's */
+.lp-lane .lp-lane__wellmsg.is-next {
+  color: var(--engaged);
+  font-size: var(--word);
+}
+.lp-lane__wellmsg.is-next .lp-lane__cue {
+  padding: 6px 16px;
   border-color: color-mix(in srgb, var(--engaged) 60%, transparent);
 }
 .lp__lanes .lp-lane.is-cued.is-cued .lp-lane__well {

@@ -15,7 +15,9 @@
  * - a malformed zip: "Import failed:" and nothing loads; the retry through the Import button's file
  *   picker loads the downloaded zip into an entirely empty second profile, header and PCM as recorded;
  * - CLEAR ALL's two presses (the second names the confirm) send `ClearAll`; the engine's clear empties
- *   the recovery, and a reload restores nothing.
+ *   the recovery, and the key turns into ↶ UNDO, whose one press loads the cleared jam back (header and
+ *   PCM), which then saves again; after a second clear, a take dropped before it committed leaves the plain,
+ *   disabled ✕ ALL, and a reload restores nothing.
  *
  * One console error (`[transport] import failed`) is expected from the malformed import.
  * Cannot see the native engine: the take, its PCM and every lane state are scripted (a synth reaching
@@ -225,13 +227,43 @@ await probe(async ({ open, browser }) => {
   await clear(page);
   assert.deepEqual(await sent(page), ['ClearAll'], 'the confirming press sends CLEAR ALL');
   await page.evaluate(() => (window.__lf.native.snapshotBytes = null));
-  await emit(page, {
-    events: [
-      ...[0, 1, 2, 3, 4].flatMap((i) => [{ Cleared: { frame: 0, lane: i } }, laneEvent(i, lane('Empty'))]),
-      { Transport: { frame: 0, master: 0, bpm: 120, locked: false } },
-    ],
-  });
+  const clearedByEngine = () =>
+    emit(page, {
+      events: [
+        ...[0, 1, 2, 3, 4].flatMap((i) => [{ Cleared: { frame: 0, lane: i } }, laneEvent(i, lane('Empty'))]),
+        { Transport: { frame: 0, master: 0, bpm: 120, locked: false } },
+      ],
+    });
+  await clearedByEngine();
   await waitSaved(page, false);
+  // ── The cleared jam comes back with one press, and saves again ───────────────────────────────────
+  const undo = page.getByRole('button', { name: 'Bring back the cleared jam', exact: true });
+  await undo.waitFor();
+  assert.equal(await undo.innerText(), '↶ UNDO');
+  await undo.click();
+  await page.waitForFunction(() => window.__lf.native.loadedSessions.length === 2, undefined, { timeout: 10000 });
+  assert.deepEqual((await loaded(page)).hashes, recorded.hashes, 'the undo loads the cleared loops back');
+  assert.deepEqual((await loaded(page)).header.tracks, recorded.header.tracks, 'on the lanes they held');
+  await page.evaluate(async () => {
+    const { encodeSessionBytes, splitSessionBytes } = await import('/src/platform/engine-wire.ts');
+    const { header, pcm } = splitSessionBytes(window.__lf.native.loadedSessions[1].slice().buffer);
+    window.__lf.native.snapshotBytes = encodeSessionBytes({ rate: 48000, masterLengthFrames: header.masterLengthFrames, bpm: header.bpm, tracks: header.tracks }, pcm).buffer;
+  });
+  await emit(page, { events: [laneEvent(0, lane('Playing')), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }] });
+  await waitSaved(page, true);
+  // ── A new take drops the undo: the key is the plain ✕ ALL again ─────────────────────────────────
+  await clear(page);
+  await page.evaluate(() => (window.__lf.native.snapshotBytes = null));
+  await clearedByEngine();
+  await waitSaved(page, false);
+  await undo.waitFor();
+  await emit(page, { events: [laneEvent(1, lane('Recording', { armed: true }))] });
+  await page.waitForTimeout(800); // more than a recovery poll
+  await emit(page, { events: [laneEvent(1, lane('Empty'))] });
+  const plain = page.getByRole('button', { name: 'Clear all tracks', exact: true });
+  await plain.waitFor();
+  assert.equal(await plain.innerText(), '✕ ALL');
+  assert.equal(await plain.isDisabled(), true, 'the emptied looper has nothing to clear or undo');
   await page.reload();
   await page.waitForFunction(() => !!window.__lf && window.__lf.native.opened.length === 1, undefined, { timeout: 10000 });
   await page.evaluate(() => window.__lf.autosave.ready());

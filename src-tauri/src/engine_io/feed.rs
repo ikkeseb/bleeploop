@@ -132,6 +132,7 @@ const EMPTY_LANE: LaneInfo = LaneInfo {
     fading: false,
     retake_pass: 0,
     clear_armed: false,
+    chained: false,
 };
 
 /// What the UI was last sent of a lane's waveform.

@@ -8,7 +8,7 @@
  * when the arm is cancelled, and leaves for good with the first take: CLEAR ALL and a reload keep it gone)
  * and the keyboard's one reveal for the first synth picked. Every other scene opens as a
  * returning player (the harness's `lf.` key, `verify/harness/probe.ts`), so it matches the sheet from before
- * that rule. Scenes 1r-7, 11, 14 and 16 run in one returning browser
+ * that rule. Scenes 1r-7, 11, 14 and 16-18 run in one returning browser
  * context: 1r-returning (the empty looper of an install that stored anything: Lead and Bass, the keyboard
  * where the pass puts it, no start line), 4-count-in (lane 1 ARMED behind the count-in), 2-first-take-recording (a first take
  * one second in), 3-armed-waiting (a two-bar loop at 60 BPM playing, lane 2 an ARMED later take waiting
@@ -18,7 +18,8 @@
  * 7-audio-settings, 16-tight-lanes (lane 1
  * dubbed with UNDO lit, lane 2 ENDING, lane 3 showing a refused UNDO's cue in its well, lanes 4-5 stopped), 14-modes-on (a reset frame
  * with CLICK, FIXED 4, RETAKE, AUTO REC and END STOP on, then the five lanes of scene 5, drawer closed: the
- * command bar's rows with every mode on) and 11-engine-in-fx (a reset frame with every input send on, the IN FX popover open). Scenes 8-10 are
+ * command bar's rows with every mode on), 17-chain-set (FIXED 4 on an empty looper, lanes 1-3 in the take
+ * chain), 18-chain-running (lane 1 playing, lane 2 recording its chain take, lane 3 NEXT) and 11-engine-in-fx (a reset frame with every input send on, the IN FX popover open). Scenes 8-10 are
  * the Windows app's screens, in contexts whose plugin host is served with
  * `available: true` (host.web.ts routed, the slot-sources pattern) and stubbed: a scan that finds one
  * amp-sim (an effect), stubbed load/editor replies. 8-native-first-launch = a fresh install with the host
@@ -69,7 +70,7 @@ const outDir = 'logs/contact-sheet';
 const viewports = process.env.CS_VIEWPORTS ? process.env.CS_VIEWPORTS.split(',').map((v) => v.split('x').map(Number)) : [[1280, 820], [1920, 1080], [1000, 700]];
 const placements = ['bottom', 'hidden'];
 const scenes = ['1-empty', '1r-returning', '2-first-take-recording', '3-armed-waiting', '4-count-in', '5-fx-five-lanes', '5b-fx-all-on', '6-help', '6-help-manual', '7-audio-settings',
-  '8-native-first-launch', '8b-first-launch-live', '8c-first-launch-amp-sim', '9-amp-sim-live', '9b-live-take-hot', '10-amp-sim-idle', '11-engine-in-fx', '13-jam', '13c-jam-forced-colours', '13b-jam-edit', '14-modes-on', '15-slots-paired', '15b-slots-refused', '16-tight-lanes'];
+  '8-native-first-launch', '8b-first-launch-live', '8c-first-launch-amp-sim', '9-amp-sim-live', '9b-live-take-hot', '10-amp-sim-idle', '11-engine-in-fx', '13-jam', '13c-jam-forced-colours', '13b-jam-edit', '14-modes-on', '15-slots-paired', '15b-slots-refused', '16-tight-lanes', '17-chain-set', '18-chain-running'];
 const REC_PIXEL_LIMIT = 20; // anti-aliasing slack; a red playhead or tape is hundreds of pixels
 const RATE = 48000;
 const PEAK_FRAMES = 1024; // the engine's waveform bin (`lf-engine/src/overview.rs`)
@@ -631,6 +632,31 @@ await probe(async ({ browser, open }) => {
       });
       console.log(JSON.stringify({ tag, scene, fixedFace }));
       if (!fixedFace.disabled) fail(`${tag} ${scene}: FIXED is not greyed out under RETAKE over a loop`);
+
+      // The take chain set up: FIXED 4 on an empty looper, lanes 1-3 chained (CHAIN lit, the calm well
+      // line), lanes 4-5 not (CHAIN unlit). Then the chain running: lane 1 plays its 4 bars, lane 2 records
+      // its chain take three seconds in (the engine selected it), lane 3 reads NEXT.
+      scene = '17-chain-set';
+      await reset([{ SetFixedLength: true }, { SetFixedBars: 4 }]);
+      await emit({ events: [0, 1, 2].map((i) => laneEvent(i, lane('Empty', { chained: true }))) });
+      // scene 16's refused UNDO cue outlives scene 14 (gates.ts CUE_MS): wait it out
+      await page.waitForFunction(() => !document.querySelector('.lp-lane__wellmsg.is-cue'), undefined, { timeout: 5000 });
+      await page.waitForTimeout(250);
+      await shoot(scene);
+      scene = '18-chain-running';
+      const chainMaster = 4 * 2 * RATE; // 4 bars at 120 BPM
+      await emit({
+        events: [
+          transport(chainMaster, true, 120),
+          laneEvent(0, lane('Playing', { length: chainMaster, canReverse: true })),
+          laneEvent(1, lane('Recording', { chained: true }), chainMaster),
+          { Selected: { frame: chainMaster, lane: 1 } },
+        ],
+        anchor: anchorAt(chainMaster + 3 * RATE),
+        peaks: [wave(0, Math.ceil(chainMaster / PEAK_FRAMES)), wave(1, Math.ceil((3 * RATE) / PEAK_FRAMES), Math.ceil(chainMaster / PEAK_FRAMES))],
+      });
+      await page.waitForTimeout(400);
+      await shoot(scene);
 
       // A reload's reset frame from an engine that remembers every input send on.
       scene = '11-engine-in-fx';

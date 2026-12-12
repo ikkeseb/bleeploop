@@ -110,6 +110,9 @@ interface TrackView {
   readonly retakePass: number;
   /** CLEAR is armed on this lane, as the engine holds it (`LaneInfo.clearArmed`): the CLR pill reads SURE?. */
   readonly clearArmed: boolean;
+  /** The lane is in the take chain, as the engine holds it (`LaneInfo.chained`): set while EMPTY, kept
+   * while its chain take records. */
+  readonly chained: boolean;
 }
 
 const TRACK_STATE: Record<LaneState, TrackState> = {
@@ -132,6 +135,7 @@ const EMPTY_INFO: LaneInfo = {
   fading: false,
   retakePass: 0,
   clearArmed: false,
+  chained: false,
 };
 
 function trackView(info: LaneInfo): TrackView {
@@ -147,6 +151,7 @@ function trackView(info: LaneInfo): TrackView {
     fading: info.fading,
     retakePass: info.retakePass,
     clearArmed: info.clearArmed,
+    chained: info.chained,
   };
 }
 
@@ -162,7 +167,8 @@ function sameTrack(a: TrackView, b: TrackView): boolean {
     a.stopAt === b.stopAt &&
     a.fading === b.fading &&
     a.retakePass === b.retakePass &&
-    a.clearArmed === b.clearArmed
+    a.clearArmed === b.clearArmed &&
+    a.chained === b.chained
   );
 }
 
@@ -1339,6 +1345,25 @@ function nextTakeMaxBars(): number {
   return laterTakeBars(MAX_FIXED_BARS, master / fpb, Math.min(MAX_FIXED_BARS, bufferBars));
 }
 
+/** The bars the next FIXED take records, as the engine's `configure_end` bounds it with FIXED on and
+ * RETAKE off (the take chain's case): FIXED's bars before a loop, a later take's over one. Reactive. */
+function fixedTakeBars(): number {
+  const master = masterFrames();
+  if (master <= 0) return clampBars(fixedBars(), MAX_FIXED_BARS);
+  const fpb = framesPerBar(bpm(), engineSampleRate(), meter().beats);
+  const max = nextTakeMaxBars();
+  return master % fpb === 0 ? laterTakeBars(fixedBars(), master / fpb, max) : clampBars(fixedBars(), max);
+}
+
+/** The take chain hands off only where FIXED's take fits the loop (the engine's `configure_end`): no
+ * loop yet, or the take repeats across the loop, or is whole loops long. Reactive. */
+function chainFits(): boolean {
+  const master = masterFrames();
+  if (master <= 0) return true;
+  const take = fixedTakeBars() * framesPerBar(bpm(), engineSampleRate(), meter().beats);
+  return take % master === 0 || master % take === 0;
+}
+
 /** The window a later take records, as the engine's `configure_end` bounds it: FIXED's bars as a later
  * take records them (past the loop, a multiply), the loop under RETAKE (it rolls at the loop's length)
  * or over a loop of no whole number of bars; 0 for a free take (E10), which runs until the press and
@@ -1390,6 +1415,9 @@ export const engineLooper = {
   copy: (i: number): void => void sendEngine({ Copy: i }),
   copyWide: (i: number): void => void sendEngine({ CopyWide: i }),
   clear: (i: number): void => void sendEngine({ Clear: i }),
+  /** The take chain's mark on lane `i` (`SetChain`): the engine applies it only while the lane is EMPTY;
+   * the key shows the feed's `chained`, never this send. */
+  setChain: (i: number, on: boolean): void => void sendEngine({ SetChain: [clampLane(i), on] }),
   stopAll: (): void => void sendEngine('StopAll'),
   playAll: (): void => void sendEngine('PlayAll'),
   clearAll: (): void => void sendEngine('ClearAll'),
@@ -1496,6 +1524,8 @@ export const engineLooper = {
   },
   fixedLengthBars: fixedBars,
   nextTakeMaxBars,
+  fixedTakeBars,
+  chainFits,
   setFixedLengthBars: (n: number): void => {
     const bars = Math.max(1, Math.min(MAX_FIXED_BARS, Math.round(n)));
     setFixedBarsSignal(bars);

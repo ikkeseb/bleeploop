@@ -11,7 +11,9 @@
  *   hands-free `Action`), a lane volume, no MIC (a slot set to Off goes live instead: `slot-sources.mjs`),
  *   a PC key (its note to native MIDI's router, `__lf.native.inputSent`, by its owner `key:<code>`), the
  *   FIXED key's bars over a committed loop (a bar at a time up to the loop, whole loops past it: F14; its bars
- *   show only while FIXED is on), IN FX
+ *   show only while FIXED is on), the take chain (CHAIN only on an EMPTY lane while FIXED is on, sending
+ *   `SetChain` and lit by the feed's `chained`, never its own flip; the chained wells, NEXT on the lane after
+ *   the recording one through a scripted handoff; FIXED off: PLAY again, a waiting mark in its title), IN FX
  *   (ECHO, RING MOD and OTT switches and parameters, their persisted values, the engaged pill and an adopted OTT depth clamped on screen),
  *   ⧉ COPY and ↔ WIDE in the lane's EDIT menu (`Copy`, `CopyWide`; the `copyWide` action is the engine's
  *   `CopyWide`, on its own selection or a named track);
@@ -498,6 +500,52 @@ await probe(async ({ open }) => {
   await page.waitForTimeout(100);
   assert.deepEqual(await sent(), [], 'FIXED off: its bars take no step');
   await page.evaluate(() => document.activeElement?.blur());
+
+  // ── The take chain: CHAIN on an EMPTY lane while FIXED is on, the engine's mark, NEXT in a running chain ──
+  const chainKey = (i) => page.getByRole('button', { name: `Track ${i + 1} take chain`, exact: true });
+  const chainKeys = () => page.locator('.lp-pb--chain').count();
+  const wellText = async (i) => ((await well(i).count()) ? (await well(i).textContent()).trim() : '');
+  assert.equal(await chainKeys(), 0, 'FIXED off: no lane shows CHAIN');
+  await fixedToggle.click();
+  await page.waitForFunction(() => document.querySelectorAll('.lp-pb--chain').length === 4, undefined, { timeout: 5000 });
+  assert.equal(await chainKey(0).count(), 0, 'a lane holding a loop keeps its PLAY/STOP');
+  // The key shows the feed's mark, never its own flip: held in the fake, the press changes nothing yet.
+  await clearSent();
+  await page.evaluate(() => void (window.__lf.native.holdApply = true));
+  await chainKey(1).click();
+  // (its pointerdown selects the lane first, as every press on a lane does)
+  assert.deepEqual(await sentAtLeast(2), [{ SelectTrack: 1 }, { SetChain: [1, true] }], 'CHAIN sends the engine its mark');
+  await page.waitForTimeout(100);
+  assert.equal(await chainKey(1).getAttribute('aria-pressed'), 'false', 'CHAIN waits for the feed');
+  await page.evaluate(() => void (window.__lf.native.holdApply = false));
+  await page.waitForFunction(() => document.querySelector('button[aria-label="Track 2 take chain"]')?.getAttribute('aria-pressed') === 'true', undefined, { timeout: 5000 });
+  await chainKey(2).click();
+  await chainKey(3).click();
+  await page.waitForFunction(() => document.querySelector('button[aria-label="Track 4 take chain"]')?.getAttribute('aria-pressed') === 'true', undefined, { timeout: 5000 });
+  const chainedWells = await Promise.all([1, 2, 3, 4].map(wellText));
+  console.log('chained wells', JSON.stringify(chainedWells));
+  for (const i of [0, 1, 2]) assert.match(chainedWells[i], /^CHAIN\b/, `lane ${i + 2}'s well says it is in the chain`);
+  assert.equal(chainedWells[3], '', 'an unchained EMPTY lane says nothing');
+  // A running chain, scripted as the engine reports it: lane 2's chain take records (still chained), lanes
+  // 3 and 4 wait; then lane 2 plays and lane 3 records, and the engine selects it.
+  const chainedLane = (state, extra = {}) => lane(state, { chained: true, ...extra });
+  await emit({ events: [laneEvent(1, chainedLane('Recording')), laneEvent(2, chainedLane('Empty')), laneEvent(3, chainedLane('Empty'))] });
+  assert.equal(await wellText(2), 'NEXT', 'the lane after the recording one reads NEXT');
+  assert.equal(await well(2).evaluate((el) => el.classList.contains('is-next')), true, 'NEXT wears its cue');
+  assert.match(await wellText(3), /^CHAIN\b/, 'the lane after it still reads CHAIN');
+  assert.equal(await wellText(1), '', 'the recording lane looks as any take does');
+  await emit({ events: [laneEvent(1, lane('Playing', { length: BAR, canReverse: true })), laneEvent(2, chainedLane('Recording')), { Selected: { frame: 0, lane: 2 } }] });
+  assert.equal(await wellText(3), 'NEXT', 'the handoff moves NEXT to the lane after');
+  assert.equal(await lanes.nth(2).getAttribute('aria-current'), 'true', "the selection follows the engine's");
+  // FIXED off: CHAIN is PLAY again and a mark left on a lane waits, said in PLAY's title, the well quiet.
+  await emit({ events: [laneEvent(2, lane('Playing', { length: BAR, canReverse: true }))] });
+  await clearSent();
+  await fixedToggle.click();
+  await page.waitForFunction(() => document.querySelectorAll('.lp-pb--chain').length === 0, undefined, { timeout: 5000 });
+  assert.match(await lanes.nth(3).locator('.lp-pb--play').getAttribute('title'), /take chain/, 'a waiting mark is said on PLAY');
+  assert.equal(await wellText(3), '', 'FIXED off: no chain in the well');
+  await emit({ events: [1, 2, 3, 4].map((i) => laneEvent(i, lane('Empty'))) });
+  await emit({ events: [{ Selected: { frame: 0, lane: 0 } }] });
 
   // ── A later take's wait: counted in or not is the engine's to say (its beats' `countLeft`) ─────────
   const count = (i) => lanes.nth(i).locator('.lp-lane__count');

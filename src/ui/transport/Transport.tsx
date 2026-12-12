@@ -13,6 +13,7 @@ import {
   unregisterPositionReadout,
 } from '../looper/waveform';
 import { autoRecordThreshold } from '../state/auto-record';
+import { autosave } from '../../session/autosave';
 import { RangeScale, StepScale, ValueKey } from './ValueKey';
 import { createValueDrag } from './value-drag';
 import './transport.css';
@@ -25,7 +26,8 @@ import './transport.css';
  *    stepped by a drag, the wheel or the arrows), BPM and the meter picker beside it, the padlock once a
  *    loop fixes them; the beat lamps; the loop's bars and the position; the loop's progress along the
  *    display's lower edge. TAP beside it.
- * 2. Transport: ■/▶ ALL, FADE (its bars on the key), ✕ ALL (two-step: CONFIRM).
+ * 2. Transport: ■/▶ ALL, FADE (its bars on the key), ✕ ALL (two-step: CONFIRM; on the emptied looper,
+ *    while the cleared jam is held, ↶ UNDO brings it back in one press).
  * 3. The record modes, five latched keys: CLICK (its volume on the key), FIXED (the next take's bars),
  *    RETAKE, AUTO REC (its sensitivity), END STOP.
  * 4. Master: the record level on the LED ladder (AUTO's trigger level ticked on it), mute, the volume
@@ -218,7 +220,15 @@ export function Transport() {
 
   // Two-step clear-all — same latch as the per-track CLR; the guard keeps it from arming with nothing to clear.
   const clearAll = createTwoStepConfirm(() => looper.clearAll());
+  // The looper the clear emptied, while recovery holds the jam it deleted at this rate: the key undoes it.
+  const canUndoClear = () => !hasMaster() && !anyLive() && autosave.undoRate() === sampleRate();
+  // A take, its count-in or an import ends the undo the moment the feed shows it (the poll would let a quick
+  // REC and cancel bring the old jam's UNDO back).
+  createEffect(() => {
+    if (anyLive()) autosave.dropUndo();
+  });
   const onClearAll = () => {
+    if (canUndoClear()) return void autosave.undoClear();
     if (!hasMaster() && !anyLive()) return;
     clearAll.trigger();
   };
@@ -428,13 +438,23 @@ export function Transport() {
         <button
           class="k-key k-key--clr transport__key"
           classList={{ 'k-key--armed': clearAll.armed() }}
-          disabled={!hasMaster() && !anyLive()}
+          disabled={!hasMaster() && !anyLive() && !canUndoClear()}
           onClick={onClearAll}
           onKeyDown={clearAll.onKeyDown}
-          aria-label={clearAll.armed() ? 'Clear all tracks, press again to confirm' : 'Clear all tracks'}
-          title="Clear all tracks and reset loop length"
+          aria-label={
+            canUndoClear()
+              ? 'Bring back the cleared jam'
+              : clearAll.armed()
+                ? 'Clear all tracks, press again to confirm'
+                : 'Clear all tracks'
+          }
+          title={
+            canUndoClear()
+              ? 'Bring back the loops you just cleared. Held until the next take, an import or closing the app'
+              : 'Clear all tracks and reset loop length'
+          }
         >
-          {clearAll.armed() ? 'CONFIRM' : '✕ ALL'}
+          {canUndoClear() ? '↶ UNDO' : clearAll.armed() ? 'CONFIRM' : '✕ ALL'}
         </button>
       </div>
 
