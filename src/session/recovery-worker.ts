@@ -62,10 +62,14 @@ function latestHolds(snapshot: StemSnapshot, latest: ArrayBuffer): boolean {
 function run(data: SessionWorkerRequest): { result: RecoveryEncodeResult; transfer: ArrayBuffer[] } {
   if (data.job === 'read') {
     const read = readSessionArchive(data.bytes, data.rate, data.meters);
-    // The tones are views of the archive: copied out, so the answer does not carry the whole archive back.
-    for (const tone of [...read.tones, ...read.unitTones]) tone.bytes = tone.bytes.slice();
-    const pcm = read.payload.tracks.flatMap((t) => t.pcm.map((c) => c.buffer as ArrayBuffer));
-    return { result: { read }, transfer: pcm };
+    const transfer = read.payload.tracks.flatMap((t) => t.pcm.map((c) => c.buffer as ArrayBuffer));
+    // Transfer just the tone bytes so a small tone cannot keep all the WAVs alive.
+    for (const tone of [...read.tones, ...read.unitTones]) {
+      const bytes = tone.bytes.slice();
+      tone.bytes = bytes;
+      transfer.push(bytes.buffer);
+    }
+    return { result: { read }, transfer };
   }
   let entries: ZipInput[];
   if (data.job === 'zip') {

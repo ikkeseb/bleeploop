@@ -1,5 +1,5 @@
 // The session worker's client (`recovery-worker.ts`): one worker per job, ended with it, so its memory goes
-// when the job does. The PCM and archive buffers a job is handed are transferred, never copied: the
+// when the job does. The PCM, tone and archive buffers a job is handed are transferred, never copied: the
 // caller's copies are detached.
 import type { TimeSignature } from '../platform';
 import type { readSessionArchive } from './archive-read.ts';
@@ -57,10 +57,10 @@ export function encodeRecovery(request: RecoveryEncodeRequest): Promise<Uint8Arr
     (data) => ('holds' in data && data.holds === true ? null : archiveBytes(data)));
 }
 
-/** A store-only zip of `entries`, each WAV entry encoded on the way; owns the WAVs' PCM. */
+/** Build a store-only ZIP, taking ownership of the snapshot PCM, fresh plugin tones and JSON. */
 export function zipInWorker(entries: ZipInput[]): Promise<Uint8Array<ArrayBuffer>> {
-  const pcm = entries.flatMap((e) => ('wav' in e ? e.wav.channels.map((c) => c.buffer as ArrayBuffer) : []));
-  return runJob({ job: 'zip', entries }, pcm, archiveBytes);
+  const buffers = entries.flatMap((e) => 'wav' in e ? e.wav.channels.map((c) => c.buffer) : [e.data.buffer]);
+  return runJob({ job: 'zip', entries }, buffers.filter((b) => b instanceof ArrayBuffer), archiveBytes);
 }
 
 /** `readSessionArchive` of `bytes`, in the worker; owns `bytes` (detached once handed over). */
