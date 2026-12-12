@@ -26,7 +26,7 @@ const cwd = join(root, 'src-tauri');
 const args = ['test', '-p', 'lf-engine', '-p', 'lf-rig', '--no-default-features'];
 
 // lf-engine's test files that drive the looper (takes, dubs, the grid, sessions). A diff that touches only
-// src/looper.rs runs these, not the slot, unit and synth binaries that dominate the whole run's time
+// lf-engine's looper.rs runs these, not the slot, unit and synth binaries that dominate the whole run's time
 // (scripts/cargo-test.mjs WEIGHTS); CI's whole round still runs every test on push. A renamed file fails the
 // selection loudly, so the list cannot rot silently.
 const LOOPER_SRC = 'src-tauri/crates/lf-engine/src/looper.rs';
