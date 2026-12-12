@@ -97,6 +97,9 @@ settles.
 - DUB FEEDBACK in a lane's FX drawer: its title and read-out over a fader the module's full width (301 px
   at 1366, 442 px at 2560; it was 83 to 177 px), the KEEP label gone: can you set it by feel, and does it
   still say what the number keeps? (machine: `fade-dub`, `contact-sheet`)
+- ✕ ALL after clearing everything (or the last track's CLR) reads ↶ UNDO until the next take, an import or
+  closing the app, and one press brings the loops back: does it read as the way back, and is it where you
+  would look for it? (machine: `first-session`)
 - Closing the app asks «Close BleepLoop?» only while a take or an overdub records (the take would be lost);
   with loops only playing it closes at once and they come back at the next launch: is that the right line,
   and does the Windows dialog read well? (machine: `recovery-close`)
@@ -106,6 +109,10 @@ settles.
 Guitar in, ASIO or JACK, a pedal where named: feel, latency, devices, drivers, plugins, MIDI hardware, and
 anything else that needs the interface or a real plugin.
 
+- The take chain (2026-12-12): FIXED 4, CHAIN on lanes 1 to 3, one REC, then chords, riff and solo without
+  touching the keys: does each lane start on the boundary where the last one turns into a loop, does NEXT say
+  where you are from where you stand, and does one press on the recording lane stop where you expect? (machine:
+  `tests/take_chain.rs`, `engine-seam`; no rig probe runs a chain)
 - The input OTT on a fitted model of Xfer's OTT (IN FX, and the chain's OTT unit; DEPTH starts at 50 %): on the
   guitar at DEPTH 50 % and 100 %, clean and with gain: does it sound like the OTT you know, and is the hiss it lifts
   between notes fine once it sits in a loop? Heard only as rendered clips on a listening page, where it was judged
