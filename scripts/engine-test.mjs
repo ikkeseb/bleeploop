@@ -34,7 +34,7 @@ const LOOPER_TESTS = [
   'actions', 'align', 'auto_record', 'click_grid', 'copy', 'count_in', 'dub_feedback', 'fade', 'first_take',
   'fixed_bars', 'gestures', 'golden_jam', 'jobs', 'later_arm', 'loop_end_stop', 'meter', 'mix_feed', 'multiply',
   'overdub_undo_reverse', 'phase_preserve', 'playback_edges', 'punch_out', 'punch_ramps', 'retake',
-  'seam_continuity', 'session', 'take_chain', 'toggles', 'trim',
+  'seam_continuity', 'session', 'take_chain', 'take_heard', 'toggles', 'trim',
 ];
 
 const REACHES = /^(scripts\/(cargo|engine)-test\.mjs$|verify\/harness\/probe-select\.mjs$|src-tauri\/crates\/lf-(engine|rig)\/|verify\/fixtures\/|src-tauri\/(Cargo\.(toml|lock)|rust-toolchain|\.cargo\/)|\.cargo\/|rust-toolchain)/;

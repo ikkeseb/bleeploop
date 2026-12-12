@@ -887,7 +887,7 @@ impl Engine {
             offer_toggles(cx.feed, f, &mut self.toggles_owed, cx.clock, &self.looper, &self.input_fx, &self.rack);
             offer_tuner(cx.feed, f, &self.tuner, &mut self.tuner_owed);
             self.rack.offer(cx.feed);
-            self.fx.follow_grid(self.looper.grid_origin(), self.looper.master(), self.clock.bpm(), self.clock.meter(), f);
+            self.fx.follow_grid(self.looper.fx_grid(), self.clock.bpm(), self.clock.meter(), f);
             self.input_fx.follow_tempo(self.clock.bpm(), self.clock.meter(), f);
             self.rack.set_clock(self.clock.bpm() as f64, self.clock.meter());
 

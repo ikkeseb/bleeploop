@@ -113,6 +113,11 @@ anything else that needs the interface or a real plugin.
   touching the keys: does each lane start on the boundary where the last one turns into a loop, does NEXT say
   where you are from where you stand, and does one press on the recording lane stop where you expect? (machine:
   `tests/take_chain.rs`, `engine-seam`; no rig probe runs a chain)
+- A new take's first time round (2026-12-12): it began a few milliseconds (the device round trip) after the
+  downbeat, cut in; it now plays from the downbeat itself (a free take stopped by hand after the bar line still comes
+  in at the press). With FIXED on, record a first take, a later one and a chain that each open on a hard pick: does
+  every loop's first repeat land on the downbeat with the attack whole, with no click where the take turns into a
+  loop? (machine: `tests/take_heard.rs`)
 - The input OTT on a fitted model of Xfer's OTT (IN FX, and the chain's OTT unit; DEPTH starts at 50 %): on the
   guitar at DEPTH 50 % and 100 %, clean and with gain: does it sound like the OTT you know, and is the hiss it lifts
   between notes fine once it sits in a loop? Heard only as rendered clips on a listening page, where it was judged

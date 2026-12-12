@@ -90,23 +90,27 @@ fn one_rec_press_records_three_chained_lanes_back_to_back() {
 
 #[test]
 fn each_chained_lane_is_heard_from_the_boundary_where_the_next_starts() {
-    let (mut rig, downbeat, len) = chain_from(48000, 120, 0, &[0, 1, 2], 0);
-    let around = 64;
-    for seam in [downbeat + len, downbeat + 2 * len] {
-        rig.advance_to(seam - around);
-        rig.keep_output();
-        rig.advance(2 * around);
-        let heard = lanes_heard(&rig);
-        for (j, &x) in heard.iter().enumerate() {
-            let f = seam - around + j as Frame;
-            let pos = (f - downbeat).rem_euclid(len);
-            // Lane 0 plays from the first seam, lane 1 from the second; what still records is silent.
-            let expected = [(0, downbeat + len), (1, downbeat + 2 * len)].iter().filter(|&&(_, from)| f >= from).map(|&(k, _)| code(downbeat + k * len + pos)).sum::<f32>();
-            assert_eq!(x, expected, "frame {f} (seam {seam})");
+    // Under alignment too: each take is heard from its boundary, `align` frames before its window closes
+    // and the next lane's opens (`tests/take_heard.rs`).
+    for align in [0, 1920] {
+        let (mut rig, downbeat, len) = chain_from(48000, 120, align, &[0, 1, 2], 0);
+        let around = 64;
+        for seam in [downbeat + len, downbeat + 2 * len] {
+            rig.advance_to(seam - around);
+            rig.keep_output();
+            rig.advance(2 * around + align);
+            let heard = lanes_heard(&rig);
+            for (j, &x) in heard.iter().enumerate() {
+                let f = seam - around + j as Frame;
+                let pos = (f - downbeat).rem_euclid(len);
+                // Lane 0 plays from the first seam, lane 1 from the second; what still records is silent.
+                let expected = [(0, downbeat + len), (1, downbeat + 2 * len)].iter().filter(|&&(_, from)| f >= from).map(|&(k, _)| code(downbeat + align + k * len + pos)).sum::<f32>();
+                assert_eq!(x, expected, "align {align}: frame {f} (seam {seam})");
+            }
         }
+        rig.advance_to(downbeat + align + 3 * len + 10);
+        assert!(rig.window().is_none() && (0..3).all(|i| rig.state(i) == LaneState::Playing), "align {align}");
     }
-    rig.advance_to(downbeat + 3 * len + 10);
-    assert!(rig.window().is_none() && (0..3).all(|i| rig.state(i) == LaneState::Playing));
 }
 
 #[test]

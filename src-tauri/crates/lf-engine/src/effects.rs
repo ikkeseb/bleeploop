@@ -16,7 +16,7 @@
 //! The chains take the looper's beat grid (its origin and the tempo's beat) whenever it moves, where the
 //! web handed the loop's anchor to a chain as its lane started: the grid moves only while no lane plays
 //! (a first take, an import, an idle restart), so every playing lane has the grid it would have had. A
-//! multiply re-anchors the loop, not the beat grid (`Looper::grid_origin`): a stutter's dotted gate keeps
+//! multiply re-anchors the loop, not the beat grid (`Looper::fx_grid`): a stutter's dotted gate keeps
 //! its phase across it. (A device gap moves the origin on the DSP clock while lanes play; the re-timed
 //! grid keeps the device-frame phase.) CLEAR resets the lane's FX to the
 //! defaults, COPY gives the copy the source's FX (`machine.ts` `clear`, `copy`), and a load each loaded
@@ -311,11 +311,9 @@ impl LaneFx {
 
     /// Hand every chain the looper's beat grid if it moved: its origin at `origin` (a device frame), a
     /// beat the quarter note of a bar of `meter` at `bpm` (the delay divisions are note values). No grid
-    /// (`master` 0) leaves the last one.
-    pub fn follow_grid(&mut self, origin: Frame, master: Frame, bpm: u32, meter: Meter, frame: Frame) {
-        if master == 0 {
-            return;
-        }
+    /// (`None`) leaves the last one.
+    pub fn follow_grid(&mut self, origin: Option<Frame>, bpm: u32, meter: Meter, frame: Frame) {
+        let Some(origin) = origin else { return };
         let anchor = origin - self.offset;
         let sr = self.sample_rate as f64;
         let beat_period = frames_per_bar(bpm as f64, self.sample_rate, meter) as f64 / sr / meter.quarters_per_bar();

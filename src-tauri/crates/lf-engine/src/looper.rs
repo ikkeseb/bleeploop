@@ -44,7 +44,7 @@ use crate::clock::Clock;
 use crate::effects::LaneFx;
 use crate::engine::Feed;
 use crate::grid::{
-    clamp_bars, commit_anchor, frames_per_bar, late_grace_max, late_in_grace, later_take_bars, loop_pos, max_whole_bars, next_boundary, plan_commit, plan_free_stop,
+    clamp_bars, commit_anchor, frames_per_bar, late_grace_max, late_in_grace, later_take_bars, loop_pos, max_whole_bars, next_boundary, plan_free_stop,
     plan_later_stop, plan_retake_stop, Frame, Meter, RetakeStop, TakeFill, MAX_BPM, MIN_BPM,
 };
 use crate::overview::{LaneView, Overview};
@@ -215,6 +215,9 @@ struct Recorder {
     end: Option<Frame>,
     /// Input frames a take starts after its downbeat (sampled at the arm).
     align: Frame,
+    /// Frames per bar when the window was set (`configure_end`; the tempo is locked from there): what
+    /// `head` plans the commit with off the clock.
+    bar: Frame,
     /// PLAY/STOP ended the capture: the lane lands STOPPED, and meanwhile plays only the tail its press
     /// started (D23, `Voice`).
     stop_playback: bool,
@@ -257,6 +260,7 @@ impl Recorder {
             start: None,
             end: None,
             align,
+            bar: 0,
             stop_playback: false,
             downbeat: None,
             restart: None,
@@ -637,9 +641,19 @@ impl Looper {
         self.anchor
     }
 
-    /// The beat grid's origin (see `origin`): what the lanes' FX follow (`LaneFx::follow_grid`).
+    /// The beat grid's origin (see `origin`).
     pub fn grid_origin(&self) -> Frame {
         self.origin
+    }
+
+    /// The grid the lanes' FX follow (`LaneFx::follow_grid`): its origin, `None` with no loop yet. A first
+    /// take heard from its seam (`head`) has its commit's, the seam, from the moment its end is set: a
+    /// stutter's gate is on the loop when the first repeat starts.
+    pub fn fx_grid(&self) -> Option<Frame> {
+        if self.master > 0 {
+            return Some(self.origin);
+        }
+        self.head().map(|(_, seam)| seam)
     }
 
     pub fn selected(&self) -> usize {
@@ -949,6 +963,8 @@ impl Looper {
                     let src = self.lanes[i].audible;
                     self.ramp_level(i, cx.now, 0.0, src);
                     self.cache_outgoing(i, cx.now, src, false);
+                } else {
+                    self.cache_head(i, cx.now);
                 }
                 if let Some(rec) = self.rec.as_mut() {
                     rec.stop_playback = true;
@@ -1516,6 +1532,7 @@ impl Looper {
         let chained = self.rec.is_some_and(|r| self.lanes[r.lane].chained);
         let rec = self.rec.as_mut().unwrap();
         rec.end = Some(rec.start.unwrap() + frames);
+        rec.bar = fpb;
         if roll {
             rec.roll = Some(Roll { pass: 1, kept: false });
         }
@@ -1614,28 +1631,91 @@ impl Looper {
         }
     }
 
+    /// The loop a take of `raw` frames commits as: its fill, and the bars of the master it sets (a first
+    /// take's, floored to its completed bars as `grid::plan_commit` does; a multiply's), `None` where the
+    /// master stays. Completed bars past the master (a window's end, an early stop's plan, a punch-out's
+    /// floor) are a multiply, whole loops long, which the take fills (padded like a first take).
+    fn take_loop(&self, raw: Frame, fpb: Frame) -> (TakeFill, Option<Frame>) {
+        if self.master == 0 {
+            let bars = clamp_bars(raw / fpb, max_whole_bars(self.capacity, fpb));
+            return (TakeFill::first(raw, bars * fpb), Some(bars));
+        }
+        let bars = self.later_bars(raw / fpb, fpb);
+        if bars * fpb > self.master {
+            (TakeFill::first(raw, bars * fpb), Some(bars))
+        } else {
+            (TakeFill::later(raw, fpb, self.master), None)
+        }
+    }
+
+    /// A multiply's new anchor: the take's frame 0, its boundary, a whole number of old loops from the
+    /// anchor (the nearest one, should a RETAKE handoff's seam carry another alignment).
+    fn multiply_anchor(&self, rec: &Recorder) -> Frame {
+        let (at, old) = (rec.start.unwrap() - rec.align, self.master);
+        self.anchor + (at - self.anchor + old / 2).div_euclid(old) * old
+    }
+
+    /// The take heard from its seam: `(lane, seam)` while the recorder holds a take whose window closes
+    /// `align` frames past the boundary its first repeat starts on (the seam, `end - align`), and its
+    /// commit there (`take_loop`, planned as if whole) plays the take's own frames `0..align` over the
+    /// seam's `align` frames, in order. `render` plays them from the seam on, from the buffer the
+    /// recorder writes, and the commit at the window end carries on from the next position. The reader
+    /// trails the write head by the window less the alignment, at least a punch ramp (longer than a render
+    /// quantum), so every frame read (by `render`, or a tail's cache, `cache_head`) is already written. An
+    /// end set after the seam (a free take stopped late) is heard from the stop. A roll, a
+    /// damaged take, one PLAY/STOP ended or AUTO still listening has none: a take known to be rejected
+    /// never sounds.
+    fn head(&self) -> Option<(usize, Frame)> {
+        let rec = self.rec?;
+        let t = &self.lanes[rec.lane];
+        if rec.kind != Kind::Take || rec.roll.is_some() || rec.damaged || rec.stop_playback || t.armed || t.auto_armed || rec.bar <= 0 {
+            return None;
+        }
+        let (w, seam) = (rec.end? - rec.start?, rec.end? - rec.align);
+        if rec.align <= 0 || rec.align + self.punch > w {
+            return None;
+        }
+        let (fill, bars) = self.take_loop(w, rec.bar);
+        // Where the seam falls in the loop the commit makes: the take's frame 0 is that loop's boundary.
+        let pos = match bars {
+            Some(_) if self.master == 0 => loop_pos(seam, rec.downbeat?, fill.master),
+            Some(_) => loop_pos(seam, self.multiply_anchor(&rec), fill.master),
+            None => loop_pos(seam, self.anchor, self.master),
+        };
+        (fill.source(pos) == Some(0) && pos + rec.align <= fill.master && rec.align <= fill.untouched()).then_some((rec.lane, seam))
+    }
+
+    /// D23 for the take heard from its seam (`head`): stopped at `now` before its commit (a STOP, PLAY/STOP,
+    /// STOP ALL), lane `i` fades out over N frames from the press, as an immediate STOP does, from the head
+    /// it plays, cached now (the buffer may take the next take).
+    fn cache_head(&mut self, i: usize, now: Frame) {
+        let Some((_, seam)) = self.head().filter(|&(lane, seam)| lane == i && now > seam) else { return };
+        let (n, buf) = (self.punch as usize, self.lanes[i].live);
+        let head = &self.bufs[buf][(now - seam) as usize..][..n];
+        for (k, (y, x)) in self.cache[i * n..(i + 1) * n].iter_mut().zip(head).enumerate() {
+            let w = 1.0 - k as f64 / n as f64;
+            *y = [w * x[0] as f64, w * x[1] as f64];
+        }
+        let v = &mut self.lanes[i].voice;
+        v.cached = now;
+        v.from = SETTLED;
+    }
+
     fn commit_take(&mut self, cx: &mut Cx, i: usize, rec: &Recorder) {
         let raw = self.lanes[i].written.min(rec.end.unwrap() - rec.start.unwrap());
         let fpb = self.fpb(cx);
-        let fill = if self.master == 0 {
-            let plan = plan_commit(raw, cx.clock.bpm() as f64, self.sample_rate, self.capacity, cx.clock.meter());
-            self.master = plan.master;
-            self.anchor = commit_anchor(rec.downbeat, plan.master, cx.now);
-            self.origin = self.anchor;
-            cx.clock.set_locked(true);
-            cx.clock.start_master(self.anchor, plan.master, plan.bars, cx.now);
-            TakeFill::first(raw, plan.master)
-        } else {
-            // Completed bars past the master (a window's end, an early stop's plan, a punch-out's floor)
-            // are a multiply, whole loops long, which the take fills (padded like a first take).
-            let bars = self.later_bars(raw / fpb, fpb);
-            if bars * fpb > self.master {
-                self.multiply(cx, i, rec, bars, fpb);
-                TakeFill::first(raw, self.master)
-            } else {
-                TakeFill::later(raw, fpb, self.master)
+        let (fill, bars) = self.take_loop(raw, fpb);
+        match (self.master, bars) {
+            (0, Some(bars)) => {
+                self.master = fill.master;
+                self.anchor = commit_anchor(rec.downbeat, fill.master, cx.now);
+                self.origin = self.anchor;
+                cx.clock.set_locked(true);
+                cx.clock.start_master(self.anchor, fill.master, bars, cx.now);
             }
-        };
+            (_, Some(bars)) => self.multiply(cx, i, rec, bars, fpb),
+            _ => {}
+        }
         let master = self.master;
         let reader = loop_pos(cx.now, self.anchor, master);
         let t = &mut self.lanes[i];
@@ -1643,8 +1723,9 @@ impl Looper {
         t.written = master;
         t.armed = false;
         t.audible = t.logical();
-        // A fresh take starts settled: no D23 edge on its first frame.
-        t.voice = Voice::settled(t.audible);
+        // A fresh take starts settled: no D23 edge on its first frame, but the tail of a head PLAY/STOP
+        // ended just before (`cache_head`) plays out.
+        t.voice = Voice { cached: t.voice.cached, ..Voice::settled(t.audible) };
         t.state = if rec.stop_playback { LaneState::Stopped } else { LaneState::Playing };
         t.chained = false;
         let lo = fill.untouched();
@@ -1676,10 +1757,7 @@ impl Looper {
     fn multiply(&mut self, cx: &mut Cx, i: usize, rec: &Recorder, bars: Frame, fpb: Frame) {
         let old = self.master;
         let new = bars * fpb;
-        // The take's frame 0 is its boundary: a whole number of old loops from the anchor (the nearest
-        // one, should a RETAKE handoff's seam carry another alignment).
-        let at = rec.start.unwrap() - rec.align;
-        let boundary = self.anchor + (at - self.anchor + old / 2).div_euclid(old) * old;
+        let boundary = self.multiply_anchor(rec);
         self.master = new;
         self.anchor = boundary;
         cx.clock.start_master(boundary, new, bars, cx.now);
@@ -1965,6 +2043,8 @@ impl Looper {
                 let n = self.punch as usize;
                 self.cache[i * n..(i + 1) * n].iter_mut().for_each(|y| *y = y.map(|y| y * r2));
             }
+        } else {
+            self.cache_head(i, cx.now);
         }
         self.lanes[i].stop_at = None;
         self.lanes[i].fade_from = None;
@@ -2572,6 +2652,7 @@ impl Looper {
     pub fn render<const Q: usize>(&mut self, f0: Frame, n: usize, out: &mut [[[f32; Q]; 2]; TRACK_COUNT], fades: &mut [[f32; Q]; TRACK_COUNT]) -> [bool; TRACK_COUNT] {
         let (master, ramp_n) = (self.master, self.punch);
         let silent_lane = self.rec.filter(|r| r.stop_playback).map(|r| r.lane);
+        let head = self.head();
         let mut fading = [false; TRACK_COUNT];
         for (i, ([out_l, out_r], fade)) in out.iter_mut().zip(fades.iter_mut()).enumerate() {
             let (out_l, out_r, fade) = (&mut out_l[..n], &mut out_r[..n], &mut fade[..n]);
@@ -2581,10 +2662,26 @@ impl Looper {
             let target = if t.muted { 0.0 } else { t.volume as f64 };
             // Only a committed lane plays, and a lane commits only onto a master.
             let playing = t.state == LaneState::Playing || (t.state == LaneState::Overdubbing && silent_lane != Some(i));
-            // Frames before `edge` may lie on the level ramp or in the outgoing cache.
+            if let Some((_, seam)) = head.filter(|h| h.0 == i) {
+                // The take heard from its seam (`head`): from it on, the take's own first frames, under
+                // the volume as a committed lane plays them, written long before the write head's.
+                let data = &self.bufs[t.live];
+                for k in 0..n {
+                    let f = f0 + k as Frame;
+                    if f >= seam {
+                        let [l, r] = data[(f - seam) as usize];
+                        out_l[k] = (t.gain * l as f64) as f32;
+                        out_r[k] = (t.gain * r as f64) as f32;
+                    }
+                    t.gain = crate::glide(t.gain, target, self.gain_coef);
+                }
+                continue;
+            }
+            // Frames before `edge` may lie on the level ramp or in the outgoing cache. With no master, only
+            // a stopped head's tail (`cache_head`) can be in the cache.
             let v = t.voice;
             let (ramp_end, cache_end) = (v.from + ramp_n, v.cached + ramp_n);
-            let edge = if master > 0 { ramp_end.max(cache_end) } else { Frame::MIN };
+            let edge = if master > 0 { ramp_end.max(cache_end) } else { cache_end };
             if !playing && f0 >= edge {
                 for _ in 0..n {
                     t.gain = crate::glide(t.gain, target, self.gain_coef);
@@ -2592,7 +2689,7 @@ impl Looper {
                 continue;
             }
             let data = &self.bufs[t.audible.buf];
-            let mut pos = loop_pos(f0, self.anchor, master);
+            let mut pos = if master > 0 { loop_pos(f0, self.anchor, master) } else { 0 };
             // Mid-multiply, what lies past the old loop is read through it (the same samples, once tiled).
             let extending = if t.extending > 0 { t.extending } else { Frame::MAX };
             // FADE: `r` runs linearly from 1 at the press to 0 where the lane stops; the level is `r²`

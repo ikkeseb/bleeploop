@@ -88,6 +88,14 @@
 //!   to the alignment. There is no user-facing record trim. The synths, FX, input sends and reverbs run
 //!   on the device frame less the frames the device skipped, so their blocks follow each other
 //!   ([`effects`]); the limiter stays on the device frame.
+//! - **A fresh take is heard from the boundary its first repeat starts on** (`Looper::head`,
+//!   `tests/take_heard.rs`), not from its commit `align` frames later: from that seam its first `align`
+//!   frames, captured long before, play from the buffer the window's tail still writes, and the commit
+//!   carries on from the next position. Every take whose commit puts its frame 0 on the seam (a first take
+//!   of whole bars, a later take, a tile, a multiply, a chain take), never a RETAKE roll, a damaged take or
+//!   one PLAY/STOP ended. A free take stopped after the boundary is heard from the stop. A STOP or PLAY/STOP
+//!   inside those frames fades the head out as an immediate STOP. The lanes' FX take a first take's grid
+//!   once its end is set (`Looper::fx_grid`), so a stutter's gate is on the loop from the first repeat.
 //! - **Every state change lands on its exact frame.** `process` splits a block wherever a command, a
 //!   scheduled looper event, a beat, an AUTO trigger or a render quantum's end falls, so the same
 //!   commands render bit-identical output at any block size (the golden jam, the gesture property tests,
@@ -238,13 +246,6 @@
 //!   not rendered). The tap carries those frames clean, so a window wholly in them is thrown away:
 //!   conservative, as before. Next check: a frame-rendered test of such a window, then whether a damaged
 //!   block with no jump keeps the device interval at all.
-//! - **A fresh take is heard only from its commit, `align` frames past the boundary** (read from source by
-//!   a review of the take chain, not rendered on the rig): `render` plays PLAYING lanes only, and a take
-//!   commits at its window end, so its first repeat starts `align` frames (the device round trip) into the
-//!   phrase, with a cut, though positions `0..align` were captured long before. Every take, chained or
-//!   not; it may be part of what the next jam's attack check hears. Next check: a frame-rendered test with
-//!   nonzero alignment asserting a committed lane's first repeat sounds from the boundary, then whether
-//!   playing the captured head from the boundary is safe while the tail still writes.
 //! - **`tests/perf.rs`'s ignored Stage 2 bar fails on a loaded PC** (11.4 % and 9.1 % against its 10 %).
 //!   Next check: rerun it on a quiet desktop before reading a failure as a regression.
 //! - **A source inserted ahead of an effect while the input plays switches the route hard** (A8;
