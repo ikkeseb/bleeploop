@@ -1537,8 +1537,10 @@ impl Looper {
             return;
         }
         let Some(mut rec) = self.rec.filter(|r| r.lane == i) else { return };
-        // A stop press on a chain take ends the chain: this take commits as any FIXED stop, nothing after.
+        // A stop press on a chain take ends the chain: this take commits as any FIXED stop, nothing after,
+        // and its lane's mark goes now (not at the commit), so the feed stops naming the lane after it NEXT.
         rec.chain = false;
+        self.lanes[i].chained = false;
         let mut end = cx.now + rec.align;
         let mut bar_plan = true;
         if let Some(roll) = rec.roll {

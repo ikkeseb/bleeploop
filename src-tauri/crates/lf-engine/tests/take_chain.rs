@@ -131,6 +131,13 @@ fn a_press_on_the_recording_lane_ends_the_chain_and_leaves_the_rest_chained() {
     assert_eq!(rig.window(), None);
     assert!((0..5).all(|i| !rig.lane(i).chained));
 
+    // A stop press whose take still records to its bar end drops the lane's mark at once, so the feed stops
+    // naming the lane after it NEXT.
+    let (mut rig, downbeat, len) = chain_from(48000, 120, 0, &[0, 1, 2], 0);
+    rig.advance_to(downbeat + len + rig.fpb() / 8);
+    rig.press(Command::RecDub(1));
+    assert!(rig.state(1) == LaneState::Recording && !rig.lane(1).chained, "the press drops the recording lane's mark at once");
+
     // A count-in cancelled before it retains anything leaves its lane EMPTY with its flag.
     let (mut rig, downbeat, _) = chain_from(48000, 120, 0, &[0, 1], 0);
     rig.advance_to(downbeat - 100);
@@ -177,4 +184,32 @@ fn a_length_that_does_not_tile_the_loop_chains_nothing() {
     assert_eq!(rig.state(1), LaneState::Playing);
     assert_eq!(rig.state(2), LaneState::Empty, "no handoff from a take that does not tile the loop");
     assert_eq!(rig.window(), None);
+}
+
+#[test]
+fn lengths_that_tile_the_loop_or_make_whole_loops_hand_off() {
+    // Over a 2-bar loop: 1 bar repeats across it (the handoff lands mid-loop, on the take's own seam), 4 bars
+    // are two loops (a multiply, which grows the loop).
+    for bars in [1.0, 4.0] {
+        let sr = 48000;
+        let mut rig = Rig::with(Opts { sr, start: sr as Frame, align: 0, ..Opts::default() });
+        rig.set(Command::SetBpm(120.0));
+        rig.set(Command::SetFixedLength(true));
+        rig.set(Command::SetFixedBars(2.0));
+        rig.set_input(code);
+        let mark = rig.events.len();
+        rig.press(Command::RecDub(0));
+        let downbeat = rig.count_one(mark) + 2 * sr as Frame;
+        rig.advance_to(downbeat + 2 * rig.fpb() + 1);
+        assert_eq!(rig.state(0), LaneState::Playing);
+        rig.set(Command::SetFixedBars(bars));
+        rig.set(Command::SetChain(1, true));
+        rig.set(Command::SetChain(2, true));
+        rig.press(Command::RecDub(1));
+        let start = rig.start_frame();
+        let take = bars as Frame * rig.fpb();
+        rig.advance_to(start + take + 1);
+        assert_eq!(rig.state(1), LaneState::Playing, "FIXED {bars}: the take commits");
+        assert_eq!(rig.window().map(|w| (w.0, w.1)), Some((2, Some(start + take))), "FIXED {bars}: lane 2 records from the seam");
+    }
 }

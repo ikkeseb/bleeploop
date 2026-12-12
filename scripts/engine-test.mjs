@@ -10,7 +10,9 @@
 //   pnpm test:engine --changed [<rev>]  what the files changed since <rev> reach (default: the merge-base
 //                                       with the upstream, else origin/dev, else HEAD; uncommitted and untracked files
 //                                       included): nothing under the two crates, their runner scripts, verify/fixtures/ or the
-//                                       Cargo files skips; only test files `tests/<x>.rs` runs those; else all
+//                                       Cargo files skips; only test files `tests/<x>.rs` runs those; only
+//                                       lf-engine's looper.rs (with or without test files) runs LOOPER_TESTS and
+//                                       those; else all
 
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -22,6 +24,18 @@ import { cargoTest, defaultJobs } from './cargo-test.mjs';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const cwd = join(root, 'src-tauri');
 const args = ['test', '-p', 'lf-engine', '-p', 'lf-rig', '--no-default-features'];
+
+// lf-engine's test files that drive the looper (takes, dubs, the grid, sessions). A diff that touches only
+// src/looper.rs runs these, not the slot, unit and synth binaries that dominate the whole run's time
+// (scripts/cargo-test.mjs WEIGHTS); CI's whole round still runs every test on push. A renamed file fails the
+// selection loudly, so the list cannot rot silently.
+const LOOPER_SRC = 'src-tauri/crates/lf-engine/src/looper.rs';
+const LOOPER_TESTS = [
+  'actions', 'align', 'auto_record', 'click_grid', 'copy', 'count_in', 'dub_feedback', 'fade', 'first_take',
+  'fixed_bars', 'gestures', 'golden_jam', 'jobs', 'later_arm', 'loop_end_stop', 'meter', 'mix_feed', 'multiply',
+  'overdub_undo_reverse', 'phase_preserve', 'playback_edges', 'punch_out', 'punch_ramps', 'retake',
+  'seam_continuity', 'session', 'take_chain', 'toggles', 'trim',
+];
 
 const REACHES = /^(scripts\/(cargo|engine)-test\.mjs$|verify\/harness\/probe-select\.mjs$|src-tauri\/crates\/lf-(engine|rig)\/|verify\/fixtures\/|src-tauri\/(Cargo\.(toml|lock)|rust-toolchain|\.cargo\/)|\.cargo\/|rust-toolchain)/;
 
@@ -35,10 +49,18 @@ export function engineSelection(files) {
   const reached = files.filter((f) => REACHES.test(f) && !f.endsWith('.md'));
   if (reached.length === 0) return null;
   const tests = reached.map((f) => /^src-tauri\/crates\/(lf-engine|lf-rig)\/tests\/(\w+)\.rs$/.exec(f));
-  if (!tests.every(Boolean)) return [];
-  const live = tests.filter((m) => existsSync(join(root, m[0])));
+  const others = reached.filter((_, i) => !tests[i]);
+  if (others.some((f) => f !== LOOPER_SRC)) return [];
+  const live = tests.filter((m) => m && existsSync(join(root, m[0])));
+  if (others.length) {
+    for (const name of LOOPER_TESTS) {
+      const path = `src-tauri/crates/lf-engine/tests/${name}.rs`;
+      if (!existsSync(join(root, path))) throw new Error(`engine-test.mjs LOOPER_TESTS names ${path}, which is gone: update the list`);
+      live.push([path, 'lf-engine', name]);
+    }
+  }
   if (live.length === 0) return null;
-  return [...new Set(live.map((m) => m[1]))].flatMap((crate) => ['-p', crate]).concat(live.flatMap((m) => ['--test', m[2]]));
+  return [...new Set(live.map((m) => m[1]))].flatMap((crate) => ['-p', crate]).concat([...new Set(live.map((m) => m[2]))].flatMap((t) => ['--test', t]));
 }
 
 /**

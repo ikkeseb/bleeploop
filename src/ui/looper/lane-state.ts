@@ -56,11 +56,11 @@ interface LaneView {
   /** The well's message: the cue, else the pending stop, the armed wait, the AUTO REC listen or the take
    * chain's word; else ''. */
   wellMsg: Accessor<string>;
-  /** The take chain on this EMPTY lane, where it can run (FIXED on, RETAKE off: the engine's
-   * `configure_end`): 'NEXT' while a chain take records and this lane records after it, else 'CHAIN'
-   * (its well says when FIXED's bars do not fit the loop, so a take would not hand off);
-   * null when the lane is not chained, not EMPTY, or the chain cannot run. */
-  chain: Accessor<'CHAIN' | 'NEXT' | null>;
+  /** The take chain on this chained EMPTY lane while FIXED is on (the engine's `configure_end`): 'RETAKE'
+   * while RETAKE is on and 'NOFIT' while FIXED's bars do not fit the loop (a take would not hand off), else
+   * 'NEXT' while a chain take records and this lane records after it, else 'CHAIN'; null when the lane is
+   * not chained, not EMPTY, or FIXED is off. */
+  chain: Accessor<'CHAIN' | 'NEXT' | 'RETAKE' | 'NOFIT' | null>;
   /** The count-in numeral (4-3-2-1) of an armed take that is counted in; 0 otherwise. */
   wellCount: Accessor<number>;
   /** The empty looper's start line (the looper lanes' only; the stage view has no keys to name). */
@@ -114,11 +114,15 @@ export function createLaneView(i: number): LaneView {
   const countedIn = () => displayState() === 'ARMED' && (looper.masterLengthFrames() === 0 || looper.trackCounted(i));
   // The take chain. A chain runs while a chained lane's take records (not armed: the count-in is not the
   // chain yet), and the lane after it is the next chained EMPTY one in lane order from it, wrapping, as
-  // the engine hands off (`Looper::finish_capture`). Only where the chain can run: FIXED on and RETAKE
-  // off, the engine's `configure_end` (with FIXED on, RETAKE always rolls, and a rolling take never chains).
-  const chain = createMemo((): 'CHAIN' | 'NEXT' | null => {
+  // the engine hands off (`Looper::finish_capture`). It hands off only where the chain can run, the
+  // engine's `configure_end`: FIXED on, RETAKE off (with FIXED on, RETAKE always rolls, and a rolling take
+  // never chains), and FIXED's take fitting the loop; a mark that cannot run says why instead of NEXT. A
+  // stop press on the chain's take clears that lane's mark (`stop_capture`), so NEXT goes with it.
+  const chain = createMemo((): ReturnType<LaneView['chain']> => {
     const t = track();
-    if (t.state !== 'EMPTY' || !t.chained || !looper.fixedLengthEnabled() || looper.retakeEnabled()) return null;
+    if (t.state !== 'EMPTY' || !t.chained || !looper.fixedLengthEnabled()) return null;
+    if (looper.retakeEnabled()) return 'RETAKE';
+    if (!looper.chainFits()) return 'NOFIT';
     const n = looper.trackCount;
     const rec = Array.from({ length: n }, (_, j) => looper.track(j)()).findIndex(
       (r) => r.state === 'RECORDING' && r.chained && !r.armed && !r.autoArmed,
@@ -139,13 +143,12 @@ export function createLaneView(i: number): LaneView {
     if (displayState() === 'LISTENING') return 'WAITING FOR INPUT';
     const c = chain();
     if (c === 'NEXT') return 'NEXT';
-    if (c === 'CHAIN') {
-      const bars = looper.fixedTakeBars();
-      const word = `${bars} ${bars === 1 ? 'BAR' : 'BARS'}`;
-      // FIXED's bars that neither repeat across the loop nor make whole loops record an ordinary take.
-      return looper.chainFits() ? `CHAIN · ${word}` : `CHAIN · ${word} DO NOT FIT THE LOOP`;
-    }
-    return '';
+    if (c === 'RETAKE') return 'CHAIN · OFF WHILE RETAKE IS ON';
+    if (c === null) return '';
+    const bars = looper.fixedTakeBars();
+    const word = `${bars} ${bars === 1 ? 'BAR' : 'BARS'}`;
+    // FIXED's bars that neither repeat across the loop nor make whole loops record an ordinary take.
+    return c === 'CHAIN' ? `CHAIN · ${word}` : `CHAIN · ${word} DO NOT FIT THE LOOP`;
   };
   const wellCount = () => (!cue() && countedIn() ? clock.countLeft() : 0);
   // On a guitar-first install that has never held a loop (`startLineOwed`), while all five lanes are

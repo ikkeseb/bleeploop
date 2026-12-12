@@ -560,11 +560,14 @@ function recHeadFrac(i: number, span?: number): number {
 }
 
 /** The master boundary nearest `frame`: a lane event lands within a block of the boundary its take began on. */
-function nearestBoundary(frame: number): number {
+/** The take boundary nearest `frame`: a loop boundary, or for a take that repeats across the loop (a take
+ * chain's handoff lands at the end of the take before, mid-loop) a multiple of its length from one. */
+function nearestBoundary(frame: number, take = 0): number {
   const m = plain.master;
   if (m <= 0) return frame;
+  const step = take > 0 && m % take === 0 ? take : m;
   const grid = plain.clock.grid;
-  return grid + Math.round((frame - grid) / m) * m;
+  return grid + Math.round((frame - grid) / step) * step;
 }
 
 function peaksInto(i: number, out: PeakView): PeakView {
@@ -634,8 +637,8 @@ function applyLane(lane: number, frame: number, info: LaneInfo): void {
   const next = TRACK_STATE[info.state];
   const waiting = info.armed || info.autoArmed;
   if (next === 'RECORDING' && !waiting && (prev !== 'RECORDING' || plain.waiting[lane] || info.retakePass !== plain.retakePass[lane])) {
-    plain.takeStart[lane] = nearestBoundary(frame);
     plain.takeFrames[lane] = laterTakeFrames();
+    plain.takeStart[lane] = nearestBoundary(frame, plain.takeFrames[lane]);
     plain.opening[lane] = openingSpan(bpm(), engineSampleRate(), meter().beats);
     plain.span[lane] = 0;
   }
