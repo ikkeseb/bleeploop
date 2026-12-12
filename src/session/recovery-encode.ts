@@ -4,8 +4,8 @@
 import type { TimeSignature } from '../platform';
 import type { readSessionArchive } from './archive-read.ts';
 import RecoveryWorker from './recovery-worker?worker';
-import type { RecoveryEncodeRequest, RecoveryEncodeResult, SessionWorkerRequest, WavEntry } from './recovery-worker';
-import type { ZipEntry } from './zip';
+import type { RecoveryEncodeRequest, RecoveryEncodeResult, SessionWorkerRequest } from './recovery-worker';
+import type { ZipInput } from './zip';
 
 const ENCODE_TIMEOUT_MS = 30_000;
 
@@ -58,7 +58,7 @@ export function encodeRecovery(request: RecoveryEncodeRequest): Promise<Uint8Arr
 }
 
 /** A store-only zip of `entries`, each WAV entry encoded on the way; owns the WAVs' PCM. */
-export function zipInWorker(entries: (ZipEntry | WavEntry)[]): Promise<Uint8Array<ArrayBuffer>> {
+export function zipInWorker(entries: ZipInput[]): Promise<Uint8Array<ArrayBuffer>> {
   const pcm = entries.flatMap((e) => ('wav' in e ? e.wav.channels.map((c) => c.buffer as ArrayBuffer) : []));
   return runJob({ job: 'zip', entries }, pcm, archiveBytes);
 }

@@ -720,7 +720,10 @@ function smallArchive({ edit = (s) => s, stems = null, pad = 0, rate = 48000, ex
     Float32Array.from({ length: frames }, (_, f) => -0.25 * Math.sin((f + 1) * (0.01 + k * 0.003)))];
   const tracks = [0, 1].map((k) => ({ index: k, pcm: pcm(k), volume: 1, muted: false, reversed: false, state: 'PLAYING', fx: defaultFxStates() }));
   const { entries, session } = prepareStemArchive({ sampleRate: rate, masterLengthFrames: frames, bpm: 120, meter: meterOf(4, 4), tracks }, { bpm: 120, bars: 1 }, 'lf');
-  if (stems) entries.forEach((e, k) => (e.data = stems(k, tracks[k]) ?? e.data));
+  if (stems) entries.forEach((e, k) => {
+    const data = stems(k, tracks[k]);
+    if (data) entries[k] = { name: e.name, data };
+  });
   entries.push(...extra);
   const json = JSON.stringify(edit(session));
   entries.push({ name: 'lf-session.json', data: new TextEncoder().encode(json + ' '.repeat(Math.max(0, pad - json.length))) });
@@ -792,8 +795,9 @@ function smallArchive({ edit = (s) => s, stems = null, pad = 0, rate = 48000, ex
   const { entries } = prepareStemArchive({ sampleRate: 48000, masterLengthFrames: edges.length, bpm: 120, meter: meterOf(4, 4), tracks: [
     { index: 0, pcm: [edges, edges.map((x) => -x)], volume: 1, muted: false, reversed: false, state: 'PLAYING', fx: defaultFxStates() },
   ] }, { bpm: 120, bars: 1 }, 'lf');
-  const head = readWavHeader(entries[0].data);
-  const stem = decodeWav(entries[0].data).channels;
+  const [{ data }] = parseZip(makeZip(entries));
+  const head = readWavHeader(data);
+  const stem = decodeWav(data).channels;
   ok('M.a stem is written as Float32', head.float && head.channels === 2, JSON.stringify(head));
   ok('M.and keeps 1.5, -1.5, 1e-7, -0 and the smallest subnormal on each side, bit for bit',
     sameBits(stem[0], edges) && sameBits(stem[1], edges.map((x) => -x)), JSON.stringify(Array.from(stem[0])));

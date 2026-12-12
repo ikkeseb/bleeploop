@@ -6,7 +6,7 @@
 // platform imports, so `verify/guards/rig-archive.mjs` runs it in plain Node; the live values come from
 // `takeChainRig` (`src/ui/state/slot-tones.ts`), the assembly is `buildExportBundle`'s (`export.ts`).
 import type { InputPick, PluginRef, UnitId, UnitKindId, UnitParamId, UnitState } from '../platform'; // type-only: erased, so Node runs this file
-import type { ZipEntry } from './zip';
+import type { ZipEntry, ZipInput } from './zip';
 
 /** A plugin as the v3 rig names it: its identity and its display name. */
 export type RigArchivePlugin = PluginRef & { name: string };
@@ -94,7 +94,7 @@ export function prepareRigArchive(
 /** Add the rig of `slots` to an archive `prepareStemArchive` began: its tone entries, session.json's `rig`
  * and, when a slot carries a tone, its `plugins` mirror (`prepareRigArchive`). */
 export function addRigToArchive(
-  archive: { entries: ZipEntry[]; session: object },
+  archive: { entries: ZipInput[]; session: object },
   base: string,
   input: { slots: readonly [RigSlotInput, RigSlotInput]; tones: ReadonlyMap<UnitId, Uint8Array>; noteTarget?: 0 | 1 },
 ): void {

@@ -6,7 +6,7 @@ import { readSessionArchive } from './archive-read.ts';
 import { prepareStemArchive, snapshotBars, type StemSnapshot } from './stem-archive';
 import { parseZip } from './unzip.ts';
 import { encodeWav } from './wav.ts';
-import { makeZip, type ZipEntry } from './zip';
+import { makeZip, type ZipInput } from './zip';
 
 export interface RecoveryEncodeRequest {
   snapshot: StemSnapshot;
@@ -17,15 +17,9 @@ export interface RecoveryEncodeRequest {
   latest?: ArrayBuffer;
 }
 
-/** A zip entry still to be encoded as a WAV. */
-export interface WavEntry {
-  name: string;
-  wav: { channels: Float32Array[]; sampleRate: number; format: 'pcm16' | 'float32' };
-}
-
 export type SessionWorkerRequest =
   | ({ job: 'recovery' } & RecoveryEncodeRequest)
-  | { job: 'zip'; entries: (ZipEntry | WavEntry)[] }
+  | { job: 'zip'; entries: ZipInput[] }
   | { job: 'read'; bytes: ArrayBuffer; rate: number; meters: readonly TimeSignature[] };
 
 export type RecoveryEncodeResult =
@@ -57,7 +51,8 @@ function latestHolds(snapshot: StemSnapshot, latest: ArrayBuffer): boolean {
     if (shape(JSON.parse(new TextDecoder().decode(json.data))) !== shape(session)) return false;
     return stems.every((stem) => {
       const entry = entries.find((e) => e.name === stem.name);
-      return entry !== undefined && sameBytes(entry.data, stem.data);
+      const { channels, sampleRate, format } = stem.wav;
+      return entry !== undefined && sameBytes(entry.data, encodeWav(channels, sampleRate, format));
     });
   } catch {
     return false;
@@ -72,19 +67,18 @@ function run(data: SessionWorkerRequest): { result: RecoveryEncodeResult; transf
     const pcm = read.payload.tracks.flatMap((t) => t.pcm.map((c) => c.buffer as ArrayBuffer));
     return { result: { read }, transfer: pcm };
   }
+  let entries: ZipInput[];
   if (data.job === 'zip') {
-    const entries = data.entries.map((e): ZipEntry =>
-      'wav' in e ? { name: e.name, data: encodeWav(e.wav.channels, e.wav.sampleRate, e.wav.format) } : e,
-    );
-    const bytes = makeZip(entries);
-    return { result: { bytes }, transfer: [bytes.buffer] };
+    entries = data.entries;
+  } else {
+    if (data.latest && latestHolds(data.snapshot, data.latest)) return { result: { holds: true }, transfer: [] };
+    const archive = prepareStemArchive(data.snapshot, data.meta, data.base);
+    entries = archive.entries;
+    entries.push({
+      name: `${data.base}-session.json`,
+      data: new TextEncoder().encode(JSON.stringify(archive.session, null, 2)),
+    });
   }
-  if (data.latest && latestHolds(data.snapshot, data.latest)) return { result: { holds: true }, transfer: [] };
-  const { entries, session } = prepareStemArchive(data.snapshot, data.meta, data.base);
-  entries.push({
-    name: `${data.base}-session.json`,
-    data: new TextEncoder().encode(JSON.stringify(session, null, 2)),
-  });
   const bytes = makeZip(entries);
   return { result: { bytes }, transfer: [bytes.buffer] };
 }

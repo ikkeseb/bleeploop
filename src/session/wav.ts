@@ -10,6 +10,21 @@ export function floatToPcm16(sample: number): number {
   return v;
 }
 
+export interface WavSource {
+  channels: Float32Array[];
+  sampleRate: number;
+  format: 'pcm16' | 'float32';
+}
+
+export function wavLayout({ channels, format }: WavSource) {
+  const floating = format === 'float32';
+  const sampleBytes = floating ? 4 : 2;
+  const headerBytes = floating ? 58 : 44;
+  const frames = channels[0]?.length ?? 0;
+  const dataBytes = frames * channels.length * sampleBytes;
+  return { floating, sampleBytes, headerBytes, frames, dataBytes, byteLength: headerBytes + dataBytes };
+}
+
 /**
  * Encode equal-length channels as interleaved WAV. Masters use PCM16; editable stems use Float32
  * to preserve headroom and quiet samples exactly. Float files carry an extended fmt and a fact chunk.
@@ -19,20 +34,24 @@ export function encodeWav(
   sampleRate: number,
   format: 'pcm16' | 'float32' = 'pcm16',
 ): Uint8Array<ArrayBuffer> {
-  const floating = format === 'float32';
-  const sampleBytes = floating ? 4 : 2;
-  const headerBytes = floating ? 58 : 44;
+  const source = { channels, sampleRate, format };
+  const bytes = new Uint8Array(wavLayout(source).byteLength);
+  writeWav(bytes, source);
+  return bytes;
+}
+
+/** Write directly into the reserved ZIP payload, which need not be sample-aligned. */
+export function writeWav(bytes: Uint8Array, source: WavSource): void {
+  const { channels, sampleRate } = source;
+  const { floating, sampleBytes, headerBytes, frames, dataBytes } = wavLayout(source);
   const numCh = channels.length;
-  const frames = numCh > 0 ? channels[0].length : 0;
-  const dataBytes = frames * numCh * sampleBytes;
-  const buf = new ArrayBuffer(headerBytes + dataBytes);
-  const view = new DataView(buf);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const writeStr = (off: number, s: string) => {
     for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
   };
 
   writeStr(0, 'RIFF');
-  view.setUint32(4, buf.byteLength - 8, true); // chunk size
+  view.setUint32(4, bytes.byteLength - 8, true); // chunk size
   writeStr(8, 'WAVE');
   writeStr(12, 'fmt ');
   view.setUint32(16, floating ? 18 : 16, true);
@@ -64,7 +83,6 @@ export function encodeWav(
       off += sampleBytes;
     }
   }
-  return new Uint8Array(buf);
 }
 
 /** What a WAV's header says, read without touching its samples: its sample format, channels, rate and
