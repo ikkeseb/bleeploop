@@ -63,11 +63,17 @@ function run(data: SessionWorkerRequest): { result: RecoveryEncodeResult; transf
   if (data.job === 'read') {
     const read = readSessionArchive(data.bytes, data.rate, data.meters);
     const transfer = read.payload.tracks.flatMap((t) => t.pcm.map((c) => c.buffer as ArrayBuffer));
-    // Transfer just the tone bytes so a small tone cannot keep all the WAVs alive.
+    // Copy each ZIP entry once. A slot and its matching rig unit share the entry's view
+    // (archive-read.ts), and neither should keep the archive's WAVs alive.
+    const copies = new Map<Uint8Array, Uint8Array<ArrayBuffer>>();
     for (const tone of [...read.tones, ...read.unitTones]) {
-      const bytes = tone.bytes.slice();
+      let bytes = copies.get(tone.bytes);
+      if (!bytes) {
+        bytes = tone.bytes.slice();
+        copies.set(tone.bytes, bytes);
+        transfer.push(bytes.buffer);
+      }
       tone.bytes = bytes;
-      transfer.push(bytes.buffer);
     }
     return { result: { read }, transfer };
   }

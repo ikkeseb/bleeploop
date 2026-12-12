@@ -1,12 +1,6 @@
-// verify/guards/zip.mjs — deterministic guard for src/session/zip.ts.
-// Imports the REAL store-only ZIP writer (Node TS type-stripping) so it cannot drift from the source.
-// Asserts CRC-32 against a known vector, the ZIP signatures/offsets, and — the load-bearing property —
-// that every entry in the GENERATED archive decodes back to its source payload the way an unzip would:
-// by the method the entry's own header declares (0 = stored, compared byte-for-byte; 8 = DEFLATE, run
-// through Node's zlib inflateRaw). The method-8 arm is for a future writer that supports DEFLATE.
-// This is what the WAV-export single-download fix relies on: one valid archive == one download gesture.
+// Walk the store-only ZIP writer's output independently of the app's reader. Check the
+// directory offsets, the original bytes of every entry and independently computed CRCs.
 // Run: node verify/guards/zip.mjs
-import { inflateRawSync } from 'node:zlib';
 import { crc32, makeZip } from '../../src/session/zip.ts';
 
 let fails = 0,
@@ -26,10 +20,11 @@ ok('A.crc32 IEEE vector', crc32(enc.encode('123456789')) === 0xcbf43926, crc32(e
 ok('A.crc32 empty == 0', crc32(new Uint8Array(0)) === 0, String(crc32(new Uint8Array(0))));
 
 // ---- B. archive structure: signatures + entry count ----
+// Independent CRCs from Python's zlib.crc32. The binary entry spans multiple eight-byte blocks.
 const files = [
-  { name: 'a.txt', data: enc.encode('hello world') },
-  { name: 'dir/b.bin', data: Uint8Array.from([0, 1, 2, 3, 255, 128, 64]) },
-  { name: 'c.json', data: enc.encode(JSON.stringify({ x: 1 })) },
+  { name: 'a.txt', data: enc.encode('hello world'), crc: 0x0d4a1185 },
+  { name: 'dir/b.bin', data: Uint8Array.from({ length: 256 }, (_, i) => i), crc: 0x29058c73 },
+  { name: 'c.json', data: enc.encode(JSON.stringify({ x: 1 })), crc: 0x3beb595c },
 ];
 const zip = makeZip(files, new Date(2026, 6, 7, 12, 34, 20));
 const dv = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
@@ -42,18 +37,9 @@ ok('B.EOCD disk entries == 3', dv.getUint16(eocdOff + 8, true) === 3, String(dv.
 const centralStart = dv.getUint32(eocdOff + 16, true);
 ok('B.central dir sig at recorded offset', dv.getUint32(centralStart, true) === 0x02014b50, dv.getUint32(centralStart, true).toString(16));
 
-// ---- C. round-trip: parse each local entry, verify name + method(store) + CRC + decoded payload ----
+// ---- C. local entries, including CRC on views at non-zero offsets ----
 {
-  // Decode an entry's archived bytes as an unzip would — by the method its header declares. Returns
-  // null for a method neither we nor a v0 unzip can handle, which fails the comparison below.
-  const decodeEntry = (method, bytes) => {
-    if (method === 0) return bytes;
-    // A corrupt member must FAIL the check below, not crash the guard with a zlib stack trace.
-    if (method === 8) { try { return new Uint8Array(inflateRawSync(bytes)); } catch { return null; } }
-    return null;
-  };
   let p = 0;
-  const seen = [];
   for (let e = 0; e < files.length; e++) {
     ok(`C.entry${e} local sig`, dv.getUint32(p, true) === 0x04034b50, dv.getUint32(p, true).toString(16));
     const method = dv.getUint16(p + 8, true);
@@ -69,15 +55,10 @@ ok('B.central dir sig at recorded offset', dv.getUint32(centralStart, true) === 
     ok(`C.entry${e} method store`, method === 0, String(method));
     ok(`C.entry${e} comp==uncomp`, compSize === uncompSize, `${compSize}/${uncompSize}`);
     ok(`C.entry${e} name`, name === files[e].name, name);
-    ok(`C.entry${e} crc matches recomputed`, crcStored === crc32(files[e].data), crcStored.toString(16));
-    const decoded = decodeEntry(method, data);
-    ok(`C.entry${e} decodes to source payload (method ${method})`,
-      decoded !== null && Buffer.compare(Buffer.from(decoded), Buffer.from(files[e].data)) === 0,
-      `${name} decodedLen=${decoded ? decoded.length : 'n/a'} srcLen=${files[e].data.length}`);
-    ok(`C.entry${e} decoded crc == header crc`, decoded !== null && crc32(decoded) === crcStored, name);
-    ok(`C.entry${e} uncompSize == decoded length`, decoded !== null && uncompSize === decoded.length,
-      `${uncompSize} vs ${decoded ? decoded.length : 'n/a'}`);
-    seen.push(name);
+    ok(`C.entry${e} independent CRC`, crcStored === files[e].crc, crcStored.toString(16));
+    ok(`C.entry${e} original payload`, Buffer.compare(data, files[e].data) === 0, name);
+    ok(`C.entry${e} payload CRC`, crc32(data) === crcStored, name);
+    ok(`C.entry${e} stored length`, uncompSize === data.length, `${uncompSize} vs ${data.length}`);
     p = dataStart + compSize;
   }
   // p now points at the first central directory header.

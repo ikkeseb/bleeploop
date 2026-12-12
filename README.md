@@ -86,8 +86,8 @@ computer keyboard runs the looper and plays the synths.
 - Record, play, undo, mute, tap tempo, the click, FADE and the looper's other actions can be learned
   onto a MIDI footswitch, key or CC (Windows). A full-window stage view keeps
   the selected track, the bar, the beat and the count-in readable from where you stand.
-- Your loops are saved once they have held still for two seconds and come back when you reopen. A jam exports as one zip: a WAV stem per track, a mix
-  and each plugin's settings.
+- Your loops come back when you reopen. Export a jam before clearing the last track to keep it.
+  One zip holds a WAV stem per track, a mix and the plugin settings.
 
 ### A slot's chain
 
@@ -118,9 +118,8 @@ input, without the faces.*
   length. Keep playing past the loop, or set FIXED longer than it, and the take grows the loop in whole
   loops instead (multiply), and the other tracks repeat across it. TRIM keeps a track's first bars and
   repeats them across the loop; undo brings the whole take back.
-- Local recovery: committed loops save once they have held still for two seconds and are restored when
-  you reopen; a crash before that save loses the last change. Closing the app with a jam in progress
-  asks first.
+- Local recovery saves finished takes and overdubs. A crash before the save finishes can lose the
+  last change. Finish recording before closing the app to keep the take in progress.
 - Per-track FX: filter, pitch shift, tempo-synced stutter, feedback delay and a shared reverb send.
   Each one bypasses without a click.
 - IN FX: a tempo-synced echo, a reverb, a ring modulator and a three-band OTT compressor on the live

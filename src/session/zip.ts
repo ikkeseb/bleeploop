@@ -11,22 +11,33 @@ import { wavLayout, writeWav, type WavSource } from './wav.ts';
 export type WavEntry = { name: string; wav: WavSource };
 export type ZipInput = ZipEntry | WavEntry;
 
-/** Precomputed CRC-32 (IEEE 802.3, polynomial 0xEDB88320) lookup table. */
-const CRC_TABLE = (() => {
-  const t = new Uint32Array(256);
+/** IEEE CRC-32, slicing by eight. Table k advances a byte's CRC by k more zero bytes. */
+const CRC = (() => {
+  const tables = new Int32Array(8 * 256);
   for (let n = 0; n < 256; n++) {
     let c = n;
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    t[n] = c >>> 0;
+    for (let i = n; i < tables.length; i += 256) {
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      tables[i] = c;
+    }
   }
-  return t;
+  return tables;
 })();
 
 /** CRC-32 of a byte array (unsigned 32-bit). */
 export function crc32(bytes: Uint8Array): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let c = -1;
+  let i = 0;
+  // ZIP payloads can start at any byte. Fold eight bytes per step on long WAVs.
+  for (; i + 8 <= bytes.length; i += 8) {
+    const a = c ^ view.getUint32(i, true);
+    const b = view.getUint32(i + 4, true);
+    c = CRC[0x700 + (a & 255)] ^ CRC[0x600 + ((a >>> 8) & 255)] ^ CRC[0x500 + ((a >>> 16) & 255)] ^ CRC[0x400 + (a >>> 24)]
+      ^ CRC[0x300 + (b & 255)] ^ CRC[0x200 + ((b >>> 8) & 255)] ^ CRC[0x100 + ((b >>> 16) & 255)] ^ CRC[b >>> 24];
+  }
+  for (; i < bytes.length; i++) c = CRC[(c ^ bytes[i]) & 255] ^ (c >>> 8);
+  return ~c >>> 0;
 }
 
 export interface ZipEntry {
