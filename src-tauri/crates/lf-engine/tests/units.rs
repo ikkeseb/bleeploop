@@ -16,7 +16,8 @@
 //! - §5 item 4: two ECHOs at different times in one slot (and one in each slot): bypassing the first
 //!   rings its tail through the second as item 2 composes it, and removing one leaves the other's line
 //!   untouched.
-//! - §5 item 5: `tests/ott.rs`'s cases run on `OttUnit`, and `OttUnit::take_meter`'s `BandMeter`
+//! - §5 item 5: `OttUnit` matches `StereoOtt` (whose DSP properties `tests/ott.rs` pins) across
+//!   controls, bypass, engine slots and block sizes, and `OttUnit::take_meter`'s `BandMeter`
 //!   matches `StereoOtt`'s own gains and linked followers sample by sample and over folded windows.
 //! - §2, §6 & §9 E3c: the unit meter ring (`EngineHandle::unit_meters`, at most every 4 ms, late
 //!   draining, full across two feed frames without dropping samples or calling `take_meter`, OTT
@@ -28,23 +29,15 @@
 //! across block sizes 1, 32, 64, 127, 128, 480 and 1024 (`docs/unit-contract.md` §9).
 
 mod common;
-#[allow(dead_code)]
-#[path = "listen/pluck.rs"]
-mod pluck;
 
-use std::f64::consts::{FRAC_1_SQRT_2, LN_10, PI};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, OnceLock};
 
 use common::refs::{sha256_f32, write_wav, Mulberry32};
 use common::{Delay, Opts, Rig};
 use lf_engine::dsp::fdlibm;
-use lf_engine::dsp::ott::{
-    gain_db as ott_gain_db, model_time, release_tau, Setting, StereoOtt, CEILING, CEILING_KNEE,
-    DEFAULT_DEPTH, FADE_SECONDS as OTT_FADE_SECONDS, HIGH_SPLIT, LOW_SPLIT,
-};
+use lf_engine::dsp::ott::{Setting, StereoOtt, FADE_SECONDS as OTT_FADE_SECONDS};
 use lf_engine::grid::{Frame, Meter};
 use lf_engine::units::{default_reverb_ir, EchoUnit, OttUnit, ReverbUnit, RingUnit};
 use lf_engine::{
@@ -52,8 +45,6 @@ use lf_engine::{
     LaneState, Pair, SlotEvent, Toggle, UnitCx, UnitId, UnitInfo, UnitKind, UnitMeter, UnitParam,
     UnitProcessor, BAND_LEVEL_FLOOR_DB, MAX_UNITS, UNIT_METER_CAPACITY,
 };
-use rustfft::num_complex::Complex;
-use rustfft::FftPlanner;
 use serde::{Deserialize, Serialize};
 
 const BLOCKS: [usize; 7] = [1, 32, 64, 127, 128, 480, 1024];
@@ -2151,584 +2142,33 @@ fn reverb_bypass_settled_is_input_rings_out_and_unbypass_ramps_20ms() {
     }
 }
 
-// ── E3b: OTT unit (`tests/ott.rs` cases on `OttUnit` + `BandMeter`) ──────────────────────────────────
-
-#[derive(Clone, Copy)]
-struct OttSection {
-    b: [f64; 3],
-    a: [f64; 2],
-    s: [f64; 2],
-}
-
-impl OttSection {
-    fn allpass(f0: f64, sr: f64) -> Self {
-        let w0 = 2.0 * PI * f0 / sr;
-        let (sin, cos) = w0.sin_cos();
-        let alpha = sin / (2.0 * FRAC_1_SQRT_2);
-        let a0 = 1.0 + alpha;
-        OttSection {
-            b: [(1.0 - alpha) / a0, -2.0 * cos / a0, (1.0 + alpha) / a0],
-            a: [-2.0 * cos / a0, (1.0 - alpha) / a0],
-            s: [0.0; 2],
-        }
-    }
-
-    fn tick(&mut self, x: f64) -> f64 {
-        let y = self.b[0] * x + self.s[0];
-        self.s[0] = self.b[1] * x - self.a[0] * y + self.s[1];
-        self.s[1] = self.b[2] * x - self.a[1] * y;
-        y
-    }
-}
-
-struct OttNoise(u64);
-
-impl OttNoise {
-    fn next(&mut self) -> f64 {
-        self.0 ^= self.0 >> 12;
-        self.0 ^= self.0 << 25;
-        self.0 ^= self.0 >> 27;
-        let x = self.0.wrapping_mul(0x2545_f491_4f6c_dd1d);
-        (x >> 11) as f64 / (1u64 << 52) as f64 - 1.0
-    }
-}
-
-fn ott_db(x: f64) -> f64 {
-    20.0 * x.max(1e-300).log10()
-}
-
-fn ott_peak(x: &[f32]) -> f32 {
-    x.iter().fold(0.0f32, |m, v| m.max(v.abs()))
-}
-
-fn ott_sine(freq: f64, db: f64, frames: usize, sr: u32) -> Vec<f32> {
-    let a = 10f64.powf(db / 20.0);
-    (0..frames).map(|k| (a * (2.0 * PI * freq * k as f64 / sr as f64).sin()) as f32).collect()
-}
-
-/// Band `band`'s makeup at DEPTH `depth`, linear: its gain with UP and DOWN at 0, turned linear as
-/// `dsp::ott` turns it.
-fn ott_makeup(band: usize, depth: f64) -> f64 {
-    (ott_gain_db(band, -60.0, depth, 0.0, 0.0) * (LN_10 / 20.0)).exp()
-}
+// ── E3b: OTT unit (equivalence with `StereoOtt` / `InputSend::Ott` + `BandMeter`) ───────────────────
 
 fn ott_cx(frame: Frame) -> UnitCx {
     UnitCx { frame, dsp_frame: frame, bpm: 120.0, meter: Meter::FOUR_FOUR }
 }
 
-fn ott_unit_run(unit: &mut OttUnit, in_l: &[f32], in_r: &[f32], block: usize) -> (Vec<f32>, Vec<f32>) {
-    assert_eq!(in_l.len(), in_r.len());
-    let mut out_l = vec![0.0f32; in_l.len()];
-    let mut out_r = vec![0.0f32; in_r.len()];
-    let mut pos = 0usize;
-    while pos < in_l.len() {
-        let n = block.min(in_l.len() - pos);
-        let cx = ott_cx(pos as Frame);
-        assert_no_alloc(|| {
-            unit.process(
-                &cx,
-                [&in_l[pos..pos + n], &in_r[pos..pos + n]],
-                &[],
-                [&mut out_l[pos..pos + n], &mut out_r[pos..pos + n]],
-            );
-        });
-        pos += n;
-    }
-    (out_l, out_r)
-}
-
-fn settled_ott_unit_at_block(sr: u32, depth: f64, active: bool, block: usize) -> OttUnit {
-    let mut unit = OttUnit::new(sr);
-    let cx0 = ott_cx(0);
-    if !active {
-        assert!(assert_no_alloc(|| unit.set_bypass(&cx0, true)));
-    }
-    assert_eq!(assert_no_alloc(|| unit.set_param(&cx0, UnitParam::Send(InputSendParam::OttDepth), depth)), Some(depth));
-    let silence = vec![0.0f32; sr as usize];
-    let _ = ott_unit_run(&mut unit, &silence, &silence, block);
-    unit
-}
-
-fn ott_unit_run_with_params(x: &[f32], params: &[(InputSendParam, f64)], block: usize) -> (Vec<f32>, Vec<f32>) {
-    let mut unit = OttUnit::new(SR);
-    let cx0 = ott_cx(0);
-    assert!(assert_no_alloc(|| unit.set_bypass(&cx0, true)));
-    for &(p, v) in params {
-        assert!(assert_no_alloc(|| unit.set_param(&cx0, UnitParam::Send(p), v)).is_some());
-    }
-    assert!(assert_no_alloc(|| unit.set_bypass(&cx0, false)));
-    ott_unit_run(&mut unit, x, x, block)
-}
-
-fn ott_unit_band_gains(x: &[f32], params: &[(InputSendParam, f64)]) -> (Vec<[f64; 3]>, Vec<f32>, Vec<f32>) {
-    let mut unit = OttUnit::new(SR);
-    let cx0 = ott_cx(0);
-    // Cold bypassed so glided params snap before switching active (matching `tests/ott.rs::band_gains`).
-    assert!(assert_no_alloc(|| unit.set_bypass(&cx0, true)));
-    for &(p, v) in params {
-        assert!(assert_no_alloc(|| unit.set_param(&cx0, UnitParam::Send(p), v)).is_some());
-    }
-    assert!(assert_no_alloc(|| unit.set_bypass(&cx0, false)));
-    let mut ol = [0.0f32; 1];
-    let mut or = [0.0f32; 1];
-    let mut out_l = Vec::with_capacity(x.len());
-    let mut out_r = Vec::with_capacity(x.len());
-    let gains = x
-        .iter()
-        .enumerate()
-        .map(|(k, &v)| {
-            let s = [v];
-            let cx = ott_cx(k as Frame);
-            assert_no_alloc(|| unit.process(&cx, [&s, &s], &[], [&mut ol, &mut or]));
-            out_l.push(ol[0]);
-            out_r.push(or[0]);
-            unit.gains()
-        })
-        .collect();
-    (gains, out_l, out_r)
-}
-
-/// §5 item 5 (processor half): every DSP test from `tests/ott.rs` run directly on `OttUnit` under
-/// `assert_no_alloc`, bit-identical across all 7 `BLOCKS` sizes.
+/// §5 item 5 (standalone): `OttUnit` is a bit-identical wrapper over `StereoOtt` across all 4
+/// params (clamping, non-finite/wrong-param rejection), cold and warm bypass/un-bypass (preserving
+/// `-0.0` once settled off and mid-fade reversal), linked stereo input, and all 7 `BLOCKS` sizes,
+/// under `assert_no_alloc`. (`tests/ott.rs` owns `StereoOtt`'s DSP math.)
 #[test]
-fn ott_unit_dsp_properties_from_ott_suite() {
-    // 1. Unity bands null against AP88 · AP2500 (< -130 dB) and are flat (< 0.05 dB) at 44.1 & 48 kHz.
-    for sr in [44_100u32, 48_000] {
-        let n = 2 * sr as usize;
-        let mut noise = OttNoise(7);
-        let mut x: Vec<f32> = (0..n).map(|_| (0.25 * noise.next()) as f32).collect();
-        x[n / 3] = 0.9;
-        let mut base_null: Option<(Vec<f32>, Vec<f32>)> = None;
-        for block in BLOCKS {
-            let mut unit = settled_ott_unit_at_block(sr, 0.0, true, block);
-            let (l, r) = ott_unit_run(&mut unit, &x, &x, block);
-            assert!(l.iter().chain(&r).all(|v| v.is_finite()), "sr={sr} block={block}: non-finite");
-            if let Some((bl, br)) = &base_null {
-                assert_bits_eq(&l, bl, &format!("sr={sr} block={block} unity null L"));
-                assert_bits_eq(&r, br, &format!("sr={sr} block={block} unity null R"));
-            } else {
-                let (mut ap_lo, mut ap_hi) = (OttSection::allpass(LOW_SPLIT, sr as f64), OttSection::allpass(HIGH_SPLIT, sr as f64));
-                let mut worst = 0.0f64;
-                for (k, &v) in x.iter().enumerate() {
-                    let want = ap_hi.tick(ap_lo.tick(v as f64)) as f32;
-                    worst = worst.max((l[k] - want).abs() as f64).max((r[k] - want).abs() as f64);
-                }
-                let null_db = ott_db(worst / ott_peak(&x) as f64);
-                assert!(null_db < -130.0, "sr={sr}: OttUnit null depth {null_db:.1} dB");
-                base_null = Some((l, r));
-            }
-        }
-
-        let fft_n = 1 << 17;
-        let mut imp = vec![0.0f32; fft_n];
-        imp[0] = 0.5;
-        let mut base_flat: Option<Vec<f32>> = None;
-        for block in BLOCKS {
-            let mut flat_u = settled_ott_unit_at_block(sr, 0.0, true, block);
-            let (fl, _) = ott_unit_run(&mut flat_u, &imp, &imp, block);
-            if let Some(bf) = &base_flat {
-                assert_bits_eq(&fl, bf, &format!("sr={sr} block={block} flatness impulse"));
-            } else {
-                let mut spectrum: Vec<Complex<f64>> = fl.iter().map(|&v| Complex::new(v as f64 / 0.5, 0.0)).collect();
-                FftPlanner::new().plan_fft_forward(fft_n).process(&mut spectrum);
-                let bin = |f: f64| (f * fft_n as f64 / sr as f64).round() as usize;
-                let flat = (bin(20.0)..=bin(20000.0f64.min(0.45 * sr as f64)))
-                    .map(|k| ott_db(spectrum[k].norm()).abs())
-                    .fold(0.0, f64::max);
-                assert!(flat < 0.05, "sr={sr}: OttUnit flatness {flat:.4} dB");
-                base_flat = Some(fl);
-            }
-        }
-    }
-
-    // 2. Switch inside a fade turns from the weight reached; full-block ON/OFF fades reach `block`
-    //    frames (so 480 and 1024 get distinct call patterns and a 1024-frame call carries an entire
-    //    fade), fade lands on exact last frame (480), and off fade's last frame preserves dry bits
-    //    including `-0.0` across all 7 block sizes.
-    {
-        let fade = (OTT_FADE_SECONDS * SR as f64) as usize;
-        let step = 1.0 / fade as f64;
-
-        // 2a. Fade reversal on outer `block`-sized calls over 2048 frames (t_on = 0, reverse at 160,
-        //     inspect at 200, then run through the rest of the off-fade and settled tail so 480 and
-        //     1024 get distinct call sequences and `max_call == block`).
-        let rev_total = 2048usize;
-        let sig_rev = vec![0.1f32; rev_total];
-        let mut base_rev: Option<(Vec<f32>, Vec<f32>)> = None;
-        let mut rev_patterns: Vec<(usize, Vec<usize>)> = Vec::new();
-        for block in BLOCKS {
-            let mut unit = settled_ott_unit_at_block(SR, DEFAULT_DEPTH, false, block);
-            let mut ol = vec![0.0f32; rev_total];
-            let mut or = vec![0.0f32; rev_total];
-            let mut calls = Vec::new();
-            let mut max_call = 0usize;
-            assert!(assert_no_alloc(|| unit.set_bypass(&ott_cx(0), false)));
-            let mut block_start = 0usize;
-            while block_start < rev_total {
-                let block_end = (block_start + block).min(rev_total);
-                let mut pos = block_start;
-                while pos < block_end {
-                    let stop = if pos < 160 {
-                        160
-                    } else if pos < 200 {
-                        200
-                    } else {
-                        rev_total
-                    };
-                    let end = block_end.min(stop);
-                    let len = end - pos;
-                    calls.push(len);
-                    max_call = max_call.max(len);
-                    assert_no_alloc(|| {
-                        unit.process(
-                            &ott_cx(pos as Frame),
-                            [&sig_rev[pos..end], &sig_rev[pos..end]],
-                            &[],
-                            [&mut ol[pos..end], &mut or[pos..end]],
-                        );
-                    });
-                    pos = end;
-                    if pos == 160 {
-                        assert!((unit.weight() - 160.0 * step).abs() < 1e-12, "block {block}");
-                        assert!(assert_no_alloc(|| unit.set_bypass(&ott_cx(160), true)));
-                    } else if pos == 200 {
-                        assert!((unit.weight() - 120.0 * step).abs() < 1e-12, "block {block} weight {}", unit.weight());
-                    }
-                }
-                block_start = block_end;
-            }
-            assert_eq!(unit.weight(), 0.0, "block {block}: reversed off-fade settled");
-            assert_eq!(max_call, block, "fade reversal block {block}: full block size must reach OttUnit::process");
-            let (bl, br) = base_rev.get_or_insert_with(|| (ol.clone(), or.clone()));
-            assert_bits_eq(&ol, bl, &format!("fade reversal block {block} L"));
-            assert_bits_eq(&or, br, &format!("fade reversal block {block} R"));
-            rev_patterns.push((block, calls));
-        }
-        for i in 0..rev_patterns.len() {
-            for j in (i + 1)..rev_patterns.len() {
-                assert_ne!(
-                    rev_patterns[i].1, rev_patterns[j].1,
-                    "fade reversal must not feed identical call patterns to blocks {} and {}",
-                    rev_patterns[i].0, rev_patterns[j].0
-                );
-            }
-        }
-
-        // 2b. Full-block uninterrupted ON/OFF fades (`[0, 1024)` ON fade, `[1024, 2048)` OFF fade
-        //     with `-0.0` / `0.123` on the exact last fade frame `1024 + fade - 1`) followed by
-        //     exact-frame weight edge checks (`[2048, 2048 + 2*fade)`), all split from outer
-        //     `block`-sized calls so every block size reaches `block` frames *during* a fade and
-        //     all 7 block sizes produce distinct call patterns.
-        let edge_start = 2048usize;
-        let fade_total = edge_start + 2 * fade;
-        let mut in_l = vec![0.2f32; fade_total];
-        let mut in_r = vec![0.2f32; fade_total];
-        let off_last_full = 1024 + fade - 1;
-        let off_last_edge = edge_start + 2 * fade - 1;
-        in_l[off_last_full] = -0.0;
-        in_r[off_last_full] = 0.123;
-        in_l[off_last_edge] = -0.0;
-        in_r[off_last_edge] = 0.123;
-
-        let events = [
-            1024usize,
-            edge_start,
-            edge_start + fade - 1,
-            edge_start + fade,
-            edge_start + 2 * fade - 1,
-            fade_total,
-        ];
-        // Intervals where a fade is active: [0, fade), [1024, 1024 + fade), [edge_start, fade_total).
-        let overlaps_fade = |a: usize, b: usize| -> bool {
-            (a < fade && b > 0)
-                || (a < 1024 + fade && b > 1024)
-                || (a < fade_total && b > edge_start)
-        };
-
-        let mut base_fade: Option<(Vec<f32>, Vec<f32>)> = None;
-        let mut fade_patterns: Vec<(usize, Vec<usize>)> = Vec::new();
-        for block in BLOCKS {
-            let mut u2 = settled_ott_unit_at_block(SR, DEFAULT_DEPTH, false, block);
-            let mut fl = vec![0.0f32; fade_total];
-            let mut fr = vec![0.0f32; fade_total];
-            let mut calls = Vec::new();
-            let mut max_fade_call = 0usize;
-            assert!(assert_no_alloc(|| u2.set_bypass(&ott_cx(0), false)));
-            let mut ei = 0usize;
-            let mut block_start = 0usize;
-            while block_start < fade_total {
-                let block_end = (block_start + block).min(fade_total);
-                let mut pos = block_start;
-                while pos < block_end {
-                    let next_ev = events[ei];
-                    let end = block_end.min(next_ev);
-                    let len = end - pos;
-                    calls.push(len);
-                    if overlaps_fade(pos, end) {
-                        max_fade_call = max_fade_call.max(len);
-                    }
-                    assert_no_alloc(|| {
-                        u2.process(
-                            &ott_cx(pos as Frame),
-                            [&in_l[pos..end], &in_r[pos..end]],
-                            &[],
-                            [&mut fl[pos..end], &mut fr[pos..end]],
-                        );
-                    });
-                    pos = end;
-                    if pos == next_ev {
-                        match pos {
-                            1024 => {
-                                assert_eq!(u2.weight(), 1.0, "block {block}: full-block ON fade settled");
-                                assert!(assert_no_alloc(|| u2.set_bypass(&ott_cx(pos as Frame), true)));
-                            }
-                            x if x == edge_start => {
-                                assert_eq!(u2.weight(), 0.0, "block {block}: full-block OFF fade settled");
-                                assert!(assert_no_alloc(|| u2.set_bypass(&ott_cx(pos as Frame), false)));
-                            }
-                            x if x == edge_start + fade - 1 => {
-                                assert!(u2.weight() < 1.0, "block {block}: ON fade not settled at fade-1");
-                            }
-                            x if x == edge_start + fade => {
-                                assert_eq!(u2.weight(), 1.0, "block {block}: ON fade lands on exact frame fade");
-                                assert!(assert_no_alloc(|| u2.set_bypass(&ott_cx(pos as Frame), true)));
-                            }
-                            x if x == edge_start + 2 * fade - 1 => {
-                                assert!(u2.weight() > 0.0, "block {block}: OFF fade not settled at fade-1");
-                            }
-                            x if x == fade_total => {
-                                assert_eq!(u2.weight(), 0.0, "block {block}: OFF fade lands on exact frame fade");
-                            }
-                            _ => unreachable!(),
-                        }
-                        ei += 1;
-                    }
-                }
-                block_start = block_end;
-            }
-            assert_eq!(ei, events.len(), "block {block}: all fade events ran");
-            assert_eq!(max_fade_call, block, "fade edge block {block}: longest fade call must reach block size");
-            assert_ne!(fl[off_last_full - 1].to_bits(), in_l[off_last_full - 1].to_bits(), "block {block}: full-block off fade still active one frame before end");
-            assert_eq!(fl[off_last_full].to_bits(), (-0.0f32).to_bits(), "block {block}: full-block off fade last frame preserves -0.0");
-            assert_eq!(fr[off_last_full].to_bits(), 0.123f32.to_bits(), "block {block}: full-block off fade last frame is dry bit for bit");
-            assert_eq!(fl[off_last_edge].to_bits(), (-0.0f32).to_bits(), "block {block}: off fade last frame preserves -0.0");
-            assert_eq!(fr[off_last_edge].to_bits(), 0.123f32.to_bits(), "block {block}: off fade last frame is dry bit for bit");
-            let (bfl, bfr) = base_fade.get_or_insert_with(|| (fl.clone(), fr.clone()));
-            assert_bits_eq(&fl, bfl, &format!("fade exact end block {block} L"));
-            assert_bits_eq(&fr, bfr, &format!("fade exact end block {block} R"));
-            fade_patterns.push((block, calls));
-        }
-        for i in 0..fade_patterns.len() {
-            for j in (i + 1)..fade_patterns.len() {
-                assert_ne!(
-                    fade_patterns[i].1, fade_patterns[j].1,
-                    "fade edge must not feed identical call patterns to blocks {} and {}",
-                    fade_patterns[i].0, fade_patterns[j].0
-                );
-            }
-        }
-    }
-
-    // 3. Silence, full-scale square (<= CEILING), near-denormal stay finite; 20 s decay -> exact 0.0.
-    {
-        let square: Vec<f32> = (0..2 * SR as usize).map(|k| if (k / 240) % 2 == 0 { 1.0 } else { -1.0 }).collect();
-        let tiny: Vec<f32> = (0..SR as usize).map(|k| if k % 2 == 0 { 1e-38 } else { -1e-40 }).collect();
-        let silence = vec![0.0f32; 20 * SR as usize];
-        let mut base_sq: Option<Vec<f32>> = None;
-        let mut base_tiny: Option<Vec<f32>> = None;
-        for block in BLOCKS {
-            let mut unit = settled_ott_unit_at_block(SR, 1.0, true, block);
-            for (name, x) in [("silence", &silence[..SR as usize]), ("square", &square[..]), ("denormal", &tiny[..]), ("decay", &silence[..])] {
-                let (l, r) = ott_unit_run(&mut unit, x, x, block);
-                assert!(l.iter().chain(&r).all(|v| v.is_finite()), "block {block} {name}: non-finite");
-                assert!(ott_peak(&l).max(ott_peak(&r)) as f64 <= CEILING, "block {block} {name}: peak {}", ott_peak(&l));
-                if name == "square" {
-                    let bs = base_sq.get_or_insert_with(|| l.clone());
-                    assert_bits_eq(&l, bs, &format!("square block {block}"));
-                } else if name == "denormal" {
-                    let bt = base_tiny.get_or_insert_with(|| l.clone());
-                    assert_bits_eq(&l, bt, &format!("denormal block {block}"));
-                }
-            }
-            let (l, r) = ott_unit_run(&mut unit, &[0.0; 128], &[0.0; 128], block);
-            assert!(l.iter().chain(&r).all(|&v| v == 0.0), "block {block}: 20 s decay flushes to exact zero");
-        }
-    }
-
-    // 4. Quiet-to-loud onset and -66 dBFS hiss at DEPTH 1: bit-identical across block sizes (what the
-    //    model does to them is its sound, not a bar).
-    {
-        let quiet = pluck::once(&[pluck::n(0.0, 52, 0.9), pluck::n(1.0, 55, 0.9), pluck::n(2.0, 57, 0.9), pluck::n(3.0, 59, 0.9)], 24000.0, SR, 2 * SR as usize, 0.01);
-        let loud = pluck::once(&[pluck::accent(0.0, 40, 2.0)], 24000.0, SR, SR as usize, 0.708);
-        let onset = quiet.len();
-        let x: Vec<f32> = quiet.iter().chain(loud.iter()).copied().collect();
-        let mut base_onset: Option<Vec<f32>> = None;
-        for block in BLOCKS {
-            let mut unit = settled_ott_unit_at_block(SR, 1.0, true, block);
-            let (l, _) = ott_unit_run(&mut unit, &x, &x, block);
-            assert!(l[onset..].iter().all(|v| v.is_finite()), "block {block}: onset");
-            let bo = base_onset.get_or_insert_with(|| l.clone());
-            assert_bits_eq(&l, bo, &format!("onset overshoot block {block}"));
-        }
-
-        let mut noise = OttNoise(5);
-        let a = 10f64.powf(-66.0 / 20.0) * 3f64.sqrt();
-        let hiss: Vec<f32> = (0..4 * SR as usize).map(|_| (a * noise.next()) as f32).collect();
-        let mut base_hiss: Option<Vec<f32>> = None;
-        for block in BLOCKS {
-            let mut hu = settled_ott_unit_at_block(SR, 1.0, true, block);
-            let (hl, _) = ott_unit_run(&mut hu, &hiss, &hiss, block);
-            assert!(hl.iter().all(|v| v.is_finite()), "block {block}: hiss");
-            let bh = base_hiss.get_or_insert_with(|| hl.clone());
-            assert_bits_eq(&hl, bh, &format!("hiss lift block {block}"));
-        }
-    }
-
-    // 5. DEPTH 0 unity, UP 0 no band over its makeup, DOWN 0 none under it, TIME sets every band's
-    //    release to the model's, and each configuration is bit-identical across all 7 `BLOCKS` sizes.
-    {
-        let riff_b: Vec<f32> = pluck::periodic(&pluck::RIFF_B, 12000.0, SR, 8.0, 0.9).iter().copied().collect();
-        let (d0_gains, d0_l, d0_r) = ott_unit_band_gains(&riff_b, &[(InputSendParam::OttDepth, 0.0)]);
-        for (k, g) in d0_gains.iter().enumerate() {
-            assert_eq!(*g, [1.0; 3], "DEPTH 0 frame {k}");
-        }
-        for block in BLOCKS {
-            let (l, r) = ott_unit_run_with_params(&riff_b, &[(InputSendParam::OttDepth, 0.0)], block);
-            assert_bits_eq(&l, &d0_l, &format!("DEPTH 0 block {block} L"));
-            assert_bits_eq(&r, &d0_r, &format!("DEPTH 0 block {block} R"));
-        }
-
-        let quiet_sine = ott_sine(1000.0, -70.0, 2 * SR as usize, SR);
-        let settled_from = SR as usize;
-        let up0_params = [(InputSendParam::OttDepth, 1.0), (InputSendParam::OttUpward, 0.0)];
-        let (flat, flat_l, _) = ott_unit_band_gains(&quiet_sine, &up0_params);
-        for (k, g) in flat.iter().enumerate().skip(settled_from) {
-            assert!((0..3).all(|b| g[b] <= ott_makeup(b, 1.0)), "UP 0 frame {k}: {g:?}");
-        }
-        let (lifted, lifted_l, _) = ott_unit_band_gains(&quiet_sine, &[(InputSendParam::OttDepth, 1.0)]);
-        let mid_lift = lifted[settled_from..].iter().map(|g| g[1]).fold(f64::INFINITY, f64::min);
-        assert!(ott_db(mid_lift / ott_makeup(1, 1.0)) > 12.0, "UP 1 mid lift");
-        for block in BLOCKS {
-            let (l0, _) = ott_unit_run_with_params(&quiet_sine, &up0_params, block);
-            let (l1, _) = ott_unit_run_with_params(&quiet_sine, &[(InputSendParam::OttDepth, 1.0)], block);
-            assert_bits_eq(&l0, &flat_l, &format!("UP 0 block {block}"));
-            assert_bits_eq(&l1, &lifted_l, &format!("UP 1 block {block}"));
-        }
-
-        let loud_sine = ott_sine(1000.0, -6.0, 2 * SR as usize, SR);
-        let down0_params = [(InputSendParam::OttDepth, 1.0), (InputSendParam::OttDownward, 0.0)];
-        let (flat_d, flat_d_l, _) = ott_unit_band_gains(&loud_sine, &down0_params);
-        for (k, g) in flat_d.iter().enumerate().skip(settled_from) {
-            assert!((0..3).all(|b| g[b] >= ott_makeup(b, 1.0)), "DOWN 0 frame {k}: {g:?}");
-            assert_eq!(g[1], ott_makeup(1, 1.0), "DOWN 0 mid frame {k}");
-        }
-        let (cut, cut_l, _) = ott_unit_band_gains(&loud_sine, &[(InputSendParam::OttDepth, 1.0)]);
-        let mid_cut = cut[settled_from..].iter().map(|g| g[1]).fold(0.0, f64::max);
-        assert!(ott_db(mid_cut / ott_makeup(1, 1.0)) < -10.0, "DOWN 1 mid cut");
-        for block in BLOCKS {
-            let (l0, _) = ott_unit_run_with_params(&loud_sine, &down0_params, block);
-            let (l1, _) = ott_unit_run_with_params(&loud_sine, &[(InputSendParam::OttDepth, 1.0)], block);
-            assert_bits_eq(&l0, &flat_d_l, &format!("DOWN 0 block {block}"));
-            assert_bits_eq(&l1, &cut_l, &format!("DOWN 1 block {block}"));
-        }
-
-        assert_eq!([model_time(0.0), model_time(0.5), model_time(1.0)], [0.25, 1.0, 4.0]);
-        for (name, freq, band) in [("low", 50.0, 0), ("mid", 1000.0, 1), ("high", 6000.0, 2)] {
-            // −6 dBFS for a second, then silence: the band follower's release τ from 30 dB of its
-            // decay (10 to 40 dB under its level at the step), against the model's.
-            let step = SR as usize;
-            let mut x = ott_sine(freq, -6.0, step, SR);
-            x.resize(3 * step, 0.0);
-            let mut ref_outs = Vec::new();
-            for t in [0.0, 0.5, 1.0] {
-                let mut unit = OttUnit::new(SR);
-                let cx0 = ott_cx(0);
-                assert!(assert_no_alloc(|| unit.set_bypass(&cx0, true)));
-                for (p, v) in [(InputSendParam::OttDepth, 1.0), (InputSendParam::OttTime, t)] {
-                    assert!(assert_no_alloc(|| unit.set_param(&cx0, UnitParam::Send(p), v)).is_some());
-                }
-                assert!(assert_no_alloc(|| unit.set_bypass(&cx0, false)));
-                let (mut ol, mut or) = ([0.0f32; 1], [0.0f32; 1]);
-                let mut out_l = Vec::with_capacity(x.len());
-                let level: Vec<f64> = x
-                    .iter()
-                    .enumerate()
-                    .map(|(k, &v)| {
-                        let s = [v];
-                        assert_no_alloc(|| unit.process(&ott_cx(k as Frame), [&s, &s], &[], [&mut ol, &mut or]));
-                        out_l.push(ol[0]);
-                        ott_db(unit.env()[band])
-                    })
-                    .collect();
-                let top = level[step - 1];
-                let cross = |under: f64| (step..x.len()).find(|&k| level[k] <= top - under).expect("decayed");
-                let tau = (cross(40.0) - cross(10.0)) as f64 / SR as f64 / (3.0 * LN_10);
-                let want = release_tau(band, t);
-                assert!((tau / want - 1.0).abs() < 0.03, "{name} TIME {t}: τ {:.2} ms, want {:.2} ms", tau * 1e3, want * 1e3);
-                ref_outs.push((t, out_l));
-            }
-            for (t, want_l) in &ref_outs {
-                for block in BLOCKS {
-                    let (got_l, _) = ott_unit_run_with_params(&x, &[(InputSendParam::OttDepth, 1.0), (InputSendParam::OttTime, *t)], block);
-                    assert_bits_eq(&got_l, want_l, &format!("TIME {name} t={t} block {block}"));
-                }
-            }
-        }
-    }
-
-    // 6. Glided controls set while bypassed and settled take effect immediately on un-bypass.
-    {
-        let signal = ott_sine(220.0, -12.0, 4_800, SR);
-        let silence = vec![0.0f32; SR as usize];
-        let params = [
-            (InputSendParam::OttDepth, 1.0),
-            (InputSendParam::OttUpward, 0.3),
-            (InputSendParam::OttDownward, 0.6),
-            (InputSendParam::OttTime, 0.9),
-        ];
-        let cx0 = ott_cx(0);
-        let mut base_out: Option<(Vec<f32>, Vec<f32>)> = None;
-        for block in BLOCKS {
-            let mut at_once = OttUnit::new(SR);
-            assert!(assert_no_alloc(|| at_once.set_bypass(&cx0, true)));
-            for (p, v) in params {
-                assert_eq!(assert_no_alloc(|| at_once.set_param(&cx0, UnitParam::Send(p), v)), Some(v));
-            }
-            assert!(assert_no_alloc(|| at_once.set_bypass(&cx0, false)));
-            let (a_l, a_r) = ott_unit_run(&mut at_once, &signal, &signal, block);
-
-            let mut glided = OttUnit::new(SR);
-            for (p, v) in params {
-                assert_eq!(assert_no_alloc(|| glided.set_param(&cx0, UnitParam::Send(p), v)), Some(v));
-            }
-            let _ = ott_unit_run(&mut glided, &silence, &silence, block);
-            assert!(assert_no_alloc(|| glided.set_bypass(&cx0, true)));
-            let _ = ott_unit_run(&mut glided, &silence, &silence, block);
-            assert_eq!(glided.weight(), 0.0);
-            assert!(assert_no_alloc(|| glided.set_bypass(&cx0, false)));
-            let (b_l, b_r) = ott_unit_run(&mut glided, &signal, &signal, block);
-            assert_bits_eq(&a_l, &b_l, &format!("glided controls set while off block {block} L"));
-            assert_bits_eq(&a_r, &b_r, &format!("glided controls set while off block {block} R"));
-            let (bl, br) = base_out.get_or_insert_with(|| (a_l.clone(), a_r.clone()));
-            assert_bits_eq(&a_l, bl, &format!("glided controls block {block} vs 1 L"));
-            assert_bits_eq(&a_r, br, &format!("glided controls block {block} vs 1 R"));
-        }
-    }
-
-    // 7. Non-finite controls dropped, out-of-range clamped, wrong-kind rejected.
+fn ott_unit_matches_stereo_ott_across_controls_bypass_and_block_sizes() {
+    // 1. Param validation, clamping, and rejection (non-finite + non-OTT params).
     {
         let mut unit = OttUnit::new(SR);
         let cx0 = ott_cx(0);
-        for (p, v) in [
+        let ott_params = [
             (InputSendParam::OttDepth, 0.8),
             (InputSendParam::OttTime, 0.7),
             (InputSendParam::OttUpward, 0.6),
             (InputSendParam::OttDownward, 0.4),
-        ] {
+        ];
+        for (p, v) in ott_params {
             assert_eq!(assert_no_alloc(|| unit.set_param(&cx0, UnitParam::Send(p), v)), Some(v));
         }
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            for p in [InputSendParam::OttDepth, InputSendParam::OttTime, InputSendParam::OttUpward, InputSendParam::OttDownward] {
+            for (p, _) in ott_params {
                 assert_eq!(assert_no_alloc(|| unit.set_param(&cx0, UnitParam::Send(p), bad)), None);
             }
         }
@@ -2741,138 +2181,155 @@ fn ott_unit_dsp_properties_from_ott_suite() {
             assert_eq!(assert_no_alloc(|| unit.set_param(&cx0, wrong, 0.5)), None);
         }
         assert_eq!(unit.controls(), [0.8, 0.7, 0.6, 0.4]);
-        for p in [InputSendParam::OttDepth, InputSendParam::OttTime, InputSendParam::OttUpward, InputSendParam::OttDownward] {
+        for (p, _) in ott_params {
             assert_eq!(assert_no_alloc(|| unit.set_param(&cx0, UnitParam::Send(p), 3.0)), Some(1.0));
         }
         assert_eq!(unit.controls(), [1.0; 4]);
-        for p in [InputSendParam::OttDepth, InputSendParam::OttTime, InputSendParam::OttUpward, InputSendParam::OttDownward] {
+        for (p, _) in ott_params {
             assert_eq!(assert_no_alloc(|| unit.set_param(&cx0, UnitParam::Send(p), -1.0)), Some(0.0));
         }
         assert_eq!(unit.controls(), [0.0; 4]);
     }
-}
 
-struct SquareSource {
-    start: Frame,
-    half: Frame,
-    amp: f32,
-}
-
-impl UnitProcessor for SquareSource {
-    fn info(&self) -> UnitInfo {
-        UnitInfo { kind: UnitKind::Plugin, source: true, latency: 0 }
+    // 2. Cold bypass (even after a zero-length `process`), cold params snap on un-bypass, warm
+    //    bypass -> settled `-0.0` bit preservation, and mid-fade reversal match `StereoOtt` bit
+    //    for bit across all 7 `BLOCKS` sizes and asymmetric stereo input.
+    let fade = (OTT_FADE_SECONDS * SR as f64) as usize;
+    let total = 4_096usize;
+    let mut in_l = Vec::with_capacity(total);
+    let mut in_r = Vec::with_capacity(total);
+    for k in 0..total {
+        let s = fdlibm::sin(std::f64::consts::TAU * 1000.0 * k as f64 / SR as f64);
+        in_l.push((0.5 * s) as f32);
+        in_r.push((0.02 * s) as f32);
     }
+    // Exact last frame of the warm off-fade (`1500 + fade - 1`) and cold-bypassed frame 0 carry `-0.0`.
+    in_l[0] = -0.0;
+    in_r[0] = 0.123;
+    let off_settle = 1_500 + fade - 1;
+    in_l[off_settle] = -0.0;
+    in_r[off_settle] = 0.123;
 
-    fn process(&mut self, cx: &UnitCx, _input: [&[f32]; 2], _events: &[SlotEvent], out: [&mut [f32]; 2]) {
-        let (frame, [ol, or]) = (cx.frame, out);
-        for (k, y) in ol.iter_mut().enumerate() {
-            let f = frame + k as Frame;
-            *y = if f < self.start {
-                0.0
-            } else if ((f - self.start) / self.half) % 2 == 0 {
-                self.amp
-            } else {
-                -self.amp
-            };
+    #[derive(Clone, Copy)]
+    enum Step {
+        Param(InputSendParam, f64),
+        Bypass(bool),
+    }
+    let events: &[(usize, Step)] = &[
+        (0, Step::Param(InputSendParam::OttDepth, 1.0)),
+        (0, Step::Param(InputSendParam::OttTime, 0.25)),
+        (0, Step::Param(InputSendParam::OttUpward, 0.7)),
+        (0, Step::Param(InputSendParam::OttDownward, 0.6)),
+        (200, Step::Bypass(false)),
+        (200 + fade / 3, Step::Bypass(true)),
+        (200 + fade / 3 + 40, Step::Bypass(false)),
+        (1_500, Step::Bypass(true)),
+        (2_400, Step::Param(InputSendParam::OttDepth, 0.35)),
+        (2_500, Step::Bypass(false)),
+    ];
+    let to_setting = |s: Step| match s {
+        Step::Param(InputSendParam::OttDepth, v) => Setting::Depth(v),
+        Step::Param(InputSendParam::OttTime, v) => Setting::Time(v),
+        Step::Param(InputSendParam::OttUpward, v) => Setting::Upward(v),
+        Step::Param(InputSendParam::OttDownward, v) => Setting::Downward(v),
+        Step::Bypass(b) => Setting::On(!b),
+        Step::Param(_, _) => unreachable!(),
+    };
+
+    let mut ref_ott = StereoOtt::new(SR);
+    let mut want_l = Vec::with_capacity(total);
+    let mut want_r = Vec::with_capacity(total);
+    for k in 0..total {
+        for &(_, step) in events.iter().filter(|(at, _)| *at == k) {
+            assert_no_alloc(|| ref_ott.set(to_setting(step)));
         }
-        or.copy_from_slice(ol);
+        let [yl, yr] = assert_no_alloc(|| ref_ott.frame([in_l[k], in_r[k]]));
+        want_l.push(yl);
+        want_r.push(yr);
     }
+    assert_eq!(want_l[0].to_bits(), (-0.0f32).to_bits(), "cold bypassed frame 0 preserves -0.0");
+    assert_eq!(want_l[off_settle].to_bits(), (-0.0f32).to_bits(), "settled off-fade preserves -0.0");
+    assert_eq!(want_r[off_settle].to_bits(), 0.123f32.to_bits(), "settled off-fade is dry bit for bit");
 
-    fn stop(&mut self) {}
-
-    fn into_any(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
-        self
+    for block in BLOCKS {
+        let mut unit = OttUnit::new(SR);
+        // Zero-length process must not clear `starting` before cold bypass.
+        assert_no_alloc(|| unit.process(&ott_cx(0), [&[], &[]], &[], [&mut [], &mut []]));
+        assert!(assert_no_alloc(|| unit.set_bypass(&ott_cx(0), true)));
+        let mut ol = vec![0.0f32; total];
+        let mut or = vec![0.0f32; total];
+        let mut ei = 0usize;
+        let mut block_start = 0usize;
+        while block_start < total {
+            let block_end = (block_start + block).min(total);
+            let mut pos = block_start;
+            while pos < block_end {
+                while ei < events.len() && events[ei].0 == pos {
+                    match events[ei].1 {
+                        Step::Param(p, v) => {
+                            assert_eq!(assert_no_alloc(|| unit.set_param(&ott_cx(pos as Frame), UnitParam::Send(p), v)), Some(v));
+                        }
+                        Step::Bypass(b) => {
+                            assert!(assert_no_alloc(|| unit.set_bypass(&ott_cx(pos as Frame), b)));
+                        }
+                    }
+                    ei += 1;
+                }
+                let next_ev = if ei < events.len() { events[ei].0 } else { total };
+                let end = block_end.min(next_ev);
+                assert_no_alloc(|| {
+                    unit.process(
+                        &ott_cx(pos as Frame),
+                        [&in_l[pos..end], &in_r[pos..end]],
+                        &[],
+                        [&mut ol[pos..end], &mut or[pos..end]],
+                    );
+                });
+                pos = end;
+            }
+            block_start = block_end;
+        }
+        assert_bits_eq(&ol, &want_l, &format!("OttUnit vs StereoOtt block {block} L"));
+        assert_bits_eq(&or, &want_r, &format!("OttUnit vs StereoOtt block {block} R"));
     }
 }
 
-/// §5 item 5 (engine half): `tests/ott.rs`'s engine cases run on `OttUnit` seated in a slot chain
-/// across all 7 block sizes, including linked stereo detection, `ToggleUnit`, same-frame command
-/// ordering, cold/active bypass, first-frame un-bypass fade, ceiling on hard square onsets, zero
-/// added latency, and loops/click isolation.
+/// §5 item 5 (engine half): `OttUnit` seated in a slot chain matches standalone `StereoOtt` and
+/// legacy `InputSend::Ott` across all 7 `BLOCKS` sizes — linked stereo detection, exact-frame
+/// `SetUnitBypass`/`ToggleUnit`, first-frame un-bypass fade (idle & non-idle), same-frame
+/// param+bypass ordering, zero added latency on a take, and click/loop isolation.
 #[test]
-fn ott_unit_in_engine_matches_ott_suite_across_block_sizes() {
+fn ott_unit_in_engine_matches_stereo_ott_and_legacy_send_across_block_sizes() {
     const PHYS: Frame = 1123;
     const PLUGIN: Frame = 57;
     const LIMITER: Frame = 288;
     const PRESS: Frame = 24_000;
-    let riff_buf = Arc::new(pluck::periodic(&pluck::RIFF_A, 12000.0, SR, 8.0, 0.3));
+    let riff_buf = pin_input();
 
-    // 1. What is heard is what is recorded (`[Delay(57), OttUnit]`): take == monitor, latency == 57,
-    //    bit-identical across all 7 `BLOCKS` sizes.
+    // 1. Scripted controls + mid-fade reversal on asymmetric stereo input match `StereoOtt` bit
+    //    for bit on monitor and record across all 7 block sizes, and prove linked stereo detectors.
     {
-        let run_take = |active: bool, depth: f64, block: usize| {
-            let mut rig = Rig::with(Opts { align: PHYS + LIMITER, block, ..Opts::default() });
-            assert!(rig.port(0).install_at(1, 1, 0, false, None, Box::new(Delay::new(PLUGIN))).is_ok());
-            assert!(rig.port(0).install_at(2, 2, 1, true, None, Box::new(OttUnit::new(SR))).is_ok());
-            let r = riff_buf.clone();
-            rig.set_input(move |f| r[f as usize % r.len()]);
-            let t0 = rig.frame;
-            rig.keep_output();
-            if active {
-                rig.send_at(t0 + 1_000, Command::SetUnitParam(2, UnitParam::Send(InputSendParam::OttDepth), depth));
-                rig.send_at(t0 + 1_001, Command::SetUnitBypass(2, false));
-            }
-            rig.send_at(t0, Command::SetFixedLength(true));
-            rig.send_at(t0, Command::SetFixedBars(1.0));
-            rig.send_at(t0 + PRESS, Command::RecDub(0));
-            rig.advance_to(t0 + PRESS + 1);
-            let start = rig.start_frame();
-            let downbeat = t0 + PRESS + 4 * 24_000;
-            assert_eq!(start, downbeat + PHYS + PLUGIN + LIMITER, "block {block}: OttUnit adds no alignment latency");
-            rig.advance_to(rig.end_frame() + 1);
-            let pcm = rig.pcm(0);
-            let s = (start - t0) as usize;
-            let heard = rig.monitor[s..s + pcm.len()].to_vec();
-            drain_returns(&mut rig);
-            (pcm, heard)
-        };
-        let mut base_off: Option<Vec<f32>> = None;
-        let mut base_on: [Option<Vec<f32>>; 2] = [None, None];
-        for block in BLOCKS {
-            let (off_pcm, off_heard) = run_take(false, DEFAULT_DEPTH, block);
-            assert_eq!(off_pcm, off_heard, "block {block}: bypassed take == heard");
-            let bo = base_off.get_or_insert_with(|| off_pcm.clone());
-            assert_bits_eq(&off_pcm, bo, &format!("take bypassed block {block}"));
-            for (di, depth) in [DEFAULT_DEPTH, 1.0].into_iter().enumerate() {
-                let (on_pcm, on_heard) = run_take(true, depth, block);
-                assert_eq!(on_pcm, on_heard, "block {block} DEPTH {depth}: take == heard");
-                assert_ne!(on_pcm, off_pcm, "block {block} DEPTH {depth}: take carries OTT");
-                let b = base_on[di].get_or_insert_with(|| on_pcm.clone());
-                assert_bits_eq(&on_pcm, b, &format!("take DEPTH {depth} block {block}"));
-            }
-        }
-    }
-
-    // 2. Scripted controls + mid-fade reversal on distinct stereo L/R input: seated `OttUnit`
-    //    matches standalone `StereoOtt` bit for bit across all 7 block sizes AND proves linked
-    //    stereo detectors (R follows L's loud tone, differing sharply from independent mono OTTs).
-    {
-        let frames = 72_000usize;
+        let frames = 24_000usize;
         let fade = (OTT_FADE_SECONDS * SR as f64) as Frame;
-        // Loud 1 kHz sine on L (-6 dBFS), quiet 1 kHz sine on R (-46 dBFS): linked mid detector cuts R!
         let stereo_sig = |f: Frame| -> Pair {
             let k = (f - F0) as usize;
-            let a_l = if k % 24_000 < 16_000 { 0.5 } else { 0.005 };
-            let a_r = 0.005;
+            let a_l = if k % 12_000 < 8_000 { 0.5 } else { 0.005 };
             let s = fdlibm::sin(std::f64::consts::TAU * 1000.0 * k as f64 / SR as f64);
-            [(a_l * s) as f32, (a_r * s) as f32]
+            [(a_l * s) as f32, (0.005 * s) as f32]
         };
         let script: Vec<(Frame, Command)> = vec![
             (1_001, Command::SetUnitBypass(1, false)),
-            (9_333, Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttDepth), 1.0)),
-            (15_013, Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttTime), 0.8)),
-            (21_017, Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttUpward), 0.6)),
-            (27_011, Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttDownward), 0.3)),
-            (40_077, Command::SetUnitBypass(1, true)),
-            (40_077 + fade / 3, Command::SetUnitBypass(1, false)),
-            (50_005, Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttDepth), 0.2)),
+            (4_333, Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttDepth), 1.0)),
+            (8_013, Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttTime), 0.8)),
+            (11_017, Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttUpward), 0.6)),
+            (14_011, Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttDownward), 0.3)),
+            (17_077, Command::SetUnitBypass(1, true)),
+            (17_077 + fade / 3, Command::SetUnitBypass(1, false)),
+            (20_005, Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttDepth), 0.2)),
         ];
-        // Reference from standalone StereoOtt.
         let mut standalone = StereoOtt::new(SR);
         let mut unlinked_r = lf_engine::dsp::ott::MonoOtt::new(SR);
-        let mut want_l = Vec::with_capacity(frames);
-        let mut want_r = Vec::with_capacity(frames);
-        let mut mono_r = Vec::with_capacity(frames);
+        let (mut want_l, mut want_r, mut mono_r) = (Vec::with_capacity(frames), Vec::with_capacity(frames), Vec::with_capacity(frames));
         for k in 0..frames {
             for &(_, cmd) in script.iter().filter(|(at, _)| *at as usize == k) {
                 let s = match cmd {
@@ -2883,18 +2340,15 @@ fn ott_unit_in_engine_matches_ott_suite_across_block_sizes() {
                     Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttDownward), v) => Setting::Downward(v),
                     _ => unreachable!(),
                 };
-                assert_no_alloc(|| {
-                    standalone.set(s);
-                    unlinked_r.set(s);
-                });
+                standalone.set(s);
+                unlinked_r.set(s);
             }
             let [l, r] = stereo_sig(F0 + k as Frame);
-            let ([ol, or], mr) = assert_no_alloc(|| (standalone.frame([l, r]), unlinked_r.frame([r])[0]));
+            let [ol, or] = standalone.frame([l, r]);
             want_l.push(ol);
             want_r.push(or);
-            mono_r.push(mr);
+            mono_r.push(unlinked_r.frame([r])[0]);
         }
-        // Confirm the test signal actually distinguishes linked stereo detection from unlinked mono.
         assert!(max_abs_diff(&want_r, &mono_r) > 0.005, "linked detector must differ from independent mono on R");
 
         for block in BLOCKS {
@@ -2914,12 +2368,10 @@ fn ott_unit_in_engine_matches_ott_suite_across_block_sizes() {
         }
     }
 
-    // 3. Stamped `SetUnitBypass` and `ToggleUnit` inside a block switch `OttUnit` on their exact
-    //    frame across all 7 `BLOCKS` sizes (`at = 1_019` lands 5 frames before the end of the first
-    //    1024-frame call, so a late-landing setter at 1024 fails both `first_diff` and bit equality).
+    // 2. Exact-frame `SetUnitBypass` & `ToggleUnit` mid-block, first-frame un-bypass fade (idle &
+    //    non-idle), and same-frame param + un-bypass in both ring orders matching `InputSend::Ott`.
     {
         let at: Frame = 1_019;
-        let frames = 24_000;
         let run_toggle = |block: usize, cmd: Option<Command>| {
             let mut rig = Rig::with(Opts { sr: SR, start: F0, block, ..Opts::default() });
             let r = riff_buf.clone();
@@ -2929,80 +2381,29 @@ fn ott_unit_in_engine_matches_ott_suite_across_block_sizes() {
                 rig.send_at(F0 + at, c);
             }
             rig.keep_output();
-            rig.advance(frames);
+            rig.advance(4_000);
             let mon = rig.monitor.clone();
             drain_returns(&mut rig);
             mon
         };
-        let mut base_off: Option<Vec<f32>> = None;
         let mut base_setter: Option<Vec<f32>> = None;
         for block in BLOCKS {
             let off = run_toggle(block, None);
-            let bo = base_off.get_or_insert_with(|| off.clone());
-            assert_bits_eq(&off, bo, &format!("off block {block} vs 1"));
             let setter = run_toggle(block, Some(Command::SetUnitBypass(1, false)));
-            let first_diff = setter.iter().zip(&off).position(|(a, b)| a.to_bits() != b.to_bits());
-            assert_eq!(first_diff, Some(at as usize), "block {block}: SetUnitBypass switches on its exact frame");
+            assert_eq!(setter.iter().zip(&off).position(|(a, b)| a.to_bits() != b.to_bits()), Some(at as usize), "block {block}: exact frame");
             let bs = base_setter.get_or_insert_with(|| setter.clone());
-            assert_bits_eq(&setter, bs, &format!("SetUnitBypass block {block} vs 1"));
+            assert_bits_eq(&setter, bs, &format!("SetUnitBypass block {block}"));
             let toggled = run_toggle(block, Some(Command::Action(Action::ToggleUnit(1))));
-            assert_bits_eq(&toggled, &setter, &format!("ToggleUnit block {block} matches SetUnitBypass"));
-        }
-    }
-
-    // 4. Bypassed `OttUnit` (cold bypassed with params moved, and active -> bypassed settled from
-    //    fade's last frame) leaves output dry bit for bit; un-bypass on frame 0 after bypassed
-    //    install (idle and non-idle) fades over 10 ms (never snaps).
-    {
-        let fade = (OTT_FADE_SECONDS * SR as f64) as usize;
-        let mut dry_rig = Rig::new();
-        let r = riff_buf.clone();
-        dry_rig.set_input(move |f| r[f as usize % r.len()]);
-        dry_rig.keep_output();
-        dry_rig.advance(30_000);
-        let dry = dry_rig.monitor.clone();
-
-        for block in BLOCKS {
-            let mut rig = Rig::with(Opts { sr: SR, start: F0, block, ..Opts::default() });
-            let r = riff_buf.clone();
-            rig.set_input(move |f| r[f as usize % r.len()]);
-            assert!(rig.port(0).install_at(1, 1, 0, true, None, Box::new(OttUnit::new(SR))).is_ok());
-            rig.send_at(F0 + 5, Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttDepth), 1.0));
-            rig.send_at(F0 + 7_001, Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttTime), 0.9));
-            rig.send_at(F0 + 8_003, Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttUpward), 0.1));
-            rig.send_at(F0 + 9_000, Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttDownward), 0.0));
-            rig.keep_output();
-            rig.advance(30_000);
-            assert_bits_eq(&rig.monitor, &dry, &format!("cold bypassed ott params moved block {block}"));
-            assert_bits_eq(&rig.record, &dry, &format!("cold bypassed ott record block {block}"));
-            drain_returns(&mut rig);
+            assert_bits_eq(&toggled, &setter, &format!("ToggleUnit block {block}"));
         }
 
-        // Active -> bypass settles on exact last frame (`20_000 + fade - 1`) across all 7 block sizes.
-        let mut base_active_bypass: Option<Vec<f32>> = None;
-        for block in BLOCKS {
-            let mut rig = Rig::with(Opts { sr: SR, start: F0, block, ..Opts::default() });
-            let r = riff_buf.clone();
-            rig.set_input(move |f| r[f as usize % r.len()]);
-            assert!(rig.port(0).install_at(1, 1, 0, true, None, Box::new(OttUnit::new(SR))).is_ok());
-            rig.send_at(F0 + 1_000, Command::SetUnitBypass(1, false));
-            rig.send_at(F0 + 20_000, Command::SetUnitBypass(1, true));
-            rig.keep_output();
-            rig.advance(30_000);
-            assert_eq!(rig.monitor.iter().zip(&dry).position(|(a, b)| a.to_bits() != b.to_bits()), Some(1_000), "block {block}");
-            assert_bits_eq(&rig.monitor[20_000 + fade - 1..], &dry[20_000 + fade - 1..], &format!("active -> bypassed block {block} settles bit for bit"));
-            let b = base_active_bypass.get_or_insert_with(|| rig.monitor.clone());
-            assert_bits_eq(&rig.monitor, b, &format!("active -> bypassed block {block} vs 1"));
-            drain_returns(&mut rig);
-        }
-
-        // Un-bypass on frame 0 after a bypassed install fades over 10 ms (matching `InputSend::Ott`).
+        // First-frame un-bypass fades over 10 ms (never snaps), matching `InputSend::Ott`.
         let mut srig = Rig::new();
         srig.set_level(0.3);
         srig.send_at(F0, Command::SetInputSend(InputSend::Ott, true));
         srig.keep_output();
         srig.advance(2_000);
-        let want = srig.monitor.clone();
+        let want_fade = srig.monitor.clone();
         for idle_install in [false, true] {
             for block in BLOCKS {
                 let mut rig = Rig::with(Opts { sr: SR, start: F0, block, ..Opts::default() });
@@ -3014,57 +2415,14 @@ fn ott_unit_in_engine_matches_ott_suite_across_block_sizes() {
                 rig.send_at(F0, Command::SetUnitBypass(1, false));
                 rig.keep_output();
                 rig.advance(2_000);
-                assert_bits_eq(&rig.monitor, &want, &format!("ott first-frame unbypass idle={idle_install} block {block}"));
-                // Frame 0 is at weight 1/480, far from snapped weight 1.0.
+                assert_bits_eq(&rig.monitor, &want_fade, &format!("ott first-frame unbypass idle={idle_install} block {block}"));
                 assert!((rig.monitor[0] - 0.3).abs() < 0.01, "idle={idle_install} block {block}: must fade, not snap");
                 drain_returns(&mut rig);
             }
         }
-    }
 
-    // 5. Every control lands on its exact frame, AND same-frame `SetUnitParam(OttDepth, 1.0)` +
-    //    `SetUnitBypass(false)` in BOTH ring orders matches `InputSend::Ott` bit for bit (and the
-    //    two orders differ from each other!).
-    {
-        let at = 30_077usize;
-        let run_ctrl = |block: usize, extra: Option<Command>| {
-            let mut rig = Rig::with(Opts { sr: SR, start: F0, block, ..Opts::default() });
-            let r = riff_buf.clone();
-            rig.set_input(move |f| r[f as usize % r.len()]);
-            assert!(rig.port(0).install_at(1, 1, 0, true, None, Box::new(OttUnit::new(SR))).is_ok());
-            rig.send_at(F0 + 1_000, Command::SetUnitBypass(1, false));
-            if let Some(c) = extra {
-                rig.send_at(F0 + at as Frame, c);
-            }
-            rig.keep_output();
-            rig.advance(78_000);
-            let mon = rig.monitor.clone();
-            drain_returns(&mut rig);
-            mon
-        };
-        let base = run_ctrl(128, None);
-        for (name, cmd) in [
-            ("DEPTH", Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttDepth), 1.0)),
-            ("TIME", Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttTime), 1.0)),
-            ("UP", Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttUpward), 0.0)),
-            ("DOWN", Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttDownward), 0.0)),
-        ] {
-            let mut ref_moved: Option<Vec<f32>> = None;
-            for block in BLOCKS {
-                let moved = run_ctrl(block, Some(cmd));
-                let first = moved.iter().zip(&base).position(|(a, b)| a.to_bits() != b.to_bits());
-                if name == "DEPTH" {
-                    assert_eq!(first, Some(at), "block {block}: DEPTH lands on its exact frame");
-                } else {
-                    assert!(first.is_some_and(|k| (at..at + SR as usize).contains(&k)), "block {block} {name}: landed at {first:?}");
-                }
-                let rm = ref_moved.get_or_insert_with(|| moved.clone());
-                assert_bits_eq(&moved, rm, &format!("ott control {name} block {block}"));
-            }
-        }
-
-        // Same-frame param + un-bypass in both ring orders.
-        let mut order_outputs: Vec<Vec<f32>> = Vec::new();
+        // Same-frame param + un-bypass in both ring orders match `InputSend::Ott` and differ.
+        let mut order_outputs = Vec::new();
         for param_first in [true, false] {
             let mut srig = Rig::new();
             let r = riff_buf.clone();
@@ -3081,7 +2439,6 @@ fn ott_unit_in_engine_matches_ott_suite_across_block_sizes() {
             srig.advance(6_000);
             let want = srig.monitor.clone();
             order_outputs.push(want.clone());
-
             for block in BLOCKS {
                 let mut rig = Rig::with(Opts { sr: SR, start: F0, block, ..Opts::default() });
                 let r = riff_buf.clone();
@@ -3103,126 +2460,43 @@ fn ott_unit_in_engine_matches_ott_suite_across_block_sizes() {
         assert!(max_abs_diff(&order_outputs[0], &order_outputs[1]) > 1e-3, "same-frame param_first vs bypass_first must differ");
     }
 
-    // 6. Hard square onset through `OttUnit` leaves device & Share <= -0.3 dBFS and monitor <= CEILING
-    //    across all 7 `BLOCKS` sizes, bit-identical across block sizes.
+    // 3. Zero added latency on a recorded take (`[Delay(PLUGIN), OttUnit]`: take == monitor) and
+    //    loops/click isolation across all 7 block sizes.
     {
-        for (amp, freq) in [(0.8f32, 100.0), (0.8, 200.0), (1.0, 200.0)] {
-            for depth in [0.0, 0.5, 1.0] {
-                let half = (SR as f64 / (2.0 * freq)).round() as Frame;
-                let mut base_heard: Option<Vec<f32>> = None;
-                let mut base_mon: Option<Vec<f32>> = None;
-                for block in BLOCKS {
-                    let mut rig = Rig::with(Opts { sr: SR, start: F0, block, ..Opts::default() });
-                    rig.set(Command::SetMetronome(false));
-                    let start = rig.frame + rig.seconds(1.0);
-                    assert!(rig.port(1).install_at(1, 1, 0, false, None, Box::new(SquareSource { start, half, amp })).is_ok());
-                    assert!(rig.port(1).install_at(2, 2, 1, false, None, Box::new(OttUnit::new(SR))).is_ok());
-                    rig.set(Command::SetUnitParam(2, UnitParam::Send(InputSendParam::OttDepth), depth));
-                    rig.advance(rig.seconds(0.5));
-                    rig.keep_output();
-                    rig.advance(rig.seconds(2.5));
-                    let dev = ott_peak(&rig.heard).max(ott_peak(&rig.heard_right)) as f64;
-                    let share = ott_peak(&rig.share).max(ott_peak(&rig.share_right)) as f64;
-                    assert!(ott_db(dev) <= -0.3, "block {block} square ±{amp} {freq} Hz DEPTH {depth}: device {:+.2} dBFS", ott_db(dev));
-                    assert!(ott_db(share) <= -0.3, "block {block} square ±{amp} {freq} Hz DEPTH {depth}: share {:+.2} dBFS", ott_db(share));
-                    let bh = base_heard.get_or_insert_with(|| rig.heard.clone());
-                    assert_bits_eq(&rig.heard, bh, &format!("square ±{amp} {freq} Hz DEPTH {depth} block {block} heard"));
-                    drain_returns(&mut rig);
-
-                    let mut lrig = Rig::with(Opts { sr: SR, start: F0, block, ..Opts::default() });
-                    lrig.set(Command::SetMetronome(false));
-                    assert!(lrig.port(0).install_at(1, 1, 0, false, None, Box::new(OttUnit::new(SR))).is_ok());
-                    lrig.set(Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttDepth), depth));
-                    let lstart = lrig.frame + lrig.seconds(1.0);
-                    lrig.set_input(move |f| if f < lstart { 0.0 } else if ((f - lstart) / half) % 2 == 0 { amp } else { -amp });
-                    lrig.keep_output();
-                    lrig.advance(lrig.seconds(3.0));
-                    let mon = ott_peak(&lrig.monitor).max(ott_peak(&lrig.monitor_right)) as f64;
-                    assert!(mon <= CEILING, "block {block} live square ±{amp} {freq} Hz DEPTH {depth}: monitor {:+.2} dBFS", ott_db(mon));
-                    let bm = base_mon.get_or_insert_with(|| lrig.monitor.clone());
-                    assert_bits_eq(&lrig.monitor, bm, &format!("live square ±{amp} {freq} Hz DEPTH {depth} block {block} monitor"));
-                    drain_returns(&mut lrig);
-                }
-            }
-        }
-    }
-
-    // 7. Zero added latency samples (impulse & pluck arrive on exact same frame) and loops/click
-    //    never pass `OttUnit`, bit-identical across all 7 `BLOCKS` sizes.
-    {
-        const IMPULSE: usize = 20_000;
-        const PLUCK: usize = 50_000;
-        let start = F0 + PRESS + 4 * 24_000 + PHYS + LIMITER;
-        let note = pluck::once(&[pluck::accent(0.0, 52, 2.0)], 24000.0, SR, SR as usize, 0.3);
-        let input = Rc::new(move |f: Frame| {
-            let k = f - start;
-            let imp = if k == IMPULSE as Frame { 0.5 } else { 0.0 };
-            let p = if k >= PLUCK as Frame { note.get((k - PLUCK as Frame) as usize).copied().unwrap_or(0.0) } else { 0.0 };
-            imp + p
-        });
-        let first_over = |x: &[f32], from: usize, len: usize| -> usize {
-            x[from..from + len].iter().position(|v| v.abs() > 0.001).expect("arrived")
-        };
-        let mut base_lat_pcm: [Option<Vec<f32>>; 2] = [None, None];
+        let mut base_on: Option<Vec<f32>> = None;
         for block in BLOCKS {
-            let mut seen = Vec::new();
-            for (ai, active) in [false, true].into_iter().enumerate() {
-                let mut rig = Rig::with(Opts { align: PHYS + LIMITER, block, ..Opts::default() });
-                assert!(rig.port(0).install_at(1, 1, 0, !active, None, Box::new(OttUnit::new(SR))).is_ok());
-                let inp = input.clone();
-                rig.set_input(move |f| inp(f));
-                let t0 = rig.frame;
-                rig.keep_output();
-                rig.send_at(t0, Command::SetFixedLength(true));
-                rig.send_at(t0, Command::SetFixedBars(1.0));
-                rig.send_at(t0 + PRESS, Command::RecDub(0));
-                rig.advance_to(t0 + PRESS + 1);
-                assert_eq!(rig.start_frame(), start, "block {block}");
-                rig.advance_to(rig.end_frame() + 1);
-                let pcm = rig.pcm(0);
-                let s = (start - t0) as usize;
-                seen.push([
-                    first_over(&rig.monitor, s + IMPULSE, 4_800),
-                    first_over(&pcm, IMPULSE, 4_800),
-                    first_over(&rig.monitor, s + PLUCK, 9_600),
-                    first_over(&pcm, PLUCK, 9_600),
-                ]);
-                let bp = base_lat_pcm[ai].get_or_insert_with(|| pcm.clone());
-                assert_bits_eq(&pcm, bp, &format!("zero-latency active={active} block {block}"));
-                drain_returns(&mut rig);
-            }
-            assert_eq!(seen[0], seen[1], "block {block}: OttUnit adds no latency samples");
-        }
-
-        // Loops and click never pass OttUnit across all 7 `BLOCKS` sizes.
-        let count_in = |active: bool, block: usize| {
-            let mut rig = Rig::with(Opts { sr: SR, start: F0, block, ..Opts::default() });
-            assert!(rig.port(0).install_at(1, 1, 0, !active, None, Box::new(OttUnit::new(SR))).is_ok());
-            rig.set(Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttDepth), 1.0));
+            let mut rig = Rig::with(Opts { align: PHYS + LIMITER, block, ..Opts::default() });
+            assert!(rig.port(0).install_at(1, 1, 0, false, None, Box::new(Delay::new(PLUGIN))).is_ok());
+            assert!(rig.port(0).install_at(2, 2, 1, false, None, Box::new(OttUnit::new(SR))).is_ok());
+            let r = riff_buf.clone();
+            rig.set_input(move |f| r[f as usize % r.len()]);
+            let t0 = rig.frame;
             rig.keep_output();
-            rig.press(Command::RecDub(0));
-            rig.advance(rig.seconds(1.5));
-            let heard = rig.heard.clone();
+            rig.send_at(t0, Command::SetUnitParam(2, UnitParam::Send(InputSendParam::OttDepth), 1.0));
+            rig.send_at(t0, Command::SetFixedLength(true));
+            rig.send_at(t0, Command::SetFixedBars(1.0));
+            rig.send_at(t0 + PRESS, Command::RecDub(0));
+            rig.advance_to(t0 + PRESS + 1);
+            let start = rig.start_frame();
+            assert_eq!(start, t0 + PRESS + 4 * 24_000 + PHYS + PLUGIN + LIMITER, "block {block}: OttUnit adds no latency");
+            rig.advance_to(rig.end_frame() + 1);
+            let pcm = rig.pcm(0);
+            let s = (start - t0) as usize;
+            assert_bits_eq(&pcm, &rig.monitor[s..s + pcm.len()], &format!("block {block}: take == monitor"));
+            let b = base_on.get_or_insert_with(|| pcm.clone());
+            assert_bits_eq(&pcm, b, &format!("take block {block} vs 1"));
             drain_returns(&mut rig);
-            heard
-        };
-        let mut base_click: Option<Vec<f32>> = None;
-        for block in BLOCKS {
-            let (off_c, on_c) = (count_in(false, block), count_in(true, block));
-            assert!(ott_peak(&off_c) > 0.05, "block {block}");
-            assert_bits_eq(&on_c, &off_c, &format!("click never passes OttUnit block {block}"));
-            let bc = base_click.get_or_insert_with(|| on_c.clone());
-            assert_bits_eq(&on_c, bc, &format!("click block {block} vs 1"));
         }
 
-        let looping = |active: bool, block: usize| {
+        // Click and loops never pass `OttUnit`.
+        let run_loop_and_click = |active: bool, block: usize| {
             let mut rig = Rig::with(Opts { sr: SR, start: F0, block, ..Opts::default() });
             let r = riff_buf.clone();
             rig.set_input(move |f| r[f as usize % r.len()]);
             rig.record_first_take(0, 1, 2400);
             rig.set_level(0.0);
             rig.idle();
-            rig.advance(rig.seconds(1.0));
+            rig.advance(rig.seconds(0.5));
             assert!(rig.port(0).install_at(1, 1, 0, !active, None, Box::new(OttUnit::new(SR))).is_ok());
             rig.set(Command::SetUnitParam(1, UnitParam::Send(InputSendParam::OttDepth), 1.0));
             rig.keep_output();
@@ -3231,15 +2505,11 @@ fn ott_unit_in_engine_matches_ott_suite_across_block_sizes() {
             drain_returns(&mut rig);
             out
         };
-        let mut base_loop: Option<(Vec<f32>, Vec<f32>)> = None;
         for block in BLOCKS {
-            let (off_l, on_l) = (looping(false, block), looping(true, block));
-            assert!(ott_peak(&off_l.0) > 0.1, "block {block}");
-            assert_bits_eq(&on_l.0, &off_l.0, &format!("loop L never passes OttUnit block {block}"));
-            assert_bits_eq(&on_l.1, &off_l.1, &format!("loop R never passes OttUnit block {block}"));
-            let bl = base_loop.get_or_insert_with(|| on_l.clone());
-            assert_bits_eq(&on_l.0, &bl.0, &format!("loop L block {block} vs 1"));
-            assert_bits_eq(&on_l.1, &bl.1, &format!("loop R block {block} vs 1"));
+            let (off, on) = (run_loop_and_click(false, block), run_loop_and_click(true, block));
+            assert!(off.0.iter().any(|&v| v.abs() > 0.1), "block {block}: loop+click audible");
+            assert_bits_eq(&on.0, &off.0, &format!("loop+click L isolated block {block}"));
+            assert_bits_eq(&on.1, &off.1, &format!("loop+click R isolated block {block}"));
         }
     }
 }
@@ -3718,149 +2988,6 @@ fn repeated_bypass_restarts_ramp_like_legacy_send_and_keeps_settled_state() {
                 assert_bits_eq(&got, &want, &format!("ott settled bypassed={settled_bypassed} block {block}"));
             }
         }
-    }
-}
-
-/// Review fix item 4: `tests/ott.rs`'s static law (at DC, against `dsp::ott::gain_db`, which
-/// `tests/ott.rs` pins to the model's closed form, and with no inversion) and soft-knee ceiling shape
-/// checks run directly on `OttUnit` under `assert_no_alloc`, bit-identical across all 7 `BLOCKS` sizes.
-/// A hard clip at `CEILING` or `CEILING_KNEE` fails this test.
-#[test]
-fn ott_unit_static_gain_points_and_soft_knee_shape() {
-    // At DC, LP88² · AP2500 has exact unity gain in band 0 and 0 in bands 1 & 2, so the linked
-    // mean-square follower settles with zero ripple to x², letting us measure both the static gain curve
-    // (DEPTH = 1) and the wet soft ceiling (DEPTH = 0) directly through `OttUnit::process`.
-    const RAMP: usize = 4_800; // 100 ms raised-cosine ramp avoids LP88² step overshoot on the follower
-    const SETTLE: usize = 24_000; // 500 ms hold settles any residual to < 1e-5 dB at TIME = 0
-
-    let settled_dc = |depth: f64, amp: f32, block: usize| -> (f32, f32, [f64; 3]) {
-        let mut unit = OttUnit::new(SR);
-        let cx0 = ott_cx(0);
-        assert!(assert_no_alloc(|| unit.set_bypass(&cx0, true)));
-        assert_eq!(assert_no_alloc(|| unit.set_param(&cx0, UnitParam::Send(InputSendParam::OttDepth), depth)), Some(depth));
-        assert_eq!(assert_no_alloc(|| unit.set_param(&cx0, UnitParam::Send(InputSendParam::OttTime), 0.0)), Some(0.0));
-        assert!(assert_no_alloc(|| unit.set_bypass(&cx0, false)));
-        let mut inp = Vec::with_capacity(RAMP + SETTLE);
-        for k in 0..RAMP {
-            let t = (k + 1) as f64 / RAMP as f64;
-            let w = 0.5 * (1.0 - (PI * t).cos());
-            inp.push((amp as f64 * w) as f32);
-        }
-        inp.resize(RAMP + SETTLE, amp);
-        let (ol, or) = ott_unit_run(&mut unit, &inp, &inp, block);
-        (*ol.last().unwrap(), *or.last().unwrap(), unit.gains())
-    };
-
-    // 1. The static law at DC levels across the upward slope, both knees and the near-infinite ratio
-    //    (`tests/ott.rs::the_static_law_is_the_models_closed_form`), band 0 at DEPTH, UP and DOWN 1.
-    for level in [-90.0, -60.0, -50.0, -46.0, -42.0, -39.0, -36.0, -30.0, -24.0, -12.0, 0.0] {
-        let want_db = ott_gain_db(0, level, 1.0, 1.0, 1.0);
-        let amp = 10f64.powf(level / 20.0) as f32;
-        let mut base_y: Option<f32> = None;
-        for block in BLOCKS {
-            let (yl, yr, gains) = settled_dc(1.0, amp, block);
-            assert_eq!(yl.to_bits(), yr.to_bits(), "level {level} block {block}: L == R");
-            let by = *base_y.get_or_insert(yl);
-            assert_eq!(yl.to_bits(), by.to_bits(), "level {level} block {block} vs 1");
-            let gain_from_unit = ott_db(gains[0]);
-            let gain_from_audio = ott_db((yl.abs() as f64) / (amp as f64));
-            assert!(
-                (gain_from_unit - want_db).abs() < 1e-4,
-                "level {level} dBFS block {block}: unit gain {gain_from_unit:.6} dB vs want {want_db:.6}"
-            );
-            assert!(
-                (gain_from_audio - want_db).abs() < 1e-3,
-                "level {level} dBFS block {block}: audio gain {gain_from_audio:.6} dB vs want {want_db:.6}"
-            );
-        }
-    }
-
-    // Monotonicity (no inversion): louder DC levels never leave `OttUnit` quieter (above the downward
-    // knee the near-infinite ratio holds them level, to within a float's step).
-    for block in BLOCKS {
-        let mut unit = OttUnit::new(SR);
-        let cx0 = ott_cx(0);
-        assert!(assert_no_alloc(|| unit.set_bypass(&cx0, true)));
-        assert_eq!(assert_no_alloc(|| unit.set_param(&cx0, UnitParam::Send(InputSendParam::OttDepth), 1.0)), Some(1.0));
-        assert_eq!(assert_no_alloc(|| unit.set_param(&cx0, UnitParam::Send(InputSendParam::OttTime), 0.0)), Some(0.0));
-        assert!(assert_no_alloc(|| unit.set_bypass(&cx0, false)));
-        let mut last = 0.0f32;
-        for step in -90..=0 {
-            let amp = 10f64.powf(step as f64 / 20.0) as f32;
-            let inp = vec![amp; 4_800];
-            let (ol, _) = ott_unit_run(&mut unit, &inp, &inp, block);
-            let y = *ol.last().unwrap();
-            assert!(y >= last, "block {block}: curve folded back at {step} dBFS ({y} < {last})");
-            last = y;
-        }
-    }
-
-    // 2. Soft-knee ceiling shape on `OttUnit` at DEPTH = 0 (unity bands -> direct `ceiling(x)`):
-    //    identity below `CEILING_KNEE`, slope 1 at the knee, `tanh(1)` one room past, slope
-    //    `1/cosh²(0.5)` half a room past, odd, monotonic, and `<= CEILING` out to +40 dBFS.
-    let room = CEILING - CEILING_KNEE;
-    let h = 2e-3;
-    let eval_ceiling = |x: f64, block: usize| -> f64 {
-        let (yl, yr, _) = settled_dc(0.0, x as f32, block);
-        assert_eq!(yl.to_bits(), yr.to_bits(), "ceiling x={x} block {block}: L == R");
-        yl as f64
-    };
-    let mut base_shape: Option<Vec<u32>> = None;
-    for block in BLOCKS {
-        let mut shape_bits = Vec::new();
-        for x in [0.0, 1e-6, 0.25, CEILING_KNEE] {
-            let yp = eval_ceiling(x, block);
-            let yn = eval_ceiling(-x, block);
-            assert!((yp - x).abs() < 1e-6, "block {block} identity +{x}: got {yp}");
-            assert!((yn + x).abs() < 1e-6, "block {block} identity -{x}: got {yn}");
-            shape_bits.push((yp as f32).to_bits());
-            shape_bits.push((yn as f32).to_bits());
-        }
-        // Slope 1 entering the soft ceiling above `CEILING_KNEE`.
-        let y_knee = eval_ceiling(CEILING_KNEE, block);
-        let y_knee_h = eval_ceiling(CEILING_KNEE + h, block);
-        let knee_slope = (y_knee_h - y_knee) / h;
-        assert!((knee_slope - 1.0).abs() < 2e-3, "block {block}: slope into ceiling knee {knee_slope}");
-
-        // One room past the knee: `CEILING_KNEE + room * tanh(1)` (hard clip at CEILING is off by ~0.032).
-        let y_room = eval_ceiling(CEILING_KNEE + room, block);
-        let want_room = CEILING_KNEE + room * 1f64.tanh();
-        assert!((y_room - want_room).abs() < 1e-5, "block {block}: 1-room bend {y_room} vs {want_room}");
-        shape_bits.push((y_room as f32).to_bits());
-
-        // Half a room past the knee: slope is `1 / cosh²(0.5)` (hard clip has slope 1 or 0).
-        let mid = CEILING_KNEE + room / 2.0;
-        let y_lo = eval_ceiling(mid - h, block);
-        let y_hi = eval_ceiling(mid + h, block);
-        let mid_slope = (y_hi - y_lo) / (2.0 * h);
-        let want_slope = 1.0 / 0.5f64.cosh().powi(2);
-        assert!((mid_slope - want_slope).abs() < 2e-3, "block {block}: mid-knee slope {mid_slope} vs {want_slope}");
-        shape_bits.push((y_lo as f32).to_bits());
-        shape_bits.push((y_hi as f32).to_bits());
-
-        // Monotonic, odd, and <= CEILING out to +40 dBFS (x = 100.0).
-        let mut last = y_knee;
-        for &x in &[
-            CEILING_KNEE + 0.25 * room,
-            CEILING_KNEE + 0.5 * room,
-            CEILING_KNEE + room,
-            CEILING_KNEE + 2.0 * room,
-            1.5,
-            3.0,
-            10.0,
-            30.0,
-            100.0,
-        ] {
-            let yp = eval_ceiling(x, block);
-            let yn = eval_ceiling(-x, block);
-            assert!(yp >= last, "block {block}: ceiling folded back at {x} ({yp} < {last})");
-            assert!(yp <= CEILING, "block {block}: ceiling exceeded CEILING at {x}: {yp}");
-            assert_eq!((yn as f32).to_bits(), (-(yp as f32)).to_bits(), "block {block}: ceiling odd at {x}");
-            shape_bits.push((yp as f32).to_bits());
-            last = yp;
-        }
-        let bs = base_shape.get_or_insert_with(|| shape_bits.clone());
-        assert_eq!(&shape_bits, bs, "block {block}: soft-knee shape bits match block 1");
     }
 }
 

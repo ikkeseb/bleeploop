@@ -57,6 +57,100 @@ use crate::grid::frames_per_bar;
 use crate::input_fx::{Echo, Reverb, Ring};
 use crate::instruments::{self, Bank};
 
+fn unit_ctl(cx: &UnitCx, sample_rate: u32) -> Ctl {
+    Ctl::at(cx.dsp_frame.max(0) as u64, sample_rate as f32)
+}
+
+fn mix_wet(out: &mut [f32], dry: &[f32], wet: &[f32]) {
+    for (o, (&d, &w)) in out.iter_mut().zip(dry.iter().zip(wet.iter())) {
+        *o = if w == 0.0 { d } else { d + w };
+    }
+}
+
+fn for_each_quantum<T>(
+    prepared: &mut Option<u64>,
+    target: &mut T,
+    cx: &UnitCx,
+    len: usize,
+    mut begin: impl FnMut(&mut T, u64),
+    mut render: impl FnMut(&mut T, u64, usize, std::ops::Range<usize>),
+) {
+    let q = QUANTUM as u64;
+    let start = cx.dsp_frame.max(0) as u64;
+    let mut done = 0;
+    while done < len {
+        let f = start + done as u64;
+        let quantum_start = f - f % q;
+        if *prepared != Some(quantum_start) {
+            begin(target, quantum_start);
+            *prepared = Some(quantum_start);
+        }
+        let at = (f - quantum_start) as usize;
+        let n = (QUANTUM - at).min(len - done);
+        render(target, f, at, done..done + n);
+        done += n;
+    }
+}
+
+fn apply_send_bypass<T>(
+    starting: &mut bool,
+    target: &mut T,
+    bypassed: bool,
+    snap_off: impl FnOnce(&mut T),
+    is_settled: impl FnOnce(&T, bool) -> bool,
+    set_on: impl FnOnce(&mut T, bool),
+) -> bool {
+    let on = !bypassed;
+    if std::mem::replace(starting, false) && bypassed {
+        snap_off(target);
+        return true;
+    }
+    if !is_settled(target, on) {
+        set_on(target, on);
+    }
+    true
+}
+
+fn process_stereo_send<T>(
+    prepared: &mut Option<u64>,
+    starting: &mut bool,
+    channels: &mut [T; 2],
+    wet_buf: &mut [f32; QUANTUM],
+    cx: &UnitCx,
+    input: [&[f32]; 2],
+    out: [&mut [f32]; 2],
+    mut begin: impl FnMut(&mut T, u64),
+    mut render: impl FnMut(&mut T, usize, &[f32], &mut [f32]) -> bool,
+) {
+    let len = out[0].len();
+    if len == 0 {
+        return;
+    }
+    *starting = false;
+    let [ol, or] = out;
+    for_each_quantum(
+        prepared,
+        channels,
+        cx,
+        len,
+        |chs, qs| {
+            for ch in chs.iter_mut() {
+                begin(ch, qs);
+            }
+        },
+        |chs, _f, at, span| {
+            let wet = &mut wet_buf[..span.len()];
+            for (ch, (x, y)) in chs.iter_mut().zip([(&input[0][span.clone()], &mut ol[span.clone()]), (&input[1][span.clone()], &mut or[span])]) {
+                if render(ch, at, x, wet) {
+                    mix_wet(y, x, wet);
+                } else {
+                    y.copy_from_slice(x);
+                }
+            }
+        },
+    );
+}
+
 /// Stereo ECHO insert unit (`UnitKind::Echo`): one [`Echo`] feedback delay line per channel.
 pub struct EchoUnit {
     sample_rate: u32,
@@ -88,10 +182,6 @@ impl EchoUnit {
         }
     }
 
-    fn ctl(&self, cx: &UnitCx) -> Ctl {
-        Ctl::at(cx.dsp_frame.max(0) as u64, self.sample_rate as f32)
-    }
-
     fn follow_tempo(&mut self, cx: &UnitCx) {
         if !(cx.bpm > 0.0 && cx.bpm.is_finite()) {
             return;
@@ -102,7 +192,7 @@ impl EchoUnit {
             return;
         }
         self.beat_period = Some(beat_period.to_bits());
-        let ctl = self.ctl(cx);
+        let ctl = unit_ctl(cx, self.sample_rate);
         for ch in &mut self.channels {
             ch.set_beat_period(beat_period, ctl);
         }
@@ -116,39 +206,17 @@ impl UnitProcessor for EchoUnit {
 
     fn process(&mut self, cx: &UnitCx, input: [&[f32]; 2], _events: &[SlotEvent], out: [&mut [f32]; 2]) {
         self.follow_tempo(cx);
-        let len = out[0].len();
-        if len == 0 {
-            return;
-        }
-        self.starting = false;
-        let [ol, or] = out;
-        let q = QUANTUM as u64;
-        let start = cx.dsp_frame.max(0) as u64;
-        let mut done = 0;
-        while done < len {
-            let f = start + done as u64;
-            let quantum_start = f - f % q;
-            if self.prepared != Some(quantum_start) {
-                for ch in &mut self.channels {
-                    ch.begin_quantum(quantum_start);
-                }
-                self.prepared = Some(quantum_start);
-            }
-            let at = (f - quantum_start) as usize;
-            let n = (QUANTUM - at).min(len - done);
-            let span = done..done + n;
-            let wet = &mut self.wet[..n];
-            for (ch, (x, y)) in self.channels.iter_mut().zip([(&input[0][span.clone()], &mut ol[span.clone()]), (&input[1][span.clone()], &mut or[span])]) {
-                if ch.process(at, x, wet) && ch.has_level() {
-                    for (o, (&dry, &w)) in y.iter_mut().zip(x.iter().zip(wet.iter())) {
-                        *o = if w == 0.0 { dry } else { dry + w };
-                    }
-                } else {
-                    y.copy_from_slice(x);
-                }
-            }
-            done += n;
-        }
+        process_stereo_send(
+            &mut self.prepared,
+            &mut self.starting,
+            &mut self.channels,
+            &mut self.wet,
+            cx,
+            input,
+            out,
+            Echo::begin_quantum,
+            |ch, at, x, wet| ch.process(at, x, wet) && ch.has_level(),
+        );
     }
 
     fn set_param(&mut self, cx: &UnitCx, param: UnitParam, value: f64) -> Option<f64> {
@@ -161,29 +229,22 @@ impl UnitProcessor for EchoUnit {
         // Do not call `follow_tempo` here: `process` follows tempo on this frame after all same-frame
         // commands have applied, matching `InputFx` (where a same-frame tempo change cancels an
         // `EchoTime` ramp and snaps to the new time in either command order).
-        let ctl = self.ctl(cx);
+        let ctl = unit_ctl(cx, self.sample_rate);
         let applied = self.channels[0].set_param(p, value, ctl);
         self.channels[1].set_param(p, value, ctl);
         Some(applied)
     }
 
     fn set_bypass(&mut self, cx: &UnitCx, bypassed: bool) -> bool {
-        let on = !bypassed;
-        let starting = std::mem::replace(&mut self.starting, false);
-        if starting && bypassed {
-            for ch in &mut self.channels {
-                ch.snap_on(false);
-            }
-            return true;
-        }
-        let ctl = self.ctl(cx);
-        if self.channels[0].is_settled(on, ctl) {
-            return true;
-        }
-        for ch in &mut self.channels {
-            ch.set_on(on, ctl);
-        }
-        true
+        let ctl = unit_ctl(cx, self.sample_rate);
+        apply_send_bypass(
+            &mut self.starting,
+            &mut self.channels,
+            bypassed,
+            |chs| chs.iter_mut().for_each(|ch| ch.snap_on(false)),
+            |chs, on| chs[0].is_settled(on, ctl),
+            |chs, on| chs.iter_mut().for_each(|ch| ch.set_on(on, ctl)),
+        )
     }
 
     fn stop(&mut self) {}
@@ -224,10 +285,6 @@ impl RingUnit {
     pub fn phase(&self) -> [f64; 2] {
         [self.channels[0].phase(), self.channels[1].phase()]
     }
-
-    fn ctl(&self, cx: &UnitCx) -> Ctl {
-        Ctl::at(cx.dsp_frame.max(0) as u64, self.sample_rate as f32)
-    }
 }
 
 impl UnitProcessor for RingUnit {
@@ -236,39 +293,17 @@ impl UnitProcessor for RingUnit {
     }
 
     fn process(&mut self, cx: &UnitCx, input: [&[f32]; 2], _events: &[SlotEvent], out: [&mut [f32]; 2]) {
-        let len = out[0].len();
-        if len == 0 {
-            return;
-        }
-        self.starting = false;
-        let [ol, or] = out;
-        let q = QUANTUM as u64;
-        let start = cx.dsp_frame.max(0) as u64;
-        let mut done = 0;
-        while done < len {
-            let f = start + done as u64;
-            let quantum_start = f - f % q;
-            if self.prepared != Some(quantum_start) {
-                for ch in &mut self.channels {
-                    ch.begin_quantum(quantum_start);
-                }
-                self.prepared = Some(quantum_start);
-            }
-            let at = (f - quantum_start) as usize;
-            let n = (QUANTUM - at).min(len - done);
-            let span = done..done + n;
-            let wet = &mut self.wet[..n];
-            for (ch, (x, y)) in self.channels.iter_mut().zip([(&input[0][span.clone()], &mut ol[span.clone()]), (&input[1][span.clone()], &mut or[span])]) {
-                if ch.process(at, x, wet) && ch.has_level() {
-                    for (o, (&dry, &w)) in y.iter_mut().zip(x.iter().zip(wet.iter())) {
-                        *o = if w == 0.0 { dry } else { dry + w };
-                    }
-                } else {
-                    y.copy_from_slice(x);
-                }
-            }
-            done += n;
-        }
+        process_stereo_send(
+            &mut self.prepared,
+            &mut self.starting,
+            &mut self.channels,
+            &mut self.wet,
+            cx,
+            input,
+            out,
+            Ring::begin_quantum,
+            |ch, at, x, wet| ch.process(at, x, wet) && ch.has_level(),
+        );
     }
 
     fn set_param(&mut self, cx: &UnitCx, param: UnitParam, value: f64) -> Option<f64> {
@@ -278,29 +313,22 @@ impl UnitProcessor for RingUnit {
         if !value.is_finite() {
             return None;
         }
-        let ctl = self.ctl(cx);
+        let ctl = unit_ctl(cx, self.sample_rate);
         let applied = self.channels[0].set_param(p, value, ctl);
         self.channels[1].set_param(p, value, ctl);
         Some(applied)
     }
 
     fn set_bypass(&mut self, cx: &UnitCx, bypassed: bool) -> bool {
-        let on = !bypassed;
-        let starting = std::mem::replace(&mut self.starting, false);
-        if starting && bypassed {
-            for ch in &mut self.channels {
-                ch.snap_on(false);
-            }
-            return true;
-        }
-        let ctl = self.ctl(cx);
-        if self.channels[0].is_settled(on, ctl) {
-            return true;
-        }
-        for ch in &mut self.channels {
-            ch.set_on(on, ctl);
-        }
-        true
+        let ctl = unit_ctl(cx, self.sample_rate);
+        apply_send_bypass(
+            &mut self.starting,
+            &mut self.channels,
+            bypassed,
+            |chs| chs.iter_mut().for_each(|ch| ch.snap_on(false)),
+            |chs, on| chs[0].is_settled(on, ctl),
+            |chs, on| chs.iter_mut().for_each(|ch| ch.set_on(on, ctl)),
+        )
     }
 
     fn stop(&mut self) {}
@@ -358,10 +386,6 @@ impl ReverbUnit {
             wet: [[0.0; QUANTUM]; 2],
         }
     }
-
-    fn ctl(&self, cx: &UnitCx) -> Ctl {
-        Ctl::at(cx.dsp_frame.max(0) as u64, self.sample_rate as f32)
-    }
 }
 
 impl UnitProcessor for ReverbUnit {
@@ -376,38 +400,29 @@ impl UnitProcessor for ReverbUnit {
         }
         self.starting = false;
         let [ol, or] = out;
-        let q = QUANTUM as u64;
-        let start = cx.dsp_frame.max(0) as u64;
-        let mut done = 0;
-        while done < len {
-            let f = start + done as u64;
-            let quantum_start = f - f % q;
-            if self.prepared != Some(quantum_start) {
-                self.reverb.begin_quantum(quantum_start);
-                self.prepared = Some(quantum_start);
-            }
-            let at = (f - quantum_start) as usize;
-            let n = (QUANTUM - at).min(len - done);
-            let span = done..done + n;
-            let mono = &mut self.mono[..n];
-            for ((m, &l), &r) in mono.iter_mut().zip(&input[0][span.clone()]).zip(&input[1][span.clone()]) {
-                *m = crate::fold(l, r);
-            }
-            let [wl, wr] = &mut self.wet;
-            let (wl, wr) = (&mut wl[..n], &mut wr[..n]);
-            if self.reverb.process_stereo(f, at, mono, wl, wr) && self.reverb.has_level() {
-                for (o, (&dry, &w)) in ol[span.clone()].iter_mut().zip(input[0][span.clone()].iter().zip(wl.iter())) {
-                    *o = if w == 0.0 { dry } else { dry + w };
+        for_each_quantum(
+            &mut self.prepared,
+            &mut self.reverb,
+            cx,
+            len,
+            |rev, qs| rev.begin_quantum(qs),
+            |rev, f, at, span| {
+                let n = span.len();
+                let mono = &mut self.mono[..n];
+                for ((m, &l), &r) in mono.iter_mut().zip(&input[0][span.clone()]).zip(&input[1][span.clone()]) {
+                    *m = crate::fold(l, r);
                 }
-                for (o, (&dry, &w)) in or[span.clone()].iter_mut().zip(input[1][span].iter().zip(wr.iter())) {
-                    *o = if w == 0.0 { dry } else { dry + w };
+                let [wl, wr] = &mut self.wet;
+                let (wl, wr) = (&mut wl[..n], &mut wr[..n]);
+                if rev.process_stereo(f, at, mono, wl, wr) && rev.has_level() {
+                    mix_wet(&mut ol[span.clone()], &input[0][span.clone()], wl);
+                    mix_wet(&mut or[span.clone()], &input[1][span], wr);
+                } else {
+                    ol[span.clone()].copy_from_slice(&input[0][span.clone()]);
+                    or[span.clone()].copy_from_slice(&input[1][span]);
                 }
-            } else {
-                ol[span.clone()].copy_from_slice(&input[0][span.clone()]);
-                or[span.clone()].copy_from_slice(&input[1][span]);
-            }
-            done += n;
-        }
+            },
+        );
     }
 
     fn set_param(&mut self, cx: &UnitCx, param: UnitParam, value: f64) -> Option<f64> {
@@ -417,23 +432,19 @@ impl UnitProcessor for ReverbUnit {
         if !value.is_finite() {
             return None;
         }
-        let ctl = self.ctl(cx);
-        Some(self.reverb.set_level(value, ctl))
+        Some(self.reverb.set_level(value, unit_ctl(cx, self.sample_rate)))
     }
 
     fn set_bypass(&mut self, cx: &UnitCx, bypassed: bool) -> bool {
-        let on = !bypassed;
-        let starting = std::mem::replace(&mut self.starting, false);
-        if starting && bypassed {
-            self.reverb.snap_on(false);
-            return true;
-        }
-        let ctl = self.ctl(cx);
-        if self.reverb.is_settled(on, ctl) {
-            return true;
-        }
-        self.reverb.set_on(on, ctl);
-        true
+        let ctl = unit_ctl(cx, self.sample_rate);
+        apply_send_bypass(
+            &mut self.starting,
+            &mut self.reverb,
+            bypassed,
+            |rev| rev.snap_on(false),
+            |rev, on| rev.is_settled(on, ctl),
+            |rev, on| rev.set_on(on, ctl),
+        )
     }
 
     fn stop(&mut self) {}
@@ -477,29 +488,9 @@ impl OttUnit {
         }
     }
 
-    /// The processed signal's share of the output, 0..1: 0 bypassed and settled, 1 active and settled.
-    pub fn weight(&self) -> f64 {
-        self.ott.weight()
-    }
-
     /// DEPTH, TIME, UP and DOWN as set (a glide's target).
     pub fn controls(&self) -> [f64; 4] {
         self.ott.controls()
-    }
-
-    /// The last frame's bands, low, mid and high, each per channel, before their gains.
-    pub fn bands(&self) -> [[f64; 2]; 3] {
-        self.ott.bands()
-    }
-
-    /// The last frame's linear gain per band (the controls and the makeup applied).
-    pub fn gains(&self) -> [f64; 3] {
-        self.ott.gains()
-    }
-
-    /// The last frame's linked follower per band, linear amplitude (the root of its mean square).
-    pub fn env(&self) -> [f64; 3] {
-        self.ott.env()
     }
 }
 
