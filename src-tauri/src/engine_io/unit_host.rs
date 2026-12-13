@@ -1227,6 +1227,7 @@ pub(crate) const GATE_DEADLINE: Duration = Duration::from_secs(15);
 /// Send the gate's commands whose id is seated, drop and count those whose id is gone, keep the rest;
 /// a full ring leaves the rest for the next call. Called where `settings`, `ends` and `state` are
 /// already held (lock order: ports → settings → ends → state; nothing is taken under `state`).
+///
 /// Returns true when an entry that may go found the ring full: the next free slot is its, so a caller
 /// about to push something else refuses that instead (`push_all`).
 pub(crate) fn flush_gate_locked(core: &Core, settings: &mut Settings, ends: &mut Ends, state: &mut HostState) -> bool {

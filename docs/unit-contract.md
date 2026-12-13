@@ -183,7 +183,7 @@ interface BandMeter { gain: number; gainMin: number; gainMax: number; level: num
   half is `Event::Chain { frame, slot, len, seats }` (id, kind, bypass, latency per seat), owed as `Seat`.
 - `out`: the unit's output peak per channel since the last frame. `bands`, the OTT's (low, mid, high):
   `gain` in dB at the frame's last sample, `gainMin`/`gainMax` its range since the last frame, `level` the
-  linked follower in dBFS (floor -120), `levelPeak` its largest: what the face draws. Today's feed has none of it; `Ott::gains()` and `bands()` (`dsp/ott.rs`) feed tests only.
+  linked follower in dBFS (floor -120), `levelPeak` its largest: what the face draws.
 - Transport: the unit folds its range per sample; at most every 4 ms the engine moves each seat's fold
   onto its ring, `EngineHandle::unit_meters` (invariant 2), calling `take_meter` only when the ring has
   room, so a full ring delays a range and never loses one.
