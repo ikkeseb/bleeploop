@@ -11,7 +11,8 @@
 //! never from its event ring. The legacy slot path keeps its code: [`super::SlotHost`] stays, an
 //! adapter over this table (`Spec::Legacy`), until activation deletes it.
 
-// Some public seam items are called by sibling E2 pieces (P3/P4/P6) in parallel worktrees.
+// Windows-only legacy slot methods are unused on Linux, and chain-only items are unused in Windows
+// release builds where `chain_*` commands are not registered in `lib.rs`.
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -529,12 +530,6 @@ impl Table {
     pub(crate) fn active_row_for_id(&self, id: UnitId) -> Option<&Row> {
         self.rows
             .iter()
-            .find(|r| r.id == id && !r.released && !r.superseded && !r.is_reload && !r.id_freed)
-    }
-
-    pub(crate) fn active_row_for_id_mut(&mut self, id: UnitId) -> Option<&mut Row> {
-        self.rows
-            .iter_mut()
             .find(|r| r.id == id && !r.released && !r.superseded && !r.is_reload && !r.id_freed)
     }
 
@@ -1137,7 +1132,7 @@ impl Table {
 /// kind toggle; a kind toggle goes unless the gate holds anything, or a plate of its kind is reseating
 /// (it switches every unit of the kind, so it waits until each is back: `docs/unit-contract.md` §2). So
 /// no command overtakes a kind toggle sent before it, and a kind toggle overtakes nothing. The gate
-/// survives a second rebuild and is flushed only by [`flush_gate`] (the feed's tick, and every send
+/// survives a second rebuild and is flushed only by [`flush_gate_locked`] (the feed's tick, and every send
 /// while it holds anything, so a held entry that may go takes a freed ring slot before the send). A row not submitted
 /// [`GATE_DEADLINE`] after a swap reads `failed`, and its commands drop; a later submit still seats it
 /// (its terms fence it).
@@ -1230,14 +1225,8 @@ impl HostState {
 pub(crate) const GATE_DEADLINE: Duration = Duration::from_secs(15);
 
 /// Send the gate's commands whose id is seated, drop and count those whose id is gone, keep the rest;
-/// a full ring leaves the rest for the next call. Called where `settings` and `ends` are already held.
-/// Lock order: ports → settings → ends → model; the model is taken inside, and nothing is taken under
-/// it.
-pub(crate) fn flush_gate(core: &Core, settings: &mut Settings, ends: &mut Ends) {
-    let mut state = core.state.lock().unwrap_or_else(|e| e.into_inner());
-    flush_gate_locked(core, settings, ends, &mut state);
-}
-
+/// a full ring leaves the rest for the next call. Called where `settings`, `ends` and `state` are
+/// already held (lock order: ports → settings → ends → state; nothing is taken under `state`).
 /// Returns true when an entry that may go found the ring full: the next free slot is its, so a caller
 /// about to push something else refuses that instead (`push_all`).
 pub(crate) fn flush_gate_locked(core: &Core, settings: &mut Settings, ends: &mut Ends, state: &mut HostState) -> bool {

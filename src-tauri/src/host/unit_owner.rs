@@ -221,7 +221,7 @@ impl Place for ChainPlace {
 
 /// How a unit's initial install settled, returned by `spawn_unit` / `load_unit`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // P4 / round 3 read all variants and fields
+#[allow(dead_code)] // Windows release builds do not register `chain_*` commands
 pub(crate) enum Answer {
     /// The install applied in the engine.
     Seated { name: String, tone: Option<ToneRestore> },
@@ -1147,7 +1147,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
 /// refuses a load before the plugin's code runs when no device is open, then when its binary or its id
 /// cannot be loaded ([`refused_before_code`]); its latch is the one [`hand_exit`] handed on this thread,
 /// if any. Not gated: [`load_unit_gated`].
-#[allow(dead_code)] // P4 calls this
+#[allow(dead_code)] // Windows release builds do not register `chain_*` commands
 pub(crate) fn load_unit(
     format: PluginFormat,
     path: String,
@@ -1395,7 +1395,7 @@ pub(crate) struct UnitOwner {
     exit: ExitLatch,
 }
 
-#[allow(dead_code)] // the chain commands (P4) call these; the tests call them now
+#[allow(dead_code)] // Windows release builds do not register `chain_*` commands
 impl UnitOwner {
     pub(crate) fn name(&self) -> &str {
         &self.name
