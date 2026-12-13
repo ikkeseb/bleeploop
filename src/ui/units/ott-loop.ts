@@ -1,3 +1,4 @@
+import { clamp, createDrawLoop, prepCanvas, rgba } from './unit-draw';
 import { HISTORY, LEVEL_FLOOR, unitMeters, type UnitMeterView } from './unit-meters';
 
 /**
@@ -7,6 +8,7 @@ import { HISTORY, LEVEL_FLOOR, unitMeters, type UnitMeterView } from './unit-met
  */
 
 interface Glass {
+  kind: 'glass';
   canvas: HTMLCanvasElement;
   values: HTMLElement[];
   unit: number;
@@ -14,14 +16,11 @@ interface Glass {
   laid: string;
 }
 interface Mini {
+  kind: 'mini';
   el: HTMLElement;
   unit: number;
   drawn: number;
 }
-
-const glasses = new Set<Glass>();
-const minis = new Set<Mini>();
-let rafId = 0;
 
 /**
  * The glass's and the miniature's span: ±36 dB around 0, symmetric, every trace and cell clamped there (a
@@ -40,7 +39,6 @@ const LIFT: readonly number[] = [255, 243, 224];
 const CUT: readonly number[] = [255, 176, 46];
 const NEUT: readonly number[] = [214, 219, 225];
 const UNLIT = '#121417';
-const rgba = (c: readonly number[], a: number): string => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 
 /** Band layout geometry inside the OTT glass of CSS width `W` (shared by `OttFace.tsx` and `drawGlass`). */
 export function ottGeometry(W: number) {
@@ -61,92 +59,43 @@ export function ottGeometry(W: number) {
   return { X0, X1, BW, LAD, MW, bx, band };
 }
 
+const loop = createDrawLoop<Glass | Mini>('unit-draw:ott', (items) => {
+  for (const item of items) {
+    const v = unitMeters.get(item.unit);
+    const version = v ? v.version : 0;
+    if (item.kind === 'glass') {
+      const laid = `${item.canvas.clientWidth}x${item.canvas.clientHeight}@${Math.round(item.canvas.getBoundingClientRect().width)}:${item.canvas.dataset.y0}:${item.canvas.dataset.px}`;
+      if ((version !== item.drawn || laid !== item.laid) && drawGlass(item, v)) {
+        item.drawn = version;
+        item.laid = laid;
+      }
+    } else if (version !== item.drawn) {
+      item.drawn = version;
+      for (let b = 0; b < 3; b++) item.el.style.setProperty(`--g${b}`, String(v?.bands ? span(v.gain[b]) : 0));
+    }
+  }
+});
+
 /** Draw an OTT face's glass for `unit` while it is mounted. */
 export function registerOttGlass(canvas: HTMLCanvasElement, values: HTMLElement[], unit: number): () => void {
-  const g: Glass = { canvas, values, unit, drawn: -1, laid: '' };
-  glasses.add(g);
-  start();
-  return () => {
-    glasses.delete(g);
-    stop();
-  };
+  return loop.add({ kind: 'glass', canvas, values, unit, drawn: -1, laid: '' });
 }
 
 /** Draw an OTT plate's miniature (three band bars, `--g0`..`--g2` in dB) for `unit` while it is mounted. */
 export function registerOttMini(el: HTMLElement, unit: number): () => void {
-  const m: Mini = { el, unit, drawn: -1 };
-  minis.add(m);
-  start();
-  return () => {
-    minis.delete(m);
-    stop();
-  };
+  return loop.add({ kind: 'mini', el, unit, drawn: -1 });
 }
 
-let suspended = false;
+export const suspendOttDraw = (on: boolean): void => loop.suspend(on);
 
-export function suspendOttDraw(on: boolean): void {
-  suspended = on;
-  if (on) {
-    if (rafId !== 0) cancelAnimationFrame(rafId);
-    rafId = 0;
-  } else if (glasses.size + minis.size > 0) start();
-}
-
-function start(): void {
-  if (rafId === 0 && !suspended) rafId = requestAnimationFrame(frame);
-}
-
-function stop(): void {
-  if (glasses.size === 0 && minis.size === 0 && rafId !== 0) {
-    cancelAnimationFrame(rafId);
-    rafId = 0;
-  }
-}
-
-function frame(): void {
-  rafId = 0;
-  if ((glasses.size === 0 && minis.size === 0) || suspended) return;
-  for (const g of glasses) {
-    const v = unitMeters.get(g.unit);
-    const version = v ? v.version : 0;
-    const laid = `${g.canvas.clientWidth}x${g.canvas.clientHeight}@${Math.round(g.canvas.getBoundingClientRect().width)}:${g.canvas.dataset.y0}:${g.canvas.dataset.px}`;
-    if ((version !== g.drawn || laid !== g.laid) && drawGlass(g, v)) {
-      g.drawn = version;
-      g.laid = laid;
-    }
-  }
-  for (const m of minis) {
-    const v = unitMeters.get(m.unit);
-    const version = v ? v.version : 0;
-    if (version === m.drawn) continue;
-    m.drawn = version;
-    for (let b = 0; b < 3; b++) m.el.style.setProperty(`--g${b}`, String(v?.bands ? span(v.gain[b]) : 0));
-  }
-  rafId = requestAnimationFrame(frame);
-}
-
-const clamp = (x: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, x));
 const span = (db: number): number => clamp(db, -OTT_SPAN, OTT_SPAN);
 
 function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
-  const cv = gl.canvas;
-  const W = cv.clientWidth;
-  const H = cv.clientHeight;
-  if (W === 0 || H === 0) return false;
-  const dpr = (window.devicePixelRatio || 1) * Math.max(1, cv.getBoundingClientRect().width / W);
-  const bw = Math.round(W * dpr);
-  const bh = Math.round(H * dpr);
-  if (cv.width !== bw || cv.height !== bh) {
-    cv.width = bw;
-    cv.height = bh;
-  }
-  const g = cv.getContext('2d');
-  if (!g) return false;
-  const Y0 = Number(cv.dataset.y0) || 88;
-  const PX = Number(cv.dataset.px) || 55.2 / OTT_SPAN;
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  g.clearRect(0, 0, W, H);
+  const ctx = prepCanvas(gl.canvas);
+  if (!ctx) return false;
+  const { g, W, H } = ctx;
+  const Y0 = Number(gl.canvas.dataset.y0) || 88;
+  const PX = Number(gl.canvas.dataset.px) || 55.2 / OTT_SPAN;
   const G = ottGeometry(W);
   const { X0, X1, LAD, MW, bx, band } = G;
   const Y = (db: number): number => Y0 - db * PX;

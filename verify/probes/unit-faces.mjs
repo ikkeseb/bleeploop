@@ -1514,9 +1514,7 @@ await probe(async ({ open }) => {
           const origRaf = window.requestAnimationFrame.bind(window);
           window.__drawSpy = { origRaf, echo: 0, ott: 0 };
           window.requestAnimationFrame = (cb) => {
-            // the ECHO loop's frame draws glasses; the OTT loop's draws glasses and miniatures
-            const src = String(cb);
-            const kind = src.includes('drawGlass') ? (src.includes('minis') ? 'ott' : 'echo') : null;
+            const kind = cb.name === 'unit-draw:ott' ? 'ott' : cb.name === 'unit-draw:echo' ? 'echo' : null;
             return origRaf((ts) => {
               if (kind && window.__drawSpy) window.__drawSpy[kind]++;
               cb(ts);
@@ -1810,7 +1808,7 @@ await probe(async ({ open }) => {
           const origCancel = window.cancelAnimationFrame.bind(window);
           window.__echoSpy = { origRaf, origCancel, lastId: 0, cancelled: [], ranAfter: 0, closed: false };
           window.requestAnimationFrame = (cb) => {
-            const isEcho = String(cb).includes('drawGlass') && !String(cb).includes('minis');
+            const isEcho = cb.name === 'unit-draw:echo';
             const id = origRaf((ts) => {
               if (isEcho && window.__echoSpy.closed) window.__echoSpy.ranAfter++;
               cb(ts);
@@ -2002,7 +2000,7 @@ await probe(async ({ open }) => {
           const origCancel = window.cancelAnimationFrame.bind(window);
           window.__ringSpy = { origRaf, origCancel, lastId: 0, cancelled: [], ran: 0, ranInStage: 0, ranAfter: 0, closed: false };
           window.requestAnimationFrame = (cb) => {
-            const isRing = String(cb).includes('drawRingGlass');
+            const isRing = cb.name === 'unit-draw:ring';
             const id = origRaf((ts) => {
               if (isRing && window.__ringSpy) {
                 window.__ringSpy.ran++;
@@ -2060,7 +2058,7 @@ await probe(async ({ open }) => {
           const origCancel = window.cancelAnimationFrame.bind(window);
           window.__roomSpy = { origRaf, origCancel, lastId: 0, cancelled: [], ranAfter: 0, closed: false };
           window.requestAnimationFrame = (cb) => {
-            const isRoom = String(cb).includes('drawRoom');
+            const isRoom = cb.name === 'unit-draw:reverb';
             const id = origRaf((ts) => {
               if (isRoom && window.__roomSpy.closed) window.__roomSpy.ranAfter++;
               cb(ts);
@@ -2098,7 +2096,7 @@ await probe(async ({ open }) => {
           const origRaf = window.requestAnimationFrame.bind(window);
           window.__roomSpy = { origRaf, ran: 0, ranInStage: 0 };
           window.requestAnimationFrame = (cb) => {
-            const isRoom = String(cb).includes('drawRoom');
+            const isRoom = cb.name === 'unit-draw:reverb';
             return origRaf((ts) => {
               if (isRoom && window.__roomSpy) {
                 window.__roomSpy.ran++;
@@ -2176,7 +2174,7 @@ await probe(async ({ open }) => {
           const origCancel = window.cancelAnimationFrame.bind(window);
           window.__ottSpy = { origRaf, origCancel, lastId: 0, cancelled: [], ranAfter: 0, closed: false };
           window.requestAnimationFrame = (cb) => {
-            const isOtt = String(cb).includes('minis');
+            const isOtt = cb.name === 'unit-draw:ott';
             const id = origRaf((ts) => {
               if (isOtt && window.__ottSpy.closed) window.__ottSpy.ranAfter++;
               cb(ts);
@@ -2222,7 +2220,7 @@ await probe(async ({ open }) => {
           const origCancel = window.cancelAnimationFrame.bind(window);
           window.__ottSpy = { origRaf, origCancel, lastId: 0, cancelled: [], ranAfter: 0, closed: false };
           window.requestAnimationFrame = (cb) => {
-            const isOtt = String(cb).includes('minis');
+            const isOtt = cb.name === 'unit-draw:ott';
             const id = origRaf((ts) => {
               if (isOtt && window.__ottSpy.closed) window.__ottSpy.ranAfter++;
               cb(ts);

@@ -10,8 +10,5 @@
     "verify/**/*.mjs",
     "scripts/**/*.mjs"
   ],
-  "ignoreExportsUsedInFile": true,
-  "ignoreUnresolved": [
-    "^/src/"
-  ]
+  "ignoreExportsUsedInFile": true
 }

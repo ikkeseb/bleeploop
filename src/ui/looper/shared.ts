@@ -4,7 +4,7 @@ import { framesPerBar } from '../state/quantize';
 
 /**
  * OWNS: the looper-UI helpers that the lanes (`Looper.tsx`, `Edit.tsx`), the waveform renderer
- * (`waveform.ts`), the command bar (`Transport.tsx`, `SessionTools.tsx`, `BarPopover.tsx`), the slot row
+ * (`waveform.ts`), the command bar (`Transport.tsx`, `SessionTools.tsx`), the slot row
  * (`RowPopover.tsx`, `SlotControls.tsx`) and the stage view (`src/ui/stage/StageView.tsx`) share. They live apart from the components so the renderer never imports a component that imports
  * the renderer.
  */

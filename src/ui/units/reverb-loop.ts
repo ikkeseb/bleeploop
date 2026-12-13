@@ -1,3 +1,4 @@
+import { createDrawLoop, fillOutSlices, prepCanvas, rgba } from './unit-draw';
 import { OUT_HISTORY, unitMeters, type UnitMeterView } from './unit-meters';
 
 /**
@@ -14,9 +15,6 @@ interface Glass {
   lit: boolean;
 }
 
-const glasses = new Set<Glass>();
-let rafId = 0;
-
 const LAG = 0.034;
 const MAX_COVER = 0.05;
 const FLOOR = -60;
@@ -27,7 +25,6 @@ const SPECK = 0.75;
 const TEAL_HI: readonly number[] = [214, 242, 250];
 const TEAL_BODY: readonly number[] = [116, 204, 224];
 const TEAL_DEEP: readonly number[] = [56, 152, 186];
-const rgba = (c: readonly number[], a: number): string => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
 
 /** Glass geometry in CSS pixels, full (314x168) or narrow (314x126). */
 export function reverbGeometry(W: number, H: number) {
@@ -47,32 +44,7 @@ export function reverbGeometry(W: number, H: number) {
 export const DB_LINES: readonly number[] = [0, -20, -40];
 export const levelShare = (db: number): number => Math.max(0, Math.min(1, (db - FLOOR) / -FLOOR));
 
-export function registerReverbGlass(canvas: HTMLCanvasElement, unit: number): () => void {
-  const g: Glass = { canvas, unit, drawn: -1, src: undefined, laid: '', lit: false };
-  glasses.add(g);
-  if (rafId === 0 && !suspended) rafId = requestAnimationFrame(frame);
-  return () => {
-    glasses.delete(g);
-    if (glasses.size === 0 && rafId !== 0) {
-      cancelAnimationFrame(rafId);
-      rafId = 0;
-    }
-  };
-}
-
-let suspended = false;
-
-export function suspendReverbDraw(on: boolean): void {
-  suspended = on;
-  if (on) {
-    if (rafId !== 0) cancelAnimationFrame(rafId);
-    rafId = 0;
-  } else if (glasses.size > 0 && rafId === 0) rafId = requestAnimationFrame(frame);
-}
-
-function frame(): void {
-  rafId = 0;
-  if (glasses.size === 0 || suspended) return;
+const loop = createDrawLoop<Glass>('unit-draw:reverb', (glasses) => {
   const now = performance.now() / 1000;
   for (const g of glasses) {
     const v = unitMeters.get(g.unit);
@@ -88,8 +60,13 @@ function frame(): void {
     g.src = v;
     g.laid = laid;
   }
-  rafId = requestAnimationFrame(frame);
+});
+
+export function registerReverbGlass(canvas: HTMLCanvasElement, unit: number): () => void {
+  return loop.add({ canvas, unit, drawn: -1, src: undefined, laid: '', lit: false });
 }
+
+export const suspendReverbDraw = (on: boolean): void => loop.suspend(on);
 
 const height = (a: number, half: number): number => levelShare(20 * Math.log10(Math.max(1e-6, a))) * half;
 
@@ -100,21 +77,9 @@ let hR = new Float32Array(0);
 let xs = new Float32Array(0);
 
 function drawRoom(gl: Glass, v: UnitMeterView | undefined, t: number): boolean | null {
-  const cv = gl.canvas;
-  const W = cv.clientWidth;
-  const H = cv.clientHeight;
-  if (W === 0 || H === 0) return null;
-  const dpr = (window.devicePixelRatio || 1) * Math.max(1, cv.getBoundingClientRect().width / W);
-  const bw = Math.round(W * dpr);
-  const bh = Math.round(H * dpr);
-  if (cv.width !== bw || cv.height !== bh) {
-    cv.width = bw;
-    cv.height = bh;
-  }
-  const g = cv.getContext('2d');
-  if (!g) return null;
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  g.clearRect(0, 0, W, H);
+  const ctx = prepCanvas(gl.canvas);
+  if (!ctx) return null;
+  const { g, W, H } = ctx;
   const G = reverbGeometry(W, H);
   const { X0, X1, YC, HALF } = G;
   const pxs = (X1 - X0) / SPAN;
@@ -132,28 +97,8 @@ function drawRoom(gl: Glass, v: UnitMeterView | undefined, t: number): boolean |
   }
   sliceL.fill(0, 0, n);
   sliceR.fill(0, 0, n);
-  const count = v ? Math.min(v.outCount, OUT_HISTORY) : 0;
+  const count = fillOutSlices(v, b0, b1, sliceS, MAX_COVER, sliceL, sliceR);
   const ahead = v !== undefined && count > 0 && v.outAt[(v.outCount - 1) % OUT_HISTORY] / 1000 > t;
-  if (v && count > 0) {
-    const tStart = b0 * sliceS;
-    for (let s = 0; s < count; s++) {
-      const i = (v.outCount - 1 - s) % OUT_HISTORY;
-      const a1 = v.outAt[i] / 1000;
-      if (a1 < tStart) break;
-      const before = s + 1 < count ? v.outAt[(v.outCount - 2 - s) % OUT_HISTORY] / 1000 : a1 - 1 / 60;
-      const a0 = Math.max(before, a1 - MAX_COVER);
-      const L = v.outL[i];
-      const R = v.outR[i];
-      if (L <= 0 && R <= 0) continue;
-      const first = Math.max(b0, Math.floor(a0 / sliceS));
-      const last = Math.min(b1, Math.floor(a1 / sliceS));
-      for (let b = first; b <= last; b++) {
-        const j = b - b0;
-        if (L > sliceL[j]) sliceL[j] = L;
-        if (R > sliceR[j]) sliceR[j] = R;
-      }
-    }
-  }
 
   let lit = false;
   for (let j = 0; j < n; j++) {

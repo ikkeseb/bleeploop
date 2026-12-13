@@ -1,3 +1,4 @@
+import { clamp, createDrawLoop, drawOutLadder, prepCanvas, rgba } from './unit-draw';
 import { OUT_HISTORY, unitMeters, type UnitMeterView } from './unit-meters';
 
 /**
@@ -24,9 +25,6 @@ interface Glass {
   resting: boolean;
 }
 
-const glasses = new Set<Glass>();
-let rafId = 0;
-
 const PEAK_HOLD_MS = 1000;
 const FLOOR = -54;
 const CYCLES_MIN = 1.5;
@@ -38,10 +36,6 @@ const A4_HZ = 440;
 const AMBER_HI: readonly number[] = [255, 243, 224];
 const AMBER: readonly number[] = [255, 176, 46];
 const AMBER_DEEP: readonly number[] = [217, 119, 24];
-const MET = { g: [79, 217, 143], y: [255, 176, 46], r: [255, 74, 90] } as const;
-const MET_OFF = { g: '#1b2620', y: '#2e2716', r: '#4a2026' } as const;
-const rgba = (c: readonly number[], a: number): string => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
-const clamp = (x: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, x));
 
 export function freqFrac(hz: number): number {
   const f = clamp(hz, RING_FREQ_MIN, RING_FREQ_MAX);
@@ -70,32 +64,7 @@ export function ringGeometry(W: number, H: number) {
   };
 }
 
-export function registerRingGlass(canvas: HTMLCanvasElement, unit: number, view: RingView): () => void {
-  const g: Glass = { canvas, unit, view, drawn: -1, src: undefined, laid: '', resting: false };
-  glasses.add(g);
-  if (rafId === 0 && !suspended) rafId = requestAnimationFrame(frame);
-  return () => {
-    glasses.delete(g);
-    if (glasses.size === 0 && rafId !== 0) {
-      cancelAnimationFrame(rafId);
-      rafId = 0;
-    }
-  };
-}
-
-let suspended = false;
-
-export function suspendRingDraw(on: boolean): void {
-  suspended = on;
-  if (on) {
-    if (rafId !== 0) cancelAnimationFrame(rafId);
-    rafId = 0;
-  } else if (glasses.size > 0 && rafId === 0) rafId = requestAnimationFrame(frame);
-}
-
-function frame(): void {
-  rafId = 0;
-  if (glasses.size === 0 || suspended) return;
+const loop = createDrawLoop<Glass>('unit-draw:ring', (glasses) => {
   const now = performance.now();
   for (const g of glasses) {
     const v = unitMeters.get(g.unit);
@@ -117,8 +86,13 @@ function frame(): void {
     g.src = v;
     g.laid = laid;
   }
-  rafId = requestAnimationFrame(frame);
+});
+
+export function registerRingGlass(canvas: HTMLCanvasElement, unit: number, view: RingView): () => void {
+  return loop.add({ canvas, unit, view, drawn: -1, src: undefined, laid: '', resting: false });
 }
+
+export const suspendRingDraw = (on: boolean): void => loop.suspend(on);
 
 const energyOf = (a: number): number => {
   if (a <= 0) return 0;
@@ -134,21 +108,9 @@ const edgeWindow = (p: number): number => {
 };
 
 function drawRingGlass(gl: Glass, v: UnitMeterView | undefined, nowMs: number): boolean | null {
-  const cv = gl.canvas;
-  const W = cv.clientWidth;
-  const H = cv.clientHeight;
-  if (W === 0 || H === 0) return null;
-  const dpr = (window.devicePixelRatio || 1) * Math.max(1, cv.getBoundingClientRect().width / W);
-  const bw = Math.round(W * dpr);
-  const bh = Math.round(H * dpr);
-  if (cv.width !== bw || cv.height !== bh) {
-    cv.width = bw;
-    cv.height = bh;
-  }
-  const g = cv.getContext('2d');
-  if (!g) return null;
-  g.setTransform(dpr, 0, 0, dpr, 0, 0);
-  g.clearRect(0, 0, W, H);
+  const ctx = prepCanvas(gl.canvas);
+  if (!ctx) return null;
+  const { g, W, H } = ctx;
 
   const narrow = H < 145;
   const G = ringGeometry(W, H);
@@ -284,32 +246,7 @@ function drawRingGlass(gl: Glass, v: UnitMeterView | undefined, nowMs: number): 
   // Stereo OUT ladders
   const top = YC - HALF;
   const bot = YC + HALF;
-  const nc = Math.max(1, Math.floor((bot - top) / 4));
-  const dbc = -FLOOR / nc;
-  let meterLit = false;
-  for (let ch = 0; ch < 2; ch++) {
-    const now = ch === 0 ? nowL : nowR;
-    const pk = ch === 0 ? pkL : pkR;
-    const c0 = now > 0 ? (20 * Math.log10(Math.max(1e-6, now)) - FLOOR) / dbc : -1;
-    const cp = pk > 0 ? Math.min(nc - 1, Math.floor((20 * Math.log10(Math.max(1e-6, pk)) - FLOOR) / dbc)) : -1;
-    const x = MX + 2 + ch * 12;
-    for (let k = 0; k < nc; k++) {
-      const y = bot - (k + 1) * 4 + 1;
-      const db = FLOOR + (k + 1) * dbc;
-      const zone = db >= -3 ? 'r' : db >= -12 ? 'y' : 'g';
-      const f = clamp(c0 - k, 0, 1);
-      g.fillStyle = MET_OFF[zone];
-      g.fillRect(x, y, 5, 3);
-      if (f > 0.03) {
-        g.fillStyle = rgba(MET[zone], 0.3 + 0.7 * f);
-        g.fillRect(x, y, 5, 3);
-        meterLit = true;
-      } else if (k === cp && pk > 0) {
-        g.fillStyle = rgba(MET[zone], 0.8);
-        g.fillRect(x, y, 5, 3);
-        meterLit = true;
-      }
-    }
-  }
-  return envL <= 0.015 && envR <= 0.015 && !meterLit;
+  const litL = drawOutLadder(g, MX + 2, top, bot, FLOOR, nowL, pkL, true);
+  const litR = drawOutLadder(g, MX + 14, top, bot, FLOOR, nowR, pkR, true);
+  return envL <= 0.015 && envR <= 0.015 && !litL && !litR;
 }
