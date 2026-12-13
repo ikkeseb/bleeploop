@@ -7,9 +7,9 @@
  * native build's rescan and gear, UPDATE while one is offered). Measure the ONE-ROW requirement instead
  * (the children's intrinsic widths, the bar's gaps and padding, each group spacer at its minimum)
  * against the bar's width, and take the first rung that fits (transport.css):
- * 1. one row, as drawn at 1920 (docs/redesign/main.html);
+ * 1. one row, as drawn at 1920;
  * 2. `.cmd--fold-brand`: one row with the logotype folded to its mark;
- * 3. `.cmd--stack`: two rows (docs/redesign/narrow.html): the time over the record modes, the transport
+ * 3. `.cmd--stack`: two rows: the time over the record modes, the transport
  *    over the master, the tools down the right edge, the brand folded;
  * 4. `.cmd--stack .cmd--tight`: the two rows with narrower gaps and, while UPDATE is offered, the tools in
  *    three columns under it instead of two beside it (UPDATE's word once pushed the two-column tools

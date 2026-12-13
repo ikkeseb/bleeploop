@@ -290,7 +290,7 @@
     padding: 3px 4px;
   }
 }
-/* The 960x600 minimum under the two-row bar (126 px, as docs/redesign/narrow.html draws it): the looper
+/* The 960x600 minimum under the two-row bar (126 px): the looper
    keys' eleven rows (the wave look's I the eleventh) take one more step in, their caps and gaps only */
 @media (max-height: 640px) {
   .help__panel--ref .help__keys .help__kbd {

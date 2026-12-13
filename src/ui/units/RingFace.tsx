@@ -6,7 +6,7 @@ import { RING_FREQ_MAX, RING_FREQ_MIN, freqFrac, registerRingGlass, ringGeometry
 import './ring-face.css';
 
 /**
- * The RING MOD carrier modulator pedal (`docs/redesign/pedal-row.html`) on the CNC stompbox frame
+ * The RING MOD carrier modulator pedal on the CNC stompbox frame
  * (`UnitFace.tsx`). Live glowing-amber sine carrier & log frequency ruler on top, machined `FREQ`
  * (hero, log 20–1500 Hz with nearest note) and `LEVEL` stompbox knobs below.
  */

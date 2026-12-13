@@ -536,8 +536,7 @@ function denseColor(rgb: WaveRGB, tone: number): number {
 const ri = (v: number): number => Math.round((v < 0 ? 0 : v > 0.97 ? 0.97 : v) * R_STEPS);
 
 /**
- * One dense bar, rounded as the reference's (`docs/redesign/main.js` `paintA`, a 1 CSS px radius on a 2 px
- * bar: round ends): its outline `hh` px either side of the centre line `mid` at `x`, laid in device px,
+ * One dense bar with round ends (a 1 CSS px radius on a 2 px bar): its outline `hh` px either side of the centre line `mid` at `x`, laid in device px,
  * then filled under a transform that scales the unit-tall gradient `style` (y −1..1) to `scale` px, so
  * the gradient fits the bar while its corners stay round.
  */

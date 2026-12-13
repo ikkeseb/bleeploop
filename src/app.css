@@ -7,8 +7,7 @@
 }
 
 :root {
-  /* ===== The panel: the redesign the owner accepted on 2026-11-20 (references in docs/redesign/ while
-     the build is open). One instrument read in three bands, each with one job: the command bar (time and
+  /* ===== The panel: the redesign the owner accepted on 2026-11-20. One instrument read in three bands, each with one job: the command bar (time and
      the whole machine), the slot row (what is played in), the five lanes (the loops).
      DEPTH only on what is pressed, turned or slid. A key is a low cap (--cap, its 1 px top light and
      falling face --cap-light), a side wall (--cap-wall) and a short contact shadow (--cap-contact),
@@ -370,9 +369,8 @@ optgroup {
   background: var(--faint);
 }
 
-/* ===== RECIPES: the panel's parts, one family (the header's DEPTH, KEYS and RECIPES; drawn after
-   docs/redesign/controls.html). A piece sets a part's size through its custom properties (--kh, --s,
-   --level, --a) and never re-draws its depth. ===== */
+/* ===== RECIPES: the panel's parts, one family (the header's DEPTH, KEYS and RECIPES). A piece sets a
+   part's size through its custom properties (--kh, --s, --level, --a) and never re-draws its depth. ===== */
 
 /* the key: a cap on a wall over a contact shadow; legends 600 caps */
 .k-key {

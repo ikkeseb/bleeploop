@@ -8,7 +8,7 @@ import { ECHO_FEEDBACK_MAX, ECHO_STEPS, barSeconds, stepOfIndex, stepSeconds, ty
 import './echo-face.css';
 
 /**
- * The ECHO stereo tempo delay pedal (`docs/redesign/pedal-echo.html`, `pedal-row.html`) on the CNC
+ * The ECHO stereo tempo delay pedal on the CNC
  * stompbox frame (`UnitFace.tsx`). Live ice-blue OLED tape display on top, machined `FEEDBACK` (hero)
  * and `LEVEL` stompbox knobs in the middle, and a milled 4-key illuminated hardware division bank
  * (`1/16`, `1/8`, `1/8.`, `1/4`) below them above the stomp zone.

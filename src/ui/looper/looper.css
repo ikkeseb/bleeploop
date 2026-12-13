@@ -1,4 +1,4 @@
-/* Looper UI: the five lanes (docs/redesign/main.html and narrow.html while the build is open). Five strips of
+/* Looper UI: the five lanes. Five strips of
    equal height, each read left to right as HEAD | GLASS | MIX, the columns aligned to the pixel down the
    five and the strips parted by a milled groove (--groove) on the panel. The glass strips meet into ONE
    recessed pane down the middle. Every key is a recipe from src/app.css (.k-key, .k-led, .k-win, .k-fader,

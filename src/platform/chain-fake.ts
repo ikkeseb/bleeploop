@@ -21,8 +21,8 @@
  *   an id that is not seated, a param of another kind or a SYNTH pick out of range is dropped and counted
  *   (`dropped`); a SYNTH pick (`InputEvent.pickSynth`) reaches the model as the router's `SetUnitParam`;
  * - the meters (§2): one per seated unit on every frame it makes; the faces' on the fake's own 60 Hz timer
- *   while an OTT, an ECHO, a REVERB or a RING MOD is seated and on: the OTT's bands from the accepted mockup's simulated guitar
- *   part (`docs/redesign/ott.js`, SIM-BEGIN to SIM-END) through the engine OTT's gain law (`ottGain`), following its four params;
+ *   while an OTT, an ECHO, a REVERB or a RING MOD is seated and on: the OTT's bands from the simulated guitar
+ *   part through the engine OTT's gain law (`ottGain`), following its four params;
  *   the ECHO's `out` per channel from a plucked note on every bar's downbeat through an echo of its own
  *   params at the tempo the scripted frames set; the REVERB's from the same downbeat note, short and dry, and
  *   a tail of about 2.5 s (a 60 dB fall) that LEVEL scales, its two channels' tails a touch apart; the RING MOD's `out` per channel from a plucked note on
@@ -184,7 +184,7 @@ const sameRef = (a: PluginRef, b: PluginRef): boolean => a.format === b.format &
 const canned = (ref: PluginRef): CannedPlugin | undefined => CANNED_PLUGINS.find((p) => sameRef(p.descriptor, ref));
 const baseName = (path: string): string => path.split(/[\\/]/).pop() ?? path;
 
-// ── The OTT face's signal: the mockup's simulated part (`docs/redesign/ott.js`, SIM-BEGIN to SIM-END) ──
+// ── The OTT face's simulated guitar signal ───────────────────────────────────────────────────────
 
 /** One band of the simulated guitar part and of its three-band upward/downward compressor. */
 interface SimBand {

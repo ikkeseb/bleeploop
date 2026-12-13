@@ -5,7 +5,7 @@ import { OTT_SPAN, ottGeometry, registerOttGlass } from './ott-loop';
 import './ott-face.css';
 
 /**
- * The OTT double-wide flagship pedal (`docs/redesign/pedal-row.html`) on the CNC stompbox frame
+ * The OTT double-wide flagship pedal on the CNC stompbox frame
  * (`UnitFace.tsx`). Live 3-band OLED glass on top (warm-white lift / amber cut, driven by `ott-loop.ts`),
  * four machined stompbox knobs across the deck (`DEPTH` hero, `TIME`, `▲UP`, `▼DOWN`), engraved divider,
  * bold wordmark and steel stomp footswitch below.

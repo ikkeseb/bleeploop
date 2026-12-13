@@ -14,7 +14,7 @@ import './looper.css';
 /**
  * The looper UI: five lanes of equal height stacked in the looper zone (composition binding:
  * `src/ui/AGENTS.md`), each read left to right as HEAD | GLASS | MIX, the columns aligned to the pixel down
- * the five (docs/redesign/main.html while the build is open):
+ * the five:
  * - the head: the lane number printed large over its state word (a lit legend in the state colour, no
  *   plate) and, on the selected lane, the live source (FROM A); the main key, the LIT KEY (its window lit
  *   in the state colour, the next action's glyph on its face, a round rec lamp beside the light while it

@@ -183,8 +183,7 @@ interface BandMeter { gain: number; gainMin: number; gainMax: number; level: num
   half is `Event::Chain { frame, slot, len, seats }` (id, kind, bypass, latency per seat), owed as `Seat`.
 - `out`: the unit's output peak per channel since the last frame. `bands`, the OTT's (low, mid, high):
   `gain` in dB at the frame's last sample, `gainMin`/`gainMax` its range since the last frame, `level` the
-  linked follower in dBFS (floor -120), `levelPeak` its largest: what the face draws (`docs/redesign/
-  ott.js`). Today's feed has none of it; `Ott::gains()` and `bands()` (`dsp/ott.rs`) feed tests only.
+  linked follower in dBFS (floor -120), `levelPeak` its largest: what the face draws. Today's feed has none of it; `Ott::gains()` and `bands()` (`dsp/ott.rs`) feed tests only.
 - Transport: the unit folds its range per sample; at most every 4 ms the engine moves each seat's fold
   onto its ring, `EngineHandle::unit_meters` (invariant 2), calling `take_meter` only when the ring has
   room, so a full ring delays a range and never loses one.
@@ -585,8 +584,8 @@ The UI is built against `src/platform/host.web.ts` first. The fake models the ch
   `chains` (and `Toggled`); `SetUnitParam` lands in `params` clamped as the engine clamps. A probe
   restores a cold rig (a bypassed plugin, two ECHOs at different settings), reads it from a reset frame.
 - **The faces' feed:** while an OTT, an ECHO, a REVERB or a RING MOD unit is seated and on, `unitMeters` on
-  the fake's own 60 Hz timer from a deterministic signal: the OTT's bands from the mockup's simulated part
-  (`docs/redesign/ott.js`, through the same curve), following its four params; the ECHO's `out` per
+  the fake's own 60 Hz timer from a deterministic signal: the OTT's bands from the simulated guitar part
+  through the engine OTT's gain curve, following its four params; the ECHO's `out` per
   channel from a plucked note on every bar's downbeat and its repeats through its own three params, at the
   tempo and meter the scripted `Transport` set (120 in 4/4 from a reset); the REVERB's `out` per channel
   from the same downbeat note, a short dry pluck, and a tail of a 2.5 s fall (60 dB) that its LEVEL scales,

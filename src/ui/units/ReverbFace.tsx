@@ -5,7 +5,7 @@ import { DB_LINES, SPAN, levelShare, registerReverbGlass, reverbGeometry } from 
 import './reverb-face.css';
 
 /**
- * The REVERB single-knob stereo hall pedal (`docs/redesign/pedal-row.html`) on the CNC stompbox frame
+ * The REVERB single-knob stereo hall pedal on the CNC stompbox frame
  * (`UnitFace.tsx`). Live slate-teal 6-second hall tail glass on top with `LEVEL` readout (fixing the
  * mockup's `DECAY` label), monumental single hero `LEVEL` knob, bold wordmark and steel stomp footswitch.
  */

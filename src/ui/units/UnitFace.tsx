@@ -6,7 +6,7 @@ import { faceLayer, plateOf, raiseFace, type FaceKind } from './face-store';
 import './unit-face.css';
 
 /**
- * A built-in unit's boutique stompbox face (`docs/redesign/pedal-echo.html`, `pedal-row.html`), the shared
+ * A built-in unit's boutique stompbox face, the shared
  * CNC aluminum enclosure for OTT, ECHO, REVERB and RING MOD. Free-standing: no backdrop, so the looper and
  * the row under and beside it play as ever, a press outside never closes it, a slot folded under it leaves
  * it open where it stands, and all four pedals can stand side by side on screen.

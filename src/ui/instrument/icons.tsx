@@ -1,6 +1,6 @@
 /**
- * The slot row's line icons, drawn on one 18-unit grid with one stroke (the mockups' set,
- * `docs/redesign/controls.js`): currentColor, so a glyph takes its control's legend tone.
+ * The slot row's line icons, drawn on one 18-unit grid with one stroke: currentColor, so a glyph takes
+ * its control's legend tone.
  */
 const PATHS = {
   drop: 'M5 7l4 4 4-4',

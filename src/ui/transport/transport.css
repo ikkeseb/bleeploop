@@ -1,5 +1,5 @@
-/* The command bar: the top band, TIME and the whole machine (the app.css header's three bands; drawn after
-   docs/redesign/main.html and narrow.html). ONE row of four groups parted by panel: the brand and THE ONE
+/* The command bar: the top band, TIME and the whole machine (the app.css header's three bands). ONE row
+   of four groups parted by panel: the brand and THE ONE
    DISPLAY with TAP · transport (■ ALL, FADE, ✕ ALL) · the record modes · master and the tools. Every
    part is a recipe of the app.css header (.k-key, .k-led, .k-bezel > .k-glass, .k-win, .k-meter,
    .k-knob) sized here; nothing here draws a depth of its own. Two rows when one cannot fit
@@ -606,7 +606,7 @@
   }
 }
 
-/* ---- two rows (app/cmd-fit.ts `.cmd--stack`, as docs/redesign/narrow.html): the time over the record
+/* ---- two rows (app/cmd-fit.ts `.cmd--stack`): the time over the record
    modes, the transport over the master, the tools down the right edge; the brand folds to its mark over
    the system lamp. Every part keeps its width, so the measurement reads the same widths in both. ---- */
 .cmd--stack {
