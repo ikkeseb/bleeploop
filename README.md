@@ -55,14 +55,14 @@ download once by hand to get ahead of the last version released for both platfor
    (and its driver, if you have more than one), the buffer size and the sample rate: 44.1 kHz, 48 kHz
    or the device's own; on WASAPI, Windows sets the rate. On Linux, pick your interface's capture and
    playback ports; JACK sets the rate.
-2. Load your amp-sim into a slot, pick the slot's input and press GO LIVE. For an instrument with its
-   own sound, set the other slot to Off, pick its input and GO LIVE: it plays dry.
-3. Select a track with 1–5 and press Space to record. The first take gets a one-bar count-in, shown
-   4-3-2-1 in 4/4; come in on the downbeat after it. The time signature beside BPM (4/4, 3/4, 6/8,
-   12/8, 5/4) is picked before the first take; 6/8 and 12/8 count the dotted quarter.
-4. Space again closes the take. After that, Space overdubs the selected track and Enter plays or stops
-   it.
-5. Help (the ? in the command bar) lists the rest.
+2. Load your amp-sim in a slot. For a direct input, choose Off on Windows or leave the slot's
+   chain empty on Linux. Pick the input your instrument is plugged into.
+3. **Press LIVE only if its light is off.** On Windows, loading an effect can turn it on for you.
+   Play a few notes and check the slot's meter. LIVE starts off when you reopen the app.
+4. Select a track with 1–5 and press Space to record. Count along with the first bar (4-3-2-1 in
+   4/4) and come in on the next downbeat.
+5. Press Space again to close the loop. Space now adds a layer on that track. Enter stops or
+   starts it. Open **? → Manual** for the other controls.
 
 ## On Linux
 
@@ -76,24 +76,16 @@ or VST3 plugins in series, each plugin with its own editor window.
 Not on Linux: VST2 plugins, ASIO, Share output and MIDI input, so no footswitch or MIDI keyboard. The
 computer keyboard runs the looper and plays the synths.
 
-## What is in it
+## Playing in v0.10.0
 
-- Five loop tracks with overdub and one-level undo, per-track reverse, mute, volume and pan, a count-in
-  and fixed-length records. The click is locked to the loop grid, so it and the loops cannot drift apart.
-- Two plugin slots (CLAP, VST3, and 64-bit VST2 on Windows) with their own editor windows. Each slot
-  comes back at launch with the plugin and the settings you left it at.
-- Effects per track (filter, pitch shift, stutter, delay, a shared reverb) and on the live input (echo,
-  reverb, ring modulator, a three-band OTT compressor).
-- Six built-in synths, one of them a drum kit, for the other layers from a MIDI keyboard or the
-  computer keyboard.
-- Record, play, undo, mute, tap tempo, the click, FADE and the looper's other actions can be learned
-  onto a MIDI footswitch, key or CC (Windows). A full-window stage view keeps
-  the selected track, the bar, the beat and the count-in readable from where you stand.
-- Your loops come back when you reopen. Cleared them by mistake? UNDO (where ✕ ALL sits) brings them back
-  until your next take, an import or closing the app. Export a jam to keep it: one zip holds a WAV stem per track,
-  a mix and the plugin settings.
+- Build up to five loops. Each track has its own volume, pan, mute, reverse and effects.
+  Track UNDO removes the last overdub or restores a trimmed take. Press it again to redo.
+- Play through either of two plugin slots or use one of six built-in synths, including a
+  16-voice GM drum kit. Press B for a full-window view of the loops, beat and count-in.
+- Finished takes and overdubs come back when you reopen the app. **Export before clearing tracks.**
+  The zip keeps the loops and their mix. Clearing a track in v0.10.0 has no undo.
 
-### A slot's chain
+### Plugin chains on Linux
 
 ![OTT and ECHO with faces of their own: in slot A's chain after the amp-sim, OTT's face shows its three bands moving as DEPTH turns, then ECHO's face opens over it, steps TIME to 1/4 and lifts FEEDBACK](docs/media/bleeploop-faces.webp)
 
@@ -102,20 +94,16 @@ after the plugin open these faces. On Windows a slot holds one plugin, and the t
 input, without the faces.*
 
 <details>
-<summary><b>Everything it does</b></summary>
+<summary><b>More controls in v0.10.0</b></summary>
 
-- 5-track looper with overdub and one-level undo, per-track reverse, mute, volume and pan, a one-bar
-  record count-in and fixed-length record. The metronome is phase-locked to the loop grid, so the
-  click and the loops cannot drift apart.
+- Choose the time signature beside BPM before the first take (4/4, 3/4, 6/8, 12/8 or 5/4).
+  The click follows the loop grid and counts dotted quarters in 6/8 and 12/8.
+- FIXED stops a take automatically after the number of bars you set.
 - AUTO REC arms the first track and starts its take when you start playing, instead of the count-in.
   Later tracks start on the loop grid either way; a take recorded with the loops stopped gets the
   count-in too and starts every track from the top.
 - RETAKE keeps recording round the loop until you stop and keeps the last complete pass (the first
   track needs FIXED).
-- The take chain: with FIXED on, an empty track's PLAY key reads CHAIN. Mark the empty tracks you want and
-  press REC once: each records FIXED's bars in turn, from the loop boundary with no count-in, while the
-  ones before it play on, and the loops keep playing after the last. The next one reads NEXT; a press on
-  the recording track ends the chain there.
 - END STOP makes STOP wait for the loop end; a second STOP press stops at once. FADE ends a song
   with a fade: every playing track fades out over 1, 2, 4 or 8 bars and stops on the bar line; the
   tracks keep their volumes, so PLAY ALL brings them back.
@@ -126,43 +114,38 @@ input, without the faces.*
   length. Keep playing past the loop, or set FIXED longer than it, and the take grows the loop in whole
   loops instead (multiply), and the other tracks repeat across it. TRIM keeps a track's first bars and
   repeats them across the loop; undo brings the whole take back.
-- Local recovery saves finished takes and overdubs. A crash before the save finishes can lose the
-  last change. Finish recording before closing the app to keep the take in progress.
+- Finish recording before closing the app. A crash before autosave finishes can lose the last change.
 - Per-track FX: filter, pitch shift, tempo-synced stutter, feedback delay and a shared reverb send.
   Each one bypasses without a click.
 - IN FX: a tempo-synced echo, a reverb, a ring modulator and a three-band OTT compressor on the live
   input, heard and recorded, while the dry signal and a take's timing stay untouched.
-- Stage view (B, or a learned pedal): a full-window visualizer of the loops in five looks,
-  switched with V. Scope, the first, draws what the engine plays: the whole output with the guitar
-  over it and each track after its FX. Orbit wraps each track's loop into a ring around the live
-  input; Strata scrolls five ribbons past a now line; Ember draws the loops as five rings of light,
-  with the guitar streaming into the one it writes; Horizon rolls the loops toward you as five lanes
-  of road, with the input as the sun over it. The selected track, the bar, the beat and the count-in
-  stay readable from where you stand with the guitar.
+- In stage view, press V to switch between Scope, Orbit, Strata, Ember and Horizon. Scope shows
+  the output with the guitar over it and each track after its effects.
 - Tuner (N, or a learned pedal): a full-window chromatic tuner (A4 = 440 Hz) that mutes the guitar
   while the loops and the click play on; starting a take closes it.
-- Six built-in synths, one of them a 16-voice GM drum kit.
-- Two native CLAP/VST3 plugin slots (VST2 too on Windows) with floating plugin editors; each slot
-  reloads its last plugin at launch with the settings you left it at, never armed, and an exported
-  session carries each slot's settings.
+- Each plugin opens in its own window and reloads with its settings at launch.
 - Plugins are found in the standard CLAP, VST3 and VST2 folders and in any folder you add in Audio
   Settings. VST2 means 64-bit: a 32-bit one is recognised and listed there as not supported, not hosted.
-- Guitar or line input monitored through your plugin inside the engine's callback. Takes are placed
-  from the driver's reported latency.
 - Share output mirrors the master, without the click, to a second output device while ASIO runs, for
   OBS, a browser or a voice chat (on WASAPI, capture the app's own output: it carries the click).
 - On Windows, MIDI controllers are read natively by the app, and a MIDI footswitch, key or CC can be
   learned onto a looper action in Audio Settings: a track action on the selected track or a fixed
   one, tap tempo, the click, END STOP, FIXED, RETAKE, AUTO REC, FADE and the input effects, and HOLD to
-  record while the pedal is down. Without one, the computer keyboard plays notes and
-  runs the transport (1-5 or the arrow keys to select a track, Space to record, Enter to play and
-  stop, Backspace to undo; Help lists every key).
-- Session export and import as one `.zip`: a WAV stem per track, a wet stereo master render and a
-  `<name>-session.json`.
+  record while the pedal is down. Help → Reference lists the keyboard shortcuts.
+- Export saves a WAV per track, plugin settings, `<name>-session.json` and a stereo mix of the
+  loops. The mix includes stopped tracks unless muted. It leaves out anything you played live
+  without recording it into a loop. Import the zip with all tracks empty.
 - Help → Manual → About this build names the version and commit, copies a diagnostics block for a bug
   report and opens the log folder.
 
 </details>
+
+## Coming after v0.10.0
+
+- After ✕ ALL or clearing the last track, ↶ UNDO can restore the last autosave. Recent mix
+  changes may be missing. Use it before starting a take, importing a session or closing the app.
+- CHAIN records several empty tracks in turn with one press of REC. Turn FIXED on and RETAKE off,
+  mark the tracks and start recording on the one you want first.
 
 ## Where it stands
 
