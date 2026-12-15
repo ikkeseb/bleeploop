@@ -16,8 +16,9 @@ v0.10.0 (2026-12-05, Windows and Linux) went out on the owner's word without `re
 nothing of it has run on the Windows PC, and its guitar input over ASIO is untried until a play or a smoke run says
 otherwise (the release notes say so).
 
-**v0.11.0:** Linux can ship after the shared CI and AppImage gates. Windows still needs
-`release:smoke` on its release commit. The v0.10.0 exception does not carry over.
+**v0.11.0:** Linux shipped on 2026-12-15 as `linux-v0.11.0`. To update from v0.10.0 while
+Windows is still on that version, download the AppImage once from GitHub Releases. Windows
+still needs `release:smoke` on its release commit. The v0.10.0 exception does not carry over.
 
 **What the EVO 4 changes for playing:** the guitar's front instrument jack is channel 1, and a slot's
 Auto input reads In 2 on a device with two or more inputs (`input_channel` in
