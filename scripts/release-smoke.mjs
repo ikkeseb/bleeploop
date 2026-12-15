@@ -30,7 +30,7 @@
 //                more than half the bar's columns tall: the loop through the cable feeding back, always
 //                a failure). A flat input take fails the run when this
 //                release must prove the input path again (D26, scripts/release-input-rule.mjs), judged
-//                against the last release: the nearest `v*` tag that is not this version's own
+//                against the last Windows release: the nearest `v*` tag that is not this version's own
 //                (package.json), so a rerun on a commit that carries this version's tag, or after
 //                that tag was moved, is not compared with itself (a second tag for the same release
 //                under another name is not recognised); before the version bump that is the release
@@ -59,7 +59,7 @@
 // Once `build` proved the commit (the checkout's HEAD), the run records its verdict there as a GitHub
 // commit status, context `release-smoke`, on origin's repo through `gh api` (gh needs write access to
 // commit statuses): `success` on a full PASS, `failure` otherwise, so a later failed run cancels an
-// earlier pass. A tag's `release` job publishes nothing without a pass (scripts/release-smoke-rule.mjs).
+// earlier pass. A Windows tag's `release` job publishes nothing without a pass (scripts/release-smoke-rule.mjs).
 // The commit must be pushed for that; a PASS that could not be recorded says why and exits 3.
 // `--no-record` skips it (a run that is no release's gate).
 //
@@ -768,7 +768,7 @@ console.log(`\n=== release-smoke: ${ok ? 'PASS' : 'FAIL'}: ${results.filter((r) 
 if (head && results.some((r) => r.name === 'build' && r.ok) && !flags.has('no-record')) {
   const why = record(ok);
   if (why && ok) {
-    console.log(`NOT RECORDED: ${why}. A tag on this commit publishes nothing until a run records its pass.`);
+    console.log(`NOT RECORDED: ${why}. A Windows tag on this commit publishes nothing until a run records its pass.`);
     process.exit(3);
   }
   if (why) console.log(`failure not recorded: ${why}`);

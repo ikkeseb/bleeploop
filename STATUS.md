@@ -16,6 +16,9 @@ v0.10.0 (2026-12-05, Windows and Linux) went out on the owner's word without `re
 nothing of it has run on the Windows PC, and its guitar input over ASIO is untried until a play or a smoke run says
 otherwise (the release notes say so).
 
+**v0.11.0:** Linux can ship after the shared CI and AppImage gates. Windows still needs
+`release:smoke` on its release commit. The v0.10.0 exception does not carry over.
+
 **What the EVO 4 changes for playing:** the guitar's front instrument jack is channel 1, and a slot's
 Auto input reads In 2 on a device with two or more inputs (`input_channel` in
 `src-tauri/src/engine_io/transition.rs`), so the guitar's slot needs In 1 picked (a fresh install
@@ -42,7 +45,7 @@ said yet: the next jam's notes). None of § Next jam's checks was answered. (kep
 
 ## Next jam
 
-Install the latest release, v0.10.0 (published 2026-12-05 and CI-built, it holds every check below;
+Install the latest Windows release, v0.10.0 (published 2026-12-05 and CI-built, it holds every check below;
 an installed v0.8.x or v0.9.0 offers it through the UPDATE pill; untried on Windows hardware, so go back to v0.9.0
 if the guitar does not come in), not `pnpm dev:asio`. In Audio Settings pick
 the Audient ASIO driver (a saved Focusrite pick toasts as not installed) at buffer 128 and check the

@@ -1,5 +1,5 @@
 // scripts/release-smoke-verdict.mjs — did `pnpm release:smoke` pass on this exact commit? build-exe.yml's
-// `smoke-verdict` job asks before a tag's `release` may publish (the rule: scripts/release-smoke-rule.mjs).
+// `smoke-verdict` job asks before a Windows tag's `release` may publish (the rule: scripts/release-smoke-rule.mjs).
 //
 //   GH_TOKEN=… GH_REPO=owner/repo node scripts/release-smoke-verdict.mjs <sha>
 //

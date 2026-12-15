@@ -87,7 +87,8 @@ Harness auto-load of nested files is not reliable: open the briefing yourself.
 - **Releases and repo housekeeping are the agents' job, end to end:** version, tag and publish
   (procedure: the `.github/workflows/build-exe.yml` header), stale drafts, branches and worktrees, doc
   markers. Do them; never hand them to the owner. The owner and a few testers play the published
-  release, so a release waits for green gates and a green `release:smoke`, not for the owner's ear.
+  release, so each platform waits for its green gates. Only Windows also requires
+  `release:smoke` (see the workflow header for exceptions).
 - **Tracked files are impersonal:** roles ("the owner"), never a person's name,
   verbatim speech or an email address. Two exceptions name a GitHub handle: `README.md` § Thanks
   credits a contributor, and `LICENSE` and `src-tauri/Cargo.toml` `authors` name the owner as

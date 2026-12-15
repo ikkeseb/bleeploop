@@ -1,13 +1,13 @@
-// verify/guards/release-smoke-gate.mjs — guard for the release's Windows-smoke gate: a tag publishes
-// only when `pnpm release:smoke` passed on that very commit (scripts/release-smoke-rule.mjs).
+// verify/guards/release-smoke-gate.mjs — a Windows tag requires this commit's smoke verdict
+// (scripts/release-smoke-rule.mjs). A Linux tag publishes independently.
 //
 // Imports the REAL rule and reads the REAL .github/workflows/build-exe.yml. Covers: the rule passes only
 // when the newest `release-smoke` status is a success, whatever order the list comes in; a later
 // failure or pending status cancels an earlier pass; other contexts, no status, an unreadable list or
 // time fail closed, as does any status in the context whose time cannot be read; ties on time go to the
 // higher id; a success passes only as the smoke's `PASS …` or an `owner waiver: …` with its reason; the
-// paginated API answer flattens only when every page is a list. The workflow: `release` needs
-// `smoke-verdict` and requires its success outside every `||`; `smoke-verdict` runs on a tag push,
+// paginated API answer flattens only when every page is a list. The workflow: each tag requires
+// its own build and the shared gates; `smoke-verdict` runs on a Windows tag push,
 // runs after `exe`, reads the statuses for this commit through the verdict script on an unconditional
 // step with its token and repo, may read statuses and cannot be skipped past with continue-on-error.
 // Cannot see: GitHub's answer (the API call and the runner's token) or the smoke's own post
@@ -110,37 +110,40 @@ function jobsOf(text) {
 /** The `if:` expression of a job block (a `>-` folded block or one line), whitespace collapsed. */
 function ifOf(block) {
   const m = block.match(/^ {4}if:\s*>-?\n((?: {6}.*\n)+)/m) ?? block.match(/^ {4}if:\s*(.+)\n/m);
-  return m ? m[1].replace(/\s+/g, ' ').trim() : null;
-}
-/** Whether `term` appears in `expr` outside every parenthesis, so no `||` inside a group can bypass it. */
-function topLevel(expr, term) {
-  const inner = expr.replace(/^\$\{\{\s*|\s*\}\}$/g, '');
-  let depth = 0;
-  let found = false;
-  for (let i = 0; i < inner.length; i++) {
-    if (inner[i] === '(') depth++;
-    else if (inner[i] === ')') depth--;
-    else if (depth === 0 && inner.startsWith('||', i)) return false;
-    else if (depth === 0 && inner.startsWith(term, i)) found = true;
-  }
-  return found;
+  return m?.[1].trim().replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace(/\s+/g, ' ').replace(/\( /g, '(').replace(/ \)/g, ')');
 }
 
 const jobs = jobsOf(yaml);
 const release = jobs.release ?? '';
 const smoke = jobs['smoke-verdict'] ?? '';
 check('build-exe.yml has a release job', () => assert.ok(release, `no release job in ${WORKFLOW}`));
-check('release needs smoke-verdict', () => {
+const shared = ['ci', 'rust-test', 'browser-lifecycle'];
+const push = "github.event_name == 'push'";
+const windows = "startsWith(github.ref_name, 'v')";
+const linux = "startsWith(github.ref_name, 'linux-v')";
+check('both release tags trigger builds', () => assert.match(yaml, /^    tags: \['v\*', 'linux-v\*'\]\s*$/m));
+// A skipped build is still in release.needs. Running it on the other tag would delay publication.
+for (const [job, tag, manual] of [
+  ['exe', windows, '!inputs.linux_only'],
+  ['appimage', linux, '(inputs.linux_only || !inputs.smoke && !inputs.windows_only)'],
+]) {
+  check(`${job} only builds its own tag on push`, () =>
+    assert.strictEqual(ifOf(jobs[job]), `${push} && ${tag} || github.event_name == 'workflow_dispatch' && ${manual}`));
+}
+check('release sees both builds, smoke and the shared gates', () => {
   const needs = release.match(/^ {4}needs:\s*\[(.*)\]\s*$/m)?.[1].split(',').map((s) => s.trim());
-  assert.ok(needs?.includes('smoke-verdict'), `release needs ${JSON.stringify(needs)}`);
+  assert.deepStrictEqual(needs?.sort(), ['verdict', 'smoke-verdict', ...shared, 'exe', 'appimage'].sort());
 });
-check('release requires smoke-verdict to have succeeded, outside every ||', () => {
-  const cond = ifOf(release);
-  assert.ok(cond, 'release has no if:');
-  assert.ok(topLevel(cond, "needs.smoke-verdict.result == 'success'"), cond);
+// Match the complete expression so an extra || cannot bypass a gate or an extra && couple the builds.
+check('only Windows needs smoke, each tag needs its own build and all shared gates', () => {
+  const win = `${windows} && needs.exe.result == 'success' && needs.smoke-verdict.result == 'success'`;
+  const lin = `${linux} && needs.appimage.result == 'success'`;
+  const gates = shared.map((job) =>
+    `(needs.${job}.result == 'success' || needs.${job}.result == 'skipped' && needs.verdict.outputs.${job.replaceAll('-', '_')} == 'green')`);
+  assert.strictEqual(ifOf(release), ['!cancelled()', push, `((${win}) || (${lin}))`, ...gates].join(' && '));
 });
 check('smoke-verdict exists', () => assert.ok(smoke, `no smoke-verdict job in ${WORKFLOW}`));
-check('smoke-verdict runs on a tag push', () => assert.strictEqual(ifOf(smoke), "github.event_name == 'push'"));
+check('smoke-verdict runs only on Windows tags', () => assert.strictEqual(ifOf(smoke), `${push} && ${windows}`));
 check('smoke-verdict reads after the build', () => assert.match(smoke, /^ {4}needs:\s*\[?\s*exe\s*\]?\s*$/m));
 check('no step of smoke-verdict carries a condition', () => assert.doesNotMatch(smoke, /^ {6}(- )? *if:/m));
 check('smoke-verdict asks about this commit through the verdict script, its token and repo on that step', () =>
@@ -152,12 +155,6 @@ check('smoke-verdict may read statuses', () => assert.match(smoke, /^ {6}statuse
 check('smoke-verdict cannot pass by continue-on-error', () => assert.doesNotMatch(smoke, /continue-on-error/));
 
 // ── 3. The checks above, on planted workflows ───────────────────────────────────────────────────────
-check('topLevel refuses the term inside an || group', () =>
-  assert.ok(!topLevel("${{ a && (b || needs.smoke-verdict.result == 'success') }}", "needs.smoke-verdict.result == 'success'")));
-check('topLevel refuses a top-level || beside the term', () =>
-  assert.ok(!topLevel("${{ needs.smoke-verdict.result == 'success' || always() }}", "needs.smoke-verdict.result == 'success'")));
-check('topLevel takes the term beside parenthesized ||', () =>
-  assert.ok(topLevel("${{ a && (b || c) && needs.smoke-verdict.result == 'success' }}", "needs.smoke-verdict.result == 'success'")));
 check('jobsOf drops comments and splits jobs', () =>
   assert.deepStrictEqual(jobsOf('jobs:\n  a:\n    # needs: [x]\n    needs: [y]\n  b-c:\n    if: z\nother:\n  d:\n'), {
     a: '    needs: [y]\n',

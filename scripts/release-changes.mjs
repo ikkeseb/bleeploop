@@ -1,6 +1,7 @@
 // scripts/release-changes.mjs — what git says changed since the last release, for the input-take rule
 // (D26, scripts/release-input-rule.mjs). `pnpm release:smoke` calls it when its input take reads flat.
 //
+// Linux tags (`linux-v*`) never reset the Windows input baseline.
 // The base is the nearest `v*` tag that is not this version's own (package.json): on a commit that
 // already carries its tag, or after a fix that will move it, the release would otherwise be compared
 // with itself and a device-side change in it would go unseen. Before the version bump that is the

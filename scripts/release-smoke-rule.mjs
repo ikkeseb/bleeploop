@@ -1,10 +1,10 @@
 // scripts/release-smoke-rule.mjs — whether a commit carries a passed `pnpm release:smoke`, the Windows
-// smoke that must pass on the very commit a tag publishes.
+// smoke that must pass on the very commit a Windows tag publishes.
 //
 // The smoke runs on the PC, so no runner can rerun it: a full PASS records itself on the commit as a
 // GitHub commit status (context `release-smoke`, state `success`; scripts/release-smoke.mjs), and
 // build-exe.yml's `smoke-verdict` job reads the commit's statuses through this rule before `release`
-// may publish. The newest status in the context decides: a later failure or pending status cancels an
+// may publish for Windows. The newest status in the context decides: a later failure or pending status cancels an
 // earlier pass, and one whose time cannot be read fails the verdict. A success counts only as the
 // smoke's own (`PASS …`) or an owner-approved exception: the same status posted by hand on the owner's
 // word, its description opening `owner waiver:` and naming what did not pass (the build-exe.yml

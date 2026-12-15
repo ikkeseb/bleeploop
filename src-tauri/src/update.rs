@@ -1,5 +1,5 @@
-//! The app updater (`tauri-plugin-updater`). The release workflow publishes a signed installer and a
-//! `latest.json` beside it (`.github/workflows/build-exe.yml`); `tauri.conf.json` names that manifest
+//! The app updater (`tauri-plugin-updater`). The release workflow publishes a signed package and
+//! a manifest per platform (`.github/workflows/build-exe.yml`); `tauri.conf.json` names that manifest
 //! and the public key the signature must match. The frontend asks (`src/app/update.ts`); nothing
 //! installs without the player's press, which downloads (the jam plays on), saves the jam as a close
 //! does, then installs.
@@ -10,7 +10,7 @@
 //! written to its path with its permissions, the old one put back if that write fails). The plugin
 //! neither runs the exit hook there nor relaunches, so the install closes the engine first and opens
 //! the new file itself ([`relaunch`]). The crate's `zip` feature is off, so a `.tar.gz` package would be
-//! written as the AppImage: `latest.json`'s `linux-x86_64` must name the `.AppImage` and its `.sig`.
+//! written as the AppImage: `latest-linux.json`'s `linux-x86_64` must name the `.AppImage` and its `.sig`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

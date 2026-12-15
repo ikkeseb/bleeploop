@@ -8,7 +8,9 @@ tracks, hands-free with a MIDI footswitch on Windows. Each take is placed from t
 reports, so there is no latency setting to tune.
 
 
-[![Download for Windows and Linux](https://img.shields.io/github/v/release/ikkeseb/bleeploop?label=Download%20for%20Windows%20and%20Linux&style=for-the-badge&color=2ea043)](https://github.com/ikkeseb/bleeploop/releases/latest)
+**[Download BleepLoop for Windows or Linux](https://github.com/ikkeseb/bleeploop/releases)**
+
+Each platform ships separately. Pick the newest release that lists your platform.
 
 <!--
   VIDEO SLOT (60 s, with sound). Not recorded yet. When it exists: drag the .mp4 into any GitHub
@@ -21,11 +23,11 @@ reports, so there is no latency setting to tune.
 
 *BleepLoop as v0.9.0 ships it, captured from its interface; the waveforms are drawn for the capture.*
 
-On Windows, download `BleepLoop_<version>_x64-setup.exe` from the latest release and run it. The
+On Windows, download `BleepLoop_<version>_x64-setup.exe` and run it. The
 installer is not code-signed, so Windows SmartScreen warns on first run: choose "More info", then "Run
 anyway" (the release lists each file's sha256).
 
-On Linux, download `BleepLoop_<version>_amd64.AppImage` from the same release, make it executable and
+On Linux, download `BleepLoop_<version>_amd64.AppImage` and make it executable, then
 run it:
 
 ```bash
@@ -33,7 +35,8 @@ chmod +x BleepLoop_<version>_amd64.AppImage
 ./BleepLoop_<version>_amd64.AppImage
 ```
 
-Either way, the app then tells you when a new version is out and updates itself.
+From v0.11.0 the app offers updates for your platform. If you have v0.10.0 or earlier,
+download once by hand to get ahead of the last version released for both platforms.
 
 ## What it needs
 
@@ -231,8 +234,8 @@ is gitignored for it). A binary built with it is GPLv3, see [License](#license).
 | `pnpm native:smoke` · `native:survey` · `native:swap` · `native:recall` | Launch the full app with a DEV plugin probe, print its verdict and stop (Windows, installed plugins) |
 
 The `build-exe` workflow builds the ASIO installer on a clean Windows runner and the AppImage on
-Ubuntu 22.04. A `v*` tag publishes one GitHub Release with both, their sha256, the licence texts and the
-updater's manifest once both builds and their gates are green.
+Ubuntu 22.04. Each tag publishes a separate GitHub Release after its checks pass. Linux uses
+`linux-vX.Y.Z` and Windows uses `vX.Y.Z`. Each download comes with a SHA-256 checksum.
 
 </details>
 
