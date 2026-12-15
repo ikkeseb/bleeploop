@@ -10,6 +10,7 @@ import { chainShown } from '../state/chain';
 import { BUILD_LABEL, copyDiagnostics, logFolder, openLogFolder } from './diagnostics';
 import { SETTINGS_PAGE_LABELS, openSettings, settingsPath, type SettingsPage } from '../../settings-opener';
 import { ExportIcon, ImportIcon } from '../transport/session-icons';
+import { manualWheel } from './manual-wheel';
 import './help.css';
 
 /**
@@ -225,6 +226,7 @@ function Manual(props: { hidden: boolean }) {
     <div
       class="help__panel help__panel--manual"
       id="lf-help-manual"
+      ref={jackHost ? manualWheel : undefined}
       role="tabpanel"
       aria-labelledby="lf-help-tab-manual"
       tabindex={0}
