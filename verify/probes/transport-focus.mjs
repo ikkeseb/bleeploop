@@ -12,7 +12,7 @@
  *   lane shows once the feed says so;
  * - Help's tabs by keyboard: Tab lands on the selected one, the arrows, Home and End pick and focus a tab
  *   and show its panel (each tab's aria-controls names a tabpanel) without reaching the transport; a
- *   pointer pick of a tab gives Space back to REC/DUB;
+ *   pointer pick of a tab gives Space back to REC/DUB. Space on a focused Manual topic opens it;
  * - real controls keep the key: Space in the BPM field (named BPM) sends nothing; ArrowUp and Enter on the
  *   focused tempo step it (`SetBpm`) and open its field, never a looper action;
  * - Enter commits a typed BPM (`SetBpm`) with an AUTO REC arm on the feed, and drives no looper action
@@ -145,10 +145,21 @@ await probe(async ({ open }) => {
   await page.keyboard.press('Tab');
   assert.equal((await tabState()).focused, 'lf-help-manual', 'Tab from the Manual tab did not land on its panel');
   // The panel scrolls under Help's tabs (help.css), never Help itself.
+  // The quick start can fit without scrolling. Open a long topic by keyboard first.
+  const manual = page.locator('#lf-help-manual');
+  const tracks = manual.getByRole('button', { name: /Track controls/i });
+  const feedback = manual.getByText('DUB FEEDBACK', { exact: true });
+  assert.equal(await feedback.isVisible(), false);
+  await tracks.focus();
+  await page.keyboard.press('Space');
+  assert.equal(await tracks.getAttribute('aria-expanded'), 'true');
+  assert.ok(await feedback.isVisible(), 'Space did not reveal the track details');
+  await manual.focus();
   const helpScroll = () => page.evaluate(() => document.getElementById('lf-help-manual').scrollTop);
+  const beforePageDown = await helpScroll();
   await page.keyboard.press('PageDown');
   await page.waitForTimeout(250);
-  assert.ok((await helpScroll()) > 0, 'PageDown on the Manual panel did not scroll it');
+  assert.ok((await helpScroll()) > beforePageDown, 'PageDown on the Manual panel did not scroll it');
   await page.waitForTimeout(100);
   assert.deepEqual(await sent(), [], 'a key on a Help panel reached the transport');
   await page.getByRole('tab', { name: 'Manual', exact: true }).click();

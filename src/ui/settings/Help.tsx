@@ -1,4 +1,4 @@
-import { For, Show, createSignal, onMount } from 'solid-js';
+import { For, Show, createSignal, onMount, type JSX } from 'solid-js';
 import { asioStatus } from '../state/audio-devices';
 import asioLogo from '../../assets/third-party/ASIO-compatible-logo-Steinberg-R-white-transparent-RGB.svg';
 import { DRUM_KIT } from '../state/drum-kit';
@@ -18,13 +18,11 @@ import './help.css';
  * `src/ui/settings/UpdatePanel.tsx`). `?` always opens on REFERENCE, what a player scans mid-jam and
  * sized to fit every window from the 960x600 minimum unscrolled (contact-sheet and layout-reachability
  * hold it): the looper keys and the pedals beside the play keys, the octave and the drum pads. MANUAL
- * is the rest, read once, ordered by the promise: guitar, MIDI pedals (HOLD among them), the looper,
- * the song-level controls (▶/■ ALL, END STOP, FADE, ✕ ALL), the transport, the other layers, the
- * layout move/hide/resize affordances (the stage view among them), the session, and About this build
- * last, whole (the ASIO lines below). Same popover pattern as AudioSettings (a command-bar `.tool` cap
- * → a `<Show>`-mounted panel). The drum-pad grid reads from DRUM_KIT, the play keys from COMPUTER_MAP
- * and the looper keys from KEY_ACTIONS, so none can drift from the real controls. The looper/transport copy mirrors the controls in Looper.tsx, Transport.tsx, InputFx.tsx
- * and FxPanel.tsx: a control's behaviour changes there first, then here.
+ * starts with the first loop and the two kinds of undo. Each topic expands in place, with About this
+ * build always available at the foot (the ASIO lines below). Same popover pattern as AudioSettings
+ * (a command-bar `.tool` cap → a `<Show>`-mounted panel). The drum-pad grid reads from DRUM_KIT,
+ * the play keys from COMPUTER_MAP and the looper keys from KEY_ACTIONS. The looper and transport
+ * copy mirrors Looper.tsx, Transport.tsx, InputFx.tsx and FxPanel.tsx. Change behaviour there first.
  * Two seams change the text: with the chain drawn (`chainShown`: every Linux build, Windows DEV under
  * `lf.chainNative`) Guitar describes the chain's plates (`units/ChainLine.tsx`) instead of the fixed row; on
  * Linux (`jackHost`) no MIDI input is read, so the pedal and controller lines say so instead of naming MIDI
@@ -220,7 +218,21 @@ function Reference(props: { hidden: boolean }) {
   );
 }
 
-/** What every control does, read once; About this build last. */
+/** Keep the details mounted so the links and control names can be checked even when folded. */
+function ManualTopic(props: { title: string; children: JSX.Element }) {
+  const [open, setOpen] = createSignal(false);
+  return (
+    <section class="help__sec">
+      <h3 class="help__h">
+        <button type="button" class="help__topic" aria-expanded={open()} onClick={() => setOpen(!open())}>
+          {props.title}
+        </button>
+      </h3>
+      <div hidden={!open()}>{props.children}</div>
+    </section>
+  );
+}
+
 function Manual(props: { hidden: boolean }) {
   return (
     <div
@@ -232,8 +244,36 @@ function Manual(props: { hidden: boolean }) {
       tabindex={0}
       hidden={props.hidden}
     >
-      <section class="help__sec">
-        <h3 class="help__h">Guitar <span class="help__tag">the main way to play</span></h3>
+      <div class="help__start">
+        <section class="help__sec">
+          <h3 class="help__h">Get sound</h3>
+          <p>
+            <Show when={chainShown()} fallback={<>In slot A, choose an amp plugin or <strong>Off</strong> for direct input.</>}>
+              In slot A, use <strong>+</strong> to add an amp plugin or leave the chain empty for a dry signal.
+            </Show>{' '}
+            Pick your guitar input (In 1, In 2…). Press <strong>LIVE</strong> only if its light is off.
+            Play a few notes and check the meter.
+          </p>
+        </section>
+        <section class="help__sec">
+          <h3 class="help__h">Record a loop</h3>
+          <p>
+            With <strong>AUTO REC</strong> and <strong>FIXED</strong> off, press the record key <strong>◉</strong> on an empty track.
+            Play on the first beat after the one-bar count-in. Press the same key again to loop.
+            While it plays, press <strong>⊕</strong> to add a layer and the same key to finish.
+          </p>
+        </section>
+        <section class="help__sec">
+          <h3 class="help__h">Undo</h3>
+          <p>Track <strong>UNDO</strong> removes the last overdub or restores a trimmed take. Press again to redo. In a narrow window, find it under <strong>EDIT</strong>.</p>
+          <p>
+            Cleared all tracks? Press <strong>↶ UNDO</strong> in place of <strong>✕ ALL</strong> before starting a take, importing or quitting.
+            This restores the last autosave, which may miss recent mix changes.
+          </p>
+        </section>
+      </div>
+
+      <ManualTopic title="Guitar &amp; input effects">
         <Show when={!chainShown()} fallback={<ChainGuitar />}>
           <ul class="help__list">
             <li>Choose an amp plugin as the slot's source, or <span class="help__note">Off</span> to play a mic or hardware synth directly. Pick the input you're plugged into (<span class="help__note">In 1</span>, <span class="help__note">In 2</span>…)</li>
@@ -243,10 +283,9 @@ function Manual(props: { hidden: boolean }) {
             <li><span class="help__note">OTT</span>, the fourth of those plates, evens out loud and quiet in three bands on what you play, after the slot's plugin or synth: you hear it as you play and it is recorded into the loop. <span class="help__note">DEPTH</span> sets how hard it works, <span class="help__note">TIME</span> how fast it lets go, <span class="help__note">UP</span> how much it lifts the quiet parts and <span class="help__note">DOWN</span> how much it tames the loud ones</li>
           </ul>
         </Show>
-      </section>
+      </ManualTopic>
 
-      <section class="help__sec">
-        <h3 class="help__h">Pedals <span class="help__tag">hands stay on the guitar</span></h3>
+      <ManualTopic title="Pedals">
         <Show when={!jackHost} fallback={<LinuxPedals />}>
           <ul class="help__list">
             <li>A MIDI footswitch or controller: <SettingsLink page="midi" />. Pick an action beside <span class="help__note">MIDI LEARN</span>, press <span class="help__note">LEARN</span>, then tap the pedal once. Momentary and latching pedals both run it once per press; if a press runs twice or not at all, switch its kind in the list</li>
@@ -256,14 +295,12 @@ function Manual(props: { hidden: boolean }) {
             <li><span class="help__note">Halve track</span> (MIDI learn only) keeps the selected track's first half, as <span class="help__note">✂ TRIM</span> does; undo gives the whole loop back</li>
           </ul>
         </Show>
-      </section>
+      </ManualTopic>
 
-      <section class="help__sec">
-        <h3 class="help__h">Looper <span class="help__tag">5 tracks · the instrument</span></h3>
+      <ManualTopic title="Track controls">
         <ul class="help__list">
-          <li>The lit key beside a track's number records the track, then overdubs (layers) onto it once it has a take; its light is the track's state, and a round lamp beside it lights while it records</li>
+          <li>The key beside a track's number records an empty track or adds a layer to a playing one. Its colour shows the track's state. The round lamp beside it lights while recording</li>
           <li><span class="help__note">▶ PLAY</span> / <span class="help__note">■ STOP</span> plays or stops a track &middot; <span class="help__note">CLR</span> clears it (press twice: it reads <span class="help__note">CLR?</span> between)</li>
-          <li><span class="help__note">UNDO</span> undoes the last overdub layer or trim (press again to redo)</li>
           <li><span class="help__note">FX</span> opens a track's effects, and its lamp lights while any of them is on &middot; <span class="help__note">MUTE</span> silences it &middot; the level fader has a 0 dB detent at 1.0 and resets to it on a double-click; the window beside it reads the level and the pan &middot; the pan knob (L / C / R; on a narrow window, the window's pan field) centres on a double-click, Alt-click or 0</li>
           <li><span class="help__note">DUB FEEDBACK</span>, last in the FX drawer, is what an overdub keeps of the layers under it: 100 % keeps them all, 0 % replaces them, and in between the old layers fade pass by pass</li>
           <li><span class="help__note">REV</span> reverses a track in place. Overdub is blocked while reversed. On a narrow window REV and UNDO sit at the top of EDIT's menu</li>
@@ -274,10 +311,9 @@ function Manual(props: { hidden: boolean }) {
           <li>A take shorter than the loop repeats across it: stop early, or set the bars with <span class="help__note">FIXED</span></li>
           <li>Keep playing past the end of the loop and the take grows it: the loop becomes as many whole loops as you played, rounded to the nearest, and the other tracks repeat</li>
         </ul>
-      </section>
+      </ManualTopic>
 
-      <section class="help__sec">
-        <h3 class="help__h">Whole song <span class="help__tag">every track at once</span></h3>
+      <ManualTopic title="Whole song">
         <ul class="help__list">
           <li><span class="help__note">▶ ALL</span> starts every stopped track together &middot; <span class="help__note">■ ALL</span> stops them all; a take being recorded or overdubbed ends as its own stop would end it</li>
           <li><span class="help__note">END STOP</span> on: a track's stop and ■ ALL wait for the end of the loop; it never delays a recording or overdub. While tracks wait, ■ ALL reads <span class="help__note">■ NOW</span>, and a second stop lands right away</li>
@@ -285,12 +321,11 @@ function Manual(props: { hidden: boolean }) {
           <li>Press <span class="help__note">✕ ALL</span> then <span class="help__note">CONFIRM</span> to clear every track and unlock the tempo and time signature</li>
           <li>After ✕ ALL or a <span class="help__note">CLR</span> that empties the last track, look for <span class="help__note">↶ UNDO</span> in place of ✕ ALL. It restores the last autosave, which may miss recent mix changes. Use it before you start a take, import a session or close the app</li>
         </ul>
-      </section>
+      </ManualTopic>
 
-      <section class="help__sec">
-        <h3 class="help__h">Transport &amp; tempo</h3>
+      <ManualTopic title="Tempo, count-in &amp; CHAIN">
         <ul class="help__list">
-          <li>A 1-bar count-in (one bar of clicks, counted down to 1) leads the first recording. You come in on the downbeat after the count, not the button press. A later take recorded with the loops stopped gets the count-in too, and every track starts from the top on that downbeat</li>
+          <li>For your first take, play on the first beat after the one-bar count-in. AUTO REC skips this count-in. A later take recorded with the loops stopped gets the count-in too, and every track starts from the top on that downbeat</li>
           <li><span class="help__note">CLICK</span> toggles the metronome (never recorded, silent while nothing runs); the number on the key is its volume: drag or scroll on the key to set it. A mode that is on lights its lamp</li>
           <li><span class="help__note">FIXED</span> stops recording on the downbeat after the bars shown on its key unless you stop early. Drag or scroll on the key to set the bars. With FIXED off, every take runs until you stop it</li>
           <li>With FIXED on and RETAKE off, press <span class="help__note">CHAIN</span> on each empty track you want. Press the record key on the marked track you want first. As each take loops, the next marked track starts recording without another count-in. The order wraps from track 5 to 1. <span class="help__note">NEXT</span> shows which track follows. To end the chain, press the record key (now ■) on the track that is recording. You can edit the queue mid-take without moving REC/DUB</li>
@@ -301,10 +336,9 @@ function Manual(props: { hidden: boolean }) {
           <li>Click the tempo in the display to type it, drag or scroll on it to step it, or <span class="help__note">TAP</span> a tempo. Tempo locks to the first loop (clear all to change)</li>
           <li>The time signature under BPM in the display (4/4, 3/4, 6/8, 12/8, 5/4) sets the bar: the click accents its first beat, and FIXED, FADE and the grid count its bars. In 6/8 and 12/8, BPM and TAP count the dotted quarter (two and four beats a bar). It locks with the tempo</li>
         </ul>
-      </section>
+      </ManualTopic>
 
-      <section class="help__sec">
-        <h3 class="help__h">Other layers <span class="help__tag">{jackHost ? 'synths' : 'synths · MIDI'}</span></h3>
+      <ManualTopic title={jackHost ? 'Synths' : 'Synths & MIDI'}>
         <Show
           when={!jackHost}
           fallback={
@@ -320,10 +354,9 @@ function Manual(props: { hidden: boolean }) {
             <li>With no controller connected, the computer keys play instead: Reference maps them</li>
           </ul>
         </Show>
-      </section>
+      </ManualTopic>
 
-      <section class="help__sec">
-        <h3 class="help__h">Layout</h3>
+      <ManualTopic title="Layout, stage view &amp; tuner">
         <ul class="help__list">
           <li>Drag any divider to resize &middot; double-click it to reset</li>
           <li>Keyboard bar: move it above / below the looper, or hide it</li>
@@ -331,15 +364,14 @@ function Manual(props: { hidden: boolean }) {
           <li><span class="help__note">Stage view</span> (<kbd class="help__kbd">B</kbd>{jackHost ? ' or the stage icon' : ', the stage icon, or a learned pedal'}) fills the window with a visualizer of the loops, each track in its state's colour, with the selected track, the bar, the beat and the count-in still readable from across the room. The default look, SCOPE, draws each track's live signal after its FX, with the engine's whole output above them; ORBIT, STRATA, EMBER and HORIZON draw each track's recorded loop and its volume. <kbd class="help__kbd">V</kbd> or its bottom-right button switches the look. The looper keys stay live; B, Esc or the ✕ button leaves it</li>
           <li><span class="help__note">Tuner</span> (<kbd class="help__kbd">N</kbd>{jackHost ? ' or the tuning-fork icon' : ', the tuning-fork icon, or a learned pedal'}) fills the window with a chromatic tuner (A4 = 440 Hz) and mutes the guitar while the loops and the click play on; it opens only between takes, starting one closes it, and N, Esc or the ✕ button leaves it</li>
         </ul>
-      </section>
+      </ManualTopic>
 
-      <section class="help__sec">
-        <h3 class="help__h">Session</h3>
+      <ManualTopic title="Session export &amp; import">
         <ul class="help__list">
           <li><span class="help__icon" role="img" aria-label="Export"><ExportIcon /></span> Export saves a zip with a WAV per track, plugin settings, session.json and a stereo mix of the loops. The mix includes stopped tracks unless muted. It leaves out anything you played live without recording it into a loop</li>
           <li><span class="help__icon" role="img" aria-label="Import"><ImportIcon /></span> Import opens that zip when every track is empty. Finished loops also come back when you reopen the app. Export before clearing them</li>
         </ul>
-      </section>
+      </ManualTopic>
 
       {/* The build a tester reports (`diagnostics.ts`): version + commit, Copy diagnostics, and Open log
           folder where there is a log file. Also the app's "About box equivalent" for Steinberg's ASIO

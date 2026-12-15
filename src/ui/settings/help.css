@@ -1,11 +1,11 @@
 /* Help popover — "Instrument". Same floating panel as AudioSettings, anchored top-right under the
-   command-bar help cap (see .settings-popover in app.css, whose `max-height: stretch` is the only height
+   command-bar help cap (see .settings-popover in transport.css, whose `max-height: stretch` is the only height
    cap). Both tabs' panels share one grid cell under the tabs, so Help stands at the taller panel's height
    (the manual's, under that cap) whichever tab shows, and a tab switch never resizes it; the panel that
    shows scrolls under the tabs, never Help itself, so the tabs stay put. The reference fits whole from
    the 960x600 minimum up. Two tabs:
    REFERENCE in two columns (looper keys + pedals | play keys + octave + drum pads), MANUAL one column.
-   Body 12.5 px, the key labels in --text, prose in --dim. Keys render as matte key-face chips (sharps
+   Body 12.5 px (quick start 13 px), key labels in --text, prose in --dim. Keys render as matte key-face chips (sharps
    sunk a tone, like black keys); the play keys as a small keyboard; the drum pads as a 4-column grid of
    sunk wells mirroring the on-screen 4×4. Colour is spent only on sound — chrome stays monochrome. */
 .help {
@@ -299,6 +299,70 @@
   .help__panel--ref .help__keys {
     row-gap: 1px;
   }
+}
+
+/* Manual: three playing steps above independently expandable topics. */
+.help__panel--manual {
+  gap: 0;
+}
+/* Keep the shared panel at the popover cap even with every topic closed. Only this
+   spacer shrinks, so opening a topic never resizes Help or changes Reference. */
+.help__panel--manual::after {
+  content: '';
+  flex: 0 1 100vh;
+}
+.help__start {
+  display: grid;
+  gap: 14px;
+  margin: 2px 0 16px;
+}
+.help__start p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--dim);
+}
+.help__start strong {
+  font-weight: 600;
+  color: var(--text);
+}
+.help__panel--manual > .help__sec {
+  border-top: 1px solid var(--edge);
+}
+.help__topic {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 2px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.help__topic::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border: solid var(--dim);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(-45deg);
+}
+.help__topic[aria-expanded='true']::before {
+  transform: rotate(45deg) translate(-1px, -1px);
+}
+.help__topic:hover,
+.help__topic[aria-expanded='true'] {
+  color: var(--engaged);
+}
+.help__panel--manual .help__list {
+  margin: 0 0 14px 4px;
+  gap: 7px;
+}
+.help__panel--manual > .help__sec:last-child {
+  padding-top: 12px;
 }
 
 /* "About this build": the version line, the ASIO lines (ASIO builds only) and the diagnostics actions.
