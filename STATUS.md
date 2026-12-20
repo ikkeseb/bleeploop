@@ -118,8 +118,10 @@ anything else that needs the interface or a real plugin.
 - The take chain (2026-12-20): FIXED 4, CHAIN on lanes 1 to 3, one REC, then chords, riff and solo without
   touching the keys: does each lane start on the boundary where the last one turns into a loop, does NEXT say
   where you are from where you stand, and does one press on the recording lane stop where you expect?
-  Try HOLD too: edit the queue during the take and release on lane 2. Does REC/DUB stay put through the
-  edit and the chain end on 2? (machine: `tests/take_chain.rs`, `engine-seam`; no rig probe runs a chain)
+  With HOLD, take lane 3 out of the chain and add it back while lane 2 records. Does REC/DUB stay on 2?
+  Let go halfway through bar 3 on lane 2. Does that cut the FIXED take short like an early REC/DUB
+  press? Listen for lane 2's first two bars twice. Lane 3 should stay empty.
+  (machine: `tests/take_chain.rs`, `engine-seam`; no rig probe runs a chain)
 - A new take's first time round (2026-12-12): it began a few milliseconds (the device round trip) after the
   downbeat, cut in; it now plays from the downbeat itself (a free take stopped by hand after the bar line still comes
   in at the press). With FIXED on, record a first take, a later one and a chain that each open on a hard pick: does
