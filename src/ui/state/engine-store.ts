@@ -426,6 +426,7 @@ const plain = {
    * frames that carried a clip on it since the store loaded: a counter. Both so a draw loop that missed
    * a frame still sees what it carried. */
   level: [0, 0] as [number, number],
+  recordLevel: 0,
   untaken: [0, 0] as [number, number],
   clip: [false, false] as [boolean, boolean],
   clips: [0, 0] as [number, number],
@@ -949,6 +950,7 @@ function applyFrameNow(f: FeedFrame): void {
   if (f.status) setEngineRate(f.status.sampleRate);
   for (const d of f.device) applyDeviceEvent(d, beforeReset);
   // No meter: no device runs, so the input reads silent.
+  plain.recordLevel = f.meter?.record ?? 0;
   for (let s = 0; s < ENGINE_SLOTS; s++) {
     // The louder side of the slot's pair (a mono pick's sides are one channel).
     plain.level[s] = f.meter ? Math.max(f.meter.peak[s][0], f.meter.peak[s][1]) : 0;
@@ -1468,8 +1470,10 @@ export const engineLooper = {
   tunerInto,
   phaseValue,
   /** The input level (linear; at least 1 while the last frame carried a clip): slot `slot`'s, else the
-   * louder slot's (the command bar's meter). */
+   * louder slot's (stage view and device probes). */
   levelValue: (slot?: 0 | 1): number => (slot === undefined ? Math.max(inputLevel(0), inputLevel(1)) : inputLevel(slot)),
+  /** The command bar's record tap, independent of the raw input meters. */
+  recordLevel: (): number => plain.recordLevel,
   /** Slot `slot`'s loudest input level (linear) since the last take, then 0 until a frame arrives: its
    * one reader is the slot card's meter, whose held peak must not miss a frame between two draws. */
   takePeak: (slot: 0 | 1): number => {

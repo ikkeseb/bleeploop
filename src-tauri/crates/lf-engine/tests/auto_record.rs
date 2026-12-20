@@ -203,3 +203,63 @@ fn the_sensitivity_sets_what_level_triggers() {
         assert_eq!(!rig.lane(0).auto_armed, triggers, "sensitivity {sensitivity}");
     }
 }
+
+#[test]
+fn record_meter_follows_the_capture_tap_not_the_raw_inputs() {
+    use lf_engine::{Instrument, NoteTarget};
+    let mut rig = Rig::new();
+    let meter = rig.engine.looper().overview().clone();
+    rig.set(Command::SetSlotGain(0, 0.5));
+    rig.set_stereo_inputs(|_| [0.125, -0.5], |_| [1.0, 1.0]);
+    rig.advance(4800);
+    meter.take_record_level();
+    rig.keep_output();
+    rig.advance(512);
+    let peak = rig.record_right.iter().fold(0.0_f32, |peak, x| peak.max(x.abs()));
+    assert!((peak - 0.25).abs() < 0.001, "slot gain ramps towards half, B not live");
+    assert_eq!(meter.take_record_level(), peak, "exact louder side of the tap");
+    assert_eq!(meter.take_record_level(), 0.0, "one reading per peak");
+    rig.set(Command::SetSlotLive(0, false));
+    rig.advance(4800);
+    meter.take_record_level();
+    rig.advance(512);
+    assert_eq!(meter.take_record_level(), 0.0, "both raw inputs still hot");
+    rig.set_level(0.0);
+    rig.set(Command::SelectInstrument(NoteTarget::Builtin(Instrument::Lead)));
+    rig.keep_output();
+    rig.press(Command::NoteOn(60, 0.8));
+    rig.advance(4800);
+    let expected = rig.record.iter().chain(&rig.record_right).fold(0.0_f32, |peak, x| peak.max(x.abs()));
+    assert!(expected > 0.05);
+    assert_eq!(meter.take_record_level(), expected, "synth without external input");
+}
+
+#[test]
+fn auto_meter_previews_and_then_tracks_the_detectors_exact_window() {
+    for sr in [44100, 48000] {
+        let mut rig = Rig::at(sr);
+        let meter = rig.engine.looper().overview().clone();
+        rig.advance(2048);
+        rig.set(Command::SetAutoRecord(true));
+        rig.set(Command::SetAutoSensitivity(1.0)); // -12 dBFS
+        rig.set_stereo_inputs(|_| [0.5, 0.0], |_| [0.0; 2]);
+        rig.advance(1024);
+        assert_eq!(meter.take_record_level(), 0.5 / 2.0_f32.sqrt());
+        rig.set_level(0.0);
+        rig.press(Command::RecDub(0));
+        rig.advance(1024);
+        assert_eq!(meter.take_record_level(), 0.0, "no pre-arm energy");
+        let at = rig.frame;
+        rig.set_input(move |f| if f == at { 1.0 } else { 0.0 });
+        rig.advance(512);
+        let window = (sr as f64 * 0.004).round();
+        assert_eq!(meter.take_record_level(), (1.0 / window).sqrt() as f32);
+        assert!(rig.lane(0).auto_armed, "a single full-scale sample falls below the RMS threshold");
+        rig.set_level(0.5);
+        rig.advance(1024);
+        assert!(!rig.lane(0).auto_armed);
+        assert_eq!(meter.take_record_level(), 0.5);
+        rig.advance(1024);
+        assert_eq!(meter.take_record_level(), 0.5, "meter keeps moving after onset");
+    }
+}

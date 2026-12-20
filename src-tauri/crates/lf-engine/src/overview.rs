@@ -22,6 +22,7 @@ pub const PEAK_FRAMES: usize = 1024;
 
 pub struct Overview {
     grid: AtomicI64,
+    record_level: AtomicU32,
     lanes: [LaneCell; TRACK_COUNT],
     /// Each plugin slot's live flag, as the last applied `Command::SetSlotLive` left it.
     slots_live: [AtomicBool; SLOT_COUNT],
@@ -81,12 +82,25 @@ impl Overview {
         let bins = capacity.div_ceil(PEAK_FRAMES);
         Overview {
             grid: AtomicI64::new(0),
+            record_level: AtomicU32::new(0),
             lanes: std::array::from_fn(|_| LaneCell::default()),
             slots_live: std::array::from_fn(|_| AtomicBool::new(false)),
             slots_open: std::array::from_fn(|_| AtomicBool::new(false)),
             commands_taken: AtomicU64::new(0),
             buffers: (0..buffers).map(|_| Peaks::new(bins)).collect(),
             capacity,
+        }
+    }
+
+    /// Loudest record tap since the feed last polled: stereo peak, or AUTO's linked RMS.
+    pub fn take_record_level(&self) -> f32 {
+        f32::from_bits(self.record_level.swap(0, Relaxed))
+    }
+
+    pub(crate) fn meter_record(&self, level: f32) {
+        // Positive f32 bits sort as unsigned integers. At most one update per rendered block.
+        if level > 0.0 && level.is_finite() {
+            self.record_level.fetch_max(level.to_bits(), Relaxed);
         }
     }
 

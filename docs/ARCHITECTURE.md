@@ -12,7 +12,10 @@ the two plugin slots run in ONE device callback, clocked by the audio interface
 (`src-tauri/crates/lf-engine`, pure; its device side `src-tauri/src/engine_io`). The WebView is the
 UI: it sends commands (in its one ordered `input_send` path, § Decided: native MIDI) and reads a feed (~60 frames/s: transport,
 lanes, the grid anchor, the meter, waveform peaks, the live scope columns while a look that draws
-them shows, and the tuner's reading while it is on; never PCM). The tuner's pitch is analysed natively:
+them shows, and the tuner's reading while it is on; never PCM). The slot meters read the device inputs.
+The command bar reads the record tap after processing: the larger stereo peak since the last feed frame,
+or with AUTO REC on, the highest linked 4 ms RMS from the onset detector. Arming starts a fresh window.
+The tuner's pitch is analysed natively:
 the audio thread copies the slots' raw input onto its own ring, the feed thread runs the detector
 outside its locks (`lf_engine::pitch`), and the device side breaks the analysis on a channel change
 or a device start. The wire is
@@ -138,7 +141,8 @@ loops have held still, also while a take records or a layer sums (a lane mid-ove
 loop before the layer); an abrupt crash inside that window can lose the latest committed change. The
 engine cannot resample. Recovery starts once a device runs. Starting the app or selecting a device in
 Audio Settings restores the jam at its rate when the engine has lost it. If a new take beats the
-restore, both jams stay in recovery. The latest plays on restart. Only the player's clear that
+restore, both jams stay in recovery. If startup could not read the archives, the first save or clear
+must finish that scan before replacing anything. The latest plays on restart. Only the player's clear that
 empties the looper deletes its saved jam, bringing back any predecessor at that rate
 (`src/session/autosave.ts`). Orderly native close flushes before exit. Recovery is not a synchronous
 durability guarantee.

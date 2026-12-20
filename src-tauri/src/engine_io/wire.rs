@@ -543,11 +543,12 @@ pub struct ClockAnchor {
 
 /// The device input since the last frame, per plugin slot (its pick, before any plugin): each side's
 /// linear peak (`[left, right]`, a mono pick's twice), and whether a sample on either reached full scale.
-/// The slot's meter and the command bar's show the louder side.
+/// The command bar reads the separate record tap after processing (peak, or 4 ms RMS for AUTO).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Meter {
     pub peak: [[f32; 2]; SLOT_COUNT],
     pub clip: [bool; SLOT_COUNT],
+    pub record: f32,
 }
 
 /// Changed waveform bins of one lane: bins `start..start + min.len()` of `lf_engine::overview::PEAK_FRAMES` frames, in

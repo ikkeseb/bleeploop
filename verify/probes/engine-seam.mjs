@@ -178,7 +178,7 @@ await probe(async ({ open }) => {
     events: [laneEvent(0, committed), transport(BAR, true, 120)],
     anchor: { frame: 0, atMs: Date.now(), rate: RATE, grid: 0 },
     peaks: [{ lane: 0, start: 0, count: 3, min: [-0.5, -0.2, -0.1], max: [0.5, 0.2, 0.1] }],
-    meter: { peak: [0.5, 0], clip: [false, false] },
+    meter: { peak: [0, 0], clip: [false, false], record: 0.5 },
   });
   assert.equal(await lanes.nth(0).getAttribute('data-state'), 'play');
   assert.equal(await lanes.nth(0).locator('.lp-lane__state').textContent(), 'PLAYING');
@@ -197,7 +197,13 @@ await probe(async ({ open }) => {
   assert.notEqual(first, second, "the display's progress line moves with the extrapolated clock");
   const lvl = await page.locator('.transport__inmeter').evaluate((el) => Number(el.style.getPropertyValue('--lvl')));
   console.log('meter --lvl', lvl);
-  assert.ok(Math.abs(lvl - 0.9) < 0.02, 'a 0.5 peak reads −6 dBFS on the meter');
+  assert.ok(Math.abs(lvl - 0.9) < 0.02, 'record tap reads −6 dBFS with silent device inputs');
+  const waitForLevel = (level) => page.waitForFunction((expected) =>
+    parseFloat(document.querySelector('.transport__inmeter').style.getPropertyValue('--lvl')) === expected, level, { timeout: 5000 });
+  await emit({ meter: { peak: [0, 0], clip: [false, false], record: 0.51 } });
+  await waitForLevel(0.903); // A change smaller than one sensitivity step still moves the bar.
+  await emit({ meter: { peak: [0.75, 1], clip: [false, true], record: 0 } });
+  await waitForLevel(0);
 
   // ── A refusal names its reason on the lane; the selection follows the feed ───────────────────
   await clearSent();
@@ -513,7 +519,7 @@ await probe(async ({ open }) => {
   await clearSent();
   await page.evaluate(() => void (window.__lf.native.holdApply = true));
   await chainKey(1).click();
-  // (its pointerdown selects the lane first, as every press on a lane does)
+  // Before a take, pointerdown selects the lane first.
   assert.deepEqual(await sentAtLeast(2), [{ SelectTrack: 1 }, { SetChain: [1, true] }], 'CHAIN sends the engine its mark');
   await page.waitForTimeout(100);
   assert.equal(await chainKey(1).getAttribute('aria-pressed'), 'false', 'CHAIN waits for the feed');
@@ -529,7 +535,15 @@ await probe(async ({ open }) => {
   // A running chain, scripted as the engine reports it: lane 2's chain take records (still chained), lanes
   // 3 and 4 wait; then lane 2 plays and lane 3 records, and the engine selects it.
   const chainedLane = (state, extra = {}) => lane(state, { chained: true, ...extra });
+  await emit({ events: [laneEvent(1, chainedLane('Recording', { armed: true })), { Selected: { frame: 0, lane: 1 } }] });
+  await clearSent();
+  await chainKey(4).click();
+  assert.deepEqual(await sentAtLeast(1), [{ SetChain: [4, true] }], 'arming: adding to CHAIN leaves REC/DUB on the take');
+  await page.waitForFunction(() => document.querySelector('button[aria-label="Track 5 take chain"]')?.getAttribute('aria-pressed') === 'true', undefined, { timeout: 5000 });
   await emit({ events: [laneEvent(1, chainedLane('Recording')), laneEvent(2, chainedLane('Empty')), laneEvent(3, chainedLane('Empty'))] });
+  await clearSent();
+  await chainKey(4).click();
+  assert.deepEqual(await sentAtLeast(1), [{ SetChain: [4, false] }], 'recording: removing from CHAIN leaves REC/DUB on the take');
   assert.equal(await wellText(2), 'NEXT', 'the lane after the recording one reads NEXT');
   assert.equal(await well(2).evaluate((el) => el.classList.contains('is-next')), true, 'NEXT wears its cue');
   assert.match(await wellText(3), /^CHAIN\b/, 'the lane after it still reads CHAIN');

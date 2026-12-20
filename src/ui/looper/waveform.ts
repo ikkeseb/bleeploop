@@ -277,7 +277,7 @@ function drawDial(): void {
  * The command-bar record-level meter rides the loop too: `--lvl` (0..1 over −60..0 dBFS, so a quiet
  * guitar and the AUTO threshold both land somewhere readable) on one element, `is-hot` above −1 dB,
  * aria-valuenow/aria-valuetext refreshed ~6×/s. The text says "near clipping" from that red, and
- * "clipping" only at full scale (a level of 1 or more: the store's for a frame that carried a clip).
+ * "clipping" only at full scale (a record level of 1 or more).
  * Transport.tsx puts the AUTO threshold on the same scale via `meterFrac` (a low-frequency effect, not
  * this loop).
  */
@@ -296,11 +296,12 @@ export function meterFrac(linear: number): number {
 
 function drawMeter(): void {
   if (!meter) return;
-  const raw = looper.levelValue();
-  const lvl = meterFrac(raw);
-  if (Math.abs(lvl - meter.last) >= 0.01) {
+  const raw = looper.recordLevel();
+  // Match the cyan tick's precision. A small change can take the level across it.
+  const lvl = Math.round(meterFrac(raw) * 1000) / 1000;
+  if (lvl !== meter.last) {
     meter.last = lvl;
-    meter.el.style.setProperty('--lvl', lvl.toFixed(2));
+    meter.el.style.setProperty('--lvl', lvl.toFixed(3));
   }
   const hot = raw >= HOT;
   if (hot !== meter.hot) {

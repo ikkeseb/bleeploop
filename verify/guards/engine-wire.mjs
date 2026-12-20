@@ -194,7 +194,7 @@ check('a status carries the pick each read answers, auto as null, apart from the
 check('a meter peak per side; a scripted one number per slot reads on both sides', () => {
   assert.ok(fixture.feed.some((f) => f.meter?.peak.some(([l, r]) => l !== r)), 'the fixture carries two sides apart');
   const f = { ...structuredClone(fixture.feed[0]), meter: { peak: [0.5, [0.25, 0.125]], clip: [false, true] } };
-  assert.deepEqual(decodeFeedFrame(f).meter, { peak: [[0.5, 0.5], [0.25, 0.125]], clip: [false, true] });
+  assert.deepEqual(decodeFeedFrame(f).meter, { peak: [[0.5, 0.5], [0.25, 0.125]], clip: [false, true], record: 0 });
 });
 
 // ── Feed frames: the whole frame is read, including the three states of `status` ──────────────────
@@ -356,6 +356,7 @@ const refused = {
     s.inputChannels = [null, 1];
     decodeDeviceStatus(s);
   },
+  'a non-numeric record level': () => decodeFeedFrame({ ...structuredClone(fixture.feed[0]), meter: { peak: [0, 0], clip: [false, false], record: 'hot' } }),
   'a meter peak of three sides': () => decodeFeedFrame({ ...structuredClone(fixture.feed[0]), meter: { peak: [[0, 0, 0], 0], clip: [false, false] } }),
   'an unknown action': () => decodeCommand({ Action: 'Panic' }),
   'a HOLD without its control': () => decodeCommand({ Action: 'Hold' }),

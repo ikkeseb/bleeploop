@@ -574,9 +574,8 @@ export function Transport() {
           </svg>
         </button>
         {/* The level the looper hears at its record tap (synths, plugins, a live input): "am I too quiet?"
-            before the take, on the LED ladder (−60..0 dBFS). Peak-held in capture.ts and written by the
-            waveform rAF loop as `--lvl` (no signal). With AUTO on, a cyan tick marks the detector's
-            threshold on the same scale. */}
+            before the take, on the LED ladder (−60..0 dBFS). The engine sends the peak since the last
+            feed frame, or the highest 4 ms RMS with AUTO on. The cyan tick marks its threshold. */}
         <div class="transport__meter-box">
           <div
             class="k-meter transport__inmeter"

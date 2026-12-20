@@ -44,9 +44,8 @@
 //                keys A, D, G and K (a C major chord) held from before the record press until the lane
 //                plays, and the same bar for the waveform. The PASS line says which take passed
 //   feed         something on screen moves with the engine: the beat LEDs, the record-level meter, the
-//                lane-1 playhead. The meter reads the device input, and before the first take the
-//                click is silent (it sounds on a count-in or while the transport runs: lf-engine
-//                `clock.rs` `fire_due`), so it stays still until the count-in even with CLICK on
+//                lane-1 playhead. The meter reads the record tap. CLICK reaches it only through
+//                the loopback cable, from the count-in on
 //   export       a press on Export ends in the success toast, and the file at the path it names opens and
 //                ends as a zip; that file sits in the Downloads folder (the profile's, listed before the
 //                press) under a name that folder did not hold before the press, and is then deleted. A

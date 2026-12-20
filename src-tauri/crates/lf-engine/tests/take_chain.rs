@@ -13,7 +13,7 @@ mod common;
 
 use common::{code, mono, Opts, Rig};
 use lf_engine::grid::Frame;
-use lf_engine::{Command, Event, LaneState};
+use lf_engine::{Action, Command, Event, LaneState};
 
 const BARS: Frame = 2;
 
@@ -24,6 +24,10 @@ fn mismatches(pcm: &[f32], from: Frame) -> usize {
 /// FIXED `BARS` on, `chained` lanes in the chain, the input frame-coded, then one REC on lane `first`:
 /// the rig, the counted downbeat and the loop length.
 fn chain_from(sr: u32, bpm: u32, align: Frame, chained: &[u8], first: u8) -> (Rig, Frame, Frame) {
+    start_chain(sr, bpm, align, chained, Command::RecDub(first))
+}
+
+fn start_chain(sr: u32, bpm: u32, align: Frame, chained: &[u8], press: Command) -> (Rig, Frame, Frame) {
     let mut rig = Rig::with(Opts { sr, start: sr as Frame, align, ..Opts::default() });
     rig.set(Command::SetBpm(bpm as f64));
     rig.set(Command::SetFixedLength(true));
@@ -33,7 +37,7 @@ fn chain_from(sr: u32, bpm: u32, align: Frame, chained: &[u8], first: u8) -> (Ri
     }
     rig.set_input(code);
     let mark = rig.events.len();
-    rig.press(Command::RecDub(first));
+    rig.press(press);
     let downbeat = rig.count_one(mark) + (240.0 * sr as f64 / bpm as f64).round() as Frame;
     let len = BARS * rig.fpb();
     (rig, downbeat, len)
@@ -147,6 +151,38 @@ fn a_press_on_the_recording_lane_ends_the_chain_and_leaves_the_rest_chained() {
     rig.advance_to(downbeat - 100);
     rig.press(Command::RecDub(0));
     assert!(rig.window().is_none() && rig.state(0) == LaneState::Empty && rig.lane(0).chained);
+}
+
+#[test]
+fn hold_release_stops_the_current_take_across_automatic_handoffs() {
+    // Before the first seam, just after it, and after a second handoff that wraps to lane 0.
+    for (pass, lane, next) in [(0, 2, 4), (1, 4, 0), (2, 0, 1)] {
+        let (mut rig, downbeat, len) = start_chain(48000, 120, 0, &[0, 1, 2, 4], Command::ActionOn(2, Action::Hold(3)));
+        let start = downbeat + pass * len;
+        rig.advance_to(start + if pass == 0 { len - 1 } else { 1 });
+        assert_eq!(rig.state(lane), LaneState::Recording);
+        if pass > 0 {
+            rig.press(Command::SelectTrack(3));
+            rig.press(Command::Action(Action::Release(0)));
+            assert!(rig.lane(lane).chained, "another pedal cannot end the chain");
+        }
+        rig.press(Command::Action(Action::Release(3)));
+        rig.advance_to(start + len + 1);
+        assert_eq!(rig.state(lane), LaneState::Playing);
+        assert_eq!(rig.window(), None, "release ended the chain on lane {lane}");
+        assert!(rig.lane(next).chained && rig.state(next) == LaneState::Empty);
+    }
+}
+
+#[test]
+fn hold_expires_at_the_last_handoff_lane_before_an_independent_overdub() {
+    let (mut rig, downbeat, len) = start_chain(48000, 120, 0, &[0, 1], Command::Action(Action::Hold(2)));
+    rig.advance_to(downbeat + 2 * len + 1);
+    assert_eq!(rig.window(), None);
+    rig.press(Command::RecDub(1));
+    assert_eq!(rig.state(1), LaneState::Overdubbing);
+    rig.press(Command::Action(Action::Release(2)));
+    assert_eq!(rig.state(1), LaneState::Overdubbing);
 }
 
 #[test]

@@ -153,8 +153,8 @@
 //!   rejection at its end restores that bit for bit.
 //! - **A command is judged when it is pressed**: one that would do nothing then is dropped, never held.
 //!   A hands-free press ([`Action`]) acts on the lane the engine has selected when it lands, or a named
-//!   one, never on what the UI last saw on the feed: HALVE's bars, HOLD's lane (per pedal: an accepted
-//!   press's, for that pedal's release) and a pedal MUTE's state are the engine's, and so is the value
+//!   one, never on what the UI last saw on the feed: HALVE's bars, HOLD's lane (the pedal follows
+//!   its own take across automatic CHAIN handoffs) and a pedal MUTE's state are the engine's, and so is the value
 //!   a toggle ([`Action::Toggle`]: CLICK, END STOP, FIXED, RETAKE, AUTO REC, an input send, a built-in
 //!   effect kind via [`Toggle::Units`], a slot's GO
 //!   LIVE) switches, so a pedal and a click never undo each other (`Toggle::Units` is no kept setting:

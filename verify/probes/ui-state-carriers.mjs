@@ -115,16 +115,16 @@ await probe(async ({ open }) => {
   assert.match(liveText ?? '', /Track 2 take recorded/);
 
   // The record meter carries its level as text.
-  await emit({ meter: { peak: [0.5, 0], clip: [false, false] } });
+  await emit({ meter: { peak: [0, 0], clip: [false, false], record: 0.5 } });
   await page.waitForTimeout(300);
   assert.match(await page.locator('[role="meter"]').getAttribute('aria-valuetext'), /-?\d+ dBFS/);
-  // Its red (−1 dBFS) reads "near clipping"; "clipping" is a frame that carried a clip.
+  // Its red (−1 dBFS) reads "near clipping"; "clipping" is a record level at full scale.
   const meterSays = (re) =>
     page.waitForFunction((src) => new RegExp(src).test(document.querySelector('[role="meter"]')?.getAttribute('aria-valuetext') ?? ''), re.source, { timeout: 3000 })
       .then(() => page.locator('[role="meter"]').getAttribute('aria-valuetext'));
-  await emit({ meter: { peak: [0.95, 0], clip: [false, false] } });
+  await emit({ meter: { peak: [0, 0], clip: [false, false], record: 0.95 } });
   const near = await meterSays(/near clipping$/);
-  await emit({ meter: { peak: [1, 0], clip: [true, false] } });
+  await emit({ meter: { peak: [0, 0], clip: [false, false], record: 1 } });
   const clipped = await meterSays(/ dBFS, clipping$/);
   console.log('record meter text near full scale, then at a clip', JSON.stringify({ near, clipped }));
   await emit({ meter: { peak: [0, 0], clip: [false, false] } });

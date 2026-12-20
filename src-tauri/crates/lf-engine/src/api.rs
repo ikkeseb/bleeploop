@@ -589,15 +589,15 @@ pub enum Action {
     Halve,
     /// HOLD's press on the selected lane (`Command::Action`) or a named one (`Command::ActionOn`), by the
     /// control (pedal) the UI numbers it with: REC/DUB, and once the press is accepted, that lane is where
-    /// the same control's [`Action::Release`] without a lane acts. A refused press remembers nothing for
-    /// its control and never touches another control's lane. A control number past [`HOLD_CONTROLS`] is
-    /// remembered nowhere: its release does nothing.
+    /// the same control's [`Action::Release`] acts, following any automatic CHAIN handoff. A refused
+    /// press remembers nothing for its control and never touches another control's lane. A control
+    /// number past [`HOLD_CONTROLS`] is remembered nowhere: its release does nothing.
     Hold(u8),
     /// HOLD's release, by the control whose press it answers: ends the capture on its lane (a count-in, a
     /// boundary arm or AUTO listening is cancelled, as REC/DUB's stop cancels it), and does nothing once
     /// the lane no longer captures (a take that FIXED closed stays closed). As `Command::Action`, its lane
-    /// is the one that control's last accepted [`Action::Hold`] acted on; as `Command::ActionOn`, the
-    /// named one.
+    /// follows its accepted [`Action::Hold`] across automatic CHAIN handoffs; as `Command::ActionOn`,
+    /// it is the named one.
     Release(u8),
     /// FADE (all): every playing lane fades to silence over the fade's bars and stops on the bar line;
     /// a second press while they fade stops them at once.

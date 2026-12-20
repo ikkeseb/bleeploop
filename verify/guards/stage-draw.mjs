@@ -37,7 +37,7 @@ import { fileURLToPath } from 'node:url';
 
 const uiDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'ui');
 /** The looper's non-reactive getters (`engineLooper` in src/ui/state/engine-store.ts). */
-const PLAIN = new Set(['peaksInto', 'scopeInto', 'tunerInto', 'phaseValue', 'levelValue', 'stateOf', 'mutedOf', 'waitingOf', 'countingValue', 'recHeadFrac', 'recSpanFrames', 'masterFramesValue', 'gridValue', 'heardFrameValue', 'trackCount', 'clipCount', 'takePeak']);
+const PLAIN = new Set(['peaksInto', 'scopeInto', 'tunerInto', 'phaseValue', 'levelValue', 'recordLevel', 'stateOf', 'mutedOf', 'waitingOf', 'countingValue', 'recHeadFrac', 'recSpanFrames', 'masterFramesValue', 'gridValue', 'heardFrameValue', 'trackCount', 'clipCount', 'takePeak']);
 /** What a draw module may take from `../state/audio`. */
 const AUDIO = ['looper', 'PEAK_FRAMES', 'PeakView', 'TrackState', 'ScopeView', 'SCOPE_MASTER', 'SCOPE_MONITOR'];
 

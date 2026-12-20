@@ -521,6 +521,8 @@ export interface ClockAnchor {
 export interface Meter {
   peak: [[number, number], [number, number]];
   clip: [boolean, boolean];
+  /** Record tap peak, or linked 4 ms RMS with AUTO on. */
+  record: number;
 }
 
 /**
@@ -883,6 +885,7 @@ export function decodeFeedFrame(raw: unknown): FeedFrame {
       return {
         peak: [slotPeak(p0, 'meter.peak[0]'), slotPeak(p1, 'meter.peak[1]')],
         clip: [bool(c0, 'meter.clip[0]'), bool(c1, 'meter.clip[1]')],
+        record: m.record === undefined ? 0 : num(m.record, 'meter.record'),
       };
     }),
     peaks: o.peaks === undefined || o.peaks === null ? [] : array(o.peaks, 'feed.peaks').map(decodePeaks),

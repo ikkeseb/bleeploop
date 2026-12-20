@@ -129,8 +129,7 @@ export function LiveButton(props: { slot: 0 | 1 }) {
  * the slot's own input (its capture channel, before the plugin) over −60..0 dBFS, its held peak and a
  * CLIP lamp lit ~1.5 s after the input reached full scale. Drawn by the waveform rAF loop through style
  * writes on this element (`--lvl`, `--pk`, `is-clip`: `registerCardMeter`); Solid only mounts it and
- * (un)registers it as the slot goes live. Hidden from assistive tech: the command bar's meter speaks
- * the input, the louder slot's.
+ * (un)registers it as the slot goes live. The command bar reports the processed record tap separately.
  */
 export function SlotMeter(props: { slot: 0 | 1 }) {
   const slot = props.slot;

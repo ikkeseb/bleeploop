@@ -42,6 +42,7 @@ pub struct Detector {
     energy_write: usize,
     energy_fill: usize,
     energy_sum: f64,
+    max_energy: f64,
     copied: usize,
 }
 
@@ -59,6 +60,7 @@ impl Detector {
             energy_write: 0,
             energy_fill: 0,
             energy_sum: 0.0,
+            max_energy: 0.0,
             copied: 0,
         }
     }
@@ -71,7 +73,20 @@ impl Detector {
         self.energy_write = 0;
         self.energy_fill = 0;
         self.energy_sum = 0.0;
+        self.max_energy = 0.0;
         self.copied = 0;
+    }
+
+    /// Preview the same rolling RMS before arming, without retaining audio or firing a trigger.
+    /// Arming resets this window; while armed, scan itself supplies the readings.
+    pub(crate) fn preview(&mut self, input: &[Pair]) {
+        for &sample in input {
+            self.push_energy(energy(sample));
+        }
+    }
+
+    pub(crate) fn take_level(&mut self) -> f32 {
+        (std::mem::take(&mut self.max_energy) / self.analysis as f64).sqrt() as f32
     }
 
     /// Look-back frames the last trigger copied.
@@ -115,6 +130,9 @@ impl Detector {
         }
         self.energy_window[self.energy_write] = square;
         self.energy_sum += square;
+        if self.energy_fill == self.analysis {
+            self.max_energy = self.max_energy.max(self.energy_sum);
+        }
         self.energy_write = (self.energy_write + 1) % self.analysis;
     }
 

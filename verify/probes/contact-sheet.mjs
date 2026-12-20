@@ -156,7 +156,7 @@ await probe(async ({ browser, open }) => {
         settings,
         events: [...[0, 1, 2, 3, 4].map((i) => laneEvent(i, lane('Empty'))), transport(0, false, 120), { Selected: { frame: 0, lane: 0 } }],
         anchor: anchorAt(0),
-        meter: { peak: [0, 0], clip: [false, false] },
+        meter: { peak: [0, 0], clip: [false, false], record: 0 },
       });
       const shoot = async (name) => {
         await page.evaluate(() => document.activeElement?.blur());
@@ -760,7 +760,7 @@ await probe(async ({ browser, open }) => {
       scene = '8b-first-launch-live';
       await page.getByRole('button', { name: 'Live input for slot A', exact: true, pressed: false }).click();
       await page.getByRole('button', { name: 'Live input for slot A', exact: true, pressed: true }).waitFor();
-      await emit({ meter: { peak: [0.25, 0], clip: [false, false] } });
+      await emit({ meter: { peak: [0.25, 0], clip: [false, false], record: 0.25 } });
       await page.waitForTimeout(250);
       await shoot(scene);
       await checkFirstScreen(true);
@@ -771,7 +771,7 @@ await probe(async ({ browser, open }) => {
       await page.getByRole('combobox', { name: 'Source for slot A', exact: true }).selectOption({ label: 'Probe Amp Sim (VST3)' });
       await page.getByRole('button', { name: 'Editor for slot A', exact: true, pressed: true }).waitFor();
       await page.getByRole('button', { name: 'Live input for slot A', exact: true, pressed: true }).waitFor();
-      await emit({ meter: { peak: [0.25, 0], clip: [false, false] } });
+      await emit({ meter: { peak: [0.25, 0], clip: [false, false], record: 0.25 } });
       await page.waitForTimeout(250);
       await shoot(scene);
       {
@@ -793,7 +793,7 @@ await probe(async ({ browser, open }) => {
       await page.getByRole('button', { name: 'Live input for slot A', exact: true, pressed: true }).waitFor();
       await page.getByRole('button', { name: 'Editor for slot A', exact: true, pressed: true }).waitFor();
       // A guitar played at a working level (about -12 dBFS): the input meters have something to show.
-      await emit({ meter: { peak: [0.25, 0], clip: [false, false] } });
+      await emit({ meter: { peak: [0.25, 0], clip: [false, false], record: 0.25 } });
       await page.waitForTimeout(250);
       await shoot(scene);
       {
@@ -817,10 +817,10 @@ await probe(async ({ browser, open }) => {
         events: [transport(0, true, 120), laneEvent(0, lane('Recording'), 2 * RATE), { Beat: { frame: 2 * RATE, beatInBar: 0, countLeft: 0, clicked: true } }],
         anchor: anchorAt(3 * RATE),
         peaks: [wave(0, Math.ceil(RATE / PEAK_FRAMES))],
-        meter: { peak: [1.02, 0], clip: [true, false] },
+        meter: { peak: [1.02, 0], clip: [true, false], record: 1.02 },
       });
       await page.waitForTimeout(150);
-      await emit({ meter: { peak: [0.7, 0], clip: [false, false] } });
+      await emit({ meter: { peak: [0.7, 0], clip: [false, false], record: 0.7 } });
       await page.waitForTimeout(300);
       await shoot(scene);
 
@@ -840,7 +840,7 @@ await probe(async ({ browser, open }) => {
             { Selected: { frame: 0, lane: 2 } }],
           anchor: anchorAt(RATE),
           peaks: [0, 1, 2, 3, 4].map((i) => wave(i, bins)),
-          meter: { peak: [0.25, 0], clip: [false, false] },
+          meter: { peak: [0.25, 0], clip: [false, false], record: 0.25 },
         });
         // FILTER and DELAY engaged on lane 2 (the drawer's bypass keys' setter; the fake reports the Mix).
         await page.evaluate(async () => {

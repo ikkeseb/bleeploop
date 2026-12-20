@@ -414,7 +414,8 @@ impl Feed {
         let anchor = if running { self.anchor() } else { None };
         let meter = running.then(|| {
             let (peak, clip) = self.host.take_meter();
-            Meter { peak, clip }
+            let record = self.overview.as_ref().map_or(0.0, |o| o.take_record_level());
+            Meter { peak, clip, record }
         });
         let metered = meter != self.meter;
         self.meter = meter;

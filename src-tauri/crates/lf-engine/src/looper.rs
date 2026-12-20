@@ -548,7 +548,7 @@ pub struct Looper {
     /// A pending CLEAR: its lane, and the first frame its confirm window no longer covers. On the feed as
     /// each lane's [`LaneInfo::clear_armed`], so the UI shows the engine's arm, never a guess of it.
     clear_armed: Option<(usize, Frame)>,
-    /// Per HOLD control: the lane its last accepted press acted on, until its release.
+    /// Per HOLD control: the lane its press owns, following automatic CHAIN handoffs until release.
     holds: [Option<usize>; HOLD_CONTROLS],
     /// What the event ring last took ([`Looper::publish`]): each lane's info and mix, and the transport.
     published: [Option<LaneInfo>; TRACK_COUNT],
@@ -831,7 +831,14 @@ impl Looper {
     }
 
     pub fn set_auto_record(&mut self, on: bool) {
-        self.auto_record = on;
+        if self.auto_record != on {
+            self.overview.take_record_level();
+            // A direct setting change must not interrupt a take already listening.
+            if !self.rec.is_some_and(|r| self.lanes[r.lane].auto_armed) {
+                self.detector.reset();
+            }
+            self.auto_record = on;
+        }
     }
 
     pub fn set_auto_sensitivity(&mut self, s: f64) {
@@ -1288,7 +1295,7 @@ impl Looper {
     }
 
     /// The lane a hands-free press sent without one acts on: the selected lane, and for HOLD's release the
-    /// lane its control's accepted press acted on (`None`: none waits for a release). `action` remembers
+    /// lane its control now owns (`None`: none waits for a release). `action` remembers
     /// an accepted HOLD press.
     pub fn press_lane(&mut self, action: Action) -> Option<usize> {
         match action {
@@ -1456,6 +1463,7 @@ impl Looper {
                 // AUTO replaces only the first-track count-in: no click, no tempo lock, no length until
                 // the input triggers.
                 self.detector.reset();
+                self.overview.take_record_level();
                 t.auto_armed = true;
                 self.rec = Some(rec);
                 return;
@@ -1600,7 +1608,7 @@ impl Looper {
     }
 
     /// The capture window closed: commit (or reject a damaged one), release the recorder, and hand it
-    /// on to a lane that approved a RETAKE.
+    /// on to a lane that approved a RETAKE or the next lane in a chain.
     fn finish_capture(&mut self, cx: &mut Cx, i: usize) {
         let Some(rec) = self.rec.filter(|r| r.lane == i) else { return };
         let seam = rec.end;
@@ -1612,6 +1620,9 @@ impl Looper {
         } else {
             self.commit_take(cx, i, &rec);
         }
+        // A single press starts the whole chain. Remember its pedal before release_recorder
+        // clears the lane, and restore it only if this take actually hands off automatically.
+        let chain_hold = if rec.chain { self.holds.iter().position(|&lane| lane == Some(i)) } else { None };
         self.release_recorder(cx, i);
         self.reset_master_if_blank(cx);
         if self.lanes[i].state != LaneState::Playing {
@@ -1625,6 +1636,9 @@ impl Looper {
             // hands-free press acts on the lane that records. Past the last one, nothing records.
             if let Some(next) = (1..TRACK_COUNT).map(|k| (i + k) % TRACK_COUNT).find(|&k| self.lanes[k].chained && self.lanes[k].state == LaneState::Empty) {
                 self.start_recording(cx, next, Some(seam));
+                if let Some(control) = chain_hold {
+                    self.holds[control] = Some(next);
+                }
                 self.selected = next;
                 cx.feed.push(Event::Selected { frame: cx.now, lane: next as u8 });
             }
@@ -2198,8 +2212,7 @@ impl Looper {
     fn release_recorder(&mut self, cx: &mut Cx, i: usize) {
         let Some(rec) = self.rec.filter(|r| r.lane == i) else { return };
         self.rec = None;
-        // A pedal still held over the capture it started has nothing left to end: a later capture on the
-        // lane (a screen press, a handoff) is not its release's.
+        // A stale release must never end a new capture on this lane.
         for hold in &mut self.holds {
             if *hold == Some(i) {
                 *hold = None;
@@ -2550,14 +2563,26 @@ impl Looper {
         self.blind = self.blind.max(until);
     }
 
+    /// Fold a block of the actual capture signal, after slot gain, instruments and input FX.
+    pub(crate) fn meter_record(&mut self, input: &[Pair]) {
+        let level = if self.auto_record {
+            self.detector.take_level()
+        } else {
+            input.iter().fold(0.0_f32, |peak, [l, r]| peak.max(l.abs()).max(r.abs()))
+        };
+        self.overview.meter_record(level);
+    }
+
     /// AUTO listening: scan `input` (from frame `f0`). On a trigger, the take begins and the frames
     /// before the returned index are the last ones rendered under the listening state. The history drops
     /// what it can no longer join on the frame the last input gap leaves the tap, not on the device's.
     pub fn scan_auto(&mut self, cx: &mut Cx, f0: Frame, input: &[Pair]) -> Option<usize> {
-        let rec = self.rec?;
-        if !self.lanes[rec.lane].auto_armed {
+        let Some(rec) = self.rec.filter(|r| self.lanes[r.lane].auto_armed) else {
+            if self.auto_record {
+                self.detector.preview(input);
+            }
             return None;
-        }
+        };
         // The tap before the end of a timing change's blind window (`cut_listening_until`) is not heard.
         let blind = self.blind.saturating_sub(f0).clamp(0, input.len() as Frame) as usize;
         if blind == input.len() {

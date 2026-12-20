@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type JSX } from 'solid-js';
 import { clock, looper, sampleRate, type TrackState } from '../state/audio';
 import { registerLane, setGridBeats, setLaneFade, unregisterLane } from './waveform';
-import { masterBars, noEnterRepeat, volumeDb } from './shared';
+import { anyTrackIn, masterBars, noEnterRepeat, volumeDb } from './shared';
 import { announceLooper, liveMsg, playStopGate, recDubGate, reverseGate, sentence, undoGate, why } from './gates';
 import { DATA_STATE, createLaneView, type LaneWord } from './lane-state';
 import { FxPanel } from './FxPanel';
@@ -443,10 +443,13 @@ function TrackLane(props: {
       aria-label={`Track ${props.index + 1}`}
       aria-current={looper.selectedTrack() === props.index ? 'true' : undefined}
       onPointerDown={(e) => {
-        pressed = true;
         haltScroll(laneEl?.parentElement);
+        // Editing the queue must leave REC/DUB on its current lane. RECORDING includes the count-in.
+        // Leave pressed false so an automatic handoff can still reveal the queued lane.
+        if (e.target instanceof Element && e.target.closest('.lp-pb--chain') && anyTrackIn('RECORDING', 'OVERDUBBING')) return;
+        pressed = true;
         // A selection is a looper press to the engine and disarms CLEAR, so CLR's confirming press sends
-        // none (it would only arm the lane again); every other press on the lane selects it.
+        // none (it would only arm the lane again); other presses here select the lane.
         const confirming = clearArmed() && e.target instanceof Node && clrEl?.contains(e.target) === true;
         if (!confirming) looper.selectTrack(props.index);
       }}

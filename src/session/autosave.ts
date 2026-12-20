@@ -136,6 +136,8 @@ let started = false;
 let failedRestoreFingerprint = '';
 /** The rate of the jam in `LATEST`: null when there is none, undefined until read (or unreadable). */
 let latestRate: number | null | undefined;
+/** A failed first read leaves the scan due before any save or clear can replace an unseen jam. */
+let startupScanPending = false;
 /** `LATEST` is the jam a restore loaded, and no save has yet compared it with what the engine holds. */
 let restoredUnchecked = false;
 /** These rates have left the engine or failed to load. A new take must preserve their unseen archive. */
@@ -246,11 +248,18 @@ function recordRate(record: RecoveryRecord): number | undefined {
 /** A known rate that is not `rate`: that jam cannot play here, and waits for a launch at its own. */
 const elsewhere = (known: number | null | undefined, rate: number): known is number => typeof known === 'number' && known !== rate;
 
-async function latestRateNow(): Promise<number | null | undefined> {
-  if (latestRate === undefined) {
-    const latest = await readRecord(LATEST);
-    latestRate = latest ? recordRate(latest) : null;
+async function readLatest(): Promise<RecoveryRecord | null> {
+  const latest = await readRecord(LATEST);
+  latestRate = latest ? recordRate(latest) : null;
+  if (startupScanPending) {
+    await markStartupArchives();
+    startupScanPending = false;
   }
+  return latest;
+}
+
+async function latestRateNow(): Promise<number | null | undefined> {
+  if (latestRate === undefined || startupScanPending) await readLatest();
   return latestRate;
 }
 
@@ -296,9 +305,9 @@ async function saveLatest(bytes: Uint8Array<ArrayBuffer>, rate: number): Promise
 
 /** Clear the live jam at this rate. True when a previously unplayed jam now occupies its slot. */
 async function deleteJam(rate: number): Promise<boolean> {
+  const mine = !elsewhere(await latestRateNow(), rate);
   // The player cleared the new take before its first save. Its predecessor is still in place.
   if (unrestoredRates.has(rate)) return true;
-  const mine = !elsewhere(await latestRateNow(), rate);
   let recovered = false;
   await write((store) => {
     if (mine) store.delete(LATEST);
@@ -370,8 +379,9 @@ async function forgetJam(): Promise<void> {
   if (token) {
     // Keep what this clear deletes for one undo. A new take cleared before its first save deletes nothing:
     // its unplayed predecessor comes back instead (`deleteJam`).
+    const from = await latestRateNow();
     if (!unrestoredRates.has(token.rate)) {
-      const key = elsewhere(await latestRateNow(), token.rate) ? keptKey(token.rate) : LATEST;
+      const key = elsewhere(from, token.rate) ? keptKey(token.rate) : LATEST;
       const record = await readRecord(key).catch(() => null);
       holdUndo(record && { bytes: record.bytes, rate: token.rate });
     }
@@ -455,9 +465,8 @@ async function restoreLatestImpl(rebuilt?: SessionSource, startup = false): Prom
   try {
     const from = rebuilt ?? jam();
     const rate = from.sampleRate();
-    const latest = await readRecord(LATEST);
-    latestRate = latest ? recordRate(latest) : null;
-    if (startup) await markStartupArchives();
+    if (startup) startupScanPending = true;
+    const latest = await readLatest();
     const here = latest && !elsewhere(latestRate, rate) ? latest : null;
     const kept = here ? null : await readRecord(keptKey(rate));
     const saved = here ?? kept;
@@ -759,6 +768,7 @@ export const autosave = {
       store.clear();
     });
     latestRate = null;
+    startupScanPending = false;
     unrestoredRates.clear();
     failedRestoreFingerprint = '';
   }),

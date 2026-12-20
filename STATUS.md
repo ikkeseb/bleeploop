@@ -113,10 +113,13 @@ settles.
 Guitar in, ASIO or JACK, a pedal where named: feel, latency, devices, drivers, plugins, MIDI hardware, and
 anything else that needs the interface or a real plugin.
 
-- The take chain (2026-12-12): FIXED 4, CHAIN on lanes 1 to 3, one REC, then chords, riff and solo without
+- Record level (2026-12-20): turn down the guitar slot. Does its raw meter stay up while the top meter
+  follows the take, and does AUTO REC start where the cyan tick suggests? (machine: `tests/auto_record.rs`, `engine-seam`)
+- The take chain (2026-12-20): FIXED 4, CHAIN on lanes 1 to 3, one REC, then chords, riff and solo without
   touching the keys: does each lane start on the boundary where the last one turns into a loop, does NEXT say
-  where you are from where you stand, and does one press on the recording lane stop where you expect? (machine:
-  `tests/take_chain.rs`, `engine-seam`; no rig probe runs a chain)
+  where you are from where you stand, and does one press on the recording lane stop where you expect?
+  Try HOLD too: edit the queue during the take and release on lane 2. Does REC/DUB stay put through the
+  edit and the chain end on 2? (machine: `tests/take_chain.rs`, `engine-seam`; no rig probe runs a chain)
 - A new take's first time round (2026-12-12): it began a few milliseconds (the device round trip) after the
   downbeat, cut in; it now plays from the downbeat itself (a free take stopped by hand after the bar line still comes
   in at the press). With FIXED on, record a first take, a later one and a chain that each open on a hard pick: does

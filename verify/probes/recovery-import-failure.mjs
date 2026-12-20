@@ -5,7 +5,8 @@
  * the previous archive intact through the automatic save's wait and the close guard's flush, keep the
  * lanes blank, and report the failure; then a later retry restores it (the session the fake engine was
  * asked to load, and the mix the store took), or the player's clear recovers cleanly: a CLEAR ALL of the
- * blank lanes keeps the archive. Clearing a new take before its first save retries the unplayed jam. A fourth scenario checks that a live user load winning a race against the
+ * blank lanes keeps the archive. Clearing a new take before or after its first save brings back the
+ * unplayed jam, even when the latest archive belongs to another rate. A live user load winning a race against the
  * startup restore (the engine refuses the restore's load, its feed already showing the user's loops) is
  * never overwritten by the stale archive at close.
  *
@@ -24,10 +25,14 @@ const scenarios = [
   { failure: 'engine-load', finish: 'clear' },
   { failure: 'engine-load', finish: 'retry' },
   { failure: 'read', finish: 'retry' },
+  { failure: 'read', finish: 'clear' },
+  { failure: 'read', finish: 'clear', saveTake: true },
+  { failure: 'read', finish: 'clear', otherRate: true },
+  { failure: 'read', finish: 'clear', otherRate: true, saveTake: true },
 ];
 
 /** Before the app loads, on every load: engine mode on the fake, and the feed frames the probe sends. */
-function engineScript({ rate, frames }) {
+function engineScript({ rate }) {
   window.__lfEngineFake = true;
   let seq = 0;
   const emit = (frame) => window.__lf.native.emit({ seq: ++seq, reset: false, events: [], ...frame });
@@ -40,9 +45,10 @@ function engineScript({ rate, frames }) {
         ...[0, 1, 2, 3, 4].map((i) => ({ Lane: { frame: 0, lane: i, info: lane('Empty', 0) } }))] }),
     /** The engine holds `pcm` (one loop per lane from lane 1, playing): its feed, with each loop's
      * waveform, and its snapshot. */
-    async commit(pcm) {
+    async commit(pcm, sampleRate = rate) {
+      const frames = pcm[0].length;
       const { encodeSessionBytes } = await import('/src/platform/engine-wire.ts');
-      window.__lf.native.snapshotBytes = encodeSessionBytes({ rate, masterLengthFrames: frames, bpm: 300,
+      window.__lf.native.snapshotBytes = encodeSessionBytes({ rate: sampleRate, masterLengthFrames: frames, bpm: 300,
         tracks: pcm.map((_, index) => ({ index, frames, reversed: false, state: 'Playing' })) }, pcm).buffer;
       emit({ events: [{ Transport: { frame: 0, master: frames, bpm: 300, locked: true } },
         ...pcm.map((_, i) => ({ Lane: { frame: 0, lane: i, info: lane('Playing', frames) } }))],
@@ -55,15 +61,15 @@ function engineScript({ rate, frames }) {
         { Lane: { frame: 0, lane: i, info: lane('Empty', 0) } }]),
       { Transport: { frame: 0, master: 0, bpm: 300, locked: false } }] });
     },
-    /** The recovery's `latest` archive: its SHA-256 and size (none: null). */
-    async recovery() {
+    /** A recovery archive: its SHA-256, size and first sample (none: null). */
+    async recovery(key = 'latest') {
       const record = await new Promise((resolve, reject) => {
         const open = indexedDB.open('bleeploop', 1);
         open.onerror = () => reject(open.error);
         open.onsuccess = () => {
           const db = open.result;
           const tx = db.transaction('recovery', 'readonly');
-          const request = tx.objectStore('recovery').get('latest');
+          const request = tx.objectStore('recovery').get(key);
           tx.oncomplete = () => { db.close(); resolve(request.result); };
           tx.onabort = () => { db.close(); reject(tx.error); };
         };
@@ -72,7 +78,11 @@ function engineScript({ rate, frames }) {
       const bytes = new Uint8Array(record.bytes);
       const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)))
         .map((value) => value.toString(16).padStart(2, '0')).join('');
-      return { digest, byteLength: bytes.byteLength };
+      const { parseZip } = await import('/src/session/unzip.ts');
+      const { decodeWav } = await import('/src/session/wav.ts');
+      const stem = parseZip(bytes).find((entry) => entry.name.endsWith('.wav'));
+      const { sampleRate, channels } = decodeWav(stem.data);
+      return { digest, byteLength: bytes.byteLength, sampleRate, first: channels[0][0] };
     },
   };
 }
@@ -111,7 +121,7 @@ function gateRecoveryRead() {
  * `slope` over the loop, with its mix. */
 async function saveJam(browser, open, tracks) {
   const context = await browser.newContext();
-  const app = await open({ context, init: (p) => p.addInitScript(engineScript, { rate: RATE, frames: FRAMES }) });
+  const app = await open({ context, init: (p) => p.addInitScript(engineScript, { rate: RATE }) });
   await app.page.waitForFunction(() => window.__lf.native.opened.length >= 1, undefined, { timeout: 10000 });
   const prepared = await app.page.evaluate(async ({ tracks, frames }) => {
     const lf = window.__lf;
@@ -137,6 +147,16 @@ await probe(async ({ open, browser }) => {
       { base: 0.1, slope: 0.01, volume: 0.5, muted: false },
       { base: 0.2, slope: 0.01, volume: 0.75, muted: true },
     ]);
+
+    // Leave the original 48 kHz jam under kept-48000, with a real 44.1 kHz archive in latest.
+    const other = scenario.otherRate ? await page.evaluate(async () => {
+      window.__engine.blank();
+      await window.__engine.commit([new Float32Array(35280).fill(0.75)], 44100);
+      await window.__lf.autosave.flush();
+      return window.__engine.recovery();
+    }) : null;
+    const latest = other ?? prepared;
+    if (scenario.otherRate) assert.ok(other?.sampleRate === 44100 && other.first === 0.75);
 
     if (scenario.failure === 'read') {
       await page.addInitScript(() => {
@@ -180,19 +200,30 @@ await probe(async ({ open, browser }) => {
       });
 
       const afterFailure = state();
-      await new Promise((resolve) => setTimeout(resolve, 3200));
+      // The retry cases also cover the automatic save window. Exercise a clear immediately.
+      if (scenario.finish === 'retry') await new Promise((resolve) => setTimeout(resolve, 3200));
       const afterAutomaticWait = await window.__engine.recovery();
       await lf.autosave.flush(); // Same unconditional path used by the native close guard.
       const afterCloseFlush = await window.__engine.recovery();
       let finish;
       if (scenario.finish === 'clear') {
+        lf.autosave.start()(); // Control exactly which side of the first save the clear lands on.
         window.__engine.clearAll(); // The player's CLEAR ALL of lanes that hold no loop.
         await lf.autosave.flush();
         const afterEmptyClear = await window.__engine.recovery();
-        await window.__engine.commit([new Float32Array(38400).fill(0.5)]); // A take, then CLEAR ALL.
+        await window.__engine.commit([new Float32Array(38400).fill(0.5)]);
+        if (scenario.saveTake) await lf.autosave.flush();
+        const beforeClear = await window.__engine.recovery();
         window.__engine.clearAll();
         await lf.autosave.flush();
-        finish = { afterEmptyClear, saved: await window.__engine.recovery(), loads: lf.native.loadedSessions.length };
+        const loaded = lf.native.loadedSessions.at(-1);
+        const { decodeLoadSession } = await import('/src/platform/engine-wire.ts');
+        finish = {
+          afterEmptyClear, beforeClear, saved: await window.__engine.recovery(),
+          other: await window.__engine.recovery('kept-44100'),
+          loads: lf.native.loadedSessions.length,
+          first: loaded && decodeLoadSession(loaded.slice().buffer).pcm.map(([track]) => track[0]),
+        };
       } else {
         const { decodeLoadSession } = await import('/src/platform/engine-wire.ts');
         const restored = await lf.autosave.restoreLatest();
@@ -221,12 +252,18 @@ await probe(async ({ open, browser }) => {
       };
     }, { scenario });
 
-    const exact = (saved) => saved?.digest === prepared.digest && saved?.byteLength === prepared.byteLength;
+    const exact = (saved, expected = latest) => saved?.digest === expected.digest && saved?.byteLength === expected.byteLength;
     const blank = result.afterFailure.masterFrames === 0
       && result.afterFailure.states.every((state) => state === 'EMPTY')
       && result.afterFailure.lengths.every((length) => length === 0);
     const finishPassed = scenario.finish === 'clear'
-      ? exact(result.finish.afterEmptyClear) && exact(result.finish.saved) && result.finish.loads === 1
+      ? exact(result.finish.afterEmptyClear)
+        && (scenario.saveTake
+          ? result.finish.beforeClear?.sampleRate === RATE && result.finish.beforeClear.first === 0.5
+          : exact(result.finish.beforeClear))
+        && exact(result.finish.saved, prepared) && result.finish.loads === 1
+        && result.finish.first?.length === 2 && result.finish.first[0] === Math.fround(0.1) && result.finish.first[1] === Math.fround(0.2)
+        && (other ? exact(result.finish.other, other) : result.finish.other === null)
       : result.finish.restored
         && result.finish.loads === 1
         && result.finish.master === prepared.frames

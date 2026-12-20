@@ -1276,7 +1276,7 @@ export const webEngineFake: EngineFake = {
     if (frame.live) [fakeLive[0], fakeLive[1]] = frame.live;
     if (frame.meter) {
       const [a, b] = frame.meter.peak;
-      lastMeter = { peak: [[a[0], a[1]], [b[0], b[1]]], clip: [false, false] };
+      lastMeter = { peak: [[a[0], a[1]], [b[0], b[1]]], clip: [false, false], record: frame.meter.record };
     }
     chainFake().scripted(frame);
     for (const onFrame of engineSubscribers) onFrame(frame);
