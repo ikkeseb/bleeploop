@@ -57,7 +57,7 @@
     "playwright": "^1.63.0",
     "simple-git-hooks": "^2.14.0",
     "typescript": "^7.0.2",
-    "vite": "^8.3.5",
+    "vite": "^8.3.7",
     "vite-plugin-solid": "^2.11.14"
   }
 }
