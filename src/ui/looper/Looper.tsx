@@ -33,11 +33,11 @@ import './looper.css';
  * waveform.ts. The selection is chrome: the strip one tone up, its head the brightest (looper.css).
  */
 
-/** What to play before ENTER keeps it (`keepLine`). Free, the first and the last hit cut the loop. */
+/** What to play, and what ENTER then does (`keepLine`). Free, the first hit starts the loop and ENTER ends it. */
 const KEEP_LINE = {
-  LOOP: 'Play a round, then',
-  CLICK: 'Play to the click, then',
-  FREE: 'Play a riff, land on the one, then',
+  LOOP: ['Play a round, then', 'keeps it'],
+  CLICK: ['Play to the click, then', 'keeps it'],
+  FREE: ['Play, then', 'on the one keeps it'],
 };
 
 /** The state word under the lane number for each `LaneWord` (a rolling RETAKE's TAKE adds its pass
@@ -576,7 +576,8 @@ function TrackLane(props: {
             <Show when={keepLine()}>
               {(mode) => (
                 <span class="lp-lane__start-line lp-lane__keep">
-                  {KEEP_LINE[mode()]} <kbd class="lp-lane__key">ENTER</kbd>keeps it
+                  {KEEP_LINE[mode()][0]} <kbd class="lp-lane__key">ENTER</kbd>
+                  {KEEP_LINE[mode()][1]}
                 </span>
               )}
             </Show>

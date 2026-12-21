@@ -953,7 +953,7 @@ function applyFrameNow(f: FeedFrame): void {
   // No meter: no device runs, so the input reads silent.
   plain.recordLevel = f.meter?.record ?? 0;
   if (f.reset || f.catchUp || !f.meter) resetKeep();
-  if (f.meter?.keep) acceptKeep(...f.meter.keep, plain.recordLevel, engineSampleRate());
+  if (f.meter?.keep) acceptKeep(...f.meter.keep, plain.recordLevel);
   for (let s = 0; s < ENGINE_SLOTS; s++) {
     // The louder side of the slot's pair (a mono pick's sides are one channel).
     plain.level[s] = f.meter ? Math.max(f.meter.peak[s][0], f.meter.peak[s][1]) : 0;

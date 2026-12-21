@@ -35,9 +35,9 @@ export function KeepPreview(props: { stage?: boolean }) {
     function draw() {
       pending = 0;
       if (!ctx) return;
-      const { head, count, first, from, to, barCount: bars, rate, frames, peaks, capacity } = tape;
+      const { head, count, first, from, to, barCount: bars, frames, peaks, capacity } = tape;
       const ready = width > 0 && height > 0 && to > from;
-      const text = !ready ? '' : bars ? `${bars} ${bars === 1 ? 'bar' : 'bars'}` : `${((to - from) / rate).toFixed(1)} s`;
+      const text = !ready ? '' : bars ? `keeps ${bars} ${bars === 1 ? 'bar' : 'bars'}` : 'on the one keeps it';
       if (shown !== text) {
         root.classList.toggle('is-ready', ready);
         what.textContent = text;
@@ -107,7 +107,8 @@ export function KeepPreview(props: { stage?: boolean }) {
     <div ref={root} class="keep-preview" classList={{ 'keep-preview--stage': props.stage }}>
       <canvas ref={canvas} aria-hidden="true" />
       <span class="keep-preview__line">
-        <kbd class="lp-lane__key">ENTER</kbd>keeps <span ref={what} />
+        <kbd class="lp-lane__key">ENTER</kbd>
+        <span ref={what} />
       </span>
     </div>
   );

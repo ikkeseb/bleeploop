@@ -67,7 +67,7 @@ interface LaneView {
   /** The empty looper's start line (the looper lanes' only; the stage view has no keys to name). */
   startLine: Accessor<boolean>;
   /** How to KEEP on this selected EMPTY lane, where a source is live and nothing else is said: over a sounding
-   * loop, to the click, or free (first hit to last hit). null where a press would be refused. */
+   * loop, to the click, or free (from the first hit to the press). null where a press would be refused. */
   keepLine: Accessor<'LOOP' | 'CLICK' | 'FREE' | null>;
 }
 
