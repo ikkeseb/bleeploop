@@ -9,7 +9,7 @@
   text-align: center;
   font: 600 clamp(12px, 17cqh, 16px) / 1 var(--font-legend);
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.02em;
 }
 .keep-preview.is-ready {
   visibility: visible;
@@ -21,10 +21,13 @@
   height: 100%;
   color: color-mix(in srgb, var(--faint) 92%, var(--glass));
 }
-.keep-preview span {
+.keep-preview__line {
   position: absolute;
   inset: 5% 0 auto;
   white-space: nowrap;
+}
+.keep-preview .lp-lane__key {
+  font-size: 0.82em;
 }
 .keep-preview--stage {
   inset: auto 0 calc(var(--sv-pad) * 0.55);

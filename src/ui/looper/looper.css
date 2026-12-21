@@ -438,12 +438,14 @@
   background: color-mix(in srgb, var(--glass) 78%, transparent);
   letter-spacing: 0.12em;
 }
-/* The empty looper's start line (lane-state.ts `startLine`): one sentence in the silent tone, its key a
-   printed cap (a legend, not a control) */
-.keep-preview.is-ready ~ .lp-lane__start {
+/* The selected empty lane's lines (lane-state.ts `startLine`, `keepLine`): one sentence each in the silent
+   tone, its key a printed cap (a legend, not a control). The marked tape replaces them. */
+.keep-preview.is-ready ~ .lp-lane__hints {
   display: none;
 }
-.lp-lane__start {
+.lp-lane__hints {
+  grid-auto-flow: row;
+  row-gap: 4px;
   color: var(--faint);
   font-weight: 500;
 }

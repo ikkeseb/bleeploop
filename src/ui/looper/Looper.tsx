@@ -33,6 +33,13 @@ import './looper.css';
  * waveform.ts. The selection is chrome: the strip one tone up, its head the brightest (looper.css).
  */
 
+/** What to play before ENTER keeps it (`keepLine`). Free, the first and the last hit cut the loop. */
+const KEEP_LINE = {
+  LOOP: 'Play a round, then',
+  CLICK: 'Play to the click, then',
+  FREE: 'Play a riff, land on the one, then',
+};
+
 /** The state word under the lane number for each `LaneWord` (a rolling RETAKE's TAKE adds its pass
  * count). REC and OVERDUB need no mark of their own in the word: the lit key's rec lamp carries them
  * past greyscale (D14). */
@@ -314,7 +321,7 @@ function TrackLane(props: {
   // "press to record"; the spoken 'record' action lives on the key's aria-label. A guitar-first install's empty
   // looper adds one start line on the selected lane (`startLine`), naming the key and the pedal, until
   // its first loop.
-  const { displayState, word, stopping, fading, muted, clearArmed, cue, chain, wellMsg, wellCount, startLine } =
+  const { displayState, word, stopping, fading, muted, clearArmed, cue, chain, wellMsg, wellCount, startLine, keepLine } =
     createLaneView(props.index);
   const fxSelected = () => props.fxTrack === props.index;
   const isEmpty = () => state() === 'EMPTY';
@@ -559,11 +566,20 @@ function TrackLane(props: {
             <span class="lp-lane__cue">{wellMsg()}</span>
           </div>
         </Show>
-        <Show when={startLine()}>
-          <div class="lp-lane__wellmsg lp-lane__start">
-            <span class="lp-lane__start-line">
-              <kbd class="lp-lane__key">SPACE</kbd> or your pedal records here
-            </span>
+        <Show when={startLine() || (keepLine() && !looper.tunerOn())}>
+          <div class="lp-lane__wellmsg lp-lane__hints">
+            <Show when={startLine()}>
+              <span class="lp-lane__start-line lp-lane__start">
+                <kbd class="lp-lane__key">SPACE</kbd> or your pedal records here
+              </span>
+            </Show>
+            <Show when={keepLine()}>
+              {(mode) => (
+                <span class="lp-lane__start-line lp-lane__keep">
+                  {KEEP_LINE[mode()]} <kbd class="lp-lane__key">ENTER</kbd>keeps it
+                </span>
+              )}
+            </Show>
           </div>
         </Show>
       </div>

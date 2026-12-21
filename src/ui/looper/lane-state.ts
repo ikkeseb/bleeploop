@@ -1,6 +1,7 @@
 import { createMemo, type Accessor } from 'solid-js';
 import { clock, looper, type TrackState } from '../state/audio';
 import { startLineOwed } from '../state/instrument-slots';
+import { inputArmed } from '../state/native-io';
 import { laneCue, refusalText } from './gates';
 
 /**
@@ -65,6 +66,9 @@ interface LaneView {
   wellCount: Accessor<number>;
   /** The empty looper's start line (the looper lanes' only; the stage view has no keys to name). */
   startLine: Accessor<boolean>;
+  /** How to KEEP on this selected EMPTY lane, where a source is live and nothing else is said: over a sounding
+   * loop, to the click, or free (first hit to last hit). null where a press would be refused. */
+  keepLine: Accessor<'LOOP' | 'CLICK' | 'FREE' | null>;
 }
 
 /** The shared view of lane `i`. */
@@ -163,5 +167,13 @@ export function createLaneView(i: number): LaneView {
       wellMsg() === '' &&
       Array.from({ length: looper.trackCount }, (_, j) => looper.track(j)().state === 'EMPTY').every(Boolean),
   );
-  return { displayState, word, stopping, fading, muted, clearArmed, cue, chain, wellMsg, wellCount, startLine };
+  const keepLine = createMemo((): ReturnType<LaneView['keepLine']> => {
+    if (displayState() !== 'EMPTY' || looper.selectedTrack() !== i || wellMsg() !== '' || !inputArmed().some(Boolean)) return null;
+    const states = Array.from({ length: looper.trackCount }, (_, j) => looper.track(j)().state);
+    if (states.includes('RECORDING') || states.includes('OVERDUBBING')) return null;
+    if (states.includes('PLAYING')) return 'LOOP';
+    if (looper.masterLengthFrames() > 0) return null;
+    return clock.metronomeOn() ? 'CLICK' : 'FREE';
+  });
+  return { displayState, word, stopping, fading, muted, clearArmed, cue, chain, wellMsg, wellCount, startLine, keepLine };
 }

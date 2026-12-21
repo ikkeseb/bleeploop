@@ -109,7 +109,8 @@ settles.
 Guitar in, ASIO or JACK, a pedal where named: feel, latency, devices, drivers, plugins, MIDI hardware, and
 anything else that needs the interface or a real plugin.
 
-- KEEP (2026-12-21): play to CLICK or a running loop on an empty track. Does Enter keep the marked bars in time, and does Backspace take them back cleanly?
+- KEEP (2026-12-21): with no CLICK and no loop, play a riff, land on the one, then Enter. Does the loop come in where
+  the hand expected it, with a clean seam? To CLICK and over a loop: wait a few bars before Enter. Are the right bars kept?
 - Undo a dub mid-loop. Does the old layer come back at once without a click? (2026-12-21)
 - Stop a free take or RETAKE anywhere in the last beat. Does it keep the whole bar? (2026-12-21)
 - Record level (2026-12-20): turn down the guitar slot. Does its raw meter stay up while the top meter

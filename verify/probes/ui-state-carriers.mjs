@@ -99,6 +99,10 @@ await probe(async ({ open }) => {
   const keep = page.getByRole('button', { name: 'Track 1 keep', exact: true });
   await emit({ meter: { peak: [0, 0], clip: [false, false], record: 0.45, keep: [BAR, 0, 0, BAR, 1] } });
   await page.locator('.keep-preview.is-ready').waitFor({ timeout: 3000 });
+  assert.equal(await page.locator('.keep-preview__line').innerText(), 'ENTERkeeps 1 bar');
+  // Without a grid the window has a length and no bars.
+  await emit({ meter: { peak: [0, 0], clip: [false, false], record: 0.45, keep: [4 * BAR, 0, 0, 3.7 * RATE, 0] } });
+  await page.waitForFunction(() => document.querySelector('.keep-preview__line').innerText.endsWith('keeps 3.7 s'));
   await clearSent();
   await keep.click();
   assert.ok((await sent()).some((c) => c.PlayStop === 0), 'KEEP sends the lane press');
