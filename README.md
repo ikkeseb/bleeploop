@@ -76,14 +76,14 @@ or VST3 plugins in series, each plugin with its own editor window.
 Not on Linux: VST2 plugins, ASIO, Share output and MIDI input, so no footswitch or MIDI keyboard. The
 computer keyboard runs the looper and plays the synths.
 
-## Playing in v0.10.0
+## Playing
 
 - Build up to five loops. Each track has its own volume, pan, mute, reverse and effects.
   Track UNDO removes the last overdub or restores a trimmed take. Press it again to redo.
 - Play through either of two plugin slots or use one of six built-in synths, including a
   16-voice GM drum kit. Press B for a full-window view of the loops, beat and count-in.
 - Finished takes and overdubs come back when you reopen the app. **Export before clearing tracks.**
-  The zip keeps the loops and their mix. Clearing a track in v0.10.0 has no undo.
+  The zip keeps the loops and their mix. On Windows (v0.10.0) clearing a track has no undo.
 
 ### Plugin chains on Linux
 
@@ -94,7 +94,7 @@ after the plugin open these faces. On Windows a slot holds one plugin, and the t
 input, without the faces.*
 
 <details>
-<summary><b>More controls in v0.10.0</b></summary>
+<summary><b>More controls</b></summary>
 
 - Choose the time signature beside BPM before the first take (4/4, 3/4, 6/8, 12/8 or 5/4).
   The click follows the loop grid and counts dotted quarters in 6/8 and 12/8.
@@ -140,7 +140,9 @@ input, without the faces.*
 
 </details>
 
-## Coming after v0.10.0
+## New in v0.11.0
+
+On Linux now. Windows is still on v0.10.0.
 
 - After ✕ ALL or clearing the last track, ↶ UNDO can restore the last autosave. Recent mix
   changes may be missing. Use it before starting a take, importing a session or closing the app.
