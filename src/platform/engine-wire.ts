@@ -28,7 +28,9 @@ export type Refusal =
   | 'PlayFirst'
   | 'Reversed'
   | 'OtherRecording'
-  | 'Empty'
+  | 'KeepStopped'
+  | 'KeepNoGrid'
+  | 'NothingHeard'
   | 'NoUndo'
   | 'NoClear'
   | 'ConfirmClear'
@@ -212,7 +214,9 @@ const REFUSALS: readonly Refusal[] = [
   'PlayFirst',
   'Reversed',
   'OtherRecording',
-  'Empty',
+  'KeepStopped',
+  'KeepNoGrid',
+  'NothingHeard',
   'NoUndo',
   'NoClear',
   'ConfirmClear',
@@ -460,6 +464,7 @@ export type EngineEvent =
   | { type: 'Beat'; frame: Frame; beatInBar: number; countLeft: number; clicked: boolean }
   | { type: 'Selected'; frame: Frame; lane: number }
   | { type: 'Refused'; frame: Frame; lane: number; reason: Refusal }
+  | { type: 'Kept'; frame: Frame; lane: number; bars: Frame }
   | { type: 'TakeRejected'; frame: Frame; lane: number; overdub: boolean }
   | { type: 'PassDropped'; frame: Frame; lane: number; pass: number }
   /** COPY into `to` is done; `feedback` is the DUB FEEDBACK the engine copied (the source's may have moved
@@ -523,6 +528,8 @@ export interface Meter {
   clip: [boolean, boolean];
   /** Record tap peak, or linked 4 ms RMS with AUTO on. */
   record: number;
+  /** Tap frame, oldest usable frame, proposed start and end, bars (zero when unavailable). */
+  keep?: [Frame, Frame, Frame, Frame, number];
 }
 
 /**
@@ -705,6 +712,8 @@ export function decodeEvent(raw: unknown): EngineEvent {
       return { type: 'Selected', frame: at, lane: lane(o.lane, 'Selected.lane') };
     case 'Refused':
       return { type: 'Refused', frame: at, lane: lane(o.lane, 'Refused.lane'), reason: oneOf(o.reason, REFUSALS, 'Refused.reason') };
+    case 'Kept':
+      return { type: 'Kept', frame: at, lane: lane(o.lane, 'Kept.lane'), bars: int(o.bars, 'Kept.bars', 1) };
     case 'TakeRejected':
       return { type: 'TakeRejected', frame: at, lane: lane(o.lane, 'TakeRejected.lane'), overdub: bool(o.overdub, 'TakeRejected.overdub') };
     case 'PassDropped':
@@ -880,12 +889,17 @@ export function decodeFeedFrame(raw: unknown): FeedFrame {
     }),
     meter: nullable(o.meter, (v) => {
       const m = obj(v, 'feed.meter');
+      const k = m.keep === undefined ? null : array(m.keep, 'meter.keep', 5);
       const [p0, p1] = array(m.peak, 'meter.peak', ENGINE_SLOTS);
       const [c0, c1] = array(m.clip, 'meter.clip', ENGINE_SLOTS);
       return {
         peak: [slotPeak(p0, 'meter.peak[0]'), slotPeak(p1, 'meter.peak[1]')],
         clip: [bool(c0, 'meter.clip[0]'), bool(c1, 'meter.clip[1]')],
         record: m.record === undefined ? 0 : num(m.record, 'meter.record'),
+        ...(k && { keep: [
+          frame(k[0], 'keep.now'), frame(k[1], 'keep.oldest'), frame(k[2], 'keep.start'),
+          frame(k[3], 'keep.end'), int(k[4], 'keep.bars'),
+        ] as [Frame, Frame, Frame, Frame, number] }),
       };
     }),
     peaks: o.peaks === undefined || o.peaks === null ? [] : array(o.peaks, 'feed.peaks').map(decodePeaks),

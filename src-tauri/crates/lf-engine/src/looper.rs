@@ -44,11 +44,12 @@ use crate::clock::Clock;
 use crate::effects::LaneFx;
 use crate::engine::Feed;
 use crate::grid::{
-    clamp_bars, commit_anchor, frames_per_bar, late_grace_max, late_in_grace, later_take_bars, loop_pos, max_whole_bars, next_boundary, plan_free_stop,
+    clamp_bars, commit_anchor, frames_per_bar, late_in_grace, later_take_bars, loop_pos, max_whole_bars, next_boundary, plan_free_stop,
     plan_later_stop, plan_retake_stop, Frame, Meter, RetakeStop, TakeFill, MAX_BPM, MIN_BPM,
 };
 use crate::overview::{LaneView, Overview};
 use crate::session::{Load, Pin, SessionError, Snapshot, SnapshotTrack};
+use crate::tape::Tape;
 
 pub const MAX_FIXED_BARS: Frame = 32;
 /// Buffer positions a block job moves per rendered frame. A job always starts where a read or write head
@@ -58,11 +59,9 @@ pub const JOB_RATE: Frame = 1024;
 const CONFIRM_WINDOW_MS: Frame = 2500;
 /// WIDE COPY's offset: the copy plays this many milliseconds behind its source ([`Looper::copy`]).
 pub const WIDE_MS: Frame = 20;
-/// Block jobs in flight at once; `push_job` panics on a full table. A multiply starts the most at one
-/// frame: up to two per other lane (its loop and its undo target, 8), beside the one job that may still
-/// run on each of those lanes (a COPY into it, a TRIM: 4); 16 leaves room for the jobs pressed while
-/// they run.
-const MAX_JOBS: usize = 16;
+/// A KEEP can have three jobs per lane. Leave a slot per lane for a multiply
+/// starting while they run (a lane with two extension jobs has an undo layer instead).
+const MAX_JOBS: usize = 4 * TRACK_COUNT;
 /// Lane volume smoothing: the Web Audio setTargetAtTime time constant.
 const GAIN_TAU_SECONDS: f64 = 0.01;
 /// FADE's lengths in bars (`set_fade_bars`) and the default.
@@ -123,6 +122,8 @@ struct Lane {
     reversed: bool,
     /// The spare buffer holds the one-level undo target, in this orientation.
     undo_valid: bool,
+    /// With no layer to swap back, UNDO removes a KEEP.
+    kept: bool,
     spare_reversed: bool,
     audible: Audible,
     switch_at: Option<Frame>,
@@ -158,6 +159,7 @@ impl Lane {
             auto_armed: false,
             reversed: false,
             undo_valid: false,
+            kept: false,
             spare_reversed: false,
             audible: Audible { buf: live, reversed: false },
             switch_at: None,
@@ -286,64 +288,10 @@ struct DubWrite {
     new: Pair,
 }
 
-/// The record tap's last frames, for a later take that snaps back to the boundary just behind its press
-/// (D31, `start_recording`): one contiguous run `[from, end)` of device frames taken under one alignment,
-/// frame `f` at `buf[f mod len]`. It holds nothing across a reset: a jump in the device frame or a change
-/// of alignment (`push`), an input gap and a punch-out (`cut`), and the frames a capture window took
-/// (`capture`), so a snapped take never doubles audio another lane recorded.
-struct Lookback {
-    buf: Vec<Pair>,
-    from: Frame,
+struct KeepPlan {
     end: Frame,
-    align: Frame,
-}
-
-impl Lookback {
-    fn new(frames: Frame) -> Self {
-        Lookback { buf: vec![[0.0; 2]; frames.max(1) as usize], from: Frame::MIN, end: Frame::MIN, align: 0 }
-    }
-
-    fn push(&mut self, f0: Frame, input: &[Pair], align: Frame) {
-        if f0 != self.end || align != self.align {
-            self.cut(f0);
-            self.align = align;
-        }
-        let len = self.buf.len() as Frame;
-        let n = input.len() as Frame;
-        let skip = (n - len).max(0);
-        // At most two copies of at most `len` frames: a quarter beat at 40 BPM.
-        let (mut f, mut src) = (f0 + skip, &input[skip as usize..]);
-        while !src.is_empty() {
-            let at = f.rem_euclid(len) as usize;
-            let k = src.len().min(self.buf.len() - at);
-            self.buf[at..at + k].copy_from_slice(&src[..k]);
-            (f, src) = (f + k as Frame, &src[k..]);
-        }
-        self.end = f0 + n;
-    }
-
-    /// Frames before `at` are no longer held.
-    fn cut(&mut self, at: Frame) {
-        self.from = self.from.max(at);
-    }
-
-    /// Whether every tap frame of `[lo, hi)` is held, taken under `align`.
-    fn holds(&self, lo: Frame, hi: Frame, align: Frame) -> bool {
-        self.align == align && self.end == hi && self.from.max(self.end - self.buf.len() as Frame) <= lo
-    }
-
-    /// Copy the held frames `[lo, lo + out.len())` into `out`.
-    fn copy(&self, lo: Frame, out: &mut [Pair]) {
-        let len = self.buf.len() as Frame;
-        let (mut f, mut dst) = (lo, out);
-        while !dst.is_empty() {
-            let at = f.rem_euclid(len) as usize;
-            let k = dst.len().min(self.buf.len() - at);
-            let (head, rest) = std::mem::take(&mut dst).split_at_mut(k);
-            head.copy_from_slice(&self.buf[at..at + k]);
-            (f, dst) = (f + k as Frame, rest);
-        }
-    }
+    bars: Frame,
+    bar: Frame,
 }
 
 /// What an overdub writes over `old` from input `x`, `d` frames into its window of punch ramp `n` (D23):
@@ -412,6 +360,9 @@ impl Visit {
 
 #[derive(Clone, Copy, Debug)]
 enum JobKind {
+    Keep { buf: usize, src: Frame, missing: Frame },
+    Tail { buf: usize, src: Frame },
+    Seam { buf: usize, src: Frame, press: Frame },
     /// Rewrite a committed take's padding and tiling in place (grid `TakeFill`).
     Fill { buf: usize, fill: TakeFill },
     /// Copy `src` into `dst` position by position.
@@ -428,8 +379,7 @@ enum JobKind {
     Trim { src: usize, dst: usize, fill: TakeFill, reversed: bool },
 }
 
-/// Loop-sized work spread over frames: `JOB_RATE` positions per rendered frame from `start`, so its
-/// progress, and the frame it is done on, are the same whatever the block size.
+/// Loop copies move at JOB_RATE. A KEEP tail and seam follow the arriving tap one frame at a time.
 #[derive(Clone, Copy, Debug)]
 struct Job {
     kind: JobKind,
@@ -440,14 +390,18 @@ struct Job {
 }
 
 impl Job {
+    fn streaming(&self) -> bool {
+        matches!(self.kind, JobKind::Tail { .. } | JobKind::Seam { .. })
+    }
+
     fn done_frame(&self) -> Frame {
-        self.start + job_frames(self.visit.span)
+        self.start + if self.streaming() { self.visit.span } else { job_frames(self.visit.span) }
     }
 
     /// The buffer the job writes.
     fn writes(&self) -> usize {
         match self.kind {
-            JobKind::Fill { buf, .. } => buf,
+            JobKind::Keep { buf, .. } | JobKind::Tail { buf, .. } | JobKind::Seam { buf, .. } | JobKind::Fill { buf, .. } => buf,
             JobKind::Copy { dst, .. } | JobKind::Restore { dst, .. } | JobKind::LaneCopy { dst, .. } | JobKind::Trim { dst, .. } => dst,
         }
     }
@@ -457,7 +411,7 @@ impl Job {
     /// samples: a fill's own kept positions (below `TakeFill::untouched`, never rewritten), a copy's or a
     /// restore's buffer (an undo copy runs ahead of the writer, and a lane's commands wait for the jobs
     /// on it), a TRIM's undo target.
-    fn ahead(&self, bufs: &[Vec<Pair>], buf: usize, idx: usize) -> Option<Pair> {
+    fn ahead(&self, tape: &Tape, punch: Frame, bufs: &[Vec<Pair>], buf: usize, idx: usize) -> Option<Pair> {
         if self.writes() != buf {
             return None;
         }
@@ -472,6 +426,13 @@ impl Job {
             return None;
         }
         Some(match self.kind {
+            JobKind::Keep { src, missing, .. } => {
+                let mut sample = [[0.0; 2]];
+                tape.read(src, missing, punch, q, &mut sample);
+                sample[0]
+            }
+            JobKind::Tail { .. } => [0.0; 2],
+            JobKind::Seam { .. } => return None,
             JobKind::Fill { buf, fill } => fill.source(idx as Frame).map_or([0.0; 2], |s| bufs[buf][s as usize]),
             JobKind::Copy { src, .. } | JobKind::Restore { src, .. } => bufs[src][idx],
             JobKind::LaneCopy { src, shift, .. } => bufs[src][((idx as Frame + v.modulus - shift) % v.modulus) as usize],
@@ -522,6 +483,9 @@ pub struct Looper {
     /// but keeps every beat on its frame, so it leaves this be: a dotted gate would jump phase otherwise.
     origin: Frame,
     jobs: [Option<Job>; MAX_JOBS],
+    /// A jump can carry the read head beyond a KEEP copy in progress.
+    jumped_keep: bool,
+    next_preview: Frame,
     /// The most buffer positions one job moved in one step: what "no loop-sized work in one callback"
     /// is checked against.
     job_step_max: Frame,
@@ -533,8 +497,7 @@ pub struct Looper {
     detector: Detector,
     /// AUTO listening hears the record tap from this frame on (`cut_listening_until`).
     blind: Frame,
-    /// The record tap's last quarter beat at the slowest tempo, for a later take's snap (D31).
-    lookback: Lookback,
+    tape: Tape,
     gain_coef: f64,
     loop_end_stop: bool,
     fixed_length: bool,
@@ -589,13 +552,14 @@ impl Looper {
             anchor: 0,
             origin: 0,
             jobs: [None; MAX_JOBS],
+            jumped_keep: false,
+            next_preview: 0,
             job_step_max: 0,
             job_work: 0,
             gap: [(Frame::MIN, Frame::MIN); 2],
             detector: Detector::new(sample_rate),
             blind: Frame::MIN,
-            // The largest grace a snap reaches back over, and a frame to spare.
-            lookback: Lookback::new(late_grace_max(sample_rate) + 1),
+            tape: Tape::new(sample_rate, capacity),
             gain_coef: (-1.0 / (GAIN_TAU_SECONDS * sample_rate as f64)).exp(),
             loop_end_stop: false,
             fixed_length: false,
@@ -672,7 +636,7 @@ impl Looper {
             length: t.length,
             armed: t.armed,
             auto_armed: t.auto_armed,
-            can_undo: t.undo_valid && t.committed(),
+            can_undo: (t.undo_valid || t.kept) && t.committed(),
             can_reverse: t.committed(),
             reversed: t.reversed,
             stop_at: t.stop_at,
@@ -937,8 +901,103 @@ impl Looper {
         Applied::Done
     }
 
+    fn keep_plan(&self, cx: &Cx) -> Result<KeepPlan, Refusal> {
+        if self.rec.is_some() || cx.clock.counting() {
+            return Err(Refusal::OtherRecording);
+        }
+        let bar = self.fpb(cx);
+        let beat = bar / cx.clock.meter().beats_per_bar() as Frame;
+        if self.master > 0 {
+            if self.idle() {
+                return Err(Refusal::KeepStopped);
+            }
+            let end = self.anchor + (cx.now - self.anchor + beat).div_euclid(bar) * bar;
+            return Ok(KeepPlan { end, bar, bars: self.master / bar });
+        }
+        if !cx.clock.metronome() {
+            return Err(Refusal::KeepNoGrid);
+        }
+        let end = cx.clock.bar_at_or_before(cx.now + beat);
+        let bars = if self.fixed_length { self.fixed_bars } else { self.tape.bars(end + cx.align, bar, beat) };
+        Ok(KeepPlan { end, bars: bars.min(self.capacity / bar), bar })
+    }
+
+    fn keep_window(&self, cx: &Cx, plan: &KeepPlan) -> Result<Frame, Refusal> {
+        let KeepPlan { end, bars, bar } = *plan;
+        let len = bars * bar;
+        let beat = bar / cx.clock.meter().beats_per_bar() as Frame;
+        // With more than a loop of latency the very first sample still lies in the future.
+        if len == 0 || cx.align > len {
+            return Err(Refusal::NothingHeard);
+        }
+        let start = end - len + cx.align;
+        self.tape.window(start, end + cx.align, cx.now, cx.align, beat).ok_or(Refusal::NothingHeard)
+    }
+
+    /// Preview the same cut as a press at this frame. The UI draws its own meter history.
+    fn preview_keep(&mut self, cx: &Cx) {
+        if cx.now < self.next_preview || self.tape.oldest() == Frame::MIN {
+            return;
+        }
+        self.next_preview = cx.now + self.sample_rate as Frame / 60;
+        let mut window = [cx.now, self.tape.oldest(), 0, 0, 0];
+        if let Ok(plan) = self.keep_plan(cx) {
+            if self.keep_window(cx, &plan).is_ok() {
+                let end = plan.end + cx.align;
+                window = [cx.now, self.tape.oldest(), end - plan.bars * plan.bar, end, plan.bars];
+            }
+        }
+        self.overview.set_keep_window(window);
+    }
+
+    fn keep_at(&mut self, cx: &mut Cx, i: usize, plan: KeepPlan) -> Result<(), Refusal> {
+        let missing = self.keep_window(cx, &plan)?;
+        let KeepPlan { end, bars, bar } = plan;
+        let len = bars * bar;
+        let start = end - len + cx.align;
+        if self.master == 0 {
+            self.master = len;
+            self.anchor = commit_anchor(Some(end), len, cx.now);
+            self.origin = self.anchor;
+            cx.clock.set_locked(true);
+            cx.clock.start_master(self.anchor, len, bars, cx.now);
+        }
+        let on = end.max(cx.now);
+        let t = &mut self.lanes[i];
+        t.length = len;
+        t.written = len;
+        t.state = LaneState::Playing;
+        t.chained = false;
+        t.kept = true;
+        t.audible = t.logical();
+        t.voice = Voice { src: t.audible, from: on, from_level: 0.0, to: 1.0, cached: t.voice.cached };
+
+        // Rotate the window into master phase, visiting the first audible frame first.
+        let buf = t.live;
+        let lo = loop_pos(end, self.anchor, len);
+        let held = (cx.now - start).min(len);
+        let off = loop_pos(on, end, len);
+        let src = self.tape.position(start);
+        let head = JobKind::Keep { buf, src, missing };
+        self.push_job(cx.now, cx.now, i, head, Visit { lo, span: held, off, modulus: len });
+        if held < len {
+            // At high latency the reader can reach the tail before its last frame arrives.
+            let tail = JobKind::Tail { buf, src: src + held };
+            self.push_job(cx.now, cx.now, i, tail, Visit { lo: (lo + held) % len, span: len - held, off: 0, modulus: len });
+        }
+        let span = 2 * self.punch;
+        // Jobs run before the chunk plays. Stay a quantum behind that first read.
+        let ready = (end + cx.align.max(crate::dsp::param::QUANTUM as Frame)).max(cx.now + job_frames(held));
+        self.push_job(cx.now, ready, i, JobKind::Seam { buf, src: src + len, press: self.tape.position(cx.now) }, Visit { lo, span, off: 0, modulus: len });
+        cx.feed.push(Event::Kept { frame: cx.now, lane: i as u8, bars });
+        Ok(())
+    }
+
     pub fn play_stop(&mut self, cx: &mut Cx, i: usize) -> Applied {
         if self.lanes[i].state == LaneState::Empty {
+            if let Err(reason) = self.keep_plan(cx).and_then(|plan| self.keep_at(cx, i, plan)) {
+                cx.feed.push(Event::Refused { frame: cx.now, lane: i as u8, reason });
+            }
             return Applied::Done;
         }
         if self.lanes[i].state == LaneState::Stopped {
@@ -1001,12 +1060,32 @@ impl Looper {
 
     pub fn undo(&mut self, cx: &mut Cx, i: usize) -> Applied {
         let t = &self.lanes[i];
-        if !t.undo_valid || t.stop_at.is_some() || !t.committed() || self.master == 0 {
+        if !self.info(i).can_undo || t.stop_at.is_some() || self.master == 0 {
             return Applied::Done;
         }
         let wait = self.wait_for(Some(i), false);
         if wait != Applied::Done {
             return wait;
+        }
+        if !t.undo_valid {
+            // Removing a KEEP has no redo. Cache its tail before the grid can disappear.
+            if self.sounds(i) {
+                self.cache_outgoing(i, cx.now, t.audible, true);
+            } else if cx.now - t.voice.from < self.punch {
+                self.cache_outgoing(i, cx.now, t.voice.src, false);
+            }
+            let t = &mut self.lanes[i];
+            t.kept = false;
+            t.length = 0;
+            t.written = 0;
+            t.reversed = false;
+            t.switch_at = None;
+            t.switch_undo = false;
+            t.state = LaneState::Empty;
+            // Recovery must forget an autosaved KEEP when the player takes it back.
+            cx.feed.push(Event::Cleared { frame: cx.now, lane: i as u8 });
+            self.reset_master_if_blank(cx);
+            return Applied::Done;
         }
         let t = &mut self.lanes[i];
         std::mem::swap(&mut t.live, &mut t.spare);
@@ -1329,10 +1408,7 @@ impl Looper {
                     Err(reason) => refuse(cx, reason),
                 }
             }
-            Action::PlayStop => match self.lanes[i].state {
-                LaneState::Empty => refuse(cx, Refusal::Empty),
-                _ => return self.play_stop(cx, i),
-            },
+            Action::PlayStop => return self.play_stop(cx, i),
             Action::Undo => {
                 let info = self.info(i);
                 if !info.can_undo {
@@ -1489,12 +1565,12 @@ impl Looper {
             t.armed = true;
             let boundary = next_boundary(self.anchor, self.master, cx.now);
             // D31: a press within a quarter beat past the boundary behind it snaps back to that
-            // boundary, as if pressed on it, when its window has not opened yet or the lookback holds
+            // boundary, as if pressed on it, when its window has not opened yet or the tape holds
             // every tap frame it has missed; otherwise it waits for the next one. A RETAKE handoff
             // starts on its seam. END STOP, UNDO and REVERSE never reach back (lf-engine briefing).
             let prev = boundary - self.master;
             let start = prev + rec.align;
-            let snap = seam.is_none() && boundary != cx.now && late_in_grace(cx.now - prev, fpb, meter) && (start >= cx.now || self.lookback.holds(start, cx.now, rec.align));
+            let snap = seam.is_none() && boundary != cx.now && late_in_grace(cx.now - prev, fpb, meter) && (start >= cx.now || self.tape.holds(start, cx.now, rec.align));
             rec.start = Some(match seam {
                 Some(seam) => seam,
                 None if snap => start,
@@ -1505,12 +1581,12 @@ impl Looper {
                 // loop-sized work. The take records from here on, so `events` must not zero them.
                 let n = (cx.now - start) as usize;
                 let data = &mut self.bufs[t.live];
-                self.lookback.copy(start, &mut data[..n]);
+                self.tape.copy(self.tape.position(start), &mut data[..n]);
                 self.overview.touch(t.live, data, 0, n, n);
                 t.written = n as Frame;
                 t.armed = false;
                 // The frames are this take's now, even if a command on this same frame discards it.
-                self.lookback.cut(cx.now);
+                self.tape.cut(cx.now);
             }
         }
         self.rec = Some(rec);
@@ -1880,7 +1956,7 @@ impl Looper {
         // A stopped device ends a pending CLEAR: its window would wait out the stop, and come back armed.
         self.clear_armed = None;
         // Nor does a snap reach back over the stop (D31): the input before it is another run's.
-        self.lookback.cut(cx.now);
+        self.tape.cut(cx.now);
         let Some(mut rec) = self.rec else { return };
         let i = rec.lane;
         if self.lanes[i].armed || self.lanes[i].auto_armed {
@@ -2315,6 +2391,7 @@ impl Looper {
     pub fn skip(&mut self, frames: Frame) {
         for job in self.jobs.iter_mut().flatten() {
             job.start += frames;
+            self.jumped_keep |= matches!(job.kind, JobKind::Keep { .. } | JobKind::Tail { .. });
         }
     }
 
@@ -2424,7 +2501,7 @@ impl Looper {
 
     /// Buffer `buf`'s sample at `idx` once the block jobs writing it are past it (`Job::ahead`).
     fn settled_sample(&self, buf: usize, idx: usize) -> Pair {
-        self.jobs.iter().flatten().find_map(|j| j.ahead(&self.bufs, buf, idx)).unwrap_or(self.bufs[buf][idx])
+        self.jobs.iter().flatten().find_map(|j| j.ahead(&self.tape, self.punch, &self.bufs, buf, idx)).unwrap_or(self.bufs[buf][idx])
     }
 
     fn complete_job(&mut self, cx: &mut Cx, job: Job) {
@@ -2440,7 +2517,7 @@ impl Looper {
                     self.resume(cx, to, None);
                 }
             }
-            JobKind::Fill { .. } | JobKind::Copy { .. } | JobKind::Trim { .. } => {}
+            JobKind::Keep { .. } | JobKind::Tail { .. } | JobKind::Seam { .. } | JobKind::Fill { .. } | JobKind::Copy { .. } | JobKind::Trim { .. } => {}
         }
         // A multiply's extension is done once the lane has no job left: playback reads it whole.
         if self.jobs.iter().flatten().all(|j| j.lane != job.lane) {
@@ -2459,7 +2536,8 @@ impl Looper {
     }
 
     fn run_job(&mut self, job: &mut Job, until: Frame) {
-        let target = if until == Frame::MAX { job.visit.span } else { job.visit.span.min(JOB_RATE.saturating_mul(until - job.start)) };
+        let rate = if job.streaming() { 1 } else { JOB_RATE };
+        let target = if until == Frame::MAX { job.visit.span } else { job.visit.span.min(rate.saturating_mul(until - job.start)) };
         let (from, to) = (job.progress, target);
         if to <= from {
             return;
@@ -2471,6 +2549,42 @@ impl Looper {
         // Whole runs at once, not a modulo per position (per position, a 30-bar multiply's jobs cost more
         // than the block: `tests/perf.rs`).
         let written = match job.kind {
+            JobKind::Tail { buf, src } => {
+                visit.runs(from, to, |a, b| {
+                    let offset = loop_pos(a as Frame, visit.lo, visit.modulus);
+                    let dst = &mut self.bufs[buf][a..b];
+                    if self.tape.cut_since(src) {
+                        dst.fill([0.0; 2]);
+                    } else {
+                        self.tape.copy(src + offset, dst);
+                    }
+                });
+                buf
+            }
+            JobKind::Keep { buf, src, missing } => {
+                visit.runs(from, to, |a, b| {
+                    let offset = loop_pos(a as Frame, visit.lo, visit.modulus);
+                    self.tape.read(src, missing, self.punch, offset, &mut self.bufs[buf][a..b]);
+                });
+                buf
+            }
+            JobKind::Seam { buf, src, press } => {
+                // A rest before the cut needs no blend. Leave the downbeat attack intact.
+                if self.tape.cut_since(press) || (from == 0 && self.tape.quiet_before(src)) {
+                    job.progress = visit.span;
+                    return;
+                }
+                visit.runs(from, to, |a, b| {
+                    let offset = loop_pos(a as Frame, visit.lo, visit.modulus);
+                    for (k, head) in self.bufs[buf][a..b].iter_mut().enumerate() {
+                        let d = offset + k as Frame;
+                        let tail = self.tape.sample(src + d);
+                        let gain = d as f32 / visit.span as f32;
+                        *head = std::array::from_fn(|c| tail[c] + gain * (head[c] - tail[c]));
+                    }
+                });
+                buf
+            }
             JobKind::Fill { buf, fill } => {
                 let data = &mut self.bufs[buf];
                 visit.runs(from, to, |a, b| fill_run(data, fill, a, b));
@@ -2544,7 +2658,7 @@ impl Looper {
             *gap = (if behind { gap.0.min(from) } else { from }, to);
         }
         // No snapped take reaches back over a gap, the tap's shifted one included (D31).
-        self.lookback.cut(self.gap[0].1.max(self.gap[1].1));
+        self.tape.cut(self.gap[0].1.max(self.gap[1].1));
         self.damage_from_gap();
     }
 
@@ -2609,14 +2723,22 @@ impl Looper {
         Some(blind + at)
     }
 
+    /// Feed KEEP before playback so even a tail just ahead of the reader is available.
+    pub(crate) fn remember(&mut self, f0: Frame, input: &[Pair], align: Frame) {
+        self.tape.push(f0, input, align);
+        // The engine splits at window edges. Cut before the streaming jobs see this chunk.
+        if let Some(rec) = self.rec {
+            if rec.start.is_some_and(|s| s <= f0) && !self.lanes[rec.lane].auto_armed && !(rec.damaged && rec.kind == Kind::Overdub) {
+                self.tape.cut(f0 + input.len() as Frame);
+            }
+        }
+    }
+
     /// Write the record tap for frames `[f0, f0 + input.len())` into the recorder's window. An overdub
     /// an input gap damaged writes nothing more: it is rejected at its end, and a write after the gap
     /// could land where its undo copy has not been yet (a device jump carries the write head past the
     /// copy, `skip`), which the rejection would then restore as the loop before the layer.
-    /// Every frame also feeds the lookback (`Lookback`), taken under the alignment `align` a take armed
-    /// now would start with.
-    pub fn capture(&mut self, f0: Frame, input: &[Pair], align: Frame) {
-        self.lookback.push(f0, input, align);
+    pub fn capture(&mut self, f0: Frame, input: &[Pair]) {
         let Some(rec) = self.rec.as_mut() else { return };
         let Some(start) = rec.start else { return };
         let lane = &mut self.lanes[rec.lane];
@@ -2628,8 +2750,6 @@ impl Looper {
         if lo >= hi {
             return;
         }
-        // A window's frames are no snapped take's (D31): two lanes never record the same input.
-        self.lookback.cut(hi);
         let (buf, data) = (lane.live, &mut self.bufs[lane.live]);
         match rec.kind {
             Kind::Take => {
@@ -2678,6 +2798,21 @@ impl Looper {
     /// lane plays and the outgoing cache; a lane past both plays as it always has, bit for bit.
     pub fn render<const Q: usize>(&mut self, f0: Frame, n: usize, out: &mut [[[f32; Q]; 2]; TRACK_COUNT], fades: &mut [[f32; Q]; TRACK_COUNT]) -> [bool; TRACK_COUNT] {
         let (master, ramp_n) = (self.master, self.punch);
+        if self.jumped_keep {
+            // Repair only this chunk. The jobs still own the full copy and the peaks.
+            self.jumped_keep = false;
+            for job in self.jobs.iter().flatten() {
+                if let JobKind::Keep { buf, .. } | JobKind::Tail { buf, .. } = job.kind {
+                    self.jumped_keep = true;
+                    for k in 0..n {
+                        let idx = loop_pos(f0 + k as Frame, self.anchor, job.visit.modulus) as usize;
+                        if let Some(x) = job.ahead(&self.tape, self.punch, &self.bufs, buf, idx) {
+                            self.bufs[buf][idx] = x;
+                        }
+                    }
+                }
+            }
+        }
         let silent_lane = self.rec.filter(|r| r.stop_playback).map(|r| r.lane);
         let head = self.head();
         let mut fading = [false; TRACK_COUNT];
@@ -2943,6 +3078,7 @@ impl Looper {
             };
             self.overview.set_lane(i, LaneView { state: t.state, buf: t.live, frames, reversed: t.reversed });
         }
+        self.preview_keep(cx);
         self.overview.set_grid(self.anchor);
         let transport = (self.master, cx.clock.bpm(), cx.clock.meter(), cx.clock.locked());
         if self.published_transport != Some(transport) && cx.feed.push(Event::Transport { frame: cx.now, master: transport.0, bpm: transport.1, meter: transport.2, locked: transport.3 }) {

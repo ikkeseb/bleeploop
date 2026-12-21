@@ -276,6 +276,7 @@ enum EventDef {
         #[serde(with = "RefusalDef")]
         reason: Refusal,
     },
+    Kept { frame: Frame, lane: u8, bars: Frame },
     TakeRejected { frame: Frame, lane: u8, overdub: bool },
     PassDropped { frame: Frame, lane: u8, pass: u32 },
     Copied { frame: Frame, from: u8, to: u8, feedback: f32 },
@@ -356,7 +357,9 @@ enum RefusalDef {
     PlayFirst,
     Reversed,
     OtherRecording,
-    Empty,
+    KeepStopped,
+    KeepNoGrid,
+    NothingHeard,
     NoUndo,
     NoClear,
     ConfirmClear,
@@ -549,6 +552,9 @@ pub struct Meter {
     pub peak: [[f32; 2]; SLOT_COUNT],
     pub clip: [bool; SLOT_COUNT],
     pub record: f32,
+    /// Record tap frames: now, oldest usable, window start, end, and the number of bars.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<[Frame; 5]>,
 }
 
 /// Changed waveform bins of one lane: bins `start..start + min.len()` of `lf_engine::overview::PEAK_FRAMES` frames, in
@@ -873,14 +879,14 @@ mod tests {
         }
     }
 
-    const REFUSALS: usize = 22;
+    const REFUSALS: usize = 24;
     fn refusal_index(r: &Refusal) -> usize {
         match r {
             Refusal::Stopping => 0,
             Refusal::PlayFirst => 1,
             Refusal::Reversed => 2,
             Refusal::OtherRecording => 3,
-            Refusal::Empty => 4,
+            Refusal::KeepStopped => 4,
             Refusal::NoUndo => 5,
             Refusal::NoClear => 6,
             Refusal::ConfirmClear => 7,
@@ -898,10 +904,12 @@ mod tests {
             Refusal::AutoRecCapturing => 19,
             Refusal::AutoRecLocked => 20,
             Refusal::TunerCapturing => 21,
+            Refusal::KeepNoGrid => 22,
+            Refusal::NothingHeard => 23,
         }
     }
 
-    const EVENTS: usize = 13;
+    const EVENTS: usize = 14;
     fn event_index(e: &Event) -> usize {
         match e {
             Event::Lane { .. } => 0,
@@ -917,6 +925,7 @@ mod tests {
             Event::Mix { .. } => 10,
             Event::Toggled { .. } => 11,
             Event::Tuner { .. } => 12,
+            Event::Kept { .. } => 13,
             Event::Seat { .. } | Event::Chain { .. } | Event::UnitParam { .. } => unreachable!("a seating answer never reaches the wire"),
         }
     }

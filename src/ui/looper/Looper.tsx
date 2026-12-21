@@ -2,13 +2,15 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, 
 import { clock, looper, sampleRate, type TrackState } from '../state/audio';
 import { registerLane, setGridBeats, setLaneFade, unregisterLane } from './waveform';
 import { anyTrackIn, masterBars, noEnterRepeat, volumeDb } from './shared';
-import { announceLooper, liveMsg, playStopGate, recDubGate, reverseGate, sentence, undoGate, why } from './gates';
+import { announceLooper, liveMsg, recDubGate, reverseGate, sentence, undoGate, why } from './gates';
 import { DATA_STATE, createLaneView, type LaneWord } from './lane-state';
 import { FxPanel } from './FxPanel';
 import { mixGesture } from './mix-gesture';
 import { Edit } from './Edit';
 import { inputArmed } from '../state/native-io';
 import { runAction } from '../../app/actions';
+import { stageOpen } from '../stage/stage-store';
+import { KeepPreview } from './KeepPreview';
 import './looper.css';
 
 /**
@@ -375,12 +377,10 @@ function TrackLane(props: {
   // RETAKE). Memoized per lane so the five-lane scans run once per state change.
   // A control's aria-label names its action; a refusal goes in its title (its description), as on ↺ REV.
   const recGate = createMemo(() => recDubGate(props.index));
-  const playGate = createMemo(() => playStopGate(props.index));
   const playStopGlyph = () => (state() === 'STOPPED' || state() === 'EMPTY' ? '▶' : '■');
-  const playStopAction = () => (stopping() ? 'stop now' : playStopGlyph() === '▶' ? 'play' : 'stop');
-  // The take chain's mark: with FIXED on, an EMPTY lane's PLAY (which has nothing to play) is CHAIN, a
-  // latched key whose LED shows the engine's mark (`chained` on the feed), never its own flip. FIXED off,
-  // the key is PLAY again and a mark left on the lane waits, said in PLAY's title.
+  const playStopAction = () => (stopping() ? 'stop now' : isEmpty() ? 'keep' : playStopGlyph() === '▶' ? 'play' : 'stop');
+  // FIXED shows CHAIN in place of KEEP. Enter still keeps the chosen number of bars.
+  // The LED follows the engine's mark, even when the next press is refused.
   const chained = () => track().chained;
   const chainKey = () => isEmpty() && looper.fixedLengthEnabled();
   const chainTitle = () =>
@@ -493,7 +493,7 @@ function TrackLane(props: {
             fallback={
               <button
                 class="k-key lp-pb lp-pb--play"
-                disabled={!playGate().ok}
+                onKeyDown={noEnterRepeat}
                 onClick={() => looper.playStop(props.index)}
                 aria-label={`Track ${props.index + 1} ${playStopAction()}`}
                 title={
@@ -501,13 +501,16 @@ function TrackLane(props: {
                     ? 'Fading out. Press to stop now.'
                     : stopping()
                       ? 'Stopping at loop end. Press again to stop now.'
-                      : isEmpty() && chained()
-                        ? 'In the take chain, which records only with FIXED on'
-                        : why(playGate())
+                      : isEmpty()
+                        ? 'Keep what you just played (Enter) with the click or a playing loop' +
+                          (chained() ? '. In the take chain, which records only with FIXED on' : '')
+                        : undefined
                 }
               >
-                <i class="lp-glyph" classList={{ 'lp-glyph--play': playStopGlyph() === '▶' && !stopping() }} aria-hidden="true" />
-                {stopping() ? 'NOW' : playStopGlyph() === '▶' ? 'PLAY' : 'STOP'}
+                <Show when={!isEmpty()} fallback="KEEP">
+                  <i class="lp-glyph" classList={{ 'lp-glyph--play': playStopGlyph() === '▶' && !stopping() }} aria-hidden="true" />
+                  {stopping() ? 'NOW' : playStopGlyph() === '▶' ? 'PLAY' : 'STOP'}
+                </Show>
               </button>
             }
           >
@@ -543,6 +546,9 @@ function TrackLane(props: {
       {/* the glass: this lane's strip of the one recessed pane (waveform + playhead drawn by waveform.ts) */}
       <div class="lp-lane__well">
         <canvas ref={canvasEl} />
+        <Show when={isEmpty() && looper.selectedTrack() === props.index && !wellMsg() && !stageOpen() && !looper.tunerOn()}>
+          <KeepPreview />
+        </Show>
         <Show when={wellMsg()}>
           <div class="lp-lane__wellmsg" classList={{ 'is-cue': cue() !== '', 'is-next': cue() === '' && chain() === 'NEXT' }}>
             <Show when={wellCount() > 0}>
@@ -605,13 +611,13 @@ function TrackLane(props: {
             REV
           </button>
 
-          {/* One-level undo of the last overdub or trim; a second press redoes it. */}
+          {/* Only an overdub or trim can be redone. Undoing a bare KEEP empties the lane. */}
           <button
             class="k-key k-key--mo lp-pb lp-pb--undo"
             disabled={!undo().ok}
             onClick={() => looper.undoLastOverdub(props.index)}
-            aria-label={`Track ${props.index + 1} undo or redo the last overdub or trim`}
-            title={why(undo()) ?? 'Undo / redo the last overdub or trim'}
+            aria-label={`Track ${props.index + 1} undo or redo`}
+            title={why(undo()) ?? 'Undo KEEP, overdub or trim. Only overdub and trim can be redone.'}
           >
             UNDO
           </button>

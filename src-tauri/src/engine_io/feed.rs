@@ -62,7 +62,7 @@
 //! `src/ui/state/engine-store.ts`), so overlays, revisions and the clear token survive. A RESET instead
 //! when the subscriber is new, another engine came meanwhile (latched by the held tick), the stale-feed
 //! stash overflowed (`stash_lost`) or the stream passed `WITHHELD_EVENTS`; every reset carries the notices kept meanwhile (`TakeRejected`,
-//! `PassDropped`, `Refused`, the newest `KEPT_NOTICES`), so a notice outlives another engine or an
+//! `PassDropped`, `Refused`, `Kept`, the newest `KEPT_NOTICES`), so a notice outlives another engine or an
 //! overflow. Late is still late: a catch-up's events read the page's state as it is when they arrive.
 //!
 //! A frame lost before the page's handler (a failed payload fetch, which Tauri only logs) parks every
@@ -415,7 +415,12 @@ impl Feed {
         let meter = running.then(|| {
             let (peak, clip) = self.host.take_meter();
             let record = self.overview.as_ref().map_or(0.0, |o| o.take_record_level());
-            Meter { peak, clip, record }
+            // Avoid waking a silent, idle UI just to advance an invisible tape stamp.
+            // Send its falling edge once, so the last preview clears on silence.
+            let keep = self.overview.as_ref().and_then(|o| o.keep_window()).filter(|w| {
+                record > 0.0 || w[4] != 0 || self.meter.is_some_and(|m| m.record > 0.0 || m.keep.is_some_and(|k| k[4] != 0))
+            });
+            Meter { peak, clip, record, keep }
         });
         let metered = meter != self.meter;
         self.meter = meter;
@@ -670,7 +675,7 @@ impl Feed {
 }
 
 fn is_notice(event: &Event) -> bool {
-    matches!(event, Event::TakeRejected { .. } | Event::PassDropped { .. } | Event::Refused { .. })
+    matches!(event, Event::TakeRejected { .. } | Event::PassDropped { .. } | Event::Refused { .. } | Event::Kept { .. })
 }
 
 fn keep_newest(notices: &mut Vec<Event>) {
@@ -1255,16 +1260,18 @@ mod tests {
     }
 
     #[test]
-    fn past_256_withheld_events_a_reset_keeps_take_rejected_and_refused() {
+    fn past_256_withheld_events_a_reset_preserves_notices() {
         for total in [WITHHELD_EVENTS, WITHHELD_EVENTS + 1] {
             let (mut feed, mut events) = scripted_feed();
             let hold = Hold::default();
             let (mut sub, sent) = subscriber();
             fill_window(&mut feed, &mut sub, &hold, &mut events);
-            let refused = Event::Refused { frame: 101, lane: 0, reason: lf_engine::Refusal::Empty };
+            let refused = Event::Refused { frame: 101, lane: 0, reason: lf_engine::Refusal::NothingHeard };
+            let kept = Event::Kept { frame: 102, lane: 1, bars: 4 };
             events.push(rejected(100)).unwrap();
             events.push(refused).unwrap();
-            for n in 2..total {
+            events.push(kept).unwrap();
+            for n in 3..total {
                 events.push(Event::Selected { frame: n as Frame, lane: 0 }).unwrap();
                 events.push(beat(n as Frame, 0)).unwrap();
                 turn(&mut feed, &mut sub, &hold);
@@ -1274,7 +1281,7 @@ mod tests {
             let frames = sent.lock().unwrap();
             let last = frames.last().unwrap();
             assert_eq!((last.reset, last.catch_up), (total > WITHHELD_EVENTS, total == WITHHELD_EVENTS));
-            assert_eq!(last.events.iter().map(|e| e.0).filter(is_notice).collect::<Vec<_>>(), [rejected(100), refused]);
+            assert_eq!(last.events.iter().map(|e| e.0).filter(is_notice).collect::<Vec<_>>(), [rejected(100), refused, kept]);
             assert!(feed.withheld_events.is_empty() && feed.kept_notices.is_empty());
         }
     }
@@ -1335,7 +1342,7 @@ mod tests {
         events.push(rejected(1)).unwrap();
         turn(&mut feed, &mut thread.subscriber.lock().unwrap(), &hold);
         assert!(!thread.ack(Some(0), Instant::now()));
-        let refused = Event::Refused { frame: 3, lane: 1, reason: lf_engine::Refusal::Empty };
+        let refused = Event::Refused { frame: 3, lane: 1, reason: lf_engine::Refusal::NothingHeard };
         let dropped = Event::PassDropped { frame: 4, lane: 1, pass: 7 };
         for event in [rejected(2), refused, dropped] {
             events.push(event).unwrap();

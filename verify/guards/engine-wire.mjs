@@ -70,11 +70,11 @@ const TOGGLES = [
   'Units:ott', 'Units:echo', 'Units:reverb', 'Units:ring',
 ];
 const REFUSALS = [
-  'Stopping', 'PlayFirst', 'Reversed', 'OtherRecording', 'Empty', 'NoUndo', 'NoClear', 'ConfirmClear', 'Capturing', 'NoTrim',
+  'Stopping', 'PlayFirst', 'Reversed', 'OtherRecording', 'KeepStopped', 'KeepNoGrid', 'NothingHeard', 'NoUndo', 'NoClear', 'ConfirmClear', 'Capturing', 'NoTrim',
   'NoMute', 'NoReverse', 'NoCopy', 'NoFreeLane', 'Fading', 'NoFade', 'FixedCapturing', 'FixedRetake', 'RetakeCapturing',
   'AutoRecCapturing', 'AutoRecLocked', 'TunerCapturing',
 ];
-const EVENTS = ['Lane', 'Transport', 'Beat', 'Selected', 'Refused', 'TakeRejected', 'PassDropped', 'Copied', 'Cleared', 'Muted', 'Mix', 'Toggled', 'Tuner'];
+const EVENTS = ['Lane', 'Transport', 'Beat', 'Selected', 'Refused', 'Kept', 'TakeRejected', 'PassDropped', 'Copied', 'Cleared', 'Muted', 'Mix', 'Toggled', 'Tuner'];
 const DEVICE_EVENTS = ['Lost', 'Recovered', 'Fallback', 'ShareLost', 'EngineFaulted', 'LoopsDropped'];
 
 // ── Commands: the TS side sends these; each fixture example is one the TS types accept as is ────────
@@ -288,6 +288,11 @@ const refused = {
     e.Lane.info.state = 'PLAYING';
     decodeEvent(e);
   },
+  'the former Empty refusal': () => decodeEvent({ Refused: { frame: 0, lane: 0, reason: 'Empty' } }),
+  'a kept loop outside the lanes': () => decodeEvent({ Kept: { frame: 0, lane: 5, bars: 1 } }),
+  'a kept loop without a length': () => decodeEvent({ Kept: { frame: 0, lane: 0 } }),
+  'a kept loop of zero bars': () => decodeEvent({ Kept: { frame: 0, lane: 0, bars: 0 } }),
+  'a kept loop of fractional bars': () => decodeEvent({ Kept: { frame: 0, lane: 0, bars: 1.5 } }),
   'an unknown event': () => decodeEvent({ Tempo: { frame: 0 } }),
   'a PascalCase FX param': () => decodeCommand({ SetFxParam: [0, 'Cutoff', 1] }),
   'an instrument by its Rust name': () => decodeCommand({ SelectInstrument: { Builtin: 'drums' } }),

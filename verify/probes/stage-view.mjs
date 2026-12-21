@@ -942,7 +942,7 @@ await probe(async ({ browser, open }) => {
       const h = await hud();
       seen.push(await view());
       assert.equal(h.pill, VIEWS[k].name, `the view switch names the look (${h.pill})`);
-      assert.equal(await page.locator('.sv canvas').count(), 1, 'one stage canvas');
+      assert.equal(await page.locator('.sv > canvas').count(), 1, 'one stage canvas');
       assert.deepEqual((await chips()).map((c) => c.current), [false, false, true, false, false], `lane 3 stays selected in ${VIEWS[k].id}`);
       await clearSent();
       if (k % 2 === 0) await page.keyboard.press('v');
@@ -1648,12 +1648,12 @@ await probe(async ({ browser, open }) => {
     await pressSends('3', { SelectTrack: 2 }, 'digit 3 sends SelectTrack');
     await emit({ events: [{ Selected: { frame: 0, lane: 2 } }] });
     await pressSends('Enter', { Action: 'PlayStop' }, 'Enter inside the view sends the engine action');
-    // The engine refuses PLAY/STOP on an EMPTY lane and names why (lf-engine actions.rs).
-    await emit({ events: [{ Refused: { frame: 0, lane: 2, reason: 'Empty' } }] });
+    // An empty tape gives a reason for the refused KEEP.
+    await emit({ events: [{ Refused: { frame: 0, lane: 2, reason: 'NothingHeard' } }] });
     await page.waitForFunction(() => document.querySelector('.sv-msg').textContent !== '');
     const h = await hud();
     console.log(JSON.stringify({ cue: h.msg, tone: h.tone }));
-    assert.equal(h.msg, '3 · nothing to play, record first');
+    assert.equal(h.msg, '3 · nothing to keep yet, play something');
     assert.equal(h.tone, 'cue');
     assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.sv-msg')).color), tokens.engaged, 'a refusal reads warm-white');
     await page.waitForFunction(() => document.querySelector('.sv-msg').textContent === '', undefined, { timeout: 4000 });
@@ -1673,7 +1673,7 @@ await probe(async ({ browser, open }) => {
     // Every reason the engine names (`src/platform/engine-wire.ts` REFUSALS) but ConfirmClear, which
     // arms CLEAR on its lane rather than cueing a line (`src/app/boot.ts`), on lane 5, each read whole
     // or cut off by the ellipsis while the buttons are hidden.
-    const reasons = ['Stopping', 'PlayFirst', 'Reversed', 'OtherRecording', 'Empty', 'NoUndo', 'NoClear', 'Capturing', 'NoTrim',
+    const reasons = ['Stopping', 'PlayFirst', 'Reversed', 'OtherRecording', 'KeepStopped', 'KeepNoGrid', 'NothingHeard', 'NoUndo', 'NoClear', 'Capturing', 'NoTrim',
       'NoMute', 'NoReverse', 'NoCopy', 'NoFreeLane', 'Fading', 'NoFade', 'FixedCapturing', 'FixedRetake', 'RetakeCapturing', 'AutoRecCapturing', 'AutoRecLocked', 'TunerCapturing'];
     const read = [];
     for (const reason of reasons) {
@@ -2214,7 +2214,7 @@ await probe(async ({ browser, open }) => {
     await next('a RETAKE pass begins', () => soft.emit({ events: [laneEvent(2, lane('Recording', { retakePass: 2 }), 2 * LOOP)], anchor: parkedAt(2 * LOOP + 1024) }), (u) => u.state[4 * 2] < 0.01);
     await next('take closes', () => soft.emit({ events: [laneEvent(2, P, 3 * LOOP)], anchor: parkedAt(3 * LOOP), peaks: [wave(2, LOOP, 3)] }), (u) => u.state[4 * 2 + 1] === 0);
     await next('cleared', () => soft.emit({ events: [laneEvent(2, E)] }), (u) => tintOf(u, 2)[3] === 0.25);
-    await next('a refused press', () => soft.emit({ events: [{ Refused: { frame: 0, lane: 4, reason: 'Empty' } }] }), (u) => u.state[4 * 4 + 3] > 0);
+    await next('a refused press', () => soft.emit({ events: [{ Refused: { frame: 0, lane: 4, reason: 'NothingHeard' } }] }), (u) => u.state[4 * 4 + 3] > 0);
     await next('reduced motion', () => reduceMotion(soft.p), (u) => u.wake[3] === 0);
     await soft.close();
   });

@@ -440,6 +440,9 @@
 }
 /* The empty looper's start line (lane-state.ts `startLine`): one sentence in the silent tone, its key a
    printed cap (a legend, not a control) */
+.keep-preview.is-ready ~ .lp-lane__start {
+  display: none;
+}
 .lp-lane__start {
   color: var(--faint);
   font-weight: 500;

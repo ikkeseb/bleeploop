@@ -108,13 +108,14 @@
 //!   MIDI stamps nothing, so the ring's order is the order things apply in). No audio FIFO.
 //! - **A later take's REC within the grace past a loop boundary snaps back to it** (D31): pressed at
 //!   most a quarter of a counted beat after the boundary (`grid::late_in_grace`), the
-//!   take starts there as if pressed on it, the tap frames it missed copied from the looper's lookback
-//!   (the record tap's last quarter beat at 40 BPM, allocated with the looper); later, it waits for the
-//!   next boundary. The lookback holds one run under one alignment: a jump, an input gap, a punch-out,
+//!   take starts there as if pressed on it, the missed frames copied from the record tape. Later it waits
+//!   for the next boundary. The tape holds one run under one alignment: a jump, an input gap, a punch-out,
 //!   an alignment change and the frames a capture window took all cut it, and a press whose window it
 //!   cannot cover waits instead. A window not yet open (a press inside `align`) is an ordinary arm.
 //!   END STOP and REVERSE still wait for the next boundary: they change what plays from the
 //!   press on, and cannot reach back over what has already sounded.
+//! - **PLAY/STOP on EMPTY keeps the last whole bars of the tape.** Copy from the first audible phase,
+//!   streaming the aligned tail without taking the recorder. UNDO before a layer removes the loop.
 //! - **The take chain rides the RETAKE handoff** (`tests/take_chain.rs`): [`Command::SetChain`] flags
 //!   an EMPTY lane (on the feed as [`LaneInfo::chained`]; a commit or CLEAR drops it). A FIXED take with
 //!   no RETAKE roll on a chained lane, its length tiling the loop or whole loops long, closing on its own and committing, hands the recorder to the next
@@ -208,8 +209,8 @@
 //! `tests/note_ownership.rs` runs through one too. `tests/golden_jam.rs` runs the
 //! golden jam at 44.1 and 48 kHz, bit-identical across block sizes 1, 32, 64, 127, 128, 480 and 1024;
 //! `tests/gestures.rs` runs proptest gesture scripts (one recorder; a whole-bar master; every lane one
-//! master long; undo twice is identity; undo after an N-cycle dub gives back the pre-dub loop; finite
-//! output) at two block sizes, bit-identical, with commands landing mid-block. The Stage 3 ports'
+//! master long; KEEP has no redo; undo twice restores a layer; undo after an N-cycle dub gives back
+//! the pre-dub loop; finite output) at two block sizes, bit-identical, with commands landing mid-block. The Stage 3 ports'
 //! references and tolerance classes: [`dsp`].
 //!
 //! Run cargo-mutants on [`grid`] and [`looper`] whenever either changes (the planted-bug rule of
@@ -282,6 +283,7 @@ pub mod render;
 pub mod scope;
 pub mod session;
 pub mod slots;
+mod tape;
 pub mod tuner;
 pub mod units;
 

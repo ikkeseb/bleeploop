@@ -137,6 +137,18 @@ impl Clock {
         Some(grid.beat_frame(first + bars * bar))
     }
 
+    /// Use the actual pulse, including the bar position carried through a tempo change.
+    pub(crate) fn bar_at_or_before(&self, frame: Frame) -> Frame {
+        let grid = self.pulse.unwrap().grid;
+        let bar = self.meter.pulses_per_bar();
+        let next = grid.first_beat_at_or_after(frame + 1).next_multiple_of(bar);
+        if next >= grid.base_index + bar {
+            grid.beat_frame(next - bar)
+        } else {
+            grid.beat_frame(next) - crate::grid::frames_per_bar(self.bpm as f64, self.sample_rate, self.meter)
+        }
+    }
+
     /// Start the free-running pulse at `now` if nothing runs yet (the engine's first frame).
     pub fn ensure_running(&mut self, now: Frame) {
         if self.pulse.is_none() {

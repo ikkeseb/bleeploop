@@ -52,7 +52,7 @@ await probe(async ({ open }) => {
   const button = (name) => page.getByRole('button', { name, exact: true });
   const core = page.locator('.lp-lane').first().locator('.lp-core');
   const playStop = page.locator('.lp-lane').first().locator('.lp-pb--play');
-  const transforms = ['Track 1 reverse', 'Track 1 undo or redo the last overdub or trim'];
+  const transforms = ['Track 1 reverse', 'Track 1 undo or redo'];
   /** Is TRIM disabled in lane 1's EDIT menu? Opens the menu, reads, closes it. */
   const trimDisabled = async () => {
     const menu = page.getByRole('dialog', { name: 'Edit track 1' });

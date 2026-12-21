@@ -265,7 +265,7 @@ function Manual(props: { hidden: boolean }) {
         </section>
         <section class="help__sec">
           <h3 class="help__h">Undo</h3>
-          <p>Track <strong>UNDO</strong> removes the last overdub or restores a trimmed take. Press again to redo. In a narrow window, find it under <strong>EDIT</strong>.</p>
+          <p>Track <strong>UNDO</strong> removes the last overdub or restores a trimmed take. Press again to redo. After KEEP, UNDO removes the loop with no redo. In a narrow window, find it under <strong>EDIT</strong>.</p>
           <p>
             Cleared all tracks? Press <strong>↶ UNDO</strong> in place of <strong>✕ ALL</strong> before starting a take, importing or quitting.
             This restores the last autosave, which may miss recent mix changes.
@@ -300,6 +300,7 @@ function Manual(props: { hidden: boolean }) {
       <ManualTopic title="Track controls">
         <ul class="help__list">
           <li>The key beside a track's number records an empty track or adds a layer to a playing one. Its colour shows the track's state. The round lamp beside it lights while recording</li>
+          <li><span class="help__note">KEEP</span> turns what you just played into a loop. Select an empty track and play along with CLICK or a running loop. Press <kbd class="help__kbd">Enter</kbd> to keep the marked bars. <kbd class="help__kbd">Backspace</kbd> takes it back. A running loop gives you one round. For a first loop, FIXED sets the length when on. With CHAIN in place of KEEP, Enter still works</li>
           <li><span class="help__note">▶ PLAY</span> / <span class="help__note">■ STOP</span> plays or stops a track &middot; <span class="help__note">CLR</span> clears it (press twice: it reads <span class="help__note">CLR?</span> between)</li>
           <li><span class="help__note">FX</span> opens a track's effects, and its lamp lights while any of them is on &middot; <span class="help__note">MUTE</span> silences it &middot; the level fader has a 0 dB detent at 1.0 and resets to it on a double-click; the window beside it reads the level and the pan &middot; the pan knob (L / C / R; on a narrow window, the window's pan field) centres on a double-click, Alt-click or 0</li>
           <li><span class="help__note">DUB FEEDBACK</span>, last in the FX drawer, is what an overdub keeps of the layers under it: 100 % keeps them all, 0 % replaces them, and in between the old layers fade pass by pass</li>

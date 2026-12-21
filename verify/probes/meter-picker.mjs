@@ -112,11 +112,21 @@ await probe(async ({ open }) => {
     ['a pointer pick of the same meter', ['Enter']],
     ['a dismissed meter list', ['Escape']],
   ]) {
+    if (process.platform === 'darwin' && listKeys.length === 1) {
+      console.log('Mac native popup skipped (covered on Linux):', name);
+      continue;
+    }
     await page.evaluate(() => document.activeElement?.blur());
     await clearSent();
     await picker.click();
     await page.waitForTimeout(150);
-    for (const key of listKeys) await page.keyboard.press(key);
+    // Chromium on macOS opens the system menu outside Playwright's keyboard control.
+    if (process.platform === 'darwin') {
+      assert.ok(await picker.evaluate((el) => el.matches(':open')), 'pointer opened the native meter list');
+      await picker.selectOption('6/8');
+    } else {
+      for (const key of listKeys) await page.keyboard.press(key);
+    }
     await page.waitForTimeout(100);
     const picks = (await sent()).filter((c) => 'SetMeter' in c);
     await clearSent();
@@ -133,12 +143,18 @@ await probe(async ({ open }) => {
   }
   // A keyboard user keeps the picker: an arrow on the focused select picks there, no NEXT TRACK.
   await picker.focus();
+  if (process.platform === 'darwin') assert.ok(await picker.evaluate((el) => !el.matches(':open')), 'focused meter starts closed');
   await clearSent();
   await page.keyboard.press('ArrowDown');
   await page.waitForTimeout(100);
   console.log('sent after ArrowDown on the focused picker', JSON.stringify(await sent()));
   assert.ok(await picker.evaluate((el) => document.activeElement === el), 'a keyboard pick lost the picker its focus');
-  assert.deepEqual(await sent(), [{ SetMeter: [6, 8] }], 'ArrowDown on the focused picker did not pick the next meter, or reached the transport');
+  if (process.platform === 'darwin') {
+    assert.ok(await picker.evaluate((el) => el.matches(':open')), 'ArrowDown opened the focused meter list');
+    assert.deepEqual(await sent(), [], 'opening the meter list reached the transport');
+  } else {
+    assert.deepEqual(await sent(), [{ SetMeter: [6, 8] }], 'ArrowDown on the focused picker did not pick the next meter, or reached the transport');
+  }
   await page.evaluate(() => document.activeElement?.blur());
 
   // ── 6/8: the count-in, the dots, the lock ─────────────────────────────────────────────────────────
@@ -185,7 +201,7 @@ await probe(async ({ open }) => {
   // middle one is a bar line, drawn brighter.
   const gridLines = () =>
     page.evaluate(() => {
-      const c = document.querySelectorAll('.lp-lane canvas')[2];
+      const c = document.querySelectorAll('.lp-lane__well > canvas')[2];
       const ctx = c.getContext('2d');
       const y = Math.round(c.height * 0.8);
       const row = ctx.getImageData(0, y, c.width, 1).data;
@@ -215,7 +231,7 @@ await probe(async ({ open }) => {
   // numbers' tint (alpha ~143) against the lines' (28 at most), in the band the numbers hang in.
   const rulerInk = () =>
     page.evaluate(() =>
-      [...document.querySelectorAll('.lp-lane canvas')].map((c) => {
+      [...document.querySelectorAll('.lp-lane__well > canvas')].map((c) => {
         const band = Math.min(c.height, Math.round(28 * devicePixelRatio));
         const px = c.getContext('2d').getImageData(0, 0, c.width, band).data;
         const near = Math.round(30 * devicePixelRatio);

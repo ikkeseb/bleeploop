@@ -442,7 +442,7 @@ await probe(async ({ browser, open }) => {
           }
           return n;
         };
-        const canvases = document.querySelectorAll('.lp-lane canvas');
+        const canvases = document.querySelectorAll('.lp-lane__well > canvas');
         return { armed: window.__lf.looper.trackInfo(1).armed, rec: REC.join(','), lane2RecPixels: near(canvases[1]), lane3RecPixels: near(canvases[2]) };
       });
       console.log(JSON.stringify({ tag, scene, ...red }));
@@ -917,7 +917,7 @@ await probe(async ({ browser, open }) => {
         const items = await menu.getByRole('button').evaluateAll((els) => Object.fromEntries(els.map((el) => [el.getAttribute('aria-label'), el.disabled])));
         const edits = ['Copy track 2 to the first empty track', 'Copy track 2 wide to the first empty track', 'Trim track 2'].map((n) => items[n]);
         if (edits.join() !== 'true,true,false') fail(`${tag} ${scene}: COPY, WIDE, TRIM disabled ${edits.join(', ')}, not true, true, false`);
-        const folded = ['Track 2 reverse', 'Track 2 undo or redo the last overdub or trim'].filter((n) => n in items);
+        const folded = ['Track 2 reverse', 'Track 2 undo or redo'].filter((n) => n in items);
         if (folded.length !== (width < 1200 ? 2 : 0)) fail(`${tag} ${scene}: the menu carries ${folded.length} of REV and UNDO at ${width} px, not ${width < 1200 ? 2 : 0}`);
         await page.keyboard.press('Escape');
         await menu.waitFor({ state: 'detached' });

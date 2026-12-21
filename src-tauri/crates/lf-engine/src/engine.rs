@@ -893,12 +893,13 @@ impl Engine {
 
             let quantum_end = f - (f - self.skipped).rem_euclid(QUANTUM as Frame) + QUANTUM as Frame;
             let mut next = end.min(quantum_end);
-            for at in [first_pending(&self.pending, f), self.looper.next_event(), self.clock.next_beat_frame()].into_iter().flatten() {
+            // An overdub opens without arming. Split there too so KEEP loses the tap on that frame.
+            let capture_start = self.looper.recorder().and_then(|(_, start, _)| start);
+            for at in [first_pending(&self.pending, f), self.looper.next_event(), self.clock.next_beat_frame(), capture_start].into_iter().flatten() {
                 if at > f {
                     next = next.min(at);
                 }
             }
-            self.looper.advance_jobs(next);
             let k0 = (f - start) as usize;
             // The slots, the instruments and the input sends reach the record tap before the AUTO scan
             // reads it: render them up to `next`, and a trigger that ends the chunk early leaves the rest
@@ -961,6 +962,8 @@ impl Engine {
                 next = f + at as Frame;
             }
             let k1 = (next - start) as usize;
+            self.looper.remember(f, &self.record[k0..k1], align);
+            self.looper.advance_jobs(next);
             let len = k1 - k0;
             // The tuner's tap: this chunk's raw input of both slots, each pair's mean, while on (nothing
             // past the flag while off).
@@ -1016,7 +1019,7 @@ impl Engine {
                 *l += c;
                 *r += c;
             }
-            self.looper.capture(f, &self.record[k0..k1], align);
+            self.looper.capture(f, &self.record[k0..k1]);
             let ([wet_l, wet_r], sends, sounded) = (&self.wet, &self.sends[k0..k1], self.sends_sounded);
             let [mon_l, mon_r] = &mut self.monitor;
             // The tuner mutes the monitor alone, gliding from the frame it switched on: a gain of exactly

@@ -23,6 +23,8 @@ pub const PEAK_FRAMES: usize = 1024;
 pub struct Overview {
     grid: AtomicI64,
     record_level: AtomicU32,
+    keep: [AtomicI64; 5],
+    keep_revision: AtomicU64,
     lanes: [LaneCell; TRACK_COUNT],
     /// Each plugin slot's live flag, as the last applied `Command::SetSlotLive` left it.
     slots_live: [AtomicBool; SLOT_COUNT],
@@ -83,6 +85,8 @@ impl Overview {
         Overview {
             grid: AtomicI64::new(0),
             record_level: AtomicU32::new(0),
+            keep: std::array::from_fn(|_| AtomicI64::new(0)),
+            keep_revision: AtomicU64::new(0),
             lanes: std::array::from_fn(|_| LaneCell::default()),
             slots_live: std::array::from_fn(|_| AtomicBool::new(false)),
             slots_open: std::array::from_fn(|_| AtomicBool::new(false)),
@@ -90,6 +94,26 @@ impl Overview {
             buffers: (0..buffers).map(|_| Peaks::new(bins)).collect(),
             capacity,
         }
+    }
+
+    /// A torn window would draw the wrong cut. Skip that reading rather than spinning on the writer.
+    pub fn keep_window(&self) -> Option<[Frame; 5]> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let rev = self.keep_revision.load(SeqCst);
+        if rev == 0 || rev % 2 != 0 {
+            return None;
+        }
+        let window = std::array::from_fn(|i| self.keep[i].load(SeqCst));
+        (rev == self.keep_revision.load(SeqCst)).then_some(window)
+    }
+
+    pub(crate) fn set_keep_window(&self, window: [Frame; 5]) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.keep_revision.fetch_add(1, SeqCst);
+        for (cell, value) in self.keep.iter().zip(window) {
+            cell.store(value, SeqCst);
+        }
+        self.keep_revision.fetch_add(1, SeqCst);
     }
 
     /// Loudest record tap since the feed last polled: stereo peak, or AUTO's linked RMS.

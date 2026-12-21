@@ -1,0 +1,37 @@
+.keep-preview {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  pointer-events: none;
+  /* The empty lane’s master grid uses a different time span from the tape. */
+  background: var(--glass);
+  color: var(--legend);
+  text-align: center;
+  font: 600 clamp(12px, 17cqh, 16px) / 1 var(--font-legend);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.08em;
+}
+.keep-preview.is-ready {
+  visibility: visible;
+}
+.keep-preview canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: color-mix(in srgb, var(--faint) 92%, var(--glass));
+}
+.keep-preview span {
+  position: absolute;
+  inset: 5% 0 auto;
+  white-space: nowrap;
+}
+.keep-preview--stage {
+  inset: auto 0 calc(var(--sv-pad) * 0.55);
+  margin-inline: auto;
+  width: min(52vw, 840px, calc(100% - 380px));
+  height: clamp(42px, 6.7vh, 84px);
+  font-size: clamp(12px, 1.85vh, 22px);
+  background: color-mix(in srgb, var(--glass) 86%, transparent);
+  border-radius: var(--r-well);
+}

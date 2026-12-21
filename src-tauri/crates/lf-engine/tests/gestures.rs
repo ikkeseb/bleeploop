@@ -1,6 +1,6 @@
 //! Property tests over gesture scripts (the lf-engine briefing, # Tests): any sequence of presses, settings and
 //! input gaps keeps one recorder, a whole-bar master, every committed lane at the master length (a
-//! multiply grows them all, a TRIM keeps it), finite output and no panic; UNDO twice is the identity;
+//! multiply grows them all, a TRIM keeps it), finite output and no panic; UNDO twice restores a layer or leaves a KEEP empty;
 //! UNDO after an N-cycle overdub gives back the pre-dub loop bit for bit. The presses include TRIM and
 //! HALVE, WIDE COPY, FADE, HOLD and its release, DUB FEEDBACK, a meter change and a punch-out (a stopped device);
 //! each script starts in a meter drawn from the offered ones, and the whole bars are that meter's.
@@ -152,12 +152,17 @@ fn run(ops: &[Op], meter: Meter, block: usize) -> u64 {
                 rig.advance_to(stamped + 1); // what the script stamped lands first
                 rig.idle();
                 if let Some(i) = (0..TRACK_COUNT).find(|&i| rig.lane(i).can_undo) {
+                    let keep = rig.engine.looper().undo_pcm(i).is_none() && rig.lane(i).stop_at.is_none();
                     let before = rig.pcm(i);
                     rig.press(Command::Undo(i as u8));
                     rig.idle();
                     rig.press(Command::Undo(i as u8));
                     rig.idle();
-                    assert_eq!(rig.pcm(i), before, "undo twice is the identity");
+                    if keep {
+                        assert_eq!(rig.state(i), LaneState::Empty, "KEEP has no redo");
+                    } else {
+                        assert_eq!(rig.pcm(i), before, "undo twice restores the layer");
+                    }
                     DEEP_CHECKS.with(|c| c.set(c.get() + 1));
                 }
             }

@@ -5,6 +5,7 @@ import { DATA_STATE, createLaneView, type LaneWord } from '../looper/lane-state'
 import { feed, type LaneKind } from './stage-feed';
 import { startStage, type StageHandle } from './stage-loop';
 import { currentStageView, nextStageView } from './stage-store';
+import { KeepPreview } from '../looper/KeepPreview';
 import './stage.css';
 
 /**
@@ -250,6 +251,9 @@ export function StageView(props: { onExit: () => void }) {
     >
       <canvas class="sv-canvas" ref={canvas} aria-hidden="true" />
 
+      <Show when={!looper.tunerOn() && !text() && lanes[looper.selectedTrack()]?.displayState() === 'EMPTY'}>
+        <KeepPreview stage />
+      </Show>
       <div class="sv-hud" classList={{ 'is-lit': lit() }}>
         <div class="sv-band">
           <div class="sv-chips" role="list" aria-label="Tracks">

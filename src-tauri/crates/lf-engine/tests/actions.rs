@@ -33,12 +33,13 @@ fn looping() -> Rig {
 #[test]
 fn every_refusal_says_why() {
     let mut rig = Rig::new();
-    assert_eq!(refusal(&mut rig, 3, Action::PlayStop), Some(Refusal::Empty));
+    assert_eq!(refusal(&mut rig, 3, Action::PlayStop), Some(Refusal::KeepNoGrid));
     assert_eq!(refusal(&mut rig, 3, Action::Undo), Some(Refusal::NoUndo));
     assert_eq!(refusal(&mut rig, 3, Action::Clear), Some(Refusal::NoClear));
 
     let mut rig = looping();
     rig.press(Command::PlayStop(0));
+    assert_eq!(refusal(&mut rig, 3, Action::PlayStop), Some(Refusal::KeepStopped));
     assert_eq!(refusal(&mut rig, 0, Action::RecDub), Some(Refusal::PlayFirst));
     rig.press(Command::PlayStop(0));
     rig.press(Command::Reverse(0));
@@ -46,6 +47,7 @@ fn every_refusal_says_why() {
     assert_eq!(refusal(&mut rig, 0, Action::RecDub), Some(Refusal::Reversed));
     rig.press(Command::Reverse(0));
     rig.press(Command::RecDub(1)); // lane 2 arms: the recorder is taken
+    assert_eq!(refusal(&mut rig, 2, Action::PlayStop), Some(Refusal::OtherRecording));
     assert_eq!(refusal(&mut rig, 2, Action::RecDub), Some(Refusal::OtherRecording));
     rig.press(Command::Stop(1));
     rig.set(Command::SetLoopEndStop(true));

@@ -13,7 +13,7 @@
  *   FIXED key's bars over a committed loop (a bar at a time up to the loop, whole loops past it: F14; its bars
  *   show only while FIXED is on), the take chain (CHAIN only on an EMPTY lane while FIXED is on, sending
  *   `SetChain` and lit by the feed's `chained`, never its own flip; the chained wells, NEXT on the lane after
- *   the recording one through a scripted handoff; FIXED off: PLAY again, a waiting mark in its title), IN FX
+ *   the recording one through a scripted handoff; FIXED off: KEEP again, a waiting mark in its title), IN FX
  *   (ECHO, RING MOD and OTT switches and parameters, their persisted values, the engaged pill and an adopted OTT depth clamped on screen),
  *   ⧉ COPY and ↔ WIDE in the lane's EDIT menu (`Copy`, `CopyWide`; the `copyWide` action is the engine's
  *   `CopyWide`, on its own selection or a named track);
@@ -551,12 +551,12 @@ await probe(async ({ open }) => {
   await emit({ events: [laneEvent(1, lane('Playing', { length: BAR, canReverse: true })), laneEvent(2, chainedLane('Recording')), { Selected: { frame: 0, lane: 2 } }] });
   assert.equal(await wellText(3), 'NEXT', 'the handoff moves NEXT to the lane after');
   assert.equal(await lanes.nth(2).getAttribute('aria-current'), 'true', "the selection follows the engine's");
-  // FIXED off: CHAIN is PLAY again and a mark left on a lane waits, said in PLAY's title, the well quiet.
+  // FIXED off: CHAIN is KEEP again and a mark left on a lane waits, said in KEEP's title, the well quiet.
   await emit({ events: [laneEvent(2, lane('Playing', { length: BAR, canReverse: true }))] });
   await clearSent();
   await fixedToggle.click();
   await page.waitForFunction(() => document.querySelectorAll('.lp-pb--chain').length === 0, undefined, { timeout: 5000 });
-  assert.match(await lanes.nth(3).locator('.lp-pb--play').getAttribute('title'), /take chain/, 'a waiting mark is said on PLAY');
+  assert.match(await lanes.nth(3).locator('.lp-pb--play').getAttribute('title'), /take chain/, 'a waiting mark is said on KEEP');
   assert.equal(await wellText(3), '', 'FIXED off: no chain in the well');
   await emit({ events: [1, 2, 3, 4].map((i) => laneEvent(i, lane('Empty'))) });
   await emit({ events: [{ Selected: { frame: 0, lane: 0 } }] });

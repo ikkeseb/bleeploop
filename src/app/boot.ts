@@ -48,6 +48,9 @@ export function bootEngine(): () => void {
   if (!platform.engine.available) return () => {};
   const stopFeed = startEngineStore();
   const stopRefusals = onEngineEvent((ev) => {
+    if (ev.type === 'Kept') {
+      announceLooper(`Track ${ev.lane + 1} kept ${ev.bars} ${ev.bars === 1 ? 'bar' : 'bars'}`);
+    }
     if (ev.type !== 'Refused') return;
     // CLEAR's first press is no refusal on the lane, which shows the engine's arm itself
     // (`LaneInfo.clearArmed`): the screen reader hears it.

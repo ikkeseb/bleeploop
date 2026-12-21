@@ -59,12 +59,12 @@ pub struct TimedCommand {
 pub enum Command {
     /// The lane's REC/DUB core: record, commit, overdub, commit the layer.
     RecDub(u8),
-    /// The lane's PLAY/STOP: commit and stop a capture, stop (or stop at the loop end), resume.
+    /// PLAY/STOP keeps recent bars on EMPTY, ends a capture, stops or resumes.
     PlayStop(u8),
     /// Abort: a count-in, an armed take, AUTO listening or an uncommitted take go back to EMPTY, an
     /// overdub layer is discarded, a playing lane stops now.
     Stop(u8),
-    /// One-level UNDO/REDO of the lane's last overdub or TRIM.
+    /// UNDO/REDO the last overdub or TRIM, or remove a bare KEEP without redo.
     Undo(u8),
     Reverse(u8),
     /// Copy the lane into the first EMPTY lane (answered by [`Event::Copied`]).
@@ -736,7 +736,9 @@ pub enum Refusal {
     PlayFirst,
     Reversed,
     OtherRecording,
-    Empty,
+    KeepStopped,
+    KeepNoGrid,
+    NothingHeard,
     NoUndo,
     NoClear,
     /// The first CLEAR press: press again to clear.
@@ -779,7 +781,9 @@ impl Refusal {
             Refusal::PlayFirst => "play first to overdub",
             Refusal::Reversed => "overdub unavailable while reversed, switch to forward first",
             Refusal::OtherRecording => "another track is recording, stop it first",
-            Refusal::Empty => "nothing to play, record first",
+            Refusal::KeepStopped => "play the loops first, then keep",
+            Refusal::KeepNoGrid => "turn on the click to keep what you play",
+            Refusal::NothingHeard => "nothing to keep yet, play something",
             Refusal::NoUndo => "nothing to undo, overdub first",
             Refusal::NoClear => "nothing to clear",
             Refusal::ConfirmClear => "press again to clear",
@@ -811,6 +815,7 @@ pub enum Event {
     Beat { frame: Frame, beat_in_bar: u8, count_left: u8, clicked: bool },
     Selected { frame: Frame, lane: u8 },
     Refused { frame: Frame, lane: u8, reason: Refusal },
+    Kept { frame: Frame, lane: u8, bars: Frame },
     /// A take or overdub layer whose window saw an input gap was discarded.
     TakeRejected { frame: Frame, lane: u8, overdub: bool },
     /// A RETAKE pass saw an input gap: it is dropped, and the kept pass before it with it.

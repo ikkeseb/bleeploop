@@ -290,7 +290,13 @@ await probe(async ({ open }) => {
     const select = page.getByRole('combobox', { name: 'Sample rate', exact: true });
     await select.click();
     await page.waitForTimeout(150);
-    for (const key of ['ArrowDown', 'ArrowDown', 'Enter']) await page.keyboard.press(key);
+    if (process.platform === 'darwin') {
+      // Playwright's keys cannot choose from the macOS system menu.
+      assert.ok(await select.evaluate((el) => el.matches(':open')), 'pointer opened the native rate list');
+      await select.selectOption('48000');
+    } else {
+      for (const key of ['ArrowDown', 'ArrowDown', 'Enter']) await page.keyboard.press(key);
+    }
     const ask = page.getByRole('alertdialog', { name: 'Sample rate change', exact: true });
     await ask.getByRole('button', { name: 'Cancel', exact: true }).click({ timeout: 5000 });
     await ask.waitFor({ state: 'detached' });

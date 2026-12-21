@@ -102,7 +102,7 @@ await probe(async ({ open }) => {
     // A one-bar loop on lane 1, stopped (the engine's lanes after a load and ■ ALL).
     await boot(page, ['Stopped', 'Empty', 'Empty', 'Empty', 'Empty']);
     await page.locator('.lp-lane').first().and(page.locator('[data-state="stop"]')).waitFor({ timeout: 5000 });
-    await page.evaluate(() => { window.__layoutCanvases = [...document.querySelectorAll('.lp-lane canvas')]; });
+    await page.evaluate(() => { window.__layoutCanvases = [...document.querySelectorAll('.lp-lane__well > canvas')]; });
     for (const [placement, drawer] of [['bottom', false], ['hidden', false], ['top', false], ['bottom', true], ['hidden', true]]) {
       await page.evaluate(value => window.__lf.layoutStore.setKeyboardPlacement(value), placement);
       const fx = page.getByRole('button', { name: 'Track 1 FX', exact: true });
@@ -129,7 +129,7 @@ await probe(async ({ open }) => {
           if (fraction < 0.98) clipped.push({ name: el.getAttribute('aria-label') ?? el.textContent.trim(), fraction, bounds: bounds(el) });
         }
         return { lanes: [...document.querySelectorAll('.lp-lane')].map(bounds), clipped,
-          canvasesPreserved: [...document.querySelectorAll('.lp-lane canvas')].every((el, i) => el === window.__layoutCanvases[i]) };
+          canvasesPreserved: [...document.querySelectorAll('.lp-lane__well > canvas')].every((el, i) => el === window.__layoutCanvases[i]) };
       });
       const name = `${label}-${width}x${height}-${placement}${drawer ? '-fx' : ''}`;
       await page.evaluate(() => document.activeElement?.blur());

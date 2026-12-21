@@ -52,9 +52,9 @@ const FOLDED: readonly Item[] = [
   {
     glyph: '↶',
     word: 'UNDO',
-    hint: 'undo or redo the last overdub or trim',
-    label: (t) => `Track ${t} undo or redo the last overdub or trim`,
-    title: 'Undo / redo the last overdub or trim',
+    hint: 'undo KEEP, overdub or trim',
+    label: (t) => `Track ${t} undo or redo`,
+    title: 'Undo KEEP, overdub or trim. Only overdub and trim can be redone.',
     gate: undoGate,
     run: (i) => runAction('undo', i),
   },

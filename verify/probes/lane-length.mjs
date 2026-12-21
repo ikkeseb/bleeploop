@@ -221,13 +221,13 @@ await probe(async ({ open }) => {
   await emit({ events: [{ Refused: { frame: BAR, lane: 0, reason: 'Capturing' } }] });
   assert.match(await well(0).textContent(), /this track is recording, stop it first/);
   await emit({ events: [laneEvent(0, committed('Playing', 8, { canUndo: true }))] });
-  const undo = lanes.nth(0).getByRole('button', { name: 'Track 1 undo or redo the last overdub or trim', exact: true });
+  const undo = lanes.nth(0).getByRole('button', { name: 'Track 1 undo or redo', exact: true });
   assert.equal((await undo.textContent()).trim(), 'UNDO');
-  assert.equal(await undo.getAttribute('title'), 'Undo / redo the last overdub or trim');
+  assert.equal(await undo.getAttribute('title'), 'Undo KEEP, overdub or trim. Only overdub and trim can be redone.');
   // The key row (FX, MUTE, REV, UNDO, EDIT) fits its cluster at a wide window, and UNDO holds its column,
   // disabled, on a lane with nothing to undo. Folded (under 1200 px) REV and UNDO are the EDIT menu's first
   // rows and the row shows FX, MUTE, EDIT.
-  const undo4 = lanes.nth(3).getByRole('button', { name: 'Track 4 undo or redo the last overdub or trim', exact: true });
+  const undo4 = lanes.nth(3).getByRole('button', { name: 'Track 4 undo or redo', exact: true });
   assert.ok(await undo4.isDisabled(), 'nothing to undo: UNDO is disabled, not absent');
   assert.equal(await undo4.getAttribute('title'), 'Nothing to undo, overdub first');
   for (const [width, height] of [[1600, 900], [1000, 700]]) {
@@ -250,7 +250,7 @@ await probe(async ({ open }) => {
       await lanes.nth(0).getByRole('button', { name: 'Edit track 1', exact: true }).click();
       const items = page.locator('.edit__item');
       assert.deepEqual((await items.evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')))).slice(0, 2),
-        ['Track 1 reverse', 'Track 1 undo or redo the last overdub or trim'], 'folded, REV and UNDO lead the EDIT menu');
+        ['Track 1 reverse', 'Track 1 undo or redo'], 'folded, REV and UNDO lead the EDIT menu');
       assert.ok(await items.nth(1).isEnabled(), "folded UNDO acts where the lane's key would");
       await page.keyboard.press('Escape');
     }

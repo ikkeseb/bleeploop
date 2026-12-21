@@ -5,7 +5,7 @@ import type { Refusal } from '../../platform';
 
 /**
  * OWNS: the looper UI's refusal gates, its screen-reader announcement line and the sighted lane cue.
- * One predicate per control the UI disables and titles (the lane core, ▶/■, ↺ REV, ↶ UNDO and EDIT's
+ * One predicate per control the UI disables and titles (the lane core, ↺ REV, ↶ UNDO and EDIT's
  * COPY, WIDE and TRIM; the command bar's TAP, FADE, FIXED, RETAKE and AUTO REC), returning WHY a press is refused, so the control's disabled
  * state and its title speak the vocabulary a refused key or pedal press speaks. The engine
  * keeps its own self-protection; these mirror it for the UI, they do not replace it. A hands-free press is
@@ -18,7 +18,7 @@ import type { Refusal } from '../../platform';
 export type Gate = { ok: true } | { ok: false; reason: string };
 
 /** `text` as a title or tooltip reads: its first letter capitalised. The vocabulary below stays lowercase,
- * since an announcement and a lane cue carry it after a track ("Track 1: nothing to play, record first"). */
+ * since an announcement and a lane cue carry it after a track ("Track 1: nothing to keep yet, play something"). */
 export function sentence(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
@@ -40,7 +40,6 @@ const REFUSAL = {
   playFirst: refuse('play first to overdub'),
   reversed: refuse('overdub unavailable while reversed, switch to forward first'),
   otherRecording: refuse('another track is recording, stop it first'),
-  empty: refuse('nothing to play, record first'),
   noUndo: refuse('nothing to undo, overdub first'),
   noClear: refuse('nothing to clear'),
   noMute: refuse('nothing to mute, record first'),
@@ -75,8 +74,12 @@ export function refusalText(reason: Refusal): string {
       return REFUSAL.reversed.reason;
     case 'OtherRecording':
       return REFUSAL.otherRecording.reason;
-    case 'Empty':
-      return REFUSAL.empty.reason;
+    case 'KeepStopped':
+      return 'play the loops first, then keep';
+    case 'KeepNoGrid':
+      return 'turn on the click to keep what you play';
+    case 'NothingHeard':
+      return 'nothing to keep yet, play something';
     case 'NoUndo':
       return REFUSAL.noUndo.reason;
     case 'NoClear':
@@ -148,11 +151,6 @@ export function recDubGate(i: number): Gate {
     return REFUSAL.otherRecording;
   }
   return OK;
-}
-
-/** May the PLAY/STOP cap of lane `i` act now? Only an EMPTY lane has nothing to start or stop. */
-export function playStopGate(i: number): Gate {
-  return looper.track(i)().state === 'EMPTY' ? REFUSAL.empty : OK;
 }
 
 /** The whole bars of the master loop, or 0 when there is none or it is no whole number of bars (a

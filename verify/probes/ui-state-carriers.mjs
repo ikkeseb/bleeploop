@@ -95,6 +95,18 @@ await probe(async ({ open }) => {
     meter: { peak: [0, 0], clip: [false, false] },
   });
 
+  // An empty lane offers exactly the bars the engine can keep. The screen never starts a loop itself.
+  const keep = page.getByRole('button', { name: 'Track 1 keep', exact: true });
+  await emit({ meter: { peak: [0, 0], clip: [false, false], record: 0.45, keep: [BAR, 0, 0, BAR, 1] } });
+  await page.locator('.keep-preview.is-ready').waitFor({ timeout: 3000 });
+  await clearSent();
+  await keep.click();
+  assert.ok((await sent()).some((c) => c.PlayStop === 0), 'KEEP sends the lane press');
+  assert.equal(await page.evaluate(() => window.__lf.looper.stateOf(0)), 'EMPTY');
+  await emit({ events: [{ Kept: { frame: BAR, lane: 0, bars: 1 } }, laneEvent(0, committed('Playing', { canUndo: true })), transport(BAR, true)] });
+  assert.equal(await page.locator('.keep-preview.is-ready').count(), 0, 'playback replaces the preview');
+  await emit({ events: [{ Cleared: { frame: BAR, lane: 0 } }, laneEvent(0, lane('Empty')), transport(0, false)] });
+
   // ■ ALL during a first take (its count-in).
   await emit({ events: [laneEvent(0, lane('Recording', { armed: true }))] });
   const firstTakeTransport = await page.evaluate(() => {
@@ -202,20 +214,20 @@ await probe(async ({ open }) => {
   await emit({ events: [{ Refused: { frame: 0, lane: 0, reason: 'PlayFirst' } }] });
   assert.equal((await live.textContent())?.trim(), 'Track 1: play first to overdub');
 
-  // A refused Enter on an EMPTY lane (nothing to play) says so.
+  // A refused Enter on an EMPTY lane (nothing heard) says so.
   await clearSent();
   await emit({ events: [transport(0, false), ...[0, 1, 2, 3, 4].map((i) => ({ Cleared: { frame: 0, lane: i } })), ...[0, 1, 2, 3, 4].map((i) => laneEvent(i, lane('Empty')))] });
   await page.waitForFunction(() => [0, 1, 2, 3, 4].every((i) => window.__lf.looper.stateOf(i) === 'EMPTY'));
   await page.keyboard.press('Enter');
   await page.waitForTimeout(100);
   assert.deepEqual(await actions(), ['PlayStop'], 'Enter on an EMPTY lane goes to the engine, which gates it');
-  await emit({ events: [{ Refused: { frame: 0, lane: 0, reason: 'Empty' } }] });
-  assert.equal((await live.textContent())?.trim(), 'Track 1: nothing to play, record first');
-  // The first session's lane: its caps name their action, and the hover says why PLAY waits, capitalised.
+  await emit({ events: [{ Refused: { frame: 0, lane: 0, reason: 'NothingHeard' } }] });
+  assert.equal((await live.textContent())?.trim(), 'Track 1: nothing to keep yet, play something');
+  // The first session's lane: its caps name their action, and the hover says how to keep a take.
   const firstLane = page.locator('.lp-lane[aria-label="Track 1"]');
   const firstCaps = await firstLane.evaluate((el) => [el.querySelector('.lp-core'), el.querySelector('.lp-pb--play')].map((b) => [b.getAttribute('aria-label'), b.getAttribute('title')]));
   console.log(JSON.stringify({ firstCaps }));
-  assert.deepEqual(firstCaps, [['Track 1 record', 'Record'], ['Track 1 play', 'Nothing to play, record first']], 'an EMPTY lane: action in the name, reason in the title');
+  assert.deepEqual(firstCaps, [['Track 1 record', 'Record'], ['Track 1 keep', 'Keep what you just played (Enter) with the click or a playing loop']], 'an EMPTY lane: action in the name, reason in the title');
 
   // An EMPTY selected lane arms on Space.
   await clearSent();
