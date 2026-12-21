@@ -126,7 +126,8 @@ await probe(async ({ open }) => {
   const visibility = await shown();
   console.log('TRIM enabled on lanes (null: EDIT disabled)', JSON.stringify(visibility));
   assert.deepEqual(visibility, [true, true, null, null, null], 'PLAYING and STOPPED lanes of an 8-bar loop only');
-  await emit({ events: [transport(8 * BAR + 480)] });
+  // One frame over: 480 would be eight longer bars, as a free KEEP makes.
+  await emit({ events: [transport(8 * BAR + 1)] });
   assert.deepEqual(await shown(), [false, false, null, null, null], 'a loop of no whole number of bars: no TRIM');
   await emit({ events: [transport(8 * BAR), laneEvent(1, committed('Playing', 8, { stopAt: 9 * BAR }))] });
   assert.equal(await trimOk(1), false, 'disabled while the lane stops at the loop end');
