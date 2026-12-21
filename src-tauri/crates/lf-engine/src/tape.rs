@@ -2,7 +2,8 @@
 //! new presses. Jobs already reading it use rendered positions, immune to device jumps.
 
 use crate::api::Pair;
-use crate::grid::{frames_per_bar, Frame, Meter, MIN_BPM};
+use crate::grid::Frame;
+use crate::hits::{Hits, Phrase};
 use crate::looper::job_frames;
 
 pub(crate) struct Tape {
@@ -14,23 +15,27 @@ pub(crate) struct Tape {
     hop: Frame,
     energy: f64,
     loud: Vec<u64>,
+    hits: Hits,
 }
 
 impl Tape {
     pub fn new(rate: u32, capacity: Frame) -> Self {
-        let bar = Meter::OFFERED.iter().map(|&m| frames_per_bar(MIN_BPM as f64, rate, m)).max().unwrap();
-        // Even the oldest window survives until its copy finishes.
-        let len = (capacity + bar + job_frames(capacity) + 1) as usize;
+        // Preserve a full-length take for a 20 s reach, including the late
+        // landing grace (at most 375 ms) and the time to finish the copy.
+        let len = (capacity + 21 * rate as Frame + job_frames(capacity) + 1) as usize;
         let hop = ((rate as Frame + 125) / 250).max(1);
         let mut buf = Vec::with_capacity(len);
         buf.resize(len, [0.0; 2]);
         let words = len / (64 * hop as usize) + 2;
         let mut loud = Vec::with_capacity(words);
         loud.resize(words, 0);
-        Self { buf, cursor: 0, from: Frame::MIN, end: Frame::MIN, align: 0, hop, energy: 0.0, loud }
+        Self { buf, cursor: 0, from: Frame::MIN, end: Frame::MIN, align: 0, hop, energy: 0.0, loud, hits: Hits::new(rate) }
     }
 
     pub fn cut(&mut self, at: Frame) {
+        if self.from < self.end {
+            self.hits.cut();
+        }
         self.from = self.from.max(at);
         self.energy = 0.0;
     }
@@ -50,6 +55,9 @@ impl Tape {
         }
         self.end = f0 + input.len() as Frame;
         let mut f = self.from.max(f0);
+        if f < self.end {
+            self.hits.push(f, &input[(f - f0) as usize..]);
+        }
         while f < self.end {
             let hop = (f - self.from) / self.hop;
             let next = self.from + (hop + 1) * self.hop;
@@ -109,20 +117,15 @@ impl Tape {
         self.buf[pos.rem_euclid(self.buf.len() as Frame) as usize]
     }
 
-    // One word spans 256 ms, shorter than even the fastest bar. Only the
-    // first and last loud hops in it can border a bar of silence.
-    fn activity(&self, lo: Frame, hi: Frame) -> impl Iterator<Item = (Frame, Frame)> + '_ {
+    // The absolute silence gate still protects the seam and the captured span.
+    fn active(&self, lo: Frame, hi: Frame) -> bool {
         let a = (lo - self.from + self.hop - 1) / self.hop;
         let b = (hi - self.from) / self.hop;
-        (a / 64..(b + 63) / 64).rev().filter_map(move |w| {
+        (a / 64..(b + 63) / 64).rev().any(|w| {
             let mut bits = self.loud[w as usize % self.loud.len()];
             bits &= !0 << (a - w * 64).max(0);
             bits &= !0 >> (w * 64 + 64 - b).max(0);
-            if bits == 0 {
-                return None;
-            }
-            let at = self.from + w * 64 * self.hop;
-            Some((at + bits.trailing_zeros() as Frame * self.hop, at + (64 - bits.leading_zeros()) as Frame * self.hop))
+            bits != 0
         })
     }
 
@@ -133,33 +136,18 @@ impl Tape {
     pub fn quiet_before(&self, pos: Frame) -> bool {
         let end = self.end - (self.cursor - pos);
         let lo = end - 2 * self.hop;
-        lo >= self.oldest() && self.activity(lo, end).next().is_none()
+        lo >= self.oldest() && !self.active(lo, end)
     }
 
-    pub fn bars(&self, end: Frame, bar: Frame, beat: Frame) -> Frame {
-        let hi = end.min(self.end);
-        if hi <= self.from {
-            return 4;
-        }
-        let mut onset = hi;
-        for (first, last) in self.activity(self.oldest(), hi) {
-            if onset - last + self.hop >= bar {
-                break;
-            }
-            onset = first;
-        }
-        if onset - self.oldest() + self.hop < bar {
-            return 4;
-        }
-        // A late first pick in the first beat still belongs to this bar. Flooring
-        // the raw span would halve a two- or four-bar phrase for a few ms of slack.
-        let bars = (end - onset + beat) / bar;
-        [8, 4, 2, 1].into_iter().find(|&n| bars >= n).unwrap_or(1)
+    pub fn phrase(&self) -> Option<Phrase> {
+        // A slow swell without an attack can still follow the moving grid.
+        let oldest = self.oldest();
+        self.hits.phrase(oldest).or_else(|| self.hits.audible().then_some(Phrase { first: oldest, last: oldest, ringing_from: None }))
     }
 
     pub fn window(&self, start: Frame, end: Frame, now: Frame, align: Frame, beat: Frame) -> Option<Frame> {
         let lo = start.max(self.oldest());
         let hi = end.min(now);
-        (self.holds(lo, now, align) && hi - lo >= beat && self.activity(lo, hi).next().is_some()).then_some(lo - start)
+        (self.holds(lo, now, align) && hi - lo >= beat && self.active(lo, hi)).then_some(lo - start)
     }
 }

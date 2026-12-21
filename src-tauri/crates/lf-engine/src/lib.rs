@@ -114,8 +114,11 @@
 //!   cannot cover waits instead. A window not yet open (a press inside `align`) is an ordinary arm.
 //!   END STOP and REVERSE still wait for the next boundary: they change what plays from the
 //!   press on, and cannot reach back over what has already sounded.
-//! - **PLAY/STOP on EMPTY keeps the last whole bars of the tape.** Copy from the first audible phase,
-//!   streaming the aligned tail without taking the recorder. UNDO before a layer removes the loop.
+//! - **PLAY/STOP on EMPTY keeps the marked bars.** On a click or a running loop the last pick caps
+//!   the cut, so reaching for the key does not move it. Copy from the first audible phase, streaming
+//!   the aligned tail without taking the recorder. UNDO before a layer removes the loop.
+//!   GuitarSet: inferring length from adjacent performances hit ±25 ms in 18% of 360 pairs.
+//!   First-to-last attacks hit 76.2% clean and 67.4% driven (7,354 pairs). Keep the grid requirement.
 //! - **The take chain rides the RETAKE handoff** (`tests/take_chain.rs`): [`Command::SetChain`] flags
 //!   an EMPTY lane (on the feed as [`LaneInfo::chained`]; a commit or CLEAR drops it). A FIXED take with
 //!   no RETAKE roll on a chained lane, its length tiling the loop or whole loops long, closing on its own and committing, hands the recorder to the next
@@ -272,6 +275,7 @@ pub mod dsp;
 pub mod effects;
 pub mod engine;
 pub mod grid;
+mod hits;
 pub mod input_fx;
 pub mod instruments;
 pub mod looper;

@@ -74,7 +74,9 @@ fn a_keep_between_master_boundaries_rotates_into_phase_and_leaves_the_recorder_f
         let line = rig.next_boundary() + bar;
         let press = line - early;
         let end = if early == 4000 { line } else { line - bar };
-        rig.set_input(code);
+        // Give the frame code a pick in the bar that is still playing.
+        let tap = move |f| if (line - bar / 2..line - bar / 2 + 200).contains(&f) { 0.5 } else { code(f) };
+        rig.set_input(tap);
         rig.advance_to(press);
         rig.keep_output();
         rig.queue(Command::SelectTrack(1));
@@ -84,7 +86,7 @@ fn a_keep_between_master_boundaries_rotates_into_phase_and_leaves_the_recorder_f
         assert_eq!((rig.master(), rig.anchor()), (len, anchor));
         rig.advance_to(line + bar);
         heard(&rig, |f| {
-            let x = code(end - len + rig.align + (f - end).rem_euclid(len));
+            let x = tap(end - len + rig.align + (f - end).rem_euclid(len));
             (join(f - press.max(end), ramp(rig.sr)) * x as f64) as f32
         });
         rig.press(Command::Stop(2));
@@ -150,18 +152,117 @@ fn undo_during_a_keep_waits_for_the_copy_and_a_new_recording_survives_undo() {
 }
 
 #[test]
-fn free_length_uses_the_last_bar_of_silence_or_four_bars_without_one() {
-    for (silent, played, late, bars) in [(0, 3, 0, 4), (7, 3, 0, 2), (7, 4, 160, 4)] {
+fn the_landing_holds_the_same_bars_for_a_prompt_press_and_a_twenty_second_reach() {
+    for master in [false, true] {
+        let mut prompt = None;
+        for wait in [640, 20 * 8000] {
+            let mut rig = Rig::with(Opts { sr: 8000, block: 127, align: 271, ..Opts::default() });
+            let bar = rig.fpb();
+            let first = if master {
+                assert_eq!(rig.record_first_take(0, 2, 123), 2 * bar);
+                rig.next_boundary() + bar
+            } else {
+                rig.queue(Command::SetMetronome(true));
+                rig.queue(Command::SetClickVolume(0.0));
+                rig.frame + 3 * bar
+            };
+            let lane = usize::from(master);
+            let start = first + rig.align;
+            let landing = start + 2 * bar;
+            // New attacks 20 ms behind the beat, the last one left to ring.
+            // The amp floor never drops below the tape's absolute silence gate.
+            rig.set_input(move |f| {
+                let noise = if f % 2 == 0 { 0.003 } else { -0.003 };
+                let d = f - start - 160;
+                if d < 0 {
+                    // The previous phrase ended less than four seconds ago.
+                    // Only relative quiet can separate it from this one.
+                    let old = (-30000..-28000).contains(&d);
+                    return if old { 0.3 + noise } else { noise };
+                }
+                let age = d - (d / (bar / 4)).min(8) * (bar / 4);
+                let ring = 0.45 * (-age as f32 / 2400.).exp() * (age as f32 * 0.13).cos();
+                let touch = if (landing + 24000..landing + 24100).contains(&f) { 0.03 } else { 0. };
+                noise + ring + touch
+            });
+            rig.advance_to(landing + wait);
+            let [_, _, lo, hi, bars] = rig.engine.looper().overview().keep_window().unwrap();
+            assert_eq!((lo, hi, bars), (start, landing, 2), "master={master}, wait={wait}");
+            rig.press(Command::PlayStop(lane as u8));
+            rig.idle();
+            assert_eq!(rig.master(), 2 * bar);
+            let pcm = rig.pcm(lane);
+            assert!(pcm.iter().any(|&x| x > 0.3));
+            if let Some(ref earlier) = prompt {
+                assert!(earlier == &pcm, "the extra reach changed audio on master={master}");
+            }
+            prompt = Some(pcm);
+        }
+    }
+}
+
+#[test]
+fn a_first_chord_near_the_one_starts_the_bar_instead_of_closing_it() {
+    for (offset, bars) in [(-320, 1), (160, 1), (160, 4)] {
         let mut rig = click(127, 0);
         let bar = rig.fpb();
-        rig.queue(Command::SetFixedLength(false));
-        let onset = rig.frame + silent * bar;
-        rig.set_stereo_inputs(move |f| if (onset - bar..onset + late).contains(&f) { [0.0; 2] } else { [0.1, -0.1] }, |_| [0.0; 2]);
-        rig.advance_to(onset + played * bar);
+        rig.queue(Command::SetFixedBars(bars as f64));
+        let one = rig.frame + 2 * bar;
+        rig.set_input(move |f| {
+            let d = f - one - offset;
+            let age = if offset > 0 && d >= 520 { d - 520 } else { d };
+            if age < 0 { 0. } else { 0.4 * (-age as f32 / 700.).exp() * (age as f32 * 0.21).cos() }
+        });
+        rig.advance_to(one + (bars + 2) * bar);
         rig.press(Command::PlayStop(0));
-        assert_eq!(rig.master(), bars * bar);
         rig.idle();
-        assert_eq!(rig.pcm2(0).last(), Some(&[0.1, -0.1]));
+        assert_eq!(rig.master(), bars * bar);
+        assert!(rig.pcm(0)[..1200].iter().any(|&x| x > 0.15), "pick at {offset}");
+    }
+}
+
+#[test]
+fn a_quieter_phrase_after_a_loud_one_is_not_dropped() {
+    for long in [true, false] {
+        let mut rig = click(127, 0);
+        let bar = rig.fpb();
+        let first = rig.frame + 3 * bar;
+        let bars = if long { 1 } else { 4 };
+        rig.queue(Command::SetFixedLength(false));
+        rig.set_input(move |f| {
+            let d = f - first;
+            if d < 0 {
+                // A five-second hold, or a chord ending just one second ago.
+                let (on, off) = if long { (-40000, 0) } else { (-12000, -8000) };
+                return if d < on { 0. } else { 0.55 * ((off - d) as f32 / 4000.).clamp(0., 1.) };
+            }
+            let age = d - (d / (bar / 2)).min(2 * bars) * (bar / 2);
+            0.025 * (-age as f32 / 700.).exp() * (age as f32 * 0.2).cos()
+        });
+        rig.advance_to(first + (bars + 2) * bar);
+        rig.press(Command::PlayStop(0));
+        rig.idle();
+        let pcm = rig.pcm(0);
+        assert_eq!(rig.master(), bars * bar);
+        assert!(pcm.iter().any(|&x| x > 0.015) && pcm.iter().all(|&x| x < 0.03));
+    }
+}
+
+#[test]
+fn a_strum_on_the_one_can_close_a_chord_held_for_two_bars() {
+    let mut rig = click(127, 0);
+    rig.queue(Command::SetFixedLength(false));
+    let bar = rig.fpb();
+    let first = rig.frame + bar;
+    let one = first + 2 * bar;
+    rig.set_input(move |f| {
+        // Two strings 65 ms apart land on the same downbeat.
+        if f < first { 0. } else if f < one + 160 { 0.2 } else if f < one + 680 { -0.4 } else { 0.4 }
+    });
+    for wait in [480, 1200, 3 * bar] {
+        rig.advance_to(one + wait);
+        let [_, _, lo, hi, bars] = rig.engine.looper().overview().keep_window().unwrap();
+        assert_eq!((lo, hi, bars), (first, one, 2), "reach {wait}");
     }
 }
 

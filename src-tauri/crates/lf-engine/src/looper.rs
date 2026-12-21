@@ -907,18 +907,63 @@ impl Looper {
         }
         let bar = self.fpb(cx);
         let beat = bar / cx.clock.meter().beats_per_bar() as Frame;
-        if self.master > 0 {
-            if self.idle() {
-                return Err(Refusal::KeepStopped);
-            }
-            let end = self.anchor + (cx.now - self.anchor + beat).div_euclid(bar) * bar;
-            return Ok(KeepPlan { end, bar, bars: self.master / bar });
+        if self.master > 0 && self.idle() {
+            return Err(Refusal::KeepStopped);
         }
-        if !cx.clock.metronome() {
+        if self.master == 0 && !cx.clock.metronome() {
             return Err(Refusal::KeepNoGrid);
         }
-        let end = cx.clock.bar_at_or_before(cx.now + beat);
-        let bars = if self.fixed_length { self.fixed_bars } else { self.tape.bars(end + cx.align, bar, beat) };
+        let phrase = self.tape.phrase().ok_or(Refusal::NothingHeard)?;
+        let mut first = phrase.first;
+        let last = phrase.last;
+        let fixed = if self.master > 0 { self.master / bar } else if self.fixed_length { self.fixed_bars } else { 0 };
+        let line = |at: Frame| {
+            if self.master > 0 {
+                self.anchor + (at - self.anchor).div_euclid(bar) * bar
+            } else {
+                cx.clock.bar_at_or_before(at)
+            }
+        };
+        let mut end = line(cx.now + beat);
+        // The tap runs align frames behind the grid. An attack just after
+        // the one closes the preceding bar. A lone, unbroken signal already
+        // present when history began has no identifiable landing.
+        if last > first || first > self.tape.oldest() {
+            let hit = last - cx.align;
+            let next = |at: Frame| {
+                if self.master > 0 {
+                    line(at) + bar
+                } else {
+                    // Free-running click bar lengths can differ by a frame.
+                    cx.clock.downbeat_after(at + 1, 0).unwrap_or(end)
+                }
+            };
+            let downbeat = line(hit);
+            let mut limit = if late_in_grace(hit - downbeat, bar, cx.clock.meter()) { downbeat } else { next(hit) };
+            // Both sides of a strum can register as hits around the one.
+            // A landing needs a phrase before it, or this is the opening chord.
+            if limit - (first - cx.align) <= beat / 4 {
+                if let Some(held) = phrase.ringing_from {
+                    first = held;
+                } else {
+                    // An opening strum can ring for the entire requested length.
+                    let bars = fixed.max(1);
+                    limit = if self.master > 0 {
+                        limit + self.master
+                    } else {
+                        cx.clock.downbeat_after(limit + 1, (bars - 1) as u64).unwrap_or(end)
+                    };
+                }
+            }
+            end = end.min(limit);
+        }
+        let bars = if fixed > 0 {
+            fixed
+        } else {
+            // Allow the first pick to be a beat late without halving the phrase.
+            let span = (end + cx.align - first + beat) / bar;
+            [8, 4, 2, 1].into_iter().find(|&n| span >= n).unwrap_or(1)
+        };
         Ok(KeepPlan { end, bars: bars.min(self.capacity / bar), bar })
     }
 
