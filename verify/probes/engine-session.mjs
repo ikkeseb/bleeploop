@@ -34,7 +34,7 @@ import { decodeWav, panGains } from '../../src/session/wav.ts';
 import { makeZip } from '../../src/session/zip.ts';
 
 const RATE = 48000;
-const MASTER = 2 * RATE; // one bar at 120 BPM
+const MASTER = 2 * RATE + 280; // a free KEEP whose one bar rounds to 120 BPM
 
 const lane = (state, extra = {}) => ({
   state,

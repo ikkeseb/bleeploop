@@ -29,7 +29,6 @@ export type Refusal =
   | 'Reversed'
   | 'OtherRecording'
   | 'KeepStopped'
-  | 'KeepNoGrid'
   | 'NothingHeard'
   | 'NoUndo'
   | 'NoClear'
@@ -215,7 +214,6 @@ const REFUSALS: readonly Refusal[] = [
   'Reversed',
   'OtherRecording',
   'KeepStopped',
-  'KeepNoGrid',
   'NothingHeard',
   'NoUndo',
   'NoClear',
@@ -528,7 +526,7 @@ export interface Meter {
   clip: [boolean, boolean];
   /** Record tap peak, or linked 4 ms RMS with AUTO on. */
   record: number;
-  /** Tap frame, oldest usable frame, proposed start and end, bars (zero when unavailable). */
+  /** Tap frame, oldest usable frame, proposed start and end, bars. A nonempty window with zero bars is free. */
   keep?: [Frame, Frame, Frame, Frame, number];
 }
 
@@ -1219,7 +1217,7 @@ export interface SnapshotHeader {
   rate: number;
   masterLengthFrames: number;
   bpm: number;
-  /** The master's meter: its bars are `masterLengthFrames / framesPerBar(bpm, rate, meter.beats)`. */
+  /** The master has whole bars in this meter. Their exact tempo rounds to `bpm`. */
   meter: TimeSignature;
   tracks: SnapshotTrack[];
   /** The wet master's two blocks follow the tracks' (a snapshot asked with the master). */

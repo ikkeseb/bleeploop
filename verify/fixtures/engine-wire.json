@@ -191,7 +191,6 @@
     { "Toggled": { "frame": 99242, "toggle": { "Live": 1 }, "on": true } },
     { "Toggled": { "frame": 99243, "toggle": { "Units": "echo" }, "on": false } },
     { "Tuner": { "frame": 99243, "on": true } },
-    { "Refused": { "frame": 99240, "lane": 1, "reason": "KeepNoGrid" } },
     { "Refused": { "frame": 99241, "lane": 2, "reason": "NothingHeard" } },
     { "Kept": { "frame": 99242, "lane": 3, "bars": 4 } },
     { "TakeRejected": { "frame": 99300, "lane": 1, "overdub": true } },
@@ -488,7 +487,7 @@
         "inputFrames": 305
       },
       "anchor": { "frame": 1234560, "atMs": 1790000000123.25, "rate": 44100, "grid": 96666 },
-      "meter": { "peak": [[0.125, 0.125], [0.0625, 0.0625]], "clip": [false, false], "record": 0.375 },
+      "meter": { "peak": [[0.125, 0.125], [0.0625, 0.0625]], "clip": [false, false], "record": 0.375, "keep": [1234560, 0, 1145699, 1234031, 0] },
       "peaks": [{ "lane": 0, "start": 0, "count": 3, "min": [-0.5, -0.25, -0.125], "max": [0.5, 0.25, 0.123] }],
       "settings": [
         { "SetBpm": 96 },

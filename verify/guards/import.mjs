@@ -255,10 +255,12 @@ throws('A4.v2 6/8 bars that are 4/4 bars reject', () => {
 // ---- A5. what export and recovery write reads back: every offered meter, odd bar counts ----
 // `prepareStemArchive` is the session.json both write (recovery in its worker); `snapshotBars` their bars.
 for (const meter of TIME_SIGNATURES) {
-  for (const bars of [1, 3, 5]) {
+  for (const bars of [1, 2, 3, 5]) {
     const rate = 48000;
     const bpm = 97;
-    const frames = bars * framesPerBar(bpm, rate, meter.beats);
+    // Two bars from a free KEEP. Each beat has whole frames at a fractional tempo.
+    const bar = bars === 2 ? 29600 * meter.beats : framesPerBar(bpm, rate, meter.beats);
+    const frames = bars * bar;
     const snap = { sampleRate: rate, masterLengthFrames: frames, bpm, meter, tracks: [
       { index: 0, pcm: [new Float32Array(frames), new Float32Array(frames)], volume: 1, muted: false, reversed: false, state: 'PLAYING', fx: defaultFxStates() },
     ] };
@@ -312,6 +314,11 @@ throws('C.zero bars', () => validateSession({ ...golden(), bars: 0 }), 'positive
 throws('C.float bars', () => validateSession({ ...golden(), bars: 1.5 }), 'positive integer');
 throws('C.zero sampleRate', () => validateSession({ ...golden(), sampleRate: 0 }), 'positive integer');
 throws('C.float sampleRate', () => validateSession({ ...golden(), sampleRate: 44100.5 }), 'positive integer');
+throws('C.master cannot split into equal bars even if its tempo rounds correctly', () => {
+  const s = golden();
+  s.masterLengthFrames += 1;
+  validateSession(s);
+}, 'grid expects');
 throws('C.bpm contradicts bars/master frames', () => {
   const s = golden();
   s.bpm = 121;

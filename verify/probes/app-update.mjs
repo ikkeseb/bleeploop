@@ -294,8 +294,8 @@ await probe(async ({ open }) => {
     const { page, consumeConsoleErrors } = await openApp({ update: OFFER });
     await page.evaluate(async () => {
       await window.__lf.autosave.ready();
-      // A loop whose master is not whole bars: the recovery save refuses it.
-      await window.__engine.commit({ master: 2 * 48000 + 1 });
+      // A loop whose tempo rounds to 118 instead of 120. Recovery must refuse it.
+      await window.__engine.commit({ master: 2 * 48000 + 1600 });
       let release;
       window.__lf.native.snapshotHold = new Promise((resolve) => (release = resolve));
       window.__releaseSnapshot = release;

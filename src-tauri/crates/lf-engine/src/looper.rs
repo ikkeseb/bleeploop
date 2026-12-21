@@ -44,8 +44,8 @@ use crate::clock::Clock;
 use crate::effects::LaneFx;
 use crate::engine::Feed;
 use crate::grid::{
-    clamp_bars, commit_anchor, frames_per_bar, late_in_grace, later_take_bars, loop_pos, max_whole_bars, next_boundary, plan_free_stop,
-    plan_later_stop, plan_retake_stop, Frame, Meter, RetakeStop, TakeFill, MAX_BPM, MIN_BPM,
+    clamp_bars, commit_anchor, frames_per_bar, free_grid, late_in_grace, later_take_bars, loop_pos, max_whole_bars, next_boundary, plan_free_stop,
+    plan_later_stop, plan_retake_stop, session_bars, Frame, Meter, RetakeStop, TakeFill, MAX_BPM, MIN_BPM,
 };
 use crate::overview::{LaneView, Overview};
 use crate::session::{Load, Pin, SessionError, Snapshot, SnapshotTrack};
@@ -124,6 +124,8 @@ struct Lane {
     undo_valid: bool,
     /// With no layer to swap back, UNDO removes a KEEP.
     kept: bool,
+    /// Tempo to restore when undoing the free KEEP that started the grid.
+    before_keep: Option<u32>,
     spare_reversed: bool,
     audible: Audible,
     switch_at: Option<Frame>,
@@ -160,6 +162,7 @@ impl Lane {
             reversed: false,
             undo_valid: false,
             kept: false,
+            before_keep: None,
             spare_reversed: false,
             audible: Audible { buf: live, reversed: false },
             switch_at: None,
@@ -289,6 +292,9 @@ struct DubWrite {
 }
 
 struct KeepPlan {
+    /// Exclusive end on the tape, distinct from the musical downbeat `end`.
+    tap_end: Frame,
+    free_bpm: Option<u32>,
     /// Silence before the first played bar of an incomplete round.
     pad: Frame,
     end: Frame,
@@ -479,6 +485,8 @@ pub struct Looper {
     lanes: [Lane; TRACK_COUNT],
     rec: Option<Recorder>,
     master: Frame,
+    // A multiply retains the exact bar the first commit or load set.
+    master_bar: Frame,
     anchor: Frame,
     /// The beat grid's origin, which the lanes' rhythmic FX follow: where the first take, an import or an
     /// idle restart put loop position 0. A multiply re-anchors the loop a whole number of old loops later
@@ -551,6 +559,7 @@ impl Looper {
             lanes: std::array::from_fn(|i| Lane::new(2 * i, 2 * i + 1)),
             rec: None,
             master: 0,
+            master_bar: 0,
             anchor: 0,
             origin: 0,
             jobs: [None; MAX_JOBS],
@@ -813,9 +822,9 @@ impl Looper {
 
     /// The largest FIXED bar count the next take can use: 32 before a master; over one, the longest
     /// later take (a multiply of the master's bars as long as the lane buffer holds, at least the master).
-    pub fn next_take_max_bars(&self, bpm: u32, meter: Meter) -> Frame {
+    pub fn next_take_max_bars(&self, _bpm: u32, _meter: Meter) -> Frame {
         if self.master > 0 {
-            self.later_bars(MAX_FIXED_BARS, frames_per_bar(bpm as f64, self.sample_rate, meter))
+            self.later_bars(MAX_FIXED_BARS, self.master_bar)
         } else {
             MAX_FIXED_BARS
         }
@@ -907,14 +916,24 @@ impl Looper {
         if self.rec.is_some() || cx.clock.counting() {
             return Err(Refusal::OtherRecording);
         }
-        let bar = self.fpb(cx);
-        let beat = bar / cx.clock.meter().beats_per_bar() as Frame;
         if self.master > 0 && self.idle() {
             return Err(Refusal::KeepStopped);
         }
         if self.master == 0 && !cx.clock.metronome() {
-            return Err(Refusal::KeepNoGrid);
+            let first = self.tape.free_start(cx.now, cx.align).ok_or(Refusal::NothingHeard)?;
+            // Enter marks the player's downbeat. F is on the incoming record
+            // tap, including input and plugin latency. There is no outgoing
+            // click to align to, so do not add the round-trip offset. Keep
+            // the detector's 12 ms lead at both cuts, ahead of the pick.
+            let pre = (12 * self.sample_rate as Frame + 500) / 1000;
+            let raw = cx.now - first - pre;
+            let fixed = self.fixed_length.then_some(self.fixed_bars);
+            let (bar, bars, bpm) = free_grid(raw, self.capacity, self.sample_rate, cx.clock.meter(), cx.clock.bpm(), fixed)
+                .ok_or(Refusal::NothingHeard)?;
+            return Ok(KeepPlan { tap_end: first + bar * bars, free_bpm: Some(bpm), pad: 0, end: cx.now, bars, bar });
         }
+        let bar = self.fpb(cx);
+        let beat = bar / cx.clock.meter().beats_per_bar() as Frame;
         let phrase = self.tape.phrase().ok_or(Refusal::NothingHeard)?;
         let mut first = phrase.first;
         let last = phrase.last;
@@ -982,19 +1001,23 @@ impl Looper {
         // A partial round keeps its position with silence before the first pick.
         end = line(start + count * bar + beat / 2).min(today);
         let pad = if opening && played < bars { (start + bars * bar - end).max(0) } else { 0 };
-        Ok(KeepPlan { pad, end, bars, bar })
+        Ok(KeepPlan { tap_end: end + cx.align, free_bpm: None, pad, end, bars, bar })
     }
 
     fn keep_window(&self, cx: &Cx, plan: &KeepPlan) -> Result<Frame, Refusal> {
-        let KeepPlan { end, bars, bar, pad } = *plan;
+        if plan.free_bpm.is_some() {
+            // free_start requires a real attack and the entire cut on tape.
+            return Ok(0);
+        }
+        let KeepPlan { tap_end, bars, bar, pad, .. } = *plan;
         let len = bars * bar;
         let beat = bar / cx.clock.meter().beats_per_bar() as Frame;
         // With more than a loop of latency the very first sample still lies in the future.
         if len == 0 || cx.align > len {
             return Err(Refusal::NothingHeard);
         }
-        let start = end - len + cx.align;
-        self.tape.window(start + pad, end + cx.align, cx.now, cx.align, beat)
+        let start = tap_end - len;
+        self.tape.window(start + pad, tap_end, cx.now, cx.align, beat)
             .map(|missing| pad + missing)
             .ok_or(Refusal::NothingHeard)
     }
@@ -1008,8 +1031,8 @@ impl Looper {
         let mut window = [cx.now, self.tape.oldest(), 0, 0, 0];
         if let Ok(plan) = self.keep_plan(cx) {
             if self.keep_window(cx, &plan).is_ok() {
-                let end = plan.end + cx.align;
-                window = [cx.now, self.tape.oldest(), end - plan.bars * plan.bar, end, plan.bars];
+                let bars = if plan.free_bpm.is_some() { 0 } else { plan.bars };
+                window = [cx.now, self.tape.oldest(), plan.tap_end - plan.bars * plan.bar, plan.tap_end, bars];
             }
         }
         self.overview.set_keep_window(window);
@@ -1019,9 +1042,15 @@ impl Looper {
         let missing = self.keep_window(cx, &plan)?;
         let KeepPlan { end, bars, bar, .. } = plan;
         let len = bars * bar;
-        let start = end - len + cx.align;
+        let start = plan.tap_end - len;
+        let before_keep = plan.free_bpm.map(|bpm| {
+            let previous = cx.clock.bpm();
+            cx.clock.set_bpm(bpm as f64, cx.now);
+            previous
+        });
         if self.master == 0 {
             self.master = len;
+            self.master_bar = bar;
             self.anchor = commit_anchor(Some(end), len, cx.now);
             self.origin = self.anchor;
             cx.clock.set_locked(true);
@@ -1034,6 +1063,7 @@ impl Looper {
         t.state = LaneState::Playing;
         t.chained = false;
         t.kept = true;
+        t.before_keep = before_keep;
         t.audible = t.logical();
         t.voice = Voice { src: t.audible, from: on, from_level: 0.0, to: 1.0, cached: t.voice.cached };
 
@@ -1052,7 +1082,7 @@ impl Looper {
         }
         let span = 2 * self.punch;
         // Jobs run before the chunk plays. Stay a quantum behind that first read.
-        let ready = (end + cx.align.max(crate::dsp::param::QUANTUM as Frame)).max(cx.now + job_frames(held));
+        let ready = plan.tap_end.max(end + crate::dsp::param::QUANTUM as Frame).max(cx.now + job_frames(held));
         self.push_job(cx.now, ready, i, JobKind::Seam { buf, src: src + len, press: self.tape.position(cx.now) }, Visit { lo, span, off: 0, modulus: len });
         cx.feed.push(Event::Kept { frame: cx.now, lane: i as u8, bars });
         Ok(())
@@ -1140,6 +1170,7 @@ impl Looper {
                 self.cache_outgoing(i, cx.now, t.voice.src, false);
             }
             let t = &mut self.lanes[i];
+            let previous = t.before_keep.take();
             t.kept = false;
             t.length = 0;
             t.written = 0;
@@ -1150,6 +1181,9 @@ impl Looper {
             // Recovery must forget an autosaved KEEP when the player takes it back.
             cx.feed.push(Event::Cleared { frame: cx.now, lane: i as u8 });
             self.reset_master_if_blank(cx);
+            if let Some(bpm) = previous.filter(|_| self.master == 0) {
+                cx.clock.set_bpm(bpm as f64, cx.now);
+            }
             return Applied::Done;
         }
         let t = &mut self.lanes[i];
@@ -1585,7 +1619,11 @@ impl Looper {
     // ── Takes ──────────────────────────────────────────────────────────────────────────────────────
 
     fn fpb(&self, cx: &Cx) -> Frame {
-        frames_per_bar(cx.clock.bpm() as f64, self.sample_rate, cx.clock.meter())
+        if self.master > 0 {
+            self.master_bar
+        } else {
+            frames_per_bar(cx.clock.bpm() as f64, self.sample_rate, cx.clock.meter())
+        }
     }
 
     /// `seam`: a RETAKE handoff begins exactly where the approved take's pass ended.
@@ -1865,6 +1903,7 @@ impl Looper {
         match (self.master, bars) {
             (0, Some(bars)) => {
                 self.master = fill.master;
+                self.master_bar = fpb;
                 self.anchor = commit_anchor(rec.downbeat, fill.master, cx.now);
                 self.origin = self.anchor;
                 cx.clock.set_locked(true);
@@ -2372,6 +2411,7 @@ impl Looper {
 
     fn reset_master(&mut self, cx: &mut Cx) {
         self.master = 0;
+        self.master_bar = 0;
         self.anchor = 0;
         self.origin = 0;
         cx.clock.set_locked(false);
@@ -3063,7 +3103,7 @@ impl Looper {
         if !(MIN_BPM..=MAX_BPM).contains(&load.bpm) {
             return Err(SessionError::Invalid("the session's tempo is out of range"));
         }
-        if load.bars.checked_mul(frames_per_bar(load.bpm as f64, self.sample_rate, load.meter)) != Some(master) {
+        if session_bars(master, load.bpm, self.sample_rate, load.meter) != Some(load.bars) {
             return Err(SessionError::Invalid("the session's tempo, meter, bars and loop length disagree"));
         }
         let mut seen = [false; TRACK_COUNT];
@@ -3106,6 +3146,7 @@ impl Looper {
             cx.fx.clear_history(i, cx.now);
         }
         self.master = master;
+        self.master_bar = master / load.bars;
         self.anchor = cx.now;
         self.origin = cx.now;
         cx.clock.set_locked(false);

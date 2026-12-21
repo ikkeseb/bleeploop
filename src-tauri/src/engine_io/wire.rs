@@ -358,7 +358,6 @@ enum RefusalDef {
     Reversed,
     OtherRecording,
     KeepStopped,
-    KeepNoGrid,
     NothingHeard,
     NoUndo,
     NoClear,
@@ -552,7 +551,7 @@ pub struct Meter {
     pub peak: [[f32; 2]; SLOT_COUNT],
     pub clip: [bool; SLOT_COUNT],
     pub record: f32,
-    /// Record tap frames: now, oldest usable, window start, end, and the number of bars.
+    /// Record tap frames: now, oldest usable, window start, end, bars. A nonempty window with zero bars is free.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep: Option<[Frame; 5]>,
 }
@@ -879,7 +878,7 @@ mod tests {
         }
     }
 
-    const REFUSALS: usize = 24;
+    const REFUSALS: usize = 23;
     fn refusal_index(r: &Refusal) -> usize {
         match r {
             Refusal::Stopping => 0,
@@ -904,8 +903,7 @@ mod tests {
             Refusal::AutoRecCapturing => 19,
             Refusal::AutoRecLocked => 20,
             Refusal::TunerCapturing => 21,
-            Refusal::KeepNoGrid => 22,
-            Refusal::NothingHeard => 23,
+            Refusal::NothingHeard => 22,
         }
     }
 

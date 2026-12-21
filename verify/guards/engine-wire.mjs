@@ -70,7 +70,7 @@ const TOGGLES = [
   'Units:ott', 'Units:echo', 'Units:reverb', 'Units:ring',
 ];
 const REFUSALS = [
-  'Stopping', 'PlayFirst', 'Reversed', 'OtherRecording', 'KeepStopped', 'KeepNoGrid', 'NothingHeard', 'NoUndo', 'NoClear', 'ConfirmClear', 'Capturing', 'NoTrim',
+  'Stopping', 'PlayFirst', 'Reversed', 'OtherRecording', 'KeepStopped', 'NothingHeard', 'NoUndo', 'NoClear', 'ConfirmClear', 'Capturing', 'NoTrim',
   'NoMute', 'NoReverse', 'NoCopy', 'NoFreeLane', 'Fading', 'NoFade', 'FixedCapturing', 'FixedRetake', 'RetakeCapturing',
   'AutoRecCapturing', 'AutoRecLocked', 'TunerCapturing',
 ];
@@ -192,6 +192,7 @@ check('a status carries the pick each read answers, auto as null, apart from the
   assert.equal('inputRequests' in decodeDeviceStatus(s), false, 'a scripted frame may leave it out');
 });
 check('a meter peak per side; a scripted one number per slot reads on both sides', () => {
+  assert.ok(fixture.feed.some((f) => f.meter?.keep?.[4] === 0 && f.meter.keep[3] > f.meter.keep[2]), 'free KEEP carries seconds');
   assert.ok(fixture.feed.some((f) => f.meter?.peak.some(([l, r]) => l !== r)), 'the fixture carries two sides apart');
   const f = { ...structuredClone(fixture.feed[0]), meter: { peak: [0.5, [0.25, 0.125]], clip: [false, true] } };
   assert.deepEqual(decodeFeedFrame(f).meter, { peak: [[0.5, 0.5], [0.25, 0.125]], clip: [false, true], record: 0 });

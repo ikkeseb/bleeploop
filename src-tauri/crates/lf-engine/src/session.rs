@@ -145,7 +145,7 @@ pub struct LoadTrack {
 
 pub struct Load {
     pub bpm: u32,
-    /// The meter `bars` count in: `bars` bars of it at `bpm` are `master` frames.
+    /// The meter of the master's equal bars. Their tempo rounds to `bpm`.
     pub meter: Meter,
     pub bars: Frame,
     pub master: Frame,

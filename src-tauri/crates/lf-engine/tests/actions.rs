@@ -33,7 +33,7 @@ fn looping() -> Rig {
 #[test]
 fn every_refusal_says_why() {
     let mut rig = Rig::new();
-    assert_eq!(refusal(&mut rig, 3, Action::PlayStop), Some(Refusal::KeepNoGrid));
+    assert_eq!(refusal(&mut rig, 3, Action::PlayStop), Some(Refusal::NothingHeard));
     assert_eq!(refusal(&mut rig, 3, Action::Undo), Some(Refusal::NoUndo));
     assert_eq!(refusal(&mut rig, 3, Action::Clear), Some(Refusal::NoClear));
 

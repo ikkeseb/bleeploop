@@ -814,3 +814,33 @@ fn a_snapshot_comes_after_every_command_sent_before_it() {
     assert_eq!(s.result, Some(Ok(())));
     assert!(mixes(&s)[0].1.muted, "the mute sent before the snapshot is in it");
 }
+
+#[test]
+fn a_free_keep_round_trips_with_its_own_bar_length_and_renders_exactly_one_loop() {
+    let make = || Rig::with(common::Opts { sr: 8000, ..common::Opts::default() });
+    let mut rig = make();
+    rig.queue(Command::SetFixedLength(true));
+    rig.queue(Command::SetFixedBars(3.0));
+    rig.advance(4000);
+    rig.set_level(0.2);
+    rig.advance(25139);
+    rig.press(Command::PlayStop(0));
+    rig.idle();
+    let len = rig.master();
+    assert!(len > 0 && len != 3 * rig.fpb());
+    assert_eq!(rig.bpm(), 229);
+    let s = snapshot(&mut rig, len as usize);
+    let bars = lf_engine::grid::session_bars(s.master, s.bpm, s.rate, s.meter).unwrap();
+    assert_eq!(bars, 3);
+    let mut fresh = make();
+    let capacity = fresh.engine.looper().capacity() as usize;
+    assert_eq!(master_of(&s, capacity, bars, &[]).len(), len as usize);
+    let SessionJob::Load(load) = run(&mut fresh, SessionJob::Load(load_of(&s, capacity, bars))) else { unreachable!() };
+    assert_eq!(load.result, Some(Ok(())));
+    assert_eq!((fresh.master(), fresh.bpm()), (len, s.bpm));
+    assert!(fresh.pcm(0) == rig.pcm(0));
+    assert_eq!(fresh.engine.looper().next_take_max_bars(fresh.bpm(), fresh.meter()), 9);
+    fresh.advance(len + 100);
+    assert!(fresh.beats().iter().any(|&(f, b, ..)| f == fresh.anchor() + len / 3 && b == 0));
+    assert!(snapshot(&mut fresh, len as usize).pcm == s.pcm);
+}

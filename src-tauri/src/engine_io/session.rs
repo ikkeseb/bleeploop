@@ -19,8 +19,8 @@
 //! A load's: `{"bpm","meter","bars","masterLengthFrames","tracks"}` with `state` `"Playing"` | `"Stopped"`
 //! and every track's `mix` (refused without one), into an engine whose lanes are all EMPTY; `bpm` is an
 //! integer 40..300, `meter` is optional (4/4 without it: a header from before meters) and refused when
-//! this build counts its beats otherwise, and `masterLengthFrames` is `bars` bars of the meter at `bpm`
-//! at the engine's rate. The meter and the tempo lock together with the load. The engine sets
+//! this build counts its beats otherwise, and `masterLengthFrames` divides into `bars` equal bars whose
+//! tempo rounds to `bpm`. The meter and the tempo lock together with the load. The engine sets
 //! each lane's mix on the frame its loop goes in, so the first loaded sample plays at it; the feed
 //! hears it as the lane's `Event::Mix`, which the settings memory keeps (`settings`).
 //!
@@ -41,7 +41,7 @@ use std::sync::atomic::Ordering::Acquire;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
-use lf_engine::grid::{frames_per_bar, Frame, Meter};
+use lf_engine::grid::{session_bars, Frame, Meter};
 use lf_engine::overview::PEAK_FRAMES;
 use lf_engine::{LaneMix, LaneState, Load, LoadTrack, SessionError, SessionJob, SessionPort, Snapshot, WetMaster, TRACK_COUNT};
 use serde::{Deserialize, Serialize};
@@ -169,17 +169,16 @@ impl EngineHost {
         if s.count == 0 || samples == 0 {
             return Err("export render: no loop to render".to_string());
         }
-        let fpb = frames_per_bar(s.bpm as f64, s.rate, s.meter);
-        if fpb <= 0 || s.master % fpb != 0 {
+        let Some(bars) = session_bars(s.master, s.bpm, s.rate, s.meter) else {
             return Err(format!("export render: {} frames are not whole bars of {}/{} at {} BPM and {} Hz", s.master, s.meter.num(), s.meter.den(), s.bpm, s.rate));
-        }
+        };
         let tracks = s.tracks[..s.count]
             .iter()
             .flatten()
             .enumerate()
             .map(|(k, t)| load_pair_track(t.index, &s.pcm[k * samples..(k + 1) * samples], samples, t.reversed, true, t.mix))
             .collect();
-        let load = Load { bpm: s.bpm, meter: s.meter, bars: s.master / fpb, master: s.master, tracks, result: None };
+        let load = Load { bpm: s.bpm, meter: s.meter, bars, master: s.master, tracks, result: None };
         let started = Instant::now();
         // A panic is a failed render too: the stems still go out.
         let wet = catch_unwind(AssertUnwindSafe(|| lf_engine::wet_master(s.rate, load, settings)))
@@ -203,8 +202,7 @@ impl EngineHost {
         if !(40..=300).contains(&header.bpm) || header.bars < 1 {
             return Err(format!("session: bpm {} or bars {} out of range", header.bpm, header.bars));
         }
-        // The header comes from outside: a bar count whose length overflows has no length at all.
-        if header.bars.checked_mul(frames_per_bar(header.bpm as f64, rate, header.meter)) != Some(master) {
+        if session_bars(master, header.bpm, rate, header.meter) != Some(header.bars) {
             let (num, den) = (header.meter.num(), header.meter.den());
             return Err(format!("session: {} bars of {num}/{den} at {} BPM are not {master} frames at {rate} Hz", header.bars, header.bpm));
         }

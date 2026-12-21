@@ -198,6 +198,11 @@ impl Hits {
         phrase
     }
 
+    pub fn live_first(&self, oldest: Frame, now: Frame) -> Option<Frame> {
+        let phrase = self.phrase(oldest)?;
+        (now - phrase.last < self.rate * NO_ATTACK_MS / 1000).then_some(phrase.first)
+    }
+
     pub fn audible(&self) -> bool {
         self.peak >= (self.hop * HOPS * 2) as f32 * 0.005_f32.powi(2)
     }

@@ -5,6 +5,7 @@
 // here must stay PURE + Node-importable — no engine/looper/Tone/Tauri/Web Audio.
 import { validateFxStates, type FxState } from '../ui/state/fx-metadata.ts';
 import { framesPerBar } from '../ui/state/quantize.ts';
+import { sessionBars } from './grid.ts';
 import { isPluginFormat } from '../ui/state/plugin-format.ts';
 import { MAX_LOOP_SECONDS } from '../ui/state/looper-types.ts';
 import { MAX_UNITS } from './archive-limits.ts';
@@ -297,8 +298,8 @@ export function validateSession(json: unknown, meters: readonly TimeSignature[])
   if (master > MAX_LOOP_SECONDS * sampleRate) {
     throw new Error(`session.json: a loop of ${master} frames is longer than ${MAX_LOOP_SECONDS} s at ${sampleRate} Hz`);
   }
-  const expectedFrames = bars * framesPerBar(bpm, sampleRate, meter.beats);
-  if (!Number.isSafeInteger(expectedFrames) || expectedFrames !== master) {
+  if (sessionBars(master, bpm, sampleRate, meter.beats) !== bars) {
+    const expectedFrames = bars * framesPerBar(bpm, sampleRate, meter.beats);
     throw new Error(
       `session.json: grid expects ${expectedFrames} frames from bpm/bars/sampleRate in ${meter.num}/${meter.den}, got masterLengthFrames ${master}`,
     );

@@ -355,3 +355,60 @@ fn a_device_jump_during_keep_neither_reuses_the_old_buffer_nor_splices_the_new_i
         if tap <= end { code(tap) } else { 0.0 }
     });
 }
+
+#[test]
+fn free_keep_starts_on_the_press_and_joins_the_recorded_tail_to_the_next_attack() {
+    for align in [0, 1250] {
+        let mut rig = Rig::with(Opts { sr: 8000, block: 127, align, ..Opts::default() });
+        rig.queue(Command::SetBpm(128.0));
+        let pick = rig.frame + 4000;
+        let press = pick + 17437;
+        let tap = move |f| if f < pick { 0. } else { 0.25 + code(f) };
+        rig.set_input(tap);
+        rig.advance_to(pick + 7000);
+        rig.press(Command::PlayStop(0));
+        assert!(rig.events.iter().any(|e| matches!(e, Event::Refused { reason: Refusal::NothingHeard, .. })));
+        rig.advance_to(press);
+        let [now, _, first, end, bars] = rig.engine.looper().overview().keep_window().unwrap();
+        assert_eq!(bars, 0);
+        assert!((0..=100).contains(&(pick - first)), "tap opened at {first} for {pick}");
+        assert!((now - end - 96).abs() <= 2);
+        let len = (press - first - 96 + 2) / 4 * 4;
+        rig.keep_output();
+        rig.press(Command::PlayStop(0));
+        assert_eq!((rig.anchor(), rig.master(), rig.bpm()), (press, len, 110));
+        assert_ne!(len, rig.fpb(), "the displayed tempo would move the seam");
+        rig.advance_to(press + len + 300);
+        let pcm = rig.pcm(0);
+        let seam = 2 * ramp(rig.sr);
+        assert!((pcm[0] - pcm[pcm.len() - 1]).abs() < 1e-6);
+        heard(&rig, |f| {
+            let d = (f - press) % len;
+            let x = tap(first + d);
+            if f >= press + len && d < seam {
+                let tail = tap(first + len + d);
+                tail + d as f32 / seam as f32 * (x - tail)
+            } else {
+                (join(f - press, seam / 2) * x as f64) as f32
+            }
+        });
+        rig.press(Command::Undo(0));
+        assert_eq!((rig.master(), rig.state(0), rig.bpm(), rig.locked()), (0, LaneState::Empty, 128, false));
+    }
+}
+
+#[test]
+fn free_keep_expires_when_playing_stops_or_the_opening_no_longer_fits() {
+    for seconds in [2., 10.] {
+        let mut rig = Rig::with(Opts { sr: 8000, loop_seconds: seconds, ..Opts::default() });
+        rig.advance(2000);
+        rig.set_level(0.4);
+        rig.advance(12000);
+        assert!(rig.engine.looper().overview().keep_window().unwrap()[3] > 0);
+        rig.advance(if seconds == 2. { 5000 } else { 21000 });
+        assert_eq!(&rig.engine.looper().overview().keep_window().unwrap()[2..], &[0, 0, 0]);
+        rig.press(Command::PlayStop(0));
+        assert_eq!(rig.master(), 0);
+        assert!(rig.events.iter().any(|e| matches!(e, Event::Refused { reason: Refusal::NothingHeard, .. })));
+    }
+}

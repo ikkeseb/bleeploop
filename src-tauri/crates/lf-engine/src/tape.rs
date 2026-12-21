@@ -139,6 +139,13 @@ impl Tape {
         lo >= self.oldest() && !self.active(lo, end)
     }
 
+    pub fn free_start(&self, now: Frame, align: Frame) -> Option<Frame> {
+        // Look back to the last cut even if the opening has rolled off the
+        // tape. A lost opening invalidates the take, never shortens it.
+        let first = self.hits.live_first(self.from, now)?;
+        self.holds(first, now, align).then_some(first)
+    }
+
     pub fn phrase(&self) -> Option<Phrase> {
         // A slow swell without an attack can still follow the moving grid.
         let oldest = self.oldest();

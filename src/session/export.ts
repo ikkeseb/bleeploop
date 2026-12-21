@@ -68,7 +68,7 @@ export async function buildExportBundle(
   if (snap.masterLengthFrames <= 0 || snap.tracks.length === 0) return null; // button should already guard this
   const base = exportBase();
   const sr = snap.sampleRate;
-  const meta = { bpm: snap.bpm, bars: Math.max(1, Math.round(snapshotBars(snap))) };
+  const meta = { bpm: snap.bpm, bars: Math.max(1, snapshotBars(snap)) };
   // Planned here, encoded and zipped in the session worker (`zipInWorker`): the UI never waits on it.
   const { entries: stems, session } = prepareStemArchive(snap, meta, base);
   const entries: ZipInput[] = stems;

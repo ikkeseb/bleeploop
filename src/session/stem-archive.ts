@@ -1,7 +1,7 @@
 // Pure archive assembly shared by downloads and recovery, both encoded in the session worker
 // (`recovery-worker.ts`). No live audio imports; explicit .ts: Node guards import this file.
 import type { ExportSnapshot, TrackState } from '../ui/state/looper-types';
-import { framesPerBar } from '../ui/state/quantize.ts';
+import { sessionBars } from './grid.ts';
 import type { WavEntry } from './zip';
 
 export interface StemSnapshot extends Omit<ExportSnapshot, 'tracks'> {
@@ -13,10 +13,9 @@ export interface StemSnapshot extends Omit<ExportSnapshot, 'tracks'> {
   masterError?: string;
 }
 
-/** The bars `snap`'s loop spans in its meter (not rounded: a recovery refuses a loop of part bars, an
- * export rounds it). */
+/** Exact bars, or zero if the snapshot cannot be restored. */
 export function snapshotBars(snap: Pick<ExportSnapshot, 'bpm' | 'meter' | 'sampleRate' | 'masterLengthFrames'>): number {
-  return snap.masterLengthFrames / framesPerBar(snap.bpm, snap.sampleRate, snap.meter.beats);
+  return sessionBars(snap.masterLengthFrames, snap.bpm, snap.sampleRate, snap.meter.beats);
 }
 
 /** Local timestamp yyyy-MM-dd-HHmm for the archive and its entries. */

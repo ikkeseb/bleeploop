@@ -97,6 +97,45 @@ pub fn frames_per_bar(bpm: f64, sample_rate: u32, meter: Meter) -> Frame {
     (60.0 / bpm * meter.beats_per_bar() as f64 * sample_rate as f64).round() as Frame
 }
 
+/// In a saved loop, frames determine tempo. BPM is its rounded label. In at most
+/// 60 seconds one more bar adds at least two BPM, so that label identifies one
+/// possible bar count. Never stretch a loop to make the label exact.
+pub fn session_bars(master: Frame, bpm: u32, rate: u32, meter: Meter) -> Option<Frame> {
+    if master <= 0 || rate == 0 || !(MIN_BPM..=MAX_BPM).contains(&bpm) {
+        return None;
+    }
+    let scale = 60. * rate as f64 * meter.beats_per_bar() as f64;
+    let bars = (master as f64 * bpm as f64 / scale).round() as Frame;
+    (bars > 0 && master % bars == 0 && (scale / (master / bars) as f64).round() == bpm as f64).then_some(bars)
+}
+
+/// Name the measured duration with the closest tempo ratio. Only the rounding
+/// to whole frames per beat may move the wrap, by at most a millisecond.
+pub(crate) fn free_grid(raw: Frame, capacity: Frame, rate: u32, meter: Meter, set: u32, fixed: Option<Frame>) -> Option<(Frame, Frame, u32)> {
+    if raw < rate as Frame || raw > capacity {
+        return None;
+    }
+    let mut best = None;
+    let mut distance = f64::INFINITY;
+    let beats = meter.beats_per_bar() as Frame;
+    let choices: &[Frame] = if fixed.is_some() { fixed.as_slice() } else { &[1, 2, 4, 8] };
+    for &bars in choices {
+        let count = bars * beats;
+        let beat = ((raw + count / 2) / count).min(capacity / count);
+        let len = count * beat;
+        if (len - raw).abs() * 1000 > rate as Frame {
+            continue;
+        }
+        let tempo = 60. * rate as f64 / beat as f64;
+        let ratio = (tempo / set as f64).max(set as f64 / tempo);
+        if (MIN_BPM as f64..=MAX_BPM as f64).contains(&tempo) && ratio < distance {
+            distance = ratio;
+            best = Some((beats * beat, bars, tempo.round() as u32));
+        }
+    }
+    best
+}
+
 /// Largest number of whole bars that fit `buffer` frames, never below 1.
 pub fn max_whole_bars(buffer: Frame, fpb: Frame) -> Frame {
     (buffer / fpb).max(1)
@@ -355,6 +394,28 @@ mod tests {
         assert_eq!(frames_per_bar(60.0, 48000, meter(6, 8)), 96000);
         assert_eq!(frames_per_bar(50.0, 48000, meter(12, 8)), 230400);
         assert_eq!(frames_per_bar(100.0, 48000, meter(5, 4)), 144000);
+    }
+
+    #[test]
+    fn free_bars_follow_tempo_ratio_and_the_saved_label_recovers_the_same_count() {
+        let rate = 48000;
+        let cap = rate as Frame * 60;
+        // At 2.9 s, 83 BPM is closer by subtraction, 166 by ratio.
+        assert_eq!(free_grid(139200, cap, rate, M44, 120, None), Some((69600, 2, 166)));
+        assert_eq!(free_grid(139200, cap, rate, M44, 120, Some(1)), Some((139200, 1, 83)));
+        assert_eq!(free_grid(139200, cap, rate, M44, 120, Some(4)), None);
+        for meter in Meter::OFFERED {
+            let beats = meter.beats_per_bar() as Frame;
+            for n in [1, 2, 4, 8] {
+                let raw = n * beats * 24051 + 1;
+                let (bar, bars, bpm) = free_grid(raw, cap, rate, meter, 120, None).unwrap();
+                assert_eq!((bars, bpm, bar % beats), (n, 120, 0));
+                assert!((bars * bar - raw).abs() <= 48);
+                assert_eq!(session_bars(bars * bar, bpm, rate, meter), Some(n));
+                assert_eq!(session_bars(bars * bar, bpm + 1, rate, meter), None);
+            }
+        }
+        assert_eq!(session_bars(192001, 120, rate, M44), None);
     }
 
     #[test]

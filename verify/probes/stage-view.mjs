@@ -1673,7 +1673,7 @@ await probe(async ({ browser, open }) => {
     // Every reason the engine names (`src/platform/engine-wire.ts` REFUSALS) but ConfirmClear, which
     // arms CLEAR on its lane rather than cueing a line (`src/app/boot.ts`), on lane 5, each read whole
     // or cut off by the ellipsis while the buttons are hidden.
-    const reasons = ['Stopping', 'PlayFirst', 'Reversed', 'OtherRecording', 'KeepStopped', 'KeepNoGrid', 'NothingHeard', 'NoUndo', 'NoClear', 'Capturing', 'NoTrim',
+    const reasons = ['Stopping', 'PlayFirst', 'Reversed', 'OtherRecording', 'KeepStopped', 'NothingHeard', 'NoUndo', 'NoClear', 'Capturing', 'NoTrim',
       'NoMute', 'NoReverse', 'NoCopy', 'NoFreeLane', 'Fading', 'NoFade', 'FixedCapturing', 'FixedRetake', 'RetakeCapturing', 'AutoRecCapturing', 'AutoRecLocked', 'TunerCapturing'];
     const read = [];
     for (const reason of reasons) {
