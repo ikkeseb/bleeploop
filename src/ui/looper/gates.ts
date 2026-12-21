@@ -1,6 +1,6 @@
 import { createSignal } from 'solid-js';
 import { clock, looper, sampleRate } from '../state/audio';
-import { framesPerBar } from '../state/quantize';
+import { sessionBars } from '../../session/grid';
 import type { Refusal } from '../../platform';
 
 /**
@@ -76,8 +76,6 @@ export function refusalText(reason: Refusal): string {
       return REFUSAL.otherRecording.reason;
     case 'KeepStopped':
       return 'play the loops first, then keep';
-    case 'KeepNoGrid':
-      return 'turn on the click to keep what you play';
     case 'NothingHeard':
       return 'nothing to keep yet, play something';
     case 'NoUndo':
@@ -157,8 +155,7 @@ export function recDubGate(i: number): Gate {
  * foreign import): what TRIM can keep a part of. */
 export function loopWholeBars(): number {
   const master = looper.masterLengthFrames();
-  const fpb = framesPerBar(clock.bpm(), sampleRate(), clock.meter().beats);
-  return master > 0 && master % fpb === 0 ? master / fpb : 0;
+  return sessionBars(master, clock.bpm(), sampleRate(), clock.meter().beats);
 }
 
 /** May TRIM (the lane's ✂ TRIM, the halve pedal) act on lane `i`? The engine's own check

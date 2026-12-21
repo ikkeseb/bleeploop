@@ -36,6 +36,7 @@ import { firstTakeSpan, openingSpan, type LoadSessionPayload, type PeakView, typ
 import { FX_META, FX_PARAM_DEFS, validateFxStates, type FxParamDef, type FxState } from './fx-metadata';
 import type { ClearToken, SessionSource } from '../../session/session-source';
 import type { StemSnapshot } from '../../session/stem-archive';
+import { barFrames, sessionBars } from '../../session/grid';
 import { AUTO_RECORD_DEFAULT_SENSITIVITY } from './auto-record';
 import { averageInterval, clampBars, framesPerBar, maxWholeBars } from './quantize';
 import { readStoredNumber, writeStoredNumber } from './persist';
@@ -1347,7 +1348,7 @@ function nextTakeMaxBars(): number {
   const master = masterFrames();
   if (master <= 0) return MAX_FIXED_BARS;
   const rate = engineSampleRate();
-  const fpb = framesPerBar(bpm(), rate, meter().beats);
+  const fpb = barFrames(master, bpm(), rate, meter().beats);
   if (master % fpb !== 0) return Math.min(MAX_FIXED_BARS, maxWholeBars(master, fpb));
   const bufferBars = maxWholeBars(Math.ceil(LANE_BUFFER_SECONDS * rate), fpb);
   return laterTakeBars(MAX_FIXED_BARS, master / fpb, Math.min(MAX_FIXED_BARS, bufferBars));
@@ -1358,7 +1359,7 @@ function nextTakeMaxBars(): number {
 function fixedTakeBars(): number {
   const master = masterFrames();
   if (master <= 0) return clampBars(fixedBars(), MAX_FIXED_BARS);
-  const fpb = framesPerBar(bpm(), engineSampleRate(), meter().beats);
+  const fpb = barFrames(master, bpm(), engineSampleRate(), meter().beats);
   const max = nextTakeMaxBars();
   return master % fpb === 0 ? laterTakeBars(fixedBars(), master / fpb, max) : clampBars(fixedBars(), max);
 }
@@ -1368,7 +1369,7 @@ function fixedTakeBars(): number {
 function chainFits(): boolean {
   const master = masterFrames();
   if (master <= 0) return true;
-  const take = fixedTakeBars() * framesPerBar(bpm(), engineSampleRate(), meter().beats);
+  const take = fixedTakeBars() * barFrames(master, bpm(), engineSampleRate(), meter().beats);
   return take % master === 0 || master % take === 0;
 }
 
@@ -1379,7 +1380,7 @@ function chainFits(): boolean {
 function laterTakeFrames(): number {
   const master = plain.master;
   if (master <= 0 || retake()) return master;
-  const fpb = framesPerBar(bpm(), engineSampleRate(), meter().beats);
+  const fpb = barFrames(master, bpm(), engineSampleRate(), meter().beats);
   if (!fixedLength()) return master % fpb === 0 ? 0 : master;
   const max = nextTakeMaxBars();
   const bars = master % fpb === 0 ? laterTakeBars(fixedBars(), master / fpb, max) : clampBars(fixedBars(), max);
@@ -1603,8 +1604,8 @@ async function loadSession(payload: LoadSessionPayload): Promise<void> {
   if (!Array.isArray(tracks) || tracks.length < 1) throw new Error('loadSession: payload has no tracks');
   if (!Number.isInteger(bpm) || bpm < 40 || bpm > 300) throw new Error(`loadSession: bpm must be an integer in 40..300, got ${bpm}`);
   if (!Number.isInteger(bars) || bars < 1) throw new Error(`loadSession: bars must be a positive integer, got ${bars}`);
-  const expected = bars * framesPerBar(bpm, rate, timeSig.beats);
-  if (master !== expected) {
+  if (sessionBars(master, bpm, rate, timeSig.beats) !== bars) {
+    const expected = bars * framesPerBar(bpm, rate, timeSig.beats);
     throw new Error(`loadSession: BPM, ${timeSig.num}/${timeSig.den} bars and masterLengthFrames disagree (expected ${expected}, got ${master})`);
   }
   const seen = new Set<number>();
