@@ -289,6 +289,8 @@ struct DubWrite {
 }
 
 struct KeepPlan {
+    /// Silence before the first played bar of an incomplete round.
+    pad: Frame,
     end: Frame,
     bars: Frame,
     bar: Frame,
@@ -924,11 +926,13 @@ impl Looper {
                 cx.clock.bar_at_or_before(at)
             }
         };
-        let mut end = line(cx.now + beat);
+        let today = line(cx.now + beat);
+        let mut end = today;
         // The tap runs align frames behind the grid. An attack just after
         // the one closes the preceding bar. A lone, unbroken signal already
         // present when history began has no identifiable landing.
-        if last > first || first > self.tape.oldest() {
+        let opening = last > first || first > self.tape.oldest();
+        if opening {
             let hit = last - cx.align;
             let next = |at: Frame| {
                 if self.master > 0 {
@@ -957,18 +961,32 @@ impl Looper {
             }
             end = end.min(limit);
         }
+        // Count forward from the opening pick. A pickup in the last beat
+        // belongs to the next line. Count lines, allowing the free-running
+        // click to round successive bar intervals a frame differently.
+        let start = line(first - cx.align + beat);
+        let played = ((end - start + bar / 2).div_euclid(bar)).max(1);
         let bars = if fixed > 0 {
             fixed
         } else {
-            // Allow the first pick to be a beat late without halving the phrase.
-            let span = (end + cx.align - first + beat) / bar;
-            [8, 4, 2, 1].into_iter().find(|&n| span >= n).unwrap_or(1)
-        };
-        Ok(KeepPlan { end, bars: bars.min(self.capacity / bar), bar })
+            [8, 4, 2, 1].into_iter().find(|&n| played >= n).unwrap_or(1)
+        }
+        .min(self.capacity / bar);
+        if bars == 0 {
+            return Err(Refusal::NothingHeard);
+        }
+        let unit = if fixed > 0 { bars } else { bars.min(4) };
+        let complete = unit * (played / unit);
+        let count = complete.max(bars);
+        // A noisy fifth bar cannot move a completed four-bar phrase.
+        // A partial round keeps its position with silence before the first pick.
+        end = line(start + count * bar + beat / 2).min(today);
+        let pad = if opening && played < bars { (start + bars * bar - end).max(0) } else { 0 };
+        Ok(KeepPlan { pad, end, bars, bar })
     }
 
     fn keep_window(&self, cx: &Cx, plan: &KeepPlan) -> Result<Frame, Refusal> {
-        let KeepPlan { end, bars, bar } = *plan;
+        let KeepPlan { end, bars, bar, pad } = *plan;
         let len = bars * bar;
         let beat = bar / cx.clock.meter().beats_per_bar() as Frame;
         // With more than a loop of latency the very first sample still lies in the future.
@@ -976,7 +994,9 @@ impl Looper {
             return Err(Refusal::NothingHeard);
         }
         let start = end - len + cx.align;
-        self.tape.window(start, end + cx.align, cx.now, cx.align, beat).ok_or(Refusal::NothingHeard)
+        self.tape.window(start + pad, end + cx.align, cx.now, cx.align, beat)
+            .map(|missing| pad + missing)
+            .ok_or(Refusal::NothingHeard)
     }
 
     /// Preview the same cut as a press at this frame. The UI draws its own meter history.
@@ -997,7 +1017,7 @@ impl Looper {
 
     fn keep_at(&mut self, cx: &mut Cx, i: usize, plan: KeepPlan) -> Result<(), Refusal> {
         let missing = self.keep_window(cx, &plan)?;
-        let KeepPlan { end, bars, bar } = plan;
+        let KeepPlan { end, bars, bar, .. } = plan;
         let len = bars * bar;
         let start = end - len + cx.align;
         if self.master == 0 {

@@ -71,11 +71,20 @@ fn a_keep_between_master_boundaries_rotates_into_phase_and_leaves_the_recorder_f
         let len = rig.record_first_take(0, 2, 123);
         let anchor = rig.anchor();
         let bar = len / 2;
-        let line = rig.next_boundary() + bar;
+        let line = rig.next_boundary() + 3 * bar;
         let press = line - early;
         let end = if early == 4000 { line } else { line - bar };
         // Give the frame code a pick in the bar that is still playing.
-        let tap = move |f| if (line - bar / 2..line - bar / 2 + 200).contains(&f) { 0.5 } else { code(f) };
+        let from = end - len + rig.align;
+        let tap = move |f| {
+            if f < from {
+                0.
+            } else if (f - from) % bar < 200 || (line - bar / 2..line - bar / 2 + 200).contains(&f) {
+                0.5
+            } else {
+                code(f)
+            }
+        };
         rig.set_input(tap);
         rig.advance_to(press);
         rig.keep_output();
@@ -152,14 +161,14 @@ fn undo_during_a_keep_waits_for_the_copy_and_a_new_recording_survives_undo() {
 }
 
 #[test]
-fn the_landing_holds_the_same_bars_for_a_prompt_press_and_a_twenty_second_reach() {
+fn a_pickup_and_a_noisy_fifth_bar_keep_the_same_four_bars_after_a_twenty_second_reach() {
     for master in [false, true] {
         let mut prompt = None;
         for wait in [640, 20 * 8000] {
             let mut rig = Rig::with(Opts { sr: 8000, block: 127, align: 271, ..Opts::default() });
             let bar = rig.fpb();
             let first = if master {
-                assert_eq!(rig.record_first_take(0, 2, 123), 2 * bar);
+                assert_eq!(rig.record_first_take(0, 4, 123), 4 * bar);
                 rig.next_boundary() + bar
             } else {
                 rig.queue(Command::SetMetronome(true));
@@ -168,29 +177,37 @@ fn the_landing_holds_the_same_bars_for_a_prompt_press_and_a_twenty_second_reach(
             };
             let lane = usize::from(master);
             let start = first + rig.align;
-            let landing = start + 2 * bar;
-            // New attacks 20 ms behind the beat, the last one left to ring.
+            let landing = start + 4 * bar;
+            // Attacks on every beat, the last one left to ring.
             // The amp floor never drops below the tape's absolute silence gate.
             rig.set_input(move |f| {
                 let noise = if f % 2 == 0 { 0.003 } else { -0.003 };
-                let d = f - start - 160;
+                // Start in the last beat. Counting back from a spurious
+                // attack in the fifth bar would drop the first downbeat.
+                let d = f - start;
+                if (-1600..-1440).contains(&d) {
+                    return 0.2 + noise;
+                }
                 if d < 0 {
                     // The previous phrase ended less than four seconds ago.
                     // Only relative quiet can separate it from this one.
                     let old = (-30000..-28000).contains(&d);
                     return if old { 0.3 + noise } else { noise };
                 }
-                let age = d - (d / (bar / 4)).min(8) * (bar / 4);
+                let age = d - (d / (bar / 4)).min(16) * (bar / 4);
+                if (landing + 6400..landing + 6800).contains(&f) {
+                    return 0.35 + noise;
+                }
                 let ring = 0.45 * (-age as f32 / 2400.).exp() * (age as f32 * 0.13).cos();
                 let touch = if (landing + 24000..landing + 24100).contains(&f) { 0.03 } else { 0. };
                 noise + ring + touch
             });
             rig.advance_to(landing + wait);
             let [_, _, lo, hi, bars] = rig.engine.looper().overview().keep_window().unwrap();
-            assert_eq!((lo, hi, bars), (start, landing, 2), "master={master}, wait={wait}");
+            assert_eq!((lo, hi, bars), (start, landing, 4), "master={master}, wait={wait}");
             rig.press(Command::PlayStop(lane as u8));
             rig.idle();
-            assert_eq!(rig.master(), 2 * bar);
+            assert_eq!(rig.master(), 4 * bar);
             let pcm = rig.pcm(lane);
             assert!(pcm.iter().any(|&x| x > 0.3));
             if let Some(ref earlier) = prompt {
@@ -199,6 +216,30 @@ fn the_landing_holds_the_same_bars_for_a_prompt_press_and_a_twenty_second_reach(
             prompt = Some(pcm);
         }
     }
+}
+
+#[test]
+fn a_partial_master_round_is_silent_before_the_phrase_and_keeps_its_phase() {
+    let mut rig = Rig::with(Opts { sr: 8000, block: 127, align: 233, ..Opts::default() });
+    let len = rig.record_first_take(0, 4, 123);
+    let anchor = rig.anchor();
+    let bar = len / 4;
+    let start = rig.next_boundary() + bar;
+    let tap = start + rig.align;
+    // The old phrase is still on tape, in the part that must be padded.
+    rig.set_input(move |f| {
+        if (tap - 2 * bar..tap - bar).contains(&f) { 0.25 }
+        else if (tap..tap + bar).contains(&f) { 0.4 }
+        else { 0. }
+    });
+    rig.advance_to(tap + bar + 200);
+    rig.press(Command::PlayStop(1));
+    rig.idle();
+    let pcm = rig.pcm(1);
+    assert_eq!(rig.anchor(), anchor);
+    assert_eq!(pcm.len() as Frame, len);
+    assert_eq!(pcm[(bar + 800) as usize], 0.4);
+    assert!(pcm[..bar as usize].iter().chain(&pcm[(2 * bar + 100) as usize..]).all(|&x| x == 0.));
 }
 
 #[test]
@@ -232,8 +273,8 @@ fn a_quieter_phrase_after_a_loud_one_is_not_dropped() {
         rig.set_input(move |f| {
             let d = f - first;
             if d < 0 {
-                // A five-second hold, or a chord ending just one second ago.
-                let (on, off) = if long { (-40000, 0) } else { (-12000, -8000) };
+                // A five-second hold, or a chord ending just over 1.5 seconds ago.
+                let (on, off) = if long { (-40000, 0) } else { (-18000, -14000) };
                 return if d < on { 0. } else { 0.55 * ((off - d) as f32 / 4000.).clamp(0., 1.) };
             }
             let age = d - (d / (bar / 2)).min(2 * bars) * (bar / 2);
