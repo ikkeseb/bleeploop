@@ -325,6 +325,11 @@ fn punch_frames(sample_rate: u32) -> Frame {
     ((sample_rate as Frame + 100) / 200).max(1)
 }
 
+/// Measured lead of the opening pick on the record tap.
+fn free_preroll(sample_rate: u32) -> Frame {
+    (12 * sample_rate as Frame + 500) / 1000
+}
+
 /// Buffer positions a job visits, in order: `(lo + (off + s) % span) % modulus` for `s` in `0..span`.
 #[derive(Clone, Copy, Debug)]
 struct Visit {
@@ -925,8 +930,7 @@ impl Looper {
             // tap, including input and plugin latency. There is no outgoing
             // click to align to, so do not add the round-trip offset. Keep
             // the detector's 12 ms lead at both cuts, ahead of the pick.
-            let pre = (12 * self.sample_rate as Frame + 500) / 1000;
-            let raw = cx.now - first - pre;
+            let raw = cx.now - first - free_preroll(self.sample_rate);
             let fixed = self.fixed_length.then_some(self.fixed_bars);
             let (bar, bars, bpm) = free_grid(raw, self.capacity, self.sample_rate, cx.clock.meter(), cx.clock.bpm(), fixed)
                 .ok_or(Refusal::NothingHeard)?;
@@ -1069,9 +1073,13 @@ impl Looper {
 
         // Rotate the window into master phase, visiting the first audible frame first.
         let buf = t.live;
-        let lo = loop_pos(end, self.anchor, len);
+        // On a free KEEP, put the pick one punch after the press. The rest
+        // of the pre-roll wraps to the tail. The blend follows the tape cut,
+        // while the beat and the first read stay on the press.
+        let cut = if plan.free_bpm.is_some() { end - (free_preroll(self.sample_rate) - self.punch) } else { end };
+        let lo = loop_pos(cut, self.anchor, len);
         let held = (cx.now - start).min(len);
-        let off = loop_pos(on, end, len);
+        let off = loop_pos(on, cut, len);
         let src = self.tape.position(start);
         let head = JobKind::Keep { buf, src, missing };
         self.push_job(cx.now, cx.now, i, head, Visit { lo, span: held, off, modulus: len });

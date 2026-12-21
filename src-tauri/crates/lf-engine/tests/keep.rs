@@ -380,16 +380,21 @@ fn free_keep_starts_on_the_press_and_joins_the_recorded_tail_to_the_next_attack(
         assert_ne!(len, rig.fpb(), "the displayed tempo would move the seam");
         rig.advance_to(press + len + 300);
         let pcm = rig.pcm(0);
-        let seam = 2 * ramp(rig.sr);
-        assert!((pcm[0] - pcm[pcm.len() - 1]).abs() < 1e-6);
+        let punch = ramp(rig.sr);
+        let seam = 2 * punch;
+        let advance = 96 - punch;
+        let cut = (len - advance) as usize;
+        assert!((pcm[cut] - pcm[cut - 1]).abs() < 1e-6);
+        assert_eq!(pcm[punch as usize], tap(first + 96));
         heard(&rig, |f| {
-            let d = (f - press) % len;
+            let elapsed = f - press + advance;
+            let d = elapsed % len;
             let x = tap(first + d);
-            if f >= press + len && d < seam {
+            if elapsed >= len && d < seam {
                 let tail = tap(first + len + d);
                 tail + d as f32 / seam as f32 * (x - tail)
             } else {
-                (join(f - press, seam / 2) * x as f64) as f32
+                (join(f - press, punch) * x as f64) as f32
             }
         });
         rig.press(Command::Undo(0));
