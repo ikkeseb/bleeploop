@@ -35,7 +35,7 @@
 use crate::api::{Command, ProcessContext};
 use crate::dsp::fx::{division_beats, FxKind, FxState, DIVISIONS, REVERB_DECAY, REVERB_PRE_DELAY};
 use crate::engine::{Engine, EngineConfig};
-use crate::grid::{frames_per_bar, session_bars, Frame, MAX_BPM, MIN_BPM};
+use crate::grid::{quarter_seconds, session_bars, Frame, MAX_BPM, MIN_BPM};
 use crate::session::{Load, SessionJob};
 
 /// A delay's echoes are warmed until their level falls below this (the Tone render's `TAIL_THRESHOLD`).
@@ -179,9 +179,8 @@ pub fn wet_master_measured(rate: u32, mut load: Load, settings: &[Command], opti
     }
 
     let states: Vec<[FxState; 5]> = lanes.iter().filter(|&&i| i < crate::api::TRACK_COUNT).map(|&i| engine.fx().chain(i).get_state()).collect();
-    let (bpm, meter) = (engine.clock().bpm(), engine.clock().meter());
-    // Match live tempo FX, which follow the rounded BPM even on a free KEEP.
-    let beat_seconds = frames_per_bar(bpm as f64, rate, meter) as f64 / meter.quarters_per_bar() / rate as f64;
+    let tempo = engine.looper().tempo(engine.clock());
+    let beat_seconds = quarter_seconds(tempo, rate, engine.clock().meter());
     let warmup = warmup_passes(&states, beat_seconds, master as f64 / rate as f64)
         .checked_add(options.extra_warmup)
         .ok_or("export render: too many warm-up passes")?;

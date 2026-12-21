@@ -53,7 +53,7 @@ use crate::dsp::ott::{Setting, StereoOtt};
 use crate::dsp::param::QUANTUM;
 use crate::effects;
 use crate::engine::NOISE_SEED;
-use crate::grid::frames_per_bar;
+use crate::grid::quarter_seconds;
 use crate::input_fx::{Echo, Reverb, Ring};
 use crate::instruments::{self, Bank};
 
@@ -186,8 +186,7 @@ impl EchoUnit {
         if !(cx.bpm > 0.0 && cx.bpm.is_finite()) {
             return;
         }
-        let sr = self.sample_rate as f64;
-        let beat_period = frames_per_bar(cx.bpm, self.sample_rate, cx.meter) as f64 / sr / cx.meter.quarters_per_bar();
+        let beat_period = quarter_seconds(cx.bpm, self.sample_rate, cx.meter);
         if self.beat_period == Some(beat_period.to_bits()) {
             return;
         }

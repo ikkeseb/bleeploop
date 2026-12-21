@@ -73,7 +73,7 @@ use crate::dsp::delay::DelayNode;
 use crate::dsp::fdlibm;
 use crate::dsp::fx::{clamp_index, division_beats, Ctl, DIVISIONS, MAX_FEEDBACK, RAMP};
 use crate::dsp::param::{AudioParam, Rate, ToneParam, Units, QUANTUM};
-use crate::grid::{frames_per_bar, Frame, Meter};
+use crate::grid::{quarter_seconds, Frame, Meter};
 
 /// The echo line's longest delay: a quarter note at 40 BPM, the slowest tempo, is 1.5 s (a compound
 /// meter's quarter at a dotted 40 is 1 s).
@@ -659,12 +659,11 @@ impl InputFx {
 
     /// The clock's tempo and meter at `frame`: a new quarter note re-times the echo from the next quantum
     /// boundary. The beat is the bar's quarter note, as the lane delays take it (`LaneFx::follow_grid`).
-    pub fn follow_tempo(&mut self, bpm: u32, meter: Meter, frame: Frame) {
-        if bpm == 0 {
+    pub fn follow_tempo(&mut self, bpm: f64, meter: Meter, frame: Frame) {
+        if bpm <= 0. {
             return;
         }
-        let sr = self.sample_rate as f64;
-        let beat_period = frames_per_bar(bpm as f64, self.sample_rate, meter) as f64 / sr / meter.quarters_per_bar();
+        let beat_period = quarter_seconds(bpm, self.sample_rate, meter);
         if self.beat_period == Some(beat_period.to_bits()) {
             return;
         }

@@ -789,7 +789,7 @@ impl Engine {
         // drains it. A slot with a bypass command waiting for a place keeps the next one for it.
         self.rack.offer(&mut self.feed);
         self.reserve_bypasses();
-        self.rack.begin_block(start, first, UnitClock { skipped: self.skipped, bpm: self.clock.bpm() as f64, meter: self.clock.meter() }, !open, !ending);
+        self.rack.begin_block(start, first, UnitClock { skipped: self.skipped, bpm: self.looper.tempo(&self.clock), meter: self.clock.meter() }, !open, !ending);
         if let Some(until) = self.rack.latch_record(open, ctx.input_frames.min(self.config.max_input_frames), start) {
             // The record tap's timing may have changed (a chain edit, a live flag: the alignment or a
             // slot's delay to it) while no capture held it: what AUTO listening retained came at the old
@@ -887,11 +887,10 @@ impl Engine {
             offer_toggles(cx.feed, f, &mut self.toggles_owed, cx.clock, &self.looper, &self.input_fx, &self.rack);
             offer_tuner(cx.feed, f, &self.tuner, &mut self.tuner_owed);
             self.rack.offer(cx.feed);
-            // Tempo FX and instrument clocks use the displayed BPM. A free KEEP
-            // gives the looper and click an exact master grid independent of it.
-            self.fx.follow_grid(self.looper.fx_grid(), self.clock.bpm(), self.clock.meter(), f);
-            self.input_fx.follow_tempo(self.clock.bpm(), self.clock.meter(), f);
-            self.rack.set_clock(self.clock.bpm() as f64, self.clock.meter());
+            let tempo = self.looper.tempo(&self.clock);
+            self.fx.follow_grid(self.looper.fx_grid(), tempo, self.clock.meter(), f);
+            self.input_fx.follow_tempo(tempo, self.clock.meter(), f);
+            self.rack.set_clock(tempo, self.clock.meter());
 
             let quantum_end = f - (f - self.skipped).rem_euclid(QUANTUM as Frame) + QUANTUM as Frame;
             let mut next = end.min(quantum_end);
@@ -1533,12 +1532,12 @@ fn apply(looper: &mut Looper, cx: &mut Cx, at: &mut Apply, command: Command) -> 
         }
         Command::SetBpm(bpm) => {
             cx.clock.set_bpm(bpm, now);
-            at.rack.set_clock(cx.clock.bpm() as f64, cx.clock.meter());
+            at.rack.set_clock(looper.tempo(cx.clock), cx.clock.meter());
             Applied::Done
         }
         Command::SetMeter(meter) => {
             cx.clock.set_meter(meter);
-            at.rack.set_clock(cx.clock.bpm() as f64, cx.clock.meter());
+            at.rack.set_clock(looper.tempo(cx.clock), cx.clock.meter());
             Applied::Done
         }
         Command::SetMetronome(on) => {

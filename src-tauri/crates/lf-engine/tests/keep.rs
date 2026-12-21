@@ -219,6 +219,19 @@ fn a_pickup_and_a_noisy_fifth_bar_keep_the_same_four_bars_after_a_twenty_second_
 }
 
 #[test]
+fn the_opening_still_counts_after_its_samples_have_left_the_tape() {
+    let mut rig = Rig::with(Opts { sr: 8000, loop_seconds: 60., ..Opts::default() });
+    rig.queue(Command::SetMetronome(true));
+    let bar = rig.fpb();
+    let first = rig.frame + bar;
+    rig.set_input(move |f| if f >= first && (f - first) % (bar / 4) < 200 { 0.4 } else { 0. });
+    rig.advance_to(first + 46 * bar + 600);
+    let [_, oldest, lo, hi, bars] = rig.engine.looper().overview().keep_window().unwrap();
+    assert!(oldest > first);
+    assert_eq!((lo, hi, bars), (first + 36 * bar, first + 44 * bar, 8));
+}
+
+#[test]
 fn a_partial_master_round_is_silent_before_the_phrase_and_keeps_its_phase() {
     let mut rig = Rig::with(Opts { sr: 8000, block: 127, align: 233, ..Opts::default() });
     let len = rig.record_first_take(0, 4, 123);
@@ -252,8 +265,13 @@ fn a_first_chord_near_the_one_starts_the_bar_instead_of_closing_it() {
         rig.set_input(move |f| {
             let d = f - one - offset;
             let age = if offset > 0 && d >= 520 { d - 520 } else { d };
-            if age < 0 { 0. } else { 0.4 * (-age as f32 / 700.).exp() * (age as f32 * 0.21).cos() }
+            let hiss = if f % 2 == 0 { 0.003 } else { -0.003 };
+            if age < 0 { hiss } else { hiss + 0.4 * (-age as f32 / 700.).exp() * (age as f32 * 0.21).cos() }
         });
+        rig.advance_to(one + bar / 4);
+        assert_eq!(&rig.engine.looper().overview().keep_window().unwrap()[2..], &[0, 0, 0]);
+        rig.press(Command::PlayStop(0));
+        assert!(rig.events.iter().any(|e| matches!(e, Event::Refused { reason: Refusal::NothingHeard, .. })));
         rig.advance_to(one + (bars + 2) * bar);
         rig.press(Command::PlayStop(0));
         rig.idle();
@@ -372,8 +390,8 @@ fn free_keep_starts_on_the_press_and_joins_the_recorded_tail_to_the_next_attack(
         let [now, _, first, end, bars] = rig.engine.looper().overview().keep_window().unwrap();
         assert_eq!(bars, 0);
         assert!((0..=100).contains(&(pick - first)), "tap opened at {first} for {pick}");
-        assert!((now - end - 96).abs() <= 2);
-        let len = (press - first - 96 + 2) / 4 * 4;
+        assert_eq!(end, now - 96);
+        let len = press - first - 96;
         rig.keep_output();
         rig.press(Command::PlayStop(0));
         assert_eq!((rig.anchor(), rig.master(), rig.bpm()), (press, len, 110));
@@ -400,6 +418,20 @@ fn free_keep_starts_on_the_press_and_joins_the_recorded_tail_to_the_next_attack(
         rig.press(Command::Undo(0));
         assert_eq!((rig.master(), rig.state(0), rig.bpm(), rig.locked()), (0, LaneState::Empty, 128, false));
     }
+}
+
+#[test]
+fn fifty_seconds_of_free_play_fit_even_when_eight_bars_would_be_too_slow() {
+    let mut rig = Rig::with(Opts { sr: 8000, loop_seconds: 60., ..Opts::default() });
+    rig.queue(Command::SetBpm(80.));
+    let pick = rig.frame + 4000;
+    rig.set_input(move |f| if f >= pick && (f - pick) % 8000 < 200 { 0.4 } else { 0. });
+    rig.advance_to(pick + 400000);
+    let first = rig.engine.looper().overview().keep_window().unwrap()[2];
+    rig.press(Command::PlayStop(0));
+    assert!(rig.events.iter().any(|e| matches!(e, Event::Kept { bars: 16, .. })));
+    assert!((rig.master() - (pick + 400000 - first - 96)).abs() <= 8);
+    assert_eq!(rig.bpm(), 77);
 }
 
 #[test]

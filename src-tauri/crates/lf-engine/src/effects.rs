@@ -50,7 +50,7 @@ use crate::dsp::noise;
 use crate::dsp::param::QUANTUM;
 use crate::dsp::reverb_ir;
 use crate::engine::NOISE_SEED;
-use crate::grid::{frames_per_bar, Frame, Meter};
+use crate::grid::{quarter_seconds, Frame, Meter};
 
 /// `value` within `def`'s range, an integer param rounded half up first.
 fn clamped(def: &FxParamDef, value: f64) -> f64 {
@@ -312,11 +312,11 @@ impl LaneFx {
     /// Hand every chain the looper's beat grid if it moved: its origin at `origin` (a device frame), a
     /// beat the quarter note of a bar of `meter` at `bpm` (the delay divisions are note values). No grid
     /// (`None`) leaves the last one.
-    pub fn follow_grid(&mut self, origin: Option<Frame>, bpm: u32, meter: Meter, frame: Frame) {
+    pub fn follow_grid(&mut self, origin: Option<Frame>, bpm: f64, meter: Meter, frame: Frame) {
         let Some(origin) = origin else { return };
         let anchor = origin - self.offset;
         let sr = self.sample_rate as f64;
-        let beat_period = frames_per_bar(bpm as f64, self.sample_rate, meter) as f64 / sr / meter.quarters_per_bar();
+        let beat_period = quarter_seconds(bpm, self.sample_rate, meter);
         if self.timing == Some((anchor, beat_period.to_bits())) {
             return;
         }

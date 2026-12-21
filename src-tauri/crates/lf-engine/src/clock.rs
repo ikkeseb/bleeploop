@@ -137,16 +137,17 @@ impl Clock {
         Some(grid.beat_frame(first + bars * bar))
     }
 
-    /// Use the actual pulse, including the bar position carried through a tempo change.
+    /// KEEP can reach behind the pulse carried forward by UNDO. Unlike a
+    /// future beat request, its offset from the base can be negative.
     pub(crate) fn bar_at_or_before(&self, frame: Frame) -> Frame {
         let grid = self.pulse.unwrap().grid;
-        let bar = self.meter.pulses_per_bar();
-        let next = grid.first_beat_at_or_after(frame + 1).next_multiple_of(bar);
-        if next >= grid.base_index + bar {
-            grid.beat_frame(next - bar)
-        } else {
-            grid.beat_frame(next) - crate::grid::frames_per_bar(self.bpm as f64, self.sample_rate, self.meter)
-        }
+        let bar = self.meter.pulses_per_bar() as i128;
+        let (num, den) = (grid.num as i128, grid.den as i128);
+        let d = frame as i128 - grid.base_frame as i128;
+        // Last pulse k with round(k * num / den) <= d, then back to the one.
+        let pulse = ((2 * d + 1) * den - 1).div_euclid(2 * num);
+        let one = pulse - (grid.base_index as i128 + pulse).rem_euclid(bar);
+        grid.base_frame + (2 * one * num + den).div_euclid(2 * den) as Frame
     }
 
     /// Start the free-running pulse at `now` if nothing runs yet (the engine's first frame).
@@ -466,6 +467,27 @@ mod tests {
             clock.start_master(1000, 2 * fpb, 2, 1000);
             for (at, bars, want) in [(1000, 1, 1000 + fpb), (1001, 1, 1000 + 2 * fpb), (1000 + fpb / 2, 2, 1000 + 3 * fpb), (1000 + fpb, 0, 1000 + fpb)] {
                 assert_eq!(clock.downbeat_after(at, bars), Some(want), "{m:?} at {at} + {bars} bars");
+            }
+        }
+    }
+
+    #[test]
+    fn the_carried_pulse_can_find_earlier_bars_on_either_side_of_a_rounded_line() {
+        for m in Meter::OFFERED {
+            let mut clock = Clock::new(44100);
+            clock.set_meter(m);
+            clock.set_bpm(137., 0);
+            clock.start_free_run(0);
+            let bar = m.pulses_per_bar();
+            // Move forward an exact number of frames, landing mid-bar.
+            let grid = clock.pulse.unwrap().grid;
+            let carried = 137 * m.pulses_per_beat();
+            clock.pulse.as_mut().unwrap().next = carried;
+            clock.start_free_run(grid.beat_frame(carried));
+            for i in 1..60 {
+                let one = grid.beat_frame(i * bar);
+                assert_eq!(clock.bar_at_or_before(one), one);
+                assert_eq!(clock.bar_at_or_before(one - 1), grid.beat_frame((i - 1) * bar));
             }
         }
     }

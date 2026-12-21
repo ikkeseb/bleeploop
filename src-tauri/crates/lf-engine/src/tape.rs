@@ -147,13 +147,15 @@ impl Tape {
     }
 
     pub fn phrase(&self) -> Option<Phrase> {
+        // The opening sets the bar phase even after its audio rolls off.
+        // If the hit ring also wraps, only its oldest remaining hit can lead.
         // A slow swell without an attack can still follow the moving grid.
-        let oldest = self.oldest();
-        self.hits.phrase(oldest).or_else(|| self.hits.audible().then_some(Phrase { first: oldest, last: oldest, ringing_from: None }))
+        self.hits.phrase(self.from).or_else(|| self.hits.audible().then_some(Phrase { first: self.from, last: self.from, ringing_from: None }))
     }
 
     pub fn window(&self, start: Frame, end: Frame, now: Frame, align: Frame, beat: Frame) -> Option<Frame> {
-        let lo = start.max(self.oldest());
+        // Pad a fresh cut, never an overwritten part of a played phrase.
+        let lo = start.max(self.from);
         let hi = end.min(now);
         (self.holds(lo, now, align) && hi - lo >= beat && self.active(lo, hi)).then_some(lo - start)
     }

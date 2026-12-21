@@ -241,16 +241,17 @@ fn the_stutter_gates_on_the_loops_grid_and_follows_a_restart() {
     rig.advance(4800); // past the bypass crossfade
     let period = rig.fpb() / 8;
     let check = |rig: &mut Rig| {
+        let period = rig.master() as f64 / 8.;
         rig.keep_output();
         rig.advance(rig.seconds(1.0));
         let (start, anchor) = (rig.output.as_ref().unwrap().0, rig.anchor());
         for (k, &x) in rig.bus.iter().enumerate() {
-            let pos = (start + k as Frame - anchor).rem_euclid(period);
-            let edge = pos.min(period - pos).min((pos - period / 2).abs());
+            let pos = ((start + k as Frame - anchor) as f64).rem_euclid(period);
+            let edge = pos.min(period - pos).min((pos - period / 2.).abs());
             // Each edge settles over a few dozen frames (the gate's control buffer is interpolated), and
             // a closed gate leaks ~0.2 % of the dry signal (Tone's equal-power crossfade at full wet).
-            if edge > 64 {
-                let open = pos < period / 2;
+            if edge > 64. {
+                let open = pos < period / 2.;
                 assert!(if open { x > 0.4 } else { x.abs() < 0.005 }, "pos {pos}: {x}");
             }
         }
@@ -263,6 +264,22 @@ fn the_stutter_gates_on_the_loops_grid_and_follows_a_restart() {
     assert_ne!((rig.anchor() - before).rem_euclid(period), 0, "the restart moved the grid");
     rig.advance(4800);
     check(&mut rig);
+
+    // A free bar with a fractional beat. A gate following the displayed
+    // tempo would be over half an eighth out after a minute.
+    let mut free = Rig::with(Opts { sr: 8000, ..Opts::default() });
+    free.advance(4000);
+    free.set_level(0.5);
+    free.advance(12000);
+    let first = free.engine.looper().overview().keep_window().unwrap()[2];
+    free.advance_to(first + 96 + 16043);
+    free.press(Command::PlayStop(0));
+    free.set_level(0.);
+    free.set(Command::SetFxParam(0, FxParam::Rate, 1.0));
+    free.set(Command::SetFxBypass(0, FxKind::Stutter, false));
+    free.advance(free.seconds(60.));
+    check(&mut free);
+    assert_eq!((free.master(), free.bpm()), (16043, 120));
 }
 
 /// Notes, a drum kit, every effect on two lanes, the reverb, wheels and a switch, all frame-stamped:

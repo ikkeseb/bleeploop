@@ -44,7 +44,7 @@ use crate::clock::Clock;
 use crate::effects::LaneFx;
 use crate::engine::Feed;
 use crate::grid::{
-    clamp_bars, commit_anchor, frames_per_bar, free_grid, late_in_grace, later_take_bars, loop_pos, max_whole_bars, next_boundary, plan_free_stop,
+    bar_tempo, clamp_bars, commit_anchor, frames_per_bar, free_grid, late_in_grace, later_take_bars, loop_pos, max_whole_bars, next_boundary, plan_free_stop,
     plan_later_stop, plan_retake_stop, session_bars, Frame, Meter, RetakeStop, TakeFill, MAX_BPM, MIN_BPM,
 };
 use crate::overview::{LaneView, Overview};
@@ -625,6 +625,16 @@ impl Looper {
         self.origin
     }
 
+    /// The locked grid comes from the audio. Only the display and session
+    /// label use the rounded BPM once a master exists.
+    pub(crate) fn tempo(&self, clock: &Clock) -> f64 {
+        if self.master > 0 {
+            bar_tempo(self.master_bar, self.sample_rate, clock.meter())
+        } else {
+            clock.bpm() as f64
+        }
+    }
+
     /// The grid the lanes' FX follow (`LaneFx::follow_grid`): its origin, `None` with no loop yet. A first
     /// take heard from its seam (`head`) has its commit's, the seam, from the moment its end is set: a
     /// stutter's gate is on the loop when the first repeat starts.
@@ -949,6 +959,9 @@ impl Looper {
                 cx.clock.bar_at_or_before(at)
             }
         };
+        // Use the same grid on both sides of a re-anchor. A running click
+        // rounds each downbeat individually, so aim inside the target bar.
+        let advance = |at: Frame, bars: Frame| line(at + bars * bar + beat / 2);
         let today = line(cx.now + beat);
         let mut end = today;
         // The tap runs align frames behind the grid. An attack just after
@@ -957,16 +970,8 @@ impl Looper {
         let opening = last > first || first > self.tape.oldest();
         if opening {
             let hit = last - cx.align;
-            let next = |at: Frame| {
-                if self.master > 0 {
-                    line(at) + bar
-                } else {
-                    // Free-running click bar lengths can differ by a frame.
-                    cx.clock.downbeat_after(at + 1, 0).unwrap_or(end)
-                }
-            };
             let downbeat = line(hit);
-            let mut limit = if late_in_grace(hit - downbeat, bar, cx.clock.meter()) { downbeat } else { next(hit) };
+            let mut limit = if late_in_grace(hit - downbeat, bar, cx.clock.meter()) { downbeat } else { advance(downbeat, 1) };
             // Both sides of a strum can register as hits around the one.
             // A landing needs a phrase before it, or this is the opening chord.
             if limit - (first - cx.align) <= beat / 4 {
@@ -974,12 +979,7 @@ impl Looper {
                     first = held;
                 } else {
                     // An opening strum can ring for the entire requested length.
-                    let bars = fixed.max(1);
-                    limit = if self.master > 0 {
-                        limit + self.master
-                    } else {
-                        cx.clock.downbeat_after(limit + 1, (bars - 1) as u64).unwrap_or(end)
-                    };
+                    limit = advance(limit, fixed.max(1));
                 }
             }
             end = end.min(limit);
@@ -988,7 +988,10 @@ impl Looper {
         // belongs to the next line. Count lines, allowing the free-running
         // click to round successive bar intervals a frame differently.
         let start = line(first - cx.align + beat);
-        let played = ((end - start + bar / 2).div_euclid(bar)).max(1);
+        if end <= start {
+            return Err(Refusal::NothingHeard);
+        }
+        let played = (end - start + bar / 2) / bar;
         let bars = if fixed > 0 {
             fixed
         } else {
@@ -1003,7 +1006,7 @@ impl Looper {
         let count = complete.max(bars);
         // A noisy fifth bar cannot move a completed four-bar phrase.
         // A partial round keeps its position with silence before the first pick.
-        end = line(start + count * bar + beat / 2).min(today);
+        end = advance(start, count).min(today);
         let pad = if opening && played < bars { (start + bars * bar - end).max(0) } else { 0 };
         Ok(KeepPlan { tap_end: end + cx.align, free_bpm: None, pad, end, bars, bar })
     }
