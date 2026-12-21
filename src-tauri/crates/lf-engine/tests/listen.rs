@@ -206,12 +206,10 @@ fn stop_play() {
     rig.advance_to(b + secs(2.6));
     let undo = rig.frame;
     rig.press(Command::Undo(1));
-    let switch = b + 2 * m;
-    rig.advance_to(switch + secs(1.4));
+    rig.advance_to(b + 2 * m + secs(1.4));
     clip.mark("STOP", stop);
     clip.mark("PLAY", play);
-    clip.mark("UNDO pressed", undo);
-    clip.mark("UNDO heard", switch);
+    clip.mark("UNDO", undo);
     clip.finish(
         &rig,
         Meta {
@@ -219,7 +217,7 @@ fn stop_play() {
             group: 0,
             order: 1,
             title: "STOP, PLAY and UNDO mid-note",
-            question: "Lane 2 is stopped, played again, then its last overdub undone (heard from the loop's 1, where a note still rings). At STOP, PLAY and the undo, any click?",
+            question: "Lane 2 is stopped, played again, then its last overdub undone mid-note. At STOP, PLAY and the undo, any click?",
             cannot_tell: "A synthetic pluck over a second loop; nothing about how quickly the pedal answers.",
             status: "Next jam 1: \"The amp-sim live, and takes on the click.\" (its 5 ms edges: UNDO, STOP and PLAY a lane mid-note)",
             stereo: false,
@@ -255,8 +253,7 @@ fn trim_swap() {
     rig.idle();
     assert_eq!(rig.pcm(0), before, "UNDO gives the eight bars back");
     clip.mark("bar 1 again, where bar 5 was", t + 4 * fpb);
-    clip.mark("UNDO pressed", undo);
-    clip.mark("UNDO heard", t + 8 * fpb);
+    clip.mark("UNDO", undo);
     clip.mark("bar 5 is back", t + 12 * fpb);
     clip.finish(
         &rig,

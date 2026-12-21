@@ -171,12 +171,13 @@ fn undo_a_the_snapshot_the_session_and_the_toggle() {
         assert_eq!(&rig.pcm(0), want, "{label} sets the loop");
         assert!(rig.lane(0).length == master && rig.master() == master && rig.lane(0).can_undo);
         rig.advance_to(boundary + 480);
-        plays(&rig, from, boundary, |p| before[p]);
-        // On the boundary (loop position 0) the loop heard crossfades into the one the toggle set over 5 ms
-        // (D23): loop position `p` is `p` frames into it.
         let n = ramp(rig.sr);
-        plays(&rig, boundary, boundary + n, |p| sample(1.0, join(p as Frame, n), want[p], self::out(p as Frame, n) * before[p] as f64));
-        plays(&rig, boundary + n, rig.frame, |p| want[p]);
+        let start = (from - rig.anchor()).rem_euclid(master);
+        plays(&rig, from, from + n, |p| {
+            let d = (p as Frame - start).rem_euclid(master);
+            sample(1.0, join(d, n), want[p], self::out(d, n) * before[p] as f64)
+        });
+        plays(&rig, from + n, rig.frame, |p| want[p]);
     }
 }
 

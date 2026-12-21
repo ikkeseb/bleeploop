@@ -4,7 +4,7 @@
 //! one-level undo target, so UNDO toggles it as it does an overdub. A PLAYING lane hears the trimmed loop
 //! from the next loop boundary; a block job builds it, in heard order, so it is ready there even for a
 //! press a frame before the boundary. A TRIM pressed while the loop playing until that boundary is the
-//! spare it would write (an UNDO or a TRIM pressed in the same loop) waits for the boundary, and is heard
+//! spare it would write (a queued UNDO or a TRIM in the same loop) waits for the boundary, and is heard
 //! from there. No web guard precedes this: the Web Audio looper never trimmed.
 
 mod common;
@@ -299,7 +299,7 @@ fn e_a_stopped_lane_trims_at_once_and_plays_it_once_the_job_is_done() {
 }
 
 #[test]
-fn f_a_trim_during_an_undo_swap_waits_for_it_and_is_heard_from_the_boundary() {
+fn f_a_trim_after_undo_can_reuse_the_buffer_and_is_heard_from_the_boundary() {
     let mut rig = rig();
     let master = loop_of(&mut rig, 4);
     let pre = rig.pcm(0);
@@ -312,16 +312,20 @@ fn f_a_trim_during_an_undo_swap_waits_for_it_and_is_heard_from_the_boundary() {
     rig.idle();
     let dubbed = rig.pcm(0);
     rig.advance_to(rig.next_boundary() + master / 5);
-    rig.press(Command::Undo(0)); // the dubbed loop plays on to the boundary
+    rig.press(Command::Undo(0));
     rig.advance(master / 5);
     let boundary = rig.next_boundary();
     rig.keep_output();
     let from = rig.frame;
     assert_eq!(trim(&mut rig, 0, 1), []);
-    assert!(rig.engine.holding(), "the trim waits for the undo's swap: it would write the loop playing now");
+    assert!(!rig.engine.holding(), "the undo already switched buffers");
+    rig.idle();
+    // UNDO and REDO join the pending TRIM. Neither may bring it in early.
+    rig.press(Command::Undo(0));
+    rig.press(Command::Undo(0));
     rig.advance_to(boundary + master / 2);
     let trimmed = first_tiled(&pre, rig.fpb());
-    plays(&rig, from, |f, pos| if f < boundary { dubbed[pos] } else { trimmed[pos] }, "undo, then trim");
+    plays(&rig, from, |f, pos| if f < boundary { pre[pos] } else { trimmed[pos] }, "undo, then trim");
     assert_eq!(rig.engine.looper().undo_pcm(0).map(mono), Some(pre.clone()), "the loop the undo gave back is the undo target");
     assert_ne!(dubbed, pre);
 }

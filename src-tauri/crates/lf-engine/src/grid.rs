@@ -188,33 +188,31 @@ pub fn commit_anchor(downbeat: Option<Frame>, master: Frame, at: Frame) -> Frame
     }
 }
 
-/// A stop's grace, in quarters of a counted beat to the bar: a press within `fpb / grace_parts` before a
-/// bar line keeps that bar. A quarter of the beat BPM counts, in every meter, so the grace never falls
-/// under the IPC-plus-block jitter a UI gesture lands with.
-fn grace_parts(meter: Meter) -> Frame {
+/// Quarters of a counted beat per bar, used only for REC after a boundary (D31).
+fn late_grace_parts(meter: Meter) -> Frame {
     4 * meter.beats_per_bar() as Frame
 }
 
 /// A later take's REC pressed `late` frames past a loop boundary is inside the grace, so it snaps back to
-/// that boundary (D31): the stop's grace, the same exact comparison as [`plan_retake_stop`].
+/// that boundary (D31) up to a quarter of a counted beat late.
 pub fn late_in_grace(late: Frame, fpb: Frame, meter: Meter) -> bool {
-    late >= 0 && grace_parts(meter) * late <= fpb
+    late >= 0 && late_grace_parts(meter) * late <= fpb
 }
 
 /// The longest such grace at `sample_rate`, over every offered meter at [`MIN_BPM`] (about 15·sr/40
 /// frames): the lookback a snap reads must hold this much.
 pub fn late_grace_max(sample_rate: u32) -> Frame {
-    Meter::OFFERED.iter().map(|&m| frames_per_bar(MIN_BPM as f64, sample_rate, m) / grace_parts(m)).max().unwrap_or(0)
+    Meter::OFFERED.iter().map(|&m| frames_per_bar(MIN_BPM as f64, sample_rate, m) / late_grace_parts(m)).max().unwrap_or(0)
 }
 
-/// Whole bars chosen by a stop pressed `elapsed` frames after the take's musical start, with a quarter
-/// beat of grace for a slightly early press (grid-math `planFreeStop` / `planLaterStop`).
+/// Whole bars chosen by a stop pressed `elapsed` frames after the take's musical start. A press
+/// in the last counted beat keeps the bar, including the beat's first frame.
 pub fn bars_at(elapsed: Frame, fpb: Frame, meter: Meter) -> Frame {
     if fpb <= 0 {
         return 0;
     }
     // floor((elapsed + fpb/parts) / fpb), exactly.
-    let parts = grace_parts(meter);
+    let parts = meter.beats_per_bar() as Frame;
     (parts * elapsed + fpb).div_euclid(parts * fpb)
 }
 
@@ -240,7 +238,7 @@ pub fn later_take_bars(requested: Frame, master_bars: Frame, max_bars: Frame) ->
 
 /// The later-take stop, in frames from the take's musical start (its window start minus the
 /// alignment). Inside the first loop pass: the completed bars, as [`later_take_bars`] counts them (at
-/// least one: a press inside the first bar records on to its bar line; the quarter-beat grace
+/// least one: a press inside the first bar records on to its bar line; the one-beat grace
 /// included). Past it: the NEAREST whole number of loops (ties go up), at most the whole loops within
 /// `max_bars`, so a player who meant one loop and pressed late keeps one, and one who meant two and
 /// pressed early does not lose the second. The take records on to that boundary when it lies after the
@@ -259,7 +257,7 @@ pub fn plan_later_stop(press: Frame, window_start: Frame, align: Frame, fpb: Fra
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetakeStop {
-    /// Inside the quarter-beat grace before the pass edge: let the pass in flight finish and keep it.
+    /// Inside the one-beat grace before the pass edge: let the pass in flight finish and keep it.
     FinishPass,
     /// Keep the last complete pass; the one in flight is dropped.
     KeepLast,
@@ -270,7 +268,7 @@ pub enum RetakeStop {
 /// The stop gesture on a rolling RETAKE (grid-math `planRetakeStop`). The grace equals the one
 /// [`bars_at`] gives a free stop.
 pub fn plan_retake_stop(press: Frame, pass_end: Frame, fpb: Frame, has_kept_pass: bool, meter: Meter) -> RetakeStop {
-    if grace_parts(meter) * (pass_end - press) <= fpb {
+    if meter.beats_per_bar() as Frame * (pass_end - press) <= fpb {
         RetakeStop::FinishPass
     } else if has_kept_pass {
         RetakeStop::KeepLast
@@ -496,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn stop_plans_use_a_quarter_beat_grace() {
+    fn stop_plans_keep_the_bar_on_its_last_beat() {
         let fpb = frames_per_bar(120.0, 48000, M44);
         let plan = |bars: f64| plan_later_stop((bars * fpb as f64) as Frame + 480_000, 480_000, 0, fpb, 8, 30, M44) / fpb;
         assert_eq!(plan(0.4), 1);
@@ -519,17 +517,17 @@ mod tests {
         assert_eq!(plan_later_stop(480_000 + 12 * fpb - 1, 480_000 + 960, 960, fpb, 8, 30, M44), 8 * fpb);
         assert_eq!(plan_later_stop(480_000 + 12 * fpb, 480_000 + 960, 960, fpb, 8, 30, M44), 16 * fpb);
         // The alignment shifts the window, not the musical time: a press just outside the grace stays out.
-        let outside = 2 * fpb - fpb / 16 - 240;
+        let outside = 2 * fpb - fpb / 4 - 240;
         assert_eq!(plan_later_stop(480_000 + outside, 480_000, 0, fpb, 8, 30, M44), fpb);
         assert_eq!(plan_later_stop(480_000 + outside, 480_000 + 960, 960, fpb, 8, 30, M44), fpb);
         // Musical time starts `align` before the window: a press on the grace edge keeps the bar.
-        let edge = 480_000 + 2 * fpb - fpb / 16;
+        let edge = 480_000 + 2 * fpb - fpb / 4;
         assert_eq!(plan_later_stop(edge, 480_000 + 960, 960, fpb, 8, 30, M44), 2 * fpb);
         assert_eq!(plan_later_stop(edge - 1, 480_000 + 960, 960, fpb, 8, 30, M44), fpb);
         // Free stop: no completed bar yet is None; the grace edge is inclusive.
         assert_eq!(plan_free_stop(fpb / 2, fpb, 60 * 48000, M44), None);
-        assert_eq!(plan_free_stop(fpb - fpb / 16, fpb, 60 * 48000, M44), Some(fpb));
-        assert_eq!(plan_free_stop(fpb - fpb / 16 - 1, fpb, 60 * 48000, M44), None);
+        assert_eq!(plan_free_stop(fpb - fpb / 4, fpb, 60 * 48000, M44), Some(fpb));
+        assert_eq!(plan_free_stop(fpb - fpb / 4 - 1, fpb, 60 * 48000, M44), None);
     }
 
     #[test]
@@ -563,8 +561,8 @@ mod tests {
             for sr in [44100, 48000] {
                 for bpm in [60.0, 97.0, 120.0, 174.0] {
                     let fpb = frames_per_bar(bpm, sr, meter);
-                    // A quarter of a counted beat: 1/16 of a 4/4 bar, 1/8 of a 6/8 bar (two dotted beats).
-                    let grace = fpb / (4 * meter.beats_per_bar() as Frame);
+                    // One counted beat: 1/4 of a 4/4 bar, 1/2 of a 6/8 bar (two dotted beats).
+                    let grace = fpb / meter.beats_per_bar() as Frame;
                     let end = 1_000_000;
                     assert_eq!(plan_retake_stop(end - fpb * 2, end, fpb, true, meter), RetakeStop::KeepLast);
                     assert_eq!(plan_retake_stop(end - fpb * 2, end, fpb, false, meter), RetakeStop::StopNow);
@@ -577,7 +575,7 @@ mod tests {
                             let free = plan_free_stop(len - early, fpb, 60 * sr as Frame, meter).is_some_and(|t| t >= len);
                             let retake = plan_retake_stop(len - early, len, fpb, true, meter) == RetakeStop::FinishPass;
                             assert_eq!(free, retake, "{meter:?} bars={bars} early={early}");
-                            assert_eq!(free, early <= grace, "{meter:?} bars={bars} early={early}: the grace is a quarter beat");
+                            assert_eq!(free, early <= grace, "{meter:?} bars={bars} early={early}: the grace is one beat");
                             let later = plan_later_stop(len - early, 0, 0, fpb, 8, 32, meter);
                             if bars > 1 {
                                 assert_eq!(later >= len, early <= grace, "{meter:?}: a later take's stop has the same grace");

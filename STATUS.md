@@ -78,7 +78,7 @@ answered and refill this list from § Not heard yet: at most five, and the docs 
 Built, and proven by machine where a probe reaches, but never played. A line leaves when a jam answers
 it, or when it ages out (`AGENTS.md` § Standing rules).
 
-Everything built before 2026-11-23 that no jam answered and no line below names is machine-verified,
+Everything built before 2026-12-07 that no jam answered and no line below names is machine-verified,
 never heard; git history holds the older lines.
 
 ### On the listening sheet
@@ -94,10 +94,6 @@ Nothing is listed for it now.
 The owner at the 27" display with the installed release, or an agent's screenshots: what an eye
 settles.
 
-- The stage view in the main screen's panel language (lane keys with LED bars, the tempo in a glass
-  window like the command bar's, SCOPE's and STRATA's bays in one glass pane on the same card, STRATA's
-  one bar ruler along its top, the selected bay a tone step with no lit edge): does it read as the same
-  instrument as the main screen from where you stand?
 - DUB FEEDBACK in a lane's FX drawer: its title and read-out over a fader the module's full width (301 px
   at 1366, 442 px at 2560; it was 83 to 177 px), the KEEP label gone: can you set it by feel, and does it
   still say what the number keeps? (machine: `fade-dub`, `contact-sheet`)
@@ -113,13 +109,15 @@ settles.
 Guitar in, ASIO or JACK, a pedal where named: feel, latency, devices, drivers, plugins, MIDI hardware, and
 anything else that needs the interface or a real plugin.
 
+- Undo a dub mid-loop. Does the old layer come back at once without a click? (2026-12-21)
+- Stop a free take or RETAKE anywhere in the last beat. Does it keep the whole bar? (2026-12-21)
 - Record level (2026-12-20): turn down the guitar slot. Does its raw meter stay up while the top meter
   follows the take, and does AUTO REC start where the cyan tick suggests? (machine: `tests/auto_record.rs`, `engine-seam`)
 - The take chain (2026-12-20): FIXED 4, CHAIN on lanes 1 to 3, one REC, then chords, riff and solo without
   touching the keys: does each lane start on the boundary where the last one turns into a loop, does NEXT say
   where you are from where you stand, and does one press on the recording lane stop where you expect?
   With HOLD, take lane 3 out of the chain and add it back while lane 2 records. Does REC/DUB stay on 2?
-  Let go halfway through bar 3 on lane 2. Does that cut the FIXED take short like an early REC/DUB
+  Let go early in bar 3 on lane 2. Does that cut the FIXED take short like an early REC/DUB
   press? Listen for lane 2's first two bars twice. Lane 3 should stay empty.
   (machine: `tests/take_chain.rs`, `engine-seam`; no rig probe runs a chain)
 - A new take's first time round (2026-12-12): it began a few milliseconds (the device round trip) after the

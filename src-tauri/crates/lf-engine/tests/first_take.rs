@@ -82,20 +82,22 @@ fn free_b_a_mid_bar_stop_floors_and_commits_at_once() {
 }
 
 #[test]
-fn free_c_a_press_a_quarter_beat_early_keeps_the_bar() {
+fn free_c_a_press_on_the_last_beat_keeps_the_whole_bar() {
     for (bpm, sr) in [(120u32, 44100), (200, 48000)] {
         let (mut rig, downbeat, start) = start_take(bpm, sr, 0);
         let fpb = rig.fpb();
-        rig.advance_to(downbeat + 4 * fpb - (0.6 * fpb as f64 / 16.0) as Frame);
+        let beat = fpb / 4;
+        rig.advance_to(downbeat + 4 * fpb - beat);
         rig.press(Command::RecDub(0));
         assert!(!committed(&rig) && rig.end_frame() == start + 4 * fpb);
         until_committed(&mut rig, sr as Frame);
         assert_eq!(rig.master(), 4 * fpb);
+        assert_eq!(rig.pcm(0).last(), Some(&code(start + 4 * fpb - 1)));
         let (mut rig, downbeat, _) = start_take(bpm, sr, 0);
-        rig.advance_to(downbeat + 4 * fpb - fpb / 8);
+        rig.advance_to(downbeat + 4 * fpb - beat - 1);
         rig.press(Command::RecDub(0));
         until_committed(&mut rig, sr as Frame);
-        assert_eq!(rig.master(), 3 * fpb, "half a beat early drops the bar");
+        assert_eq!(rig.master(), 3 * fpb, "one frame before the last beat drops the bar");
     }
 }
 

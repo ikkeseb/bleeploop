@@ -339,13 +339,24 @@ await probe(async ({ open }) => {
     ['a dismissed slot input list', inputPick, ['Escape'], async () => {}],
     ['a pointer pick of a new value in the FX division select', divisionPick, ['ArrowDown', 'Enter'], revealDivision],
   ]) {
+    if (process.platform === 'darwin' && listKeys.length === 1) {
+      console.log('Mac native popup skipped (covered on Linux):', name);
+      continue;
+    }
     await reveal();
     await select.waitFor();
     await page.evaluate(() => document.activeElement?.blur());
     const before = await select.inputValue();
     await select.click();
     await page.waitForTimeout(150);
-    for (const key of listKeys) await page.keyboard.press(key);
+    // On macOS the native popup opens, but Playwright's keys reach the page instead.
+    // Exercise pointer focus and the value change there. Windows/Linux drive the list itself.
+    if (process.platform === 'darwin') {
+      assert.ok(await select.evaluate((el) => el.matches(':open')), 'pointer opened the native list');
+      await select.selectOption({ index: await select.evaluate((el) => el.selectedIndex + 1) });
+    } else {
+      for (const key of listKeys) await page.keyboard.press(key);
+    }
     await page.waitForTimeout(100);
     const picked = await select.inputValue();
     await clearSent();
@@ -380,11 +391,16 @@ await probe(async ({ open }) => {
   for (let i = 0; i < 6 && !(await inputPick.evaluate((el) => document.activeElement === el)); i++) await page.keyboard.press('Tab');
   assert.ok(await inputPick.evaluate((el) => document.activeElement === el), 'Tab from the slot letter did not reach the slot input select');
   await clearSent();
+  if (process.platform === 'darwin') assert.ok(await inputPick.evaluate((el) => !el.matches(':open')), 'focused input starts closed');
   await page.keyboard.press('ArrowDown');
   await page.waitForTimeout(100);
   const kept = await inputPick.evaluate((el) => [document.activeElement === el, el.value]);
   console.log('focus and value after ArrowDown in the Tab-focused slot input select', JSON.stringify(kept), JSON.stringify(await sent()));
-  assert.deepEqual(kept, [true, '1'], 'a keyboard pick in the slot input select lost its focus or did not pick');
+  if (process.platform === 'darwin') {
+    assert.ok(kept[0] && await inputPick.evaluate((el) => el.matches(':open')), 'ArrowDown opened the focused native list');
+  } else {
+    assert.deepEqual(kept, [true, '1'], 'a keyboard pick in the slot input select lost its focus or did not pick');
+  }
   assert.ok(!(await sent()).some((c) => c.Action === 'NextTrack'), 'ArrowDown in a keyboard-focused select went to the transport');
   // A select a click on its <label> text focused is a pointer's too: the FX drawer wraps the division
   // select in a label, and that click focuses the select without a pointerdown on it.

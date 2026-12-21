@@ -3005,7 +3005,7 @@ struct MeterProbeUnit {
 impl MeterProbeUnit {
     fn new(kind: UnitKind, gain: [f32; 2], max_calls: usize) -> (Box<Self>, Arc<AtomicUsize>, Arc<std::sync::Mutex<Vec<(Frame, usize)>>>) {
         let takes = Arc::new(AtomicUsize::new(0));
-        let calls = Arc::new(std::sync::Mutex::new(Vec::with_capacity(max_calls)));
+        let calls = common::probe_log(max_calls);
         let unit = Box::new(MeterProbeUnit { kind, gain, takes: takes.clone(), calls: calls.clone() });
         (unit, takes, calls)
     }

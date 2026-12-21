@@ -30,6 +30,14 @@ pub fn violation_count() -> u32 {
     0
 }
 
+/// The fake units log calls during render. Take the lock once at setup, since
+/// its first use can allocate on macOS. The real-time allocation check stays on.
+pub fn probe_log<T>(capacity: usize) -> std::sync::Arc<std::sync::Mutex<Vec<T>>> {
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::with_capacity(capacity)));
+    drop(log.lock().unwrap());
+    log
+}
+
 /// A loop's left side, once it proved both sides equal: what a mono input records (the regression bar,
 /// `docs/unit-contract.md` §7).
 pub fn mono(pcm: impl AsRef<[Pair]>) -> Vec<f32> {

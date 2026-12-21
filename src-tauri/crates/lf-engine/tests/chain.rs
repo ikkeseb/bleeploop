@@ -48,7 +48,7 @@ struct Probe {
 
 impl Probe {
     fn new() -> Probe {
-        Probe { log: Arc::new(Mutex::new(Vec::with_capacity(LOG))), drops: Arc::new(AtomicUsize::new(0)) }
+        Probe { log: common::probe_log(LOG), drops: Arc::new(AtomicUsize::new(0)) }
     }
 
     fn seen(&self) -> Vec<Seen> {

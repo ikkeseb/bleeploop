@@ -1,5 +1,5 @@
 //! Ports the removed verify/guards/retake.mjs: RETAKE. A take of known length keeps rolling pass after pass; the stop
-//! gesture keeps the last complete pass, finishes the pass in flight inside the quarter-beat grace, or
+//! gesture keeps the last complete pass, finishes the pass in flight inside the last beat, or
 //! is an ordinary stop with nothing kept. The pure stop rule (section A) is tested with the grid
 //! (`src/grid.rs`).
 //!
@@ -92,7 +92,7 @@ fn c_a_mid_pass_stop_commits_the_last_complete_pass_on_the_count_grid() {
 fn d_a_stop_inside_the_grace_finishes_the_pass_in_flight() {
     for align in [0, 1920] {
         let mut r = rolling_first_take(48000, 120, 1.0, align);
-        let grace = r.rig.fpb() / 16;
+        let grace = r.rig.fpb() / 4;
         // Just inside the grace in CAPTURED frames; an uncompensated press would sit outside it.
         r.rig.advance_to(r.pass_start(3) - grace + 256 - align);
         let captured = r.rig.frame + align;

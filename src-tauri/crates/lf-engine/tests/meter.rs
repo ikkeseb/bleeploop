@@ -1,6 +1,6 @@
 //! Time signatures (the meter, `lf_engine::grid::Meter`): every offered meter on the real looper. A
 //! count-in is one bar of the meter's pulses, counted down in its beats, and the take starts on the
-//! downbeat after it; a free stop commits whole bars of it with a quarter of a counted beat of grace;
+//! downbeat after it; a free stop commits whole bars of it with one counted beat of grace;
 //! FIXED N records N of its bars; the click's accents land on the master's bar lines across a multiply;
 //! TRIM and HALVE keep whole bars; FADE ends on a bar line; AUTO's grid runs in it; a snapshot carries it
 //! and a load brings it back, refusing one whose frames disagree with it; the meter locks with the
@@ -51,9 +51,9 @@ fn first_take(rig: &mut Rig, bars: Frame, after: Frame) -> Frame {
     downbeat
 }
 
-/// A quarter of a counted beat: the stop's grace.
+/// One counted beat: the stop's grace.
 fn grace(rig: &Rig) -> Frame {
-    rig.fpb() / (4 * rig.meter().beats_per_bar() as Frame)
+    rig.fpb() / rig.meter().beats_per_bar() as Frame
 }
 
 /// The meter `rig` does not count in as many beats (a load in it disagrees with the frames).
@@ -89,7 +89,7 @@ fn a_count_in_is_one_bar_counted_in_beats_and_the_take_starts_on_its_downbeat() 
 }
 
 #[test]
-fn a_free_stop_commits_whole_bars_with_a_quarter_beat_of_grace() {
+fn a_free_stop_commits_whole_bars_with_one_beat_of_grace() {
     for meter in Meter::OFFERED {
         for (early, bars) in [(0, 2), (1, 2), (-1, 2), (2, 1)] {
             let mut rig = rig_in(meter);

@@ -94,7 +94,7 @@ fn reported(rig: &Rig, lane: u8, state: LaneState, from: Frame) -> Option<Frame>
 }
 
 #[test]
-fn an_undo_crossfades_on_its_boundary_in_heard_order() {
+fn an_undo_crossfades_on_the_press_in_heard_order() {
     let (mut rig, master) = code_loop(128, 1);
     let n = ramp(rig.sr);
     assert_eq!(n, 240);
@@ -104,24 +104,21 @@ fn an_undo_crossfades_on_its_boundary_in_heard_order() {
     let xf = |rig: &Rig, b: Frame, was: &[f32], want: &[f32], tag: &str| {
         heard(rig, b, b + n, |f| sample(1.0, join(f - b, n), want[p(f)], out(f - b, n) * was[p(f)] as f64), tag);
     };
-    rig.advance_to(rig.next_boundary() + master / 3);
+    // Both presses land inside the layer, where an extra frame of waiting would show.
+    rig.advance_to(rig.next_boundary() + master / 8);
     rig.keep_output();
-    // UNDO mid-loop, REDO pressed inside its crossfade, UNDO pressed on a boundary (it switches at the
-    // press). Each crossfades from the loop heard to the one it gives back, from its switch.
-    let u0 = rig.frame;
-    let b0 = rig.next_boundary();
+    let b0 = rig.frame;
+    let b1 = b0 + 2 * n;
+    let b2 = rig.next_boundary();
     rig.press(Command::Undo(0));
     assert_eq!(rig.pcm(0), pre, "UNDO: the logical loop at once");
-    rig.advance_to(b0 + n / 2);
+    rig.advance_to(b1);
     rig.press(Command::Undo(0));
     assert_eq!(rig.pcm(0), layered, "REDO");
-    let b1 = b0 + master;
-    let b2 = b1 + master;
     rig.advance_to(b2);
     rig.press(Command::Undo(0));
     assert_eq!(rig.pcm(0), pre, "UNDO again");
     rig.advance_to(b2 + n + 100);
-    heard(&rig, u0, b0, |f| layered[p(f)], "up to the first boundary");
     xf(&rig, b0, &layered, &pre, "the undo's crossfade");
     heard(&rig, b0 + n, b1, |f| pre[p(f)], "the loop before the layer");
     xf(&rig, b1, &pre, &layered, "the redo's crossfade");
@@ -129,15 +126,22 @@ fn an_undo_crossfades_on_its_boundary_in_heard_order() {
     xf(&rig, b2, &layered, &pre, "the crossfade of an undo pressed on the boundary");
     heard(&rig, b2 + n, rig.frame, |f| pre[p(f)], "after it");
 
-    // Two UNDOs before the boundary land on the loop heard: nothing crossfades there.
-    rig.advance_to(rig.next_boundary() + master / 2);
-    let b = rig.next_boundary();
-    let from = rig.frame;
+    // A second press halfway through the first fade starts from the mix already playing.
+    let u = rig.frame;
     rig.press(Command::Undo(0));
+    let r = u + n / 2;
+    rig.advance_to(r);
     rig.press(Command::Undo(0));
-    rig.advance_to(b + 2 * n);
+    rig.advance_to(r + n + 100);
     assert_eq!(rig.pcm(0), pre);
-    heard(&rig, from, rig.frame, |f| pre[p(f)], "a double toggle");
+    heard(&rig, u, r, |f| sample(1.0, join(f - u, n), layered[p(f)], out(f - u, n) * pre[p(f)] as f64), "first press");
+    heard(&rig, r, r + n, |f| {
+        let g = out(f - r, n);
+        let cached = tail(f - u, n) * pre[p(f)] as f64 * g;
+        let outgoing = cached + join(f - u, n) * g * layered[p(f)] as f64;
+        sample(1.0, join(f - r, n), pre[p(f)], outgoing)
+    }, "second press during the crossfade");
+    heard(&rig, r + n, rig.frame, |f| pre[p(f)], "after both presses");
 }
 
 #[test]
@@ -156,7 +160,7 @@ fn an_undo_crossfades_a_reversed_loop_into_a_forward_one() {
     let r = rig.next_boundary();
     rig.press(Command::Reverse(0));
     rig.advance_to(r + master / 3);
-    let b = rig.next_boundary();
+    let b = rig.frame;
     rig.press(Command::Undo(0));
     assert!(rig.pcm(0) == pre && !rig.lane(0).reversed);
     rig.advance_to(b + n + 100);
@@ -178,6 +182,7 @@ fn an_undo_a_dub_forces_crossfades_from_the_dubs_press_across_the_loop_point() {
     rig.advance_to(rig.next_boundary() + master / 3);
     rig.keep_output();
     let from = rig.frame;
+    rig.press(Command::Reverse(0)); // UNDO joins the pending switch
     rig.press(Command::Undo(0));
     assert_eq!(rig.pcm(0), pre);
     let wrap = rig.next_boundary();
@@ -223,7 +228,7 @@ fn a_stopped_lanes_undo_switches_nothing_heard_its_tail_plays_on() {
 
 #[test]
 fn an_undo_crossfade_outlives_a_trim_on_its_boundary_rewriting_its_loop() {
-    // trim.rs f's gesture: an UNDO, and a TRIM held for its swap. On the boundary the undo switches (the
+    // A queued UNDO and a TRIM held for its swap. On the boundary the undo switches (the
     // dubbed loop fades out), then the TRIM takes the buffer that was playing and writes the trimmed loop
     // into it from loop position 0, heard from the same frame (its swap is no crossfade).
     let (mut rig, master) = code_loop(128, 2);
@@ -232,6 +237,7 @@ fn an_undo_crossfade_outlives_a_trim_on_its_boundary_rewriting_its_loop() {
     let anchor = rig.anchor();
     let p = |f: Frame| pos_at(anchor, master, f);
     rig.advance_to(rig.next_boundary() + master / 5);
+    rig.press(Command::Reverse(0)); // UNDO joins the pending switch
     rig.press(Command::Undo(0));
     rig.advance(master / 5);
     let b = rig.next_boundary();
@@ -259,10 +265,11 @@ fn an_undo_crossfade_outlives_a_dub_taking_its_buffer() {
     let anchor = rig.anchor();
     let p = |f: Frame| pos_at(anchor, master, f);
     rig.advance_to(rig.next_boundary() + master / 3);
-    rig.press(Command::Undo(0));
     let b = rig.next_boundary();
     rig.advance_to(b - 100);
     rig.keep_output();
+    rig.advance_to(b);
+    rig.press(Command::Undo(0));
     rig.advance_to(b + 3);
     rig.press(Command::RecDub(0));
     rig.press(Command::RecDub(0));
@@ -704,6 +711,7 @@ fn every_edge_renders_bit_identical_at_any_block_size() {
             (t + master + 77 + n / 3, Command::PlayStop(1)),
             (t + master + 400, Command::PlayStop(1)),
             (t + master + 405, Command::PlayStop(1)),
+            (t + 2 * master - 501, Command::Reverse(0)),
             (t + 2 * master - 500, Command::Undo(0)),
             (t + 2 * master - n / 2, Command::RecDub(0)),
             (t + 3 * master + 13, Command::Stop(0)),
@@ -727,7 +735,7 @@ fn every_edge_renders_bit_identical_at_any_block_size() {
 
 #[test]
 fn a_five_lane_burst_of_edges_allocates_nothing() {
-    // Five lanes, each with a TRIM to undo, UNDO on all five crossfading on one boundary, then STOP ALL
+    // Five lanes, each with a TRIM to undo, UNDO on all five crossfading on one frame, then STOP ALL
     // and PLAY ALL inside the tails (an idle restart caching all five), in one 1024-frame block. The rig
     // renders every block under `assert_no_alloc`; this counts the burst's block explicitly.
     let (mut rig, master) = code_loop(1024, 2);
@@ -741,13 +749,12 @@ fn a_five_lane_burst_of_edges_allocates_nothing() {
         rig.idle();
     }
     rig.advance_to(rig.next_boundary() + master / 3);
+    let b = rig.frame + 300;
     for lane in 0..5u8 {
-        rig.press(Command::Undo(lane));
+        rig.send_at(b, Command::Undo(lane));
     }
-    let b = rig.next_boundary();
     rig.send_at(b + n / 2, Command::StopAll);
     rig.send_at(b + n / 2 + 10, Command::PlayAll);
-    rig.advance_to(b - 300);
     let before = common::violation_count();
     rig.advance(1024);
     assert_eq!(common::violation_count(), before, "the burst allocated");
@@ -767,6 +774,7 @@ fn a_scheduled_stop_on_an_undos_switch_is_silent_from_its_frame() {
     rig.keep_output();
     let from = rig.frame;
     let b = rig.next_boundary();
+    rig.press(Command::Reverse(0)); // UNDO joins the pending switch
     rig.press(Command::Undo(0));
     rig.set(Command::SetLoopEndStop(true));
     rig.press(Command::PlayStop(0));
@@ -787,7 +795,9 @@ fn a_scheduled_stop_on_an_undos_switch_is_silent_from_its_frame() {
     rig.keep_output();
     let from = rig.frame;
     let b = anchor + master;
+    rig.press(Command::Reverse(0)); // UNDO joins the pending switch
     rig.press(Command::Undo(0));
+    rig.press(Command::Reverse(0)); // The first REVERSE left the layer reversed. Restore it for the redo.
     let press = rig.frame;
     rig.press(Command::Action(lf_engine::Action::FadeAll));
     rig.advance_to(b + n + 100);
@@ -852,9 +862,9 @@ fn play_stop_closing_a_dub_caches_its_tail_before_the_capture_running_on_reaches
 }
 
 #[test]
-fn an_undo_forced_back_inside_its_crossfade_keeps_identical_loops_at_unity() {
+fn an_undo_repeated_inside_its_crossfade_keeps_identical_loops_at_unity() {
     // The loop and its undo target hold the same samples (a silent dub over a constant take). An UNDO
-    // crossfades on its boundary; 60 frames in, UNDO and a DUB force the redo's switch (D19), a second
+    // crossfades on the press; 60 frames in, another UNDO and a DUB start together, a second
     // crossfade over the first. Every overlap fades out all it heard: the lane plays the level throughout.
     const LEVEL: f32 = 0.25;
     let mut rig = rig_at(128);
@@ -870,13 +880,12 @@ fn an_undo_forced_back_inside_its_crossfade_keeps_identical_loops_at_unity() {
     assert!(rig.pcm(0).iter().all(|&x| x == LEVEL), "the silent dub leaves the loop");
     assert!(rig.engine.looper().undo_pcm(0).map(mono).unwrap().iter().all(|&x| x == LEVEL), "the undo target is the same loop");
     rig.advance_to(rig.next_boundary() + master / 3);
-    let b = rig.next_boundary();
-    rig.press(Command::Undo(0));
-    rig.advance_to(b - 100);
+    let b = rig.frame + 100;
     rig.keep_output();
+    rig.send_at(b, Command::Undo(0));
     rig.send_at(b + 60, Command::Undo(0));
     rig.send_at(b + 60, Command::RecDub(0));
     rig.advance_to(b + 60 + 2 * ramp(rig.sr));
-    assert_eq!(rig.state(0), LaneState::Overdubbing, "the DUB forced the redo's switch");
+    assert_eq!(rig.state(0), LaneState::Overdubbing, "the DUB started with the redo");
     heard(&rig, b - 100, rig.frame, |_| LEVEL, "the level through both crossfades");
 }

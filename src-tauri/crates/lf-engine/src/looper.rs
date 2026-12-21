@@ -69,9 +69,8 @@ const GAIN_TAU_SECONDS: f64 = 0.01;
 pub const FADE_BARS: [u64; 4] = [1, 2, 4, 8];
 pub const DEFAULT_FADE_BARS: u64 = 2;
 
-/// What the lane's playback reads: a buffer and its orientation. It follows the lane's logical
-/// buffer at once while stopped, and at the next loop boundary while playing (an undo or reverse swaps
-/// there, as the Web Audio source swap did; an undo's swap crossfades, `Voice`).
+/// The buffer and orientation playback reads, which can lag the logical loop until a boundary
+/// (`Looper::follow_logical`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Audible {
     buf: usize,
@@ -1031,14 +1030,17 @@ impl Looper {
         Applied::Done
     }
 
-    /// Playback follows the lane's logical buffer: now when stopped (a tail sounding plays on from the
-    /// loop it started on), on the next boundary when playing, crossfaded there when `undo` brings it in
-    /// (`switch_audible`).
+    /// UNDO crossfades now unless it joins a REVERSE or TRIM waiting for the boundary.
+    /// A stopped lane follows immediately without changing the loop its tail plays.
     fn follow_logical(&mut self, now: Frame, i: usize, undo: bool) {
         let t = &mut self.lanes[i];
         if t.state == LaneState::Playing {
-            t.switch_at = Some(next_boundary(self.anchor, self.master, now));
             t.switch_undo |= undo;
+            if undo && t.switch_at.is_none() {
+                self.switch_audible(i, now);
+            } else {
+                t.switch_at = Some(next_boundary(self.anchor, self.master, now));
+            }
         } else {
             t.audible = t.logical();
             t.switch_at = None;
@@ -1046,10 +1048,10 @@ impl Looper {
         }
     }
 
-    /// The pending switch lands (its boundary, or a DUB starting before it: D19): playback takes the
-    /// lane's logical buffer at `now`. When an UNDO brings in another buffer, the loop heard so far is
+    /// Switch on the press, the boundary or a DUB forcing a pending switch early (D19).
+    /// When an UNDO brings in another buffer, the loop heard so far is
     /// cached fading out over the punch ramp's N frames and the loop it gives back fades in over them, both
-    /// at the grid phase (D23); two UNDOs that land back on the buffer heard switch nothing, and a
+    /// at the grid phase (D23); two queued UNDOs that land back on the buffer heard switch nothing, and a
     /// REVERSE's or a TRIM's switch alone stays a cut on the boundary, as ever.
     fn switch_audible(&mut self, i: usize, now: Frame) {
         let t = self.lanes[i];
@@ -1074,12 +1076,12 @@ impl Looper {
     /// lane its orientation. The loop before the trim becomes the lane's undo target (replacing an older
     /// one): UNDO gives it back and a second UNDO trims again, as for an overdub. The trimmed loop is
     /// built in the spare buffer by a block job in heard order from loop position 0, so it stays ahead of
-    /// the reader of either orientation, and a PLAYING lane hears it from the next loop boundary, where an
-    /// undo or a reverse swaps in. Judged when pressed: refused with a reason on a lane that captures, has
+    /// the reader of either orientation, and a PLAYING lane hears it from the next loop boundary.
+    /// Judged when pressed: refused with a reason on a lane that captures, has
     /// nothing to keep or is stopping at the loop end, and while a later take's count-in runs (no block
     /// job may start before its downbeat: `restart_from_top`); it waits for the lane's jobs (a multiply's
     /// extension, a COPY into it), and for a swap still due at the boundary when the spare it writes is
-    /// the buffer playing until then (an UNDO, or a TRIM, pressed in this loop): applied on the boundary,
+    /// the buffer playing until then (a TRIM or a queued UNDO): applied on the boundary,
     /// it is heard from there, so a second TRIM before the boundary is heard there instead of the first,
     /// and the loop playing now plays whole up to it.
     pub fn trim(&mut self, cx: &mut Cx, i: usize, bars: Frame) -> Applied {
@@ -1486,7 +1488,7 @@ impl Looper {
         } else {
             t.armed = true;
             let boundary = next_boundary(self.anchor, self.master, cx.now);
-            // D31: a press within the stop's grace past the boundary behind it snaps back to that
+            // D31: a press within a quarter beat past the boundary behind it snaps back to that
             // boundary, as if pressed on it, when its window has not opened yet or the lookback holds
             // every tap frame it has missed; otherwise it waits for the next one. A RETAKE handoff
             // starts on its seam. END STOP, UNDO and REVERSE never reach back (lf-engine briefing).
@@ -1586,7 +1588,7 @@ impl Looper {
         }
         let start = rec.start.unwrap();
         if t.state == LaneState::Recording && bar_plan {
-            // Whole bars from musical time, with the quarter-beat grace. A first take shorter than a bar
+            // Whole bars from musical time, with the last beat included. A first take shorter than a bar
             // keeps its audio through the press and pads to one bar at the commit. A later take stopped
             // past its first loop pass (a free one, or a multiply window) ends on the nearest whole loop,
             // recording on to it when it lies ahead (`plan_later_stop`).

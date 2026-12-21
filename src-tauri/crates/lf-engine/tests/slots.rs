@@ -46,7 +46,7 @@ struct Probe {
 
 impl Probe {
     fn new() -> Probe {
-        Probe { log: Arc::new(Mutex::new(Vec::with_capacity(LOG))), drops: Arc::new(AtomicUsize::new(0)), input_peak: Arc::new(AtomicU32::new(0)) }
+        Probe { log: common::probe_log(LOG), drops: Arc::new(AtomicUsize::new(0)), input_peak: Arc::new(AtomicU32::new(0)) }
     }
 
     fn seen(&self) -> Vec<Seen> {
@@ -1510,7 +1510,7 @@ impl UnitProcessor for Ringing {
 #[test]
 fn going_off_live_ramps_an_effects_input_to_silence_and_leaves_its_tail_ringing() {
     for block in [1usize, 128] {
-        let log = Arc::new(Mutex::new(Vec::with_capacity(LOG)));
+        let log = common::probe_log(LOG);
         let mut rig = Rig::with(Opts { block, ..Default::default() });
         rig.set_level(0.01);
         rig.install(0, Box::new(Ringing { log: log.clone(), state: 0.0 }));

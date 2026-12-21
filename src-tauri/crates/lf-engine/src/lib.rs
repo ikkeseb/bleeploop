@@ -54,7 +54,7 @@
 //!   window start, and a clean end fades its last writes back toward what each overwrote (a rejected or
 //!   discarded layer is restored as it was). The undo target is still the loop at dub start.
 //! - **Undo, PLAY and an immediate STOP are edged in playback only** (D23, `looper`'s `Voice`), over the
-//!   same 5 ms: an undo's audible switch (on its boundary, or where a DUB forces it) crossfades the loop
+//!   same 5 ms: undo crossfades at the press from the loop
 //!   heard into the one it gives back, in heard order; a lane PLAYed into a running loop fades in at its
 //!   phase; an immediate STOP (a lane's, STOP ALL's, a second END STOP or FADE press, PLAY/STOP closing a
 //!   dub) fades out from the press, from the level heard, a FADE's included. A reversal inside a ramp turns
@@ -104,16 +104,16 @@
 //!   boundary, as a live Web Audio call with no look-ahead does. Every control-rate step (the 128-frame
 //!   k-rate quanta, the compressor's 32-frame divisions, LFO and envelope ticks) is anchored to the frame
 //!   count, never to a block start. A UI gesture lands at the next block start (jitter: IPC plus one
-//!   block, inside the free-stop grace: a quarter of a counted beat); a MIDI note or pedal lands there too (D22: native
+//!   block, inside the free-stop grace of one counted beat); a MIDI note or pedal lands there too (D22: native
 //!   MIDI stamps nothing, so the ring's order is the order things apply in). No audio FIFO.
 //! - **A later take's REC within the grace past a loop boundary snaps back to it** (D31): pressed at
-//!   most a quarter of a counted beat after the boundary (`grid::late_in_grace`, the stops' grace), the
+//!   most a quarter of a counted beat after the boundary (`grid::late_in_grace`), the
 //!   take starts there as if pressed on it, the tap frames it missed copied from the looper's lookback
 //!   (the record tap's last quarter beat at 40 BPM, allocated with the looper); later, it waits for the
 //!   next boundary. The lookback holds one run under one alignment: a jump, an input gap, a punch-out,
 //!   an alignment change and the frames a capture window took all cut it, and a press whose window it
 //!   cannot cover waits instead. A window not yet open (a press inside `align`) is an ordinary arm.
-//!   END STOP, UNDO and REVERSE still wait for the next boundary: they change what plays from the
+//!   END STOP and REVERSE still wait for the next boundary: they change what plays from the
 //!   press on, and cannot reach back over what has already sounded.
 //! - **The take chain rides the RETAKE handoff** (`tests/take_chain.rs`): [`Command::SetChain`] flags
 //!   an EMPTY lane (on the feed as [`LaneInfo::chained`]; a commit or CLEAR drops it). A FIXED take with
@@ -124,9 +124,9 @@
 //! - **Decided while porting** (each test file's header names what it changes): the count-in and an
 //!   idle PLAY start on the press frame, with no scheduling lead; a later take armed on an idle transport
 //!   counts in as the first did, restarts every loop from the top on the count's downbeat, and refuses
-//!   COPY and TRIM meanwhile; undo and reverse on a playing lane
-//!   switch on the next loop boundary (an undo's switch crossfades there, D23), and a DUB pressed before it
-//!   makes the switch heard at once (D19); STOP on an overdubbing
+//!   COPY and TRIM meanwhile; a pending REVERSE or TRIM on a playing lane
+//!   keeps its next-boundary switch even through an undo. A DUB before it makes the switch heard
+//!   at once (D19); STOP on an overdubbing
 //!   lane discards the whole layer (its tail plays the layer as heard); an input gap
 //!   damages only the capture windows (RETAKE passes) it overlaps, and resets AUTO's listening history;
 //!   a jump in the device frame drops the beats it skipped, and count-in beats fire late as one click.
