@@ -479,8 +479,9 @@ export interface ChainHost {
    * the values held for it are stale; re-run `listParams(unit)`. Returns the unsubscribe. */
   onParamsChanged(cb: (unit: UnitId) => void): () => void;
   takeTone(unit: UnitId): Promise<Uint8Array | null>;
-  /** Park a session's tone, identity-checked as today; `matches`: the units it may go to (unit contract §8). */
-  importTone(slot: PluginSlot, bytes: Uint8Array, plugin: PluginRef, unit?: UnitId): Promise<{ token: number | null; name: string; matches: UnitId[] }>;
+  /** Session tones target matching units (unit contract §8). A named sound always parks its tone
+   * for add, even with no matching unit, leaving the slot default alone. */
+  importTone(slot: PluginSlot, bytes: Uint8Array, plugin: PluginRef, unit?: UnitId, named?: boolean): Promise<{ token: number | null; name: string; matches: UnitId[] }>;
   forgetTone(token: number): Promise<void>;
 }
 

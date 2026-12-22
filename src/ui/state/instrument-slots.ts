@@ -16,6 +16,10 @@ import type { PluginDescriptor } from '../../platform';
  * plugin sits over either, and an unload goes back to it.
  */
 
+// My sounds serializes recalls. While a chain is being replaced or rolled back, a new take
+// would freeze edits halfway through and block the rollback as well.
+export const [replacingChain, setReplacingChain] = createSignal(false);
+
 export const DEFAULT_IDS: [string, string] = ['lead', 'bass'];
 
 // Present only on a guitar-first install. Its value says whether the empty looper's start line is still

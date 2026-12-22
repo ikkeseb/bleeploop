@@ -85,7 +85,7 @@ use lf_engine::{Command, Event, InputSend, InputSendParam, Instrument, LaneInfo,
 use super::tone::{Facts, Shared, ToneRig};
 use super::{BlockLoad, DeviceRequest, DeviceStatus, EngineHost, HostConfig, InputPick, IoDiag};
 use crate::chirp_lag::{chirp, find_arrivals, median, slope, spread, CHIRP_LEN};
-use crate::audio_output::AudioBackend;
+use crate::audio_output::{asio_available, AudioBackend};
 use crate::host::engine_slot::{self, EngineSlotEvent, EngineSlotHandle, EventSink, PluginFormat};
 
 /// How long a swap plays before the probe looks again, and a switch without `--hold`.
@@ -956,17 +956,6 @@ fn join_trace(after: &str) {
     say(format!("join trace after the {after}: {} records", lines.len()));
     for line in lines {
         say(format!("j {line}"));
-    }
-}
-
-fn asio_available() -> bool {
-    #[cfg(feature = "asio")]
-    {
-        crate::audio_output::asio_cache().is_some()
-    }
-    #[cfg(not(feature = "asio"))]
-    {
-        false
     }
 }
 

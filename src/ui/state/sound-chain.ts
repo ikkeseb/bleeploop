@@ -1,8 +1,8 @@
 import { mintUnitId, offersBuiltin, platform, type PluginRef, type UnitId, type UnitParamId, type UnitState } from '../../platform';
 import { MAX_TONE_BYTES } from '../../session/archive-limits';
 import { looper } from './audio';
-import { chainTakesInput, chainsSeen, MAX_CHAIN, scannedPickerPlugins, slotChain, unitGeneration } from './chain';
-import { serializeSlot } from './instrument-slots';
+import { chainTakesInput, MAX_CHAIN, scannedPickerPlugins, slotChain, unitGeneration } from './chain';
+import { serializeSlot, setReplacingChain } from './instrument-slots';
 import { disarmInputInternal, holdEngineLive, inputArmed, resumeEngineLive } from './native-io';
 import { chooseChainUnit, setActiveSlot, setSlotLevel, slotLevel } from './instrument';
 import { SYNTHS } from './instruments';
@@ -121,25 +121,23 @@ async function waitFor(slot: Slot, ready: (units: UnitState[]) => boolean): Prom
   }
 }
 
-// Import only after the destination exists. With no seated match the host writes the slot default
-// instead. A token belongs to this exact instance, even for two identical plugins in the same slot.
-async function restoreTone(slot: Slot, id: UnitId, u: Extract<SoundUnit, { kind: 'plugin' }>): Promise<void> {
+// Load the saved tone on the first instance. A second load can orphan its editor (D29).
+async function addUnit(slot: Slot, id: UnitId, u: SoundUnit, at: number): Promise<void> {
   const chain = platform.chain;
-  const since = chainsSeen();
-  const { token, matches } = await chain.importTone(slot, u.tone, u.plugin, id);
-  if (token === null) throw new Error(`${u.name} is no longer in the chain.`);
-  let taken = false;
+  const spec = u.kind === 'plugin'
+    ? { kind: u.kind, plugin: u.plugin, bypass: u.bypass }
+    : { kind: u.kind, params: u.params, bypass: u.bypass };
+  const token = u.kind === 'plugin' ? (await chain.importTone(slot, u.tone, u.plugin, id, true)).token : undefined;
+  if (token === null) throw new Error(`${u.name} could not restore its settings.`);
   try {
     checkIdle(slot);
-    if (matches[0] !== id || await chain.reload(id, u.plugin, since, token) !== 'reloaded') {
-      throw new Error(`${u.name} could not restore its settings.`);
-    }
-    taken = true;
-    await waitFor(slot, (units) => chainsSeen() !== since && units.some((v) => v.id === id && settled(v)));
-  } finally {
-    if (!taken) await chain.forgetTone(token).catch((e: unknown) => {
+    if (slotChain(slot).units.length !== at) throw new Error('The chain changed during recall.');
+    if (await chain.add(slot, id, spec, at, token) !== 'seated') throw new Error('The chain is waiting for a take.');
+  } catch (error) {
+    if (token !== undefined) await chain.forgetTone(token).catch((e: unknown) => {
       console.error('[sounds] could not drop the parked chain tone', e);
     });
+    throw error;
   }
 }
 
@@ -170,12 +168,8 @@ async function replace(slot: Slot, sound: ChainSound, owned: Set<UnitId>): Promi
     }
     owned.add(id);
     ids.push(id);
-    const spec = u.kind === 'plugin'
-      ? { kind: u.kind, plugin: u.plugin, bypass: u.bypass }
-      : { kind: u.kind, params: u.params, bypass: u.bypass };
-    if (await chain.add(slot, id, spec, i) !== 'seated') throw new Error('The chain is waiting for a take.');
+    await addUnit(slot, id, u, i);
     await waitFor(slot, (units) => units.some((v) => v.id === id && settled(v)));
-    if (u.kind === 'plugin') await restoreTone(slot, id, u);
     const live = slotChain(slot).units;
     if (live.length !== ids.length || !ids.every((n, j) => live[j].id === n && matchesUnit(sound.units[j], live[j]))) {
       throw new Error(`The chain changed or ${u.name} no longer works the same way.`);
@@ -193,6 +187,7 @@ async function recall(slot: Slot, sound: ChainSound): Promise<void> {
   chooseChainUnit(slot);
   const wasLive = inputArmed()[slot];
   holdEngineLive(slot, wasLive);
+  setReplacingChain(true);
   try {
     // Never expose an empty chain or a plugin's initial settings to the player's live input.
     if (wasLive) {
@@ -214,6 +209,7 @@ async function recall(slot: Slot, sound: ChainSound): Promise<void> {
     if (sound.units[0]?.source) setActiveSlot(slot);
     if (wasLive && chainTakesInput(slot)) resumeEngineLive(slot, true);
   } finally {
+    setReplacingChain(false);
     holdEngineLive(slot, false);
   }
 }

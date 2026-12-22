@@ -20,7 +20,7 @@
  * - a held Enter on ✕ ALL sends no clear, and on a lane's CLR one engine CLEAR (the press that arms; a key
  *   repeat is not the second press), and a held Tab still moves on past them; a fresh Enter after the
  *   release sends one more (✕ ALL's clear, CLR's confirming CLEAR);
- * - Enter on a Tab-focused lane core sends `SelectTrack` before its `RecDub`, as a pointer press does;
+ * - Enter on a focused lane core sends `SelectTrack` then `RecDub` once per press, even when held;
  * - a mouse press on an EMPTY lane core leaves it untransformed on hover and 300 ms after a release over it
  *   or off it, with no focus ring; a Tab onto it draws the ring;
  * - a select the pointer opened (the slot's input, the FX drawer's division) gives the keys back however
@@ -218,6 +218,13 @@ await probe(async ({ open }) => {
   assert.ok(afterCommit.some((c) => c.SetBpm === 97), 'Enter in the BPM field did not set the typed BPM');
   assert.ok(!afterCommit.some((c) => c.Action !== undefined || c.ActionOn !== undefined), 'Enter in the BPM field also drove the looper');
 
+  const holdEnter = async () => {
+    await page.keyboard.down('Enter');
+    await page.keyboard.down('Enter'); // repeat: true
+    await page.keyboard.down('Enter');
+    await page.keyboard.up('Enter');
+  };
+
   // 5. A held Enter on a CLEAR control confirms nothing: a key repeat is not a second press. A release
   //    and a fresh press is. ✕ ALL arms in the UI, so its held Enter sends nothing and the fresh one the
   //    clear; a lane's CLR is the engine's CLEAR (it arms and confirms: `LaneInfo.clearArmed`), so each
@@ -236,10 +243,7 @@ await probe(async ({ open }) => {
     const control = page.getByRole('button', { name, exact: true });
     await control.focus();
     await clearSent();
-    await page.keyboard.down('Enter');
-    await page.keyboard.down('Enter'); // repeat: true
-    await page.keyboard.down('Enter');
-    await page.keyboard.up('Enter');
+    await holdEnter();
     await page.waitForTimeout(100);
     const held = await sent();
     console.log(`sent after a held Enter on ${name}`, JSON.stringify(held));
@@ -265,11 +269,20 @@ await probe(async ({ open }) => {
   await page.evaluate(() => window.__lf.native.emit({ seq: 5, reset: false, events: [{ Selected: { frame: 0, lane: 0 } }] }));
   await page.locator('.lp-lane').nth(1).locator('.lp-core').focus();
   await clearSent();
+  const corePress = [{ SelectTrack: 1 }, { RecDub: 1 }];
+  await holdEnter();
+  await page.waitForTimeout(100);
+  assert.deepEqual(await sent(), corePress, 'holding Enter should select lane 2 then REC/DUB exactly once');
+  await clearSent();
   await page.keyboard.press('Enter');
   await page.waitForTimeout(100);
-  const coreSent = await sent();
-  console.log('sent after Enter on the Track 2 core', JSON.stringify(coreSent));
-  assert.deepEqual(coreSent, [{ SelectTrack: 1 }, { RecDub: 1 }], 'a keyboard-activated core did not select its lane, then REC/DUB');
+  assert.deepEqual(await sent(), corePress, 'a fresh Enter should select lane 2 then REC/DUB again');
+
+  await page.locator('.lp-lane').first().locator('.lp-pb--play').focus();
+  await clearSent();
+  await holdEnter();
+  await page.waitForTimeout(100);
+  assert.deepEqual(await sent(), [{ PlayStop: 0 }], 'a held Enter must not stop twice or restart the loop');
 
   // 6b. A mouse press on an EMPTY lane core is a hardware button's: no size change on hover or after the
   //     release (a scale() on that face drew seams through its centre while it animated), and no focus

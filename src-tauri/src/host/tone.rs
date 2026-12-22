@@ -740,9 +740,11 @@ impl ToneStore {
         let slot_file = identity.file_name(*slot);
         let slot_entry = self.entry_for(&slot_file);
         let _slot_write = slot_entry.write();
-        self.write_file(&slot_file, &bytes)?;
+        // The complete unit file is already beside the slot file. Promote it without needing
+        // space for another copy of a potentially large plugin state.
+        let slot_path = self.path_for(&slot_file);
+        std::fs::rename(&unit_path, &slot_path).map_err(|e| format!("{}: {e}", slot_path.display()))?;
         slot_entry.revision.fetch_add(1, Release);
-        let _ = std::fs::remove_file(&unit_path);
         Ok(())
     }
 }
@@ -1009,8 +1011,8 @@ impl ToneKeeper {
 
     /// Save now: `take` asks the plugin named `name` for its state (`Ok(None)`: it keeps none). The tone
     /// file's bytes come back either way; the store gets them unless this load keeps the stored tone or
-    /// an import superseded it. The pending change is settled either way, so a failing save waits for
-    /// the next change rather than retrying every turn.
+    /// an import superseded it. Only a disk error re-arms the debounce: unload can try again immediately,
+    /// and the owner retries after another quiet period without needing a new edit.
     pub(crate) fn save(
         &mut self,
         name: &str,
@@ -1030,8 +1032,14 @@ impl ToneKeeper {
         let not_stored = match &self.binding {
             None => None,
             Some(_) if self.keep_stored => Some("the stored tone this load could not restore is kept until something changes"),
-            Some(b) => (!b.store.save_from_load(&b.key, self.revision, &bytes)?)
-                .then_some("a session import replaced this slot's tone after this load"),
+            Some(b) => match b.store.save_from_load(&b.key, self.revision, &bytes) {
+                Ok(true) => None,
+                Ok(false) => Some("a session import replaced this slot's tone after this load"),
+                Err(error) => {
+                    self.debounce.touch(Instant::now());
+                    return Err(error);
+                }
+            },
         };
         Ok(Saved { bytes, not_stored })
     }
@@ -1258,6 +1266,31 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_disk_write_stays_dirty_for_unload_and_retries_after_quiet() {
+        let dir = TempDir::new("retry");
+        let mut keeper = ToneKeeper::new(Some(dir.binding(0, identity())), Arc::new(AtomicBool::new(false)));
+        assert_eq!(keeper.stored().unwrap(), None);
+        let t0 = Instant::now();
+        keeper.note_change(t0);
+        assert!(keeper.poll(t0 + SAVE_QUIET));
+
+        // A directory at the destination blocks atomic replacement even as a privileged user.
+        let path = dir.0.join(identity().file_name(0));
+        std::fs::create_dir_all(&path).unwrap();
+        let state = || Ok(Some(b"edited".to_vec()));
+        let before_write = Instant::now();
+        assert!(keeper.save("Pro-Q 3", state).is_err());
+        assert!(keeper.dirty(), "unload can save immediately");
+        assert!(!keeper.poll(before_write + SAVE_QUIET / 2), "no retry on every owner turn");
+
+        std::fs::remove_dir(path).unwrap();
+        assert!(keeper.poll(Instant::now() + SAVE_QUIET), "no further edit needed");
+        keeper.save("Pro-Q 3", state).unwrap();
+        assert!(!keeper.dirty());
+        assert_eq!(dir.store().load(0, &identity()).unwrap(), Some(tone(b"edited")));
+    }
+
+    #[test]
     fn a_keeper_saves_after_quiet() {
         let dir = TempDir::new("keeper");
         let edited = Arc::new(AtomicBool::new(false));
@@ -1281,7 +1314,7 @@ mod tests {
         let mut fresh = ToneKeeper::new(Some(dir.binding(0, identity())), edited.clone());
         assert!(fresh.dirty());
         assert!(fresh.save("x", || Err("the plugin refused".to_string())).is_err());
-        assert!(!fresh.dirty(), "a failed save waits for the next change");
+        assert!(!fresh.dirty(), "a plugin refusal waits for the next change");
     }
 
     #[test]
@@ -1489,8 +1522,12 @@ mod tests {
         assert_eq!(first.save("Pro-Q 3", || Ok(Some(b"dialed in".to_vec()))).unwrap().not_stored, None);
         assert_eq!(dir.store().revision(0, &identity()), 0);
 
+        #[cfg(unix)]
+        let original = std::os::unix::fs::MetadataExt::ino(&dir.0.join("unit-1.tone").metadata().unwrap());
         first.retire();
         assert!(!dir.0.join("unit-1.tone").exists(), "unit file moved into the slot");
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::MetadataExt::ino(&dir.0.join(identity().file_name(0)).metadata().unwrap()), original, "promotion needs no second copy");
         assert_eq!(dir.store().revision(0, &identity()), 1, "promotion is counted on the slot");
         assert_eq!(dir.store().load(0, &identity()).unwrap().unwrap().state, b"dialed in");
 

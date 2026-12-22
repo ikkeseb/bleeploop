@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js';
 import { clock, looper, sampleRate } from '../state/audio';
+import { replacingChain } from '../state/instrument-slots';
 import { framesPerBar } from '../state/quantize';
 import type { Refusal } from '../../platform';
 
@@ -136,8 +137,17 @@ function retakeRolling(): boolean {
   return false;
 }
 
+// Both a lane button and a transport key can start a take during an asynchronous recall.
+export function recallRefusal(i: number): string | undefined {
+  if (!replacingChain()) return;
+  const state = looper.track(i)().state;
+  if (state !== 'RECORDING' && state !== 'OVERDUBBING') return 'Wait for the sound to finish loading.';
+}
+
 /** May the REC/DUB core of lane `i` act now? A live capture on the lane itself can always be ended. */
 export function recDubGate(i: number): Gate {
+  const reason = recallRefusal(i);
+  if (reason) return { ok: false, reason };
   const t = looper.track(i)();
   if (t.state === 'RECORDING' || t.state === 'OVERDUBBING') return OK;
   const ending = stopping(t);

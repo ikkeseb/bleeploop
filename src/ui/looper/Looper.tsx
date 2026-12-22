@@ -480,6 +480,7 @@ function TrackLane(props: {
         <button
           class="k-key lp-core"
           disabled={!recGate().ok}
+          onKeyDown={noEnterRepeat}
           onClick={(e) => {
             // A pointer press selected the lane on pointerdown; a keyboard one (detail 0) selects here,
             // so the selected track's keys then act on the lane this take started on.
@@ -505,6 +506,7 @@ function TrackLane(props: {
               <button
                 class="k-key lp-pb lp-pb--play"
                 disabled={!playGate().ok}
+                onKeyDown={noEnterRepeat}
                 onClick={() => looper.playStop(props.index)}
                 aria-label={`Track ${props.index + 1} ${playStopAction()}`}
                 title={
@@ -525,6 +527,7 @@ function TrackLane(props: {
             <button
               class="k-key k-key--latch lp-pb lp-pb--chain"
               aria-pressed={chained()}
+              onKeyDown={noEnterRepeat}
               onClick={() => looper.setChain(props.index, !chained())}
               aria-label={`Track ${props.index + 1} take chain`}
               title={chainTitle()}
@@ -609,6 +612,7 @@ function TrackLane(props: {
           <button
             class="k-key k-key--latch lp-pb lp-pb--mute"
             disabled={isEmpty()}
+            onKeyDown={noEnterRepeat}
             onClick={() => looper.toggleMute(props.index)}
             aria-label={`Track ${props.index + 1} mute`}
             aria-pressed={looper.trackMuted(props.index)}
@@ -623,6 +627,7 @@ function TrackLane(props: {
             class="k-key k-key--mo lp-pb lp-pb--rev"
             disabled={!rev().ok}
             classList={{ 'is-on': reversed() }}
+            onKeyDown={noEnterRepeat}
             onClick={() => looper.reverse(props.index)}
             aria-label={`Track ${props.index + 1} reverse`}
             aria-pressed={reversed()}
@@ -635,6 +640,7 @@ function TrackLane(props: {
           <button
             class="k-key k-key--mo lp-pb lp-pb--undo"
             disabled={!undo().ok}
+            onKeyDown={noEnterRepeat}
             onClick={() => looper.undoLastOverdub(props.index)}
             aria-label={`Track ${props.index + 1} undo or redo the last overdub or trim`}
             title={why(undo()) ?? 'Undo / redo the last overdub or trim'}

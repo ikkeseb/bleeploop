@@ -2228,6 +2228,9 @@ impl Rack {
             let (live, end, from) = if s.shut == 0 { (s.live, s.live_end, s.live_gain) } else { (false, Frame::MIN, 0.0) };
             let other = gates[1 - i];
             let shares = (o.0 || frame < o.1) && (other.0 || frame < other.1) && (live || frame < end);
+            // A bad device sample must reach neither a plugin nor the dry record tap. Keep the
+            // settled gate zero-copy on clean input and reuse the ramp scratch for repairs.
+            let repair = live && !shares && frame >= end && input.iter().any(|ch| ch.iter().any(|x| !x.is_finite()));
             if shares {
                 let [(a, a_to), (b, b_to)] = levels;
                 for (c, x) in input.iter().enumerate() {
@@ -2240,7 +2243,7 @@ impl Rack {
                         *g = x * live_gate(live, end, from, f, n) * left;
                     }
                 }
-            } else if frame < end {
+            } else if frame < end || repair {
                 for (c, x) in input.iter().enumerate() {
                     for (k, (g, &x)) in s.gated[c].iter_mut().zip(x.iter()).enumerate() {
                         let f = frame + k as Frame;
@@ -2254,7 +2257,15 @@ impl Rack {
                     }
                 }
             }
-            let gated: [&[f32]; 2] = if shares || frame < end {
+            let gated: [&[f32]; 2] = if shares || frame < end || repair {
+                for channel in &mut s.gated {
+                    for sample in &mut channel[..m] {
+                        if !sample.is_finite() {
+                            *sample = 0.0;
+                            self.protocol_errors += 1;
+                        }
+                    }
+                }
                 [&s.gated[0][..m], &s.gated[1][..m]]
             } else if live {
                 input

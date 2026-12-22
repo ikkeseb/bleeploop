@@ -111,6 +111,8 @@ struct Load {
     token: Option<InstallToken>,
     /// Its plate applied: the settle runs.
     applied: bool,
+    /// Setup returned successfully even if a device swap later puts the plate back in Loading.
+    setup_ok: bool,
     /// It failed (its plate failed, or left the model, before it applied).
     failed: bool,
     /// Its owner thread ended (the exit latch).
@@ -125,10 +127,10 @@ impl Loads {
         self.loads.keys().copied().collect()
     }
 
-    /// What the marker keeps at a clean close (D7, SEAT-C): each load whose add was issued and whose
-    /// plate has not applied. A load inside its settle goes; one whose add never started goes too.
+    /// At clean close a successful setup is safe even if a take delayed its install.
+    /// A lost reply or timeout without an applied plate still needs the marker.
     pub fn at_close(&self) -> Vec<UnitId> {
-        self.loads.iter().filter(|(_, l)| l.started && !l.applied).map(|(id, _)| *id).collect()
+        self.loads.iter().filter(|(_, l)| l.started && !l.applied && !l.setup_ok).map(|(id, _)| *id).collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -165,6 +167,12 @@ impl Loads {
     /// failed), or no record unit can use it any more (the module doc). The caller owes a rewrite.
     pub fn withdraw(&mut self, id: UnitId) {
         self.loads.remove(&id);
+    }
+
+    pub(crate) fn setup_succeeded(&mut self, id: UnitId) {
+        if let Some(load) = self.loads.get_mut(&id) {
+            load.setup_ok = true;
+        }
     }
 
     /// An answer named `id`'s attempt.

@@ -4,7 +4,7 @@ import { platform, sendEngine, type EngineAction, type UnitEffectKindId } from '
 import { pressGoLive } from '../ui/instrument/live';
 import { nextStageView, toggleStage } from '../ui/stage/stage-store';
 import { clock, looper } from '../ui/state/audio';
-import { dismissLaneCue, refuseOnLane, tapGate } from '../ui/looper/gates';
+import { dismissLaneCue, recallRefusal, refuseOnLane, tapGate } from '../ui/looper/gates';
 
 /**
  * OWNS: the named actions a hands-free press can reach, in one table. The transport keys
@@ -189,6 +189,14 @@ export function runAction(id: ActionId, target: Target = null): void {
   const press = !STAGE_ACTIONS.has(id);
   if (press) onPress();
   if (isLaneAction(id)) {
+    if (id === 'recDub') {
+      const lane = target ?? looper.selectedTrack();
+      const reason = recallRefusal(lane);
+      if (reason) {
+        sendEngine('Press');
+        return refuseOnLane(lane, reason);
+      }
+    }
     if (target === null) {
       sendEngine({ Action: LANE[id] });
       return;

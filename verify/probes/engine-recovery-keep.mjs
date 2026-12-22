@@ -6,6 +6,7 @@
  *
  * - reset: a reset frame that blanks every lane (a new engine: another rate, a fault) keeps the saved
  *   jam, through the close guard's flush and a CLEAR ALL on the empty lanes;
+ * - fault: the first take after an engine fault preserves its predecessor unless the player cleared it;
  * - partial: a CLEAR of one lane, or a CLEAR ALL followed by a new jam, lets no empty snapshot delete
  *   the jam (a new engine's, read before its reset frame arrives); the CLEAR of the last loop does;
  * - launch: a launch whose device runs at another rate keeps the jam and says why (a note toast, no "Done"); a new jam there
@@ -579,6 +580,26 @@ const cases = {
   'rollback-save-retained': (rig) => failedRateSwitch(rig, 'offline-save-retained'),
   'lost-no-device': (rig) => lostWithoutDevice(rig, false),
   'lost-after-clear': (rig) => lostWithoutDevice(rig, true),
+
+  async fault({ browser, open }) {
+    for (const cleared of [false, true]) {
+      const { page, context, consumeConsoleErrors } = await boot(browser, open);
+      await emptyEngine(page, 48000);
+      const original = await commitJam(page, 48000, 24);
+      await page.evaluate(() => window.__lf.autosave.flush());
+      await page.evaluate(() => (window.__lf.native.snapshotBytes = null));
+      if (cleared) await clearLanes(page);
+      await emit(page, { reset: true, status: fallback(48000), device: ['EngineFaulted'] });
+      const next = await commitJam(page, 48000, 26);
+      await page.evaluate(() => window.__lf.autosave.flush());
+      const previous = await slot(page, [48000, 1]);
+      console.log('after fault', { cleared, previous: previous?.stems });
+      assert.deepEqual((await slot(page, 'latest'))?.stems, next);
+      assert.deepEqual(previous?.stems ?? null, cleared ? null : original);
+      assert.equal(consumeConsoleErrors('engine faulted').length, 1);
+      await context.close();
+    }
+  },
 
   async 'stacked-returns'({ browser, open }) {
     const { page, context, consumeConsoleErrors } = await boot(browser, open);

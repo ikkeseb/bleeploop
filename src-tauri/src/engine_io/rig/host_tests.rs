@@ -590,7 +590,7 @@ fn first_block_can_seat_an_install_ahead_of_a_long_replay() {
 
 // ── forget and closing ───────────────────────────────────────────────────────────────────────────────
 
-/// `forget` deletes a unit's tone files only while no unit holds its id (decided under the id's
+/// `forget` sets aside a unit's tone files only while no unit holds its id (decided under the id's
 /// reservation), and once the host is closing it answers `Held` (the shutdown keeps each removed
 /// unit's tone for the next launch).
 #[test]
@@ -607,20 +607,20 @@ fn forget_is_held_while_a_unit_holds_the_id_and_once_closing() {
     let b = Bench::with(fast_device(), Chains::new(), FakePluginConfig::default(), Some(ToneStore::new(tones.clone())));
     seated(b.app.add(0, 4, &builtin(4, UnitKind::Echo), &Place::End));
     assert_eq!(b.app.forget(4), Forgot::Held, "a unit holds 4");
-    assert!(files_of(4).iter().all(|f| f.exists()), "nothing deleted");
+    assert!(files_of(4).iter().all(|f| f.exists()), "nothing moved");
     b.remove(4);
-    wait_until("4's row is released", || b.app.forget(4) == Forgot::Deleted);
+    wait_until("4's row is released", || b.app.forget(4) == Forgot::Cleared);
     assert!(files_of(4).iter().all(|f| !f.exists()), "4's files are gone");
     b.host().set_closing();
     assert_eq!(b.app.forget(5), Forgot::Held, "closing");
     assert!(files_of(5).iter().all(|f| f.exists()), "5's files kept for the next launch");
 }
 
-/// `forget` answers `Deleted` only once no file of the id is left: a tone file another handle holds
-/// with no delete sharing (a sharing violation) is no delete, and it answers `Held`, so the restore asks
-/// again; once the handle is closed, the next forget deletes it.
+/// `forget` answers `Cleared` only once no file of the id is left: a tone file another handle holds
+/// with no delete sharing (a sharing violation) cannot be moved, and it answers `Held`, so the restore asks
+/// again; once the handle is closed, the next forget moves it.
 #[test]
-fn forget_is_held_while_a_file_cannot_be_deleted() {
+fn forget_is_held_while_a_file_cannot_be_moved() {
     use std::os::windows::fs::OpenOptionsExt;
     let folder = Folder::new("host-forget-locked");
     let tones = folder.0.join("tones");
@@ -635,7 +635,7 @@ fn forget_is_held_while_a_file_cannot_be_deleted() {
     assert_eq!(b.app.forget(6), Forgot::Held, "a file is left");
     assert!(tone.exists(), "the held file is left");
     drop(open);
-    assert_eq!(b.app.forget(6), Forgot::Deleted);
+    assert_eq!(b.app.forget(6), Forgot::Cleared);
     assert!(!tone.exists() && !pin.exists(), "6's files are gone");
 }
 

@@ -8,7 +8,8 @@
  *   writes and one failure notice;
  * - a state-only change (a PLAYING lane the engine reports STOPPED, no PCM or mix edit) advances the
  *   recovery on the next normal autosave (no forced flush), where an unchanged jam saves nothing more;
- * - a reloaded page (a fresh engine) loads that jam back with both lanes STOPPED, the lane that played
+ * - a third take retries after a failure even while the first lane’s volume keeps moving;
+ * - a reloaded page (a fresh engine) loads that jam back with all three lanes STOPPED, the lane that played
  *   when it was first saved included, in its meter and bars (the jam is three bars of 3/4, which 4/4
  *   would call 2.25 bars: a recovery that counted 4/4 bars would not save at all).
  *
@@ -87,7 +88,7 @@ await probe(async ({ browser, open }) => {
     IDBObjectStore.prototype.put = function (record, ...keys) {
       const request = put.call(this, record, ...keys);
       if (this.name === 'recovery' && this.transaction.db.name === 'bleeploop' && record?.key === 'latest') {
-        if (writes.push(performance.now()) <= 2) {
+        if (writes.push(performance.now()) <= 2 || writes.length === 5) {
           request.addEventListener('success', () => this.transaction.abort(), { once: true });
         }
       }
@@ -136,6 +137,27 @@ await probe(async ({ browser, open }) => {
   console.log(JSON.stringify({ states, firstSavedAt, stoppedSavedAt }));
   assert.equal(stoppedSavedAt > firstSavedAt, true, 'a state-only change advances the next normal autosave');
 
+  // The fifth write (a new take after the state-only save) fails. Keep moving a fader
+  // faster than the quiet window until the retry commits, without forcing a flush.
+  assert.equal(await page.evaluate(() => window.__recoveryWrites.length), 4);
+  await engineHolds(['Stopped', 'Stopped', 'Stopped']);
+  await page.waitForFunction(() => window.__recoveryWrites.length === 5, undefined, { timeout: 5000 });
+  let takeSavedAt = stoppedSavedAt;
+  const volumes = new Set();
+  for (let i = 0; i < 40 && takeSavedAt === stoppedSavedAt; i++) {
+    await page.evaluate((v) => window.__lf.looper.setVolume(0, v), 1 - (i + 1) / 50);
+    await page.waitForTimeout(200);
+    volumes.add(await page.evaluate(() => window.__lf.looper.trackVolume(0)));
+    takeSavedAt = await savedAt();
+  }
+  const attempts = await page.evaluate(() => window.__recoveryWrites.slice(4));
+  console.log(JSON.stringify({ takeSavedAt, attempts, distinctVolumes: volumes.size }));
+  assert.ok(volumes.size >= 3, 'the mix moved during backoff');
+  assert.ok(takeSavedAt > stoppedSavedAt, 'the take retries despite continuous mix edits');
+  assert.equal(attempts.length, 2);
+  assert.ok(attempts[1] - attempts[0] >= 1500, 'mix edits respect retry backoff');
+  assert.equal(consumeConsoleErrors('[autosave] Jam autosave failed').length, 1);
+
   // A fresh engine: the reloaded page restores the jam into it.
   await page.reload();
   await page.waitForFunction(() => '__lf' in window && window.__lf.native.loadedSessions.length === 1, undefined, { timeout: 15000 });
@@ -144,7 +166,7 @@ await probe(async ({ browser, open }) => {
     return splitSessionBytes(window.__lf.native.loadedSessions[0].slice().buffer).header;
   });
   console.log('restored', JSON.stringify(restored));
-  assert.deepEqual(restored.tracks.map((t) => [t.index, t.state]), [[0, 'Stopped'], [1, 'Stopped']], 'the jam comes back with both lanes STOPPED');
+  assert.deepEqual(restored.tracks.map((t) => [t.index, t.state]), [[0, 'Stopped'], [1, 'Stopped'], [2, 'Stopped']], 'the jam comes back with all three lanes STOPPED');
   assert.deepEqual([restored.meter, restored.bars], [THREE, 3], 'the jam comes back in its meter: three bars of 3/4');
   await context.close();
 });

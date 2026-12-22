@@ -45,14 +45,14 @@ pub enum Disposition {
     Restored { token: InstallToken },
     /// The model already held it, applied (same slot, id, kind and plugin identity, D9): never added.
     Matched { token: InstallToken },
-    /// Not restored this launch, kept at its place for the next: missing from the scan, a host or seat
+    /// Not restored this launch, kept at its place for the next: missing from the scan, plugin failure, host or seat
     /// refusal, an unresolved add whose owner exited, the restore stopped, no plugin host. `why` is for
     /// logs; a retry in this process (D5's `Device`) is the machine's own state. `token` is the
-    /// attempt's when an add got past the mint (a seat refusal, an unresolved add that failed later, a
+    /// attempt's when an add got past the mint (a plugin or seat failure, an unresolved add that failed later, a
     /// host refusal after the mint), so the projection tells its failed plate from a later plate under
     /// the same id, and the player's removal of that plate from a `Held` that never had one.
     Held { why: String, token: Option<InstallToken> },
-    /// Dropped: its plugin's own load failed (D5) or a crash marker named it (D6). Its tone files go
+    /// Dropped: a leftover crash marker named it (D6). Its tone files go
     /// with it (the machine's `Forget` action).
     Forgotten,
     /// Dropped: a source the player put in heads the slot (D9, [`crate::AddFail::SourceTaken`]).

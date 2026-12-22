@@ -229,8 +229,8 @@ struct Recorder {
     /// RETAKE: a stop in the grace ended the roll to let the pass in flight finish, while the last
     /// complete clean pass still sits in the free buffer (a punch-out before the edge commits it).
     finishing_kept: bool,
-    /// An input gap fell inside the window (inside the pass in flight, for a roll).
-    damaged: bool,
+    /// Earliest input gap start overlapping this window (the current pass for a roll).
+    first_gap: Option<Frame>,
     /// RETAKE: the lane whose REC approved the roll records next, from its pass edge.
     handoff: Option<usize>,
     /// A chain take: a FIXED take with no RETAKE roll on a chained lane (`configure_end`). Its window
@@ -265,7 +265,7 @@ impl Recorder {
             restart: None,
             roll: None,
             finishing_kept: false,
-            damaged: false,
+            first_gap: None,
             handoff: None,
             chain: false,
             first_pos: 0,
@@ -1602,9 +1602,10 @@ impl Looper {
                 end = start + plan_later_stop(cx.now, start, rec.align, fpb, self.master / fpb, self.max_take_bars(fpb), cx.clock.meter());
             }
         }
-        rec.end = Some(rec.end.map_or(end, |e| e.min(end)));
+        let end = rec.end.map_or(end, |e| e.min(end));
+        rec.end = Some(end);
         self.rec = Some(rec);
-        if rec.end.unwrap() <= cx.now {
+        if end <= cx.now {
             self.finish_capture(cx, i);
         }
     }
@@ -1614,7 +1615,17 @@ impl Looper {
     fn finish_capture(&mut self, cx: &mut Cx, i: usize) {
         let Some(rec) = self.rec.filter(|r| r.lane == i) else { return };
         let seam = rec.end;
-        if rec.damaged {
+        // A late press or device loss can leave already captured frames past the last
+        // complete bar. Only input used by the committed loop can spoil the take.
+        let damaged = rec.first_gap.is_some_and(|from| {
+            if rec.kind == Kind::Overdub {
+                return true;
+            }
+            let start = rec.start.unwrap();
+            let (fill, _) = self.take_loop(rec.end.unwrap() - start, self.fpb(cx));
+            from < start + fill.untouched()
+        });
+        if damaged {
             self.reject(cx, i, &rec);
         } else if rec.kind == Kind::Overdub {
             self.fade_tail(i, rec.end.unwrap());
@@ -1684,7 +1695,7 @@ impl Looper {
     fn head(&self) -> Option<(usize, Frame)> {
         let rec = self.rec?;
         let t = &self.lanes[rec.lane];
-        if rec.kind != Kind::Take || rec.roll.is_some() || rec.damaged || rec.stop_playback || t.armed || t.auto_armed || rec.bar <= 0 {
+        if rec.kind != Kind::Take || rec.roll.is_some() || rec.first_gap.is_some() || rec.stop_playback || t.armed || t.auto_armed || rec.bar <= 0 {
             return None;
         }
         let (w, seam) = (rec.end? - rec.start?, rec.end? - rec.align);
@@ -1826,7 +1837,7 @@ impl Looper {
         let i = rec.lane;
         let frames = rec.end.unwrap() - rec.start.unwrap();
         let mut roll = rec.roll.unwrap();
-        roll.kept = !rec.damaged;
+        roll.kept = rec.first_gap.is_none();
         if roll.kept {
             std::mem::swap(&mut self.lanes[i].live, &mut self.free);
         } else {
@@ -1834,7 +1845,7 @@ impl Looper {
         }
         roll.pass += 1;
         rec.roll = Some(roll);
-        rec.damaged = false;
+        rec.first_gap = None;
         rec.start = rec.end;
         rec.end = Some(rec.start.unwrap() + frames);
         rec.downbeat = rec.downbeat.map(|d| d + frames);
@@ -1899,7 +1910,7 @@ impl Looper {
         let kept = rec.roll.is_some_and(|r| r.kept) || rec.finishing_kept;
         // Events at a window edge run in the block after it: one ending the last rendered block has
         // not run yet.
-        let complete = rec.end.is_some_and(|e| e <= cx.now) && !rec.damaged;
+        let complete = rec.end.is_some_and(|e| e <= cx.now) && rec.first_gap.is_none();
         rec.roll = None;
         if kept && !complete {
             // A kept complete pass wins over the pass in flight, even inside its grace: a stop there
@@ -1920,7 +1931,7 @@ impl Looper {
         std::mem::swap(&mut t.live, &mut self.free);
         t.audible = t.logical();
         t.written = rec.end.unwrap() - rec.start.unwrap();
-        rec.damaged = false;
+        rec.first_gap = None;
         self.rec = Some(rec);
         self.finish_capture(cx, i);
     }
@@ -2569,8 +2580,12 @@ impl Looper {
 
     fn damage_from_gap(&mut self) {
         let gap = self.gap;
-        if let Some(rec) = self.rec.as_mut().filter(|r| gap.iter().any(|&g| r.hit(g))) {
-            rec.damaged = true;
+        if let Some(rec) = self.rec.as_mut() {
+            for (from, to) in gap {
+                if rec.hit((from, to)) {
+                    rec.first_gap = Some(rec.first_gap.map_or(from, |old| old.min(from)));
+                }
+            }
         }
     }
 
@@ -2639,7 +2654,7 @@ impl Looper {
         let Some(rec) = self.rec.as_mut() else { return };
         let Some(start) = rec.start else { return };
         let lane = &mut self.lanes[rec.lane];
-        if lane.auto_armed || (rec.damaged && rec.kind == Kind::Overdub) {
+        if lane.auto_armed || (rec.first_gap.is_some() && rec.kind == Kind::Overdub) {
             return;
         }
         let lo = f0.max(start);

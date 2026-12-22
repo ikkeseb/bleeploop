@@ -146,8 +146,7 @@ fn a_disposition_wins_over_a_failed_plate() {
 
 #[test]
 fn forgotten_never_returns_through_a_late_failure() {
-    // The plugin's path (D5): its add is out (`Issued`) and its plate waits; then the plugin's own load
-    // fails, so the restore forgets it. Its failed plate stays visible, never applied.
+    // A failed plate under an id dropped by crash recovery must not reintroduce that unit.
     let r = record(vec![echo(1, 0.5), echo(2, 0.5)]);
     let units = vec![echo(1, 0.5), echo(2, 0.5)];
     let issued = plan(units.clone(), vec![(1, Disposition::Issued { token: Some(10) }), (2, Disposition::Queued)]);

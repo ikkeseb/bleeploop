@@ -622,7 +622,7 @@ function start(from: SessionSource): () => void {
   let retryAt = 0;
   let saveInitial = false;
   let audio = '';
-  /** Committed audio changed since the last save began: save on this poll, no quiet window. */
+  /** Unsaved committed audio skips the quiet window, including on retries. */
   let urgent = false;
 
   readyPromise = serialized(() => restoreLatestImpl(undefined, true))
@@ -658,29 +658,28 @@ function start(from: SessionSource): () => void {
         const now = performance.now();
         const nextAudio = committedAudio(current.parts);
         if (nextAudio !== audio) {
+          // Only a new audio commit can jump an outstanding retry deadline.
+          retryAt = 0;
           audio = nextAudio;
           urgent = true;
         }
         if (current.value !== observed) {
           observed = current.value;
           quietSince = now;
-          // A new edit gets its usual quiet window, committed audio none. Returning to the saved jam ends
-          // the failure streak.
-          retryAt = 0;
-          if (observed === saved) retryDelay = 0;
-          if (!urgent) return;
         }
         if (current.value === saved) {
+          retryDelay = 0;
+          retryAt = 0;
           urgent = false;
           return;
         }
         if (now < retryAt || (!urgent && now - quietSince < QUIET_MS)) return;
 
         saving = true;
-        urgent = false;
         void serialized(() => persistCurrent(current))
           .then((persisted) => {
             saved = persisted;
+            urgent = false;
             retryDelay = 0;
             retryAt = 0;
           })

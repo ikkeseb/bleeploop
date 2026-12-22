@@ -2,7 +2,7 @@
  * pnpm probe named-sounds
  * Drive My sounds and a note slot's take label while the other slot is live.
  * Reload through IndexedDB, refuse a changed plugin before
- * touching the slot, restore the original bytes, and roll back a half-loaded chain. Scripted feed
+ * touching the slot, restore the original bytes, open the recalled amp's editor, and roll back a half-loaded chain. Scripted feed
  * and host replies only: no native plugin, real audio, or on-disk desktop upgrade.
  */
 import assert from 'node:assert/strict';
@@ -109,12 +109,20 @@ await probe(async ({ open }) => {
         host.add = async (...args) => {
           if (args[2].kind !== 'echo') return add(...args);
           host.add = add;
+          const { runAction } = await import('/src/app/actions.ts');
+          window.recDisabled = document.querySelector('.lp-core').disabled;
+          runAction('recDub');
+          runAction('recDub', 1);
           throw new Error('Cannot seat echo');
         };
       });
       await show();
       await saved.click();
       await error(/Cannot seat echo/);
+      assert.ok(await page.evaluate(() => window.recDisabled && !window.__lf.native.sent.some(
+        (c) => c.Action === 'RecDub' || c.ActionOn?.[1] === 'RecDub',
+      )), 'neither the lane nor a transport key starts a take mid-replacement');
+      assert.ok(await page.locator('.lp-core').first().isEnabled(), 'REC is available again after rollback');
       assert.deepEqual(await units(), [['reverb', null, false]], 'the prior chain survived a failed second add');
     } else {
       await scan('changed');
@@ -137,7 +145,11 @@ await probe(async ({ open }) => {
       assert.deepEqual(restored, [['synth', 1, false], ['echo', null, true], ['plugin', null, false]]);
       const tone = await page.evaluate(async () => {
         const fake = window.__lf.native.chain;
-        const bytes = await fake.host.takeTone(fake.chains()[0].units[2].id);
+        const amp = fake.chains()[0].units[2].id;
+        // D29 binds the editor to the first instance. Adding and then reloading loses it.
+        await fake.host.openEditor(amp);
+        if (!fake.editorsOpen.has(amp)) throw new Error('The recalled amp editor did not open');
+        const bytes = await fake.host.takeTone(amp);
         return bytes && btoa(String.fromCharCode(...bytes));
       });
       assert.equal(tone, ampTone, 'the recalled amp loaded the saved tone after a page reload');

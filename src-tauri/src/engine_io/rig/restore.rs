@@ -30,7 +30,7 @@
 //! restore first) and commits it through the store; `CommitMarker` and `RemoveMarker` write the marker;
 //! each is one write under `disk`, refused once close began, and answered `Committed`/`CommitFailed`.
 //! `Settle` and `Backoff` are the loop's timers, counted from the turn's view (`now` moves on by the
-//! real time the turn took before its actions). `Forget` asks the host to delete the unit's tone files
+//! real time the turn took before its actions). `Forget` asks the host to set aside the unit's tone files
 //! under the id's reservation; one a unit holds is asked again at each later turn (the files are that
 //! unit's until it leaves). Nothing here runs under `inner` or `disk` but the store's write.
 //!
@@ -50,13 +50,13 @@
 //! runs, or close cancelled it and it never will, so any refusal before it, the host's or the owner's,
 //! that answers after close's inputs leaves no crash marker. Close answers a cancelled add
 //! `AddFail::Host` (the restore withdraws its load and holds the unit at its place). An add whose
-//! plugin code started (a built-in's once its host call began) stays as SEAT-C keeps one in flight. **Once `closing` is set the driver makes no host call
+//! plugin call is still in setup is withdrawn on orderly close. A panic or unresolved timeout stays marked. **Once `closing` is set the driver makes no host call
 //! and feeds nothing:** [`Rig::inputs`] returns at once, [`Rig::drive`] runs no action, and an answer
 //! in hand is fed only under `inner` with `closing` checked there (close's `judge` takes `inner` after
 //! `closing`, so a feed after it, which could queue an add `Closing` never sees, is refused); only
 //! `Closing`'s own actions run (the marker's, on the store before it drops). A `Forget` runs under
 //! `calls` with `closing` checked there (`Rig::forget`): close's inputs wait for one in progress,
-//! two file deletes at most, and none runs after them; one not run by then is not run, and that unit's
+//! two file moves at most, and none runs after them; one not run by then is not run, and that unit's
 //! files stay. Lock order: `driver`, `inner`, `calls`, then the host's id reservation and its `state`.
 //! A call's log line is written once `calls` is released.
 
@@ -121,11 +121,11 @@ pub(crate) trait RestoreHost: RigModel + Send + Sync {
     /// after the add answered. True for an attempt no owner ran for.
     fn exited(&self, token: InstallToken) -> bool;
 
-    /// Delete unit `id`'s tone files (`unit-<id>.tone`, `unit-<id>.pin`) under the id's reservation:
+    /// Set aside unit `id`'s tone files (`unit-<id>.tone`, `unit-<id>.pin`) under the id's reservation:
     /// atomically with the check that no unit holds the id, so a unit added under it after this call
-    /// keeps its files. `Held` when a unit holds it (nothing deleted; the driver asks again later).
+    /// keeps its files. `Held` when a unit holds it (nothing moved; the driver asks again later).
     /// Called under the rig's `calls` lock, which close waits for: it takes no rig lock, and it never
-    /// waits on more than the reservation and the two deletes (an add holds the reservation only at its
+    /// waits on more than the reservation and the two moves (an add holds the reservation only at its
     /// mint, never across a load).
     fn forget(&self, id: UnitId) -> Forgot;
 
@@ -219,7 +219,7 @@ const STARTED: u8 = 1;
 const CANCELLED: u8 = 2;
 /// A plugin add's host call runs and the plugin's code has not started: none of it ran for this add.
 const BEFORE_LOAD: u8 = 3;
-/// A plugin add's plugin code started: its load stays in the marker at close (SEAT-C).
+/// The owner passed the last gate and can now run plugin code.
 const LOADING: u8 = 4;
 
 /// A plugin add's last gate step, which its unit owner takes right before the plugin's first code
@@ -258,8 +258,7 @@ pub(super) struct Turn {
     /// Close's: the answer it took out of `Calls` in its own inputs, before its feed wait and its view.
     /// An answer received after that (by a tick past its `closing` check) is not fed.
     answer: Option<Event>,
-    /// Close's: its inputs cancelled the add behind its start gate, or a plugin add whose loader had not
-    /// started (answered `AddFail::Host`).
+    /// Close withdrew an add before its start or during a live setup (`AddFail::Host`).
     cancelled: bool,
     /// The latches set, then the timers due.
     after: Vec<Event>,
@@ -367,7 +366,7 @@ impl Rig {
                 Timer::Event(event) => event,
             });
         }
-        d.held_forgets.retain(|&id| self.forget(&**host, id) != Some(Forgot::Deleted));
+        d.held_forgets.retain(|&id| self.forget(&**host, id) != Some(Forgot::Cleared));
         turn
     }
 
@@ -382,7 +381,11 @@ impl Rig {
             let mut calls = lock(&self.calls);
             let line = receive(&mut calls);
             let cancelled = cancel(&mut calls);
-            (calls.answer.take(), cancelled, calls.watch.clone(), line)
+            // An orderly exit can interrupt a slow setup. Withdraw that live call from the
+            // marker without waiting. A disconnected (panicked) call was removed by receive,
+            // so its marker still protects the next launch, as does an unresolved timeout.
+            let loading = calls.out.as_ref().is_some_and(|out| out.gate.load(Acquire) == LOADING);
+            (calls.answer.take(), cancelled || loading, calls.watch.clone(), line)
         };
         if let Some(line) = line {
             log::error!("{line}");
@@ -393,7 +396,7 @@ impl Rig {
 
     /// `turn`'s events in the order they are fed, under `inner` (`actions` is its queue): the device's,
     /// the answer received (a tick's from `Calls`, close's its own), then the latches and the timers.
-    /// At close, an add that never started is answered (`AddFail::Host`, before the latches): the one
+    /// At close, a withdrawn add is answered (`AddFail::Host`, before the latches): the one
     /// close's inputs cancelled, one still queued in `actions`, or one `drive` registered after those
     /// inputs (its pop and its gate under `inner`, raced by them), cancelled here. The fed latches stop
     /// being followed.
@@ -408,7 +411,7 @@ impl Rig {
             let queued = actions.iter().any(|a| matches!(a, Action::Add { .. }));
             actions.retain(|a| !matches!(a, Action::Add { .. }));
             if turn.cancelled || queued || cancel(&mut calls) {
-                let why = "the app closed before the add's load started".to_string();
+                let why = "the app closed during restore".to_string();
                 events.push(Event::AddAnswered(Err(AddFail::Host { why, retry: Retry::Launch, token: None })));
             }
         }
@@ -474,7 +477,7 @@ impl Rig {
 
     /// [`RestoreHost::forget`] under `calls`, unless close began (`None`: not asked, the files stay).
     /// Close takes `calls` right after it sets `closing`, so no forget runs once close read its inputs,
-    /// and close waits at most for one forget's two file deletes. Lock order: `calls`, then the host's
+    /// and close waits at most for one forget's two file moves. Lock order: `calls`, then the host's
     /// id reservation, then the model's `state`.
     fn forget(&self, host: &dyn RestoreHost, id: UnitId) -> Option<Forgot> {
         let _calls = lock(&self.calls);

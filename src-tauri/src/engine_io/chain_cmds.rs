@@ -33,7 +33,7 @@ use super::unit_host::{
 };
 use super::EngineHost;
 use crate::host::engine_slot::{EngineSlotEvent, EventSink, PluginFormat};
-use crate::host::tone::{Tone, ToneBinding, ToneKey, ToneStore, ToneTokens};
+use crate::host::tone::{ToneBinding, ToneKey, ToneStore, ToneTokens};
 use crate::host::unit_owner::{self, Answer, ExitLatch, FailClass, LoadFail, UnitOwner};
 use crate::host::{ParamDesc, PluginHostState};
 
@@ -366,11 +366,27 @@ const _: fn() = || {
 /// [`Chains::forget_files`]'s answer (the restore's `RestoreHost::forget`, which re-exports it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Forgot {
-    /// No unit held the id: its tone files are gone (or there were none).
-    Deleted,
-    /// A unit holds the id (its files are that unit's, and nothing was deleted), the host is closing,
-    /// or a file could not be deleted and is left: the driver asks again at a later turn.
+    /// The files are out of the automatic restore path (or there were none).
+    Cleared,
+    /// A unit holds the id (its files are that unit's, and nothing was moved), the host is closing,
+    /// or a file could not be moved and is left: the driver asks again at a later turn.
     Held,
+}
+
+/// Preserve the bytes for manual recovery without automatically loading a suspect tone again.
+/// The rig lock excludes other restores and the caller holds the id reservation.
+fn set_aside_tone(dir: &std::path::Path, name: &str) -> std::io::Result<()> {
+    let source = dir.join(name);
+    if !source.try_exists()? {
+        return Ok(());
+    }
+    let mut target = dir.join(format!("{name}.recovered"));
+    let mut n = 0;
+    while target.try_exists()? {
+        n += 1;
+        target = dir.join(format!("{name}.recovered-{n}"));
+    }
+    std::fs::rename(source, target)
 }
 
 /// Departing owners awaiting instant drop in `sweep` or final stop/join in `join_all`.
@@ -848,7 +864,7 @@ impl Chains {
     /// read between its plate's insert and the registration (a `rig_view` may find it there), and one
     /// this host never minted for an add (a reload's candidate included; the rig reads only an add's,
     /// its plate's `added_by`).
-    #[cfg_attr(not(test), allow(dead_code))] // the tests read it; the rig's host reads `exit_known`
+    #[cfg(test)]
     pub(crate) fn exited(&self, token: InstallToken) -> bool {
         self.exit_known(token).unwrap_or(false)
     }
@@ -860,18 +876,9 @@ impl Chains {
         exits.get(&token).map(ExitLatch::is_set)
     }
 
-    /// The rig's forget (`RestoreHost::forget`): delete unit `id`'s tone files (`unit-<id>.tone`,
-    /// `unit-<id>.pin` in `tones_dir`) under `id_guard`, which every add's mint takes before it reserves
-    /// an id (never a slot's order lock: this waits at most for a mint, never for an add's load). `Held`,
-    /// nothing deleted, when a unit holds the id (a row reserves it, a live plate or a queued removal
-    /// carries it: its files are that unit's), and once the host is closing (the shutdown keeps each
-    /// removed unit's tone for the next launch). Both are decided under `state`, the lock the shutdown's
-    /// unit removal takes after it marks the host closing (`Self::unload_all`): either no unit held the
-    /// id before the shutdown began, and none can take it while `id_guard` is held here, so the shutdown
-    /// keeps no file of this id; or closing reads true. `Held` too when a file is left (any failure but
-    /// not found: a sharing violation, a denied access): the restore asks again at a later turn. A file
-    /// left is logged once per error kind (`forget_left`), and again only after it went or its error
-    /// changed.
+    /// A crash marker quarantines the unit. Move its files out of the restore path under
+    /// `id_guard`, which each add takes before reserving an id. Never move a live unit's files
+    /// or the ones shutdown keeps. A sharing violation leaves them for the driver's next turn.
     pub(crate) fn forget_files(&self, host: &EngineHost, id: UnitId, tones_dir: Option<&std::path::Path>) -> Forgot {
         let _id_guard = self.id_guard.lock().unwrap_or_else(|e| e.into_inner());
         {
@@ -886,7 +893,7 @@ impl Chains {
         let mut left = false;
         if let Some(dir) = tones_dir {
             for name in [crate::host::tone::ToneIdentity::unit_file_name(id), crate::host::tone::ToneIdentity::unit_pin_name(id)] {
-                let failed = match std::fs::remove_file(dir.join(&name)) {
+                let failed = match set_aside_tone(dir, &name) {
                     Ok(()) => None,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                     Err(e) => Some(e),
@@ -899,7 +906,7 @@ impl Chains {
                     Some(e) => {
                         left = true;
                         if logged.insert(name.clone(), e.kind()) != Some(e.kind()) {
-                            log::warn!("[chain_cmds] unit {id}: the forgotten unit's {name} was not deleted ({e}); tried again later, logged once");
+                            log::warn!("[chain_cmds] unit {id}: the forgotten unit's {name} could not be set aside ({e}); tried again later, logged once");
                         }
                     }
                 }
@@ -908,7 +915,7 @@ impl Chains {
         if left {
             Forgot::Held
         } else {
-            Forgot::Deleted
+            Forgot::Cleared
         }
     }
 
@@ -968,52 +975,40 @@ impl Chains {
         let minted = ExitLatch::new();
         self.track_exit(token, &minted);
 
-        let inst = self.affinity.lock().unwrap_or_else(|e| e.into_inner()).claim(&plugin.path);
-        // The token's tone this add redeemed into `unit-<id>.tone`: an owner whose add ends without ever applying
-        // a seat puts back what that file replaced (`ToneKeeper::undo_load`), so the tone goes back under its
-        // token for a later load.
-        let mut redeemed: Option<(u32, Tone)> = None;
-        let tone = match tones {
-            Some(store) => {
-                let key = ToneKey::Unit { unit, slot, identity: plugin.clone() };
-                let imported = match tone_token {
-                    Some(tok) => {
-                        let parked = self.tokens.lock().unwrap_or_else(|e| e.into_inner()).take(tok, &plugin);
-                        match parked {
-                            Some(t) => match store.redeem(&key, t) {
-                                Ok(imp) => {
-                                    redeemed = Some((tok, imp.tone.clone()));
-                                    Some(imp)
-                                }
-                                Err(why) => {
-                                    log::warn!(
-                                        "[chain_cmds] slot {slot} unit {unit}: tone token {tok} redeem failed: {why}; loading without it"
-                                    );
-                                    None
-                                }
-                            },
-                            None => {
-                                log::warn!(
-                                    "[chain_cmds] slot {slot} unit {unit}: tone token {tok} unknown or bound to another plugin; loading without it"
-                                );
-                                None
-                            }
-                        }
-                    }
-                    None => None,
+        // A requested sound is part of the add. Refuse before opening an instance with
+        // different settings if the token expired or the store could not accept it.
+        let mut redeemed = None;
+        let tone = match (tones, tone_token) {
+            (None, None) => None,
+            (store, requested) => {
+                let prepare = || -> Result<ToneBinding, String> {
+                    let store = store.ok_or_else(|| "no app-local data folder to keep tones in".to_string())?;
+                    let key = ToneKey::Unit { unit, slot, identity: plugin.clone() };
+                    let imported = if let Some(tok) = requested {
+                        let parked = self.tokens.lock().unwrap_or_else(|e| e.into_inner()).take(tok, &plugin)
+                            .ok_or_else(|| format!("tone token {tok} is not parked for {}", plugin.path))?;
+                        Some(store.redeem(&key, parked)?)
+                    } else {
+                        None
+                    };
+                    Ok(ToneBinding { store: store.clone(), key, imported })
                 };
-                Some(ToneBinding { store: store.clone(), key, imported })
-            }
-            None => {
-                if let Some(tok) = tone_token {
-                    log::warn!(
-                        "[chain_cmds] slot {slot} unit {unit}: no tone store; ignoring tone token {tok}"
-                    );
+                match prepare() {
+                    Ok(binding) => {
+                        redeemed = requested.zip(binding.imported.as_ref().map(|imp| imp.tone.clone()));
+                        Some(binding)
+                    }
+                    Err(why) => {
+                        unit_host.failed(why.clone());
+                        unit_host.release();
+                        minted.end();
+                        return Err(AddFail::Host { why, retry: Retry::Launch, token: Some(token) });
+                    }
                 }
-                None
             }
         };
 
+        let inst = self.affinity.lock().unwrap_or_else(|e| e.into_inner()).claim(&plugin.path);
         let opened = {
             let handed = unit_owner::hand_exit(&minted);
             let opened = open(format, &plugin, unit_host, sink, tone).map_err(Into::into);
@@ -1962,6 +1957,26 @@ impl Chains {
             Owner::Builtin(_) => Err(format!("unit {unit} is not a plugin unit")),
             Owner::Plugin(p) => p.owner.take_tone(),
         }
+    }
+
+    /// A named sound is about to add a fresh instance, even when no plugin is seated.
+    pub(crate) fn park_named(
+        &self,
+        doc: (&PluginHostState, u32),
+        tones: Option<&ToneStore>,
+        slot: usize,
+        bytes: &[u8],
+        plugin: &PluginRef,
+    ) -> Result<ChainToneImport, String> {
+        current_document(doc.0, doc.1)?;
+        if slot >= SLOT_COUNT {
+            return Err(format!("no slot {slot}"));
+        }
+        tones.ok_or_else(|| "no app-local data folder to keep tones in".to_string())?;
+        let tone = ToneStore::check(bytes, plugin)?;
+        let name = tone.name.clone();
+        let token = self.tokens.lock().unwrap_or_else(|e| e.into_inner()).park(tone);
+        Ok(ChainToneImport { token: Some(token), name, matches: Vec::new() })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2935,10 +2950,11 @@ pub async fn chain_tone_take(
 /// headers: `slot`, `plugin` (`{ format, path, id }` as JSON, ASCII with `\u` escapes, as
 /// `plugin_tone_import`), `unit` (optional: the unit the session saved it for), `epoch`. The tone is
 /// checked against `plugin` and nothing is written unless no unit matches (then it becomes the slot's
-/// file, token `null`).
+/// file, token `null`). With `named: 1` the tone is always parked for a new unit instead.
 #[tauri::command]
 pub async fn chain_tone_import(request: tauri::ipc::Request<'_>, app: tauri::AppHandle) -> Result<ChainToneImport, String> {
     let header = |name: &str| request.headers().get(name).and_then(|v| v.to_str().ok());
+    let named = header("named") == Some("1");
     let slot: u8 = header("slot").and_then(|v| v.parse().ok()).ok_or("chain_tone_import needs a slot header")?;
     let plugin: PluginRef = header("plugin")
         .and_then(|v| serde_json::from_str(v).ok())
@@ -2954,6 +2970,9 @@ pub async fn chain_tone_import(request: tauri::ipc::Request<'_>, app: tauri::App
     let bytes = bytes.clone();
     blocking(app, "chain_tone_import", move |app, state| {
         let host = app.host()?;
+        if named {
+            return app.chains.park_named((state, epoch), app.tones.as_ref(), usize::from(slot), &bytes, &plugin);
+        }
         app.chains
             .tone_import(&host, (state, epoch), app.tones.as_ref(), usize::from(slot), &bytes, &plugin, unit)
     })

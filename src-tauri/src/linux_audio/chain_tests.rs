@@ -1100,6 +1100,11 @@ fn tone_for_a_plugin_no_unit_holds_is_stored_as_the_slot_file() {
     let absent = PluginRef { format: "clap".into(), path: "/tmp/lf-chain-test-absent.clap".into(), id: "test.absent".into() };
     let bytes = encode_tone(&Tone { identity: absent.clone(), name: "Absent".into(), state: b"absent-session".to_vec() });
     assert_eq!(twins.store.load(0, &absent).expect("the store reads"), None, "no slot file before the import");
+    // A named sound targets a new instance. No match must not overwrite the slot default.
+    let named = twins.rig.chains.park_named(twins.doc(), Some(&twins.store), 0, &bytes, &absent).unwrap();
+    assert_eq!(twins.store.load(0, &absent).unwrap(), None);
+    let token = named.token.expect("parked for add");
+    assert_eq!(twins.rig.chains.take_parked_tone(token, &absent).unwrap().state, b"absent-session");
     let imported = twins
         .rig
         .chains

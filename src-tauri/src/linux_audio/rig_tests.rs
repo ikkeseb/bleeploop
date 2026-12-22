@@ -19,7 +19,7 @@
 //! U13 (a SYNTH and an instrument plugin restored at their slots' heads, playing). U5 also holds an add
 //! sent before a rebuild until the new engine took the seed.
 
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, SeqCst}};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -131,33 +131,10 @@ impl Folder {
         std::fs::hard_link(&record, &link).expect("a hard link to the record");
         Watch { record, link }
     }
-
-    /// Whether this system's permissions refuse a write in a read-only folder (not as root): the one
-    /// discriminating step of U9 needs it.
-    fn permissions_bind(&self) -> bool {
-        let probe = self.0.join("probe");
-        std::fs::create_dir(&probe).expect("a probe folder");
-        set_writable(&probe, false);
-        let refused = std::fs::write(probe.join("x"), b"x").is_err();
-        set_writable(&probe, true);
-        let _ = std::fs::remove_dir_all(&probe);
-        refused
-    }
-
-    /// The data folder read-only, or writable again: the record and the marker cannot be written while
-    /// it is read-only (each a new file in the folder); `tones/` stays writable.
-    fn writable(&self, yes: bool) {
-        set_writable(&self.0, yes);
-    }
-}
-
-fn set_writable(dir: &std::path::Path, yes: bool) {
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(if yes { 0o755 } else { 0o555 })).expect("set the folder's mode");
 }
 
 impl Drop for Folder {
     fn drop(&mut self) {
-        set_writable(&self.0, true);
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
@@ -1849,69 +1826,35 @@ fn u8_a_plugin_missing_from_the_scan_is_held_and_restored_when_it_is_back() {
 
 // ── U9: a plugin that fails its load ────────────────────────────────────────────────────────────────
 
-/// U9's launch: ECHO 1, plugin F 2, ECHO 3 in slot A, F's tone kept; `config` makes F's fake.
-fn u9_launch(folder: &Folder, f: &PluginRef, config: impl Fn() -> FakePluginConfig + Send + Sync + 'static) -> (Launch, Arc<FakeLoader>) {
-    folder.write(&record(vec![echo_unit(1, 0.4), plugin_unit(2, f), echo_unit(3, 0.6)], Vec::new()));
-    folder.keep_tone(2, f, b"F's tone");
-    let loader = FakeLoader::new(move |_| config());
-    let launch = Launch::running(folder, scan_of(vec![found(f, Some(true))]), loader.clone());
-    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
-    (launch, loader)
-}
-
-/// U9: the plugin's own load fails: it is forgotten, durably before its effects. While the record
-/// cannot be written (the data folder read-only from inside the load on: the commit fails and is tried
-/// again on its backoff), its tone stays and the file still holds it; once the folder is writable, the
-/// record without it is committed and only then its tone goes. The rest restore, the marker goes.
+/// A returned setup error leaves the neighbouring units playable. Retry the same rig on disk,
+/// without seeding the record or tone again, and check what reaches the plugin.
 #[test]
-fn u9_a_plugin_that_fails_its_load_is_forgotten_after_the_record_without_it_is_stored() {
-    let folder = Arc::new(Folder::new("u9"));
+fn u9_a_failed_load_keeps_its_place_and_tone_for_the_next_launch() {
+    let folder = Folder::new("u9");
     let f = plugin("failing");
-    let binding = folder.permissions_bind();
-    let read_only = {
-        let folder = folder.clone();
-        Arc::new(move || folder.writable(false)) as Arc<dyn Fn() + Send + Sync>
-    };
-    let (mut launch, loader) = u9_launch(&folder, &f, move || FakePluginConfig {
-        on_load: binding.then(|| read_only.clone()),
-        fail_load: Some("the plugin's own setup failed".into()),
-        ..Default::default()
-    });
-    launch.run_until("F's load failed and the rest seated", |l| l.applied(0) == [1, 3] && l.plate(2).is_some_and(|p| p.failed_add));
-    if binding {
-        for _ in 0..TURNS {
-            launch.step();
-            assert!(folder.tone_files(2), "its tone stays while the record without it is not stored");
-        }
-        assert_eq!(folder.ids(0), [1, 2, 3], "the file still holds it");
-        folder.writable(true);
-    } else {
-        eprintln!("u9: this system writes into a read-only folder (root?); only the end state is checked");
+    folder.write(&record(vec![echo_unit(1, 0.4), plugin_unit(2, &f), echo_unit(3, 0.6)], Vec::new()));
+    folder.keep_tone(2, &f, b"F's tone");
+    {
+        let loader = FakeLoader::new(|_| FakePluginConfig {
+            fail_load: Some("the plugin's own setup failed".into()),
+            ..Default::default()
+        });
+        let mut launch = Launch::running(&folder, scan_of(vec![found(&f, Some(true))]), loader.clone());
+        launch.rig.open(&launch.host);
+        launch.run_until("the rest seated and the marker gone", |l| {
+            l.applied(0) == [1, 3] && l.plate(2).is_some_and(|p| p.failed_add) && !folder.marker_file()
+        });
+        assert_eq!(loader.of(&f).len(), 1);
+        launch.quit();
     }
-    launch.run_until("the record without F, then its tone gone", |_| {
-        let gone = !folder.tone_files(2);
-        if gone {
-            assert_eq!(folder.ids(0), [1, 3], "the record without it came first");
-        }
-        gone && !folder.marker_file()
-    });
-    assert_eq!(loader.of(&f).len(), 1);
-    launch.quit();
-    assert_eq!(folder.ids(0), [1, 3]);
-}
-
-/// U9's control: the same record with a healthy plugin restores it at its place, its tone kept.
-#[test]
-fn u9_control_a_healthy_load_restores_it() {
-    let folder = Folder::new("u9-control");
-    let f = plugin("failing");
-    let (mut launch, _) = u9_launch(&folder, &f, FakePluginConfig::default);
-    launch.run_until("restored", |l| l.applied(0) == [1, 2, 3]);
-    launch.later(SETTLE + Duration::from_millis(100));
-    launch.run_until("the marker goes", |_| !folder.marker_file());
-    assert!(folder.tone_files(2));
-    launch.quit();
     assert_eq!(folder.ids(0), [1, 2, 3]);
+    let loader = FakeLoader::new(|_| FakePluginConfig::default());
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&f, Some(true))]), loader.clone());
+    launch.rig.open(&launch.host);
+    launch.run_until("the plugin is back", |l| l.applied(0) == [1, 2, 3]);
+    let loads: Vec<_> = loader.of(&f).iter().map(|l| (l.unit, l.restored())).collect();
+    assert_eq!(loads, [(Some(2), Some(b"F's tone".to_vec()))]);
+    launch.quit();
 }
 
 // ── U10: a restore a crash interrupted ──────────────────────────────────────────────────────────────
@@ -1942,13 +1885,18 @@ fn u10_a_restore_a_crash_interrupted_forgets_the_load_it_died_in() {
     let folder = Folder::new("u10");
     let (g, q) = (plugin("crashing"), plugin("healthy"));
     u10_crash_in_gs_load(&folder, &g, &q);
+    let tones = folder.0.join("tones");
+    let original = std::fs::read(tones.join("unit-1.tone")).unwrap();
+    std::fs::write(tones.join("unit-1.tone.recovered"), b"older").unwrap();
     let loader = FakeLoader::new(|_| FakePluginConfig::default());
     let mut launch = Launch::running(&folder, scan_of(vec![found(&g, Some(true)), found(&q, Some(true))]), loader.clone());
     assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
     launch.run_until("the rest restored", |l| l.applied(0) == [2, 3]);
     assert!(loader.of(&g).is_empty(), "G's loader is never called");
     assert_eq!(folder.ids(0), [2, 3], "the record loses G");
-    assert!(!folder.tone_files(1), "and its tone files");
+    assert!(!folder.tone_files(1), "the next add must not load a suspect tone");
+    assert_eq!(std::fs::read(tones.join("unit-1.tone.recovered")).unwrap(), b"older");
+    assert_eq!(std::fs::read(tones.join("unit-1.tone.recovered-1")).unwrap(), original);
     assert!(folder.tone_files(3));
     let notice = launch.rig.open(&launch.host).notice.expect("a reload is told");
     assert_eq!(notice.forgotten, ["crashing.clap".to_string()]);

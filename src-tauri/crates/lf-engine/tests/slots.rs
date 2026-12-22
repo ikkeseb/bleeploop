@@ -1690,6 +1690,30 @@ fn eviction_hands_every_unit_back_stopped_a_waiting_install_too() {
 
 const NON_FINITE: [f32; 3] = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
 
+#[test]
+fn bad_device_samples_are_silent_before_the_first_effect_and_in_the_take() {
+    for effect in [false, true] {
+        let mut rig = Rig::new();
+        if effect {
+            rig.install(0, Fake::effect(0.0, 1.0, &Probe::new()));
+        }
+        rig.set(Command::SetFixedLength(true));
+        rig.set(Command::SetFixedBars(1.0));
+        rig.press(Command::RecDub(0));
+        let bad = rig.start_frame() + 1000;
+        rig.set_stereo_inputs(move |f| [NON_FINITE.get((f - bad) as usize).copied().unwrap_or(0.25), 0.5], |_| [0.0; 2]);
+        rig.advance_to(rig.end_frame() + 1);
+        assert_eq!(rig.state(0), LaneState::Playing);
+        let pcm = rig.pcm2(0);
+        assert!(pcm.len() > 1003);
+        for (k, &pair) in pcm.iter().enumerate() {
+            let left = if (1000..1003).contains(&k) { 0.0 } else { 0.25 };
+            assert_eq!(pair, [left, if effect { left } else { 0.5 }], "effect={effect}, frame {k}");
+        }
+        assert_eq!(rig.engine.diag().slot_protocol_errors, 3);
+    }
+}
+
 fn finite(x: &[f32], what: &str) {
     assert_eq!(x.iter().position(|v| !v.is_finite()), None, "{what}: a non-finite frame");
 }

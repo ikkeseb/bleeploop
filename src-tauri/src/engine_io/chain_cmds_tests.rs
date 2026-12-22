@@ -4021,6 +4021,11 @@ fn e3_4_an_add_with_an_import_token_the_engine_refuses_leaves_no_file_and_the_to
     let spec = || UnitSpec { kind: UnitKind::Plugin, plugin: Some(amp.clone()), params: None, bypass: false };
     let slots = empty_slots();
 
+    // A lost token must fail before the plugin can replace the requested sound with its defaults.
+    let missing = chains.add(host, (&doc, epoch), &slots, Some(&store), 0, 992, spec(), 0, Some(token + 1), noop_sink(), &open);
+    assert!(missing.is_err());
+    assert!(restores.lock().unwrap().is_empty());
+
     let added = chains.add(host, (&doc, epoch), &slots, Some(&store), 0, 993, spec(), 0, Some(token), noop_sink(), &open);
     assert!(added.is_err(), "the engine refuses the unit on latency: {added:?}");
     wait_until(PATIENCE, "the refused unit's owner ends", || exited.load(Ordering::Acquire));

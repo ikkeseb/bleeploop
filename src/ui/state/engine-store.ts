@@ -769,6 +769,11 @@ function toggleSetting(toggle: EngineToggle): void {
   void sendEngine({ Action: { Toggle: toggle } });
 }
 
+function protectDepartedJam(rate: number, beforeReset: ClearToken | null): void {
+  const clear = engineSession.clearToken();
+  autosave.loopsDropped(rate, clear?.rate === rate ? clear : beforeReset);
+}
+
 function applyDeviceEvent(ev: DeviceEvent, beforeReset: ClearToken | null): void {
   switch (ev.type) {
     case 'Lost':
@@ -791,16 +796,16 @@ function applyDeviceEvent(ev: DeviceEvent, beforeReset: ClearToken | null): void
       forgetShare();
       break;
     case 'EngineFaulted':
+      protectDepartedJam(engineRate(), beforeReset);
       if (jackHost) setOpenFailure('The JACK engine stopped.');
       console.error(jackHost ? '[engine] the JACK engine faulted' : '[engine] the engine faulted and was replaced');
       notifyError(
-        'Could not keep the audio engine running. Restart BleepLoop to get back the last saved loops.',
-        jackHost ? 'A new recording replaces the saved loops.' : 'The engine restarted and the loops left with it. A new recording replaces the saved ones.',
+        jackHost ? 'The JACK engine stopped.' : 'The audio engine restarted without your loops.',
+        'Restart BleepLoop to recover the last saved loops. New takes are saved separately. Clear all new takes to bring back the earlier loops.',
       );
       break;
     case 'LoopsDropped': {
-      const clear = engineSession.clearToken();
-      autosave.loopsDropped(ev.from, clear?.rate === ev.from ? clear : beforeReset);
+      protectDepartedJam(ev.from, beforeReset);
       console.error(`[engine] the loops recorded at ${ev.from} Hz left the engine: it was rebuilt at ${ev.to} Hz`);
       notifyNote(
         'Loops left the audio engine',
@@ -957,8 +962,9 @@ function applyFrameNow(f: FeedFrame): void {
     meterAsked = false;
   }
   noteClear();
-  if (f.status) setEngineRate(f.status.sampleRate);
+  // EngineFaulted carries no rate. It belongs to the departing engine, even on a new device.
   for (const d of f.device) applyDeviceEvent(d, beforeReset);
+  if (f.status) setEngineRate(f.status.sampleRate);
   // No meter: no device runs, so the input reads silent.
   plain.recordLevel = f.meter?.record ?? 0;
   for (let s = 0; s < ENGINE_SLOTS; s++) {

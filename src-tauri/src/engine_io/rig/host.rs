@@ -34,9 +34,9 @@
 //!   to every page.
 //! - **The forget:** `Chains::forget_files` in the tone store's folder, under the chain host's id
 //!   reservation lock (`id_guard`), never a slot's order lock. [`Forgot::Held`] means a unit holds the
-//!   id, or a file is left (the other may be gone): a delete that fails for any reason but not-found (a
+//!   id, or a file is left (the other may be gone): a move that fails for any reason but not-found (a
 //!   sharing violation, a denied access) answers `Held`, so the driver asks again at its next turn.
-//!   `Deleted` only when no file of the id is left. A file left is logged once, again only once it
+//!   `Cleared` only when no file of the id is left. A file left is logged once, again only once it
 //!   went or its error kind changed, not at every turn's ask.
 
 use std::path::PathBuf;
@@ -129,7 +129,7 @@ pub(crate) struct AppHost {
     host: EngineHost,
     chains: Arc<Chains>,
     slots: Arc<Mutex<[EngineSlot; SLOT_COUNT]>>,
-    /// `None` without an app-local data folder: no tone is loaded or kept, and a forget deletes nothing.
+    /// `None` without an app-local data folder: no tone is loaded or kept, and a forget moves nothing.
     tones: Option<ToneStore>,
     /// The app-local data folder, for the scan's cache and the player's plugin folders.
     data_dir: Option<PathBuf>,

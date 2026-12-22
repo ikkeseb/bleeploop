@@ -419,7 +419,7 @@ impl RestoreHost for FakeHost {
         for name in [format!("unit-{id}.tone"), format!("unit-{id}.pin")] {
             let _ = std::fs::remove_file(self.dir.join(name));
         }
-        Forgot::Deleted
+        Forgot::Cleared
     }
 
     fn told(&self, notice: &Notice) {
@@ -964,10 +964,9 @@ fn close_inside_a_settle_removes_the_marker() {
     assert_eq!(folder.ids(0), vec![1]);
 }
 
-/// A close while a plugin's owner is in setup keeps it in the marker and the record (and drops the
-/// one settling beside it), without waiting for the add; its answer after the close writes nothing.
+/// Closing during a live setup keeps the record and clears the marker without waiting for the add.
 #[test]
-fn close_while_owner_in_setup_keeps_marker() {
+fn close_while_owner_in_setup_is_not_a_crash() {
     let folder = Folder::new("close-setup");
     let rec = record(vec![amp(1, "settling"), amp(2, "setup")], Vec::new());
     folder.write(files(), &rec);
@@ -978,7 +977,7 @@ fn close_while_owner_in_setup_keeps_marker() {
     l.until(t0, "the second plugin in setup", || l.fake.adds() == [1, 2] && on_disk(&folder) == Some(vec![1, 2]));
     l.close_within();
     assert_eq!(l.fake.answered(), 1, "close did not wait for the add");
-    assert_eq!(on_disk(&folder), Some(vec![2]), "the load in setup stays, the settling one goes");
+    assert_eq!(on_disk(&folder), None, "neither load was interrupted by a crash");
     assert_eq!(folder.ids(0), vec![1, 2]);
 
     let record_bytes = folder.bytes(files());
@@ -986,14 +985,13 @@ fn close_while_owner_in_setup_keeps_marker() {
     wait_until("the add answers", || l.fake.answered() == 2);
     std::thread::sleep(Duration::from_millis(50));
     assert!(!l.rig.tick(&*l.fake, t0 + SETTLE), "the writer stops at close");
-    assert_eq!(on_disk(&folder), Some(vec![2]));
+    assert_eq!(on_disk(&folder), None);
     assert_eq!(folder.bytes(files()), record_bytes, "nothing written after close");
 }
 
-/// CP2b's: a close while a restore add is held (`Waiting`: a take holds its install) keeps its entry in
-/// the record and its load in the marker, and drops the load settling beside it.
+/// An installed plugin waiting for a take to finish is safe to try again on the next launch.
 #[test]
-fn close_while_a_restore_add_is_held_keeps_its_entry_and_marker() {
+fn close_while_a_restore_add_is_held_keeps_its_entry_without_a_marker() {
     let folder = Folder::new("close-held");
     let rec = record(vec![amp(1, "held"), amp(2, "next")], Vec::new());
     folder.write(files(), &rec);
@@ -1003,7 +1001,7 @@ fn close_while_a_restore_add_is_held_keeps_its_entry_and_marker() {
     l.open();
     l.until(t0, "the next is in", || l.fake.applied(2) && on_disk(&folder) == Some(vec![1, 2]));
     l.close();
-    assert_eq!(on_disk(&folder), Some(vec![1]));
+    assert_eq!(on_disk(&folder), None);
     assert_eq!(folder.ids(0), vec![1, 2], "the held unit keeps its entry at its place");
 }
 
@@ -1318,10 +1316,9 @@ fn a_refused_seed_is_sent_again() {
     assert_eq!(l.fake.st().seeds.len(), 3, "two refused, then taken");
 }
 
-/// A plugin whose own setup failed is forgotten: out of the record, its tone file gone, the next unit
-/// added.
+/// A returned failure holds the unit and its tone while the next unit loads.
 #[test]
-fn a_plugin_failure_forgets_the_unit() {
+fn a_plugin_failure_keeps_the_unit() {
     let folder = Folder::new("plugin-fails");
     let rec = record(vec![amp(1, "fails"), echo_unit(2)], Vec::new());
     folder.write(files(), &rec);
@@ -1330,10 +1327,11 @@ fn a_plugin_failure_forgets_the_unit() {
     l.fake.script(1, &[Script::PluginFails]);
     let t0 = Instant::now();
     l.open();
-    l.until(t0, "forgotten, the next unit in", || l.fake.applied(2) && !tone(&folder, 1).exists());
-    assert!(matches!(l.disposition(1), Some(Disposition::Forgotten)));
-    assert_eq!(l.fake.st().forgot, vec![1]);
-    assert_eq!(folder.ids(0), vec![2]);
+    l.until(t0, "the next unit in", || l.fake.applied(2));
+    assert!(matches!(l.disposition(1), Some(Disposition::Held { .. })));
+    assert!(l.fake.st().forgot.is_empty());
+    assert!(tone(&folder, 1).exists());
+    assert_eq!(folder.ids(0), vec![1, 2]);
     l.until(t0, "the marker goes", || on_disk(&folder).is_none());
 }
 
@@ -1510,7 +1508,7 @@ fn an_answer_after_closes_judge_is_not_fed() {
 /// r2 D3: close feeds the answer it took in its own inputs, and none a tick past its check receives
 /// later. Here the add answers (a matched unit, its plate in no earlier view) after close took its
 /// view, and a tick receives it: fed after close's older view, the plate would read as removed and the
-/// unit leave the record. Not fed, the unit stays issued at its place and its load in the marker.
+/// unit leave the record. Not fed, the unit is held at its place without a crash marker.
 /// Needs the test hook (`Calls::pause`).
 #[test]
 fn close_feeds_no_answer_received_after_its_view() {
@@ -1548,13 +1546,13 @@ fn close_feeds_no_answer_received_after_its_view() {
         closing.join().expect("close");
     });
     assert_eq!(l.fake.answered(), 1);
-    assert!(matches!(l.disposition(1), Some(Disposition::Issued { token: None })), "{:?}", l.disposition(1));
+    assert!(matches!(l.disposition(1), Some(Disposition::Held { token: None, .. })), "{:?}", l.disposition(1));
     assert_eq!(folder.ids(0), vec![1], "the unit stays in the record");
-    assert_eq!(on_disk(&folder), Some(vec![1]), "a started add stays in the marker");
+    assert_eq!(on_disk(&folder), None, "a live setup interrupted by close is safe to retry");
 }
 
 /// r2 D4: no forget after close. A forget in progress when close begins holds close's inputs until it
-/// is done (two file deletes), and no forget runs after them: the second leftover unit's files stay.
+/// is done (two file moves), and no forget runs after them: the second leftover unit's files stay.
 #[test]
 fn close_waits_for_a_forget_in_progress_and_none_runs_after() {
     let folder = Folder::new("close-forget");

@@ -56,7 +56,8 @@ answered and refill this list from § Not heard yet: at most five, and the docs 
 
 1. **The amp-sim live, and takes on the click.** LIVE on the amp-sim's slot (VST3, Petrucci) and record a
    first take, an overdub and a FIXED 4: does the guitar feel immediate, and does every take keep its
-   attacks and endings on the click? (kept 2026-12-09)
+   attacks and endings on the click? Hold a chord across the loop boundary and listen for a click
+   as the loop wraps. (kept 2026-12-09)
 2. **A MIDI footswitch, if one is plugged (MIDI now runs natively, outside the WebView).** Try the
    pedal you learned before the update, then learn REC/DUB onto it (one tap) and take the jam's
    records with your foot: does it fire with no relearn, and is every press one action? (kept 2026-12-09)

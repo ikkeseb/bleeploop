@@ -136,6 +136,13 @@ function installChainProbe() {
     localStorage.clear();
     for (const [k, v] of Object.entries(JSON.parse(seed))) localStorage.setItem(k, v);
   }
+  if (cfg.denyRead) {
+    const get = Storage.prototype.getItem;
+    Storage.prototype.getItem = function (key) {
+      if (this === localStorage && key === cfg.denyRead) throw new DOMException('Legacy read denied', 'SecurityError');
+      return get.call(this, key);
+    };
+  }
   window.__refuse = cfg.refuse ?? null;
   window.__refusePartly = cfg.refusePartly ?? null;
   window.__sendDelay = cfg.sendDelay ?? 0;
@@ -749,7 +756,7 @@ await probe(async ({ browser, open }) => {
         live: window.__lf.native.sent.filter((c) => c.SetSlotLive?.[1] === true).map((c) => c.SetSlotLive[0]),
         adds: window.__chainProbe.adds.length,
         toasts: window.__lf.notify.toasts().map((t) => `${t.message} x${t.count}`),
-        keys: { rig: ls('lf.rig'), inFlight: ls('lf.rigInFlight'), rigRecall: ls('lf.rigRecall') },
+        keys: { rig: ls('lf.rig'), inFlight: ls('lf.rigInFlight'), rigRecall: localStorage['lf.rigRecall'] ?? null },
       };
     })),
     faders: await faderValues(),
@@ -825,9 +832,22 @@ await probe(async ({ browser, open }) => {
   r = await rigSettle();
   assert.deepEqual({ calls: r.calls, faders: r.faders, live: r.live }, { calls: [['open']], faders: ['0.8', '0.6'], live: [] }, 'the reset frame\'s slot gain over open\'s');
 
+  // Denying either read must leave native absent. Retry the same storage, without seeding it again.
+  async function retryAfterDeniedRead(seed, denyRead) {
+    await chainLaunch({ seed, rig: {}, denyRead });
+    const r = await rigSettle({ recall: [/^\[rig-recall\] the rig record's handover failed/] });
+    assert.deepEqual(r.calls, [['open']], denyRead);
+    assert.deepEqual(r.toasts, [THIS_TIME]);
+    assert.equal(r.keys.rigRecall, V089['lf.rigRecall']);
+    await chainLaunch({ rig: held(r) });
+  }
+  await retryAfterDeniedRead(V089, 'lf.rigRecall');
+  r = await rigSettle();
+  assert.deepEqual(r.calls, [['open'], ['import', UPGRADED_V089]]);
+
   // The same profile with a legacy crash marker drops its plugin and tells the player once.
   const marked = { ...V089, 'lf.rigRecallInFlight': 'Fake Amp (VST3)' };
-  await chainLaunch({ seed: marked, rig: {} });
+  await retryAfterDeniedRead(marked, 'lf.rigRecallInFlight');
   await cp.waitForFunction(() => window.__chainProbe.recall.rigRecallFinished());
   const details = await cp.evaluate(() => window.__lf.notify.toasts().map((t) => t.detail));
   console.log(`legacy import toasts: without marker=${imported.toasts.length}, with marker=${details.length}`);

@@ -82,6 +82,30 @@ fn free_b_a_mid_bar_stop_floors_and_commits_at_once() {
 }
 
 #[test]
+fn free_stop_rejects_only_gaps_inside_the_kept_bar() {
+    for (offset, unplug) in [(-1, false), (0, false), (1, false), (-1, true), (0, true)] {
+        let (mut rig, _, start) = start_take(120, 44100, 256);
+        let bar = rig.fpb();
+        let end = start + bar;
+        rig.advance_to(end + offset);
+        rig.gap();
+        rig.advance_to(end + 512);
+        rig.damage(); // A second gap in the discarded overshoot must not hide the first.
+        rig.advance_to(end + bar / 4);
+        if unplug { rig.punch_out(); } else { rig.press(Command::RecDub(0)); }
+        if offset < 0 {
+            assert_eq!(rig.rejected(), 1);
+            assert_eq!(rig.state(0), LaneState::Empty);
+        } else {
+            assert_eq!(rig.rejected(), 0);
+            assert!(committed(&rig));
+            assert_eq!(rig.master(), bar);
+            assert!(rig.pcm(0).iter().enumerate().all(|(i, &x)| x == code(start + i as Frame)));
+        }
+    }
+}
+
+#[test]
 fn free_c_a_press_on_the_last_beat_keeps_the_whole_bar() {
     for (bpm, sr) in [(120u32, 44100), (200, 48000)] {
         let (mut rig, downbeat, start) = start_take(bpm, sr, 0);

@@ -57,13 +57,12 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
   record stored.
   Its crash marker (written once a restore runs), `rig-inflight.json`, names each plugin unit whose load the native restore issued and
   that is not yet known to have seated (and settled) or failed with its owner gone; written before the
-  restore's first add and before each plugin load, and rewritten as soon as a load ends. A plugin whose
-  own load failed leaves it only after the record without that unit is written. A process's first open
-  that finds it forgets those units and tells the page until it confirms (the rules: `crates/lf-rig`,
-  `marker.rs`, `restore.rs`). At close the marker keeps each plugin load whose add started and has not
-  applied; one that applied goes, also inside its settle (the process lived through it), and so do one
-  whose add had not started (close cancels it) and one whose answer or owner's exit close can already
-  read.
+  restore's first add and before each plugin load, and rewritten as soon as a load ends. A returned
+  setup failure keeps the unit and its tone for the next launch. A process's first open that finds
+  a crash marker forgets the named units and tells the page until it confirms (the rules:
+  `crates/lf-rig`, `marker.rs`, `restore.rs`). Orderly close withdraws an add still running in setup,
+  as well as one cancelled before its start. A panic or an unresolved timeout stays marked. A load
+  that applied goes, including during its settle.
 - **A tone is the unit's:** one file per unit id, `unit-<id>.tone` (`src-tauri/src/host/tone.rs`), beside
   one per slot and plugin, `slot<n>-<hash>.tone`. A load reads the unit's own file, else its pin
   `unit-<id>.pin`, else the slot's file, which it then pins (empty: the plugin's defaults), so another
@@ -326,7 +325,7 @@ below reads an old key through the resolver that reads it today, so a missing ke
   `pending`); a plugin head once its plate applied (its `source` from the activation, never the
   scan). A plugin head missing from the scan, still loading or waiting, or refused by the host keeps the
   slot's `pending` for a later launch, and so does a built-in head held at its place; a plugin head whose own
-  load failed is forgotten, and the next unit decides. The placement, appended at each input-fed chain's
+  load returned an error also keeps the slot's `pending`. The placement, appended at each input-fed chain's
   end (a reload or the player may have added units since): the OTT, RING MOD → ECHO → REVERB, with their
   saved values; a send that was on goes on into every input-fed chain (it sounded on both slots' sum), one
   that was off goes bypassed, so its pedal reaches either input. One off, at its defaults and bound to no
@@ -359,7 +358,9 @@ below reads an old key through the resolver that reads it today, so a missing ke
   device runs, each record unit the chain lacks is added under its id, right after the nearest record unit
   before it that the chain holds then (else at the head, behind a source). A unit the chain already holds
   (same slot, id, kind and plugin, applied) is not added twice; the restore never replaces a source the
-  player put in, and a forgotten unit's tone files go only while no unit holds its id.
+  player put in. After a crash, only while no unit holds the id, the host moves the suspect tone and
+  pin aside with a `.recovered` suffix (numbered on collision). They remain available for manual
+  recovery and are never loaded automatically.
 - **The JACK exception:** the JACK chain profile seats what Windows seats but a VST2
   (`src-tauri/src/linux_audio/chain_mode.rs` `Guarded::seats`, one arm per kind). The player's add of one
   is refused before anything is built; a record unit of one is held at its place and keeps its record

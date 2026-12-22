@@ -525,13 +525,14 @@ const tauriChainHost: ChainHost = chainNative
         const bytes = await invoke<ArrayBuffer>('chain_tone_take', { unit, frontendEpoch: requireEpoch() });
         return bytes.byteLength > 0 ? new Uint8Array(bytes) : null;
       },
-      async importTone(slot, bytes, plugin, unit) {
+      async importTone(slot, bytes, plugin, unit, named) {
         const headers: Record<string, string> = {
           slot: String(slot),
           plugin: asciiPluginHeader(plugin),
           epoch: String(requireEpoch()),
         };
         if (unit !== undefined) headers.unit = String(unit);
+        if (named) headers.named = '1';
         return invoke<{ token: number | null; name: string; matches: UnitId[] }>('chain_tone_import', bytes, { headers });
       },
       async forgetTone(token) {

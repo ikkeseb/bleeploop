@@ -546,15 +546,22 @@ fn c10_placement_committed_before_its_adds() {
 }
 
 #[test]
-fn c12_plugin_failure_forgotten_next_unit_heads() {
+fn c12_plugin_failure_keeps_its_place_tone_and_pending_for_next_launch() {
+    let rec = record(slot(vec![plug(1), fx(2, UnitKind::Echo)], vec![fx(3, UnitKind::Ott), fx(4, UnitKind::Ring)]), slot(vec![], vec![]));
     let mut rig = Rig::new().answer(1, &[Ans::Plugin]);
-    rig.open(record(slot(vec![plug(1), fx(2, UnitKind::Synth)], vec![fx(3, UnitKind::Ott), fx(4, UnitKind::Ring)]), slot(vec![], vec![])), MarkerRead::None);
-    assert_eq!(rig.disposition(1), Some(&Disposition::Forgotten));
-    assert!(rig.trace.contains(&Action::Forget { id: 1 }));
-    assert_eq!(rig.adds(), [1, 2, 3], "the SYNTH heads now: the OTT alone");
-    assert_eq!(rig.add_of(2).1, Place::After(vec![]), "a forgotten unit is no anchor");
+    rig.open(rec.clone(), MarkerRead::None);
+    assert!(rig.held(1));
+    assert!(!rig.trace.contains(&Action::Forget { id: 1 }));
+    assert_eq!(rig.adds(), [1, 2], "the chain continues but its held head keeps pending");
     assert_eq!(rig.disk, None);
     assert!(rig.done());
+
+    let saved = rig.projected(&rec);
+    assert_eq!(saved.slots[0].units, rec.slots[0].units);
+    assert_eq!(saved.slots[0].pending, rec.slots[0].pending);
+    let mut next = Rig::new().answer(1, &[Ans::Seated(false)]);
+    next.open(saved, MarkerRead::None);
+    assert_eq!(next.adds(), [1, 2, 3, 4]);
 }
 
 #[test]
@@ -685,6 +692,14 @@ fn waiting_is_not_terminal() {
     assert_eq!(rig.disposition(1), Some(&Disposition::Restored { token }));
     assert_eq!(rig.disk, Some(vec![1]));
     assert_eq!(rig.feed(Event::SettleElapsed { token }), [Action::RemoveMarker, Action::Done]);
+}
+
+#[test]
+fn closing_after_a_waiting_install_moves_to_a_new_engine_keeps_the_amp() {
+    let mut rig = Rig::new().answer(1, &[Ans::Waiting]);
+    rig.open(record(slot(vec![plug(1)], vec![]), slot(vec![], vec![])), MarkerRead::None);
+    rig.set_plate(1, PlateState::Loading, false, false);
+    assert_eq!(rig.feed(Event::Closing), [Action::RemoveMarker, Action::Done]);
 }
 
 #[test]
@@ -935,33 +950,6 @@ fn failed_then_applied_then_latch_keeps_the_settle() {
 }
 
 #[test]
-fn forget_is_durable_before_its_tone_and_marker() {
-    let rec = record(slot(vec![plug(1), fx(2, UnitKind::Echo)], vec![]), slot(vec![], vec![]));
-    let mut rig = Rig::new().answer(1, &[Ans::Plugin]);
-    rig.open(rec.clone(), MarkerRead::None);
-    let commit = rig.pos(|a| *a == Action::Commit).expect("the record without the unit");
-    let forget = rig.pos(|a| *a == Action::Forget { id: 1 }).expect("its tone files go");
-    let removed = rig.pos(|a| *a == Action::RemoveMarker).expect("the marker goes");
-    assert!(commit < forget && forget < removed, "{:#?}", rig.trace);
-    assert!(rig.done());
-
-    // The record write fails: its tone stays and the marker keeps naming it, until a retry commits.
-    // Writes: 1 the first marker, 2 plugin 1's load, 3 the forget's record (fails), 4 the retry.
-    let mut rig = Rig::new().answer(1, &[Ans::Plugin]);
-    rig.fail_writes = vec![3];
-    rig.open(rec, MarkerRead::None);
-    assert!(rig.trace.contains(&Action::Commit));
-    assert!(!rig.trace.contains(&Action::Forget { id: 1 }));
-    assert_eq!(rig.disk, Some(vec![1]), "a crash now forgets it at the next launch");
-    assert_eq!(rig.trace.last(), Some(&Action::Backoff { after: Duration::from_millis(20) }));
-    assert!(!rig.done());
-    let after = rig.feed(Event::BackoffElapsed);
-    assert_eq!(after[..2], [Action::Commit, Action::Forget { id: 1 }]);
-    assert_eq!(rig.disk, None);
-    assert!(rig.done());
-}
-
-#[test]
 fn close_between_a_marker_write_and_its_ack() {
     // Writes: 1 the first marker, 2 plugin 1's load, 3 plugin 2's load: out when close comes.
     let mut rig = Rig::new().answer(1, &[Ans::Unresolved { exited: false }]);
@@ -1119,14 +1107,12 @@ fn close_after_a_gen_move_drops_a_load_never_issued() {
 
 #[test]
 fn forget_keeps_the_tone_files_of_a_player_unit_under_the_id() {
-    // Writes: 1 the first marker, 2 plugin 1's load, 3 the forget's record (out when the player's unit
-    // takes the id).
+    // The player takes the id while the record without the crash marker's unit is being written.
     let rec = record(slot(vec![plug(1)], vec![]), slot(vec![], vec![]));
-    let mut rig = Rig::new().answer(1, &[Ans::Plugin]);
-    rig.hold_writes_from = 3;
-    rig.open(rec.clone(), MarkerRead::None);
+    let mut rig = Rig::new();
+    rig.hold_writes_from = 1;
+    rig.open(rec.clone(), MarkerRead::Names(vec![1]));
     assert_eq!(rig.trace.last(), Some(&Action::Commit));
-    rig.view.slots[0].retain(|p| p.id != 1);
     rig.player_plate(0, &plug(1), 900, true);
     assert_eq!(rows(&rig.projected(&rec)), BTreeMap::from([(1, 1)]), "the commit keeps the player's unit");
     rig.hold_writes_from = usize::MAX;
@@ -1342,15 +1328,13 @@ fn a_failed_leftover_removal_retries_and_is_never_done_with_it_on_disk() {
 
 #[test]
 fn a_forget_whose_id_a_plate_holds_waits_for_it_to_leave() {
-    // Writes: 1 the first marker, 2 plugin 1's load, 3 the forget's record (out when the player's
-    // effect takes the id).
+    // The player takes the id while the record without the crash marker's unit is being written.
     let rec = record(slot(vec![plug(1)], vec![]), slot(vec![], vec![]));
     let start = || {
-        let mut rig = Rig::new().answer(1, &[Ans::Plugin]);
-        rig.hold_writes_from = 3;
-        rig.open(rec.clone(), MarkerRead::None);
+        let mut rig = Rig::new();
+        rig.hold_writes_from = 1;
+        rig.open(rec.clone(), MarkerRead::Names(vec![1]));
         assert_eq!(rig.trace.last(), Some(&Action::Commit));
-        rig.view.slots[0].retain(|p| p.id != 1);
         rig.player_plate(0, &fx(1, UnitKind::Echo), 900, true);
         rig.hold_writes_from = usize::MAX;
         rig.feed(Event::Committed);

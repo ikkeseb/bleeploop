@@ -63,15 +63,23 @@ function isSavedPlugin(v: unknown): v is SavedPlugin {
 }
 
 function readRig(): SavedRig {
-  if (!KEYS) return [null, null];
   try {
-    const raw = localStorage.getItem(KEYS.record);
+    return KEYS ? parseRig(localStorage.getItem(KEYS.record)) : [null, null];
+  } catch {
+    return [null, null];
+  }
+}
+
+function parseRig(raw: string | null): SavedRig {
+  // Keep any readable slot. Malformed data stays in the old key for recovery but must
+  // not prevent native storage of every new setup. A storage read error propagates separately.
+  try {
     const parsed: unknown = raw === null ? null : JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length === 2) {
       return [isSavedPlugin(parsed[0]) ? parsed[0] : null, isSavedPlugin(parsed[1]) ? parsed[1] : null];
     }
   } catch {
-    /* unreadable → nothing to restore */
+    /* no readable legacy slots */
   }
   return [null, null];
 }
@@ -401,10 +409,11 @@ export async function openRig(d: RigHandoverDeps): Promise<RigAnswer | null> {
 export async function importRig(opened: RigAnswer | null, d: RigImportDeps): Promise<void> {
   try {
     if (!KEYS || opened?.status !== 'absent') return;
-    const legacy = readRig();
+    // Only legacy recall is best-effort. Importing once with an unreadable key would prevent retry.
+    const legacy = parseRig(localStorage.getItem(KEYS.record));
     const scan = await d.scan([...new Set(legacy.flatMap((p) => (p ? [p.path] : [])))]);
     const base = await d.snapshot(scan, legacy);
-    const legacyMarker = recallInFlight();
+    const legacyMarker = localStorage.getItem(KEYS.marker) !== null;
     const record = upgradeRig({ ...base, legacyMarker }, freshMint(d.mint));
     d.levels([record.slots[0].volume, record.slots[1].volume], 'upgrade');
     if (!d.ready()) {

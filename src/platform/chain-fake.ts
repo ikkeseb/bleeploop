@@ -1082,8 +1082,8 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
       // The canned plugins change no state of their own: a unit's tone is what it loaded, if anything.
       return u.tone ? encodeTone(u.state.plugin, u.state.name, u.tone) : null;
     },
-    async importTone(slot, bytes, plugin, unit) {
-      fake.calls.push(['importTone', slot, bytes.slice(), structuredClone(plugin), ...(unit === undefined ? [] : [unit])]);
+    async importTone(slot, bytes, plugin, unit, named) {
+      fake.calls.push(['importTone', slot, bytes.slice(), structuredClone(plugin), ...(named ? [unit, named] : unit === undefined ? [] : [unit])]);
       guard();
       // Identity-checked as today (`tone.rs` `import`): a file that cannot be read or names another plugin.
       const tone = decodeTone(bytes);
@@ -1096,21 +1096,20 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
       const same = (u: Unit) => u.state.kind === 'plugin' && u.state.state === 'seated' && sameRef(u.state.plugin, plugin);
       const own = unit === undefined ? undefined : all().find((u) => u.state.id === unit && same(u));
       const matches = [...(own ? [own] : []), ...chains[slot].filter((u) => u !== own && same(u))].map((u) => u.state.id);
-      if (matches.length === 0) {
-        // §8: a tone with no match is stored as its slot-and-plugin file (§1); the next unit of that plugin
+      if (!named && matches.length === 0) {
+        // §8: a session tone with no match is stored as its slot-and-plugin file (§1); the next unit of that plugin
         // added there starts from it.
         slotTones.set(toneKey(slot, plugin), tone.state);
         return { token: null, name: tone.name, matches };
       }
       const token = ++toneTokens;
       parked.set(token, { plugin: { ...plugin }, slot, state: tone.state });
-      return { token, name: tone.name, matches };
+      return { token, name: tone.name, matches: named ? [] : matches };
     },
     async forgetTone(token) {
       fake.calls.push(['forgetTone', token]);
       guard();
-      // Unit contract §8: a token no reload took is forgotten, not stored: only a tone with no match at
-      // import becomes the slot's file (the reading closest to "every token no reload took is forgotten").
+      // Forget any tone an add or reload did not take without writing a slot default.
       parked.delete(token);
     },
   };

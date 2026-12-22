@@ -17,10 +17,8 @@
 //! (`Taken`), `WaitDevice` (`DeviceRuns`), `Scan` (`Scanned`), `Add` (`AddAnswered`), and the writes,
 //! `Commit`, `CommitMarker` and `RemoveMarker` (`Committed`/`CommitFailed`). The restore's steps run
 //! one at a time, and **at most one write is out at a time**, so `Committed` always answers the write
-//! that is out. Beside the steps runs one more lane, for the writes nothing else may wait on: a load
-//! that turned terminal leaves the marker by a rewrite at once, also while an add or a device wait is
-//! out (the glue runs that write while the add blocks), and a plugin's forget commits the record
-//! before its effects. A failed write on that lane is tried again after a wait ([`Action::Backoff`],
+//! that is out. A terminal load leaves the marker by a rewrite even while an add or device wait
+//! is out. The glue runs the write while the add blocks. A failed rewrite is retried ([`Action::Backoff`],
 //! D1's 20 ms doubling to 500 ms), and while it waits no other write goes out either; the machine
 //! never reaches `Done` while a marker write is owed or failed, and the marker goes only by a removal
 //! that succeeded (a failed one is tried again the same way, the last launch's too). The others
@@ -28,13 +26,11 @@
 //! `BackoffElapsed` may come at any time.
 //!
 //! **Dispositions** (D3, D5): each record unit's in the [`Plan`], which the projection reads for every
-//! write. A plugin's own failure forgets it (`Forget`: its tone files go too); a host or seat refusal
-//! holds it at its place (a refusal for no engine is tried again under its id once a device runs); a
-//! source the player put in yields it; an add with no answer to trust stays issued until its plate
-//! applies or fails with its owner gone (whether or not a view showed its plate). A plugin's forget is
-//! durable before its effects: the record without the unit commits first, then its tone files go
-//! (while a plate of another attempt holds the id they wait, the files being that plate's, and go at
-//! the first view without one; still owed at close, they stay) and its load leaves the marker.
+//! write. A plugin, host or seat failure holds the unit at its place for the next launch.
+//! A refusal for no engine is tried again once a device runs. A source the player put in wins.
+//! An unresolved add stays issued until its plate applies or it fails with its owner gone.
+//! Only a leftover crash marker causes `Forget`: first commit the record without the named units,
+//! then set aside their tone files once no plate holds their ids. Files still waiting at close stay.
 //!
 //! **Each id once:** at each view the machine matches each queued unit the model already holds applied (D9),
 //! then drops from the plan every id whose [`Plan::fate`] is [`Fate::Ended`], the rule the projection
@@ -128,10 +124,10 @@ pub enum Action {
     RemoveMarker,
     /// Add `spec` to slot `slot` under `id`, at `place` (`add_as_host`).
     Add { slot: usize, id: UnitId, spec: UnitRecord, place: Place },
-    /// Delete unit `id`'s tone files (`unit-<id>.tone`, `unit-<id>.pin`): it is forgotten. The machine
+    /// Set aside unit `id`'s tone files (`unit-<id>.tone`, `unit-<id>.pin`): it is forgotten. The machine
     /// emits it only while no plate of another attempt holds the id (else it waits for a view without
-    /// one); **the glue deletes under the id's reservation:** it checks that no unit holds the id and
-    /// deletes atomically with that check, so a unit added under the id after this action keeps its files.
+    /// one); **the glue moves files under the id's reservation:** it checks that no unit holds the id and
+    /// moves them atomically with that check, so a unit added under the id after this action keeps its files.
     Forget { id: UnitId },
     /// Feed `SettleElapsed { token }` after [`crate::marker::SETTLE`].
     Settle { token: InstallToken },
@@ -183,15 +179,6 @@ impl Await {
     }
 }
 
-/// A write beside the steps (the module doc).
-#[derive(Clone, Debug, PartialEq)]
-enum Side {
-    /// The record without these forgotten plugin units (D5), with each one's attempt token.
-    Forget(Vec<(UnitId, InstallToken)>),
-    /// The marker naming these ids, after a load went terminal.
-    Rewrite(Vec<UnitId>),
-}
-
 /// The restore machine. One per process (the app's `Rig`).
 #[derive(Debug, Default)]
 pub struct Restore {
@@ -218,13 +205,10 @@ pub struct Restore {
     first_written: bool,
     /// A load went terminal: the marker is rewritten without it.
     rewrite_owed: bool,
-    /// The write out beside the steps.
-    side: Option<Side>,
-    /// Plugin units forgotten whose record write is still owed, with their attempt token.
-    forgets: Vec<(UnitId, InstallToken)>,
-    /// Forgotten units whose tone files wait for no other plate to hold their id, with their own
-    /// attempt's token (none for a leftover marker's unit).
-    deferred: Vec<(UnitId, Option<InstallToken>)>,
+    /// The ids in a marker rewrite in flight alongside the restore steps.
+    rewriting: Option<Vec<UnitId>>,
+    /// Units from a leftover marker whose tone files wait for a plate to release their id.
+    deferred: Vec<UnitId>,
     /// A failed write beside the steps waits for `BackoffElapsed`.
     backoff_armed: bool,
     backoff_next: Duration,
@@ -361,7 +345,7 @@ impl Restore {
             Event::Seen(_) => {}
         }
         self.drive(&mut out);
-        self.side_write(&mut out);
+        self.rewrite_marker(&mut out);
         out
     }
 
@@ -383,7 +367,7 @@ impl Restore {
     /// Issue the next blocking action, if nothing is awaited.
     fn drive(&mut self, out: &mut Vec<Action>) {
         // A write beside the steps is out: the next step may be a write too, so it waits for the answer.
-        if self.closing || self.done || !self.seeded || self.waiting.is_some() || self.side.is_some() {
+        if self.closing || self.done || !self.seeded || self.waiting.is_some() || self.rewriting.is_some() {
             return;
         }
         match self.leftover.take() {
@@ -400,7 +384,7 @@ impl Restore {
             }
         }
         // This launch's marker, once nothing is left to name or issue.
-        if self.marker.is_some() && self.loads.is_empty() && self.forgets.is_empty() && !self.more_to_issue() {
+        if self.marker.is_some() && self.loads.is_empty() && !self.more_to_issue() {
             if self.backoff_armed {
                 return; // a failed write waits its backoff: no write goes out meanwhile
             }
@@ -482,61 +466,25 @@ impl Restore {
         }
     }
 
-    /// The lane beside the steps (the module doc): a forget's record write, then a marker rewrite a
-    /// terminal load owes, each once no other write is out and no failed one waits its backoff.
-    fn side_write(&mut self, out: &mut Vec<Action>) {
-        if self.closing || self.side.is_some() || self.backoff_armed || self.waiting.as_ref().is_some_and(Await::writes) {
-            return;
-        }
-        if !self.forgets.is_empty() {
-            self.side = Some(Side::Forget(std::mem::take(&mut self.forgets)));
-            out.push(Action::Commit);
+    /// Rewrite once no other write is out and no failed one waits for backoff.
+    fn rewrite_marker(&mut self, out: &mut Vec<Action>) {
+        if self.closing || self.rewriting.is_some() || self.backoff_armed || self.waiting.as_ref().is_some_and(Await::writes) {
             return;
         }
         let Some(on_disk) = &self.marker else { return };
         if std::mem::take(&mut self.rewrite_owed) {
             let named = self.loads.named();
             if named != *on_disk {
-                self.side = Some(Side::Rewrite(named.clone()));
+                self.rewriting = Some(named.clone());
                 out.push(Action::CommitMarker(named));
             }
         }
     }
 
-    fn side_answered(&mut self, side: Side, ok: bool, out: &mut Vec<Action>) {
-        if ok {
-            self.backoff_next = Duration::ZERO;
-            self.backoff_logged = false;
-        }
-        match side {
-            Side::Forget(forgets) if ok => {
-                // Durable: only now its tone files go and its load may leave the marker.
-                for (id, token) in forgets {
-                    self.forget(id, Some(token), out);
-                    self.loads.answered(id, token);
-                    let exited = self.exited.contains(&token);
-                    self.rewrite_owed |= self.loads.failed(token, exited);
-                }
-            }
-            Side::Forget(mut forgets) => {
-                forgets.append(&mut self.forgets);
-                self.forgets = forgets;
-                self.back_off("could not write the rig record without a plugin that failed to load; trying again", out);
-            }
-            Side::Rewrite(ids) if ok => self.marker = Some(ids),
-            Side::Rewrite(_) => {
-                self.rewrite_owed = true;
-                self.back_off("could not rewrite the crash marker; trying again (a crash meanwhile forgets a unit that loaded)", out);
-            }
-        }
-    }
-
-    /// Unit `id`'s tone files go once no plate of another attempt than `own` holds its id (the files
-    /// are that plate's, seat r2): now, or at the first view after that plate left (seat r3). Owed at
-    /// close, they stay, with a log line.
-    fn forget(&mut self, id: UnitId, own: Option<InstallToken>, out: &mut Vec<Action>) {
-        if self.view.slots.iter().flatten().any(|p| p.id == id && Some(p.added_by) != own) {
-            self.deferred.push((id, own));
+    /// A plate under this id owns its files until it leaves.
+    fn forget(&mut self, id: UnitId, out: &mut Vec<Action>) {
+        if self.view.slots.iter().flatten().any(|p| p.id == id) {
+            self.deferred.push(id);
         } else {
             out.push(Action::Forget { id });
         }
@@ -593,9 +541,8 @@ impl Restore {
 
     fn finished(&self) -> bool {
         self.waiting.is_none()
-            && self.side.is_none()
+            && self.rewriting.is_none()
             && !self.backoff_armed
-            && self.forgets.is_empty()
             && !self.more_to_issue()
             && self.loads.is_empty()
             && self.marker.is_none()
@@ -711,15 +658,23 @@ impl Restore {
     // ── the answers ───────────────────────────────────────────────────────────────────────────────
 
     fn committed(&mut self, ok: bool, out: &mut Vec<Action>) {
-        if let Some(side) = self.side.take() {
-            return self.side_answered(side, ok, out);
+        if let Some(ids) = self.rewriting.take() {
+            if ok {
+                self.backoff_next = Duration::ZERO;
+                self.backoff_logged = false;
+                self.marker = Some(ids);
+            } else {
+                self.rewrite_owed = true;
+                self.back_off("could not rewrite the crash marker; trying again (a crash meanwhile forgets a unit that loaded)", out);
+            }
+            return;
         }
         let Some(waiting) = self.waiting.take() else { return };
         match waiting {
             Await::ForgetCommit { forgotten, leftover } if ok => {
                 let names = forgotten.iter().filter_map(|id| self.unit(*id)).map(label).collect::<Vec<_>>();
                 for id in forgotten {
-                    self.forget(id, None, out);
+                    self.forget(id, out);
                 }
                 out.push(log(&format!("the last launch stopped while restoring {}; forgotten", names.join(", "))));
                 self.tell(names, false);
@@ -796,6 +751,7 @@ impl Restore {
             Ok(AddOk { state: AddState::Matched, token }) => self.matched(id, token),
             Ok(AddOk { state, token }) => {
                 self.loads.answered(id, token);
+                self.loads.setup_succeeded(id);
                 if state == AddState::Seated {
                     self.restored(id, token, plugin, out);
                 } else {
@@ -817,20 +773,10 @@ impl Restore {
                 self.failed_load(id, token, exited);
                 out.push(log(&format!("{at} yields to the player's source ({why})")));
             }
-            Err(AddFail::Seat { why, token, exited }) => {
+            Err(AddFail::Seat { why, token, exited } | AddFail::Plugin { why, token, exited }) => {
                 self.hold(id, &why, Some(token));
                 self.failed_load(id, token, exited);
-                out.push(log(&format!("{at} not seated ({why}); held at its place")));
-            }
-            Err(AddFail::Plugin { why, token, exited }) => {
-                // Durable before its effects: the record without it commits first (`side_write`); its
-                // tone files and its marker entry go after. Until then the marker keeps naming it.
-                self.plan.dispositions.insert(id, Disposition::Forgotten);
-                if exited {
-                    self.exited.insert(token);
-                }
-                self.forgets.push((id, token));
-                out.push(log(&format!("{at} failed to load ({why}); forgotten")));
+                out.push(log(&format!("{at} not restored ({why}); held at its place")));
             }
             Err(AddFail::Unresolved { why, token, exited }) => {
                 self.loads.answered(id, token);
@@ -881,8 +827,8 @@ impl Restore {
         self.drop_ended();
         self.release_loads();
         self.resolve_issued(out);
-        for (id, own) in std::mem::take(&mut self.deferred) {
-            self.forget(id, own, out);
+        for id in std::mem::take(&mut self.deferred) {
+            self.forget(id, out);
         }
     }
 
@@ -925,22 +871,13 @@ impl Restore {
             let release = if !self.loads.started(id) {
                 self.plan.dispositions.get(&id) != Some(&Disposition::Queued)
             } else {
-                let own = self.loads.token(id).or_else(|| self.forget_token(id));
+                let own = self.loads.token(id);
                 own.is_some_and(|t| self.view.slots.iter().flatten().any(|p| p.id == id && p.applied && p.added_by != t))
             };
             if release {
                 self.withdraw(id);
             }
         }
-    }
-
-    /// The attempt token of a forgotten unit whose record write is still owed or out.
-    fn forget_token(&self, id: UnitId) -> Option<InstallToken> {
-        let out = match &self.side {
-            Some(Side::Forget(f)) => f.as_slice(),
-            _ => &[],
-        };
-        self.forgets.iter().chain(out).find(|(i, _)| *i == id).map(|(_, t)| *t)
     }
 
     /// The marker's loads by their own tokens, whatever the plan holds for their units: a plate that
@@ -1001,7 +938,7 @@ impl Restore {
     /// D7 (5) and SEAT-C: a load not terminal keeps the marker; one inside its settle goes.
     fn close(&mut self, out: &mut Vec<Action>) {
         self.closing = true;
-        for (id, _) in std::mem::take(&mut self.deferred) {
+        for id in std::mem::take(&mut self.deferred) {
             out.push(log(&format!("unit {id} was forgotten but its tone files stay: another unit held its id until the app closed")));
         }
         if !self.opened || self.done {
@@ -1009,8 +946,8 @@ impl Restore {
         }
         // What the disk may hold: the last write acknowledged, and the marker write out, if any (the
         // glue lands close's own write after it).
-        let in_flight = match (&self.waiting, &self.side) {
-            (Some(Await::FirstMarker(ids) | Await::LoadMarker { ids, .. }), _) | (_, Some(Side::Rewrite(ids))) => Some(Some(ids.clone())),
+        let in_flight = match (&self.waiting, &self.rewriting) {
+            (Some(Await::FirstMarker(ids) | Await::LoadMarker { ids, .. }), _) | (_, Some(ids)) => Some(Some(ids.clone())),
             (Some(Await::Remove), _) => Some(None),
             // The last launch's marker: the removal out may fail, and close removes it again.
             (Some(Await::RemoveLeftover(ids)), _) => Some(Some(ids.clone())),
@@ -1023,6 +960,8 @@ impl Restore {
         }
         // A load whose add never started goes, in any phase: no add follows a close.
         let mut keep = self.loads.at_close();
+        // A returned error is safe to retry. Keep a panic or an unresolved timeout quarantined.
+        keep.retain(|id| !matches!(self.plan.dispositions.get(id), Some(Disposition::Held { .. })));
         // Its add is out: its own plate (a token the id did not have at the issue) applied, so it is
         // terminal under SEAT-C, its answer not needed.
         if let Some(Await::Add { slot, id }) = &self.waiting {

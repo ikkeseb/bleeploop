@@ -70,8 +70,7 @@ pub enum AddFail {
     /// The engine or the host refused the seat after the plugin ran (a seat refusal, a full port, a
     /// replaced unit). The unit is `Held`.
     Seat { why: String, token: InstallToken, exited: bool },
-    /// The plugin's own setup or activation failed. The unit is `Forgotten`; its failed plate stays
-    /// visible.
+    /// The plugin's own setup or activation failed. The unit is `Held` with its tone for the next launch.
     Plugin { why: String, token: InstallToken, exited: bool },
     /// No answer to trust: the setup timed out with the owner possibly still in plugin code, the add
     /// went unanswered, or a built-in did not answer. The unit may still seat: it stays `Issued` until
