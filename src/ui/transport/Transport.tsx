@@ -159,7 +159,7 @@ export function Transport() {
   const PROGRESS = 1000;
   const barTicks = () => {
     const n = loopBars();
-    return n > 1 && n <= 32 ? Array.from({ length: n - 1 }, (_, k) => ((k + 1) / n) * 100) : [];
+    return n > 1 && n <= 128 ? Array.from({ length: n - 1 }, (_, k) => ((k + 1) / n) * 100) : [];
   };
 
   // ----- global transport (■/▶ ALL, FADE, ✕ ALL two-step) wired to the shared looper store -----
@@ -261,7 +261,7 @@ export function Transport() {
           class="k-bezel transport__disp"
           classList={{ 'transport__bpm-group--locked': clock.bpmLocked(), 'transport__bpm-group--just-locked': justLocked() }}
         >
-          <div class="k-glass transport__glass">
+          <div class="k-glass transport__glass" classList={{ 'has-loop': hasMaster() }}>
             <div class="transport__tempo-cell">
               <Show
                 when={editing() && !clock.bpmLocked()}
@@ -354,9 +354,10 @@ export function Transport() {
               </span>
             </div>
             <div class="transport__ro transport__pos" title="Position in the loop: bar.beat">
-              <span class="transport__cap">BAR.BEAT</span>
+              <span class="transport__cap">BAR.<span>BEAT</span></span>
               <span
                 class="transport__fig transport__pos-v"
+                classList={{ 'is-long': hasMaster() && loopBars() >= 100 }}
                 ref={(el) => {
                   registerPositionReadout(el, positionGrid);
                   onCleanup(unregisterPositionReadout);
@@ -365,9 +366,14 @@ export function Transport() {
                 —
               </span>
             </div>
-            {/* The loop's progress: one fine line along the lower edge, a tick per bar; lit while a lane
+            {/* The loop's progress: one continuous dash behind a gap at each bar; lit while a lane
                 sounds or records (`anyLive`), tone over a stopped loop. */}
-            <div class="transport__progress" classList={{ 'is-live': anyLive() }} aria-hidden="true">
+            <div
+              class="transport__progress"
+              classList={{ 'is-live': anyLive() }}
+              style={{ '--bars': String(hasMaster() ? loopBars() : 1) }}
+              aria-hidden="true"
+            >
               <For each={barTicks()}>{(at) => <b style={{ left: `${at}%` }} />}</For>
               <Show when={hasMaster()}>
                 <svg class="transport__progress-line" viewBox={`0 0 ${PROGRESS} 3`} preserveAspectRatio="none">

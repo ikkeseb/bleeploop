@@ -121,7 +121,14 @@ interface LaneColors {
   rgb: WaveInput['rgb'];
 }
 
+interface Remaining {
+  el?: HTMLDivElement;
+  bar: number;
+  mode: string;
+}
+
 interface Lane {
+  remaining?: Remaining;
   index: number;
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
@@ -437,6 +444,41 @@ export function unregisterPhaseDial(): void {
  * changes (no signal, invariant 6).
  */
 let position: { el: HTMLElement; grid: { total: number; beats: number }; last: string } | null = null;
+
+// Once per change of beat, on the same heard frame as the head. Never start a second clock.
+function drawRemaining(lane: Lane): void {
+  const r = lane.remaining;
+  if (!r?.el) return;
+  const el = r.el;
+  const waiting = r.mode === 'wait';
+  const take = waiting ? 0 : looper.takeFramesValue(lane.index);
+  const frames = take || looper.masterFramesValue();
+  if (!r.mode || frames <= 0 || !r.bar) {
+    if (!el.hidden) el.hidden = true;
+    return;
+  }
+  const fraction = take ? looper.recHeadFrac(lane.index, take) : looper.phaseValue();
+  const beats = Math.max(1, Math.round(frames / r.bar)) * gridBeats;
+  const left = beats - Math.floor(fraction * beats + 1e-6);
+  if (left <= 0) {
+    el.hidden = true;
+    return;
+  }
+  const last = left <= gridBeats;
+  const value = last ? left : Math.ceil(left / gridBeats);
+  const caption = waiting
+    ? last ? 'COUNT-\nIN' : 'BARS\nTO GO'
+    : last ? take ? 'LAST\nBAR' : 'LOOP\nEND' : take ? 'BARS\nLEFT' : 'BARS TO\nLOOP END';
+  const number = el.firstElementChild!;
+  const label = el.lastElementChild!;
+  if (el.hidden) el.hidden = false;
+  if (Number(number.textContent) !== value) number.textContent = String(value);
+  if (label.textContent !== caption) {
+    label.textContent = caption;
+    el.classList.toggle('is-last', last);
+    el.classList.toggle('is-take', !waiting);
+  }
+}
 
 function drawPosition(): void {
   if (!position) return;
@@ -1431,6 +1473,7 @@ export function setLaneFade(index: number, stopAt: number | null): void {
 /** The single rAF loop: draw every registered lane, then schedule the next frame. */
 function frame(now: number): void {
   for (const lane of lanes.values()) {
+    drawRemaining(lane);
     const sizeChanged = lane.resized && syncSize(lane);
     lane.resized = false;
     const state = looper.stateOf(lane.index);
@@ -1485,7 +1528,7 @@ function frame(now: number): void {
 }
 
 /** Register a canvas that draws track `index`. Starts the shared rAF loop on the first lane. */
-export function registerLane(index: number, canvas: HTMLCanvasElement): void {
+export function registerLane(index: number, canvas: HTMLCanvasElement, remaining?: Remaining): void {
   const ctx = canvas.getContext('2d');
   const wave = document.createElement('canvas');
   const wctx = wave.getContext('2d');
@@ -1499,6 +1542,7 @@ export function registerLane(index: number, canvas: HTMLCanvasElement): void {
     numFamily = getComputedStyle(canvas).getPropertyValue('--font-num').trim() || "'Instrument Sans', system-ui, sans-serif";
   }
   const lane: Lane = {
+    remaining,
     index,
     canvas,
     ctx,

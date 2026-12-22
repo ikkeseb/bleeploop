@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type JSX } from 'solid-js';
 import { clock, looper, sampleRate, type TrackState } from '../state/audio';
+import { framesPerBar } from '../state/quantize';
 import { registerLane, setGridBeats, setLaneFade, unregisterLane } from './waveform';
 import { anyTrackIn, masterBars, noEnterRepeat, volumeDb } from './shared';
 import { announceLooper, liveMsg, playStopGate, recDubGate, reverseGate, sentence, undoGate, why } from './gates';
@@ -404,9 +405,17 @@ function TrackLane(props: {
   // mounts the element and (de)registers it. No reactivity touches the draw loop (invariant 6). The
   // <canvas> is created ONCE here and never wrapped in a keyed/conditional block, so a layout change
   // (stage resize / keyboard move / FX drawer open) never remounts it.
+  // The engine's counted beats still own a forced count-in. An ordinary arm follows
+  // the moving loop instead. A free take can cross that boundary without stopping.
+  const waiting = () => displayState() === 'ARMED' && looper.masterLengthFrames() > 0 && !looper.trackCounted(props.index);
+  const remaining = { el: undefined as HTMLDivElement | undefined, bar: 0, mode: '' };
+  createEffect(() => {
+    remaining.bar = framesPerBar(clock.bpm(), sampleRate(), clock.meter().beats);
+    remaining.mode = cue() || stopping() ? '' : waiting() ? 'wait' : displayState() === 'RECORDING' ? 'take' : '';
+  });
   let canvasEl: HTMLCanvasElement | undefined;
   onMount(() => {
-    if (canvasEl) registerLane(props.index, canvasEl);
+    if (canvasEl) registerLane(props.index, canvasEl, remaining);
   });
   onCleanup(() => {
     if (canvasEl) unregisterLane(canvasEl);
@@ -559,8 +568,9 @@ function TrackLane(props: {
             </For>
           </div>
         </Show>
+        <div ref={remaining.el} class="lp-lane__remaining" aria-hidden="true" hidden><b /><span /></div>
         <Show when={wellMsg()}>
-          <div class="lp-lane__wellmsg" classList={{ 'is-cue': cue() !== '', 'is-next': cue() === '' && chain() === 'NEXT' }}>
+          <div class="lp-lane__wellmsg" classList={{ 'is-waiting': waiting() && !cue(), 'is-cue': cue() !== '', 'is-next': cue() === '' && chain() === 'NEXT' }}>
             <Show when={wellCount() > 0}>
               <span class="lp-lane__count" aria-hidden="true">
                 {wellCount()}

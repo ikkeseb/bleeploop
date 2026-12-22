@@ -94,6 +94,7 @@ Nothing is listed for it now.
 The owner at the 27" display with the installed release, or an agent's screenshots: what an eye
 settles.
 
+- From the guitar, can you read the bars left, the last four beats and the loop position? (2026-12-22)
 - DUB FEEDBACK in a lane's FX drawer: its title and read-out over a fader the module's full width (301 px
   at 1366, 442 px at 2560; it was 83 to 177 px), the KEEP label gone: can you set it by feel, and does it
   still say what the number keeps? (machine: `fade-dub`, `contact-sheet`)

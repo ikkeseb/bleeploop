@@ -640,7 +640,10 @@ function applyLane(lane: number, frame: number, info: LaneInfo): void {
   const waiting = info.armed || info.autoArmed;
   if (next === 'RECORDING' && !waiting && (prev !== 'RECORDING' || plain.waiting[lane] || info.retakePass !== plain.retakePass[lane])) {
     takeStarted(lane);
-    plain.takeFrames[lane] = laterTakeFrames();
+    // Pin the length at the start of the pass, even if FIXED changes for the next take.
+    plain.takeFrames[lane] = plain.master === 0 && fixedLength()
+      ? fixedTakeBars() * framesPerBar(bpm(), engineSampleRate(), meter().beats)
+      : laterTakeFrames();
     plain.takeStart[lane] = nearestBoundary(frame, plain.takeFrames[lane]);
     plain.opening[lane] = openingSpan(bpm(), engineSampleRate(), meter().beats);
     plain.span[lane] = 0;
@@ -1495,6 +1498,7 @@ export const engineLooper = {
   waitingOf: (i: number): boolean => plain.waiting[i] ?? false,
   /** A count-in runs (from its first beat's arrival), for the draw loop: no signal read. */
   countingValue: (): boolean => plain.counting,
+  takeFramesValue: (i: number) => plain.takeFrames[i],
   recHeadFrac,
   recSpanFrames,
   /** When lane `i`'s take closed into the loop it plays (`Date.now()`'s clock), or 0; and the frame its
