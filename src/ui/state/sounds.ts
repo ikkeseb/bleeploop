@@ -96,8 +96,14 @@ export function watchSounds(slot: Slot): void {
       const keys: unknown = JSON.parse(localStorage.getItem(recentKey) ?? '[]');
       if (Array.isArray(keys)) setRecent(keys.filter((k) => typeof k === 'string').slice(0, 4));
     } catch { /* optional */ }
-    void openLibrary().catch((e: Error) => setError(e.message));
   }
+}
+
+// A cold boot only needs jam recovery. Read names on the first open of the picker.
+// A track can still request a sound before that through operate().
+export function loadSoundNames(): void {
+  if (!opening) setError(null); // retrying an open that failed
+  void openLibrary().catch((e: Error) => setError(e.message));
 }
 
 function select(slot: Slot, row: SoundRow): void {

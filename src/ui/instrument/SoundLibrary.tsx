@@ -3,7 +3,7 @@ import type { PluginDescriptor } from '../../platform';
 import { SYNTHS } from '../state/instruments';
 import { pluginDescriptorKey, pluginPickerLabel } from '../state/plugin-descriptor';
 import {
-  currentSound, soundLabel, recallSound, recentSources, rememberSource, saveSound,
+  currentSound, loadSoundNames, soundLabel, recallSound, recentSources, rememberSource, saveSound,
   soundBusy, soundError, sounds, soundTracks,
 } from '../state/sounds';
 import './sound-library.css';
@@ -65,7 +65,7 @@ export function SoundLibrary(props: {
   const loadHint = `load-sound-hint-${props.slot}`;
   const [query, setQuery] = createSignal('');
   const [naming, setNaming] = createSignal(false);
-  onMount(() => search.focus({ preventScroll: true }));
+  onMount(loadSoundNames);
 
   const active = createMemo(() => currentSound(props.slot)?.id);
   const saved = createMemo(() => sounds().filter((s) => `${s.name} ${s.detail}`.toLowerCase().includes(query())));
@@ -116,7 +116,8 @@ export function SoundLibrary(props: {
   }
 
   function keyDown(e: KeyboardEvent & { currentTarget: HTMLDivElement }) {
-    if (e.key === 'Escape' && !naming()) return;
+    // The chain menu owns Tab in either direction, including from its search field.
+    if ((props.chain && e.key === 'Tab') || (e.key === 'Escape' && !naming())) return;
     e.stopPropagation();
     if (e.isComposing) return;
     if (e.key === 'Escape') {
