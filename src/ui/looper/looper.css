@@ -459,16 +459,39 @@
   font: 600 calc(12px * var(--ui)) / 1 var(--font-legend);
   letter-spacing: 0.06em;
 }
-/* the count-in numeral: big enough to read from the guitar, lit warm white (the count is chrome; the
-   ARMED word and the lit key's lamp socket carry the take it counts toward). Its box is trimmed to the
-   digit, so 80cqh draws a digit about 58 % of the strip's height at every window size. */
-.lp-lane__count {
+/* Keep the full waiting message for assistive technology as the visual count changes. */
+.lp-lane__wellmsg.is-waiting {
+  clip-path: inset(50%);
+}
+.lp-lane__remaining:not([hidden]) {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: max(25%, min(100%, 116cqh + 7em));
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(6px, 10cqh, 16px);
+  pointer-events: none;
+  color: var(--legend);
+  font: 600 clamp(11px, 15cqh, 23px) / 1.2 var(--font-legend);
+  letter-spacing: 0.04em;
+  white-space: pre;
+}
+.lp-lane__remaining.is-take {
+  background: color-mix(in srgb, var(--glass) 84%, transparent);
+}
+.lp-lane__count,
+.lp-lane__remaining b {
   display: block;
-  font: 500 max(20px, 80cqh) / 1 var(--font-num);
+  font: 500 min(110cqh, 32cqw) / 0.78 var(--font-num);
   text-box: trim-both cap alphabetic;
   letter-spacing: -0.04em;
   color: var(--engaged);
   font-variant-numeric: tabular-nums;
+}
+.lp-lane__remaining:not(.is-last) b {
+  color: var(--legend);
 }
 .lp-lane[data-state='listening'] .lp-lane__wellmsg {
   color: color-mix(in srgb, var(--cyan) 70%, var(--faint));

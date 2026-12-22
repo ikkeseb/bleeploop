@@ -24,7 +24,7 @@
  *   fake reports as the engine does), a lane's mix kept when it only goes EMPTY and reset by `Cleared`'s
  *   `Mix`, a multiply take's record head sweeping its window (the canvas),
  *   a later take's wait as the engine's beats tell it (a count-in from stopped loops: COUNT-IN, the
- *   numeral, numeral and boxed word inside the well and apart at 960x600 and 1600x900, no head on the canvas; an arm beside a playing loop: WAITING FOR DOWNBEAT, no numeral, the
+ *   numeral, numeral and boxed word inside the well and apart at 960x600 and 1600x900, no head on the canvas; an arm beside a playing loop: WAITING FOR DOWNBEAT with a loop countdown, the
  *   amber head; a cancelled count leaving no numeral behind, a beat still to be shown included; a
  *   cancel and a re-arm in one frame; COUNT-IN and no head from the frame the count's first beat
  *   arrives, the numeral when it is heard; a cancelled count's late beat leaving a newer numeral up; a
@@ -494,6 +494,7 @@ await probe(async ({ open }) => {
   }
   console.log('multiply take record head at', headAt.toFixed(3), 'of the lane');
   assert.ok(Math.abs(headAt - 0.5) < 0.05, `three bars into a 6-bar multiply the head is halfway (${headAt})`);
+  assert.equal(await lanes.nth(1).locator('.lp-lane__remaining b').textContent(), '3', 'half a six-bar take remains');
   await emit({ events: [laneEvent(1, lane('Empty'))] });
   await clearSent();
   await fixedToggle.click();
@@ -629,7 +630,11 @@ await probe(async ({ open }) => {
   console.log('armed beside a playing loop:', JSON.stringify(await well(1).textContent()));
   assert.equal(await lanes.nth(1).getAttribute('data-state'), 'armed');
   assert.match(await well(1).textContent(), /WAITING FOR DOWNBEAT/, 'an arm beside a playing loop waits for the boundary');
-  assert.equal(await count(1).count(), 0, 'no numeral without a count');
+  assert.equal(await count(1).count(), 0, 'no forced count while waiting for a loop');
+  const remaining = lanes.nth(1).locator('.lp-lane__remaining');
+  await remaining.waitFor({ state: 'visible', timeout: 2000 });
+  assert.equal(await remaining.locator('b').textContent(), '3', 'one beat into the last bar leaves three');
+  assert.equal(await remaining.locator('span').textContent(), 'COUNT-\nIN');
   assert.equal(await amberHeadSeen(1), true, 'the amber head rides the loop phase while it waits');
   await emit({ events: [laneEvent(0, committed, at), laneEvent(1, lane('Empty'), at)] });
 

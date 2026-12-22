@@ -219,7 +219,7 @@
   padding: 0 calc(18px * var(--ui)) calc(9px * var(--ui));
   color: var(--text);
 }
-/* the tempo: the largest figure; a click types it, a drag, the wheel or the arrows step it */
+/* before the loop, the tempo is the largest figure; a click types it, a drag, the wheel or the arrows step it */
 .transport__tempo-cell {
   flex: none;
   width: calc(70px * var(--ui)); /* three figures: the field and the numeral share this box, so nothing moves */
@@ -369,8 +369,73 @@
   letter-spacing: 0.06em;
   color: var(--dim);
 }
-/* the loop's progress: one fine line along the lower edge, a tick per bar; lit while a lane sounds (the
-   waveform rAF loop moves its dash), tone over a stopped loop */
+/* Once the loop sets the tempo, give its position the large figure. The locked meter
+   sits beneath the lamps, the tempo and its lock together on the right. */
+.transport__glass.has-loop {
+  display: grid;
+  grid-template-columns: calc(144px * var(--ui)) 1fr calc(76px * var(--ui)) calc(54px * var(--ui));
+  grid-template-rows: auto auto;
+  align-content: center;
+  gap: calc(5px * var(--ui)) calc(12px * var(--ui));
+  padding-bottom: calc(15px * var(--ui));
+}
+.has-loop .transport__pos {
+  grid-area: 1 / 1 / 3 / 2;
+  margin: 0;
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: space-between;
+}
+.has-loop .transport__pos .transport__cap {
+  font-size: calc(14px * var(--ui));
+  line-height: 1.35;
+  color: var(--dim);
+}
+.has-loop .transport__pos .transport__cap span {
+  display: block;
+}
+.has-loop .transport__pos-v {
+  font-size: calc(50px * var(--ui));
+  line-height: 0.72;
+  letter-spacing: -0.03em;
+  color: var(--engaged);
+}
+:where(.cmd--stack) .has-loop .transport__pos-v {
+  font-size: calc(42px * var(--ui));
+}
+.has-loop .transport__pos-v.is-long {
+  font-size: calc(36px * var(--ui));
+}
+.has-loop .transport__bpm-meta {
+  display: contents;
+}
+.has-loop .transport__beats {
+  grid-area: 1 / 2;
+  justify-self: center;
+  margin: 0;
+}
+.has-loop .transport__meter {
+  grid-area: 2 / 2;
+  justify-self: center;
+}
+.has-loop .transport__loop {
+  grid-area: 1 / 3 / 3 / 4;
+  margin: 0;
+}
+.has-loop .transport__bpm-unit {
+  grid-area: 1 / 4;
+  font-size: calc(12px * var(--ui));
+  color: var(--faint);
+}
+.has-loop .transport__tempo-cell {
+  grid-area: 2 / 4;
+  width: auto;
+}
+.has-loop .transport__bpm-num {
+  font-size: calc(22px * var(--ui));
+  text-align: left;
+}
+/* The waveform loop moves one dash. The gaps narrow on long loops. */
 .transport__progress {
   position: absolute;
   left: calc(18px * var(--ui));
@@ -380,12 +445,19 @@
   border-radius: 1.5px;
   background: var(--key-off);
 }
+.has-loop .transport__progress {
+  bottom: calc(6px * var(--ui));
+  height: calc(7px * var(--ui));
+  overflow: hidden;
+}
 .transport__progress > b {
   position: absolute;
-  top: -3px;
-  width: 1px;
-  height: 9px;
-  background: var(--line-2);
+  z-index: 1;
+  top: 0;
+  height: 100%;
+  width: clamp(1px, 30% / var(--bars), 4px * var(--ui));
+  transform: translateX(-50%);
+  background: var(--glass);
 }
 .transport__progress-line {
   position: absolute;
@@ -397,7 +469,6 @@
 }
 .transport__progress.is-live .transport__progress-line {
   stroke: var(--engaged);
-  filter: drop-shadow(0 0 2px color-mix(in srgb, var(--engaged) 55%, transparent));
 }
 
 /* ---- 2 and 3. the transport and the record modes: keys of one height, 8 px apart ---- */
@@ -671,6 +742,10 @@
   margin: 0 0 calc(2px * var(--ui));
   padding: 0;
   font-size: calc(12px * var(--ui));
+}
+.cmd--stack .transport__glass.has-loop,
+.cmd--stack .has-loop .transport__loop {
+  row-gap: calc(2px * var(--ui));
 }
 .cmd--stack .transport__disp {
   height: calc(58px * var(--ui));
