@@ -2458,6 +2458,25 @@ impl Looper {
         }
     }
 
+    /// While no device runs and the host holds the engine: run every block job to its end and complete it,
+    /// a frame's share at a time, in the order rendering would. No frame passes, no lane event fires and the
+    /// playback heads stay where the last block left them. A commit's padding and tiling, a multiply's
+    /// extension, a TRIM, a COPY and a discarded layer's restore would otherwise wait for the next device,
+    /// and no snapshot begins while one runs ([`crate::session`]).
+    pub(crate) fn finish_jobs(&mut self, cx: &mut Cx) {
+        let mut until = cx.now;
+        while self.busy() {
+            until += 1;
+            self.advance_jobs(until);
+            for k in 0..MAX_JOBS {
+                if let Some(job) = self.jobs[k].filter(|j| j.done_frame() <= until) {
+                    self.jobs[k] = None;
+                    self.complete_job(cx, job);
+                }
+            }
+        }
+    }
+
     fn run_job(&mut self, job: &mut Job, until: Frame) {
         let target = if until == Frame::MAX { job.visit.span } else { job.visit.span.min(JOB_RATE.saturating_mul(until - job.start)) };
         let (from, to) = (job.progress, target);

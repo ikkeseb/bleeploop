@@ -258,8 +258,8 @@ impl SessionEnd {
 
     /// At a block start, after the commands due on its frame: take a job the host sent once it is
     /// [`ready`](Self::ready) (only while the return ring has room, so it can always go back), apply a
-    /// load, begin a snapshot once no block job runs. `idle`: no device runs, so a block job cannot
-    /// finish either and a snapshot waiting for one answers `Changed`. `taken`: the commands taken off
+    /// load, begin a snapshot once no block job runs. `idle`: no device runs, so no block would ever
+    /// finish one, and a snapshot runs them to their end first (`Looper::finish_jobs`). `taken`: the commands taken off
     /// the ring so far; `settled`: how many of them lead up to the first one a block job holds.
     /// A job the host withdrew before this took it goes straight back unrun.
     pub(crate) fn begin(&mut self, looper: &mut crate::looper::Looper, cx: &mut crate::looper::Cx, rate: u32, idle: bool, taken: u64, settled: u64) {
@@ -275,8 +275,14 @@ impl SessionEnd {
         }
         match self.job.as_deref_mut() {
             Some(SessionJob::Load(load)) if load.result.is_none() => load.result = Some(looper.load(cx, load)),
-            Some(SessionJob::Snapshot(s)) if !s.started && !looper.busy() => looper.snapshot_begin(s, cx.fx, cx.clock.bpm(), cx.clock.meter(), rate),
-            Some(SessionJob::Snapshot(s)) if !s.started && idle => s.result = Some(Err(SessionError::Changed)),
+            Some(SessionJob::Snapshot(s)) if !s.started => {
+                if idle {
+                    looper.finish_jobs(cx);
+                }
+                if !looper.busy() {
+                    looper.snapshot_begin(s, cx.fx, cx.clock.bpm(), cx.clock.meter(), rate);
+                }
+            }
             _ => {}
         }
         self.finish();

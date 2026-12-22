@@ -9,7 +9,7 @@ use common::dub::{pos_fn, ramp};
 use common::mono;
 use common::{code, Opts, Rig};
 use lf_engine::grid::Frame;
-use lf_engine::{Command, Event, LaneInfo, LaneState, TRACK_COUNT};
+use lf_engine::{Command, Event, LaneInfo, LaneState, SessionJob, Snapshot, TRACK_COUNT};
 
 const DUB: f32 = 1.0 / 64.0;
 
@@ -157,6 +157,32 @@ fn a_later_take_ends_at_the_punch_out_and_tiles_its_whole_bars() {
     rig.idle();
     let pcm = rig.pcm(1);
     assert!(pcm.iter().enumerate().all(|(p, &x)| x == code(start + p as Frame % fpb)), "bar 1 tiled over the 2-bar master");
+    plays_on_in_place(&mut rig);
+}
+
+#[test]
+fn a_take_the_device_loss_ended_saves_before_any_device_is_back() {
+    // The take's tiling is still a block job when the callbacks end: the host's idle service finishes it, or
+    // the autosave, the export and the save at quit would all fail until a device renders again.
+    let mut rig = Rig::new();
+    rig.set_level(0.5);
+    rig.record_first_take(0, 2, 2400);
+    rig.set_input(code);
+    rig.press(Command::RecDub(1));
+    let start = rig.start_frame();
+    let fpb = rig.fpb();
+    rig.advance_to(start + fpb + fpb / 2);
+    rig.punch_out();
+    assert!(rig.engine.looper().busy(), "the tiling is still to do");
+    let master = rig.master() as usize;
+    let job = SessionJob::Snapshot(Snapshot::new(vec![[0.0; 2]; 2 * master]));
+    assert!(rig.session().send(Box::new(job)).is_ok());
+    rig.engine.service_session_idle();
+    let Some(SessionJob::Snapshot(s)) = rig.session().returned().map(|job| *job) else { panic!("the snapshot never came back") };
+    assert_eq!(s.result, Some(Ok(())));
+    assert_eq!(mono(s.pcm[..master].to_vec()), rig.pcm(0), "the loop before it");
+    let take = mono(s.pcm[master..].to_vec());
+    assert!(take.iter().enumerate().all(|(p, &x)| x == code(start + p as Frame % fpb)), "the take, tiled over the master");
     plays_on_in_place(&mut rig);
 }
 
