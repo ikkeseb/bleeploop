@@ -118,6 +118,11 @@ is not limited by it; the final device and Share sums pass a stateless soft ceil
 −1 dBFS and never past −0.1 dBFS, with no latency. Past its knee it is a soft clip, so gain staging
 remains necessary; a transparent ceiling would need a lookahead and another latency measurement.
 
+**Named sounds** (`src/ui/state/sounds.ts`): the local IndexedDB library stores independent snapshots
+of one slot, including plugin settings. A base take links to the selected sound by id, name and slot.
+An optional v3 track field carries those labels across export and recovery. Older readers can still
+open the audio. Re-export there drops the labels and leaves the separate library intact.
+
 **Session files** (`src/session/`): export writes a zip of Float32 WAV stems, each lane's two sides as
 the engine holds them (format v3: `docs/unit-contract.md` §8; a v1 or v2 session's mono stem loads onto both
 sides), a PCM16 wet master and `<base>-session.json`; import takes one back while every lane is EMPTY. The PCM comes from `engine_snapshot`

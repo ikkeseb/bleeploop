@@ -54,9 +54,9 @@ export function holdEngineLive(slot: 0 | 1, on: boolean): void {
  * is back, unless the player pressed GO LIVE an odd number of times meanwhile (the unload left it off, so
  * that is the press's stop). The presses are taken either way. The other slot's live state is its own.
  */
-export function resumeEngineLive(slot: 0 | 1): void {
+export function resumeEngineLive(slot: 0 | 1, allowDirectInput = false): void {
   const stopped = takeHeldPresses(slot) % 2 === 1;
-  if (slotPlugins()[slot] && !stopped) void setEngineLive(slot, true);
+  if ((allowDirectInput || slotPlugins()[slot]) && !stopped) void setEngineLive(slot, true);
 }
 
 /** Whether GO LIVE is in play on `slot`: live, held live by a reload, or pressed while an op holds it

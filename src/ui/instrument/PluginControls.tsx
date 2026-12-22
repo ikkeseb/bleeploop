@@ -1,3 +1,4 @@
+import { currentSound } from '../state/sounds';
 import { For, Show, createMemo, createSignal, onCleanup, onMount, type Accessor, type JSX } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { platform, type PluginDescriptor, type PluginParamDesc } from '../../platform';
@@ -162,8 +163,8 @@ export function PluginPlate(props: {
         <span class="plate__lamp is-on" aria-hidden="true" />
         {props.name}
         <span class="plate__what">
-          <span class="plate__fmt" aria-hidden="true">
-            {fmt()}
+          <span class="plate__fmt" classList={{ 'plate__fmt--named': !!currentSound(props.slot) }} aria-hidden="true">
+            {currentSound(props.slot) ? props.descriptor.name : fmt()}
           </span>
           {/* EDITOR: the opens-a-window glyph (open = lit warm white; one accessible name, the state in aria-pressed) */}
           <button

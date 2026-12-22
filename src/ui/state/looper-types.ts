@@ -33,6 +33,29 @@ export interface PeakView {
   version: number;
 }
 
+/** A lane remembers the label and local identity only, never the saved sound's settings. */
+export type SoundTag = { id: string; name: string; slot: 0 | 1; edited?: boolean };
+
+/** Allow only label fields through in either direction. Bad labels never block playable stems. */
+export function trackSounds(raw: unknown): { sounds?: SoundTag[] } {
+  const sounds: SoundTag[] = [];
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const { id, name, slot, edited } = item as Record<string, unknown>;
+      if (slot !== 0 && slot !== 1) continue;
+      if (sounds.some((tag) => tag.slot === slot)) continue;
+      if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) continue;
+      if (typeof name !== 'string' || /\p{Cc}/u.test(name)) continue;
+      const label = name.trim();
+      if (!label || label.length > 24) continue;
+      sounds.push({ id, name: label, slot, ...(edited === true && { edited: true }) });
+      if (sounds.length === 2) break;
+    }
+  }
+  return sounds.length ? { sounds } : {};
+}
+
 /** One committed lane as export and recovery read it (`SessionSource.exportSnapshot`). */
 export interface ExportTrack {
   /** 0-based engine track index. */
@@ -47,6 +70,7 @@ export interface ExportTrack {
   fx: FxState[];
   /** Pan, -1 (hard left) to 1 (hard right); missing reads as 0, the centre. */
   pan?: number;
+  sounds?: SoundTag[];
 }
 export interface ExportSnapshot {
   sampleRate: number;
@@ -93,6 +117,7 @@ export interface LoadSessionTrack {
   dubFeedback?: number;
   /** Pan (-1..1). Missing reads as 0, the centre. */
   pan?: number;
+  sounds?: SoundTag[];
 }
 export interface LoadSessionPayload {
   bpm: number;

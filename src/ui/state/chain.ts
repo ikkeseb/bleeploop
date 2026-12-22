@@ -11,7 +11,7 @@ import {
   type UnitSpec,
   type UnitState,
 } from '../../platform';
-import { activeSlot, availablePlugins, chooseChainUnit, claimKeysForSource, setActiveSlot } from './instrument';
+import { activeSlot, availablePlugins, scannedPlugins, chooseChainUnit, claimKeysForSource, setActiveSlot } from './instrument';
 import { withAt } from './instrument-slots';
 import { samePluginDescriptor } from './plugin-descriptor';
 import { keepUnitMeters } from '../units/unit-meters';
@@ -28,6 +28,7 @@ const EMPTY: ChainState = { units: [], latency: 0, held: false };
 const [chains, setChains] = createSignal<[ChainState, ChainState]>([EMPTY, EMPTY]);
 const [refusals, setRefusals] = createSignal<[string | null, string | null]>([null, null]);
 const [editors, setEditors] = createSignal<ReadonlySet<UnitId>>(new Set());
+let pickerScan: Promise<unknown> | undefined;
 const [scanned, setScanned] = createSignal<PluginDescriptor[] | null>(null);
 
 /**
@@ -403,12 +404,25 @@ export function pickerPlugins(): PluginDescriptor[] {
   }
   if (scanned() === null) {
     setScanned([]);
-    platform.pluginHost
+    pickerScan = platform.pluginHost
       .scanPlugins(false)
       .then((list) => setScanned(list.filter(offered)))
       .catch((e: unknown) => console.error('[chain] plugin list failed', e));
   }
   return scanned() ?? [];
+}
+
+/** A recall can be the first use of the picker after a restart. Wait for its fallback scan
+ * before deciding that a saved plugin is missing. */
+export async function scannedPickerPlugins(): Promise<PluginDescriptor[]> {
+  if (platform.pluginHost.library) {
+    const caps = platform.chain.caps;
+    return scannedPlugins().filter((p) => (caps.sources || p.isEffect === true) && caps.pluginFormats.includes(p.format));
+  }
+  const plugins = pickerPlugins();
+  if (plugins.length || !pickerScan) return plugins;
+  await pickerScan;
+  return pickerPlugins();
 }
 
 /** A unit's state words: what its plate says under its name, and its accessible name's tail. */

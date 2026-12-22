@@ -6,7 +6,7 @@
 import { validateFxStates, type FxState } from '../ui/state/fx-metadata.ts';
 import { framesPerBar } from '../ui/state/quantize.ts';
 import { isPluginFormat } from '../ui/state/plugin-format.ts';
-import { MAX_LOOP_SECONDS } from '../ui/state/looper-types.ts';
+import { MAX_LOOP_SECONDS, trackSounds, type SoundTag } from '../ui/state/looper-types.ts';
 import { MAX_UNITS } from './archive-limits.ts';
 import type { PluginFormat, TimeSignature, UnitKindId } from '../platform';
 
@@ -14,6 +14,7 @@ export type ParsedSessionTrackState = 'PLAYING' | 'STOPPED';
 
 /** One validated session track (normalized: legacy fields normalized, fx deep-copied). */
 export interface ParsedSessionTrack {
+  sounds?: SoundTag[];
   /** 1-based track number (the session.json `track` field; engine index = track - 1). */
   track: number;
   /** Stem file name inside the archive (the lookup key for the WAV entry). */
@@ -376,7 +377,10 @@ export function validateSession(json: unknown, meters: readonly TimeSignature[])
     else if (t.pan !== undefined) {
       throw new Error(`session.json: track ${trackNo} pan must be a number, got ${JSON.stringify(t.pan)}`);
     }
-    return { track: trackNo, file: t.file, channels, volume, muted, reversed, state, frames: master, fx, dubFeedback, pan };
+    return {
+      track: trackNo, file: t.file, channels, volume, muted, reversed, state, frames: master, fx, dubFeedback, pan,
+      ...trackSounds(fv === 3 ? t.sounds : undefined),
+    };
   });
   return { formatVersion: fv as 1 | 2 | 3, bpm, meter, bars, masterLengthFrames: master, sampleRate, tracks };
 }

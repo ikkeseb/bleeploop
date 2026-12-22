@@ -380,6 +380,8 @@ pub async fn plugin_tone_take(slot: u8, app: tauri::AppHandle) -> Result<tauri::
         Err(format!("plugin_tone_take is Windows-only (slot={slot})"))
     }
 }
+/// With the optional `named: 1` header, park a named sound for an explicit load in any slot
+/// state and return its token without writing the store. Otherwise follow session semantics.
 /// Store a session import's tone for a slot. The raw request body is the tone file's bytes, the
 /// `slot` header names the slot and the `plugin` header the plugin session.json names for it
 /// (`{ format, path, id }` as JSON, ASCII with `\u` escapes; a tone file of another plugin is
@@ -397,6 +399,12 @@ pub async fn plugin_tone_import(request: tauri::ipc::Request<'_>, app: tauri::Ap
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("plugin_tone_import takes the tone file's bytes as the raw request body".to_string());
     };
+    #[cfg(any(windows, target_os = "linux"))]
+    let named = match request.headers().get("named") {
+        None => false,
+        Some(value) if value.as_bytes() == b"1" => true,
+        Some(_) => return Err("invalid named sound header".to_string()),
+    };
     #[cfg(windows)]
     {
         let expected: super::tone::ToneIdentity = request
@@ -407,7 +415,7 @@ pub async fn plugin_tone_import(request: tauri::ipc::Request<'_>, app: tauri::Ap
             .ok_or("plugin_tone_import needs the plugin the session names (a plugin header)")?;
         // The store's write is disk work: off the async runtime, with the bytes copied out of the request.
         let bytes = bytes.clone();
-        blocking(app, "plugin_tone_import", move |engine, _| engine.plugin_tone_import(slot, &bytes, &expected)).await
+        blocking(app, "plugin_tone_import", move |engine, _| engine.plugin_tone_import(slot, &bytes, &expected, named)).await
     }
     #[cfg(target_os = "linux")]
     {
@@ -418,7 +426,7 @@ pub async fn plugin_tone_import(request: tauri::ipc::Request<'_>, app: tauri::Ap
             .and_then(|v| serde_json::from_str(v).ok())
             .ok_or("plugin_tone_import needs the plugin the session names (a plugin header)")?;
         let bytes = bytes.clone();
-        linux_blocking(app, "plugin_tone_import", move |slots, _| slots.tone_import(slot, &bytes, &expected)).await
+        linux_blocking(app, "plugin_tone_import", move |slots, _| slots.tone_import(slot, &bytes, &expected, named)).await
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {

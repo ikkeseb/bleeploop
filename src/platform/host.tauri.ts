@@ -148,8 +148,10 @@ const tauriPluginHost: PluginHost = {
     const bytes = await invoke<ArrayBuffer>('plugin_tone_take', { slot });
     return bytes.byteLength > 0 ? new Uint8Array(bytes) : null;
   },
-  importTone(slot, bytes, plugin) {
-    return invoke<ToneImport>('plugin_tone_import', bytes, { headers: { slot: String(slot), plugin: asciiPluginHeader(plugin) } });
+  importTone(slot, bytes, plugin, named) {
+    const headers: Record<string, string> = { slot: String(slot), plugin: asciiPluginHeader(plugin) };
+    if (named) headers.named = '1';
+    return invoke<ToneImport>('plugin_tone_import', bytes, { headers });
   },
   async forgetTone(slot, reloadToken) {
     await invoke('plugin_tone_forget', { slot, token: reloadToken });

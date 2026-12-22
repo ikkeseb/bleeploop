@@ -324,7 +324,7 @@ button.plate__lamp:active {
 }
 
 /* the name: a unit's name, and on a source plate the slot's source picker (a transparent select laid
-   over it, so the list is the system's) */
+   over it, opening the sound library) */
 .plate__pick {
   position: relative;
   display: flex;
@@ -669,6 +669,7 @@ button.plate__lamp:active {
 }
 /* its top hangs from the trigger's plate, whose bottom edge sits lower than the trigger's (a popover hung
    from the trigger covered the plate's lower edge) */
+.plate:has(.plate__pick > .slot-pop__trigger[aria-expanded='true']),
 .plate:has(> .slot-pop__trigger[aria-expanded='true']) {
   anchor-name: --slot-pop-plate;
 }

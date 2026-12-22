@@ -283,18 +283,6 @@
 .slot .unit-add[aria-expanded='true'] {
   anchor-name: --slot-pop, --slot-pop-plate, --err-add;
 }
-.unit-add-menu {
-  min-width: 220px;
-  max-height: min(70vh, 560px);
-  overflow-y: auto;
-}
-.unit-add-menu__head {
-  margin: 4px 10px 2px;
-  font: 600 12px / 1.4 var(--font-legend);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--faint);
-}
 .unit-params__none {
   margin: 4px 2px;
   max-width: 260px;

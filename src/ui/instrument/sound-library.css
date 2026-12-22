@@ -1,0 +1,219 @@
+.sound-library {
+  display: flex;
+  flex-direction: column;
+  width: min(880px, 100vw - 24px);
+  max-height: inherit;
+  overflow: auto;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: inset 0 1px 0 var(--hair), var(--panel-drop);
+  color: var(--text);
+  font-family: var(--font-legend);
+  overflow-wrap: anywhere;
+}
+
+.sound-library input {
+  flex: none;
+  width: 100%;
+  height: 46px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--r-well);
+  background: var(--sunk);
+  box-shadow: var(--recess);
+  color: var(--text);
+  font: 500 17px var(--font-legend);
+}
+
+.sound-library input::placeholder {
+  color: var(--faint);
+}
+
+.sound-library__columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 22px;
+  margin-top: 14px;
+  min-height: 0;
+}
+
+.sound-library__columns > div {
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.sound-library section {
+  margin-bottom: 10px;
+}
+
+.sound-library h4 {
+  margin: 0 0 6px;
+  padding: 0 10px;
+  font: 600 13px/1.3 var(--font-legend);
+  color: var(--dim);
+}
+
+.sound-library p,
+.sound-library [role='alert'] {
+  margin: 0;
+  padding: 8px 10px;
+  color: var(--dim);
+  font-size: 15px;
+}
+
+.sound-library [role='alert'] {
+  color: var(--engaged);
+}
+
+.sound-library__row,
+.sound-library__save {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--r-well);
+  background: none;
+  color: var(--text);
+  font: 600 18px/1.2 var(--font-legend);
+  text-align: left;
+  cursor: pointer;
+}
+
+.sound-library__row small {
+  grid-column: 2;
+  font: 400 14px/1.35 var(--font-legend);
+  color: var(--dim);
+}
+
+.sound-library__row em {
+  grid-area: 1 / 3 / 3 / 4;
+  padding-left: 6px;
+  font: 500 13.5px/1.2 var(--font-legend);
+  color: var(--dim);
+}
+
+.sound-library__row::before {
+  content: '';
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+
+.sound-library__row[aria-current='true'] {
+  background: var(--key);
+}
+
+.sound-library__row[aria-current='true']::before {
+  background: var(--play);
+}
+
+.sound-library__source {
+  padding: 5px 10px;
+  font: 500 16px/1.2 var(--font-legend);
+}
+
+.sound-library__source[aria-current='true']::before {
+  background: var(--dim);
+}
+
+.sound-library__heading {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.sound-library__heading span {
+  margin: 0 10px 6px;
+  color: var(--text);
+  font: 500 13px/1.3 var(--font-legend);
+}
+
+.sound-library .sound-library__hint {
+  margin-top: 12px;
+  line-height: 1.35;
+}
+
+.sound-library__save {
+  padding: 11px 10px;
+  font-size: 16px;
+  color: var(--engaged);
+}
+
+.sound-library__row:hover,
+.sound-library__save:hover {
+  background: var(--key-hover);
+}
+
+.sound-library__keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 10px;
+}
+
+.sound-library__key {
+  padding: 9px 10px;
+  border: 0;
+  border-radius: var(--r-ctl);
+  background: var(--cap);
+  box-shadow: var(--cap-light);
+  color: var(--legend);
+  font: 500 14px/1 var(--font-legend);
+  cursor: pointer;
+}
+
+.sound-library__key:hover {
+  background: var(--cap-hover);
+}
+
+.sound-library__key[aria-current='true'] {
+  background: var(--key-on);
+  color: var(--engaged);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.sound-library button:disabled {
+  color: var(--dim);
+  cursor: wait;
+}
+
+.sound-library__columns :focus-visible {
+  outline-offset: -2px;
+}
+
+@media (max-width: 680px) {
+  .sound-library__columns {
+    display: block;
+    overflow: auto;
+  }
+
+  .sound-library__columns > div {
+    overflow: visible;
+  }
+
+  .sound-library__columns > div + div {
+    margin-top: 14px;
+  }
+}
+
+.slot-pop.sound-pop {
+  padding: 0;
+  max-height: min(70vh, 600px);
+  left: max(12px, (100vw - 880px) / 2);
+  left: clamp(12px, anchor(--slot-pop-plate left), 100vw - 892px);
+  position-try-fallbacks: none;
+  box-shadow: none;
+}
+
+.plate .plate__fmt--named {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: min(10vw, 150px);
+  letter-spacing: normal;
+  font: 500 calc(14px * var(--ui)) / 1.2 var(--font-name);
+}

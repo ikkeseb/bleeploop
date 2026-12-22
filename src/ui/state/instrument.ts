@@ -53,6 +53,8 @@ import { appliedHead, headSynthPick, pickSynth } from './chain';
  */
 
 // Scanned native plugins available to the picker (empty in the browser build).
+// A picker also keeps loaded plugins that disappeared. A saved sound must be able to load afresh.
+const [scannedPlugins, setScannedPlugins] = createSignal<PluginDescriptor[]>([]);
 const [availablePlugins, setAvailablePlugins] = createSignal<PluginDescriptor[]>([]);
 const [scanning, setScanning] = createSignal(false);
 // The scan in flight, and the one asked for while it runs (`scanForPlugins`).
@@ -336,6 +338,10 @@ export function claimKeysForSource(i: 0 | 1, playersAdd: boolean): void {
 export function selectSynth(slotIndex: 0 | 1, id: string): void {
   const pick = SYNTHS.findIndex((s) => s.id === id);
   if (platform.chain.available && pick >= 0 && pickSynth(slotIndex, pick)) return;
+  void selectFixedSynth(slotIndex, id);
+}
+
+export function selectFixedSynth(slotIndex: 0 | 1, id: string): Promise<void> {
   chosenSource[slotIndex] = true;
   settleUnset(slotIndex);
   setSlotIds((prev) => withAt(prev, slotIndex, id)); // immediate UI highlight
@@ -343,7 +349,7 @@ export function selectSynth(slotIndex: 0 | 1, id: string): void {
   // Serialize the routing work on the SAME per-slot chain as selectPlugin/clearPlugin, so a synth
   // pick made while a plugin load is in flight isn't clobbered by that load's continuation: the load
   // completes, then this op clears it and reverts to the chosen synth (last action wins).
-  void serializeSlot(slotIndex, async () => {
+  return serializeSlot(slotIndex, async () => {
     if (slotPlugins()[slotIndex]) {
       await doClearPlugin(slotIndex); // plugin → synth: unload + revert to the now-selected synth id
       // A failed unload restores the (now silent) plugin: leave MIDI where it is rather than move it there.
@@ -502,21 +508,79 @@ export function restorePlugin(slot: 0 | 1, desc: PluginDescriptor): Promise<void
 const TRANSIENT_LOAD_ERROR =
   /plugin setup timed out|spawn owner thread|plugin_load task|already loading|already has a plugin loaded|still clearing|superseded|stale frontend epoch|poisoned|already holds a unit|port is full|no audio device is open|plugin host not initialized/;
 
-/** `toneToken`: a session import's reload token when this load is that reload (`reloadPlugin`). */
+// A named pick only parks settings until this load accepts them. Keep the old source's
+// current settings on disk and use the normal load path to get it back on a refusal.
+export function selectPluginSound(slot: 0 | 1, desc: PluginDescriptor, bytes: Uint8Array, level: number): Promise<void> {
+  chosenSource[slot] = true;
+  return serializeSlot(slot, async () => {
+    const host = platform.pluginHost;
+    const old = slotPlugins()[slot];
+    const oldLevel = slotLevel(slot);
+    const oldActive = activeSlot();
+    const wasLive = inputArmed()[slot];
+    if (old) await host.takeTone(slot).catch((e: unknown) => {
+      console.error('[instrument] could not back up current settings', e);
+      throw new Error(`Could not keep the current settings for ${old.name}. The slot has not changed.`);
+    });
+    const { reloadToken } = await host.importTone(slot, bytes, desc, true).catch((e: unknown) => {
+      console.error('[instrument] sound import failed', e);
+      throw new Error(`Could not read the saved settings for ${desc.name}.`);
+    });
+    if (reloadToken == null) throw new Error(`Could not prepare the settings for ${desc.name}.`);
+    holdEngineLive(slot, wasLive);
+    const since = sourceOps[slot];
+    try {
+      if (slotPendingCounts()[slot] > 1) throw new Error('Another source was picked while loading.');
+      await doSelectPlugin(slot, desc, () => true, reloadToken, true);
+      setSlotLevel(slot, level);
+      // The slot's ordinary startup tone follows a successful pick. The named copy is independent.
+      await host.takeTone(slot).catch((e: unknown) => {
+        console.error('[instrument] could not keep the selected tone for restart', e);
+        notifyError('Sound loaded. Its settings may need to be picked again after restart.');
+      });
+      if (wasLive && slotTakesInput(slot)) resumeEngineLive(slot);
+    } catch (e) {
+      await host.forgetTone(slot, reloadToken).catch((error: unknown) => {
+        console.error('[instrument] could not drop the parked tone', error);
+      });
+      if (sourceOps[slot] !== since && slotPendingCounts()[slot] === 1) {
+        // A refused unload still holds the original plugin. A completed load at defaults must go.
+        if (sourceOps[slot] > since + (old ? 1 : 0)) await doClearPlugin(slot);
+        if (old && !slotPlugins()[slot]) await doSelectPlugin(slot, old, () => false);
+        if (slotPlugins()[slot] !== old) throw new Error(`${String(e)} Check the slot. Its old source could not be restored.`);
+        if (oldLevel !== null) setSlotLevel(slot, oldLevel);
+        if (activeSlot() === slot && oldActive !== slot) activateSlot(oldActive);
+        if (wasLive && slotTakesInput(slot)) resumeEngineLive(slot, true);
+      }
+      throw e;
+    } finally {
+      holdEngineLive(slot, false);
+    }
+  });
+}
+
+/** `toneToken`: a tone import's reload token when the slot already held that plugin. */
 async function doSelectPlugin(
   slot: 0 | 1,
   desc: PluginDescriptor,
   claimMidi: () => boolean,
   toneToken?: number,
+  named = false,
 ): Promise<void> {
   const outgoing = slotPlugins()[slot];
-  if (samePluginDescriptor(outgoing, desc)) return; // already loaded
+  if (!named && samePluginDescriptor(outgoing, desc)) return; // already loaded
   // Swap: tear down + unload any existing plugin in this slot before loading the new one. A failed
   // unload aborts the swap — the native host may still hold the old plugin, so a load would only fail
   // on "slot already loaded" while the UI showed the new one.
-  if (outgoing && !(await unloadSlotPlugin(slot, outgoing, 'swap'))) return;
+  if (outgoing && !(await unloadSlotPlugin(slot, outgoing, 'swap'))) {
+    if (named) throw new Error(`Could not unload ${outgoing.name}.`);
+    return;
+  }
   // An Off slot's live input stops before a plugin takes the slot (an effect's pick goes live again).
-  if (!outgoing) void disarmInputInternal(slot);
+  if (!outgoing) {
+    const stopped = disarmInputInternal(slot);
+    if (named && !(await stopped)) throw new Error('Could not stop live input.');
+  }
   let tone: PluginInfo['tone'];
   sourceOps[slot]++;
   claimEditorAffinity(slot, desc.path);
@@ -539,6 +603,7 @@ async function doSelectPlugin(
     const engineDown = (await platform.engine.status().catch(() => null)) === null;
     if (!engineDown && !TRANSIENT_LOAD_ERROR.test(String(e))) forgetSlotPlugin(slot);
     if (activeSlot() === slot) applyActiveRouting(); // ensure we're back on the instrument
+    if (named) throw new Error(`Could not load ${desc.name}. Check the installation and rescan.`);
     return;
   }
   loadsInFlight[slot] = false;
@@ -552,13 +617,14 @@ async function doSelectPlugin(
   }
   // The host restored the plugin's stored tone inside the load; one it could not restore (the host
   // logged why) leaves the plugin at its defaults, and the player should know.
-  if (tone === 'failed') notifyError(`Could not restore the saved settings of ${desc.name}. Set it up again from its defaults.`);
+  if (!named && tone === 'failed') notifyError(`Could not restore the saved settings of ${desc.name}. Set it up again from its defaults.`);
   // The level this plugin last had in this slot, else the scan's kind's default.
   setEngineGain(slot, savedPluginLevel(slot, desc));
   // An instrument plugin makes its slot the MIDI/keys slot (a restored one only while `claimMidi` says
   // so); an effect (amp sim on the guitar) leaves routing where it is.
   if (desc.isEffect !== true && claimMidi()) activateSlot(slot);
   else if (activeSlot() === slot) applyActiveRouting();
+  if (named && tone !== 'restored') throw new Error(`${desc.name} loaded without the saved settings. It may have changed.`);
 }
 
 /**
@@ -734,6 +800,7 @@ export async function scanForPlugins(opts: { force?: boolean } = {}): Promise<vo
       for (let next: { force: boolean } | null = { force: opts.force ?? false }; next; next = takeScanAgain()) {
         try {
           const scanned = await platform.pluginHost.scanPlugins(next.force);
+          setScannedPlugins(scanned);
           setAvailablePlugins(reconcilePluginDescriptors(scanned, slotPlugins()));
         } catch (e) {
           console.error('[instrument] plugin scan failed', e);
@@ -849,5 +916,5 @@ export function activeSourceKey(): string {
 }
 
 /** Read-only reactive accessors: scanned plugins + scan-in-progress flag (the picker). */
-export { availablePlugins, scanning };
+export { availablePlugins, scannedPlugins, scanning };
 export { nativeHostReady };

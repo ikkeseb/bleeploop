@@ -77,7 +77,7 @@ export function RowPopoverPanel(props: {
             tabindex={-1}
             ref={(el) =>
               queueMicrotask(() => {
-                const first = props.role === 'menu' ? items(el)[0] : undefined;
+                const first = el.querySelector<HTMLInputElement>('input[type=search]') ?? (props.role === 'menu' ? items(el)[0] : undefined);
                 (first ?? el).focus();
               })
             }

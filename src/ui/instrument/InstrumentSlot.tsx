@@ -25,6 +25,9 @@ import { platform } from '../../platform';
 import { engineDevice, engineOpenFailure } from '../state/engine-store';
 import { PluginParams, PluginPlate, createPluginEditor } from './PluginControls';
 import { InputPick, LiveButton, SlotMeter, SlotVolume } from './SlotControls';
+import { soundLabel, forgetSelection, soundBusy, watchSounds } from '../state/sounds';
+import { SoundLibrary } from './SoundLibrary';
+import { createRowPopover, RowPopoverPanel } from './RowPopover';
 import { PlateMenu } from './PlateMenu';
 import { Icon } from './icons';
 import { fxFolded, setShownSlot, shownSlot, slotsFolded } from './row-fit';
@@ -42,7 +45,7 @@ import { ChainLine } from '../units/ChainLine';
  * MIDI slot's lit; also the keyboard/SR activation control) · the input pick and LIVE of a source that
  * takes input → its unit plate on the signal line (a loaded plugin, a built-in synth, or an empty plate
  * that picks one) and, in slot A, the four input effects (`InputFx.tsx`) → at its right end its input
- * meter and its volume. The source picker is the plate's name: a transparent select laid over it (Off,
+ * meter and its volume. The source picker is the plate's name: a searchable library over the native source control (Off,
  * the built-in instruments, the scanned plugins); the plate's menu holds what its keys did (the editor,
  * the parameters drawer, a change of sound, Remove). Under the line, in flow: the install hint and the
  * parameters drawer.
@@ -86,7 +89,13 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
   // windows. Plain variable — it is read once at PluginPlate mount, nothing renders from it.
   let freshPickKey: string | null = null;
   // The source picker, opened by a plate menu's Change sound.
-  let sourceSelect: HTMLSelectElement | undefined;
+  watchSounds(slotIdx);
+  const library = createRowPopover(props.returnFocus);
+  const libraryId = `sound-library-${slotIdx}`;
+  const named = () => soundLabel(slotIdx);
+  const changeSound = () => {
+    if (!pending() && !soundBusy() && !library.open()) library.toggle();
+  };
   const chained = chainShown();
   // The plugin the last session left here, not found at this launch: the plate names it over what the slot
   // plays without it, until a source is picked.
@@ -125,7 +134,9 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
   const missingPlays = () => (synth() ? `plays ${synth()!.name}` : 'Off');
   const missingText = () => (missing() ? `${missing()!.name}: ${missingState().toLowerCase()}, ${missingPlays()}` : '');
   const nameLines = () => (
-    <Show when={!chained && missing()} fallback={<span class="plate__name">{sourceName()}</span>}>
+    <Show when={!chained && missing()} fallback={
+      <span class="plate__name" title={named() ? `${named()} · ${sourceName()}` : undefined}>{named() ?? sourceName()}</span>
+    }>
       <span class="plate__lines">
         <span class="plate__name">{sourceName()}</span>
         <span class="plate__state">
@@ -136,6 +147,7 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
   );
   // The folded slot's plate with the chain shown: its head unit and how many follow.
   const foldName = () => {
+    if (named()) return named();
     if (!chained) return sourceName();
     const units = slotChain(slotIdx).units;
     if (units.length === 0) return 'Empty';
@@ -144,6 +156,7 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
     return units.length > 1 ? `${name} +${units.length - 1}` : name;
   };
   const pick = (value: string) => {
+    forgetSelection(slotIdx);
     if (value === 'off' || SYNTHS.some((s) => s.id === value)) {
       freshPickKey = null;
       // Off over the Off a missing plugin left: the notice goes with the record, and the input plays on.
@@ -165,7 +178,7 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
     });
   };
   // The source picker: Off first (no notes; LIVE passes the slot's input dry), the built-in instruments,
-  // then the native plugins (Tauri only; ONE list scales to any count). Laid over the plate's name.
+  // then the native plugins. Keep native selection for assistive technology and type-ahead.
   const picker = (chevron: boolean) => (
     <span class="plate__pick" onClick={(e) => e.stopPropagation()}>
       {nameLines()}
@@ -173,8 +186,23 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
         <Icon name="drop" size={14} />
       </Show>
       <select
-        ref={sourceSelect}
-        class="slot__source"
+        ref={library.trigger}
+        class="slot__source slot-pop__trigger"
+        aria-haspopup="dialog"
+        aria-expanded={library.open()}
+        aria-controls={libraryId}
+        onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          changeSound();
+        }}
+        onClick={(e) => { e.preventDefault(); changeSound(); }}
+        onKeyDown={(e) => {
+          if (!['Enter', ' ', 'ArrowUp', 'ArrowDown', 'F4'].includes(e.key)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          changeSound();
+        }}
         classList={{ 'slot__source--ask': unset() }}
         aria-label={`Source for slot ${letter}`}
         aria-busy={pending()}
@@ -222,7 +250,6 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
       </select>
     </span>
   );
-  const changeSound = () => sourceSelect?.showPicker?.();
   return (
     // Presentational group (not itself a button — it holds buttons). Whole-slot onClick is a mouse
     // convenience; the keyboard/SR activation control is the A/B identity button.
@@ -234,6 +261,9 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
       aria-busy={pending()}
       onClick={() => setActiveSlot(slotIdx)}
     >
+      <RowPopoverPanel pop={library} id={libraryId} label={`Sounds for slot ${letter}`} role="dialog" class="sound-pop">
+        <SoundLibrary slot={slotIdx} plugins={showPlugins() ? availablePlugins() : []} current={source()} pick={pick} close={() => library.close(false)} />
+      </RowPopoverPanel>
       <Show
         when={!rowFolded()}
         fallback={

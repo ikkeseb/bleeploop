@@ -20,7 +20,9 @@ import {
 } from '../state/chain';
 import { engineInputSends } from '../state/engine-store';
 import { SYNTHS } from '../state/instruments';
-import { pluginPickerLabel } from '../state/plugin-descriptor';
+import { pluginDescriptorKey } from '../state/plugin-descriptor';
+import { soundLabel } from '../state/sounds';
+import { SoundLibrary } from '../instrument/SoundLibrary';
 import { slotLetter } from '../state/slot-tones';
 import { formatVal } from '../looper/FxPanel';
 import type { FxParamDef } from '../state/fx-metadata';
@@ -295,6 +297,7 @@ function UnitPlate(props: {
   const seated = () => u().state === 'seated';
   const status = () => unitStatus(u(), props.held());
   const name = () => plateName(u());
+  const preset = () => slotChain(props.slot).units[0]?.id === u().id ? soundLabel(props.slot) : undefined;
   const label = () => `${name()}, ${kindWords(u())}${status() ? `, ${status()}` : ''}`;
   const dragging = () => props.drag()?.unit === u().id;
   const failedNote = () => (u().state === 'failed' ? status() : null);
@@ -505,7 +508,7 @@ function UnitPlate(props: {
         }}
       />
       <span class="unit__text">
-        <Show when={params()} fallback={<span class="plate__name">{name()}</span>}>
+        <Show when={params()} fallback={<span class="plate__name">{preset() ?? name()}</span>}>
           <button
             type="button"
             ref={(el) => {
@@ -523,9 +526,12 @@ function UnitPlate(props: {
             }}
           >
             <span class="plate__name" classList={{ 'plate__name--fx': u().kind !== 'plugin' && u().kind !== 'synth' }}>
-              {name()}
+              {preset() ?? name()}
             </span>
           </button>
+        </Show>
+        <Show when={preset()}>
+          <span class="unit__status">{name()}</span>
         </Show>
         <Show when={status() && (u().state !== 'seated' || u().held)}>
           <span class="unit__status" title={status() ?? ''}>
@@ -852,20 +858,19 @@ function AddBay(props: {
   const caps = platform.chain.caps;
   const builtin = (kind: Parameters<typeof offersBuiltin>[1]) => offersBuiltin(caps, kind);
   const add = (spec: Parameters<typeof addUnit>[1]) => () => void addUnit(props.slot, spec);
-  const item = (label: string, onSelect: () => void, extra?: string) => (
-    <button
-      type="button"
-      class="slot-menu__item"
-      role="menuitem"
-      title={extra}
-      onClick={(e) => {
-        pop.close(e.detail === 0);
-        onSelect();
-      }}
-    >
-      <span>{label}</span>
-    </button>
-  );
+  const effects = (['echo', 'reverb', 'ring', 'ott'] as const).filter(builtin).map((kind) => ({
+    name: kind === 'ring' ? 'RING MOD' : kind.toUpperCase(), pick: add({ kind }),
+  }));
+  const pick = (key: string) => {
+    const index = SYNTHS.findIndex((s) => s.id === key);
+    if (index !== -1) {
+      revealKeyboardForSynth();
+      chooseSynth(props.slot, index);
+      return;
+    }
+    const p = pickerPlugins().find((plugin) => pluginDescriptorKey(plugin) === key);
+    if (p) void addUnit(props.slot, { kind: 'plugin', plugin: { format: p.format, path: p.path, id: p.id } });
+  };
   return (
     <>
       <button
@@ -889,34 +894,9 @@ function AddBay(props: {
       >
         <Icon name="plus" size={16} />
       </button>
-      <RowPopoverPanel pop={pop} id={id} label={`Add to slot ${letter}`} role="menu" class="slot-menu unit-add-menu">
-        <p class="unit-add-menu__head">Effects</p>
-        <Show when={builtin('echo')}>{item('ECHO', add({ kind: 'echo' }))}</Show>
-        <Show when={builtin('reverb')}>{item('REVERB', add({ kind: 'reverb' }))}</Show>
-        <Show when={builtin('ring')}>{item('RING MOD', add({ kind: 'ring' }))}</Show>
-        <Show when={builtin('ott')}>{item('OTT', add({ kind: 'ott' }))}</Show>
-        <Show when={caps.sources && builtin('synth')}>
-          <div class="slot-menu__sep" role="separator" />
-          <p class="unit-add-menu__head">Instruments</p>
-          {/* The player's pick, as the fixed slot picker's: on a guitar-first install it shows the waiting
-              keyboard, whose PC keys play the synth (`revealKeyboardForSynth`). Here, never in `chooseSynth`:
-              a restored or default SYNTH reveals nothing. */}
-          <For each={SYNTHS}>
-            {(s, i) =>
-              item(s.name, () => {
-                revealKeyboardForSynth();
-                chooseSynth(props.slot, i());
-              })
-            }
-          </For>
-        </Show>
-        <Show when={pickerPlugins().length > 0}>
-          <div class="slot-menu__sep" role="separator" />
-          <p class="unit-add-menu__head">Plugins</p>
-          <For each={pickerPlugins()}>
-            {(p) => item(pluginPickerLabel(p, pickerPlugins()), add({ kind: 'plugin', plugin: { format: p.format, path: p.path, id: p.id } }), p.path)}
-          </For>
-        </Show>
+      <RowPopoverPanel pop={pop} id={id} label={`Add to slot ${letter}`} role="menu" class="sound-pop">
+        <SoundLibrary slot={props.slot} chain plugins={pickerPlugins()} current="" effects={effects}
+          synths={caps.sources && builtin('synth')} pick={pick} close={() => pop.close(false)} />
       </RowPopoverPanel>
     </>
   );

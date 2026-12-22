@@ -218,6 +218,8 @@ export interface PluginHost {
     slot: PluginSlot,
     bytes: Uint8Array,
     plugin: Pick<PluginDescriptor, 'format' | 'path' | 'id'>,
+    /** A named pick only parks a token. Persist the settings once the plugin accepts them. */
+    named?: boolean,
   ): Promise<ToneImport>;
   forgetTone(slot: PluginSlot, reloadToken: number): Promise<void>;
 

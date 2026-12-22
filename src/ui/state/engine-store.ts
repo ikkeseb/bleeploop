@@ -53,6 +53,7 @@ import {
 } from './audio-devices';
 import { autosave } from '../../session/autosave';
 import { engineResync, resendUntilTaken } from './instrument';
+import { clearTags, copyTags, emptyTags, loadTags, restoreClearedTags, takeStarted, trackTags } from './sound-tags';
 import { endStartLine, withAt } from './instrument-slots';
 import { adoptEngineLive, engineInputLive, setEngineInput } from './native-io';
 import { notifyError, notifyInfo, notifyNote } from '../../notify';
@@ -638,6 +639,7 @@ function applyLane(lane: number, frame: number, info: LaneInfo): void {
   const next = TRACK_STATE[info.state];
   const waiting = info.armed || info.autoArmed;
   if (next === 'RECORDING' && !waiting && (prev !== 'RECORDING' || plain.waiting[lane] || info.retakePass !== plain.retakePass[lane])) {
+    takeStarted(lane);
     plain.takeFrames[lane] = laterTakeFrames();
     plain.takeStart[lane] = nearestBoundary(frame, plain.takeFrames[lane]);
     plain.opening[lane] = openingSpan(bpm(), engineSampleRate(), meter().beats);
@@ -652,7 +654,10 @@ function applyLane(lane: number, frame: number, info: LaneInfo): void {
   // while a count runs is behind it; one that was waiting already is marked by the beat (`applyEvent`).
   if (plain.waiting[lane] && !waiting) endCount(lane);
   else if (!plain.waiting[lane] && waiting && plain.counting) counted[lane][1](true);
-  if (next === 'EMPTY') cancelOverlays(lane);
+  if (next === 'EMPTY') {
+    emptyTags(lane);
+    cancelOverlays(lane);
+  } else if (prev === 'EMPTY' && holdsLoop(next)) restoreClearedTags(lane);
   plain.clearing[lane] = false;
   plain.state[lane] = next;
   // The guitar-first start line ends with the first loop any lane holds. Here, per event, and not in an
@@ -718,11 +723,13 @@ function applyEvent(ev: EngineEvent): void {
     // COPY, CLEAR and a pedal's MUTE reach the lane's mix as its next `Mix`; a pending gesture on the lane
     // they replace is over.
     case 'Copied':
+      copyTags(ev.from, ev.to);
       cancelOverlays(ev.to);
       break;
     case 'Cleared':
       // Before the lane's own Lane event: its state is still the one the clear ended.
       if (holdsLoop(plain.state[ev.lane])) {
+        clearTags(ev.lane);
         plain.clearing[ev.lane] = true;
         tookLoop = true;
       }
@@ -1564,6 +1571,8 @@ const TO_LOAD = { PLAYING: 'Playing', STOPPED: 'Stopped' } as const;
  * master too (or why it has none). A fader moved after the pin (the copy and the render take seconds)
  * changes neither. */
 async function exportSnapshot(options: { master?: boolean } = {}): Promise<StemSnapshot> {
+  // Do not attach a later take's label to an earlier pin while the engine copies the PCM.
+  const tags = plain.state.map((_, i) => trackTags(i));
   const { header, pcm, master } = decodeSnapshot(await platform.engine.snapshot(options.master === true));
   return {
     ...(master ? { master } : {}),
@@ -1575,6 +1584,7 @@ async function exportSnapshot(options: { master?: boolean } = {}): Promise<StemS
     tracks: header.tracks.map((t, k) => ({
       index: t.index,
       pcm: pcm[k],
+      sounds: tags[t.index] === trackTags(t.index) ? tags[t.index] : undefined,
       volume: t.mix.volume,
       muted: t.mix.muted,
       reversed: t.reversed,
@@ -1631,6 +1641,7 @@ async function loadSession(payload: LoadSessionPayload): Promise<void> {
   };
   // A one-channel track goes as it is: the engine plays it on both sides.
   await platform.engine.loadSession(encodeSessionBytes(header, loaded.flatMap((t) => t.pcm)));
+  loadTags(tracks);
   // The engine applied the mix with the loops, and each loaded lane's `Mix` shows it; a control's pending
   // gesture is over (a refused load changes nothing).
   for (let i = 0; i < ENGINE_LANES; i++) cancelOverlays(i);

@@ -879,6 +879,22 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
         }
     };
 
+    // A named sound or session asked for this exact state. A successful seat would otherwise
+    // report a successful reload even when the plugin only loaded its defaults.
+    if tone.redeemed() && restored == Some(ToneRestore::Failed) {
+        return fail_before_seat(
+            host,
+            plugin,
+            Some(unit),
+            &mut tone,
+            format!("{name} refused the saved settings"),
+            FailClass::Plugin,
+            &mut ready,
+            &faults,
+            &mut reported,
+        );
+    }
+
     // Linux titles a unit's editor window with its plugin's name, as a slot's (`engine_slot::serve`).
     #[cfg(target_os = "linux")]
     super::super::editor_window::set_editor_title(&name);

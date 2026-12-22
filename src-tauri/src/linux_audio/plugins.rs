@@ -507,9 +507,9 @@ impl Slots {
         self.handle(slot, None)?.take_tone()
     }
 
-    pub(crate) fn tone_import(&self, slot: u8, bytes: &[u8], expected: &ToneIdentity) -> Result<ToneImport, String> {
+    pub(crate) fn tone_import(&self, slot: u8, bytes: &[u8], expected: &ToneIdentity, named: bool) -> Result<ToneImport, String> {
         let store = self.tones.as_ref().ok_or("no app-local data folder to keep tones in")?;
-        let imported = store.import(usize::from(slot), bytes, expected)?;
+        let imported = store.prepare_import(usize::from(slot), bytes, expected, named)?;
         let (name, ToneIdentity { format, path, id }) = (imported.tone.name.clone(), imported.tone.identity.clone());
         let reload_token = {
             let slots = self.lock();
@@ -517,7 +517,7 @@ impl Slots {
                 let d = &info.descriptor;
                 d.format == expected.format && d.path == expected.path && d.id == expected.id
             });
-            if held { Some(lock(&self.reload_tones).park(usize::from(slot), imported)) } else { None }
+            if named || held { Some(lock(&self.reload_tones).park(usize::from(slot), imported)) } else { None }
         };
         Ok(ToneImport { reload_token, name, format, path, id })
     }

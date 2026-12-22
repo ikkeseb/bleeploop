@@ -1,6 +1,6 @@
 // Pure archive assembly shared by downloads and recovery, both encoded in the session worker
 // (`recovery-worker.ts`). No live audio imports; explicit .ts: Node guards import this file.
-import type { ExportSnapshot, TrackState } from '../ui/state/looper-types';
+import { trackSounds, type ExportSnapshot, type TrackState } from '../ui/state/looper-types.ts';
 import { framesPerBar } from '../ui/state/quantize.ts';
 import type { WavEntry } from './zip';
 
@@ -36,6 +36,7 @@ export function prepareStemArchive(snap: StemSnapshot, meta: { bpm: number; bars
     // silence).
     entries.push({ name: file, wav: { channels: t.pcm, sampleRate: snap.sampleRate, format: 'float32' } });
     return {
+      ...trackSounds(t.sounds),
       track, file, channels: 2, volume: t.volume, muted: t.muted, reversed: t.reversed,
       frames: t.pcm[0].length, state: t.state, fx: t.fx, dubFeedback: t.dubFeedback ?? 1, pan: t.pan ?? 0,
     };

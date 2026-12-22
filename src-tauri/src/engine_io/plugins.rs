@@ -423,9 +423,9 @@ impl EngineApp {
     /// now, the answer carries a reload token and the imported bytes are parked under it: the caller
     /// reloads the slot, passing the token to the load, to hear them, or `plugin_tone_forget`s it.
     /// Nothing is loaded, swapped or unloaded here.
-    pub(crate) fn plugin_tone_import(&self, slot: u8, bytes: &[u8], expected: &ToneIdentity) -> Result<ToneImport, String> {
+    pub(crate) fn plugin_tone_import(&self, slot: u8, bytes: &[u8], expected: &ToneIdentity, named: bool) -> Result<ToneImport, String> {
         let store = self.tones.as_ref().ok_or("no app-local data folder to keep tones in")?;
-        let imported = store.import(usize::from(slot), bytes, expected)?;
+        let imported = store.prepare_import(usize::from(slot), bytes, expected, named)?;
         let holds = |s: &EngineSlot| {
             matches!(s, EngineSlot::Loaded { info, .. } if {
                 let d = &info.descriptor;
@@ -438,12 +438,16 @@ impl EngineApp {
         let reload_token = {
             let slots = self.slots()?;
             let held = holds(&slots[usize::from(slot)]);
-            if held { Some(self.reload_tones()?.park(usize::from(slot), imported)) } else { None }
+            if named || held { Some(self.reload_tones()?.park(usize::from(slot), imported)) } else { None }
         };
-        log::info!(
-            "[plugin_host] engine slot {slot}: a session's tone for {name} stored ({size} bytes){}",
-            if reload_token.is_some() { "; the slot holds it and reloads" } else { "" },
-        );
+        if named {
+            log::info!("[plugin_host] engine slot {slot}: named tone for {name} parked ({size} bytes)");
+        } else {
+            log::info!(
+                "[plugin_host] engine slot {slot}: a session's tone for {name} stored ({size} bytes){}",
+                if reload_token.is_some() { "; the slot holds it and reloads" } else { "" },
+            );
+        }
         Ok(ToneImport { reload_token, name, format, path, id })
     }
 

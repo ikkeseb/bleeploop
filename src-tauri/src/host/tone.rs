@@ -379,8 +379,7 @@ impl Entry {
     }
 }
 
-/// A session import, stored: the tone, and the store's import count for its slot and plugin after it.
-/// The reload that restores these bytes is a load from after the import.
+/// A tone handed to a load with the store revision its saves must still match.
 #[derive(Clone, Debug)]
 pub(crate) struct Imported {
     pub(crate) tone: Tone,
@@ -482,6 +481,16 @@ impl ToneStore {
     /// cannot be read, is corrupt or belongs to another plugin.
     pub(crate) fn load(&self, slot: usize, identity: &ToneIdentity) -> Result<Option<Tone>, String> {
         self.read_file(&identity.file_name(slot), identity)
+    }
+
+    /// Named sounds travel only with the explicit load. Keep the last-used tone until
+    /// the plugin accepts the sound and its owner saves it.
+    pub(crate) fn prepare_import(&self, slot: usize, bytes: &[u8], expected: &ToneIdentity, named: bool) -> Result<Imported, String> {
+        if !named {
+            return self.import(slot, bytes, expected);
+        }
+        let tone = Self::check(bytes, expected)?;
+        Ok(Imported { revision: self.revision(slot, expected), tone, replaced: None })
     }
 
     /// A session import: store a tone file's bytes (checked first) for `expected`, the plugin session.json
@@ -920,6 +929,11 @@ impl ToneKeeper {
             .and_then(|b| b.imported.as_mut())
             .and_then(|imported| Some((imported.revision, imported.replaced.take()?)));
         ToneKeeper { binding, edited, debounce: Debounce::default(), revision: 0, keep_stored: false, pinned: false, redeemed }
+    }
+
+    /// This unit was asked to load specific settings, rather than its usual startup tone.
+    pub(crate) fn redeemed(&self) -> bool {
+        self.redeemed.is_some()
     }
 
     /// The flag a change raises (the unit and the component handler hold it too).
@@ -1590,6 +1604,22 @@ mod tests {
         let mut u2_again = ToneKeeper::new(Some(dir.unit_binding(11, 0, identity())), Arc::new(AtomicBool::new(false)));
         assert_eq!(u1_again.stored().unwrap().as_deref(), Some(&b"eq pre"[..]));
         assert_eq!(u2_again.stored().unwrap().as_deref(), Some(&b"eq post"[..]));
+    }
+
+    #[test]
+    fn named_import_keeps_the_previous_tone_until_the_owner_saves() {
+        let dir = TempDir::new("named-import");
+        let store = dir.store();
+        store.import(0, &encode(&tone(b"previous")), &identity()).unwrap();
+        let named = store.prepare_import(0, &encode(&tone(b"named")), &identity(), true).unwrap();
+        assert_eq!(store.revision(0, &identity()), 1);
+        let mut binding = dir.binding(0, identity());
+        binding.imported = Some(named);
+        let mut owner = ToneKeeper::new(Some(binding), Arc::new(AtomicBool::new(false)));
+        assert_eq!(owner.stored().unwrap().as_deref(), Some(&b"named"[..]));
+        assert_eq!(store.load(0, &identity()).unwrap().unwrap().state, b"previous");
+        assert_eq!(owner.save("Pro-Q 3", || Ok(Some(b"named".to_vec()))).unwrap().not_stored, None);
+        assert_eq!(store.load(0, &identity()).unwrap().unwrap().state, b"named");
     }
 
     #[test]

@@ -78,7 +78,7 @@ answered and refill this list from § Not heard yet: at most five, and the docs 
 Built, and proven by machine where a probe reaches, but never played. A line leaves when a jam answers
 it, or when it ages out (`AGENTS.md` § Standing rules).
 
-Everything built before 2026-12-07 that no jam answered and no line below names is machine-verified,
+Everything built before 2026-12-08 that no jam answered and no line below names is machine-verified,
 never heard; git history holds the older lines.
 
 ### On the listening sheet
@@ -109,6 +109,7 @@ settles.
 Guitar in, ASIO or JACK, a pedal where named: feel, latency, devices, drivers, plugins, MIDI hardware, and
 anything else that needs the interface or a real plugin.
 
+- Save an amp sound, restart, then pick it from a track. Do its settings and level come back on the real plugin? (2026-12-22)
 - Undo a dub mid-loop. Does the old layer come back at once without a click? (2026-12-21)
 - Stop a free take or RETAKE anywhere in the last beat. Does it keep the whole bar? (2026-12-21)
 - Record level (2026-12-20): turn down the guitar slot. Does its raw meter stay up while the top meter

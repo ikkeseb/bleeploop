@@ -125,6 +125,7 @@ export function readSessionArchive(
       fx: st.fx,
       dubFeedback: st.dubFeedback,
       pan: st.pan,
+      ...(st.sounds && { sounds: st.sounds }),
     };
   });
 

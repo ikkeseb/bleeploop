@@ -7,6 +7,8 @@ import { DATA_STATE, createLaneView, type LaneWord } from './lane-state';
 import { FxPanel } from './FxPanel';
 import { mixGesture } from './mix-gesture';
 import { Edit } from './Edit';
+import { trackTags } from '../state/sound-tags';
+import { recallSound, soundBusy } from '../state/sounds';
 import { inputArmed } from '../state/native-io';
 import { runAction } from '../../app/actions';
 import './looper.css';
@@ -543,6 +545,20 @@ function TrackLane(props: {
       {/* the glass: this lane's strip of the one recessed pane (waveform + playhead drawn by waveform.ts) */}
       <div class="lp-lane__well">
         <canvas ref={canvasEl} />
+        <Show when={!isEmpty() && state() !== 'RECORDING' && trackTags(props.index).length > 0}>
+          <div class="lp-lane__sounds">
+            <For each={trackTags(props.index)}>
+              {(tag) => (
+                <button type="button" class="lp-lane__sound" disabled={soundBusy()}
+                  title={`${tag.edited ? 'Edited for this take. Recall the saved version of' : 'Recall'} ${tag.name} in slot ${tag.slot === 0 ? 'A' : 'B'}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void recallSound(tag.slot, tag.id);
+                  }}>{tag.name}{tag.edited ? ' *' : ''}</button>
+              )}
+            </For>
+          </div>
+        </Show>
         <Show when={wellMsg()}>
           <div class="lp-lane__wellmsg" classList={{ 'is-cue': cue() !== '', 'is-next': cue() === '' && chain() === 'NEXT' }}>
             <Show when={wellCount() > 0}>

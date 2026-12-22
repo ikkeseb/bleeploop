@@ -934,3 +934,30 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+.lp-lane__sounds {
+  position: absolute;
+  bottom: min(7px, 5cqh);
+  right: 8px;
+  max-width: 75%;
+  z-index: 3;
+  display: flex;
+  gap: 4px;
+}
+.lp-lane__sound {
+  padding: min(6px, 5cqh) 8px;
+  min-width: 0;
+  border: none;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--glass) 85%, transparent);
+  color: var(--legend);
+  font: 500 clamp(12px, 17cqh, 16px) / 1 var(--font-legend);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.lp-lane__sound:hover {
+  background: var(--key-hover);
+  color: var(--text);
+}
