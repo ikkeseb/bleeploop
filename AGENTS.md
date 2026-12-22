@@ -71,22 +71,26 @@ Harness auto-load of nested files is not reliable: open the briefing yourself.
 - **The running app is the surface a change is verified on:** drive it and measure
   (`docs/VERIFY.md`).
 - **`main` is the live dev line;** while agents work with the owner away, they integrate on `dev`
-  (CI runs there too), and the owner's word fast-forwards `main` to it. Commit and push
-  whenever the gates are green. A writer runs what its change reaches: `pnpm typecheck`, `pnpm lint`,
+  (CI runs there too). Agents fast-forward `main` to `dev` themselves once CI is green on the exact
+  commit `main` moves to, and tell the owner what changed for them. A check its path filter skipped there
+  counts by its latest run on `dev` before that commit, which must be green. Before moving it they check every
+  incoming commit for a limit the owner set, such as dev only, and stop before the first one that has it.
+  The owner's word is still needed for a release, for a change to how saved jams are stored, and for
+  anything the owner asked to try first; without it the last two stop `main` like any other limit, also
+  when they are already on `dev`. Commit and push to `dev` whenever the gates are green. A writer runs what its change reaches: `pnpm typecheck`, `pnpm lint`,
   the one guard `node verify/guards/<name>.mjs`, `pnpm test:engine --changed` and `pnpm probe --changed`
   (each picks what the change reaches and says when nothing does); the whole round (`pnpm test:engine`,
   `pnpm probe --ci`) is CI's, on every push its path filters reach, and gates a release. Once on the integrated tree, never per writer: `pnpm rust:check` (Windows: cargo check
   asio/no-asio + tests; CI's `linux-audio-probe` tests the Linux build) when the change reaches the native build or its tests (`src-tauri/`,
   `verify/fixtures/`, Cargo config or dependencies); `pnpm build` when the frontend changed.
-  The pre-push hook runs `pnpm check:push` (typecheck and lint, seconds); CI runs the rest on every push
-  (the guards, the probes, the native checks). A red CI on `dev` is fixed forward by the next push; `main`
-  moves only on the owner's word, after a green CI on the tree it moves to. The owner's open checks (`STATUS.md`) live ON `main`; a batch on `dev` brings its own when it lands.
+  The pre-push hook runs `pnpm check:push` (typecheck and lint, seconds); CI runs the rest
+  (the guards, the probes, the native checks), each where its path filter matches. A red CI on `dev` is fixed forward by the next push. The owner's open checks (`STATUS.md`) live ON `main`; a batch on `dev` brings its own when it lands.
 - **Every workflow runs with `permissions: contents: read`** (a job that must write widens only
   itself), pins each action by commit sha with the major tag as a trailing comment (bump both
   together), and checks out with `persist-credentials: false`.
-- **Releases and repo housekeeping are the agents' job, end to end:** version, tag and publish
-  (procedure: the `.github/workflows/build-exe.yml` header), stale drafts, branches and worktrees, doc
-  markers. Do them; never hand them to the owner. The owner and a few testers play the published
+- **Releases and repo housekeeping are the agents' job, end to end:** on the owner's word for that
+  release, version, tag and publish (procedure: the `.github/workflows/build-exe.yml` header); stale
+  drafts, branches and worktrees, doc markers. Do them; never hand the work to the owner. The owner and a few testers play the published
   release, so each platform waits for its green gates. Only Windows also requires
   `release:smoke` (see the workflow header for exceptions).
 - **Tracked files are impersonal:** roles ("the owner"), never a person's name,
