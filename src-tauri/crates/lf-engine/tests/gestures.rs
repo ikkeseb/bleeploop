@@ -9,7 +9,7 @@
 mod common;
 
 use common::{code, Opts, Rig};
-use lf_engine::grid::{frames_per_bar, Frame, Meter};
+use lf_engine::grid::{frames_per_bar, session_bars, Frame, Meter};
 use lf_engine::{Action, Command, LaneState, TRACK_COUNT};
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
@@ -110,7 +110,8 @@ fn check_invariants(rig: &Rig) {
     let master = rig.master();
     if master > 0 {
         assert!(rig.locked(), "a master locks the tempo");
-        assert_eq!(master % frames_per_bar(rig.bpm() as f64, SR, rig.meter()), 0, "a whole-bar master in the meter");
+        // A free KEEP has exact bars and a rounded BPM label.
+        assert!(session_bars(master, rig.bpm(), SR, rig.meter()).is_some(), "a whole-bar master in the meter");
     }
     for i in 0..TRACK_COUNT {
         let info = rig.lane(i);
