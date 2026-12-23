@@ -439,6 +439,15 @@ export function offersBuiltin(caps: ChainCaps, kind: Exclude<UnitKindId, 'plugin
   return caps.builtins === 'all' || caps.builtins.includes(kind);
 }
 
+/** One unit of a recalled sound (`ChainHost.recall`): what `add` takes, with the role the sound was saved
+ * with. A plugin's saved tone is parked first (`importTone`, `named`). */
+export interface RecallUnit {
+  id: UnitId;
+  spec: UnitSpec;
+  source: boolean;
+  toneToken?: number;
+}
+
 /**
  * A slot's chain of units (`docs/unit-contract.md` §2, §3): structure is the host's, on its own path, one
  * call at a time per slot, never items of the `input_send` batch. Each change is answered on the feed's
@@ -459,6 +468,10 @@ export interface ChainHost {
    * the alignment. Rejects at once for a reserved id or a full chain; rejects on a failed load. */
   add(slot: PluginSlot, unit: UnitId, spec: UnitSpec, at: number, toneToken?: number): Promise<'seated' | 'waiting'>;
   remove(unit: UnitId): Promise<void>;
+  /** Exchange `slot`'s whole chain for `units`, as one transaction the host owns. Settles once every unit
+   * plays, however long a take holds one. A rejection says why, with the old chain back under its own ids
+   * and settings; where it could not be put back, the reason says that too. */
+  recall(slot: PluginSlot, units: readonly RecallUnit[]): Promise<void>;
   /** A fresh instance under the same id, place and bypass, if `unit` is still `plugin` and was not re-added
    * since `since` (a `chains` frame's `seq`); the load applies `toneToken`. */
   reload(unit: UnitId, plugin: PluginRef, since: number, toneToken: number): Promise<'reloaded' | 'moved' | 'failed'>;

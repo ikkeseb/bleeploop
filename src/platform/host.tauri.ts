@@ -482,6 +482,14 @@ const tauriChainHost: ChainHost = chainNative
           if (slot !== undefined && chainUnitSlots.get(unit) === slot) chainUnitSlots.delete(unit);
         });
       },
+      async recall(slot, units) {
+        const frontendEpoch = requireEpoch();
+        return onChainSlot(slot, async () => {
+          await invoke('chain_recall', { slot, units, frontendEpoch });
+          for (const [unit, at] of chainUnitSlots) if (at === slot) chainUnitSlots.delete(unit);
+          for (const { id } of units) chainUnitSlots.set(id, slot);
+        });
+      },
       async reload(unit, plugin, since, toneToken) {
         const frontendEpoch = requireEpoch();
         return onChainUnit(unit, () =>
@@ -548,6 +556,7 @@ const tauriChainHost: ChainHost = chainNative
       caps: chainCaps,
       add: noChain,
       remove: noChain,
+      recall: noChain,
       move: noChain,
       ...noChainEditor,
       ...noChainParams,
