@@ -3,7 +3,7 @@ import { exporting } from '../session/export';
 import { rigRecallOnClose } from '../ui/state/rig-recall';
 import { notifyError, notifyNote } from '../notify';
 import { confirmNativeClose, onNativeCloseRequested, platform } from '../platform';
-import { looper } from '../ui/state/audio';
+import { looper, session } from '../ui/state/audio';
 
 /** How long the close waits for the recovery save before asking whether to close without it. */
 const FLUSH_DEADLINE_MS = 5000;
@@ -22,6 +22,11 @@ function recordingNow(): boolean {
     if (state === 'RECORDING' || state === 'OVERDUBBING') return true;
   }
   return false;
+}
+
+/** Each lane's loop revision: a take that ends moves its lane's. */
+function loopRevisions(): string {
+  return Array.from({ length: looper.trackCount }, (_, i) => session.revision(i)).join();
 }
 
 /** A quit is running its sequence (a close's or an update's): the other waits it out by not starting. */
@@ -46,7 +51,7 @@ export async function quitWithSave(kind: 'close' | 'update', quit: () => Promise
   quitting = true;
   const timeout = new Error(`recovery save did not finish in ${FLUSH_DEADLINE_MS} ms`);
   // A take that ends while the save writes is a loop by then, but not in the snapshot the save took.
-  const recordedIntoSave = recordingNow();
+  const saving = loopRevisions();
   try {
     try {
       // A save that never settles would trap the window just like a failed one, so it gets a deadline
@@ -69,7 +74,7 @@ export async function quitWithSave(kind: 'close' | 'update', quit: () => Promise
         : 'Saving the loops failed. Closing now will lose any changes since the last save. Close anyway?';
       if (!window.confirm(prompt)) return false;
     }
-    const take = recordedIntoSave || recordingNow();
+    const take = recordingNow() || loopRevisions() !== saving;
     if (kind === 'update' && (take || exporting())) {
       notifyNote(
         `The update waits for your ${take ? 'take' : 'export'}`,
