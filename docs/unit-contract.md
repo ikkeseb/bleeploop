@@ -34,8 +34,9 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
   that removal ends keeps its own file (`unit-<id>.tone`, or its pin `unit-<id>.pin`), so the rig record's
   restore at the next launch brings it back under its id with its own tone; a unit already leaving (the
   player's removal, a source replacement) retires as any removal does. A recall (§2) takes the old units out
-  the same way, and retires them only once the new chain is on disk; if the sound fails, they come back
-  under their ids.
+  the same way, and retires them only once the new chain is on disk, and with them each unit the restore
+  still holds in that slot with no plate; if the sound fails, they come back under their ids, and a plugin
+  that then refuses its own settings leaves the old chain to the next launch's restore.
 - **The rig record is the native host's** (decided 2026-11-25: the record, its writer, the restore and the
   crash marker; their rules in `src-tauri/crates/lf-rig`, the glue in `src-tauri/src/engine_io/rig/`). The
   page keeps only the one-time upgrade of the WebView's old record and hands it over (§6). The record, its

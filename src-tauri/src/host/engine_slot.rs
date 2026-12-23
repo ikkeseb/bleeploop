@@ -260,23 +260,22 @@ pub(super) fn restore_tone(
 }
 
 /// Owner thread: save the tone now (`ToneKeeper::save`, `take` being the format's state getter) for
-/// `why`, and log the outcome. Returns the tone file's bytes for a caller that asked for them.
+/// `why`, and log the outcome. Returns what the save did for a caller that asked for it.
 pub(super) fn keep_tone(
     tone: &mut ToneKeeper,
     slot: usize,
     why: &str,
     name: &str,
     take: impl FnOnce() -> Result<Option<Vec<u8>>, String>,
-) -> Result<Vec<u8>, String> {
+) -> Result<Saved, String> {
     let t = Instant::now();
     match tone.save(name, take) {
-        Ok(Saved { bytes, not_stored: None }) => {
-            log::info!("[plugin_host] engine slot {slot}: tone saved ({why}): {} bytes in {} ms", bytes.len(), t.elapsed().as_millis());
-            Ok(bytes)
-        }
-        Ok(Saved { bytes, not_stored: Some(reason) }) => {
-            log::info!("[plugin_host] engine slot {slot}: tone taken ({why}), not stored: {reason}");
-            Ok(bytes)
+        Ok(saved) => {
+            match saved.not_stored {
+                None => log::info!("[plugin_host] engine slot {slot}: tone saved ({why}): {} bytes in {} ms", saved.bytes.len(), t.elapsed().as_millis()),
+                Some(reason) => log::info!("[plugin_host] engine slot {slot}: tone taken ({why}), not stored: {reason}"),
+            }
+            Ok(saved)
         }
         Err(e) => {
             log::error!("[plugin_host] engine slot {slot}: saving the tone ({why}) failed: {e}");
@@ -843,12 +842,12 @@ impl EngineSlotHandle {
     /// Save the plugin's tone now, through its owner, into the store; the tone file's bytes (empty:
     /// the plugin keeps no state). A session export takes each slot's tone fresh this way (≤ 5 s).
     pub(crate) fn take_tone(&self) -> Result<Vec<u8>, String> {
-        self.ask("take_tone", OwnerRequest::SaveTone)
+        self.ask("take_tone", OwnerRequest::SaveTone).map(|saved| saved.bytes)
     }
 
     /// Ask for a tone save without waiting: the app's exit sends one to every slot, then waits on all
     /// the replies under one deadline.
-    pub(crate) fn start_tone_save(&self) -> Result<Receiver<Result<Vec<u8>, String>>, String> {
+    pub(crate) fn start_tone_save(&self) -> Result<Receiver<Result<Saved, String>>, String> {
         let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
         self.requests.send(OwnerRequest::SaveTone(reply_tx)).map_err(|_| "owner thread gone".to_string())?;
         Ok(reply_rx)

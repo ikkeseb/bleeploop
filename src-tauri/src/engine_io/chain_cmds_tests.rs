@@ -3331,7 +3331,7 @@ impl KeepRig {
         let imported = self.store.redeem(&key, tone).expect("redeem the reload's tone");
         let candidate = self.host().reload_unit(self.id, self.plugin.clone()).expect("a reload candidate");
         let token = candidate.install_token();
-        let binding = ToneBinding { store: self.store.clone(), key, imported: Some(imported) };
+        let binding = ToneBinding { store: self.store.clone(), key, imported: Some(imported), required: false };
         let cfg = FakePluginConfig { restores: Some(Arc::new(Mutex::new(Vec::new()))), ..cfg };
         let owner = std::thread::spawn(move || spawn_fake_unit(candidate, noop_sink(), Some(binding), cfg));
         wait_until(PATIENCE, "the reload's install is queued", || {

@@ -4,23 +4,29 @@
 //! draws what the feed says.
 //!
 //! **The order.** What can be refused is refused first, with nothing changed. Then every old plugin's tone
-//! is saved through its owner, the slot is projected as it stands and written at once, and the rig holds
-//! that record ([`Hold`]): from here on every projection, a tick's and close's alike, writes the old chain
-//! for the slot, so a crash, a kill or a quit in the middle restores it at the next launch. The old units go
-//! last first with their files kept ([`TakenBy::Recall`]), their owners end, and the new units come in order,
-//! each waited for until it plays.
+//! is saved through its owner (one that answers no settings refuses the recall: it could not come back as it
+//! was), the slot is projected as it stands and written at once, and the rig holds that record ([`Hold`]):
+//! from here on every projection, a tick's and close's alike, writes the old chain for the slot, so a crash,
+//! a kill or a quit in the middle restores it at the next launch. The old units go last first with their
+//! files kept ([`TakenBy::Recall`]), their owners end, and the new units come in order, each waited for
+//! until it plays.
 //!
-//! - **It worked:** the hold goes, the new chain is written, and only once that write is confirmed do the old
-//!   units' tones retire into the slot's files, as a removal's do. A write that failed leaves the old files
-//!   (the tick tries the record again), and the sound stays.
+//! - **It worked:** the hold goes, and with it every unit the restore still kept there with no plate (its
+//!   plugin was missing at launch), so none of them comes back ahead of the sound. The new chain is written,
+//!   and only once that write is confirmed do the old units' tones retire into the slot's files, as a
+//!   removal's do. A write that failed leaves the old files (the tick tries the record again), and the
+//!   sound stays.
 //! - **It failed:** what was added goes with its files, and the old units come back from the held record
-//!   under their own ids, each loading its own file. If one of them cannot, the hold stands: a restart
-//!   restores the old chain, unless the player adds or removes a unit in the slot first ([`Rig::let_go`]).
+//!   under their own ids, each loading its own file, at their places by the ones with no plate. If one of
+//!   them cannot, its own settings refused included, the hold stands: a restart restores the old chain,
+//!   unless the player adds or removes a unit in the slot first ([`Rig::let_go`]). An old plugin that
+//!   already played without its stored settings may come back that way.
 //! - **The app closes meanwhile:** nothing more is changed, and the hold stays for close's own write.
 //!
 //! **A take only delays it.** An engine edit a take holds is waited for, however long the take is; no wait
-//! here counts the time a slot is held. While the recall runs, the player's edits of that slot's chain are
-//! refused (`Chains::begin_recall`).
+//! here counts the time a slot is held, but for one that a lost device leaves with no engine
+//! ([`Recall::seat`]). While the recall runs, the player's edits of that slot's chain are refused
+//! (`Chains::begin_recall`).
 //!
 //! **Locks.** None is held across a wait: the chain host's are its own calls', and the rig's `turn` covers
 //! one projection and its write (`mod.rs`). A process with no record (another one owns it, no data folder)
@@ -32,19 +38,19 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use lf_engine::{InstallToken, UnitId, UnitKind, MAX_UNITS, SLOT_COUNT};
-use lf_rig::{AddFail, Commit, Plan, RigRecord, SlotRecord, UnitRecord, Version1};
+use lf_rig::{AddFail, Commit, Event, Plan, RigRecord, SlotRecord, UnitRecord, Version1};
 use serde::Deserialize;
 
 use super::host::{unit_spec, AppLoader, Loader};
 use super::restore::Turn;
 use super::super::chain::{PlateState, PluginRef, UnitSpec, UnitState};
-use super::super::chain_cmds::{current_document, fail_why, Chains, TakenBy};
+use super::super::chain_cmds::{current_document, fail_why, Chains, LoadTone, TakenBy};
 use super::super::plugins::EngineSlot;
-use super::super::unit_host::{drain_if_stale, service_if_idle, Spec, UnitHost};
+use super::super::unit_host::{drain_if_stale, service_if_idle, Spec, UnitHost, GATE_DEADLINE};
 use super::super::EngineHost;
 use super::{blocking, lock, Rig, RigModel};
 use crate::host::engine_slot::{EventSink, PluginFormat};
-use crate::host::tone::{ToneBinding, ToneKey, ToneStore};
+use crate::host::tone::{NotStored, ToneBinding, ToneKey, ToneStore};
 use crate::host::PluginHostState;
 
 /// How long a recall waits for the launch's restore to end. A plugin's load leaves the crash marker
@@ -56,6 +62,7 @@ const POLL: Duration = Duration::from_millis(10);
 const CLOSING: &str = "the host is closing";
 const RESTORING: &str = "BleepLoop is still restoring your rig. Try again in a moment.";
 const UNSETTLED: &str = "Wait for the chain to settle or remove failed units first.";
+const NO_DEVICE: &str = "No audio device is open.";
 
 /// One unit of the sound to recall: what `chain_add` takes, and the role the sound was saved with.
 #[derive(Clone, Debug, Deserialize)]
@@ -80,6 +87,14 @@ pub(super) struct Hold {
     stands: bool,
 }
 
+/// The chain a recall replaces.
+struct Old {
+    /// [`Hold::back`].
+    back: Vec<UnitRecord>,
+    /// The rest of the held record, `pending` too: what a sound that works ends with no plate to take out.
+    absent: Vec<UnitRecord>,
+}
+
 impl Rig {
     /// Whether the launch's restore is over and its crash marker gone from disk: one that still names an
     /// old unit would make the next launch forget it. True with no record to restore; false before the
@@ -96,10 +111,10 @@ impl Rig {
         }
     }
 
-    /// Write `slot` as it stands now, and from here on, until [`Rig::release`]; answers the units to put
-    /// back if the sound fails. An error leaves nothing held. A hold that still stands (an earlier recall
-    /// could not put its old chain back) stays the one to go back to.
-    fn hold(&self, host: &EngineHost, slot: usize) -> Result<Vec<UnitRecord>, String> {
+    /// Write `slot` as it stands now, and from here on, until [`Rig::release`]; answers the chain found
+    /// there. An error leaves nothing held. A hold that still stands (an earlier recall could not put its
+    /// old chain back) stays the one to go back to.
+    fn hold(&self, host: &EngineHost, slot: usize) -> Result<Old, String> {
         let _turn = lock(&self.turn);
         let (held, view) = (RigModel::gains(host), RigModel::view(host));
         let plates: Vec<UnitId> = view.slots[slot].iter().map(|p| p.id).collect();
@@ -126,23 +141,30 @@ impl Rig {
             stands: false,
         });
         hold.stands = false;
-        Ok(hold.back.clone())
+        let SlotRecord { units, pending, .. } = &hold.record;
+        let absent = units.iter().chain(pending).filter(|u| hold.back.iter().all(|b| b.id != u.id)).cloned().collect();
+        Ok(Old { back: hold.back.clone(), absent })
     }
 
-    /// The recall is over: `slot` is written as its plates stand, now. True once that is on disk, or when
+    /// The recall is over: `slot` is written as its plates stand, now. If the sound plays (`worked`), the
+    /// restore keeps nothing there any more; else it keeps what it kept. True once that is on disk, or when
     /// this process keeps no record. A failed write is the tick's to try again. Once close began nothing
     /// is let go: close writes the hold.
-    fn release(&self, host: &EngineHost, slot: usize) -> bool {
+    fn release(&self, host: &EngineHost, slot: usize, worked: bool) -> bool {
         let _turn = lock(&self.turn);
         {
             let mut inner = lock(&self.inner);
             if self.closing.load(Acquire) {
                 return false;
             }
-            inner.holds[slot] = None;
+            let hold = inner.holds[slot].take();
             if inner.stored.is_none() {
                 return true;
             }
+            // Under the same `inner` as the hold: a close that comes now writes both or neither.
+            let over = if worked { Some(Event::Replaced { slot }) } else { hold.map(|h| Event::PutBack { slot, units: h.record.units }) };
+            let actions = over.map(|event| inner.restore.handle(event));
+            debug_assert!(actions.is_none_or(|a| a.is_empty()), "a recall's end answers no action");
         }
         let (held, view) = (RigModel::gains(host), RigModel::view(host));
         let Some(record) = self.judge(Turn::default(), held, view, false) else { return false };
@@ -195,21 +217,32 @@ impl Recall<'_> {
         let _slot = self.chains.begin_recall(slot)?;
         self.check(units)?;
         self.wait_restored()?;
+        // The old plugins that play without their stored settings, which their load could not restore.
+        let mut toneless = BTreeSet::new();
         for unit in self.settled(slot)?.iter().filter(|u| u.kind == UnitKind::Plugin) {
             if self.tones.is_none() {
                 return Err("There is no folder to keep this slot's plugin settings in.".to_string());
             }
-            self.chains.save_tone(self.host, unit.id).map_err(|why| format!("{}'s settings could not be saved first: {why}", unit.name))?;
+            let unsaved = |why: String| format!("{}'s settings could not be saved first: {why}", unit.name);
+            let saved = self.chains.save_tone(self.host, unit.id).map_err(unsaved)?;
+            match saved.not_stored {
+                _ if saved.empty => return Err(format!("{} did not provide its settings. The sound was not loaded.", unit.name)),
+                Some(why @ NotStored::Superseded) => return Err(unsaved(why.to_string())),
+                Some(NotStored::Unrestored) => _ = toneless.insert(unit.id),
+                None => {}
+            }
         }
         // An edit the engine applied and its event ring still holds is one of the old chain's values.
         RigModel::wait_feed(self.host);
         let old = self.rig.hold(self.host, slot)?;
         let mut taken = Vec::new();
         if let Err(why) = self.exchange(slot, units, &mut taken) {
-            return Err(self.put_back(slot, units, &old, taken, why));
+            return Err(self.put_back(slot, units, &old.back, &toneless, taken, why));
         }
-        if self.rig.release(self.host, slot) {
-            self.retire(slot, &old);
+        if self.rig.release(self.host, slot, true) {
+            // Last first, and the ones that played after the rest: of one plugin's tones the slot keeps the
+            // last to end.
+            self.retire(slot, old.absent.iter().rev().chain(old.back.iter().rev()));
         }
         Ok(())
     }
@@ -237,7 +270,7 @@ impl Recall<'_> {
         }
         // The old chain would go and neither sound could load.
         if self.host.device().is_none() {
-            return Err("No audio device is open.".to_string());
+            return Err(NO_DEVICE.to_string());
         }
         Ok(())
     }
@@ -283,7 +316,7 @@ impl Recall<'_> {
     fn exchange(&self, slot: usize, units: &[RecallUnit], taken: &mut Vec<InstallToken>) -> Result<(), String> {
         self.take_out(slot, |_| true, taken)?;
         for unit in units {
-            let seated = self.seat(slot, unit.id, unit.spec.clone(), unit.tone_token)?;
+            let seated = self.seat(slot, unit.id, unit.spec.clone(), unit.tone_token.map_or(LoadTone::Stored, LoadTone::Parked))?;
             if seated.source != unit.source {
                 return Err(changed(&seated.name));
             }
@@ -303,14 +336,16 @@ impl Recall<'_> {
         Ok(())
     }
 
-    /// Add `spec` at `slot`'s end under `id` and wait until it plays, however long a take holds it.
-    fn seat(&self, slot: usize, id: UnitId, spec: UnitSpec, tone_token: Option<u32>) -> Result<UnitState, String> {
+    /// Add `spec` at `slot`'s end under `id` and wait until it plays, however long a take holds it. With no
+    /// device for [`GATE_DEADLINE`] it is over: after a fault there is no engine to seat the unit, nor one
+    /// whose edits expire its plate.
+    fn seat(&self, slot: usize, id: UnitId, spec: UnitSpec, load_tone: LoadTone) -> Result<UnitState, String> {
         self.open()?;
         let open = |format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
             self.loader.open(format, plugin, unit, sink, tone, None)
         };
         let sink = self.loader.sink(id);
-        let added = self.chains.add_recalled(self.host, self.slots, self.tones, slot, id, spec, tone_token, sink, &open);
+        let added = self.chains.add_recalled(self.host, self.slots, self.tones, slot, id, spec, load_tone, sink, &open);
         self.loader.added(slot, id);
         let find = || self.units(slot).into_iter().find(|u| u.id == id);
         added.map_err(|fail| match fail {
@@ -318,6 +353,7 @@ impl Recall<'_> {
             AddFail::SourceTaken { .. } => changed(&find().map_or_else(|| "A plugin".to_string(), |u| u.name)),
             fail => fail_why(fail),
         })?;
+        let mut device_seen = Instant::now();
         loop {
             service_if_idle(&self.host.core);
             drain_if_stale(&self.host.core);
@@ -330,14 +366,19 @@ impl Recall<'_> {
                 None => return Err("A unit left the chain while it loaded.".to_string()),
             }
             self.open()?;
+            if self.host.device().is_some() {
+                device_seen = Instant::now();
+            } else if device_seen.elapsed() >= GATE_DEADLINE {
+                return Err(NO_DEVICE.to_string());
+            }
             std::thread::sleep(POLL);
         }
     }
 
-    /// The new chain is on disk: the old units' tones end as a removal's do, in the order they went.
-    fn retire(&self, slot: usize, old: &[UnitRecord]) {
+    /// The new chain is on disk: the tones of the `old` units end as a removal's do, in this order.
+    fn retire<'u>(&self, slot: usize, old: impl Iterator<Item = &'u UnitRecord>) {
         let Some(tones) = self.tones else { return };
-        for unit in old.iter().rev() {
+        for unit in old {
             let Some(identity) = unit_spec(unit).plugin else { continue };
             let key = ToneKey::Unit { unit: unit.id, slot, identity };
             if let Err(e) = tones.retire(&key, tones.revision_key(&key)) {
@@ -346,8 +387,9 @@ impl Recall<'_> {
         }
     }
 
-    /// The sound failed for `why`: the old chain back, and the answer for the player.
-    fn put_back(&self, slot: usize, units: &[RecallUnit], old: &[UnitRecord], mut taken: Vec<InstallToken>, why: String) -> String {
+    /// The sound failed for `why`: the old chain back, each plugin with its own settings unless it already
+    /// played without them (`toneless`), and the answer for the player.
+    fn put_back(&self, slot: usize, units: &[RecallUnit], old: &[UnitRecord], toneless: &BTreeSet<UnitId>, mut taken: Vec<InstallToken>, why: String) -> String {
         if self.closing() {
             return why;
         }
@@ -357,11 +399,14 @@ impl Recall<'_> {
             if let Some(tones) = self.tones {
                 units.iter().for_each(|unit| tones.discard(unit.id));
             }
-            old.iter().try_for_each(|unit| self.seat(slot, unit.id, unit_spec(unit), None).map(drop))
+            old.iter().try_for_each(|unit| {
+                let load_tone = if toneless.contains(&unit.id) { LoadTone::Stored } else { LoadTone::Required };
+                self.seat(slot, unit.id, unit_spec(unit), load_tone).map(drop)
+            })
         };
         match back() {
             Ok(()) => {
-                self.rig.release(self.host, slot);
+                self.rig.release(self.host, slot, false);
                 why
             }
             Err(_) if self.closing() => why,

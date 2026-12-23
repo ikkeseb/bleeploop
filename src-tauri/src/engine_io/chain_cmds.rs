@@ -33,7 +33,7 @@ use super::unit_host::{
 };
 use super::EngineHost;
 use crate::host::engine_slot::{EngineSlotEvent, EventSink, PluginFormat};
-use crate::host::tone::{ToneBinding, ToneKey, ToneStore, ToneTokens};
+use crate::host::tone::{Saved, ToneBinding, ToneKey, ToneStore, ToneTokens};
 use crate::host::unit_owner::{self, Answer, ExitLatch, FailClass, LoadFail, UnitOwner};
 use crate::host::{ParamDesc, PluginHostState};
 
@@ -402,6 +402,17 @@ pub(crate) enum TakenBy {
     Player,
     /// The recall that has the slot: the unit's files stay under its id.
     Recall,
+}
+
+/// The tone an added plugin loads with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoadTone {
+    /// Its stored tone; the plugin's defaults when there is none or it cannot be restored.
+    Stored,
+    /// Its stored tone, or the load fails: an old unit a recall puts back.
+    Required,
+    /// The tone parked under this token, or the add fails.
+    Parked(u32),
 }
 
 /// A slot one recall has to itself ([`Chains::begin_recall`]), until dropped.
@@ -882,7 +893,7 @@ impl Chains {
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<AddOk, AddFail> {
-        self.add_at(host, slots, tones, slot, unit, spec, At::Index(at), None, tone_token, sink, open)
+        self.add_at(host, slots, tones, slot, unit, spec, At::Index(at), None, tone_token.map_or(LoadTone::Stored, LoadTone::Parked), sink, open)
     }
 
     /// The rig's restore add (D9, `RestoreHost::add`): [`Self::add_unit`] at `place` instead of a plate
@@ -909,7 +920,7 @@ impl Chains {
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<AddOk, AddFail> {
-        self.add_at(host, slots, tones, slot, unit, spec, At::Place(place), engine, None, sink, open)
+        self.add_at(host, slots, tones, slot, unit, spec, At::Place(place), engine, LoadTone::Stored, sink, open)
     }
 
     /// A recall's add (`rig/recall.rs`): [`Self::add_unit`] at the slot's end, as a host add. So an old unit
@@ -924,11 +935,11 @@ impl Chains {
         slot: usize,
         unit: UnitId,
         spec: UnitSpec,
-        tone_token: Option<u32>,
+        load_tone: LoadTone,
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<AddOk, AddFail> {
-        self.add_at(host, slots, tones, slot, unit, spec, At::Place(&lf_rig::Place::End), None, tone_token, sink, open)
+        self.add_at(host, slots, tones, slot, unit, spec, At::Place(&lf_rig::Place::End), None, load_tone, sink, open)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -942,7 +953,7 @@ impl Chains {
         spec: UnitSpec,
         at: At<'_>,
         engine: Option<u64>,
-        tone_token: Option<u32>,
+        load_tone: LoadTone,
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<AddOk, AddFail> {
@@ -954,7 +965,7 @@ impl Chains {
                 self.add_builtin(host, slots, slot, unit, kind, params, at, engine, bypassed)
             }
             Spec::Plugin(plugin) => {
-                self.add_plugin(host, slots, tones, slot, unit, plugin, at, engine, bypassed, tone_token, sink, open)
+                self.add_plugin(host, slots, tones, slot, unit, plugin, at, engine, bypassed, load_tone, sink, open)
             }
         }
     }
@@ -1048,7 +1059,7 @@ impl Chains {
         at: At<'_>,
         engine: Option<u64>,
         bypassed: bool,
-        tone_token: Option<u32>,
+        load_tone: LoadTone,
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<AddOk, AddFail> {
@@ -1084,24 +1095,26 @@ impl Chains {
         // A requested sound is part of the add. Refuse before opening an instance with
         // different settings if the token expired or the store could not accept it.
         let mut redeemed = None;
-        let tone = match (tones, tone_token) {
-            (None, None) => None,
-            (store, requested) => {
+        let tone = match (tones, load_tone) {
+            (None, LoadTone::Stored) => None,
+            (store, load_tone) => {
                 let prepare = || -> Result<ToneBinding, String> {
                     let store = store.ok_or_else(|| "no app-local data folder to keep tones in".to_string())?;
                     let key = ToneKey::Unit { unit, slot, identity: plugin.clone() };
-                    let imported = if let Some(tok) = requested {
+                    let imported = if let LoadTone::Parked(tok) = load_tone {
                         let parked = self.tokens.lock().unwrap_or_else(|e| e.into_inner()).take(tok, &plugin)
                             .ok_or_else(|| format!("tone token {tok} is not parked for {}", plugin.path))?;
                         Some(store.redeem(&key, parked)?)
                     } else {
                         None
                     };
-                    Ok(ToneBinding { store: store.clone(), key, imported })
+                    Ok(ToneBinding { store: store.clone(), key, imported, required: load_tone == LoadTone::Required })
                 };
                 match prepare() {
                     Ok(binding) => {
-                        redeemed = requested.zip(binding.imported.as_ref().map(|imp| imp.tone.clone()));
+                        if let (LoadTone::Parked(tok), Some(imported)) = (load_tone, &binding.imported) {
+                            redeemed = Some((tok, imported.tone.clone()));
+                        }
                         Some(binding)
                     }
                     Err(why) => {
@@ -1753,7 +1766,7 @@ impl Chains {
                 return Ok(Reloaded::Failed);
             }
         };
-        let binding = ToneBinding { store: store.clone(), key, imported: Some(imported) };
+        let binding = ToneBinding { store: store.clone(), key, imported: Some(imported), required: false };
 
         let inst = self.affinity.lock().unwrap_or_else(|e| e.into_inner()).claim(&plugin.path);
         match open(format, &plugin, unit_host, sink, Some(binding)).map_err(Into::into) {
@@ -2070,12 +2083,12 @@ impl Chains {
         unit: UnitId,
     ) -> Result<Vec<u8>, String> {
         current_document(doc.0, doc.1)?;
-        self.save_tone(host, unit)
+        self.save_tone(host, unit).map(|saved| saved.bytes)
     }
 
-    /// Save `unit`'s tone now, through its owner, and answer its file's bytes. A failed write is an error
+    /// Save `unit`'s tone now, through its owner, and answer what the save did. A failed write is an error
     /// (`ToneKeeper::save`).
-    pub(crate) fn save_tone(&self, host: &EngineHost, unit: UnitId) -> Result<Vec<u8>, String> {
+    pub(crate) fn save_tone(&self, host: &EngineHost, unit: UnitId) -> Result<Saved, String> {
         reject_if_legacy(host, unit)?;
         self.sweep(Some(host));
         let entry = {
@@ -2085,7 +2098,7 @@ impl Chains {
         .ok_or_else(|| format!("unit {unit} not found"))?;
         match &entry.owner {
             Owner::Builtin(_) => Err(format!("unit {unit} is not a plugin unit")),
-            Owner::Plugin(p) => p.owner.take_tone(),
+            Owner::Plugin(p) => p.owner.save_tone(),
         }
     }
 

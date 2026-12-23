@@ -105,7 +105,7 @@ impl LoadTarget<'_> {
         let tone = self
             .tones
             .clone()
-            .map(|store| ToneBinding { store, key: ToneKey::Slot { slot: usize::from(slot), identity }, imported });
+            .map(|store| ToneBinding { store, key: ToneKey::Slot { slot: usize::from(slot), identity }, imported, required: false });
         let began = Instant::now();
         let loaded = (self.open)(format, path.clone(), id.clone(), self.host.slot(usize::from(slot)), tone);
         let mut slots = lock(self.slots)?;

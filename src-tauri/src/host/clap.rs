@@ -101,8 +101,8 @@ const MAX_EVENTS_PER_BLOCK: usize = 256;
 /// is restored only inside a load (`host/tone.rs`).
 pub enum OwnerRequest {
     /// Save the plugin's tone now (a session export takes it fresh), keep it in the store, and reply
-    /// with the tone file's bytes (empty: the plugin keeps no state).
-    SaveTone(std::sync::mpsc::SyncSender<Result<Vec<u8>, String>>),
+    /// with what the save did (the tone file's bytes, and whether the store took them).
+    SaveTone(std::sync::mpsc::SyncSender<Result<super::tone::Saved, String>>),
     ListParams(std::sync::mpsc::SyncSender<Result<Vec<ParamDesc>, String>>),
     /// VST3 only: mirror a HOST-originated parameter set (`plugin_set_param`) to the edit
     /// controller with `IEditController::setParamNormalized`. The processor already gets the value
