@@ -22,7 +22,8 @@
  * - states on the plate, in its accessible name and said in the slot's live region: `loading`, `waiting`
  *   while a take holds a latency edit, a held removal, `failed` (a failed add) and parked, apart, the full
  *   reason in the plate's menu and its chevron's description; a unit that is not seated offers no
- *   Parameters, no listParams goes out for it, and an open face of a unit that gets parked closes;
+ *   Parameters, no listParams goes out for it, and an open face of a unit that gets parked closes; a failed
+ *   add's lamp adds the same unit again at its place, bypassed if it was, and failing again leaves it failed;
  * - LIVE follows the applied head: a synth still loading does not take it away;
  * - the keys slot follows a source once it applies at a chain's head: the player's add of a SYNTH or of an
  *   instrument plugin (an effect's add moves nothing), a restored one (a scripted report, no call) only while
@@ -698,7 +699,10 @@ await probe(async ({ open }) => {
         assert.equal(await plate(next).locator('.unit__status').textContent(), `failed: ${reason}`);
         assert.match(await label(next), /failed: FakeAmp\.vst3 crashed on load/);
         assert.match(await said(0), /Fake Amp failed: FakeAmp\.vst3 crashed/);
-        assert.equal(await plate(next).locator('.plate__lamp').isDisabled(), true);
+        const lamp = plate(next).locator('.plate__lamp');
+        assert.equal(await lamp.isEnabled(), true, 'its lamp tries it again');
+        assert.equal(await lamp.getAttribute('aria-label'), 'Try Fake Amp again');
+        assert.equal(await lamp.getAttribute('aria-pressed'), null, 'no switch while it has no seat');
         const chevron = plate(next).locator('.plate__menu');
         const described = await chevron.evaluate((e) => document.getElementById(e.getAttribute('aria-describedby'))?.textContent);
         assert.equal(described, `failed: ${reason}`, "the chevron's description holds the whole reason");
@@ -706,11 +710,52 @@ await probe(async ({ open }) => {
         await chevron.focus();
         await page.keyboard.press('Enter');
         assert.equal(await page.locator('.slot-menu__note').textContent(), `failed: ${reason}`, 'the menu reads it whole');
+        assert.equal(await page.evaluate(() => document.activeElement.textContent), 'Try again', 'its first entry');
         await page.keyboard.press('End');
         await page.keyboard.press('Enter');
         await page.waitForTimeout(200);
         assert.equal(await plate(next).count(), 0);
         consumeConsoleErrors('[chain] add refused');
+      });
+      await check('a failed plate’s lamp: one add of the same unit at its place; failed again it stays, then it seats, still bypassed', async () => {
+        const fails = (id, reason) => page.evaluate(([i, r]) => window.__lf.native.chain.failures.set(i, r), [id, reason]);
+        const next = (await page.evaluate(() => window.__lf.native.chain.mint())) + 1;
+        await fails(next, 'the first load failed');
+        await add('a', 'Fake Amp');
+        consumeConsoleErrors('[chain] add refused');
+        // a unit behind it, so its place is not the end; and as a native restore reports one that was bypassed:
+        // with no name, which a unit gets when it activates
+        await add('a', 'ECHO');
+        const report = await chains();
+        const at = report[0].units.findIndex((u) => u.id === next);
+        Object.assign(report[0].units[at], { bypass: true, name: '' });
+        await emit({ chains: report });
+        await settle();
+        const order = await ids(0);
+        const before = (await calls()).length;
+        const lamp = plate(next).locator('.plate__lamp');
+        assert.equal(await lamp.getAttribute('aria-label'), 'Try FakeAmp again', "its file's name, the library listing none");
+        const retry = ['add', 0, next, { kind: 'plugin', plugin: report[0].units[at].plugin, bypass: true }, at];
+        await fails(next, 'the second load failed');
+        await lamp.evaluate((e) => {
+          e.click();
+          e.click();
+        });
+        await settle();
+        consumeConsoleErrors('[chain] retry refused');
+        assert.deepEqual((await calls()).slice(before), [retry], 'two quick presses, one add');
+        assert.equal(await plate(next).locator('.unit__status').textContent(), 'failed: the second load failed');
+        assert.deepEqual(await ids(0), order, 'failed again, at its place');
+        await lamp.focus();
+        await page.keyboard.press('Enter');
+        await settle();
+        assert.deepEqual((await calls()).slice(before), [retry, retry]);
+        assert.equal(await plate(next).getAttribute('data-state'), 'seated');
+        assert.deepEqual(await ids(0), order, 'seated at its place');
+        assert.equal(await lamp.getAttribute('aria-pressed'), 'false', 'back bypassed');
+        assert.equal(await active(), `plate__menu slot-pop__trigger@${next}`, "the focus on the plate's menu");
+        await menu(order[at + 1], 'Remove');
+        await menu(next, 'Remove');
       });
       await check('known refusals: a ninth unit is the slot’s tag, no add call', async () => {
         while ((await ids(0)).length < 8) await add('a', 'ECHO');

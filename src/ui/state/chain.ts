@@ -96,11 +96,12 @@ if (platform.chain.available)
 
 
 // ── The keys slot follows a source (unit contract §4): a source newly applied at a chain's head makes its
-// slot the keys slot, the player's own add always, a restored one only while nothing is chosen
-// (`instrument.ts` `claimKeysForSource`). A plugin's role is known only once it applies, so the feed judges.
+// slot the keys slot, the player's own add always, a failed one tried again unless another slot's source has
+// them, a restored one only while nothing is chosen (`instrument.ts` `claimKeysForSource`). A plugin's role is
+// known only once it applies, so the feed judges.
 
-/** The units this page added whose role the feed has not shown applied yet. */
-const addedHere = new Set<UnitId>();
+/** The units this page added, or tried again, whose role the feed has not shown applied yet. */
+const addedHere = new Map<UnitId, 'add' | 'retry'>();
 /** The sources already judged, while they stay in a chain: a reload, a park or a reset frame claims no keys again. */
 const keyed = new Set<UnitId>();
 
@@ -113,13 +114,14 @@ function keysFollowSources(prev: readonly ChainState[], next: [ChainState, Chain
     const head = next[slot].units.find(isApplied);
     if (head?.source !== true || keyed.has(head.id)) continue;
     keyed.add(head.id);
-    const playersAdd = addedHere.delete(head.id);
-    // a restore never takes the keys from a slot whose source sounds (two restored SYNTHs: A keeps them); a parked
-    // source is silent, so a restored one elsewhere takes them
+    const byPlayer = addedHere.get(head.id);
+    addedHere.delete(head.id);
+    // a restore never takes the keys from a slot whose source sounds (two restored SYNTHs: A keeps them), nor does
+    // a retry, which brings back a unit and picks no new one; a parked source is silent, so either takes them there
     const keysSlot = activeSlot();
     const keysHead = next[keysSlot].units.find(isApplied);
-    if (!playersAdd && keysSlot !== slot && keysHead?.source === true && sounds(keysHead)) continue;
-    claimKeysForSource(slot, playersAdd);
+    if (byPlayer !== 'add' && keysSlot !== slot && keysHead?.source === true && sounds(keysHead)) continue;
+    claimKeysForSource(slot, byPlayer !== undefined);
   }
 }
 
@@ -215,12 +217,41 @@ export async function addUnit(slot: 0 | 1, spec: UnitSpec): Promise<void> {
   if (why) return tag(slot, why);
   chooseChainUnit(slot);
   const unit = mintUnitId();
-  addedHere.add(unit);
+  addedHere.set(unit, 'add');
   try {
     await platform.chain.add(slot, unit, spec, chains()[slot].units.length);
   } catch (e) {
     addedHere.delete(unit);
     refuse(slot, e, 'add');
+  }
+}
+
+/** Whether `u` can be tried again: a failed add's plate, whose id is free (unit contract §1). A parked unit
+ * keeps its seat, and the host reseats it. */
+export const canRetry = (u: UnitState): boolean => u.state === 'failed' && u.parked !== true;
+
+/** The retries not answered yet: a second press before the feed shows the first one loading sends nothing. */
+const retrying = new Set<UnitId>();
+
+/** Try a failed plate's unit again: an add under its own id at its own place, which replaces the plate, so a
+ * plugin loads the sound kept for that id (a new unit starts with the slot's). No choice of what the slot
+ * plays (`chooseChainUnit`): a restore still running may take the keys as before. */
+export async function retryUnit(unit: UnitId): Promise<void> {
+  const slot = slotOf(unit);
+  const u = unitOf(unit);
+  if (slot === null || !u || !canRetry(u) || retrying.has(unit)) return;
+  clearRefusal(slot);
+  const bypass = u.bypass === true;
+  const spec: UnitSpec = u.kind === 'plugin' ? { kind: u.kind, plugin: u.plugin, bypass } : { kind: u.kind, params: u.params, bypass };
+  retrying.add(unit);
+  addedHere.set(unit, 'retry');
+  try {
+    await platform.chain.add(slot, unit, spec, chains()[slot].units.indexOf(u));
+  } catch (e) {
+    addedHere.delete(unit);
+    refuse(slot, e, 'retry');
+  } finally {
+    retrying.delete(unit);
   }
 }
 

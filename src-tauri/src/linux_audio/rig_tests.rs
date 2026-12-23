@@ -1857,6 +1857,50 @@ fn u9_a_failed_load_keeps_its_place_and_tone_for_the_next_launch() {
     launch.quit();
 }
 
+/// The player adds the failed unit again under its id, at its place, in the same launch. A retry that
+/// fails too leaves the record and the tone alone; the one that seats loads the unit's own tone, and the
+/// record holds the unit once.
+#[test]
+fn u9_a_failed_unit_the_player_adds_again_under_its_id_gets_its_tone_back() {
+    let folder = Folder::new("u9-retry");
+    let f = plugin("failing");
+    folder.write(&record(vec![echo_unit(1, 0.4), plugin_unit(2, &f), echo_unit(3, 0.6)], Vec::new()));
+    folder.keep_tone(2, &f, b"F's tone");
+    let fails = Arc::new(AtomicBool::new(true));
+    let failing = fails.clone();
+    let loader = FakeLoader::new(move |_| FakePluginConfig {
+        fail_load: failing.load(SeqCst).then(|| "the plugin's own setup failed".into()),
+        ..Default::default()
+    });
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&f, Some(true))]), loader.clone());
+    launch.rig.open(&launch.host);
+    launch.run_until("the rest seated and the marker gone", |l| {
+        l.applied(0) == [1, 3] && l.plate(2).is_some_and(|p| p.failed_add) && !folder.marker_file()
+    });
+
+    launch.add_plugin(0, 2, &f, 1).expect_err("the first retry fails too");
+    launch.later(SAVE_QUIET + Duration::from_millis(100));
+    for _ in 0..TURNS {
+        launch.step();
+    }
+    assert_eq!(launch.plates(0), [1, 2, 3], "its plate stays at its place");
+    assert_eq!(folder.ids(0), [1, 2, 3], "so does its record");
+    assert!(folder.tone_files(2), "and its tone");
+
+    fails.store(false, SeqCst);
+    assert_eq!(launch.add_plugin(0, 2, &f, 1), Ok(Added::Seated));
+    let last = loader.of(&f).last().map(|l| (l.unit, l.restored()));
+    assert_eq!(last, Some((Some(2), Some(b"F's tone".to_vec()))), "back under its own tone");
+    launch.run_until("the player's unit wins the id", |l| l.applied(0) == [1, 2, 3] && l.rig.disposition(2).is_none());
+    launch.later(SAVE_QUIET + Duration::from_millis(100));
+    for _ in 0..TURNS {
+        launch.step();
+    }
+    assert_eq!(folder.ids(0), [1, 2, 3], "written once, at its place");
+    launch.quit();
+    assert_eq!(folder.ids(0), [1, 2, 3], "and by the close");
+}
+
 // ── U10: a restore a crash interrupted ──────────────────────────────────────────────────────────────
 
 /// U10's record: plugin G 1, ECHO 2, plugin Q 3 in slot A, each plugin's tone kept. The first launch dies

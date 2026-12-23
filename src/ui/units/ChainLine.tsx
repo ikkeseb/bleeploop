@@ -4,6 +4,7 @@ import { offersBuiltin, platform, type PluginParamDesc, type UnitParamId, type U
 import {
   addUnit,
   appliedHead,
+  canRetry,
   chainRefusal,
   chooseSynth,
   editorOpen,
@@ -11,6 +12,7 @@ import {
   moveUnit,
   pickerPlugins,
   removeUnit,
+  retryUnit,
   setUnitParam,
   slotChain,
   toggleEditor,
@@ -20,7 +22,8 @@ import {
 } from '../state/chain';
 import { engineInputSends } from '../state/engine-store';
 import { SYNTHS } from '../state/instruments';
-import { pluginDescriptorKey } from '../state/plugin-descriptor';
+import { availablePlugins } from '../state/instrument';
+import { pluginDescriptorKey, samePluginDescriptor } from '../state/plugin-descriptor';
 import { soundLabel } from '../state/sounds';
 import { SoundLibrary } from '../instrument/SoundLibrary';
 import { slotLetter } from '../state/slot-tones';
@@ -43,8 +46,9 @@ import './units.css';
  * row's one anatomy (`slot.css` `.plate`): its lamp (the bypass, `ToggleUnit`), its name, a small mark
  * (a plugin's format and its editor glyph, a built-in's miniature) and the menu chevron (Editor,
  * Parameters, Move left, Move right, Remove). A unit not seated says so under its name, never in a new
- * colour. The plates are drawn from the feed's `chains` alone: a drag shows the plate following the
- * pointer and a drop marker, and the order changes when the feed says so (one `move` per drop).
+ * colour; a failed one's lamp and its menu's first entry try it again. The plates are drawn from the feed's
+ * `chains` alone: a drag shows the plate following the pointer and a drop marker, and the order changes when
+ * the feed says so (one `move` per drop).
  */
 export function ChainLine(props: { slot: 0 | 1; live: boolean; returnFocus?: (el: HTMLElement | undefined) => void }) {
   const chain = () => slotChain(props.slot);
@@ -239,13 +243,18 @@ function kindWords(u: UnitState): string {
   return 'built-in effect';
 }
 
-/** What a plate reads as its name: a synth its picked instrument, any other unit its own name. */
+/** What a plate reads as its name: a synth its picked instrument, any other unit its own name. Natively a unit
+ * gets its name when it activates, so one whose load failed has none: a plugin then reads as the library lists
+ * it, else as its file. */
 function plateName(u: UnitState): string {
   if (u.kind === 'synth') {
     const i = 'params' in u ? (u.params?.instrument ?? 0) : 0;
     return SYNTHS[i]?.name ?? u.name;
   }
-  return u.name;
+  if (u.name) return u.name;
+  if (u.kind !== 'plugin') return u.kind.toUpperCase();
+  const listed = availablePlugins().find((p) => samePluginDescriptor(p, u.plugin));
+  return listed?.name ?? u.plugin.path.split(/[\\/]/).pop()!.replace(/\.[^.]+$/, '');
 }
 
 /** Pixels a pointer moves on a plate before it is a drag. */
@@ -301,6 +310,13 @@ function UnitPlate(props: {
   const label = () => `${name()}, ${kindWords(u())}${status() ? `, ${status()}` : ''}`;
   const dragging = () => props.drag()?.unit === u().id;
   const failedNote = () => (u().state === 'failed' ? status() : null);
+  const retryable = () => canRetry(u());
+  /** The plate's menu takes the focus: the one control that survives every state. */
+  const focusMenu = () => {
+    const menu = plate?.querySelector<HTMLElement>('.plate__menu') ?? undefined;
+    if (props.returnFocus) props.returnFocus(menu);
+    else menu?.focus();
+  };
 
   // ── the drag: one press per pointer, from its down to its release, cancel, capture loss or Escape ────
   // The gap is judged from the plates' places measured when the drag began (the lifted plate never moves
@@ -415,11 +431,7 @@ function UnitPlate(props: {
     const inside = document.activeElement?.closest('.slot-pop') != null;
     pop.close(false);
     if (!inside) return;
-    queueMicrotask(() => {
-      const menu = plate?.querySelector<HTMLElement>('.plate__menu') ?? undefined;
-      if (props.returnFocus) props.returnFocus(menu);
-      else menu?.focus();
-    });
+    queueMicrotask(focusMenu);
   });
 
   // the built-in effects (OTT, ECHO, REVERB, RING MOD) open their own face (`FaceHost.tsx`), free-standing; the rest their popover
@@ -459,6 +471,7 @@ function UnitPlate(props: {
       first.push({ key: 'editor', label: 'Editor', icon: 'win', checked: editorOpen(u().id), disabled: !seated(), onSelect: () => void toggleEditor(u().id) });
     if (params()) first.push({ key: 'params', label: 'Parameters', icon: 'params', checked: isOpen(), disabled: !seated(), onSelect: () => seated() && openParams() });
     return [
+      retryable() ? [{ key: 'retry', label: 'Try again', icon: 'retry', onSelect: () => void retryUnit(u().id) }] : [],
       first,
       [
         { key: 'left', label: 'Move left', icon: 'left', disabled: !seated() || i === 0, onSelect: () => void moveUnit(u().id, props.index() - 1) },
@@ -497,16 +510,31 @@ function UnitPlate(props: {
       <button
         type="button"
         class="plate__lamp"
-        classList={{ 'is-busy': u().state === 'loading' || u().state === 'waiting' }}
-        aria-pressed={seated() && !u().bypass}
-        aria-label={`${name()} on`}
-        title={!seated() ? (status() ?? '') : u().bypass ? 'Bypassed: press to switch on' : 'On: press to bypass'}
-        disabled={!seated()}
+        classList={{ 'is-busy': u().state === 'loading' || u().state === 'waiting', 'is-retry': retryable() }}
+        aria-pressed={retryable() ? undefined : seated() && !u().bypass}
+        aria-label={retryable() ? `Try ${name()} again` : `${name()} on`}
+        title={
+          retryable()
+            ? `${status()}. Press to try again: it keeps its sound`
+            : !seated()
+              ? (status() ?? '')
+              : u().bypass
+                ? 'Bypassed: press to switch on'
+                : 'On: press to bypass'
+        }
+        disabled={!seated() && !retryable()}
         onClick={(e) => {
           e.stopPropagation();
-          toggleUnit(u().id);
+          if (!retryable()) return toggleUnit(u().id);
+          // the lamp is disabled while the unit loads, so a keyboard press hands its focus on first
+          if (e.detail === 0) focusMenu();
+          void retryUnit(u().id);
         }}
-      />
+      >
+        <Show when={retryable()}>
+          <Icon name="retry" size={14} />
+        </Show>
+      </button>
       <span class="unit__text">
         <Show when={params()} fallback={<span class="plate__name">{preset() ?? name()}</span>}>
           <button
@@ -573,7 +601,7 @@ function UnitMark(props: { unit: UnitState; seated: boolean; compact: boolean })
           type="button"
           class="plate__ed"
           aria-pressed={editorOpen(u().id)}
-          aria-label={`Editor for ${u().name}`}
+          aria-label={`Editor for ${plateName(u())}`}
           title={editorOpen(u().id) ? "Close the plugin's window" : "Open the plugin's window"}
           disabled={!props.seated}
           onClick={(e) => {

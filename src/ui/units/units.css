@@ -144,6 +144,15 @@
 .unit--failed .unit__status {
   color: var(--legend);
 }
+/* its lamp tries the unit again: the glyph takes the lens's place */
+.plate__lamp.is-retry {
+  display: grid;
+  place-items: center;
+  color: var(--legend);
+}
+.plate__lamp.is-retry::after {
+  content: none;
+}
 /* a parked unit keeps its seat (its place, its latency) until a restart reseats it: raised as a bypassed
    plate, its name kept, unstruck, and its reason read under it */
 .plate.unit--parked {
