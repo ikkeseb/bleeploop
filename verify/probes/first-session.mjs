@@ -16,7 +16,7 @@
  *   picker loads the downloaded zip into an entirely empty second profile, header and PCM as recorded;
  * - CLEAR ALL's two presses (the second names the confirm) send `ClearAll`; the engine's clear empties
  *   the recovery, and the key turns into ↶ UNDO, whose one press loads the cleared jam back (header and
- *   PCM), which then saves again; after a second clear, a take dropped before it committed leaves the plain,
+ *   PCM), a loop committed too late for any poll to save included, which then saves again; after a second clear, a take dropped before it committed leaves the plain,
  *   disabled ✕ ALL, and a reload restores nothing.
  *
  * One console error (`[transport] import failed`) is expected from the malformed import.
@@ -224,17 +224,40 @@ await probe(async ({ open, browser }) => {
   await emit(page, { events: [laneEvent(0, lane('Playing')), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }] });
   await waitSaved(page, true);
   await clearSent(page);
-  await clear(page);
+  const clearedEvents = [
+    ...[0, 1, 2, 3, 4].flatMap((i) => [{ Cleared: { frame: 0, lane: i } }, laneEvent(i, lane('Empty'))]),
+    { Transport: { frame: 0, master: 0, bpm: 120, locked: false } },
+  ];
+  const clearedByEngine = () => emit(page, { events: clearedEvents });
+  // A second loop commits and ✕ ALL is pressed twice before the recovery's poll can see it: the commit,
+  // the presses and the engine's clear run in one task, with only microtasks between them.
+  const labels = await page.evaluate(async ({ bar, commit, cleared }) => {
+    const { encodeSessionBytes, splitSessionBytes } = await import('/src/platform/engine-wire.ts');
+    const native = window.__lf.native;
+    const { header, pcm } = splitSessionBytes(native.snapshotBytes.slice(0));
+    const second = Float32Array.from({ length: bar }, (_, i) => 0.2 * Math.sin((2 * Math.PI * 330 * i) / 48000));
+    const track = { ...header.tracks[0], index: 1 };
+    const both = encodeSessionBytes({ ...header, tracks: [...header.tracks, track] }, [...pcm, ...pcm.map(() => second)]).buffer;
+    const key = document.querySelector('.transport__key.k-key--clr');
+    await new Promise((resolve) => setTimeout(resolve));
+    native.snapshotBytes = both;
+    native.emit(commit);
+    const seen = [key.getAttribute('aria-label')];
+    key.click();
+    seen.push(key.getAttribute('aria-label'));
+    for (let i = 0; i < 100; i++) await Promise.resolve();
+    key.click();
+    native.snapshotBytes = null;
+    native.emit(cleared);
+    window.__second = Array.from(second);
+    return seen;
+  }, {
+    bar: BAR,
+    commit: { seq: ++seq, reset: false, events: [laneEvent(1, lane('Playing'))] },
+    cleared: { seq: ++seq, reset: false, events: clearedEvents },
+  });
+  assert.deepEqual(labels, ['Clear all tracks', 'Clear all tracks, press again to confirm'], 'the first press only arms');
   assert.deepEqual(await sent(page), ['ClearAll'], 'the confirming press sends CLEAR ALL');
-  await page.evaluate(() => (window.__lf.native.snapshotBytes = null));
-  const clearedByEngine = () =>
-    emit(page, {
-      events: [
-        ...[0, 1, 2, 3, 4].flatMap((i) => [{ Cleared: { frame: 0, lane: i } }, laneEvent(i, lane('Empty'))]),
-        { Transport: { frame: 0, master: 0, bpm: 120, locked: false } },
-      ],
-    });
-  await clearedByEngine();
   await waitSaved(page, false);
   // ── The cleared jam comes back with one press, and saves again ───────────────────────────────────
   const undo = page.getByRole('button', { name: 'Bring back the cleared jam', exact: true });
@@ -242,14 +265,15 @@ await probe(async ({ open, browser }) => {
   assert.equal(await undo.innerText(), '↶ UNDO');
   await undo.click();
   await page.waitForFunction(() => window.__lf.native.loadedSessions.length === 2, undefined, { timeout: 10000 });
-  assert.deepEqual((await loaded(page)).hashes, recorded.hashes, 'the undo loads the cleared loops back');
-  assert.deepEqual((await loaded(page)).header.tracks, recorded.header.tracks, 'on the lanes they held');
+  const second = hash(await page.evaluate(() => window.__second));
+  assert.deepEqual((await loaded(page)).hashes, [...recorded.hashes, second, second], 'the undo loads both cleared loops back');
+  assert.deepEqual((await loaded(page)).header.tracks, [0, 1].map((index) => ({ ...recorded.header.tracks[0], index })), 'on the lanes they held');
   await page.evaluate(async () => {
     const { encodeSessionBytes, splitSessionBytes } = await import('/src/platform/engine-wire.ts');
     const { header, pcm } = splitSessionBytes(window.__lf.native.loadedSessions[1].slice().buffer);
     window.__lf.native.snapshotBytes = encodeSessionBytes({ rate: 48000, masterLengthFrames: header.masterLengthFrames, bpm: header.bpm, tracks: header.tracks }, pcm).buffer;
   });
-  await emit(page, { events: [laneEvent(0, lane('Playing')), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }] });
+  await emit(page, { events: [laneEvent(0, lane('Playing')), laneEvent(1, lane('Playing')), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }] });
   await waitSaved(page, true);
   // ── A new take drops the undo: the key is the plain ✕ ALL again ─────────────────────────────────
   await clear(page);

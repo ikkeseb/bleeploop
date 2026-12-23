@@ -464,8 +464,10 @@ const plain = {
   /** Per lane: a `Cleared` took its loop and its own `Lane` event has not arrived yet (a feed tick may
    * split them). */
   clearing: Array.from({ length: ENGINE_LANES }, () => false),
+  /** The loops the last clear took, by the frame its `Cleared`s share (CLEAR ALL's, one a lane). */
+  cleared: { frame: -1, loops: [] as { lane: number; revision: number }[] },
   /** The player's clear that emptied the looper, in engine `gen` at its `rate` (`engineSession.clearToken`). */
-  clear: null as { gen: number; rate: number } | null,
+  clear: null as (ClearToken & { gen: number }) | null,
 };
 
 const capturing = (s: TrackState) => s === 'RECORDING' || s === 'OVERDUBBING';
@@ -733,6 +735,8 @@ function applyEvent(ev: EngineEvent): void {
       // Before the lane's own Lane event: its state is still the one the clear ended.
       if (holdsLoop(plain.state[ev.lane])) {
         clearTags(ev.lane);
+        if (ev.frame !== plain.cleared.frame) plain.cleared = { frame: ev.frame, loops: [] };
+        plain.cleared.loops.push({ lane: ev.lane, revision: plain.revision[ev.lane] });
         plain.clearing[ev.lane] = true;
         tookLoop = true;
       }
@@ -898,7 +902,10 @@ function dropScope(): void {
 function noteClear(): void {
   const loops = plain.state.some((s, i) => holdsLoop(s) && !plain.clearing[i]);
   if (loops) plain.clear = null;
-  else if (tookLoop) plain.clear = { gen: plain.resets, rate: engineRate() };
+  else if (tookLoop) {
+    plain.clear = { gen: plain.resets, rate: engineRate(), loops: plain.cleared.loops };
+    plain.cleared = { frame: -1, loops: [] };
+  }
 }
 
 /**
@@ -1886,9 +1893,27 @@ function picked(edit?: DeviceEdit): DeviceChoice {
 export function openEngineDevice(edit?: DeviceEdit): Promise<DeviceStatus | null> {
   // Resolve the patch inside the queue: a second gesture builds on the first only if it succeeded.
   return serialize(async () => {
+    if (keptForTake()) return device();
     const fallback = jackHost && !device() ? jackEndpointFallback() : undefined;
     return (await openPicked(undefined, fallback ? { ...fallback, ...edit } : edit)).status;
   });
+}
+
+/** A lane records, overdubs or waits to (a count-in, AUTO REC) on the device that runs: a reopen would end
+ * the take, so Audio Settings disables what reopens it. Never without a device: a lost one, or one that has
+ * not opened, must stay selectable whatever the lanes say. */
+export const takeHoldsDevice = (): boolean => device() !== null && lanes.some(([info]) => capturing(info().state));
+
+/**
+ * Whether a change picked before a take now meets it: a driver's start or an open ahead of it on the queue
+ * can take seconds, and a pedal starts a take meanwhile. The take keeps its device, the picks go back and a
+ * note says so. Not for a page's first open: a page reloaded during a take joins the device that runs.
+ */
+function keptForTake(): boolean {
+  if (!opened || !takeHoldsDevice()) return false;
+  putBackPicks(picked());
+  notifyNote('Audio device not changed', 'A take is recording. Pick the change again when it ends.', settingsAction('device'));
+  return true;
 }
 
 /** Run `op` after every open queued before it (a failed one does not stop the queue). */
@@ -1965,6 +1990,7 @@ function errorText(err: unknown): string {
  */
 export function switchEngineAsioDriver(driver: string): Promise<DeviceStatus | null> {
   return serialize(async () => {
+    if (keptForTake()) return device();
     const previous = readAudioDeviceSettings().asioDriver;
     const switchBack = async () => {
       try {
