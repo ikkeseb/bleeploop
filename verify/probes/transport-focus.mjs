@@ -20,7 +20,8 @@
  * - a held Enter on ✕ ALL sends no clear, and on a lane's CLR one engine CLEAR (the press that arms; a key
  *   repeat is not the second press), and a held Tab still moves on past them; a fresh Enter after the
  *   release sends one more (✕ ALL's clear, CLR's confirming CLEAR);
- * - Enter on a focused lane core sends `SelectTrack` then `RecDub` once per press, even when held;
+ * - Enter on a focused lane core sends `SelectTrack` then `RecDub` once per press, even when held; a held
+ *   Enter on a lane's STOP and on an effect's key in the FX drawer is one press too;
  * - a mouse press on an EMPTY lane core leaves it untransformed on hover and 300 ms after a release over it
  *   or off it, with no focus ring; a Tab onto it draws the ring;
  * - a select the pointer opened (the slot's input, the FX drawer's division) gives the keys back however
@@ -283,6 +284,16 @@ await probe(async ({ open }) => {
   await holdEnter();
   await page.waitForTimeout(100);
   assert.deepEqual(await sent(), [{ PlayStop: 0 }], 'a held Enter must not stop twice or restart the loop');
+  // An effect's key in the FX drawer too; a fresh Enter puts the effect back, and the drawer is shut again.
+  const fxKey = page.getByRole('button', { name: 'Track 1 FX', exact: true });
+  await fxKey.click();
+  await page.getByRole('button', { name: 'Stutter, track 1', exact: true }).focus();
+  await clearSent();
+  await holdEnter();
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(100);
+  assert.deepEqual((await sent()).map((c) => c.SetFxBypass?.[2]), [false, true], 'a held Enter must switch an effect once');
+  await fxKey.click();
 
   // 6b. A mouse press on an EMPTY lane core is a hardware button's: no size change on hover or after the
   //     release (a scale() on that face drew seams through its centre while it animated), and no focus

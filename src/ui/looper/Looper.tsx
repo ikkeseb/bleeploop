@@ -601,6 +601,7 @@ function TrackLane(props: {
             class="k-key k-key--latch lp-pb lp-pb--fx"
             classList={{ 'is-open': fxSelected(), 'has-fx': fxEngaged() }}
             disabled={isEmpty()}
+            onKeyDown={noEnterRepeat}
             onClick={() => props.onToggleFx(props.index)}
             aria-label={`Track ${props.index + 1} FX`}
             aria-pressed={fxSelected()}

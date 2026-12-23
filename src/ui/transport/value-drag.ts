@@ -54,6 +54,26 @@ const LINGER_MS = 700;
 /** Wheel travel per step: a mouse notch (100 px, or 3 lines) is one. */
 const WHEEL_STEP = 50;
 
+/**
+ * A free drag's travel in px along its axis (the slot's volume, a face's knob), `at` the pointer's place on
+ * it. Each movement counts at the sensitivity it was made with, a quarter while Shift is held, so pressing
+ * or releasing Shift never moves the value by itself. The travel has no ends: a drag past the value's
+ * range comes back the way it went.
+ */
+export function dragTravel(from: number): (at: number, fine: boolean) => number {
+  let last = from;
+  let px = 0;
+  return (at, fine) => {
+    px += (at - last) * (fine ? 0.25 : 1);
+    last = at;
+    return px;
+  };
+}
+
+/** A wheel event that goes more sideways than up or down (a trackpad's swipe, Shift and the wheel) turns no
+ * value: it stays the browser's scroll. */
+export const sideways = (e: WheelEvent): boolean => Math.abs(e.deltaY) <= Math.abs(e.deltaX);
+
 export function createValueDrag(opts: ValueDragOptions): ValueDrag {
   const [adjusting, setAdjusting] = createSignal(false);
   let linger: ReturnType<typeof setTimeout> | undefined;
@@ -155,7 +175,7 @@ export function createValueDrag(opts: ValueDragOptions): ValueDrag {
     touch();
   };
   const onWheel = (e: WheelEvent): void => {
-    if (!opts.enabled()) return;
+    if (!opts.enabled() || sideways(e)) return;
     e.preventDefault();
     wheelAcc += e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
     if (Math.abs(wheelAcc) < WHEEL_STEP) return;

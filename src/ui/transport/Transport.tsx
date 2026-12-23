@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
 import { clock, looper, master, sampleRate } from '../state/audio';
 import { FADE_BARS, engineFade, laterTakeBars } from '../state/engine-store';
-import { anyTrackIn, beatIndices, createTwoStepConfirm, masterBars } from '../looper/shared';
+import { anyTrackIn, beatIndices, createTwoStepConfirm, masterBars, noEnterRepeat } from '../looper/shared';
 import { autoRecGate, fadeGate, fixedGate, retakeGate, tapGate, why } from '../looper/gates';
 import {
   meterFrac,
@@ -170,9 +170,10 @@ export function Transport() {
   // Up to the loop's bar count a later take is that many bars and repeats across the loop; past it the
   // loop grows to it in whole loops (multiply), so a step is a bar up to the loop and a whole loop above
   // it. FIXED off, a take runs until the press and may grow the loop too (E10: the stop picks the nearest
-  // whole number of loops). `nextTakeMaxBars()` bounds it: 32 before a loop, then the longest take the
-  // looper records. The key shows the EFFECTIVE value so the UI never promises a take the looper will not
-  // record; the signal itself is left alone, so a longer loop restores the player's choice.
+  // whole number of loops). `nextTakeMaxBars()` bounds it: the longest take the looper records, before a
+  // loop what a lane holds at this tempo and meter. The key shows the EFFECTIVE value so the UI never
+  // promises a take the looper will not record; the signal itself is left alone, so a longer loop or a
+  // faster tempo restores the player's choice.
   const maxTakeBars = createMemo(() => Math.max(1, Math.floor(looper.nextTakeMaxBars())));
   const takeLoopBars = () => (hasMaster() ? loopBars() : 0);
   const canMultiply = () => hasMaster() && maxTakeBars() > loopBars();
@@ -415,6 +416,7 @@ export function Transport() {
         <button
           class="k-key transport__key"
           disabled={!hasMaster() && !anyLive()}
+          onKeyDown={noEnterRepeat}
           onClick={() => (anyLive() ? looper.stopAll() : looper.playAll())}
           aria-label={anyStopping() ? 'Stop all tracks now' : anyLive() ? 'Stop all tracks' : 'Play all tracks'}
           title={anyStopping() ? 'Stop all now' : anyLive() ? 'Stop all' : 'Play all'}
@@ -520,6 +522,7 @@ export function Transport() {
           aria-label="Retake"
           aria-pressed={looper.retakeEnabled()}
           disabled={retakeDisabled()}
+          onKeyDown={noEnterRepeat}
           onClick={() => looper.toggleRetake()}
           title="Keep recording round the loop until you stop. STOP, REC/DUB or REC on another track keeps the last complete pass. First track needs FIXED."
         >
@@ -553,6 +556,7 @@ export function Transport() {
           classList={{ 'is-on': looper.loopEndStopEnabled() }}
           aria-label="Stop playing loops at loop end"
           aria-pressed={looper.loopEndStopEnabled()}
+          onKeyDown={noEnterRepeat}
           onClick={() => looper.toggleLoopEndStop()}
           title="Stop playback at loop end. Press STOP again for immediate stop. Recording and overdub still commit and stop immediately."
         >

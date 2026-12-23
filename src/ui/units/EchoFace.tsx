@@ -2,6 +2,7 @@ import { For, createEffect, createSignal, on, onCleanup, onMount } from 'solid-j
 import type { UnitState } from '../../platform';
 import { clock } from '../state/audio';
 import { setUnitParam } from '../state/chain';
+import { sideways } from '../transport/value-drag';
 import { FaceKnob, UnitFace, paramOf, type KnobDef } from './UnitFace';
 import { echoGeometry, registerEchoGlass, type EchoView } from './echo-loop';
 import { ECHO_FEEDBACK_MAX, ECHO_STEPS, barSeconds, stepOfIndex, stepSeconds, type EchoTempo } from './echo-time';
@@ -201,7 +202,7 @@ function TimeBank(props: { unit: () => UnitState; narrow: boolean; step: number;
   };
   let wheelAcc = 0;
   const wheel = (e: WheelEvent) => {
-    if (!enabled()) return;
+    if (!enabled() || sideways(e)) return;
     e.preventDefault();
     const dy =
       e.deltaMode === WheelEvent.DOM_DELTA_LINE

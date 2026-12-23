@@ -13,6 +13,7 @@ import { inputArmed } from '../state/native-io';
 import { inputChannelCount } from '../state/audio-devices';
 import { SYNTHS } from '../state/instruments';
 import { volumeDb } from '../looper/shared';
+import { dragTravel, sideways } from '../transport/value-drag';
 import { registerCardMeter, unregisterCardMeter } from '../looper/waveform';
 import { engineDevice, engineSlotInputChannels, setEngineSlotInputChannel } from '../state/engine-store';
 import { samePick, type InputPick as Pick, type ReadPick } from '../../platform';
@@ -195,17 +196,17 @@ export function SlotVolume(props: { slot: 0 | 1 }) {
   }
   // A drag turns the value from where it was (never jumps to the pointer); the gesture's own value
   // runs unsnapped under the detent so a slow drag can pass through unity.
-  let drag: { id: number; x: number; y: number; from: number } | null = null;
+  let drag: { id: number; from: number; travel: ReturnType<typeof dragTravel> } | null = null;
   const onDown = (e: PointerEvent) => {
     if (pending() || e.button !== 0) return;
     e.preventDefault();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, from: level() };
+    drag = { id: e.pointerId, from: level(), travel: dragTravel(e.clientX - e.clientY) };
   };
   const onMove = (e: PointerEvent) => {
     if (!drag || drag.id !== e.pointerId) return;
-    const px = e.clientX - drag.x - (e.clientY - drag.y);
-    const raw = drag.from + (px / DRAG_PX) * SLOT_GAIN_MAX * (e.shiftKey ? 0.25 : 1);
+    const px = drag.travel(e.clientX - e.clientY, e.shiftKey);
+    const raw = drag.from + (px / DRAG_PX) * SLOT_GAIN_MAX;
     const v = Math.max(0, Math.min(SLOT_GAIN_MAX, raw));
     setSlotLevel(slot, inUnityDetent(v) ? 1.0 : Math.round(v * 100) / 100);
   };
@@ -213,7 +214,7 @@ export function SlotVolume(props: { slot: 0 | 1 }) {
     if (drag?.id === e.pointerId) drag = null;
   };
   const wheel = (e: WheelEvent) => {
-    if (pending()) return;
+    if (pending() || sideways(e)) return;
     e.preventDefault();
     set(Math.round((level() + (e.deltaY < 0 ? 0.02 : -0.02)) * 100) / 100);
   };

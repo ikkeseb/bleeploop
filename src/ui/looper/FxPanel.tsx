@@ -3,6 +3,7 @@ import { looper } from '../state/audio';
 import { engineDubFeedback } from '../state/engine-store';
 import { FX_META, FX_PARAM_DEFS, type FxParamDef } from '../state/fx-metadata';
 import { mixDisposal, mixGesture } from './mix-gesture';
+import { noEnterRepeat } from './shared';
 import './fxpanel.css';
 
 /**
@@ -150,6 +151,7 @@ export function FxPanel(props: { index: number }) {
                 class="k-key k-key--latch fxp-mod__toggle"
                 classList={{ 'fxp-mod__toggle--on': engaged(fxI()) }}
                 style={{ '--col': FX_STARTS[fxI()], '--span': FX_SPANS[fxI()] }}
+                onKeyDown={noEnterRepeat}
                 onClick={() => looper.setFxBypass(props.index, fxI(), engaged(fxI()))}
                 aria-pressed={engaged(fxI())}
                 aria-label={`${meta.label}, track ${props.index + 1}`}

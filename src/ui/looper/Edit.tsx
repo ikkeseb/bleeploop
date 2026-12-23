@@ -4,7 +4,7 @@ import { runAction } from '../../app/actions';
 import { looper } from '../state/audio';
 import { stageOpen } from '../stage/stage-store';
 import { copyGate, editGate, reverseGate, trimGate, undoGate, why, type Gate } from './gates';
-import { EscapeCloses, narrow } from './shared';
+import { EscapeCloses, narrow, noEnterRepeat } from './shared';
 import { TrimDialog } from './Trim';
 import './edit.css';
 
@@ -139,6 +139,7 @@ export function Edit(props: { index: number; returnFocus?: (el: HTMLElement | un
         aria-expanded={view() !== null}
         aria-controls={id}
         title={why(gate()) ?? (narrow() ? 'Reverse, undo, copy, copy wide or trim this track' : 'Copy, copy wide or trim this track')}
+        onKeyDown={noEnterRepeat}
         onClick={() => setView((v) => (v === null ? 'menu' : null))}
       >
         EDIT
