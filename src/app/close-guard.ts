@@ -45,6 +45,8 @@ export async function quitWithSave(kind: 'close' | 'update', quit: () => Promise
   if (quitting) return false;
   quitting = true;
   const timeout = new Error(`recovery save did not finish in ${FLUSH_DEADLINE_MS} ms`);
+  // A take that ends while the save writes is a loop by then, but not in the snapshot the save took.
+  const recordedIntoSave = recordingNow();
   try {
     try {
       // A save that never settles would trap the window just like a failed one, so it gets a deadline
@@ -67,9 +69,10 @@ export async function quitWithSave(kind: 'close' | 'update', quit: () => Promise
         : 'Saving the loops failed. Closing now will lose any changes since the last save. Close anyway?';
       if (!window.confirm(prompt)) return false;
     }
-    if (kind === 'update' && (recordingNow() || exporting())) {
+    const take = recordedIntoSave || recordingNow();
+    if (kind === 'update' && (take || exporting())) {
       notifyNote(
-        `The update waits for your ${recordingNow() ? 'take' : 'export'}`,
+        `The update waits for your ${take ? 'take' : 'export'}`,
         'It is downloaded. Press Update and restart when you are done.',
       );
       return false;
