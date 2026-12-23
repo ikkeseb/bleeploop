@@ -47,7 +47,9 @@ export interface SessionSource {
 }
 
 /** A player's clear that emptied the looper, as `SessionSource.clearToken` hands it out: compared by
- * identity. `rate`: the rate of the engine it emptied, whose jam it deletes. */
+ * identity. `rate`: the rate of the engine it emptied, whose jam it deletes. `loops`: the loops it took,
+ * each lane with the `revision` it had, so the recovery can tell whether a save holds them all. */
 export interface ClearToken {
   readonly rate: number;
+  readonly loops: readonly { readonly lane: number; readonly revision: number }[];
 }

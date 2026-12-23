@@ -20,6 +20,9 @@
  * - The jam a player's clear deletes stays in memory for one undo (`undoClear`) while the looper stays
  *   blank: a take, an import or a restore drops it, and so does closing the app. Nothing of it is written,
  *   so a cleared jam never comes back by itself at the next launch.
+ * - A clear takes two presses, and the first saves what no save holds yet (`saveUnsaved`), so the undo has
+ *   the loop recorded just before it. The clear itself never waits for that save. One that took a loop the
+ *   save still missed offers no undo: an older jam would pass for the cleared one.
  */
 import { createSignal } from 'solid-js';
 import { notifyError, notifyNote } from '../notify';
@@ -144,6 +147,12 @@ let restoredUnchecked = false;
 const unrestoredRates = new Set<number>();
 // A dropped-engine frame can carry a clear already being written on the recovery queue.
 const spentClears = new WeakSet<ClearToken>();
+
+/** Each loop the last save holds: its lane and the revision it had (`forgetJam`). Null until the first save
+ * after a start or a restore: the recovery then holds what was loaded. */
+let savedLoops: Map<number, number> | null = null;
+/** `saveUnsaved` of the recovery that runs. */
+let saveDirty: (() => void) | null = null;
 
 /** The saved jam the player's last clear-to-empty deleted, held for one undo; null when none. */
 let undoCopy: { bytes: ArrayBuffer; rate: number } | null = null;
@@ -377,12 +386,13 @@ function inspectJam(): JamFingerprint {
 async function forgetJam(): Promise<void> {
   const token = jam().clearToken();
   if (token) {
-    // Keep what this clear deletes for one undo. A new take cleared before its first save deletes nothing:
-    // its unplayed predecessor comes back instead (`deleteJam`).
+    // Keep what this clear deletes for one undo, if it holds every loop the clear took. A new take cleared
+    // before its first save deletes nothing: its unplayed predecessor comes back instead (`deleteJam`).
     const from = await latestRateNow();
     if (!unrestoredRates.has(token.rate)) {
       const key = elsewhere(from, token.rate) ? keptKey(token.rate) : LATEST;
-      const record = await readRecord(key).catch(() => null);
+      const whole = !savedLoops || token.loops.every(({ lane, revision }) => savedLoops!.get(lane) === revision);
+      const record = whole ? await readRecord(key).catch(() => null) : null;
       holdUndo(record && { bytes: record.bytes, rate: token.rate });
     }
     const recover = await deleteJam(token.rate);
@@ -411,6 +421,7 @@ async function persistCurrent(snapshot = inspectJam()): Promise<string> {
   // The first save after a restore keeps the archive when the jam did not move, and only then.
   await saveSnapshot(committed, restoredUnchecked);
   restoredUnchecked = false;
+  savedLoops = new Map(snapshot.parts.lanes.filter((l) => l.loop).map((l) => [l.index, l.revision]));
   return persistedFingerprint(snapshot, committed);
 }
 
@@ -481,6 +492,7 @@ async function restoreLatestImpl(rebuilt?: SessionSource, startup = false): Prom
     if (saved === kept) await promote(kept, rate, latest);
     unrestoredRates.delete(rate);
     restoredUnchecked = true;
+    savedLoops = null;
     failedRestoreFingerprint = '';
     console.info(`[autosave] restored local recovery from ${new Date(saved.savedAt).toISOString()}`);
     return { restored: true, keptAt: null };
@@ -618,6 +630,8 @@ function start(from: SessionSource): () => void {
   let saved = '';
   let quietSince = performance.now();
   let saving = false;
+  /** `saveUnsaved` was asked for during a save, which may not hold the newest loop: look again after it. */
+  let saveAgain = false;
   let retryDelay = 0;
   let retryAt = 0;
   let saveInitial = false;
@@ -649,6 +663,40 @@ function start(from: SessionSource): () => void {
       saved = saveInitial ? '' : initial.value;
       quietSince = performance.now();
 
+      const save = (current: JamFingerprint): void => {
+        saving = true;
+        void serialized(() => persistCurrent(current))
+          .then((persisted) => {
+            saved = persisted;
+            urgent = false;
+            retryDelay = 0;
+            retryAt = 0;
+          })
+          .catch((error) => {
+            // Retry a fresh snapshot after backoff. Report the first failure of the streak once.
+            if (retryDelay === 0) {
+              reportFailure('Jam autosave failed', 'Could not save the loops for recovery. Export them to keep them.', error);
+            }
+            retryDelay = retryDelay === 0 ? RETRY_MS : Math.min(retryDelay * 2, MAX_RETRY_MS);
+            retryAt = performance.now() + retryDelay;
+          })
+          .finally(() => {
+            saving = false;
+            if (!saveAgain) return;
+            saveAgain = false;
+            saveDirty?.();
+          });
+      };
+
+      saveDirty = () => {
+        if (saving) {
+          saveAgain = true;
+          return;
+        }
+        const current = inspectJam();
+        if (current.committed && current.value !== saved) save(current);
+      };
+
       timer = setInterval(() => {
         const current = inspectJam();
         // The undo copy lasts while the looper stays blank. A UI-thread timer, not an audio path, so this
@@ -674,26 +722,7 @@ function start(from: SessionSource): () => void {
           return;
         }
         if (now < retryAt || (!urgent && now - quietSince < QUIET_MS)) return;
-
-        saving = true;
-        void serialized(() => persistCurrent(current))
-          .then((persisted) => {
-            saved = persisted;
-            urgent = false;
-            retryDelay = 0;
-            retryAt = 0;
-          })
-          .catch((error) => {
-            // Retry a fresh snapshot after backoff. Report the first failure of the streak once.
-            if (retryDelay === 0) {
-              reportFailure('Jam autosave failed', 'Could not save the loops for recovery. Export them to keep them.', error);
-            }
-            retryDelay = retryDelay === 0 ? RETRY_MS : Math.min(retryDelay * 2, MAX_RETRY_MS);
-            retryAt = performance.now() + retryDelay;
-          })
-          .finally(() => {
-            saving = false;
-          });
+        save(current);
       }, POLL_MS);
     });
 
@@ -701,6 +730,7 @@ function start(from: SessionSource): () => void {
     stopped = true;
     if (timer !== null) clearInterval(timer);
     timer = null;
+    saveDirty = null;
     stopActive = null;
   };
   return stopActive;
@@ -755,6 +785,9 @@ export const autosave = {
   /** Resolves when the one startup restore attempt has completed. */
   ready: () => readyPromise,
   flush,
+  /** A clear's first press, by any hand: save now, in the background, what the poll would save later. Does
+   * nothing for a jam already saved. */
+  saveUnsaved: () => saveDirty?.(),
   quitSave: () => saveBefore('quit'),
   saveNow: () => saveBefore('deviceSwitch'),
   withDeviceOpen,

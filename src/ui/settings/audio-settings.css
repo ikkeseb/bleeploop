@@ -277,7 +277,8 @@
   color: color-mix(in srgb, var(--dub) 55%, var(--dim));
 }
 
-/* A hint that is the page's only line (PLUGINS with no plugin host) starts at the page's edge. */
+/* A hint that is the page's only line (PLUGINS with no plugin host), or speaks for several rows (DEVICE
+   during a take), starts at the page's edge. */
 .audio-settings__hint--flush {
   margin-top: 0;
   padding-left: 0;

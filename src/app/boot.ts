@@ -50,9 +50,12 @@ export function bootEngine(): () => void {
   const stopRefusals = onEngineEvent((ev) => {
     if (ev.type !== 'Refused') return;
     // CLEAR's first press is no refusal on the lane, which shows the engine's arm itself
-    // (`LaneInfo.clearArmed`): the screen reader hears it.
-    if (ev.reason === 'ConfirmClear') announceLooper(`Track ${ev.lane + 1}: ${refusalText(ev.reason)}`);
-    else refuseOnLane(ev.lane, refusalText(ev.reason));
+    // (`LaneInfo.clearArmed`): the screen reader hears it. It comes from the lane's CLR, the key and a
+    // pedal alike, and the second press may empty the looper: save now what its undo would miss.
+    if (ev.reason === 'ConfirmClear') {
+      announceLooper(`Track ${ev.lane + 1}: ${refusalText(ev.reason)}`);
+      autosave.saveUnsaved();
+    } else refuseOnLane(ev.lane, refusalText(ev.reason));
   });
   let stopAutosave: (() => void) | null = null;
   let disposed = false;

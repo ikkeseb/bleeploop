@@ -232,6 +232,8 @@ export function Transport() {
     if (canUndoClear()) return void autosave.undoClear();
     if (!hasMaster() && !anyLive()) return;
     clearAll.trigger();
+    // The arming press saves what no save holds yet, for the undo after the confirm. The confirm only clears.
+    if (clearAll.armed()) autosave.saveUnsaved();
   };
 
   // ----- CLICK's volume and AUTO REC's sensitivity, on their keys: live while the setting is (CLICK on;
