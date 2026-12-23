@@ -1961,7 +1961,11 @@ impl Chains {
                 if p.owner.is_finished() {
                     Ok(())
                 } else {
-                    p.owner.set_param(param_id, value)
+                    p.owner.set_param(param_id, value)?;
+                    // The plugin takes it at its next block; with no device running, here, so a tone
+                    // taken right after holds it.
+                    unit_host::service_if_idle(&host.core);
+                    Ok(())
                 }
             }
         }

@@ -3963,12 +3963,12 @@ mod chain_cmds {
     }
 
     /// (f) The rest of the plugin path: `list_params` lists the fixture's ids and an unlisted id's set
-    /// is refused; `tone_take` answers the tone's bytes; an editor closed by the plugin's own close
-    /// emits `chain:editor-closed` with the unit.
+    /// is refused; a set with no device running reaches the plugin; `tone_take` answers the tone's bytes;
+    /// an editor closed by the plugin's own close emits `chain:editor-closed` with the unit.
     #[test]
     fn f_params_tone_take_and_an_editor_the_plugin_closed_reach_the_chain_commands() {
         let _one = engine_slot::one_engine_test_at_a_time();
-        let device = fx::device(48_000);
+        let mut device = fx::device(48_000);
         let _feed = FeedStandIn::start(device.host().clone());
         let dir = TempDir::new("p4r3-f");
         let rig = Rig::new(&device, &dir);
@@ -3982,6 +3982,15 @@ mod chain_cmds {
         assert!(rig.chains.set_param(&rig.host, rig.doc(), unit, 7, 0.5).is_err(), "an unlisted id is refused");
         assert_eq!(rig.chains.set_param(&rig.host, rig.doc(), unit, 101, 0.25), Ok(()));
         assert!(wait_for(|| a.last_param.load(Relaxed) == 101), "a listed id reaches the plugin");
+
+        // The interface is gone and nothing renders: an edit reaches the plugin all the same, before a
+        // tone taken next.
+        device.stop();
+        let blocks = device.blocks.load(Relaxed);
+        assert_eq!(rig.chains.set_param(&rig.host, rig.doc(), unit, 101, 0.75), Ok(()));
+        assert_eq!(f64::from_bits(a.last_param_value.load(Relaxed)), 0.75, "the plugin holds the edit made with no device");
+        assert_eq!(device.blocks.load(Relaxed), blocks, "no block rendered");
+        device.resume();
 
         *a.saved.lock().unwrap() = b"f-state".to_vec();
         let taken = rig.chains.tone_take(&rig.host, rig.doc(), unit).expect("tone_take");

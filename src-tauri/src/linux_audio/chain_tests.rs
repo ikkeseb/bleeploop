@@ -1048,6 +1048,18 @@ fn two_instances_of_one_plugin_each_answer_their_own_tone() {
     twins.finish();
 }
 
+/// With JACK gone the engine is idle and nothing renders: an edit in the drawer still reaches the plugin before
+/// the call answers, so a sound saved next holds what the slider shows.
+#[test]
+fn an_edit_with_no_device_running_reaches_the_plugin() {
+    let rig = Rig::new();
+    let (exited, taken) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
+    assert_eq!(rig.add(10, 0, FakePluginConfig { edited: Some(taken.clone()), ..exits(&exited) }), Ok(Added::Seated));
+    assert_eq!(rig.chains.set_param(&rig.host, (&rig.doc, rig.epoch), 10, 1, 0.75), Ok(()));
+    assert_eq!(*lock(&taken), Some(0.75));
+    finish(rig, &[exited]);
+}
+
 /// A session import on the JACK chain as `restoreUnitTones` drives it: every tone parked with its own unit
 /// as the hint (`chain_tone_import`), then each unit reloaded with its token (`chain_reload`). The export's
 /// tones go to the instances crosswise (unit 10's to 11, 11's to 10), so a reload that kept its old state,

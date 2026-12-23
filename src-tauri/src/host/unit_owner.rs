@@ -1605,6 +1605,9 @@ pub(crate) mod test_support {
         /// events) it writes this level on both channels, else silence (velocity ignored). `None`: it
         /// passes its input through.
         pub(crate) note_level: Option<f32>,
+        /// When set, the plugin lists parameter 1 and takes the owner's edits at its next `process`, as a real
+        /// one does: the last value taken lands here.
+        pub(crate) edited: Option<Arc<Mutex<Option<f64>>>>,
     }
 
     impl Default for FakePluginConfig {
@@ -1627,6 +1630,7 @@ pub(crate) mod test_support {
                 fail_load: None,
                 restart: None,
                 note_level: None,
+                edited: None,
             }
         }
     }
@@ -1637,6 +1641,8 @@ pub(crate) mod test_support {
         note_level: Option<f32>,
         /// The keys held, one bit each (no allocation on the audio path).
         held: u128,
+        /// The owner's edits and where they land ([`FakePluginConfig::edited`]).
+        edits: Option<(rtrb::Consumer<super::ParamEvent>, Arc<Mutex<Option<f64>>>)>,
     }
 
     impl FakePluginUnit {
@@ -1656,6 +1662,11 @@ pub(crate) mod test_support {
         }
 
         fn process(&mut self, _cx: &UnitCx, input: [&[f32]; 2], events: &[SlotEvent], out: [&mut [f32]; 2]) {
+            if let Some((edits, taken)) = &mut self.edits {
+                while let Ok(edit) = edits.pop() {
+                    *taken.lock().unwrap() = Some(edit.value);
+                }
+            }
             let Some(level) = self.note_level else {
                 for (o, i) in out.into_iter().zip(input) {
                     o.copy_from_slice(i);
@@ -1679,6 +1690,10 @@ pub(crate) mod test_support {
 
         fn set_param(&mut self, _cx: &UnitCx, _param: UnitParam, _value: f64) -> Option<f64> {
             None
+        }
+
+        fn owes_edits(&self) -> bool {
+            self.edits.as_ref().is_some_and(|(edits, _)| !edits.is_empty())
         }
 
         fn stop(&mut self) {}
@@ -1731,7 +1746,8 @@ pub(crate) mod test_support {
         }
 
         fn params(&mut self) -> Result<Vec<ParamDesc>, String> {
-            Ok(Vec::new())
+            let gain = ParamDesc { id: 1, name: "GAIN".into(), min_value: 0.0, max_value: 1.0, default_value: 0.0, value: 0.0 };
+            Ok(self.cfg.edited.iter().map(|_| gain.clone()).collect())
         }
 
         fn state(&mut self) -> Result<Option<Vec<u8>>, String> {
@@ -1809,7 +1825,7 @@ pub(crate) mod test_support {
                     return Err(why.clone());
                 }
                 let rate = setup.slot.rate().unwrap_or(0);
-                let unit = Box::new(FakePluginUnit { source: cfg.source, latency: cfg.latency, note_level: cfg.note_level, held: 0 });
+                let unit = Box::new(FakePluginUnit { source: cfg.source, latency: cfg.latency, note_level: cfg.note_level, held: 0, edits: cfg.edited.clone().map(|taken| (setup.params, taken)) });
                 let name = cfg.name.clone();
                 Ok(Loaded { plugin: FakeOwnedPlugin { cfg }, unit, name, rate, tone: None })
             });

@@ -198,6 +198,10 @@ impl UnitProcessor for Vst3Unit {
         }
     }
 
+    fn owes_edits(&self) -> bool {
+        !self.params.is_empty()
+    }
+
     fn stop(&mut self) {
         if self.processing {
             // SAFETY: pairs the successful setProcessing(1), on the thread that last processed.
