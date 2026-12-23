@@ -226,7 +226,8 @@ impl Recall<'_> {
             let unsaved = |why: String| format!("{}'s settings could not be saved first: {why}", unit.name);
             let saved = self.chains.save_tone(self.host, unit.id).map_err(unsaved)?;
             match saved.not_stored {
-                _ if saved.empty => return Err(format!("{} did not provide its settings. The sound was not loaded.", unit.name)),
+                // No tone file at all: the plugin keeps no state. One that is empty is a state like any other.
+                _ if saved.bytes.is_empty() => return Err(format!("{} did not provide its settings. The sound was not loaded.", unit.name)),
                 Some(why @ NotStored::Superseded) => return Err(unsaved(why.to_string())),
                 Some(NotStored::Unrestored) => _ = toneless.insert(unit.id),
                 None => {}

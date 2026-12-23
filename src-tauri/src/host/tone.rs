@@ -921,13 +921,11 @@ impl ToneTokens {
     }
 }
 
-/// What a save did: the tone file's bytes (empty for a plugin that keeps no state), whether the plugin
-/// answered no state or an empty one, and why the store did not get them (`None`: it did, or there is no
-/// store).
+/// What a save did: the tone file's bytes (none for a plugin that keeps no state; a state may itself be
+/// empty), and why the store did not get them (`None`: it did, or there is no store).
 #[derive(Debug)]
 pub(crate) struct Saved {
     pub(crate) bytes: Vec<u8>,
-    pub(crate) empty: bool,
     pub(crate) not_stored: Option<NotStored>,
 }
 
@@ -1067,7 +1065,7 @@ impl ToneKeeper {
         take: impl FnOnce() -> Result<Option<Vec<u8>>, String>,
     ) -> Result<Saved, String> {
         self.debounce.clear();
-        let Some(state) = take()? else { return Ok(Saved { bytes: Vec::new(), empty: true, not_stored: None }) };
+        let Some(state) = take()? else { return Ok(Saved { bytes: Vec::new(), not_stored: None }) };
         if state.len() > MAX_STATE_BYTES {
             return Err(format!("the plugin's state is {} bytes, more than {MAX_STATE_BYTES}", state.len()));
         }
@@ -1076,7 +1074,6 @@ impl ToneKeeper {
             None => ToneIdentity { format: String::new(), path: String::new(), id: String::new() },
         };
         let name: String = name.chars().take(256).collect();
-        let empty = state.is_empty();
         let bytes = encode(&Tone { identity, name, state });
         let not_stored = match &self.binding {
             None => None,
@@ -1096,7 +1093,7 @@ impl ToneKeeper {
                 }
             },
         };
-        Ok(Saved { bytes, empty, not_stored })
+        Ok(Saved { bytes, not_stored })
     }
 }
 
