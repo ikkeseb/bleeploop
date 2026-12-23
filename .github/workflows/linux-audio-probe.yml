@@ -7,6 +7,7 @@ on:
   pull_request:
     branches: [main]
     paths: ['src-tauri/**', '!src-tauri/**/*.md', 'verify/fixtures/**', 'verify/linux-audio/**', 'verify/linux-app/private-graph.py', '.github/workflows/linux-audio-probe.yml']
+  workflow_dispatch: {}
 
 permissions:
   contents: read

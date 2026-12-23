@@ -5,6 +5,8 @@ on:
     branches: [main, dev]
   pull_request:
     branches: [main]
+  # A branch before it lands on dev. No base to compare with, so every job runs.
+  workflow_dispatch: {}
   # build-exe.yml calls this for the exact commit it builds; the release waits for it.
   workflow_call: {}
 
