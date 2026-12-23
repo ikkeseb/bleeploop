@@ -2,13 +2,15 @@
  * The close guard (`src/app/close-guard.ts`) and the recovery's IndexedDB deletion rollback
  * (`src/session/autosave.ts`), with only the native close capabilities substituted, on the web engine
  * fake (`src/platform/host.web.ts`): the probe scripts the lanes on the feed and the snapshot the engine
- * answers. Two cases:
+ * answers. The cases:
  *
  * - after the player's CLEAR ALL of a saved jam, a failed recovery deletion must not approve the close
  *   and shows the failure notice; a retry once the deletion works approves and clears the stale jam;
  * - closing DURING the very first take (the feed shows RECORDING, nothing committed, no master grid yet)
  *   asks first: a no keeps the window, a yes approves with no failure notice at all and saves nothing;
- * - closing with a loop playing and nothing recording approves without asking.
+ * - closing with a loop playing and nothing recording approves without asking;
+ * - closing while an export is on its way to its file, the loops cleared since, asks first: a no lets the
+ *   export finish, and the next close asks nothing.
  *
  * Browser proof of frontend close approval: cannot see Rust/WebView2 window events or the native engine.
  * Run: pnpm probe recovery-close
@@ -196,4 +198,37 @@ await probe(async ({ open }) => {
   });
   console.log(JSON.stringify({ playing }, null, 2));
   assert.ok(playing.state === 'PLAYING' && playing.asks === 0 && playing.approvals === 1, JSON.stringify(playing));
+
+  // ── Closing during an export of loops already cleared ──────────────────────────────────
+  const { page: exportPage } = await openGuardedPage();
+  const exported = await exportPage.evaluate(async () => {
+    const { exportLoops } = await import('/src/session/export.ts');
+    const { session } = await import('/src/ui/state/audio.ts');
+    const until = async (done) => {
+      const deadline = performance.now() + 5000;
+      while (!done() && performance.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+    };
+    await window.__lf.autosave.ready();
+    const asks = [];
+    window.confirm = (text) => { asks.push(text); return false; };
+    window.__engine.blank();
+    await window.__engine.commit();
+    let land;
+    window.__lfExportFake = { calls: [], landed: 'jam.zip', hold: new Promise((resolve) => (land = resolve)) };
+    const pending = exportLoops(session);
+    await until(() => window.__lfExportFake.calls.length > 0);
+    window.__engine.clearAll();
+    window.__closeRequest();
+    await new Promise((r) => setTimeout(r, 200));
+    const during = window.__closeApprovals ?? 0;
+    land();
+    const landed = await pending;
+    window.__closeRequest();
+    await until(() => window.__closeApprovals > 0);
+    return { asks, during, landed, after: window.__closeApprovals ?? 0 };
+  });
+  console.log(JSON.stringify({ exported }, null, 2));
+  assert.deepEqual([exported.during, exported.landed, exported.after], [0, 'jam.zip', 1]);
+  assert.equal(exported.asks.length, 1);
+  assert.match(exported.asks[0], /export still being saved is lost/);
 });

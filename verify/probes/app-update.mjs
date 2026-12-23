@@ -18,8 +18,9 @@
  *   back for another try;
  * - the order: the download, then the jam's save from the engine's own snapshot, then the installer,
  *   which starts only once the save is in IndexedDB;
- * - a loop the engine committed during a held download, its lane still RECORDING on the feed: it is in
- *   the recovery the installer leaves behind (a save that read the feed's lanes would have skipped it);
+ * - a take during a held download, committed in the engine with its lane still RECORDING on the feed: the
+ *   update waits and says so, and a second press installs once the lane plays. The loop is in the recovery
+ *   (a save that read the feed's lanes would have skipped it);
  * - a failed download: no save, no install, the error toast and its line;
  * - a save that fails: no install and no native "close anyway?", the update's own toast, the jam playing
  *   on; a close asked while the update's save runs does not run a second quit sequence;
@@ -259,7 +260,9 @@ await probe(async ({ open }) => {
     if (await ask.isVisible()) await ask.getByRole('button', { name: 'Update', exact: true }).click();
   };
 
-  // 6. The order, and 7. a loop the engine committed during the download that the feed does not show.
+  // 6. The order, and 7. a take begun during the download, which the engine commits before the feed shows
+  //    it: the save holds it, and nothing installs while its lane reads RECORDING here. Pressed again once
+  //    the take is done, the kept download installs.
   {
     const { page } = await openApp({ update: OFFER, holdDownload: true });
     await page.evaluate(() => window.__lf.autosave.ready());
@@ -269,8 +272,13 @@ await probe(async ({ open }) => {
     // The take commits in the engine while the package downloads; its feed frame has not come in.
     await page.evaluate(() => window.__engine.commit({ feed: false }));
     await page.evaluate(() => window.__releaseDownload());
+    await page.locator('.toast', { hasText: 'The update waits for your take' }).waitFor({ timeout: 10_000 });
+    assert.deepEqual(await calls(page), ['download'], 'no install over a running take');
+    await page.evaluate(() => window.__engine.commit());
+    await panel(page).getByRole('button', { name: 'Update and restart' }).click();
+    await page.getByRole('alertdialog', { name: 'Update during a jam', exact: true }).getByRole('button', { name: 'Update', exact: true }).click();
     await page.waitForFunction(() => window.__atInstall !== undefined, undefined, { timeout: 10_000 });
-    assert.deepEqual(await calls(page), ['download', 'install'], 'download, then install');
+    assert.deepEqual(await calls(page), ['download', 'download', 'install'], 'the second press installs');
     const atInstall = await page.evaluate(() => window.__atInstall);
     assert.ok(atInstall.snapshots > during, `the save read the engine's snapshot after the download (${during} -> ${atInstall.snapshots})`);
     assert.equal(atInstall.saved, true, 'the loop the feed did not show yet is in IndexedDB before the installer starts');

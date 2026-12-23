@@ -1,5 +1,5 @@
 import { createMemo, createSignal } from 'solid-js';
-import { exportLoops } from '../../session/export';
+import { exporting, exportLoops } from '../../session/export';
 import { maxImportArchiveBytes } from '../../session/archive-limits';
 import { importSession } from '../../session/import';
 import { restoreSessionTones } from '../state/slot-tones';
@@ -26,7 +26,6 @@ export function SessionTools() {
   // clear-during-record can leave a length with zero committed tracks. Finish the current take/layer
   // before snapshotting the editable session; export.ts repeats this guard against races.
   const anyCommitted = createMemo(() => anyTrackIn('PLAYING', 'STOPPED', 'OVERDUBBING'));
-  const [exporting, setExporting] = createSignal(false);
   // Busy from the file read until the tones are restored: until the feed shows the loaded lanes the
   // looper still reads empty, so without it a second pick could start a second import, whose refusal
   // toasts an import failure over the first one's success.
@@ -37,15 +36,12 @@ export function SessionTools() {
   // success toast waits for the save's answer: a CLEAR ALL after it also deletes the recovery.
   const onExport = async () => {
     if (exporting() || !anyCommitted() || anyCapturing()) return;
-    setExporting(true);
     try {
       const landed = await exportLoops(session);
       if (landed) notifyInfo(`Exported ${landed.split(/[\\/]/).pop()}`, `One .zip with every track + the master as WAV. ${landed}`);
     } catch (err) {
       console.error('[transport] export failed', err);
       notifyError('Could not export the loops. Export again to retry.', err);
-    } finally {
-      setExporting(false);
     }
   };
 

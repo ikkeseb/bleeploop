@@ -1,6 +1,7 @@
 import { autosave } from '../session/autosave';
+import { exporting } from '../session/export';
 import { rigRecallOnClose } from '../ui/state/rig-recall';
-import { notifyError } from '../notify';
+import { notifyError, notifyNote } from '../notify';
 import { confirmNativeClose, onNativeCloseRequested, platform } from '../platform';
 import { looper } from '../ui/state/audio';
 
@@ -35,8 +36,10 @@ let quitting = false;
  *
  * A failed or timed-out save asks a close whether to close anyway (a failed save must never trap the
  * window); an update waits instead, says so and the jam plays on, and its installer never starts
- * before the save's transaction completed. False: nothing quit (another quit ran, or the save failed
- * and the player stayed, or the update waits). `quit`'s own failure rejects, the sequence ended.
+ * before the save's transaction completed. An update also waits for a take or an export that began while
+ * it downloaded and saved: the player pressed it long before, and the download is kept. False: nothing
+ * quit (another quit ran, or the save failed and the player stayed, or the update waits). `quit`'s own
+ * failure rejects, the sequence ended.
  */
 export async function quitWithSave(kind: 'close' | 'update', quit: () => Promise<void>): Promise<boolean> {
   if (quitting) return false;
@@ -63,6 +66,13 @@ export async function quitWithSave(kind: 'close' | 'update', quit: () => Promise
         ? 'BleepLoop could not confirm the latest loops were saved. Close anyway?'
         : 'Saving the loops failed. Closing now will lose any changes since the last save. Close anyway?';
       if (!window.confirm(prompt)) return false;
+    }
+    if (kind === 'update' && (recordingNow() || exporting())) {
+      notifyNote(
+        `The update waits for your ${recordingNow() ? 'take' : 'export'}`,
+        'It is downloaded. Press Update and restart when you are done.',
+      );
+      return false;
     }
     // A clean quit: a rig restored this launch comes back at the next one (`rig-recall.ts`).
     rigRecallOnClose();
@@ -93,16 +103,18 @@ export function installCloseGuard(): () => void {
         notifyError('Could not close BleepLoop. Close it again.', error);
       }
     };
-    // The committed loops come back at the next launch, so a close asks only while a take is being
-    // recorded, the one thing it would lose. `window.confirm` is synchronous, so a second close cannot
-    // land while it is open.
+    // The committed loops come back at the next launch, so a close asks only about what it would lose: a
+    // take being recorded, or an export not yet in its file. `window.confirm` is synchronous, so a second
+    // close cannot land while it is open.
     onNativeCloseRequested(() => {
       if (quitting) return;
+      const lost = [
+        recordingNow() && 'The take being recorded now is lost.',
+        exporting() && 'The export still being saved is lost.',
+      ].filter(Boolean);
       if (
-        recordingNow() &&
-        !window.confirm(
-          'Close BleepLoop? The take being recorded now is lost. The loops already recorded come back at the next launch.',
-        )
+        lost.length > 0 &&
+        !window.confirm(`Close BleepLoop? ${lost.join(' ')} The loops already recorded come back at the next launch.`)
       ) {
         return;
       }

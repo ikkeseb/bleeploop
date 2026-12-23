@@ -7,6 +7,7 @@
 // it, each loaded slot's one tone, named by `plugins`. The master is the engine's: the same
 // snapshot carries it, rendered offline by lf-engine from those loops and the engine's mix (no Web Audio
 // render remains); a dry mixdown stands in when that render fails (`buildExportBundle`).
+import { createSignal } from 'solid-js';
 import { notifyError } from '../notify';
 import { platform } from '../platform';
 import type { SessionMasterKind } from './session-schema';
@@ -122,11 +123,22 @@ export async function buildExportBundle(
   return { zipBytes: await zipInWorker(entries), base };
 }
 
+const [exporting, setExporting] = createSignal(false);
+
+/** An export is on its way to its file. After a CLEAR ALL it can hold the only copy of the loops, so a
+ * quit asks about it (`src/app/close-guard.ts`). */
+export { exporting };
+
 /** Export = build the bundle + save it as ONE .zip. Resolves with where the file landed once it is
  * there (`ExportFiles.save`), rejects when it could not be saved, and answers null when nothing was
  * exported. */
 export async function exportLoops(source: SessionSource): Promise<string | null> {
-  const bundle = await buildExportBundle(source);
-  if (!bundle) return null; // nothing committed — button should already guard this
-  return platform.exports.save(bundle.zipBytes, `${bundle.base}.zip`);
+  setExporting(true);
+  try {
+    const bundle = await buildExportBundle(source);
+    if (!bundle) return null; // nothing committed — button should already guard this
+    return await platform.exports.save(bundle.zipBytes, `${bundle.base}.zip`);
+  } finally {
+    setExporting(false);
+  }
 }

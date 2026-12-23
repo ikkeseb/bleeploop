@@ -10,7 +10,8 @@ import { jamInProgress, quitWithSave } from './close-guard';
  * (`src/app.tsx`, its panel `src/ui/settings/UpdatePanel.tsx`) and one toast. Nothing installs until
  * the player presses it there: the package downloads while the jam plays on, then the jam is saved for
  * recovery exactly as a close saves it (`quitWithSave`), and only then does the installer quit the app
- * (Linux: the AppImage is replaced and opened again); a save that fails holds the update back. An install is three waits long (download, signature, installer), so each
+ * (Linux: the AppImage is replaced and opened again); a save that fails holds the update back, and so does
+ * a take being recorded or an export still being saved. An install is three waits long (download, signature, installer), so each
  * reports itself and the pill's panel shows where it is: a press with no read-out reads as a hang.
  */
 const [offered, setOffered] = createSignal<AppUpdate | null>(null);
@@ -78,7 +79,7 @@ export async function installUpdate(): Promise<void> {
     jamInProgress() &&
     !(await confirm({
       title: 'Update during a jam',
-      body: `Update to v${update.version} now? BleepLoop closes, installs it and opens again. The latest committed loops will be saved locally. Audio still being recorded is not included.`,
+      body: `Update to v${update.version} now? BleepLoop closes, installs it and opens again. The latest committed loops will be saved locally, and a take you are recording holds the update until it is done.`,
       yes: 'Update',
       no: 'Cancel',
     }))
