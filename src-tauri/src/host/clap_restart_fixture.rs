@@ -3983,13 +3983,14 @@ mod chain_cmds {
         assert_eq!(rig.chains.set_param(&rig.host, rig.doc(), unit, 101, 0.25), Ok(()));
         assert!(wait_for(|| a.last_param.load(Relaxed) == 101), "a listed id reaches the plugin");
 
-        // The interface is gone and nothing renders: an edit reaches the plugin all the same, before a
-        // tone taken next.
+        // The interface is gone and nothing renders: an edit reaches the plugin all the same, in one silent
+        // frame on the command's thread.
         device.stop();
         let blocks = device.blocks.load(Relaxed);
         assert_eq!(rig.chains.set_param(&rig.host, rig.doc(), unit, 101, 0.75), Ok(()));
         assert_eq!(f64::from_bits(a.last_param_value.load(Relaxed)), 0.75, "the plugin holds the edit made with no device");
         assert_eq!(device.blocks.load(Relaxed), blocks, "no block rendered");
+        assert_eq!(a.rt_calls_off_device.swap(0, Relaxed), 1, "one silent frame, off the device's thread");
         device.resume();
 
         *a.saved.lock().unwrap() = b"f-state".to_vec();
