@@ -626,8 +626,8 @@ fn fail_before_seat<P: OwnedPlugin>(
 enum ToneEnd {
     /// The files stay as they are (a superseded instance; after a panic).
     Stay,
-    /// The unit left for good: its tone retires into the slot's file, unless the host's shutdown's
-    /// removal ended it (`UnitHost::keeps_tone`).
+    /// The unit left for good: its tone retires into the slot's file, unless the removal that ended it
+    /// keeps it (the host's shutdown's, a recall's: `UnitHost::keeps_tone`).
     Retire,
     /// A load (an add's, or a reload's fresh instance) whose unit never applied a seat in any engine:
     /// nothing is saved and what the load wrote is undone (`ToneKeeper::undo_load`: a reload's redeem
@@ -684,8 +684,8 @@ fn ordered_release<P: OwnedPlugin>(
     if keep {
         let _ = keep_tone(tone, slot, "unload", name, || plugin.state());
     }
-    // When the host's shutdown's removal is what ended the unit, its own file stays for the next launch's
-    // restore under the same id (`EngineHost::remove_unit_at_shutdown`, decided with the terminal `Back`);
+    // When the host's shutdown's or a recall's removal is what ended the unit, its own file stays for the
+    // unit under the same id (`EngineHost::remove_unit_keeping_tone`, decided with the terminal `Back`);
     // any other end (the player's removal, a source replacement) retires it into the slot's file.
     match end {
         ToneEnd::Retire if allow_save && !host.keeps_tone() => tone.retire(),

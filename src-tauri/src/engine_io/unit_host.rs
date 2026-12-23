@@ -265,9 +265,10 @@ pub(crate) struct Row {
     pub(crate) last_remove_settled: Option<(u64, OpState)>,
     /// Legacy `SlotHost` owner id (0 for chain rows).
     pub(crate) legacy_owner: u64,
-    /// The host's shutdown removed this row ([`EngineHost::remove_unit_at_shutdown`]) and its removal is
-    /// the one that ends it: its owner keeps `unit-<id>.tone` where it is ([`UnitHost::keeps_tone`]), so
-    /// the next launch's restore under the id finds the unit's own tone (`docs/unit-contract.md` § 1).
+    /// The host's shutdown or a recall removed this row ([`EngineHost::remove_unit_keeping_tone`]) and that
+    /// removal is the one that ends it: its owner keeps `unit-<id>.tone` where it is
+    /// ([`UnitHost::keeps_tone`]), so the unit that comes back under the id (the next launch's restore, a
+    /// recall that failed) finds its own tone (`docs/unit-contract.md` § 1).
     /// Set under the state lock where that removal is accepted, before any terminal `Back` it causes, on
     /// every row it may end that no other removal or replacement has taken: the seated row and a live
     /// same-id reload candidate queued ahead of it (whose install, applied, the removal then ends). Cleared
@@ -1938,7 +1939,7 @@ impl UnitHost {
         state.table.row_mut(self.install).and_then(|r| r.mailbox.pop_front())
     }
 
-    /// Whether the host's shutdown's removal is what ended this install ([`Row::keep_tone`]): its owner
+    /// Whether a removal that keeps the tone is what ended this install ([`Row::keep_tone`]): its owner
     /// keeps `unit-<id>.tone` instead of retiring it into the slot's file. Read after the terminal
     /// `Back`, which is posted under the same lock as the disposition.
     pub fn keeps_tone(&self) -> bool {
@@ -2072,7 +2073,7 @@ fn remove_locked(
     let failed_no_seat = plate.state == PlateState::Failed && !parked && !seated_in_engine;
     let has_pending_install = state.model.has_pending_install(slot, id);
     let owner_token = state.table.active_row_for_id(id).map(|r| r.token);
-    // The shutdown's keep binds to its own removal, set below where it is accepted and under the same
+    // The keep binds to the removal that asked for it, set below where it is accepted and under the same
     // lock as the terminal `Back`, and only on a row no other cause has begun to take: a row already
     // leaving (a player's removal, a replacement whose box came back) keeps its retire. A same-id reload
     // candidate queued ahead of this removal is a row it may end (the candidate's install applies
@@ -2427,13 +2428,14 @@ impl EngineHost {
         self.remove(id, false)
     }
 
-    /// [`EngineHost::remove_unit`] for the host's shutdown (`Chains::unload_all`): when this removal is
-    /// the one that ends the unit, its owner keeps `unit-<id>.tone` where it is ([`UnitHost::keeps_tone`]),
-    /// so the next launch's restore of the unit under its id finds its own tone. A unit already leaving
+    /// [`EngineHost::remove_unit`] for a unit that may come back under its id: the host's shutdown's
+    /// (`Chains::unload_all`; the next launch restores it) and a recall's (`rig/recall.rs`; a new sound
+    /// that fails puts it back). When this removal is the one that ends the unit, its owner keeps
+    /// `unit-<id>.tone` where it is ([`UnitHost::keeps_tone`]), so it finds its own tone. A unit already leaving
     /// (the player's removal, a source replacement returned or queued ahead of this removal) retires as
     /// before, and so does one whose removal the port refuses: a unit the device's close then evicts
     /// keeps its file anyway (`Row::keep_tone`).
-    pub fn remove_unit_at_shutdown(&self, id: UnitId) -> Result<Removal, String> {
+    pub fn remove_unit_keeping_tone(&self, id: UnitId) -> Result<Removal, String> {
         self.remove(id, true)
     }
 

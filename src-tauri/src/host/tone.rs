@@ -20,7 +20,8 @@
 //! redeemed, whose unit file, pin and import count go back to what they were (so the instance a failed
 //! reload leaves seated saves again) and whose tone goes back under its token ([`ToneKeeper::undo_load`],
 //! [`ToneTokens::repark`]). The host's shutdown retires nothing: both files stay for the next launch's
-//! restore under the id.
+//! restore under the id. Nor does a recall as it takes the old sound out (`engine_io/rig/recall.rs`): it
+//! retires those files itself once the new chain is on disk.
 //!
 //! Nothing here touches a plugin. The engine-mode owners (`clap_engine`, `vst3_engine`, `vst2_engine`) restore a tone
 //! only inside their load sequence, before the plugin activates, and save one only on their own thread,
@@ -465,7 +466,7 @@ impl ToneStore {
         self.entry(slot, identity).revision.load(Acquire)
     }
 
-    fn revision_key(&self, key: &ToneKey) -> u64 {
+    pub(crate) fn revision_key(&self, key: &ToneKey) -> u64 {
         self.entry_for(&key.file_name()).revision.load(Acquire)
     }
 
@@ -747,6 +748,20 @@ impl ToneStore {
         slot_entry.revision.fetch_add(1, Release);
         Ok(())
     }
+
+    /// Delete unit `unit`'s files, the slot's untouched: a sound that did not load whole goes without a
+    /// trace. Called once its owner has ended.
+    pub(crate) fn discard(&self, unit: lf_engine::UnitId) {
+        let unit_file = ToneIdentity::unit_file_name(unit);
+        let unit_entry = self.entry_for(&unit_file);
+        let _unit_write = unit_entry.write();
+        for name in [unit_file, ToneIdentity::unit_pin_name(unit)] {
+            match std::fs::remove_file(self.path_for(&name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => log::warn!("tone of unit {unit}: {name} was not deleted: {e}"),
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Write `bytes` to a temporary file beside `path`, flush it to disk, then rename it over `path`: a
@@ -874,6 +889,11 @@ impl ToneTokens {
             return None;
         }
         Some(self.parked.remove(pos).1)
+    }
+
+    /// Whether a tone of `identity` is parked under `token`.
+    pub(crate) fn holds(&self, token: u32, identity: &ToneIdentity) -> bool {
+        self.parked.iter().any(|(t, tone)| *t == token && &tone.identity == identity)
     }
 
     /// The reload `token` was for did not happen: drop its tone, if it is still parked.

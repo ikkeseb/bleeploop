@@ -592,7 +592,7 @@ fn nothing_written_after_close() {
     assert_eq!(folder.rig().open(host).status, RigStatus::Present, "the next launch opens it");
 }
 
-// ── the tone files' two outcomes through the real teardown (`remove_unit_at_shutdown`) ───────────────
+// ── the tone files' two outcomes through the real teardown (`remove_unit_keeping_tone`) ───────────────
 
 fn noop_sink() -> EventSink {
     Arc::new(|_| {})
