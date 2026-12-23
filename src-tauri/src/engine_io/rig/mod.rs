@@ -21,10 +21,11 @@
 //! `state`, each lock released before the next, then project under `inner`. The glue never hands the
 //! store an older projection after a newer commit: `Store::tick(old)` after `commit(new)` would store a
 //! state the chain already left. The ticks and the restore's commits run on the one rig thread in
-//! order, a recall's commits take their turn with them (`turn`), the import writes only while no record exists (no projection is owed then), and close sets
-//! `closing` before it takes its copy, which every later write checks under `disk`: a tick that took
-//! its view before close's copy and reaches `disk` after it writes nothing. The import checks its
-//! page's epoch again under `disk` right before its commit: a page replaced meanwhile stores nothing.
+//! order, a recall's commits take their turn with them (`turn`), the import writes only while no record
+//! exists (no projection is owed then), and close sets `closing` before it takes its copy, which every
+//! later write checks under `disk`: a tick that took its view before close's copy and reaches `disk`
+//! after it writes nothing. The import checks its page's epoch again under `disk` right before its
+//! commit: a page replaced meanwhile stores nothing.
 //! A `host_init` after that check, while the commit writes, is let through on purpose: any
 //! check-then-write keeps that window unless `host_init` took `disk`, and an old page's import is the
 //! same upgrade of the same legacy keys, so the new page's `present` answers the right content.
@@ -75,11 +76,11 @@
 //! (the player's ids are random `u32`s, so this needs a collision or a page reusing a record id).
 //! Closing it needs the model to report a plate that applied and left between two views.
 //!
-//! **Locks.** `turn` (nothing of its own) is the outermost: a tick holds it throughout, a recall's commit
-//! from its view to its write, never across the recall's waits; close takes it never. `inner` (the restore
-//! with its plan and notice, the stored record's copy the projection reads, the restore's actions not yet
-//! run, the slots a recall holds) and `disk` (the store, so one write at a time, and
-//! `closed`, the done flag a second close waits on). Neither is held across a `settings` or `state`
+//! **Locks.** `turn` is the outermost and guards no data: a tick holds it throughout, a recall's commit
+//! from its view to its write and never across the recall's waits, and close never takes it. Under it,
+//! `inner` (the restore with its plan and notice, the stored record's copy the projection reads, the
+//! restore's actions not yet run, the slots a recall holds) and `disk` (the store, so one write at a
+//! time, and `closed`, the done flag a second close waits on). Neither is held across a `settings` or `state`
 //! take, a scan, an add, a wait or the notice's host call (a second close's wait on `closed_cv` releases
 //! `disk`), nor are the two held together; `disk` is held across one `write_atomic` at most (`remove`
 //! and a write for the marker's removal), but by close, the last writer, across two (the record's last
