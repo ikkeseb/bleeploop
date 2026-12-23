@@ -33,7 +33,7 @@ use super::unit_host::{
 };
 use super::EngineHost;
 use crate::host::engine_slot::{EngineSlotEvent, EventSink, PluginFormat};
-use crate::host::tone::{ToneBinding, ToneKey, ToneStore, ToneTokens};
+use crate::host::tone::{Saved, ToneBinding, ToneKey, ToneStore, ToneTokens};
 use crate::host::unit_owner::{self, Answer, ExitLatch, FailClass, LoadFail, UnitOwner};
 use crate::host::{ParamDesc, PluginHostState};
 
@@ -69,6 +69,10 @@ const REMOVE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 10 } else {
 
 /// How long an add waits for a leaving instance of the same plugin file ([`Chains::wait_departing`]).
 const DEPART_WAIT: Duration = Duration::from_secs(2);
+
+/// How long a recall waits for the owners of the units it took out ([`Chains::wait_departed`]): longer than
+/// an add, since an old unit can come back only once its owner has let go of its id.
+const RECALL_DEPART_WAIT: Duration = Duration::from_secs(10);
 
 /// Unheld wait bound for a waiting `chain_reload` to settle after the slot is no longer held.
 const RELOAD_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -254,7 +258,6 @@ pub struct ChainToneImport {
 
 /// One registered chain unit: its slot, row install token, and owner thread handle.
 struct Entry {
-    #[allow(dead_code)] // kept beside the owner for symmetry and diagnostics
     slot: usize,
     token: InstallToken,
     owner: Owner,
@@ -392,6 +395,35 @@ fn set_aside_tone(dir: &std::path::Path, name: &str) -> std::io::Result<()> {
     std::fs::rename(source, target)
 }
 
+/// Who takes a unit out ([`Chains::take_out`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TakenBy {
+    /// `chain_remove`: the unit's tone retires into the slot's file. Refused while a recall has the slot.
+    Player,
+    /// The recall that has the slot: the unit's files stay under its id.
+    Recall,
+}
+
+/// The tone an added plugin loads with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LoadTone {
+    /// Its stored tone; the plugin's defaults when there is none or it cannot be restored.
+    Stored,
+    /// Its stored tone, or the load fails: an old unit a recall puts back.
+    Required,
+    /// The tone parked under this token, or the add fails.
+    Parked(u32),
+}
+
+/// A slot one recall has to itself ([`Chains::begin_recall`]), until dropped.
+pub(crate) struct RecalledSlot<'a>(&'a AtomicBool);
+
+impl Drop for RecalledSlot<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Release);
+    }
+}
+
 /// Departing owners awaiting instant drop in `sweep` or final stop/join in `join_all`.
 #[derive(Default)]
 struct GoneState {
@@ -409,6 +441,9 @@ pub(crate) struct Chains {
     gone: Mutex<GoneState>,
     pending_reloads: Mutex<Vec<PendingReload>>,
     order: [Mutex<()>; SLOT_COUNT],
+    /// A recall (`rig/recall.rs`) has the slot: it holds no lock across its waits, so the player's add,
+    /// removal, move and reload there are refused until it ends. Set and read under `order[slot]`.
+    recalled: [AtomicBool; SLOT_COUNT],
     /// Serializes cross-slot `host.unit` reservations against `remove`/`move` slot verification so a
     /// freed id cannot move to the other slot between slot lookup and mutation.
     /// Lock order: `order[slot]` -> `id_guard` -> `slots` -> `host.core.ports` -> `host.core.state`;
@@ -463,6 +498,7 @@ impl Chains {
             gone: Mutex::new(GoneState::default()),
             pending_reloads: Mutex::new(Vec::new()),
             order: std::array::from_fn(|_| Mutex::new(())),
+            recalled: std::array::from_fn(|_| AtomicBool::new(false)),
             id_guard: Mutex::new(()),
             affinity: Mutex::new(Affinity::default()),
             tokens: Mutex::new(ToneTokens::default()),
@@ -551,28 +587,59 @@ impl Chains {
         self.settle_affinity(settle_after);
     }
 
-    /// Wait until every instance of `path` that left its chain has ended. A removal answers when the
-    /// engine let go of the unit, while its owner still saves the tone and tears the plugin down. A load
-    /// begun before that reads the slot's tone from before the last edit, and never owns the file's editor
-    /// ([`Affinity`]). A plugin stuck in its teardown costs the add [`DEPART_WAIT`], never the add itself.
+    /// Wait, at most `within`, until every unit that left its chain and that `named` picks has ended;
+    /// whether they did. A removal answers when the engine let go of the unit, while its owner still saves
+    /// the tone and tears the plugin down. A load begun before that reads the slot's tone from before the
+    /// last edit, and never owns the file's editor ([`Affinity`]); an add under the same id is refused.
     /// Takes no lock across the wait; call it before the slot's order lock.
-    fn wait_departing(&self, host: &EngineHost, path: &str) {
-        let deadline = Instant::now() + DEPART_WAIT;
+    fn wait_departing(&self, host: &EngineHost, within: Duration, named: impl Fn(&Entry) -> bool) -> bool {
+        let deadline = Instant::now() + within;
         loop {
             self.sweep(Some(host));
-            let leaving = {
-                let gone = self.gone.lock().unwrap_or_else(|e| e.into_inner());
-                gone.entries.iter().any(|e| matches!(&e.owner, Owner::Plugin(p) if p.plugin.path == path))
-            };
-            if !leaving {
-                return;
+            if !self.gone.lock().unwrap_or_else(|e| e.into_inner()).entries.iter().any(|e| named(e)) {
+                return true;
             }
             if Instant::now() >= deadline {
-                log::warn!("[chain_cmds] {path} is still closing after {} s; loading it again beside it", DEPART_WAIT.as_secs());
-                return;
+                return false;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Wait until the owners of the installs a recall took out ([`Self::take_out`]'s tokens) have ended,
+    /// their tones saved. A plugin stuck in its teardown costs [`RECALL_DEPART_WAIT`]; the recall goes on.
+    pub(crate) fn wait_departed(&self, host: &EngineHost, taken: &[InstallToken]) {
+        if !self.wait_departing(host, RECALL_DEPART_WAIT, |e| taken.contains(&e.token)) {
+            log::warn!("[chain_cmds] a unit a recall took out is still closing after {} s; the recall goes on", RECALL_DEPART_WAIT.as_secs());
+        }
+    }
+
+    /// Give `slot` to one recall until the answer drops: refused while another has it. Waits for an add or
+    /// a removal under way there (its order lock).
+    pub(crate) fn begin_recall(&self, slot: usize) -> Result<RecalledSlot<'_>, String> {
+        let _order = self.order[slot].lock().unwrap_or_else(|e| e.into_inner());
+        self.not_recalled(slot)?;
+        self.recalled[slot].store(true, Release);
+        Ok(RecalledSlot(&self.recalled[slot]))
+    }
+
+    /// Refuse the player's edit of a slot a recall has. Under `order[slot]`.
+    fn not_recalled(&self, slot: usize) -> Result<(), String> {
+        if self.recalled[slot].load(Acquire) {
+            return Err("a sound is loading in this slot; try again in a moment".to_string());
+        }
+        Ok(())
+    }
+
+    /// Whether this host can seat a unit of `spec` at all, asked before a recall changes anything. The JACK
+    /// profile adds its own rules (`mode::Guarded::admits`).
+    pub(crate) fn admits(&self, spec: &UnitSpec) -> Result<(), String> {
+        spec.plugin.as_ref().map_or(Ok(()), |plugin| check_plugin_format(plugin).map(drop))
+    }
+
+    /// Whether a tone of `plugin` is parked under `token`.
+    pub(crate) fn tone_parked(&self, token: u32, plugin: &PluginRef) -> bool {
+        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).holds(token, plugin)
     }
 
     /// End the affinity instances of owners that were joined: released where the owner's latch set, leaked
@@ -826,7 +893,7 @@ impl Chains {
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<AddOk, AddFail> {
-        self.add_at(host, slots, tones, slot, unit, spec, At::Index(at), None, tone_token, sink, open)
+        self.add_at(host, slots, tones, slot, unit, spec, At::Index(at), None, tone_token.map_or(LoadTone::Stored, LoadTone::Parked), sink, open)
     }
 
     /// The rig's restore add (D9, `RestoreHost::add`): [`Self::add_unit`] at `place` instead of a plate
@@ -853,7 +920,26 @@ impl Chains {
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<AddOk, AddFail> {
-        self.add_at(host, slots, tones, slot, unit, spec, At::Place(place), engine, None, sink, open)
+        self.add_at(host, slots, tones, slot, unit, spec, At::Place(place), engine, LoadTone::Stored, sink, open)
+    }
+
+    /// A recall's add (`rig/recall.rs`): [`Self::add_unit`] at the slot's end, as a host add. So an old unit
+    /// the slot still holds answers `Matched`, and an effect that comes back an instrument never takes the
+    /// head from the unit before it, whose tone would then retire into the slot's file.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_recalled<E: Into<LoadFail>>(
+        &self,
+        host: &EngineHost,
+        slots: &Mutex<[EngineSlot; SLOT_COUNT]>,
+        tones: Option<&ToneStore>,
+        slot: usize,
+        unit: UnitId,
+        spec: UnitSpec,
+        load_tone: LoadTone,
+        sink: EventSink,
+        open: Open<'_, E>,
+    ) -> Result<AddOk, AddFail> {
+        self.add_at(host, slots, tones, slot, unit, spec, At::Place(&lf_rig::Place::End), None, load_tone, sink, open)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -867,7 +953,7 @@ impl Chains {
         spec: UnitSpec,
         at: At<'_>,
         engine: Option<u64>,
-        tone_token: Option<u32>,
+        load_tone: LoadTone,
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<AddOk, AddFail> {
@@ -879,7 +965,7 @@ impl Chains {
                 self.add_builtin(host, slots, slot, unit, kind, params, at, engine, bypassed)
             }
             Spec::Plugin(plugin) => {
-                self.add_plugin(host, slots, tones, slot, unit, plugin, at, engine, bypassed, tone_token, sink, open)
+                self.add_plugin(host, slots, tones, slot, unit, plugin, at, engine, bypassed, load_tone, sink, open)
             }
         }
     }
@@ -973,7 +1059,7 @@ impl Chains {
         at: At<'_>,
         engine: Option<u64>,
         bypassed: bool,
-        tone_token: Option<u32>,
+        load_tone: LoadTone,
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<AddOk, AddFail> {
@@ -982,7 +1068,10 @@ impl Chains {
             return Err(refused(format!("no slot {slot}")));
         }
 
-        self.wait_departing(host, &plugin.path);
+        // A plugin stuck in its teardown costs the add this wait, never the add itself.
+        if !self.wait_departing(host, DEPART_WAIT, |e| matches!(&e.owner, Owner::Plugin(p) if p.plugin.path == plugin.path)) {
+            log::warn!("[chain_cmds] {} is still closing after {} s; loading it again beside it", plugin.path, DEPART_WAIT.as_secs());
+        }
         let order = self.order[slot].lock().unwrap_or_else(|e| e.into_inner());
         if self.closing.load(Acquire) {
             return Err(refused("the host is closing".to_string()));
@@ -1006,24 +1095,26 @@ impl Chains {
         // A requested sound is part of the add. Refuse before opening an instance with
         // different settings if the token expired or the store could not accept it.
         let mut redeemed = None;
-        let tone = match (tones, tone_token) {
-            (None, None) => None,
-            (store, requested) => {
+        let tone = match (tones, load_tone) {
+            (None, LoadTone::Stored) => None,
+            (store, load_tone) => {
                 let prepare = || -> Result<ToneBinding, String> {
                     let store = store.ok_or_else(|| "no app-local data folder to keep tones in".to_string())?;
                     let key = ToneKey::Unit { unit, slot, identity: plugin.clone() };
-                    let imported = if let Some(tok) = requested {
+                    let imported = if let LoadTone::Parked(tok) = load_tone {
                         let parked = self.tokens.lock().unwrap_or_else(|e| e.into_inner()).take(tok, &plugin)
                             .ok_or_else(|| format!("tone token {tok} is not parked for {}", plugin.path))?;
                         Some(store.redeem(&key, parked)?)
                     } else {
                         None
                     };
-                    Ok(ToneBinding { store: store.clone(), key, imported })
+                    Ok(ToneBinding { store: store.clone(), key, imported, required: load_tone == LoadTone::Required })
                 };
                 match prepare() {
                     Ok(binding) => {
-                        redeemed = requested.zip(binding.imported.as_ref().map(|imp| imp.tone.clone()));
+                        if let (LoadTone::Parked(tok), Some(imported)) = (load_tone, &binding.imported) {
+                            redeemed = Some((tok, imported.tone.clone()));
+                        }
                         Some(binding)
                     }
                     Err(why) => {
@@ -1123,8 +1214,9 @@ impl Chains {
 
     /// Reserve `unit` under `order[slot]` (held by the caller) and mint its install token
     /// (`EngineHost::unit`, or `EngineHost::host_unit` for a host add's place, which may match a plate
-    /// instead): refused at once for a legacy plugin slot in this run, or as the host says (no slot,
-    /// closing, the id reserved or still leaving, a full chain), each before any unit code ran.
+    /// instead): refused at once for a legacy plugin slot in this run, for the player while a recall has the
+    /// slot, or as the host says (no slot, closing, the id reserved or still leaving, a full chain), each
+    /// before any unit code ran.
     #[allow(clippy::too_many_arguments)]
     fn mint(
         &self,
@@ -1136,6 +1228,9 @@ impl Chains {
         at: At<'_>,
         bypassed: bool,
     ) -> Result<HostMint, AddFail> {
+        if matches!(at, At::Index(_)) {
+            self.not_recalled(slot).map_err(refused)?;
+        }
         let _id_guard = self.id_guard.lock().unwrap_or_else(|e| e.into_inner());
         let slots_guard = slots.lock().map_err(|_| refused("engine slots poisoned".to_string()))?;
         for (s, entry) in slots_guard.iter().enumerate() {
@@ -1360,9 +1455,7 @@ impl Chains {
         }
     }
 
-    /// Remove `unit` from its chain. Resolves the slot and unit under the slot's order mutex (and
-    /// `id_guard`, so a freed id reused in the other slot cannot be mutated under the wrong lock),
-    /// then releases `order` before waiting across a take.
+    /// Remove `unit` from its chain, as the player asked.
     pub(crate) fn remove(
         &self,
         host: &EngineHost,
@@ -1370,6 +1463,14 @@ impl Chains {
         unit: UnitId,
     ) -> Result<(), String> {
         current_document(doc.0, doc.1)?;
+        self.take_out(host, unit, TakenBy::Player).map(drop)
+    }
+
+    /// Take `unit` out of its chain and answer its owner's install token, if it had an owner
+    /// ([`Self::wait_departed`]). Resolves the slot and unit under the slot's order mutex (and
+    /// `id_guard`, so a freed id reused in the other slot cannot be mutated under the wrong lock),
+    /// then releases `order` before waiting across a take, however long that take is.
+    pub(crate) fn take_out(&self, host: &EngineHost, unit: UnitId, by: TakenBy) -> Result<Option<InstallToken>, String> {
         self.sweep(Some(host));
         let (order, token, removal) = loop {
             let slot = find_unit_slot(host, unit)?;
@@ -1397,7 +1498,13 @@ impl Chains {
                 let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
                 reg.get(&unit).map(|e| e.token)
             };
-            let removal = host.remove_unit(unit)?;
+            let removal = match by {
+                TakenBy::Player => {
+                    self.not_recalled(slot)?;
+                    host.remove_unit(unit)?
+                }
+                TakenBy::Recall => host.remove_unit_keeping_tone(unit)?,
+            };
             break (order, token, removal);
         };
         let op = match removal {
@@ -1406,7 +1513,7 @@ impl Chains {
                 if token.is_some() {
                     self.retire_to_gone(unit, token);
                 }
-                return Ok(());
+                return Ok(token);
             }
             Removal::Sent(op) => op,
         };
@@ -1414,7 +1521,7 @@ impl Chains {
         match state {
             OpState::Applied => {
                 self.retire_to_gone(unit, token);
-                Ok(())
+                Ok(token)
             }
             OpState::Refused(why) => Err(format!("removing unit {unit} was refused: {}", refusal_reason(why))),
             OpState::Held => Err(format!("removing unit {unit} was interrupted by shutdown")),
@@ -1455,6 +1562,7 @@ impl Chains {
             if !still_in_slot {
                 continue;
             }
+            self.not_recalled(slot)?;
             let op = host.move_unit(unit, to)?;
             break (order, op);
         };
@@ -1471,7 +1579,7 @@ impl Chains {
     /// (so no add can slip past the snapshot), sweep finished entries, send a removal for every
     /// registered or in-flight non-legacy chain unit, and wait for all of them under one 2 s deadline
     /// (held ops return at once with the host closing). Each removal is the shutdown's
-    /// (`EngineHost::remove_unit_at_shutdown`): a plugin unit it ends keeps `unit-<id>.tone` for the next
+    /// (`EngineHost::remove_unit_keeping_tone`): a plugin unit it ends keeps `unit-<id>.tone` for the next
     /// launch's restore under its id, and the slot's file stays as it was; one already leaving (the
     /// player's removal, a source replacement) or whose removal is refused keeps its own end.
     pub(super) fn unload_all(&self, host: &EngineHost) {
@@ -1496,7 +1604,7 @@ impl Chains {
         }
         let mut ops = Vec::new();
         for id in ids {
-            match host.remove_unit_at_shutdown(id) {
+            match host.remove_unit_keeping_tone(id) {
                 Ok(Removal::Plate) => {}
                 Ok(Removal::Sent(op)) => ops.push((id, op)),
                 Err(why) => log::warn!("[chain_cmds] shutdown remove unit {id}: {why}"),
@@ -1586,6 +1694,7 @@ impl Chains {
             if self.closing.load(Acquire) {
                 return Err("the host is closing".to_string());
             }
+            self.not_recalled(slot)?;
             let _id_guard = self.id_guard.lock().unwrap_or_else(|e| e.into_inner());
             let old = {
                 let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1657,7 +1766,7 @@ impl Chains {
                 return Ok(Reloaded::Failed);
             }
         };
-        let binding = ToneBinding { store: store.clone(), key, imported: Some(imported) };
+        let binding = ToneBinding { store: store.clone(), key, imported: Some(imported), required: false };
 
         let inst = self.affinity.lock().unwrap_or_else(|e| e.into_inner()).claim(&plugin.path);
         match open(format, &plugin, unit_host, sink, Some(binding)).map_err(Into::into) {
@@ -1978,6 +2087,12 @@ impl Chains {
         unit: UnitId,
     ) -> Result<Vec<u8>, String> {
         current_document(doc.0, doc.1)?;
+        self.save_tone(host, unit).map(|saved| saved.bytes)
+    }
+
+    /// Save `unit`'s tone now, through its owner, and answer what the save did. A failed write is an error
+    /// (`ToneKeeper::save`).
+    pub(crate) fn save_tone(&self, host: &EngineHost, unit: UnitId) -> Result<Saved, String> {
         reject_if_legacy(host, unit)?;
         self.sweep(Some(host));
         let entry = {
@@ -1987,7 +2102,7 @@ impl Chains {
         .ok_or_else(|| format!("unit {unit} not found"))?;
         match &entry.owner {
             Owner::Builtin(_) => Err(format!("unit {unit} is not a plugin unit")),
-            Owner::Plugin(p) => p.owner.take_tone(),
+            Owner::Plugin(p) => p.owner.save_tone(),
         }
     }
 
@@ -2246,7 +2361,7 @@ fn add_fail(class: FailClass, why: String, token: InstallToken, exited: bool) ->
 }
 
 /// The reason `chain_add`'s wire carries for a failed add.
-fn fail_why(fail: AddFail) -> String {
+pub(super) fn fail_why(fail: AddFail) -> String {
     match fail {
         AddFail::Host { why, .. }
         | AddFail::SourceTaken { why, .. }
@@ -2279,7 +2394,7 @@ pub(super) fn chain_units_exist(host: &EngineHost) -> bool {
 
 /// A request from a replaced WebView document is refused: its `frontendEpoch` is no longer the one
 /// `host_init` last answered. Checked at entry only; a call already running finishes.
-fn current_document(state: &PluginHostState, frontend_epoch: u32) -> Result<(), String> {
+pub(super) fn current_document(state: &PluginHostState, frontend_epoch: u32) -> Result<(), String> {
     let current = state.frontend_epoch.load(Relaxed);
     if frontend_epoch == current {
         Ok(())
@@ -2835,6 +2950,9 @@ pub async fn chain_add(
         // removed SYNTH had): native MIDI's router forgets the picks it kept, whatever the outcome, so the
         // next pick is sent (an extra one only re-sends what the SYNTH already plays).
         forget_picks(app, Some(slot), unit);
+        if added.is_ok() {
+            app.rig.let_go(usize::from(slot));
+        }
         added
     })
     .await
@@ -2855,8 +2973,12 @@ pub(crate) fn forget_picks(app: &EngineApp, slot: Option<u8>, unit: UnitId) {
 pub async fn chain_remove(unit: UnitId, frontend_epoch: u32, app: tauri::AppHandle) -> Result<(), String> {
     blocking(app, "chain_remove", move |app, state| {
         let host = app.host()?;
+        let slot = find_unit_slot(&host, unit);
         let removed = app.chains.remove(&host, (state, frontend_epoch), unit);
         forget_picks(app, None, unit);
+        if let (Ok(()), Ok(slot)) = (&removed, slot) {
+            app.rig.let_go(slot);
+        }
         removed
     })
     .await

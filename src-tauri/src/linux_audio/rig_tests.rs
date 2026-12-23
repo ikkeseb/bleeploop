@@ -16,8 +16,9 @@
 //! restore, and a rebuild after it), U6 (a fault during and after the restore), U7 (what the JACK chain
 //! seats and holds), U8 (a plugin missing from the scan), U9 (a plugin that fails its load), U10 (a
 //! restore a crash interrupted, and its notice told to the pages), U11 (one owner per data folder), U12 (the legacy upgrade's native half),
-//! U13 (a SYNTH and an instrument plugin restored at their slots' heads, playing). U5 also holds an add
-//! sent before a rebuild until the new engine took the seed.
+//! U13 (a SYNTH and an instrument plugin restored at their slots' heads, playing), U14 (a named sound
+//! recalled over a playing chain: a unit that fails, a crash and a quit in the middle, and a restart after
+//! it). U5 also holds an add sent before a rebuild until the new engine took the seed.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
@@ -34,6 +35,7 @@ use super::chain_cmds::{Added, Chains};
 use super::feed::FeedThread;
 use super::plugins::EngineSlot;
 use super::rig::host::{AppHost, Loader};
+use super::rig::recall::{Recall, RecallUnit};
 use super::rig::{files, RestoreHost, Rig, RigModel, SeedTaken};
 use super::rig_host::{JackRestore, Scan};
 use super::unit_host::UnitHost;
@@ -2337,3 +2339,259 @@ fn u13_a_restored_synth_and_instrument_head_seat_and_play() {
     }
 }
 
+// ── U14: a named sound recalled over a playing chain (`rig/recall.rs`) ───────────────────────────────
+
+/// The old amp's settings as last played, the ones its slot's default holds, and the saved sound's.
+const OLD_TONE: &[u8] = b"the old amp as last played";
+const DEFAULT_TONE: &[u8] = b"the slot's default";
+const SAVED_TONE: &[u8] = b"the saved sound's amp";
+
+impl Folder {
+    /// What a process that dies now leaves on disk: a copy of this folder's record, marker and tones.
+    fn as_left(&self, tag: &str) -> Folder {
+        let left = Folder::new(tag);
+        for name in [files().record, files().marker].into_iter().filter(|name| self.0.join(name).exists()) {
+            std::fs::copy(self.0.join(name), left.0.join(name)).expect("copy the record's files");
+        }
+        for tone in std::fs::read_dir(self.0.join("tones")).expect("the tones") {
+            let tone = tone.expect("a tone file");
+            std::fs::copy(tone.path(), left.0.join("tones").join(tone.file_name())).expect("copy a tone");
+        }
+        left
+    }
+}
+
+impl Launch {
+    /// `chain_recall` on slot A, on a thread of its own as its command runs it.
+    fn recall(&self, units: Vec<RecallUnit>) -> std::thread::JoinHandle<Result<(), String>> {
+        let (rig, host, chains, slots) = (self.rig.clone(), self.host.clone(), self.chains.clone(), self.slots.clone());
+        let (tones, loader) = (self.tones.clone(), SharedLoader(self.loader.clone()));
+        std::thread::spawn(move || {
+            let doc = PluginHostState::default();
+            let epoch = doc.begin_frontend_session();
+            Recall { rig: &rig, host: &host, chains: &chains, slots: &slots, tones: Some(&tones), loader: &loader }.run((&doc, epoch), 0, &units)
+        })
+    }
+
+    /// `plugin` as a saved sound's unit, [`SAVED_TONE`] parked for it as the page parks it.
+    fn saved_plugin(&self, id: UnitId, plugin: &PluginRef) -> RecallUnit {
+        let bytes = encode_tone(&Tone { identity: plugin.clone(), name: "a saved sound".into(), state: SAVED_TONE.to_vec() });
+        let parked = self.chains.park_named((&self.doc, self.epoch), Some(&self.tones), 0, &bytes, plugin).expect("the tone is parked");
+        let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(plugin.clone()), params: None, bypass: false };
+        RecallUnit { id, spec, source: false, tone_token: parked.token }
+    }
+
+    /// The settings the next unit of `plugin` in slot A starts from.
+    fn slot_default(&self, plugin: &PluginRef) -> Option<Vec<u8>> {
+        self.tones.load(0, plugin).expect("a readable tone").map(|tone| tone.state)
+    }
+}
+
+/// The saved sound's second unit: a REVERB at 0.7.
+fn saved_reverb(id: UnitId) -> RecallUnit {
+    let spec = UnitSpec { kind: UnitKind::Reverb, plugin: None, params: Some(WireParams(vec![(REVERB_LEVEL, 0.7)])), bypass: false };
+    RecallUnit { id, spec, source: false, tone_token: None }
+}
+
+/// The unit and the settings of each load of `plugin`, in order.
+fn loads_of(loader: &FakeLoader, plugin: &PluginRef) -> Vec<(Option<UnitId>, Option<Vec<u8>>)> {
+    loader.of(plugin).iter().map(|l| (l.unit, l.restored())).collect()
+}
+
+/// U14's start: slot A plays `amp` 1, whose settings moved from the slot's default to [`OLD_TONE`], and ECHO
+/// 2, its level moved to 0.35 inside the writer's quiet.
+fn u14_launch(folder: &Folder, amp: &PluginRef, loader: Arc<FakeLoader>) -> Launch {
+    folder.write(&empty_record());
+    let default = Tone { identity: amp.clone(), name: "a default".into(), state: DEFAULT_TONE.to_vec() };
+    std::fs::write(folder.0.join("tones").join(amp.file_name(0)), encode_tone(&default)).expect("write the slot's default");
+    let mut launch = Launch::running(folder, scan_of(vec![found(amp, Some(true))]), loader);
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+    assert_eq!(launch.add_plugin(0, 1, amp, 0), Ok(Added::Seated));
+    assert_eq!(launch.add_echo(0, 2, 1, 0.5), Ok(Added::Seated));
+    launch.run_until("the old chain plays and is stored", |l| l.applied(0) == [1, 2] && folder.ids(0) == [1, 2]);
+    launch.send(Command::SetUnitParam(2, ECHO_LEVEL, 0.35));
+    launch.run_until("the engine applied the level", |l| l.model_param(2, ECHO_LEVEL) == Some(0.35));
+    launch
+}
+
+/// The next launch on `folder` restores the whole old chain, with its last settings.
+fn u14_the_old_chain_returns(folder: &Folder, amp: &PluginRef) {
+    let loader = FakeLoader::new(|_| FakePluginConfig::default());
+    let mut launch = Launch::running(folder, scan_of(vec![found(amp, Some(true))]), loader.clone());
+    assert_eq!(launch.rig.open(&launch.host).notice, None, "nothing is forgotten");
+    launch.run_until("the old chain is restored", |l| l.applied(0) == [1, 2]);
+    assert_eq!(loads_of(&loader, amp), [(Some(1), Some(OLD_TONE.to_vec()))], "the amp with its own settings");
+    assert_eq!(launch.model_param(2, ECHO_LEVEL), Some(0.35), "the ECHO at its last level");
+    launch.quit();
+}
+
+/// A fake plugin that answers [`OLD_TONE`] when it is asked for its settings.
+fn u14_plugin() -> FakePluginConfig {
+    FakePluginConfig { state_bytes: OLD_TONE.to_vec(), ..Default::default() }
+}
+
+/// U14: the sound's second unit fails after its first one played. The old chain is back under its own ids,
+/// the amp with its last settings and the ECHO at its last level; no plugin's slot default moved (the
+/// recalled amp's would have, had it been removed as the player removes one), and the sound left no file.
+#[test]
+fn u14_a_sound_that_fails_half_way_leaves_the_old_chain_and_every_default() {
+    let folder = Folder::new("u14-fails");
+    let (amp, other, broken) = (plugin("amp"), plugin("other"), plugin("broken"));
+    let bad = broken.clone();
+    let loader = FakeLoader::new(move |p| FakePluginConfig { fail_load: (*p == bad).then(|| "it would not start".to_string()), ..u14_plugin() });
+    let mut launch = u14_launch(&folder, &amp, loader.clone());
+    let recall = launch.recall(vec![launch.saved_plugin(10, &other), launch.saved_plugin(11, &broken)]);
+    launch.run_until("the recall answers", |_| recall.is_finished());
+    let why = recall.join().expect("the recall ends").expect_err("the sound does not load");
+    assert!(why.contains("it would not start") && !why.contains("could not be put back"), "{why}");
+    assert_eq!(loads_of(&loader, &other), [(Some(10), Some(SAVED_TONE.to_vec()))], "the first unit loaded");
+    assert_eq!((launch.plates(0), launch.applied(0)), (vec![1, 2], vec![1, 2]), "the old units, and nothing else");
+    assert_eq!(loads_of(&loader, &amp).last(), Some(&(Some(1), Some(OLD_TONE.to_vec()))), "the amp came back with its last settings");
+    assert_eq!(launch.model_param(2, ECHO_LEVEL), Some(0.35));
+    let defaults = [&amp, &other, &broken].map(|p| launch.slot_default(p));
+    assert_eq!(defaults, [Some(DEFAULT_TONE.to_vec()), None, None], "every default as before");
+    assert!(!folder.tone_files(10) && !folder.tone_files(11));
+    launch.quit();
+    assert_eq!(folder.ids(0), [1, 2]);
+}
+
+/// U14: the app dies while the sound's amp loads, the old units already out. The next launch restores the
+/// old chain. Without the hold, the record of that moment is an empty slot.
+#[test]
+fn u14_a_crash_while_the_new_amp_loads_restores_the_old_chain() {
+    let folder = Folder::new("u14-crash");
+    let (amp, other) = (plugin("amp"), plugin("other"));
+    let gate = Gate::new();
+    let (hook, held) = (gate.hook(), other.clone());
+    let loader = FakeLoader::new(move |p| FakePluginConfig { on_load: (*p == held).then(|| hook.clone()), ..u14_plugin() });
+    let mut launch = u14_launch(&folder, &amp, loader);
+    let recall = launch.recall(vec![launch.saved_plugin(10, &other), saved_reverb(11)]);
+    launch.run_until("the new amp loads", |l| gate.entered() && l.applied(0).is_empty());
+    launch.tick_rig(); // a tick between the two chains writes the old one
+    let left = folder.as_left("u14-left");
+    gate.open();
+    launch.run_until("the recall ends", |_| recall.is_finished());
+    launch.quit();
+    u14_the_old_chain_returns(&left, &amp);
+}
+
+/// U14: the app quits in the same place, the load ending while the rig closes: the close writes the old
+/// chain, its files are kept, and the next launch restores it.
+#[test]
+fn u14_a_quit_while_the_new_amp_loads_restores_the_old_chain() {
+    let folder = Folder::new("u14-quit");
+    let (amp, other) = (plugin("amp"), plugin("other"));
+    let gate = Gate::new();
+    let (hook, held) = (gate.hook(), other.clone());
+    let loader = FakeLoader::new(move |p| FakePluginConfig { on_load: (*p == held).then(|| hook.clone()), ..u14_plugin() });
+    let mut launch = u14_launch(&folder, &amp, loader);
+    let recall = launch.recall(vec![launch.saved_plugin(10, &other), saved_reverb(11)]);
+    launch.run_until("the new amp loads", |_| gate.entered());
+    let release = gate.clone();
+    *lock(&launch.host.core.feed_hook) = Some(Arc::new(move |at| {
+        if at == FeedAt::Read {
+            release.open();
+        }
+    }));
+    launch.quit();
+    let _ = recall.join().expect("the recall ends with the app");
+    u14_the_old_chain_returns(&folder, &amp);
+}
+
+/// U14: the sound fails, and on its way back the old amp refuses the settings it was saved with. It does not
+/// come back at the plugin's defaults as if nothing had happened: the player is told to restart, and the next
+/// launch restores the old chain. An amp that already played without its stored settings comes back so.
+#[test]
+fn u14_an_old_amp_that_refuses_its_settings_on_the_way_back_waits_for_a_restart() {
+    for toneless in [false, true] {
+        let folder = Folder::new("u14-refuses");
+        let (amp, broken) = (plugin("amp"), plugin("broken"));
+        let refuses = Arc::new(AtomicBool::new(toneless));
+        let (bad, refuse) = (broken.clone(), refuses.clone());
+        let loader = FakeLoader::new(move |p| FakePluginConfig {
+            fail_load: (*p == bad).then(|| "it would not start".to_string()),
+            refuse_tone: Some(refuse.clone()),
+            ..u14_plugin()
+        });
+        let mut launch = u14_launch(&folder, &amp, loader);
+        refuses.store(true, SeqCst);
+        let recall = launch.recall(vec![launch.saved_plugin(10, &broken)]);
+        launch.run_until("the recall answers", |_| recall.is_finished());
+        let why = recall.join().expect("the recall ends").expect_err("the sound does not load");
+        assert_eq!(why.contains("Restart BleepLoop to get it back."), !toneless, "{why}");
+        if toneless {
+            assert_eq!(launch.applied(0), [1, 2], "as it played before");
+            launch.quit();
+        } else {
+            launch.quit();
+            u14_the_old_chain_returns(&folder, &amp);
+        }
+    }
+}
+
+/// U14: a plugin missing at launch leaves its units in the record with no plate, on both sides of the ECHO
+/// and in slot B, with a send that waits for the head. A sound that fails leaves them at their places. One
+/// that plays ends slot A's: when the plugin is back, only slot B's unit returns.
+#[test]
+fn u14_a_missing_plugin_that_comes_back_does_not_play_ahead_of_the_recalled_sound() {
+    let folder = Folder::new("u14-missing");
+    let (gone, other, broken) = (plugin("gone"), plugin("other"), plugin("broken"));
+    let mut stored = record(vec![plugin_unit(1, &gone), echo_unit(2, 0.35), plugin_unit(3, &gone)], vec![plugin_unit(5, &gone)]);
+    stored.slots[0].pending = vec![reverb_unit(4, 0.5)];
+    folder.write(&stored);
+    for (id, tone) in [(1, OLD_TONE), (3, &b"behind the ECHO"[..]), (5, &b"in slot B"[..])] {
+        folder.keep_tone(id, &gone, tone);
+    }
+    let bad = broken.clone();
+    let loader = FakeLoader::new(move |p| FakePluginConfig { fail_load: (*p == bad).then(|| "it would not start".to_string()), ..u14_plugin() });
+    let mut launch = Launch::running(&folder, scan_of(Vec::new()), loader);
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+    launch.run_until("the ECHO is restored", |l| l.applied(0) == [2] && !folder.marker_file());
+    let slot_a = |folder: &Folder| (folder.ids(0), folder.read().slots[0].pending.iter().map(|u| u.id).collect::<Vec<_>>());
+
+    let recall = launch.recall(vec![launch.saved_plugin(20, &broken)]);
+    launch.run_until("the failed recall answers", |_| recall.is_finished());
+    recall.join().expect("the recall ends").expect_err("the sound does not load");
+    assert_eq!(slot_a(&folder), (vec![1, 2, 3], vec![4]), "every unit at its place");
+
+    let recall = launch.recall(vec![launch.saved_plugin(10, &other), saved_reverb(11)]);
+    launch.run_until("the recall answers", |_| recall.is_finished());
+    assert_eq!(recall.join().expect("the recall ends"), Ok(()));
+    assert_eq!(slot_a(&folder), (vec![10, 11], vec![]), "in the same write as the new chain");
+    assert_eq!(launch.slot_default(&gone), Some(OLD_TONE.to_vec()), "their settings end as a removed unit's");
+    assert!(!folder.tone_files(1) && !folder.tone_files(3) && folder.tone_files(5));
+    launch.quit();
+
+    let loader = FakeLoader::new(|_| FakePluginConfig::default());
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&gone, Some(true)), found(&other, Some(true))]), loader.clone());
+    launch.rig.open(&launch.host);
+    launch.run_until("both slots are restored", |l| l.applied(0) == [10, 11] && l.applied(1) == [5]);
+    assert_eq!(loads_of(&loader, &gone), [(Some(5), Some(b"in slot B".to_vec()))]);
+    launch.quit();
+}
+
+/// U14: a sound recalled over a chain of the same amp plugin. The new chain is on disk as the recall answers,
+/// its amp owns the plugin's editor, and the old amp's last settings are the slot's default; a restart
+/// brings the new chain back with its own settings.
+#[test]
+fn u14_a_recalled_sound_comes_back_after_a_restart_and_the_old_settings_are_the_default() {
+    let folder = Folder::new("u14-restart");
+    let amp = plugin("amp");
+    let mut launch = u14_launch(&folder, &amp, FakeLoader::new(|_| u14_plugin()));
+    let recall = launch.recall(vec![launch.saved_plugin(10, &amp), saved_reverb(11)]);
+    launch.run_until("the recall answers", |_| recall.is_finished());
+    assert_eq!(recall.join().expect("the recall ends"), Ok(()));
+    assert_eq!((launch.plates(0), folder.ids(0)), (vec![10, 11], vec![10, 11]), "the new chain plays and is stored");
+    assert_eq!(launch.slot_default(&amp), Some(OLD_TONE.to_vec()));
+    assert!(!folder.tone_files(1), "the old amp's file is the default now");
+    assert_eq!(launch.chains.open_editor(&launch.host, (&launch.doc, launch.epoch), 10), Ok(()), "the new amp owns the editor");
+    launch.quit();
+
+    let loader = FakeLoader::new(|_| FakePluginConfig::default());
+    let mut launch = Launch::running(&folder, scan_of(vec![found(&amp, Some(true))]), loader.clone());
+    assert_eq!(launch.rig.open(&launch.host).notice, None);
+    launch.run_until("the new chain is restored", |l| l.applied(0) == [10, 11]);
+    assert_eq!(loads_of(&loader, &amp), [(Some(10), Some(SAVED_TONE.to_vec()))], "with the sound's settings");
+    assert_eq!(launch.model_param(11, REVERB_LEVEL), Some(0.7));
+    launch.quit();
+}

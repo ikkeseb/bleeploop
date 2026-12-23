@@ -380,7 +380,7 @@ impl Slots {
         self.reserve(state, slot, epoch)?;
         let identity = ToneIdentity { format: format.as_str().to_string(), path: path.clone(), id: id.clone() };
         let imported = self.reload_tones.lock().ok().and_then(|mut t| t.take(usize::from(slot), tone_token, &identity));
-        let tone = self.tones.clone().map(|store| ToneBinding { store, key: ToneKey::Slot { slot: usize::from(slot), identity }, imported });
+        let tone = self.tones.clone().map(|store| ToneBinding { store, key: ToneKey::Slot { slot: usize::from(slot), identity }, imported, required: false });
         let events = window.clone();
         let sink: EventSink = Arc::new(move |event| {
             let _ = match event {
@@ -827,6 +827,7 @@ mod tests {
             store: ToneStore::new(tones.clone()),
             key: ToneKey::Slot { slot: 0, identity: ToneIdentity { format: format.as_str().into(), path: path.clone(), id: id.into() } },
             imported: None,
+            required: false,
         };
         let mut rig = Rig::new(RATE);
         let dry = rig.render(200);
@@ -1044,7 +1045,7 @@ mod tests {
         let store = ToneStore::new(tones.clone());
         let leak = Tone { identity: identity.clone(), name: "LF Test Gain".into(), state: b"LEAKREGS".to_vec() };
         store.save_encoded(0, &encode(&leak)).expect("the tone file");
-        timer_and_fd_round_trip(&path, Some(ToneBinding { store, key: ToneKey::Slot { slot: 0, identity }, imported: None }));
+        timer_and_fd_round_trip(&path, Some(ToneBinding { store, key: ToneKey::Slot { slot: 0, identity }, imported: None, required: false }));
         let _ = std::fs::remove_dir_all(&tones);
     }
 

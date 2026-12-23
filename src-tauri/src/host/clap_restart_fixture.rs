@@ -1325,7 +1325,7 @@ mod engine {
         // The unload is asked for before the owner gets on: its loop ends without another turn.
         handle.stop_serving();
         release.send(()).unwrap();
-        let export = tone::decode(&export.recv_timeout(PATIENCE).unwrap().unwrap()).unwrap();
+        let export = tone::decode(&export.recv_timeout(PATIENCE).unwrap().unwrap().bytes).unwrap();
         assert_eq!(export.state, b"state v", "the export took the state before the change");
         handle.unload().unwrap();
         assert_eq!(obs.marked_dirty.load(Relaxed), 1, "the teardown delivered the callback");
@@ -1351,7 +1351,7 @@ mod engine {
         *b.saved.lock().unwrap() = b"slot b".to_vec();
         slot_a.set_param(101, 0.75).unwrap();
         slot_b.set_param(101, 0.25).unwrap();
-        let exit = slot_b.start_tone_save().unwrap().recv_timeout(PATIENCE).unwrap().unwrap();
+        let exit = slot_b.start_tone_save().unwrap().recv_timeout(PATIENCE).unwrap().unwrap().bytes;
         assert_eq!(tone::decode(&exit).unwrap().state, b"slot b", "an export or the exit still gets what B plays");
         slot_a.unload().unwrap();
         assert_eq!(stored(&dir).as_deref(), Some(&b"imported"[..]), "the store keeps the import");
@@ -1400,7 +1400,7 @@ mod engine {
         assert!(wait_for(|| second.processes.load(Relaxed) > 4), "and the load went on");
         // The app's exit: a save asked of every slot, then the unload. Neither writes the defaults over
         // the tone the plugin refused (a reinstalled version of it may take it again).
-        let exit = handle.start_tone_save().unwrap().recv_timeout(PATIENCE).unwrap().unwrap();
+        let exit = handle.start_tone_save().unwrap().recv_timeout(PATIENCE).unwrap().unwrap().bytes;
         assert_eq!(tone::decode(&exit).unwrap().state, b"", "the save still hands back what plays: the defaults");
         assert_eq!(stored(&dir).as_deref(), Some(&b"state v"[..]), "the exit's save leaves the stored tone alone");
         handle.unload().unwrap();

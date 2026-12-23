@@ -552,22 +552,8 @@ impl Rig {
         let held = model.gains();
         let view = model.view();
         let record = self.judge(Turn::default(), held, view, false)?;
-        let (commit, seen) = {
-            let mut disk = lock(&self.disk);
-            if self.closing.load(Acquire) || disk.closed {
-                return None;
-            }
-            let commit = disk.store.as_mut()?.commit(&record);
-            if commit == Commit::Committed {
-                disk.at += 1;
-            }
-            (commit, Rig::found(&disk))
-        };
-        match commit {
-            Commit::Committed => {
-                self.keep(&seen, None);
-                Some(Event::Committed)
-            }
+        match self.store_now(&record)? {
+            Commit::Committed => Some(Event::Committed),
             Commit::Failed { why, log } => {
                 if log {
                     log::warn!("[rig] the restore's record write failed ({why})");

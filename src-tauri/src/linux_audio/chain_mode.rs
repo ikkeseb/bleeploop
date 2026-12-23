@@ -111,7 +111,7 @@ pub(crate) fn engine() -> Result<&'static EngineApp, String> {
     APP.get().ok_or_else(|| "the JACK chain host is off (BLEEPLOOP_TEST_CHAIN=0)".to_string())
 }
 
-/// `Chains` behind the JACK profile's check on what may enter: its own `add` and `reload` (an inherent
+/// `Chains` behind the JACK profile's check on what may enter: its own `add`, `admits` and `reload` (an inherent
 /// method wins over the deref, so the shared wrappers call these), every other call passed through.
 pub(crate) struct Guarded {
     chains: Arc<Chains>,
@@ -150,11 +150,17 @@ impl Guarded {
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<Added, String> {
+        self.admits(&spec)?;
+        self.chains.add(host, doc, slots, tones, slot, unit, spec, at, tone_token, sink, open)
+    }
+
+    /// [`Chains::admits`] by the JACK profile's rules: a kind and format it seats, a plugin the scan knows.
+    pub(crate) fn admits(&self, spec: &UnitSpec) -> Result<(), String> {
         Guarded::seats(spec.kind, spec.plugin.as_ref().map(|p| p.format.as_str()))?;
         if let (UnitKind::Plugin, Some(plugin)) = (spec.kind, &spec.plugin) {
             self.check_scanned(plugin)?;
         }
-        self.chains.add(host, doc, slots, tones, slot, unit, spec, at, tone_token, sink, open)
+        self.chains.admits(spec)
     }
 
     /// [`Chains::reload`] for a plugin the JACK profile seats. A fresh instance that activates in another

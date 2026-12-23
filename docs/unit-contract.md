@@ -33,7 +33,10 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
   it ends with a removal. The native chain host still removes every unit at shutdown, but a plugin unit
   that removal ends keeps its own file (`unit-<id>.tone`, or its pin `unit-<id>.pin`), so the rig record's
   restore at the next launch brings it back under its id with its own tone; a unit already leaving (the
-  player's removal, a source replacement) retires as any removal does.
+  player's removal, a source replacement) retires as any removal does. A recall (§2) takes the old units out
+  the same way, and retires them only once the new chain is on disk, and with them each unit the restore
+  still holds in that slot with no plate; if the sound fails, they come back under their ids, and a plugin
+  that then refuses its own settings leaves the old chain to the next launch's restore.
 - **The rig record is the native host's** (decided 2026-11-25: the record, its writer, the restore and the
   crash marker; their rules in `src-tauri/crates/lf-rig`, the glue in `src-tauri/src/engine_io/rig/`). The
   page keeps only the one-time upgrade of the WebView's old record and hands it over (§6). The record, its
@@ -50,7 +53,8 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
   one is retried at the writer's next tick. The record is a projection of the chain model: each unit the engine applied (until its
   removal is confirmed) and each record unit the restore still holds (while no restore runs, each
   record unit the chain does not hold applied), at its place, each id once (a unit the player added under a held unit's id wins it once applied); `volume` is
-  the slot gain the settings memory keeps, else the record's. A fresh add enters once applied. The shutdown
+  the slot gain the settings memory keeps, else the record's. A fresh add enters once applied. While a recall
+  has a slot (§2), every write holds the chain it found there. The shutdown
   first closes the rig: it takes the chain and the levels as they stand, keeps what the restore had not
   finished at its place, leaves out a unit whose removal is under way (before that removal is confirmed),
   and writes nothing after. A failed last write at close is logged, not retried: the file keeps the last
@@ -99,6 +103,9 @@ interface ChainHost {
   /** Reserve, build, hand over at `at`; settles on the engine's answer. */
   add(slot: 0 | 1, unit: UnitId, spec: UnitSpec, at: number, toneToken?: number): Promise<'seated' | 'waiting'>;
   remove(unit: UnitId): Promise<void>;
+  /** A saved sound for the slot's whole chain, as one native transaction (`engine_io/rig/recall.rs`): it plays
+   *  whole, or the old chain is back under its ids with its tones and no slot default moved. */
+  recall(slot: 0 | 1, units: { id: UnitId; spec: UnitSpec; source: boolean; toneToken?: number }[]): Promise<void>;
   /** A fresh instance under the same id, place and bypass (§3's replace of itself), if `unit` is still
    *  `plugin` and was not re-added since `since` (a `chains` frame); the load applies `toneToken`. */
   reload(unit: UnitId, plugin: PluginRef, since: number, toneToken: number): Promise<'reloaded' | 'moved' | 'failed'>;

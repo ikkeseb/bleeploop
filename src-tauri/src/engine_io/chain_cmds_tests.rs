@@ -3331,7 +3331,7 @@ impl KeepRig {
         let imported = self.store.redeem(&key, tone).expect("redeem the reload's tone");
         let candidate = self.host().reload_unit(self.id, self.plugin.clone()).expect("a reload candidate");
         let token = candidate.install_token();
-        let binding = ToneBinding { store: self.store.clone(), key, imported: Some(imported) };
+        let binding = ToneBinding { store: self.store.clone(), key, imported: Some(imported), required: false };
         let cfg = FakePluginConfig { restores: Some(Arc::new(Mutex::new(Vec::new()))), ..cfg };
         let owner = std::thread::spawn(move || spawn_fake_unit(candidate, noop_sink(), Some(binding), cfg));
         wait_until(PATIENCE, "the reload's install is queued", || {
@@ -3467,7 +3467,7 @@ fn e3f_r1_c_a_source_replacement_queued_ahead_of_the_shutdowns_removal_retires_t
         // The test device's render `try_lock`s the engine: held here, it takes no message.
         let _engine = host.core.rt.lock().unwrap();
         newer.submit(Box::new(StandInSource), terms).map_err(|(_, e)| e).expect("submit the newer source");
-        let Ok(Removal::Sent(op)) = host.remove_unit_at_shutdown(881) else { panic!("the shutdown's removal is sent") };
+        let Ok(Removal::Sent(op)) = host.remove_unit_keeping_tone(881) else { panic!("the shutdown's removal is sent") };
         let st = host.core.state.lock().unwrap();
         assert!(st.table.active_row_for_id(881).is_some_and(|r| r.keep_tone), "accepted, the shutdown's removal marks the keep");
         op

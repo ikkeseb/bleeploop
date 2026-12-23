@@ -74,7 +74,7 @@ pub(crate) trait Loader: Send + Sync {
     fn open(&self, format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>, gate: Option<LoadGate>) -> Result<(UnitOwner, Answer), LoadFail>;
     /// Where unit `unit`'s owner sends its `chain:*` events.
     fn sink(&self, unit: UnitId) -> EventSink;
-    /// After an add, whatever its outcome (as `chain_add` does).
+    /// After an add, whatever its outcome (as `chain_add` does), and after a recall took `unit` out.
     fn added(&self, _slot: usize, _unit: UnitId) {}
     /// Tell every page the restore's `notice` ([`RestoreHost::told`]).
     fn notice(&self, notice: &Notice);
@@ -179,7 +179,7 @@ impl AppHost {
 }
 
 /// A record unit as the chain host's add takes it.
-fn unit_spec(unit: &UnitRecord) -> UnitSpec {
+pub(super) fn unit_spec(unit: &UnitRecord) -> UnitSpec {
     match &unit.body {
         UnitBody::Plugin(p) => UnitSpec {
             kind: UnitKind::Plugin,

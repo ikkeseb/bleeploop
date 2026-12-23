@@ -26,7 +26,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use super::super::editor_window::{pump_thread_messages, wait_for_input};
 use super::super::state::{ParamDesc, ToneRestore};
-use super::super::tone::{ToneBinding, ToneKeeper};
+use super::super::tone::{Saved, ToneBinding, ToneKeeper};
 use super::engine_slot::{
     keep_tone, own, report_faults, Editor, EngineSlotEvent, EventSink, LoadClaim, Loaded, OwnedPlugin, Place,
     PluginFormat, Reported, Setup, ASK_TIMEOUT, LOAD_TIMEOUT, OWNER_POLL,
@@ -626,8 +626,8 @@ fn fail_before_seat<P: OwnedPlugin>(
 enum ToneEnd {
     /// The files stay as they are (a superseded instance; after a panic).
     Stay,
-    /// The unit left for good: its tone retires into the slot's file, unless the host's shutdown's
-    /// removal ended it (`UnitHost::keeps_tone`).
+    /// The unit left for good: its tone retires into the slot's file, unless the removal that ended it
+    /// keeps it (the host's shutdown's, a recall's: `UnitHost::keeps_tone`).
     Retire,
     /// A load (an add's, or a reload's fresh instance) whose unit never applied a seat in any engine:
     /// nothing is saved and what the load wrote is undone (`ToneKeeper::undo_load`: a reload's redeem
@@ -684,8 +684,8 @@ fn ordered_release<P: OwnedPlugin>(
     if keep {
         let _ = keep_tone(tone, slot, "unload", name, || plugin.state());
     }
-    // When the host's shutdown's removal is what ended the unit, its own file stays for the next launch's
-    // restore under the same id (`EngineHost::remove_unit_at_shutdown`, decided with the terminal `Back`);
+    // When the host's shutdown's or a recall's removal is what ended the unit, its own file stays for the
+    // unit under the same id (`EngineHost::remove_unit_keeping_tone`, decided with the terminal `Back`);
     // any other end (the player's removal, a source replacement) retires it into the slot's file.
     match end {
         ToneEnd::Retire if allow_save && !host.keeps_tone() => tone.retire(),
@@ -879,9 +879,9 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
         }
     };
 
-    // A named sound or session asked for this exact state. A successful seat would otherwise
-    // report a successful reload even when the plugin only loaded its defaults.
-    if tone.redeemed() && restored == Some(ToneRestore::Failed) {
+    // A named sound, a session or a recall putting the old chain back asked for this exact state. A
+    // successful seat would otherwise report success even when the plugin only loaded its defaults.
+    if tone.required() && restored == Some(ToneRestore::Failed) {
         return fail_before_seat(
             host,
             plugin,
@@ -1430,6 +1430,11 @@ impl UnitOwner {
 
     /// Save the plugin's tone now, through its owner, into the store; returns the tone file's bytes.
     pub(crate) fn take_tone(&self) -> Result<Vec<u8>, String> {
+        self.save_tone().map(|saved| saved.bytes)
+    }
+
+    /// [`UnitOwner::take_tone`], answering what the save did.
+    pub(crate) fn save_tone(&self) -> Result<Saved, String> {
         self.ask("take_tone", OwnerRequest::SaveTone)
     }
 
@@ -1460,7 +1465,7 @@ impl UnitOwner {
     }
 
     /// Ask for a tone save without waiting (the app's exit waits on every reply under one deadline).
-    pub(crate) fn start_tone_save(&self) -> Result<Receiver<Result<Vec<u8>, String>>, String> {
+    pub(crate) fn start_tone_save(&self) -> Result<Receiver<Result<Saved, String>>, String> {
         let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
         self.requests
             .send(OwnerRequest::SaveTone(reply_tx))
@@ -1567,7 +1572,7 @@ pub(crate) mod test_support {
     use lf_engine::grid::Frame;
     use lf_engine::{SlotEvent, SlotEventKind, UnitCx, UnitInfo, UnitKind, UnitParam, UnitProcessor};
 
-    use super::{serve_unit, spawn_owner, spawn_thread, Answer, EventSink, LoadFail, LoadGate, Loaded, OwnedPlugin, PluginFormat, Reported, Setup, Terms, ToneBinding, UnitCtx, UnitHost, UnitOwner};
+    use super::{serve_unit, spawn_owner, spawn_thread, Answer, EventSink, LoadFail, LoadGate, Loaded, OwnedPlugin, PluginFormat, Reported, Setup, Terms, ToneBinding, ToneRestore, UnitCtx, UnitHost, UnitOwner};
     use crate::engine_io::SlotHost;
     use crate::host::engine_slot::Editor;
     use crate::host::ParamDesc;
@@ -1596,6 +1601,9 @@ pub(crate) mod test_support {
         /// (`ToneKeeper::stored`: a reload's imported tone, else the store's) replaces `state_bytes`, so a
         /// later save answers it. Nothing stored keeps `state_bytes`.
         pub(crate) adopt_tone: bool,
+        /// While set, the plugin refuses the stored tone its load hands it, as `engine_slot::restore_tone`
+        /// reports one: the load goes on at its defaults.
+        pub(crate) refuse_tone: Option<Arc<AtomicBool>>,
         /// When set, the load fails with this reason (after `on_load`), as a plugin's own setup does.
         pub(crate) fail_load: Option<String>,
         /// Set by a test: the plugin asks for a restart at the owner's next look (`take_restart`), once
@@ -1627,6 +1635,7 @@ pub(crate) mod test_support {
                 exited_flag: None,
                 restores: None,
                 adopt_tone: false,
+                refuse_tone: None,
                 fail_load: None,
                 restart: None,
                 note_level: None,
@@ -1815,6 +1824,10 @@ pub(crate) mod test_support {
                 if let Some(restores) = &cfg.restores {
                     restores.lock().unwrap_or_else(|e| e.into_inner()).push(stored.clone());
                 }
+                let refused = stored.is_some() && cfg.refuse_tone.as_ref().is_some_and(|r| r.load(Ordering::SeqCst));
+                if refused {
+                    setup.tone.keep_stored();
+                }
                 if let (true, Some(state)) = (cfg.adopt_tone, stored) {
                     cfg.state_bytes = state;
                 }
@@ -1827,7 +1840,7 @@ pub(crate) mod test_support {
                 let rate = setup.slot.rate().unwrap_or(0);
                 let unit = Box::new(FakePluginUnit { source: cfg.source, latency: cfg.latency, note_level: cfg.note_level, held: 0, edits: cfg.edited.clone().map(|taken| (setup.params, taken)) });
                 let name = cfg.name.clone();
-                Ok(Loaded { plugin: FakeOwnedPlugin { cfg }, unit, name, rate, tone: None })
+                Ok(Loaded { plugin: FakeOwnedPlugin { cfg }, unit, name, rate, tone: refused.then_some(ToneRestore::Failed) })
             });
             if let Some(flag) = exited {
                 flag.store(true, Ordering::SeqCst);
@@ -1893,6 +1906,7 @@ mod tests {
             store: store.clone(),
             key: ToneKey::Unit { unit: 610, slot: 0, identity: synth_a.clone() },
             imported: None,
+            required: false,
         };
         let p_once = paused_once.clone();
         let (owner_a, ans_a) = spawn_fake_unit(
