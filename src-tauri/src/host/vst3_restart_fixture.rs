@@ -1167,7 +1167,7 @@ mod engine {
         // The unload is asked for before the owner gets on: its loop ends without another turn.
         handle.stop_serving();
         release.send(()).unwrap();
-        let export = tone::decode(&export.recv_timeout(PATIENCE).unwrap().unwrap()).unwrap();
+        let export = tone::decode(&export.recv_timeout(PATIENCE).unwrap().unwrap().bytes).unwrap();
         let v = framed(b"component v");
         assert_eq!(tone::decode_vst3(&export.state).unwrap().0, &v[..], "the export took the state before the change");
         handle.unload().unwrap();
@@ -1190,7 +1190,7 @@ mod engine {
         assert!(wait_for(|| s.processes.load(Relaxed) > 4), "and the load went on");
         // The app's exit: a save asked of every slot, then the unload. Neither writes the defaults over
         // the tone the plugin refused (a reinstalled version of it may take it again).
-        let exit = handle.start_tone_save().unwrap().recv_timeout(PATIENCE).unwrap().unwrap();
+        let exit = handle.start_tone_save().unwrap().recv_timeout(PATIENCE).unwrap().unwrap().bytes;
         let exit = tone::decode(&exit).unwrap();
         let (component, _) = tone::decode_vst3(&exit.state).unwrap();
         assert_eq!(component, &framed(b"")[..], "the save still hands back what plays: the defaults");
