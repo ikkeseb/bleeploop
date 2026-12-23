@@ -1092,6 +1092,25 @@ fn session_tones_reloaded_per_unit_each_land_on_their_own_instance() {
     twins.finish();
 }
 
+/// Going from one preset of an amp to another removes the unit and adds the same plugin at once. The old
+/// instance still closes when its removal answers, and the new one must own the editor all the same.
+#[test]
+fn an_add_right_after_the_same_plugin_was_removed_can_open_its_editor() {
+    let rig = Rig::new();
+    let exited = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
+    let slow = FakePluginConfig { on_release: Some(Arc::new(|| std::thread::sleep(Duration::from_millis(300)))), ..exits(&exited[0]) };
+    let add = |id: UnitId, cfg: FakePluginConfig| {
+        let open = Twins::opener(cfg);
+        rig.chains.add(&rig.host, (&rig.doc, rig.epoch), &rig.slots, None, 0, id, plugin_spec(1), 0, None, Arc::new(|_| {}), &open)
+    };
+    assert_eq!(add(10, slow), Ok(Added::Seated));
+    assert_eq!(rig.remove(10), Ok(()));
+    assert!(!exited[0].load(SeqCst), "the old instance is still closing");
+    assert_eq!(add(11, exits(&exited[1])), Ok(Added::Seated));
+    assert_eq!(rig.chains.open_editor(&rig.host, (&rig.doc, rig.epoch), 11), Ok(()));
+    finish(rig, &exited);
+}
+
 /// A session's tone for a plugin no unit in its slot holds is stored as the slot's file for that plugin
 /// (token `None`, no matches), so the next add of the plugin there starts from it.
 #[test]

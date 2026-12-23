@@ -74,7 +74,8 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
   whose token is parked again); one that applied a seat keeps its files (`src-tauri/OPEN-THREADS.md`).
 - **D29 follows the unit.** The editor affinity is per plugin FILE (`instrument.ts` `editorAffinity`);
   each plugin unit has its own owner thread, so a file's editor belongs to the unit loaded first, in either
-  slot; a second instance in the SAME chain is refused its editor (its parameters work). `unordered` and
+  slot; a second instance in the SAME chain is refused its editor (its parameters work). An add waits, 2 s at
+  most, for a leaving instance of its file, so the one that takes its place owns the editor. `unordered` and
   `orphaned` apply per unit as per slot today; `instrument-controls.mjs` gains each case.
 - **Changes:** `MAX_UNITS = 8` beside `SLOT_COUNT` (`api.rs`); `EngineSlot` (`engine_io/plugins.rs`) and
   the holder and eviction tokens (`engine_io/slot_host.rs`) per unit; `tone.rs`; `rig-recall.ts`.

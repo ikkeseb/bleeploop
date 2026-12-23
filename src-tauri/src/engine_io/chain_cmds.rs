@@ -67,6 +67,9 @@ const LATE_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// Unheld wait bound for `chain_remove` and `chain_move` (mirrors `host::engine_slot::REMOVE_TIMEOUT`).
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 2 });
 
+/// How long an add waits for a leaving instance of the same plugin file ([`Chains::wait_departing`]).
+const DEPART_WAIT: Duration = Duration::from_secs(2);
+
 /// Unheld wait bound for a waiting `chain_reload` to settle after the slot is no longer held.
 const RELOAD_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -548,6 +551,30 @@ impl Chains {
         self.settle_affinity(settle_after);
     }
 
+    /// Wait until every instance of `path` that left its chain has ended. A removal answers when the
+    /// engine let go of the unit, while its owner still saves the tone and tears the plugin down. A load
+    /// begun before that reads the slot's tone from before the last edit, and never owns the file's editor
+    /// ([`Affinity`]). A plugin stuck in its teardown costs the add [`DEPART_WAIT`], never the add itself.
+    /// Takes no lock across the wait; call it before the slot's order lock.
+    fn wait_departing(&self, host: &EngineHost, path: &str) {
+        let deadline = Instant::now() + DEPART_WAIT;
+        loop {
+            self.sweep(Some(host));
+            let leaving = {
+                let gone = self.gone.lock().unwrap_or_else(|e| e.into_inner());
+                gone.entries.iter().any(|e| matches!(&e.owner, Owner::Plugin(p) if p.plugin.path == path))
+            };
+            if !leaving {
+                return;
+            }
+            if Instant::now() >= deadline {
+                log::warn!("[chain_cmds] {path} is still closing after {} s; loading it again beside it", DEPART_WAIT.as_secs());
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     /// End the affinity instances of owners that were joined: released where the owner's latch set, leaked
     /// where it left its unit in the engine ([`ExitLatch::abandon`]): its plugin stays loaded and may still
     /// process, so the next instance of that file must not take its editor.
@@ -955,6 +982,7 @@ impl Chains {
             return Err(refused(format!("no slot {slot}")));
         }
 
+        self.wait_departing(host, &plugin.path);
         let order = self.order[slot].lock().unwrap_or_else(|e| e.into_inner());
         if self.closing.load(Acquire) {
             return Err(refused("the host is closing".to_string()));
