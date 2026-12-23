@@ -60,7 +60,7 @@ const CONTROLS = {
     'L7 G is forgotten: the chain is [Q, ECHO]', 'L7 the first page shows the notice naming LF Test Gain once',
     'L7 a reload after rig_seen shows none', 'L7 the crash marker is gone', 'L7 the record and the tones lose G', 'L7 [Q, ECHO] is heard'] },
   // G loads, so the chain is [Q, ECHO, G], not [Q, ECHO].
-  '--no-fault': { launch: 9, fails: ["L9 G's plate shows its failed load", 'L9 Q and ECHO are restored', 'L9 the record and the tones lose G'] },
+  '--no-fault': { launch: 9, fails: ["L9 G's plate shows its failed load", 'L9 Q and ECHO are restored'] },
   // The record deleted before launch 11: the sources' chains, the tone's GAIN, the SYNTH's pick and level.
   // `reached`: it holds only once launch 11 took that snapshot and measured each named check (none "not reached").
   '--drop-sources-record': { launch: 11, reached: 'sources-restart', fails: ['L11 both chains are back under their ids', "L11 T reads GAIN 1.5 from its own tone",
@@ -729,9 +729,9 @@ async function main() {
     exit,
   ] });
 
-  // 9. The failing plugin: G's init fails; its plate shows it, the record and its tones lose it.
+  // 9. The failing plugin: G's init fails; its plate shows it, the record and its tone keep it for launch 10.
   if (control === '--no-fault') console.log('Negative control: no fault knob in launch 9');
-  const L9 = ["L9 G's plate shows its failed load", 'L9 Q and ECHO are restored', 'L9 the record and the tones lose G'];
+  const L9 = ["L9 G's plate shows its failed load", 'L9 Q and ECHO are restored', 'L9 the record and the tones keep G'];
   const fault = control === '--no-fault' ? {} : { BLEEPLOOP_TEST_GAIN_FAULT: 'fail' };
   await launch(9, { extra: { ...chain, ...fault }, declared: L9.slice(0, 2), steps: [
     settle(2, { failed: true }), markerGone('L9 the crash marker is gone after the settle'), snap('failed', (s) => {
@@ -739,14 +739,10 @@ async function main() {
       record(L9[0], g?.state === 'failed' && s.plates.some((p) => p.id === ids.G && p.state === 'failed'), `G ${json(g)}, plates ${json(s.plates)}`);
       record(L9[1], json(s.units.filter((u) => u.state === 'seated').map((u) => [u.id, u.kind])) === json([[ids.Q, 'plugin'], [ids.E, 'echo']]), json(units(s)));
     }),
-    { do: 'hold', after: async () => {
-      // The record without G is committed before its tone goes; wait on the state, not on time.
-      await until('G out of the record', () => !recordA()?.some(([id]) => id === ids.G), 8000);
-    } },
     exit,
   ] });
   const t9 = await tones();
-  record(L9[2], json(recordA()) === json([[ids.Q, 'plugin'], [ids.E, 'echo']]) && unitTone(ids.G) === null, `${json(recordA())}; ${t9.join(', ')}`);
+  record(L9[2], [ids.Q, ids.E, ids.G].every((id) => recordA()?.some(([held]) => held === id)) && unitTone(ids.G) !== null, `${json(recordA())}; ${t9.join(', ')}`);
   if (LAST === 9) return;
 
   // 10. Source heads: slot A becomes [T, G3] (T's GAIN through its drawer), slot B a SYNTH on Organ at
@@ -761,8 +757,8 @@ async function main() {
   const NONE = { rms: [NaN, NaN], spectrum: [[], []] };
   let organ = null;
   await launch(10, { extra: chain, declared: L10.slice(0, 4), steps: [
-    settle(2),
-    { do: 'remove', who: 'Q' }, { do: 'remove', who: 'E' }, settle(0),
+    settle(3), // G loads again, its fault gone
+    { do: 'remove', who: 'Q' }, { do: 'remove', who: 'E' }, { do: 'remove', who: 'G' }, settle(0),
     { do: 'scan' },
     { do: 'add', name: 'LF Test Tone (CLAP)', after: (r) => { ids.T = r.id; } },
     { do: 'add', name: 'LF Test Gain (CLAP)', after: (r) => { ids.G3 = r.id; } },

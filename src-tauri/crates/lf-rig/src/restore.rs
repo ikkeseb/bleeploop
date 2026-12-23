@@ -43,7 +43,8 @@
 //! **Closing** stops every action: the machine answers only the marker's close (SEAT-C), a log line for
 //! each forget whose tone files still wait, and `Done`, and nothing after. Close reads the marker as written or in flight: with a marker write out, it writes
 //! its own unless both the old and the new content already say what close keeps. It keeps each load
-//! whose add was issued and has not applied; a load whose add never started goes, in any phase.
+//! whose add started, has not applied and never answered that its setup succeeded; a load whose add never
+//! started, or that the host withdrew at close, goes, in any phase.
 
 use std::collections::BTreeSet;
 use std::time::Duration;

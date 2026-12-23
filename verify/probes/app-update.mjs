@@ -274,6 +274,7 @@ await probe(async ({ open }) => {
     await page.evaluate(() => window.__releaseDownload());
     await page.locator('.toast', { hasText: 'The update waits for your take' }).waitFor({ timeout: 10_000 });
     assert.deepEqual(await calls(page), ['download'], 'no install over a running take');
+    assert.equal(await page.evaluate(() => window.__lf.autosave.hasSaved()), true, 'the loop the feed did not show yet is saved all the same');
     await page.evaluate(() => window.__engine.commit());
     await panel(page).getByRole('button', { name: 'Update and restart' }).click();
     await page.getByRole('alertdialog', { name: 'Update during a jam', exact: true }).getByRole('button', { name: 'Update', exact: true }).click();

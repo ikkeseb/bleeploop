@@ -387,8 +387,9 @@ fn jam_rig(sr: u32, block: usize) -> Rig {
     rig.press(Command::ClearAll);
     rig.press(Command::RecDub(0));
     rig.idle();
-    rig.advance_to(rig.start_frame() + s(0.3));
+    rig.advance_to(rig.start_frame() + s(0.2));
     rig.gap();
+    rig.advance_to(rig.start_frame() + s(0.3));
     rig.press(Command::PlayStop(0));
     settle(&mut rig);
     assert!(rig.state(0) == LaneState::Empty && rig.master() == 0 && !rig.locked() && rejected(&rig, mark) == 1);

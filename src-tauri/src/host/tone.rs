@@ -932,6 +932,8 @@ pub(crate) struct ToneKeeper {
     binding: Option<ToneBinding>,
     edited: Arc<AtomicBool>,
     debounce: Debounce,
+    /// Writes the disk refused in a row, 5 at most: the wait before the next retry grows with it.
+    failed_writes: u32,
     /// The store's import count for this slot's tone when this load read it: once an import has
     /// counted past it, this load saves nothing more to the store.
     revision: u64,
@@ -950,7 +952,7 @@ impl ToneKeeper {
             .as_mut()
             .and_then(|b| b.imported.as_mut())
             .and_then(|imported| Some((imported.revision, imported.replaced.take()?)));
-        ToneKeeper { binding, edited, debounce: Debounce::default(), revision: 0, keep_stored: false, pinned: false, redeemed }
+        ToneKeeper { binding, edited, debounce: Debounce::default(), failed_writes: 0, revision: 0, keep_stored: false, pinned: false, redeemed }
     }
 
     /// This unit was asked to load specific settings, rather than its usual startup tone.
@@ -1053,10 +1055,16 @@ impl ToneKeeper {
             None => None,
             Some(_) if self.keep_stored => Some("the stored tone this load could not restore is kept until something changes"),
             Some(b) => match b.store.save_from_load(&b.key, self.revision, &bytes) {
-                Ok(true) => None,
+                Ok(true) => {
+                    self.failed_writes = 0;
+                    None
+                }
                 Ok(false) => Some("a session import replaced this slot's tone after this load"),
                 Err(error) => {
-                    self.debounce.touch(Instant::now());
+                    // Each retry asks the plugin for its whole state, so a full disk is asked ever more seldom.
+                    let wait = SAVE_QUIET * ((1u32 << self.failed_writes) - 1);
+                    self.failed_writes = (self.failed_writes + 1).min(5);
+                    self.debounce.touch(Instant::now() + wait);
                     return Err(error);
                 }
             },
