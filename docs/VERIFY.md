@@ -353,7 +353,7 @@ and each copy's tone are heard.
    open answered, as `rig:notice`), and the reload after its `rig_seen` none.
 8. G is added again under a fresh id.
 9. The knob at `fail`: G's plate shows its failed load, Q and ECHO restore, and the record and the
-   tones lose G.
+   tones keep G for the next launch.
 10. Source heads: slot A emptied, then LF Test Tone (T, GAIN 1.5 through its drawer) and a fresh gain
     (G3, 0.5); slot B gets a SYNTH (S) on Organ, its level 0.5 from its popover. The keys follow the
     player's add (`src/ui/state/chain.ts` `keysFollowSources`), so slot B holds them: the first key, no
@@ -388,7 +388,7 @@ it), `--no-legacy` (no launch 0 and no seed, an empty profile: the upgrade's plu
 G2's tones swapped: their gains and the sound), `--keep-file` (Q's bundle stays: the held chain and
 its sound), `--drop-marker` (the marker deleted before launch 7: the app aborts again; it holds only on the app's
 own SIGABRT and a marker written anew naming G),
-`--no-fault` (no knob in launch 9: the failed plate and the lost record entry),
+`--no-fault` (no knob in launch 9: the failed plate and the two units left without G),
 `--drop-sources-record` (the record deleted before launch 11: both chains, T's GAIN, S's pick and level,
 and both keys' sound; it holds only once launch 11 took its first snapshot and measured each, none
 "not reached"), `--drop-fx-params` (O's and R's params deleted from the record before launch 13: their

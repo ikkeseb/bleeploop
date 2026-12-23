@@ -167,8 +167,9 @@ impl Rig {
     ///    that judges it;
     /// 5. commit it if it differs from what is stored;
     /// 6. the crash marker (D6, SEAT-C: `Loads::at_close`), as the restore answers `Closing` after that
-    ///    view: a load whose add was issued and has not applied stays named (the next launch forgets
-    ///    it); a load that applied goes, also inside its settle, and one never issued goes. A restore
+    ///    view: a load whose add got no answer to trust (a panic, an unresolved timeout) stays named (the next
+    ///    launch forgets it); a load that applied or whose setup answered goes, and so does one this
+    ///    close withdrew, still in setup or never issued. A restore
     ///    that never wrote a marker answers nothing, so a marker an earlier launch left stays for the
     ///    next launch's open. Close never waits for the driver: an add in flight answers into a
     ///    restore that is closing, every write the driver tries after step 1 is refused under
