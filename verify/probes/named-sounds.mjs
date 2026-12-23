@@ -104,16 +104,16 @@ await probe(async ({ open }) => {
       await pick('REVERB');
       await page.locator('.slot--a [data-kind="reverb"]').waitFor();
       await page.evaluate(() => {
-        const host = window.__lf.native.chain.host;
-        const add = host.add.bind(host);
-        host.add = async (...args) => {
-          if (args[2].kind !== 'echo') return add(...args);
-          host.add = add;
+        const { host, failures } = window.__lf.native.chain;
+        const recall = host.recall.bind(host);
+        host.recall = async (slot, units) => {
+          host.recall = recall;
+          failures.set(units.find((u) => u.spec.kind === 'echo').id, 'Cannot seat echo');
           const { runAction } = await import('/src/app/actions.ts');
           window.recDisabled = document.querySelector('.lp-core').disabled;
           runAction('recDub');
           runAction('recDub', 1);
-          throw new Error('Cannot seat echo');
+          return recall(slot, units);
         };
       });
       await show();
