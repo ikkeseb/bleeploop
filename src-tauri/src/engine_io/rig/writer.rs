@@ -104,6 +104,7 @@ impl Rig {
     /// ever be written again (closing, or a record this process never writes: unreadable, unavailable).
     pub(crate) fn tick(&self, model: &(impl RigModel + ?Sized), now: Instant) -> bool {
         let began = Instant::now();
+        let _turn = lock(&self.turn);
         match self.writable() {
             Some(true) => {}
             Some(false) => return true, // no record yet: the import makes the first
@@ -268,7 +269,8 @@ impl Rig {
     /// `ViewChanged(view)` go to the restore, whose actions are queued for the driver, and its plan
     /// (each id the view ends dropped) projects `view` with `held` (the slot gains, then the view, as
     /// the caller took them, each lock released before the next). At close (`at_close`) a `Leaving`
-    /// plate is then dropped (the shutdown retires its tone), after the plan judged the full view.
+    /// plate is then dropped (the shutdown retires its tone), after the plan judged the full view. A slot
+    /// a recall holds is written as that recall found it, whatever its plates show (`recall.rs`).
     /// `None` while there is no record, and for a tick once `closing` is set: checked under `inner`, so
     /// a tick changes the plan no more once close began, and close judges it at its own view (a tick
     /// that judged it before used a view older than close's). A turn refused here leaves its answer and
@@ -291,7 +293,32 @@ impl Rig {
             }
         }
         let stored = inner.stored.as_ref()?;
-        Some(lf_rig::project(stored, inner.restore.plan(), &view, spelled(held, stored)))
+        let mut record = lf_rig::project(stored, inner.restore.plan(), &view, spelled(held, stored));
+        for (slot, hold) in record.slots.iter_mut().zip(&inner.holds) {
+            if let Some(hold) = hold {
+                *slot = hold.record.clone();
+            }
+        }
+        Some(record)
+    }
+
+    /// Commit `record`, the caller's projection under its turn, now; `None` once close began.
+    pub(super) fn store_now(&self, record: &RigRecord) -> Option<Commit> {
+        let (commit, seen) = {
+            let mut disk = lock(&self.disk);
+            if self.closing.load(Acquire) || disk.closed {
+                return None;
+            }
+            let commit = disk.store.as_mut()?.commit(record);
+            if commit == Commit::Committed {
+                disk.at += 1;
+            }
+            (commit, Rig::found(&disk))
+        };
+        if commit == Commit::Committed {
+            self.keep(&seen, None);
+        }
+        Some(commit)
     }
 }
 

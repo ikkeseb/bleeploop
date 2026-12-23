@@ -240,6 +240,12 @@ impl Restore {
         &self.plan
     }
 
+    /// The restore has nothing left to do or wait for ([`Action::Done`] came): this launch's crash marker is
+    /// gone from disk.
+    pub fn done(&self) -> bool {
+        self.done
+    }
+
     /// What every open answers until the page confirms it (D13).
     pub fn notice(&self) -> Option<&Notice> {
         self.notice.as_ref()
