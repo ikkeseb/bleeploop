@@ -152,6 +152,7 @@ async function recall(slot: Slot, sound: ChainSound): Promise<void> {
   };
   holdEngineLive(slot, wasLive);
   setReplacingChain(true);
+  let exchanged = false;
   try {
     const units = await park(slot, sound, tokens);
     // Never expose an empty chain or a plugin's initial settings to the player's live input.
@@ -159,6 +160,7 @@ async function recall(slot: Slot, sound: ChainSound): Promise<void> {
       throw new Error('Could not stop live input.');
     }
     if (stamp(slot) !== before) throw new Error('The chain changed. Try again.');
+    exchanged = true;
     await platform.chain.recall(slot, units);
     const ids = units.map((u) => u.id).join();
     await waitFor(() => chainKey(slot) !== '' && slotChain(slot).units.map((u) => u.id).join() === ids);
@@ -172,7 +174,10 @@ async function recall(slot: Slot, sound: ChainSound): Promise<void> {
       });
     }
     // A chain the host could not put back whole stays muted.
-    if (await waitFor(() => chainKey(slot) === old)) resume();
+    const back = await waitFor(() => chainKey(slot) === old);
+    if (back) resume();
+    // A plugin's own reason says neither which sound plays now nor, often, anything a player can read.
+    if (exchanged && back) throw new Error('Could not load this sound. The one you had is back.', { cause: error });
     throw error;
   } finally {
     setReplacingChain(false);

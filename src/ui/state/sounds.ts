@@ -122,8 +122,9 @@ async function operate(work: () => Promise<void>): Promise<boolean> {
     return true;
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
+    if (e instanceof Error && e.cause) console.error('[sounds] recall failed', e.cause);
     setError(message);
-    notifyError(message);
+    notifyError(message, e instanceof Error ? e.cause : undefined);
     return false;
   } finally {
     setBusy(false);

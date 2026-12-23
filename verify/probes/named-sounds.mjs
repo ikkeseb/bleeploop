@@ -118,7 +118,7 @@ await probe(async ({ open }) => {
       });
       await show();
       await saved.click();
-      await error(/Cannot seat echo/);
+      await error(/The one you had is back/);
       assert.ok(await page.evaluate(() => window.recDisabled && !window.__lf.native.sent.some(
         (c) => c.Action === 'RecDub' || c.ActionOn?.[1] === 'RecDub',
       )), 'neither the lane nor a transport key starts a take mid-replacement');
