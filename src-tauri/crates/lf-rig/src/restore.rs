@@ -368,7 +368,7 @@ impl Restore {
             }
             Event::SettleElapsed { token } => self.rewrite_owed |= self.loads.settled(token),
             Event::BackoffElapsed => self.backoff_armed = false,
-            Event::Seen(_) | Event::Replaced { .. } | Event::PutBack { .. } => {}
+            Event::Seen(_) => {}
         }
         self.drive(&mut out);
         self.rewrite_marker(&mut out);
