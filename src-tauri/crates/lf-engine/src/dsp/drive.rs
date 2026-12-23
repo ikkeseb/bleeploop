@@ -79,7 +79,8 @@ impl Gate {
         self.level = flush(heard.max(self.level * t.follow));
         if threshold != self.threshold {
             self.threshold = threshold;
-            self.eased = !self.open && threshold.is_some_and(|open| self.level > open);
+            // A knob on the move changes it again meanwhile: a fade-in under way stays one.
+            self.eased |= !self.open && threshold.is_some_and(|open| self.level > open);
         }
         match threshold {
             // Engaging finds it open only for what is above the new threshold: hum between the

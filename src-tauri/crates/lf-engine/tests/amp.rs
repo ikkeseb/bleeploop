@@ -885,6 +885,20 @@ fn gate_opened_by_its_knob_fades_in() {
     // 1 ms after the turn (behind the 39-frame delay) the note is still fading in.
     let early = peak(&out[39..39 + RATE / 1000]);
     assert!(early < 0.35 * peak(&settled[RATE / 2..]), "{early}");
+
+    // A knob on the move changes the threshold again while the note is still fading in.
+    let largest_step = |knob: [f32; 2]| {
+        let mut a = amp_at(gated(7.0), RATE);
+        render(&mut a, &note);
+        a.set_params(&gated(knob[0]));
+        let mut out = render(&mut a, &note[..128]);
+        a.set_params(&gated(knob[1]));
+        out.extend(render(&mut a, &note[128..RATE / 10]));
+        out.windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()))
+    };
+    let (once, twice) = (largest_step([5.0, 5.0]), largest_step([5.0, 4.9]));
+    println!("largest step of a note faded in by one turn {once:.2e}, by two {twice:.2e}");
+    assert!(twice <= 1.01 * once, "{twice} against {once}");
 }
 
 #[test]
