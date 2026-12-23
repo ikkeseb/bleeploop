@@ -34,8 +34,8 @@
  * - asio-feed-first: the native ASIO reopen reports the original rate before the UI open reads it;
  * - stacked-returns: two native-only round trips keep both earlier jams, newest first on clear;
  * - rollback-offline-retained: the device closed but reopening it finds the original engine intact;
- * - first-take: confirmed during a first take whose commit (the device's stop) has not reached the feed
- *   yet, the take is saved from the engine's snapshot before the forced open;
+ * - first-take: a first take that starts while the ask waits, and whose commit (the device's stop) has not
+ *   reached the feed yet when the player confirms, is saved from the engine's snapshot before the forced open;
  * - failed: a switch whose recovery save fails reopens the device that runs, and so does a second one.
  * - held: a take committed while the startup restore waits on the engine is saved on the next quiet window;
  * - unchanged: a restored jam that did not move leaves the archive alone, and the next change saves.
@@ -889,7 +889,17 @@ const cases = {
     const { page, context } = await boot(browser, open);
     await emptyEngine(page, 48000);
     await page.evaluate(() => window.__lf.autosave.ready());
-    // A first take records on lane 1: nothing is committed, the snapshot is empty.
+    // The pick comes first: a take in flight disables it. While the ask waits, a pedal starts a first take
+    // on lane 1: nothing is committed, the snapshot is empty.
+    await page.evaluate(() => {
+      window.__lf.native.refusal = { device: 'Probe Interface', from: 48000, to: 44100 };
+      window.__lf.ui.openSettings();
+    });
+    const buffer = page.getByRole('combobox', { name: 'Buffer size in frames' });
+    const pick = (await buffer.inputValue()) === '256' ? '512' : '256';
+    await page.evaluate(() => (window.__lfEngineFakeRate = 44100));
+    await buffer.selectOption(pick);
+    await page.getByRole('alertdialog', { name: 'Sample rate change', exact: true }).waitFor({ timeout: 5000 });
     await emit(page, { events: [laneEvent(0, lane('Recording', 0))] });
     await page.waitForTimeout(600);
     assert.equal(await slot(page, 'latest'), null, 'a take in flight saves nothing');
@@ -909,14 +919,8 @@ const cases = {
         if (force) window.__atForcedOpen = window.__probe.slot('latest');
         return openDevice.call(native, request, force);
       };
-      native.refusal = { device: 'Probe Interface', from: 48000, to: 44100 };
-      window.__lf.ui.openSettings();
       return sigs;
     });
-    const buffer = page.getByRole('combobox', { name: 'Buffer size in frames' });
-    const pick = (await buffer.inputValue()) === '256' ? '512' : '256';
-    await page.evaluate(() => (window.__lfEngineFakeRate = 44100));
-    await buffer.selectOption(pick);
     await answerAsk(page, 'Switch');
     await page.waitForFunction(() => window.__lf.native.forced.at(-1) === true, undefined, { timeout: 10000 });
     const atForced = await page.evaluate(() => window.__atForcedOpen);

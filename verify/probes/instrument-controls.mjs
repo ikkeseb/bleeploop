@@ -5,7 +5,8 @@
  * `__lf.native.midiEmit`) reads in the Audio Settings diagnostics and the command bar's status lamp, a port
  * another program holds says so, and LEARN is enabled only while a port is open; both empty native slots
  * show the install hint, the keyboard octave survives a placement remount, the plate menu's Parameters opens the drawer and reads checked, the slot volume (a
- * plugin's output gain) honors the unity detent under keyboard steps and slider input and shows its dB
+ * plugin's output gain) honors the unity detent under keyboard steps and slider input, does not jump when
+ * Shift is pressed or released in a drag, lets a sideways scroll pass, and shows its dB
  * read-out at home (0.0 dB) untouched (the owner's call), and with one
  * plugin file in both slots, its editor belongs to the slot whose load came first (D29): the later loader's
  * EDITOR is refused though it presses first and the owner never opened one (no open reaches the host),
@@ -160,6 +161,26 @@ await probe(async ({ open }) => {
     1,
     'approaching unity must retain the soft detent',
   );
+
+  // Shift in the middle of a drag moves nothing by itself: the travel so far keeps its sensitivity, and
+  // only what is dragged while it is held is four times finer.
+  const gain = () => page.evaluate(() => window.__gain());
+  const volume = page.locator('.slot__vol', { has: output });
+  const knob = await volume.locator('.slot__knob').boundingBox();
+  const [kx, ky] = [Math.round(knob.x + knob.width / 2), Math.round(knob.y + knob.height / 2)];
+  const dragged = [];
+  await page.mouse.move(kx, ky);
+  await page.mouse.down();
+  for (const [left, shift] of [[108, false], [109, true], [97, true], [85, false]]) {
+    await page.keyboard[shift ? 'down' : 'up']('Shift');
+    await page.mouse.move(kx - left, ky);
+    dragged.push(await gain());
+  }
+  await page.mouse.up();
+  assert.deepEqual(dragged, [0.1, 0.1, 0.12, 0.22], 'Shift pressed or released during a volume drag must not jump the level');
+  // A sideways scroll is the browser's, and no step down.
+  const passed = await volume.evaluate((el) => el.dispatchEvent(new WheelEvent('wheel', { deltaX: 100, bubbles: true, cancelable: true })));
+  assert.deepEqual([passed, await gain()], [true, 0.22], 'a sideways scroll over the volume must pass by and leave the level');
 
   // The same plugin file in both slots shares one GUI runtime, bound to the module's first load: A loaded
   // first and never opened its editor, then B loads the file and presses EDITOR first. B is refused, no

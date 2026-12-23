@@ -493,6 +493,8 @@ pub fn run() {
             #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_add,
             #[cfg(any(debug_assertions, target_os = "linux"))]
+            engine_io::rig::recall::chain_recall,
+            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_remove,
             #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_reload,

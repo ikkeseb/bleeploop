@@ -193,7 +193,7 @@ const [engineRate, setEngineRate] = createSignal(48000);
 
 const MAX_FIXED_BARS = 32; // the bar selector bound, the engine's `MAX_FIXED_BARS`
 /** The engine's lane buffer: the host builds every engine with `HostConfig { max_loop_seconds: 60.0 }`
- * (`src-tauri/src/engine_io/mod.rs`). It bounds a multiply (`nextTakeMaxBars`). */
+ * (`src-tauri/src/engine_io/mod.rs`). It bounds a FIXED take (`nextTakeMaxBars`). */
 const LANE_BUFFER_SECONDS = 60;
 const MASTER_KEY = 'lf.masterVolume'; // the saved master level, sent to every engine the feed resets
 const CLICK_KEY = 'lf.clickVolume'; // the saved click level, the same way
@@ -464,8 +464,10 @@ const plain = {
   /** Per lane: a `Cleared` took its loop and its own `Lane` event has not arrived yet (a feed tick may
    * split them). */
   clearing: Array.from({ length: ENGINE_LANES }, () => false),
+  /** The loops the last clear took, by the frame its `Cleared`s share (CLEAR ALL's, one a lane). */
+  cleared: { frame: -1, loops: [] as { lane: number; revision: number }[] },
   /** The player's clear that emptied the looper, in engine `gen` at its `rate` (`engineSession.clearToken`). */
-  clear: null as { gen: number; rate: number } | null,
+  clear: null as (ClearToken & { gen: number }) | null,
 };
 
 const capturing = (s: TrackState) => s === 'RECORDING' || s === 'OVERDUBBING';
@@ -733,6 +735,8 @@ function applyEvent(ev: EngineEvent): void {
       // Before the lane's own Lane event: its state is still the one the clear ended.
       if (holdsLoop(plain.state[ev.lane])) {
         clearTags(ev.lane);
+        if (ev.frame !== plain.cleared.frame) plain.cleared = { frame: ev.frame, loops: [] };
+        plain.cleared.loops.push({ lane: ev.lane, revision: plain.revision[ev.lane] });
         plain.clearing[ev.lane] = true;
         tookLoop = true;
       }
@@ -898,7 +902,10 @@ function dropScope(): void {
 function noteClear(): void {
   const loops = plain.state.some((s, i) => holdsLoop(s) && !plain.clearing[i]);
   if (loops) plain.clear = null;
-  else if (tookLoop) plain.clear = { gen: plain.resets, rate: engineRate() };
+  else if (tookLoop) {
+    plain.clear = { gen: plain.resets, rate: engineRate(), loops: plain.cleared.loops };
+    plain.cleared = { frame: -1, loops: [] };
+  }
 }
 
 /**
@@ -1353,24 +1360,24 @@ export function laterTakeBars(requested: number, loopBars: number, maxBars: numb
   return Math.min(Math.floor(requested / loopBars), Math.max(1, Math.floor(maxBars / loopBars))) * loopBars;
 }
 
-/** The longest FIXED take, as the engine's `next_take_max_bars` rules it: 32 before a loop; over one of
- * whole bars, the longest multiply of it the lane buffer holds; over one of no whole number of bars (a
- * foreign import), its whole bars. */
+/** The longest FIXED take, as the engine's `next_take_max_bars` rules it: before a loop, the whole bars the
+ * lane buffer holds at this tempo, meter and rate (at most `MAX_FIXED_BARS`); over one of whole bars, the
+ * longest multiply of it within that; over one of no whole number of bars (a foreign import), its whole
+ * bars. Reactive. */
 function nextTakeMaxBars(): number {
   const master = masterFrames();
-  if (master <= 0) return MAX_FIXED_BARS;
   const rate = engineSampleRate();
   const fpb = framesPerBar(bpm(), rate, meter().beats);
-  if (master % fpb !== 0) return Math.min(MAX_FIXED_BARS, maxWholeBars(master, fpb));
-  const bufferBars = maxWholeBars(Math.ceil(LANE_BUFFER_SECONDS * rate), fpb);
-  return laterTakeBars(MAX_FIXED_BARS, master / fpb, Math.min(MAX_FIXED_BARS, bufferBars));
+  if (master > 0 && master % fpb !== 0) return Math.min(MAX_FIXED_BARS, maxWholeBars(master, fpb));
+  const bufferBars = Math.min(MAX_FIXED_BARS, maxWholeBars(Math.ceil(LANE_BUFFER_SECONDS * rate), fpb));
+  return master > 0 ? laterTakeBars(MAX_FIXED_BARS, master / fpb, bufferBars) : bufferBars;
 }
 
 /** The bars the next FIXED take records, as the engine's `configure_end` bounds it with FIXED on and
  * RETAKE off (the take chain's case): FIXED's bars before a loop, a later take's over one. Reactive. */
 function fixedTakeBars(): number {
   const master = masterFrames();
-  if (master <= 0) return clampBars(fixedBars(), MAX_FIXED_BARS);
+  if (master <= 0) return clampBars(fixedBars(), nextTakeMaxBars());
   const fpb = framesPerBar(bpm(), engineSampleRate(), meter().beats);
   const max = nextTakeMaxBars();
   return master % fpb === 0 ? laterTakeBars(fixedBars(), master / fpb, max) : clampBars(fixedBars(), max);
@@ -1886,9 +1893,27 @@ function picked(edit?: DeviceEdit): DeviceChoice {
 export function openEngineDevice(edit?: DeviceEdit): Promise<DeviceStatus | null> {
   // Resolve the patch inside the queue: a second gesture builds on the first only if it succeeded.
   return serialize(async () => {
+    if (keptForTake()) return device();
     const fallback = jackHost && !device() ? jackEndpointFallback() : undefined;
     return (await openPicked(undefined, fallback ? { ...fallback, ...edit } : edit)).status;
   });
+}
+
+/** A lane records, overdubs or waits to (a count-in, AUTO REC) on the device that runs: a reopen would end
+ * the take, so Audio Settings disables what reopens it. Never without a device: a lost one, or one that has
+ * not opened, must stay selectable whatever the lanes say. */
+export const takeHoldsDevice = (): boolean => device() !== null && lanes.some(([info]) => capturing(info().state));
+
+/**
+ * Whether a change picked before a take now meets it: a driver's start or an open ahead of it on the queue
+ * can take seconds, and a pedal starts a take meanwhile. The take keeps its device, the picks go back and a
+ * note says so. Not for a page's first open: a page reloaded during a take joins the device that runs.
+ */
+function keptForTake(): boolean {
+  if (!opened || !takeHoldsDevice()) return false;
+  putBackPicks(picked());
+  notifyNote('Audio device not changed', 'A take is recording. Pick the change again when it ends.', settingsAction('device'));
+  return true;
 }
 
 /** Run `op` after every open queued before it (a failed one does not stop the queue). */
@@ -1965,6 +1990,7 @@ function errorText(err: unknown): string {
  */
 export function switchEngineAsioDriver(driver: string): Promise<DeviceStatus | null> {
   return serialize(async () => {
+    if (keptForTake()) return device();
     const previous = readAudioDeviceSettings().asioDriver;
     const switchBack = async () => {
       try {

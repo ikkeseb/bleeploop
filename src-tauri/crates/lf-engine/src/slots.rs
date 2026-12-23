@@ -1014,16 +1014,19 @@ impl Slot {
     /// An idle removal, withdrawal or replacement, or an eviction: no block will carry the releases of
     /// the units leaving, so one silent frame from `frame` (the next the engine would render) does, to
     /// each that holds a key, and a restarted unit holds no note. The slot's own events stay queued for
-    /// the units that stay.
+    /// the units that stay. A unit whose owner's edits wait for a block ([`UnitProcessor::owes_edits`])
+    /// gets that frame too, staying or leaving.
     fn flush(&mut self, cx: &UnitCx, zeros: &[f32]) {
         for seat in self.seats[..self.len].iter_mut() {
             let [l, r] = &mut seat.out;
-            if seat.removing || seat.withdrawing {
-                if let Some(unit) = seat.unit.as_mut() {
+            let leaving = seat.removing || seat.withdrawing;
+            if let Some(unit) = seat.unit.as_mut() {
+                if leaving {
                     unit_events(&mut seat.ev, (&mut seat.held, &mut seat.owes), &[], false, seat.info.kind == UnitKind::Synth);
-                    if !seat.ev.is_empty() {
-                        unit.process(cx, [&zeros[..1], &zeros[..1]], &seat.ev, [&mut l[..1], &mut r[..1]]);
-                    }
+                }
+                let released: &[SlotEvent] = if leaving { &seat.ev } else { &[] };
+                if !released.is_empty() || unit.owes_edits() {
+                    unit.process(cx, [&zeros[..1], &zeros[..1]], released, [&mut l[..1], &mut r[..1]]);
                 }
             }
             if let Some((_, _, old, _)) = seat.outgoing.as_mut() {

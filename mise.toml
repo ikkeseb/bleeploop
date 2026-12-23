@@ -1,0 +1,4 @@
+# The Rust version `src-tauri/rust-toolchain.toml` pins, for a machine that gets its tools from mise: `cargo` then
+# works from any folder of the repo. Bump both together.
+[tools]
+rust = "1.96.0"

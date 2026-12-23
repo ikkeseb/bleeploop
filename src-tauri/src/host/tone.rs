@@ -20,7 +20,8 @@
 //! redeemed, whose unit file, pin and import count go back to what they were (so the instance a failed
 //! reload leaves seated saves again) and whose tone goes back under its token ([`ToneKeeper::undo_load`],
 //! [`ToneTokens::repark`]). The host's shutdown retires nothing: both files stay for the next launch's
-//! restore under the id.
+//! restore under the id. Nor does a recall as it takes the old sound out (`engine_io/rig/recall.rs`): it
+//! retires those files itself once the new chain is on disk.
 //!
 //! Nothing here touches a plugin. The engine-mode owners (`clap_engine`, `vst3_engine`, `vst2_engine`) restore a tone
 //! only inside their load sequence, before the plugin activates, and save one only on their own thread,
@@ -30,7 +31,8 @@
 //!
 //! - a load whose restore failed (the file unreadable, or the plugin refused it, perhaps after an
 //!   update) leaves the stored tone alone until the player changes something: a reinstalled version of
-//!   the plugin may take it again, and the defaults it fell back to are nothing to keep;
+//!   the plugin may take it again, and the defaults it fell back to are nothing to keep. A load that was
+//!   asked for one tone (a token's, or a recall's old unit's own) fails instead ([`ToneKeeper::required`]);
 //! - a session import ([`ToneStore::import`]) is written and counted under its plugin's write lock,
 //!   which every write of that plugin's file takes, so no save interleaves with it. It is checked first
 //!   against the plugin session.json names, and a failed write changes nothing. From then on every load
@@ -465,7 +467,7 @@ impl ToneStore {
         self.entry(slot, identity).revision.load(Acquire)
     }
 
-    fn revision_key(&self, key: &ToneKey) -> u64 {
+    pub(crate) fn revision_key(&self, key: &ToneKey) -> u64 {
         self.entry_for(&key.file_name()).revision.load(Acquire)
     }
 
@@ -747,6 +749,20 @@ impl ToneStore {
         slot_entry.revision.fetch_add(1, Release);
         Ok(())
     }
+
+    /// Delete unit `unit`'s files, the slot's untouched: a sound that did not load whole goes without a
+    /// trace. Called once its owner has ended.
+    pub(crate) fn discard(&self, unit: lf_engine::UnitId) {
+        let unit_file = ToneIdentity::unit_file_name(unit);
+        let unit_entry = self.entry_for(&unit_file);
+        let _unit_write = unit_entry.write();
+        for name in [unit_file, ToneIdentity::unit_pin_name(unit)] {
+            match std::fs::remove_file(self.path_for(&name)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => log::warn!("tone of unit {unit}: {name} was not deleted: {e}"),
+                _ => {}
+            }
+        }
+    }
 }
 
 /// Write `bytes` to a temporary file beside `path`, flush it to disk, then rename it over `path`: a
@@ -800,6 +816,9 @@ pub(crate) struct ToneBinding {
     /// The reload a session import asked for: the imported tone, which this load restores as it was
     /// handed over instead of reading the store.
     pub(crate) imported: Option<Imported>,
+    /// The load fails rather than play at the plugin's defaults when it cannot restore its stored tone: an
+    /// old unit a recall puts back (`engine_io/rig/recall.rs`).
+    pub(crate) required: bool,
 }
 
 /// The imported tones parked for the reloads a session import asked for, one per slot, each under a
@@ -876,6 +895,11 @@ impl ToneTokens {
         Some(self.parked.remove(pos).1)
     }
 
+    /// Whether a tone of `identity` is parked under `token`.
+    pub(crate) fn holds(&self, token: u32, identity: &ToneIdentity) -> bool {
+        self.parked.iter().any(|(t, tone)| *t == token && &tone.identity == identity)
+    }
+
     /// The reload `token` was for did not happen: drop its tone, if it is still parked.
     pub(crate) fn forget(&mut self, token: u32) {
         if let Some(pos) = self.parked.iter().position(|(t, _)| *t == token) {
@@ -897,11 +921,30 @@ impl ToneTokens {
     }
 }
 
-/// What a save did: the tone file's bytes (empty for a plugin that keeps no state), and why the store
-/// did not get them (`None`: it did, or there is no store).
+/// What a save did: the tone file's bytes (none for a plugin that keeps no state; a state may itself be
+/// empty), and why the store did not get them (`None`: it did, or there is no store).
+#[derive(Debug)]
 pub(crate) struct Saved {
     pub(crate) bytes: Vec<u8>,
-    pub(crate) not_stored: Option<&'static str>,
+    pub(crate) not_stored: Option<NotStored>,
+}
+
+/// Why the store did not get a save.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NotStored {
+    /// This load could not restore the stored tone, and nothing has changed since.
+    Unrestored,
+    /// A session import replaced the stored tone after this load read it.
+    Superseded,
+}
+
+impl std::fmt::Display for NotStored {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            NotStored::Unrestored => "the stored tone this load could not restore is kept until something changes",
+            NotStored::Superseded => "a session import replaced this slot's tone after this load",
+        })
+    }
 }
 
 /// An engine-mode owner's tone bookkeeping. `edited` is raised wherever a change is seen off the owner
@@ -935,9 +978,10 @@ impl ToneKeeper {
         ToneKeeper { binding, edited, debounce: Debounce::default(), failed_writes: 0, revision: 0, keep_stored: false, pinned: false, redeemed }
     }
 
-    /// This unit was asked to load specific settings, rather than its usual startup tone.
-    pub(crate) fn redeemed(&self) -> bool {
-        self.redeemed.is_some()
+    /// This unit was asked to load specific settings, rather than its usual startup tone, or to load its own
+    /// or fail ([`ToneBinding::required`]).
+    pub(crate) fn required(&self) -> bool {
+        self.redeemed.is_some() || self.binding.as_ref().is_some_and(|b| b.required)
     }
 
     /// The flag a change raises (the unit and the component handler hold it too).
@@ -1033,13 +1077,13 @@ impl ToneKeeper {
         let bytes = encode(&Tone { identity, name, state });
         let not_stored = match &self.binding {
             None => None,
-            Some(_) if self.keep_stored => Some("the stored tone this load could not restore is kept until something changes"),
+            Some(_) if self.keep_stored => Some(NotStored::Unrestored),
             Some(b) => match b.store.save_from_load(&b.key, self.revision, &bytes) {
                 Ok(true) => {
                     self.failed_writes = 0;
                     None
                 }
-                Ok(false) => Some("a session import replaced this slot's tone after this load"),
+                Ok(false) => Some(NotStored::Superseded),
                 Err(error) => {
                     // Each retry asks the plugin for its whole state, so a full disk is asked ever more seldom.
                     let wait = SAVE_QUIET * ((1u32 << self.failed_writes) - 1);
@@ -1103,12 +1147,12 @@ impl TempDir {
 
     /// A binding to the folder's store, for `identity` in `slot`.
     pub(crate) fn binding(&self, slot: usize, identity: ToneIdentity) -> ToneBinding {
-        ToneBinding { store: self.1.clone(), key: ToneKey::Slot { slot, identity }, imported: None }
+        ToneBinding { store: self.1.clone(), key: ToneKey::Slot { slot, identity }, imported: None, required: false }
     }
 
     /// A binding to the folder's store, for chain `unit` of `identity` in `slot`.
     pub(crate) fn unit_binding(&self, unit: lf_engine::UnitId, slot: usize, identity: ToneIdentity) -> ToneBinding {
-        ToneBinding { store: self.1.clone(), key: ToneKey::Unit { unit, slot, identity }, imported: None }
+        ToneBinding { store: self.1.clone(), key: ToneKey::Unit { unit, slot, identity }, imported: None, required: false }
     }
 }
 

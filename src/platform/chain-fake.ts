@@ -913,6 +913,43 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
         emitChains();
       });
     },
+    // The native transaction (`engine_io/rig/recall.rs`) in the fake's terms: the sound whole, or the old
+    // units back under their ids with their tones, and every slot default as it was.
+    async recall(slot, units) {
+      fake.calls.push(['recall', slot, structuredClone(units)]);
+      guard();
+      if (held[slot].length > 0 || chains[slot].some((u) => u.state.state !== 'seated' || u.reloading)) {
+        refuse('Wait for the chain to settle or remove failed units first.');
+      }
+      for (const u of units) if (u.spec.kind === 'plugin') parkedTone(u.toneToken ?? 0, u.spec.plugin);
+      const defaults = new Map(slotTones);
+      const old = chains[slot].map(({ state, tone }) => ({ state: structuredClone(state), tone }));
+      const clear = async () => {
+        for (const { state } of [...chains[slot]].reverse()) await host.remove(state.id);
+      };
+      const seat = async (id: UnitId, spec: UnitSpec, at: number, toneToken?: number): Promise<Unit> => {
+        await host.add(slot, id, spec, at, toneToken);
+        while (find(id)?.state.state === 'waiting') await new Promise((resolve) => setTimeout(resolve, 10));
+        return find(id) ?? refuse(`unit ${id} left its chain`);
+      };
+      try {
+        await clear();
+        for (const [i, u] of units.entries()) {
+          const { state } = await seat(u.id, u.spec, i, u.toneToken);
+          if (state.source !== u.source) refuse(`${state.name} no longer works the same way.`);
+        }
+      } catch (error) {
+        await clear();
+        slotTones.clear();
+        defaults.forEach((tone, key) => slotTones.set(key, tone));
+        for (const [i, { state, tone }] of old.entries()) {
+          const { id, bypass } = state;
+          const spec: UnitSpec = state.kind === 'plugin' ? { kind: state.kind, plugin: state.plugin, bypass } : { kind: state.kind, params: state.params, bypass };
+          (await seat(id, spec, i)).tone = tone;
+        }
+        throw error;
+      }
+    },
     async reload(unit, plugin, since, toneToken) {
       fake.calls.push(['reload', unit, structuredClone(plugin), since, toneToken]);
       guard();

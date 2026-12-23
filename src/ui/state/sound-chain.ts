@@ -1,4 +1,4 @@
-import { mintUnitId, offersBuiltin, platform, type PluginRef, type UnitId, type UnitParamId, type UnitState } from '../../platform';
+import { mintUnitId, offersBuiltin, platform, type PluginRef, type RecallUnit, type UnitParamId, type UnitState } from '../../platform';
 import { MAX_TONE_BYTES } from '../../session/archive-limits';
 import { looper } from './audio';
 import { chainTakesInput, MAX_CHAIN, scannedPickerPlugins, slotChain, unitGeneration } from './chain';
@@ -111,103 +111,77 @@ export async function captureChainSound(slot: Slot): Promise<ChainSound> {
   return sound;
 }
 
-async function waitFor(slot: Slot, ready: (units: UnitState[]) => boolean): Promise<void> {
-  const deadline = Date.now() + 4000;
-  while (true) {
-    checkIdle(slot);
-    if (ready(slotChain(slot).units)) return;
-    if (Date.now() >= deadline) throw new Error('The engine did not confirm the chain change.');
+/** Poll the feed's state, for the feed lags the host's answer by a frame or two. */
+async function waitFor(ready: () => boolean): Promise<boolean> {
+  const deadline = Date.now() + 2000;
+  while (!ready()) {
+    if (Date.now() >= deadline) return false;
     await new Promise((resolve) => setTimeout(resolve, 25));
   }
+  return true;
 }
 
-// Load the saved tone on the first instance. A second load can orphan its editor (D29).
-async function addUnit(slot: Slot, id: UnitId, u: SoundUnit, at: number): Promise<void> {
-  const chain = platform.chain;
-  const spec = u.kind === 'plugin'
-    ? { kind: u.kind, plugin: u.plugin, bypass: u.bypass }
-    : { kind: u.kind, params: u.params, bypass: u.bypass };
-  const token = u.kind === 'plugin' ? (await chain.importTone(slot, u.tone, u.plugin, id, true)).token : undefined;
-  if (token === null) throw new Error(`${u.name} could not restore its settings.`);
-  try {
-    checkIdle(slot);
-    if (slotChain(slot).units.length !== at) throw new Error('The chain changed during recall.');
-    if (await chain.add(slot, id, spec, at, token) !== 'seated') throw new Error('The chain is waiting for a take.');
-  } catch (error) {
-    if (token !== undefined) await chain.forgetTone(token).catch((e: unknown) => {
-      console.error('[sounds] could not drop the parked chain tone', e);
-    });
-    throw error;
-  }
-}
-
-function matchesUnit(u: SoundUnit, live: UnitState): boolean {
-  if (u.source !== live.source || u.bypass !== !!live.bypass || u.kind !== live.kind) return false;
-  if (u.kind === 'plugin') return live.kind === 'plugin' && samePluginDescriptor(u.plugin, live.plugin);
-  return live.kind !== 'plugin' && fields[u.kind].every((key) => u.params[key] === live.params?.[key]);
-}
-
-async function replace(slot: Slot, sound: ChainSound, owned: Set<UnitId>): Promise<void> {
-  const chain = platform.chain;
-  for (const u of [...slotChain(slot).units].reverse()) {
-    checkIdle(slot);
-    if (!owned.has(u.id) || (!settled(u) && (u.state !== 'failed' || u.parked))) {
-      throw new Error('The chain changed during recall.');
-    }
-    await chain.remove(u.id);
-    await waitFor(slot, (units) => units.every((v) => v.id !== u.id));
-  }
-
-  const ids: UnitId[] = [];
-  for (const [i, u] of sound.units.entries()) {
-    checkIdle(slot);
-    if (slotChain(slot).units.length !== i) throw new Error('The chain changed during recall.');
-    const id = mintUnitId();
-    if (owned.has(id) || slotChain(slot === 0 ? 1 : 0).units.some((v) => v.id === id)) {
-      throw new Error('A unit ID was already in use. Try again.');
-    }
-    owned.add(id);
-    ids.push(id);
-    await addUnit(slot, id, u, i);
-    await waitFor(slot, (units) => units.some((v) => v.id === id && settled(v)));
-    const live = slotChain(slot).units;
-    if (live.length !== ids.length || !ids.every((n, j) => live[j].id === n && matchesUnit(sound.units[j], live[j]))) {
-      throw new Error(`The chain changed or ${u.name} no longer works the same way.`);
+/** Park each plugin's saved settings, `tokens` naming them: the host loads them on the first instance. A
+ * second load can orphan its editor (D29). */
+async function park(slot: Slot, sound: ChainSound, tokens: number[]): Promise<RecallUnit[]> {
+  const units: RecallUnit[] = [];
+  for (const u of sound.units) {
+    const [id, source] = [mintUnitId(), u.source];
+    if (u.kind === 'plugin') {
+      const { token } = await platform.chain.importTone(slot, u.tone, u.plugin, id, true);
+      if (token === null) throw new Error(`${u.name} could not restore its settings.`);
+      tokens.push(token);
+      units.push({ id, source, spec: { kind: u.kind, plugin: u.plugin, bypass: u.bypass }, toneToken: token });
+    } else {
+      units.push({ id, source, spec: { kind: u.kind, params: u.params, bypass: u.bypass } });
     }
   }
-  setSlotLevel(slot, sound.level);
+  return units;
 }
 
+// The host owns the exchange: the sound plays whole, or the old chain is back with its settings.
 async function recall(slot: Slot, sound: ChainSound): Promise<void> {
   const before = stamp(slot);
   await validate(sound);
-  const backup = await captureChainSound(slot);
-  if (stamp(slot) !== before) throw new Error('The chain changed. Try again.');
-  const owned = new Set(slotChain(slot).units.map((u) => u.id));
+  const old = chainKey(slot);
+  const tokens: number[] = [];
   chooseChainUnit(slot);
   const wasLive = inputArmed()[slot];
+  const resume = () => {
+    if (wasLive && chainTakesInput(slot)) resumeEngineLive(slot, true);
+  };
   holdEngineLive(slot, wasLive);
   setReplacingChain(true);
+  let exchanged = false;
   try {
+    const units = await park(slot, sound, tokens);
     // Never expose an empty chain or a plugin's initial settings to the player's live input.
-    if (wasLive) {
-      if (!(await disarmInputInternal(slot))) throw new Error('Could not stop live input.');
-      await waitFor(slot, () => !inputArmed()[slot]);
+    if (wasLive && !(await disarmInputInternal(slot) && await waitFor(() => !inputArmed()[slot]))) {
+      throw new Error('Could not stop live input.');
     }
     if (stamp(slot) !== before) throw new Error('The chain changed. Try again.');
-    try {
-      await replace(slot, sound, owned);
-    } catch (error) {
-      try {
-        if (!chainKey(slot) || stamp(slot) !== before) await replace(slot, backup, owned);
-      } catch {
-        throw new Error(`${String(error)} The previous chain could not be fully restored. Check the slot.`);
-      }
-      if (wasLive && chainTakesInput(slot)) resumeEngineLive(slot, true);
-      throw error;
-    }
+    exchanged = true;
+    await platform.chain.recall(slot, units);
+    const ids = units.map((u) => u.id).join();
+    await waitFor(() => chainKey(slot) !== '' && slotChain(slot).units.map((u) => u.id).join() === ids);
+    setSlotLevel(slot, sound.level);
     if (sound.units[0]?.source) setActiveSlot(slot);
-    if (wasLive && chainTakesInput(slot)) resumeEngineLive(slot, true);
+    resume();
+  } catch (error) {
+    for (const token of tokens) {
+      await platform.chain.forgetTone(token).catch((e: unknown) => {
+        console.error('[sounds] could not drop the parked chain tone', e);
+      });
+    }
+    // A chain the host could not put back whole stays muted.
+    // The host's word on it (`rig/recall.rs` `put_back`) comes ahead of the feed, which may still show the old chain.
+    // Tauri rejects with the host's text, the fake with an `Error`.
+    const lost = String(error).includes('could not be put back');
+    const back = !lost && await waitFor(() => chainKey(slot) === old);
+    if (back) resume();
+    // A plugin's own reason says neither which sound plays now nor, often, anything a player can read.
+    if (exchanged && back) throw new Error('Could not load this sound. The one you had is back.', { cause: error });
+    throw error;
   } finally {
     setReplacingChain(false);
     holdEngineLive(slot, false);

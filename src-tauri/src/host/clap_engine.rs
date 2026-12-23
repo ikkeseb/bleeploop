@@ -430,6 +430,10 @@ impl UnitProcessor for ClapUnit {
         }
     }
 
+    fn owes_edits(&self) -> bool {
+        !self.params.is_empty()
+    }
+
     fn stop(&mut self) {
         self.processor = match self.processor.take() {
             Some(Processor::Started(started)) => Some(Processor::Stopped(started.stop_processing())),

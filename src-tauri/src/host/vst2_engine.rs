@@ -334,6 +334,10 @@ impl UnitProcessor for Vst2Unit {
     }
 
     /// Bookkeeping only: `effStopProcess` is the owner's call (`Vst2Plugin::suspend`).
+    fn owes_edits(&self) -> bool {
+        !self.params.is_empty()
+    }
+
     fn stop(&mut self) {}
 
     fn into_any(self: Box<Self>) -> Box<dyn std::any::Any + Send> {

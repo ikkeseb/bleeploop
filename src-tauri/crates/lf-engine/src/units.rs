@@ -227,8 +227,8 @@ impl UnitProcessor for EchoUnit {
             return None;
         }
         // Do not call `follow_tempo` here: `process` follows tempo on this frame after all same-frame
-        // commands have applied, matching `InputFx` (where a same-frame tempo change cancels an
-        // `EchoTime` ramp and snaps to the new time in either command order).
+        // commands have applied, matching `InputFx` (where a tempo change on an `EchoTime` change's frame
+        // replaces its ramp, in either command order).
         let ctl = unit_ctl(cx, self.sample_rate);
         let applied = self.channels[0].set_param(p, value, ctl);
         self.channels[1].set_param(p, value, ctl);

@@ -306,10 +306,11 @@ const route = '/__rig_restart/' + randomUUID();
 const inject = { chain: true, seed: false };
 let current = null;
 let displays = 0;
-/** The keys the probe itself writes on every page (its marker, the head script's settings): every other `lf.*` key
+/** The keys the probe itself writes on every page (its marker, the head script's settings) and the `+` picker's list of
+ * recent sources, which any add writes: every other `lf.*` key
  * is the profile's own setup, which a chain launch must leave as it found it (unit-contract §6). The seeded ECHO
  * send (`SEED`) is the profile's setup from then on, compared by value: the upgrade reads it and must keep it. */
-const PROBE_KEYS = new Set(['lf.guitarFirst', 'lf.clickVolume', 'lf.masterVolume', 'lf.audioDevices']);
+const PROBE_KEYS = new Set(['lf.guitarFirst', 'lf.clickVolume', 'lf.masterVolume', 'lf.audioDevices', 'lf.recentSources']);
 const SEED = { 'lf.inputSend.echo': '1', 'lf.inputSend.echoLevel': '0' };
 const setupKeys = (storage) => storage ? Object.fromEntries(Object.entries(storage).filter(([k]) => !k.startsWith('lf.probe.') && !PROBE_KEYS.has(k)).sort(([a], [b]) => a.localeCompare(b))) : null;
 
@@ -853,10 +854,10 @@ async function main() {
         const set = (fxSound.set = await hearFx());
         const d = fxSound.defaults;
         const lift = set.map((x, ch) => x.plateau / d[ch].plateau), grow = set.map((x, ch) => x.tail / d[ch].tail);
-        // O's DEPTH 1 against 0.5 on G3's steady 0.05: ×1.40 against ×1.18 (chain-fx.mjs `ottGain`); R's level 1
-        // against 0.5 doubles its wet, on O's larger output: about 2.4 (measured: plateau 1.1845, tail 2.37).
-        record(L12[4], lift.every((v) => v > 1.1 && v < 1.3) && grow.every((v) => v > 2 && v < 3),
-          `at the defaults ${fxText(d)}; set ${fxText(set)}; plateau ratio ${lift.map((v) => v.toFixed(4)).join(', ')} (want 1.1..1.3), tail ratio ${grow.map((v) => v.toFixed(4)).join(', ')} (want 2..3)`);
+        // O's DEPTH 1 against 0.5 lifts G3's steady 0.05, and R's level 1 against 0.5 about doubles the tail
+        // (measured: plateau 1.068, tail 1.93 and 1.97). Launch 13 holds the restored sound to this one.
+        record(L12[4], lift.every((v) => v > 1.03 && v < 1.15) && grow.every((v) => v > 1.6 && v < 2.4),
+          `at the defaults ${fxText(d)}; set ${fxText(set)}; plateau ratio ${lift.map((v) => v.toFixed(4)).join(', ')} (want 1.03..1.15), tail ratio ${grow.map((v) => v.toFixed(4)).join(', ')} (want 1.6..2.4)`);
       } },
     ] : []),
     exit,

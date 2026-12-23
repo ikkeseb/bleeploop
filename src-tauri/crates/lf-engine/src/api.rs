@@ -1048,8 +1048,8 @@ pub trait UnitProcessor: Send {
     /// chain's first effect; silence for a source); `events` are the slot's notes, sorted by offset,
     /// every offset `< out[0].len()`. `out` is overwritten, every sample finite (the rack silences and
     /// counts a call that is not). Never allocates, locks or waits. Called on the audio thread, except
-    /// one silent frame carrying a removal's released notes while no device runs (on the thread that
-    /// holds the engine, just before [`UnitProcessor::stop`]). A SYNTH alone also gets calls of no
+    /// one silent frame while no device runs, on the thread that holds the engine: a removal's released
+    /// notes, just before [`UnitProcessor::stop`], and edits the unit owes ([`UnitProcessor::owes_edits`]). A SYNTH alone also gets calls of no
     /// frames, every event at offset 0: the slot's events sent ahead of a [`Command::SetUnitParam`] on
     /// its frame, handed to it before the param so the two apply in ring order
     /// (`Rack::set_unit_param`), and the engine's last wheels when it is seated in the note target's
@@ -1061,6 +1061,12 @@ pub trait UnitProcessor: Send {
     /// Never allocates, locks or waits.
     fn set_param(&mut self, _cx: &UnitCx, _param: UnitParam, _value: f64) -> Option<f64> {
         None
+    }
+    /// Whether edits its owner sent wait for the unit's next `process` (a plugin takes its parameters
+    /// there). While no device runs nothing renders, so the rack gives such a unit one silent frame: a tone
+    /// saved meanwhile then holds what its sliders show. Never allocates, locks or waits.
+    fn owes_edits(&self) -> bool {
+        false
     }
     /// The bypass, on its frame (`cx.frame`, before the frames from it are rendered): an install that
     /// arrives bypassed, [`Command::SetUnitBypass`], [`Action::ToggleUnit`]. True: the unit bypasses

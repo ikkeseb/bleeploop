@@ -11,6 +11,9 @@
  *   (`off · WASAPI runs`) at the other rows' height, and the Sample rate, one option under WASAPI, is a
  *   read-out (the select's box, disabled, no caret, the legend's colour) while the Buffer stays a pick;
  *   the rail's DIAGNOSTICS claims audio only (`audio ok`); PLUGINS with no plugin says what to do;
+ * - while a lane counts in or records, the controls that reopen the device are disabled, a line says why
+ *   and a buffer change forced through opens nothing; Share stays live; when the take ends a buffer pick
+ *   opens the device again;
  * - under ASIO the input and output device selects are disabled and name the ASIO device, and a slot's
  *   input pick offers the ASIO device's inputs; pruning an unplugged Windows endpoint leaves the slots'
  *   input picks alone; a pair saved on a device with more inputs goes to the startup open as saved and
@@ -122,6 +125,39 @@ await probe(async ({ open }) => {
     window.__lf.ui.openSettings('plugins');
     await pause(60);
     wasapiUi.pluginsHint = document.querySelector('#lf-settings-plugins .audio-settings__hint')?.textContent.trim() ?? null;
+
+    window.__lf.ui.openSettings('device');
+    await pause(60);
+    const control = (label) => document.querySelector(`[aria-label="${label}"]`);
+    const setLane = (seq, state, armed) =>
+      window.__lf.native.emit({ seq, reset: false, events: [{ Lane: { frame: 0, lane: 0, info: {
+        state, length: 0, armed, autoArmed: false, canUndo: false, canReverse: false, reversed: false, stopAt: null, fading: false, retakePass: 0,
+      } } }] });
+    const pickBuffer = async (frames) => {
+      const from = calls.length;
+      control('Buffer size in frames').value = frames;
+      control('Buffer size in frames').dispatchEvent(new Event('change', { bubbles: true }));
+      await pause(150);
+      return calls.slice(from).filter((c) => c.startsWith('open:'));
+    };
+    const lockable = ['Use ASIO low-latency audio', 'Buffer size in frames', 'Audio input device', 'Output device', 'Share output device'];
+    const devicePage = () => ({
+      disabled: lockable.filter((label) => control(label).disabled),
+      why: [...document.querySelectorAll('#lf-settings-device .audio-settings__hint')].map((h) => h.textContent.trim()).filter((t) => /take is recording/.test(t)).length,
+    });
+    const take = {};
+    setLane(1, 'Recording', true);
+    await pause(30);
+    take.countIn = devicePage();
+    setLane(2, 'Recording', false);
+    await pause(30);
+    take.recording = devicePage();
+    take.opened = await pickBuffer('512');
+    take.shown = control('Buffer size in frames').value;
+    setLane(3, 'Empty', false);
+    await pause(30);
+    take.ended = devicePage();
+    take.reopened = await pickBuffer('512');
     window.__lf.ui.closeSettings();
 
     await settings.setAsioEnabled(true);
@@ -147,7 +183,7 @@ await probe(async ({ open }) => {
       slotInputs: slotInput ? slotInput.options.length - 1 : null,
     };
     window.__lf.ui.closeSettings();
-    return { startup, earlyScan, final, wasapiUi, afterWindowsPrune, asioUi };
+    return { startup, earlyScan, final, wasapiUi, take, afterWindowsPrune, asioUi };
   });
   console.log(JSON.stringify(result));
   assert.equal(result.earlyScan, false, 'a manual rescan must not bypass startup');
@@ -163,6 +199,15 @@ await probe(async ({ open }) => {
   assert.deepEqual({ disabled: w.buffer.disabled, caret: w.buffer.caret }, { disabled: false, caret: true }, 'the buffer stays a pick');
   assert.deepEqual({ device: w.rail.device, diagnostics: w.rail.diagnostics }, { device: 'WASAPI', diagnostics: 'audio ok' }, 'DIAGNOSTICS claims audio only');
   assert.equal(w.pluginsHint, 'No plugins found yet: press Add folder… and pick the folder your CLAP, VST3 or VST2 plugins are in.', 'PLUGINS with no plugin says what to do');
+  const locked = { disabled: ['Use ASIO low-latency audio', 'Buffer size in frames', 'Audio input device', 'Output device'], why: 1 };
+  assert.deepEqual(result.take, {
+    countIn: locked,
+    recording: locked,
+    opened: [],
+    shown: '128', // the pick goes back to the device that runs: the 256 above was saved, never opened
+    ended: { disabled: [], why: 0 },
+    reopened: ['open:Wasapi:512'],
+  }, 'a take in flight keeps its device: what reopens it is disabled and opens nothing until the take ends');
   // Four inputs: In 1..In 4 and the pairs In 1+2, In 3+4.
   assert.deepEqual(result.asioUi, { inputDisabled: true, outputDisabled: true, name: 'Probe ASIO', slotInputs: 6 });
   assert.deepEqual(result.afterWindowsPrune, { inputChannel: '1', slotInputChannels: [1, null] },

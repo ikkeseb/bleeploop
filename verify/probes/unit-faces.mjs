@@ -12,7 +12,8 @@
  *   the last step sent even through one-by-one late reports (an unchanged snapshot answers nothing), a wheel event normalizes `deltaMode` and sends
  *   once, and every read-out stays on the feed once let go; FEEDBACK (0 to 95 %) and LEVEL by the keyboard
  *   and a drag, a knob following the hand only while the drag holds it (a release or a lost capture hands it
- *   back to the feed and returns pointer-only focus to the frame so Space/Enter drive the looper); the power
+ *   back to the feed and returns pointer-only focus to the frame so Space/Enter drive the looper), Shift
+ *   pressed or released on the way moving nothing by itself; a sideways scroll passes by; the power
  *   switch is the unit's bypass, and the face shows it; scripted `unitMeters` frames light the tape and OUT
  *   and the trace slides toward the past, and a frame without the unit clears both traces and both ladders;
  *   a right-only pulse and the silence after it, both between two draws, are drawn on R and its ladder alone,
@@ -651,6 +652,37 @@ await probe(async ({ open }) => {
         const took = (await chains())[0].units.find((u) => u.id === echo).params.echoLevel;
         assert.ok(took > 0.66 && took < 0.76, `a 44 px drag up lifts LEVEL by about 0.2 (took ${took})`);
         assert.match(await page.locator('.echo .uface__ctl:has([data-param="echoLevel"]) .uface__val').textContent(), new RegExp(`^${Math.round(took * 100)}`));
+      });
+      await check('a knob’s drag: Shift pressed or released on the way moves nothing by itself, only what follows is finer', async () => {
+        await openFace('echo');
+        const fb = page.getByRole('slider', { name: 'ECHO feedback' });
+        await fb.focus();
+        await page.keyboard.press('Home');
+        for (let i = 0; i < 4; i++) await page.keyboard.press('PageUp');
+        await settle();
+        const b = await fb.boundingBox();
+        const [x, y] = [Math.round(b.x + b.width / 2), Math.round(b.y + b.height / 2)];
+        const read = [];
+        await page.mouse.move(x, y);
+        await page.mouse.down();
+        for (const [up, shift] of [[88, false], [89, true], [109, true], [131, false]]) {
+          await page.keyboard[shift ? 'down' : 'up']('Shift');
+          await page.mouse.move(x, y - up);
+          read.push(await fb.getAttribute('aria-valuenow'));
+        }
+        await page.mouse.up();
+        await settle();
+        assert.deepEqual(read, ['78', '78', '80', '90']);
+      });
+      await check('a sideways scroll over a knob or TIME passes by to the browser and changes nothing', async () => {
+        await openFace('echo');
+        for (const name of ['ECHO feedback', 'ECHO time']) {
+          const el = page.getByRole('slider', { name });
+          const before = await el.getAttribute('aria-valuenow');
+          const passed = await el.evaluate((n) => n.dispatchEvent(new WheelEvent('wheel', { deltaX: 100, bubbles: true, cancelable: true })));
+          await settle();
+          assert.deepEqual([passed, await el.getAttribute('aria-valuenow')], [true, before], name);
+        }
       });
       await check('a knob’s held value never sticks: it follows the hand in a drag, let go it reads the feed', async () => {
         await openFace('echo');

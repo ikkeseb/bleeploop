@@ -13,7 +13,7 @@ const ampTone = 'QkxUTgEABAAAAHZzdDMUAAAAQzpcRmFrZVxGYWtlQW1wLnZzdDMIAAAAZmFrZS5
 
 await probe(async ({ open }) => {
   for (const chain of [false, true]) {
-    const { page } = await open({
+    const { page, consumeConsoleErrors } = await open({
       viewport: { width: 1920, height: 1080 },
       init: async (p) => {
         if (!chain) await p.route('**/src/platform/host.web.ts', async (route) => {
@@ -104,21 +104,22 @@ await probe(async ({ open }) => {
       await pick('REVERB');
       await page.locator('.slot--a [data-kind="reverb"]').waitFor();
       await page.evaluate(() => {
-        const host = window.__lf.native.chain.host;
-        const add = host.add.bind(host);
-        host.add = async (...args) => {
-          if (args[2].kind !== 'echo') return add(...args);
-          host.add = add;
+        const { host, failures } = window.__lf.native.chain;
+        const recall = host.recall.bind(host);
+        host.recall = async (slot, units) => {
+          host.recall = recall;
+          failures.set(units.find((u) => u.spec.kind === 'echo').id, 'Cannot seat echo');
           const { runAction } = await import('/src/app/actions.ts');
           window.recDisabled = document.querySelector('.lp-core').disabled;
           runAction('recDub');
           runAction('recDub', 1);
-          throw new Error('Cannot seat echo');
+          return recall(slot, units);
         };
       });
       await show();
       await saved.click();
-      await error(/Cannot seat echo/);
+      await error(/The one you had is back/);
+      consumeConsoleErrors('[sounds] recall failed');
       assert.ok(await page.evaluate(() => window.recDisabled && !window.__lf.native.sent.some(
         (c) => c.Action === 'RecDub' || c.ActionOn?.[1] === 'RecDub',
       )), 'neither the lane nor a transport key starts a take mid-replacement');

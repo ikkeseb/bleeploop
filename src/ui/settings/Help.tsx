@@ -268,7 +268,7 @@ function Manual(props: { hidden: boolean }) {
           <p>Track <strong>UNDO</strong> removes the last overdub or restores a trimmed take. Press again to redo. In a narrow window, find it under <strong>EDIT</strong>.</p>
           <p>
             Cleared all tracks? Press <strong>↶ UNDO</strong> in place of <strong>✕ ALL</strong> before starting a take, importing or quitting.
-            This restores the last autosave, which may miss recent mix changes.
+            This restores the loops and their mix as they were at your first press.
           </p>
         </section>
       </div>
@@ -319,7 +319,7 @@ function Manual(props: { hidden: boolean }) {
           <li><span class="help__note">END STOP</span> on: a track's stop and ■ ALL wait for the end of the loop; it never delays a recording or overdub. While tracks wait, ■ ALL reads <span class="help__note">■ NOW</span>, and a second stop lands right away</li>
           <li><span class="help__note">FADE</span> fades every playing track out over the bars on its key (1, 2, 4 or 8: drag or scroll on the key) and stops them on the first bar line after; press it again while <span class="help__note">FADING</span> to stop now. Volumes never move, so ▶ ALL brings the tracks back</li>
           <li>Press <span class="help__note">✕ ALL</span> then <span class="help__note">CONFIRM</span> to clear every track and unlock the tempo and time signature</li>
-          <li>After ✕ ALL or a <span class="help__note">CLR</span> that empties the last track, look for <span class="help__note">↶ UNDO</span> in place of ✕ ALL. It restores the last autosave, which may miss recent mix changes. Use it before you start a take, import a session or close the app</li>
+          <li>After ✕ ALL or a <span class="help__note">CLR</span> that empties the last track, look for <span class="help__note">↶ UNDO</span> in place of ✕ ALL. It restores the loops and their mix as they were at your first press. Use it before you start a take, import a session or close the app</li>
         </ul>
       </ManualTopic>
 
@@ -410,7 +410,7 @@ function ChainGuitar() {
     <ul class="help__list">
       <li>Pick the slot's input (<span class="help__note">In 1</span>, <span class="help__note">In 2</span>…). Press <span class="help__note">LIVE</span> only if its light is off. Play a few notes and watch the slot's meter. Leave the chain empty for a dry sound. Both slots can be live at once, each on its own input</li>
       <li>The <span class="help__note">+</span> after a slot's plates adds to its chain: an effect (<span class="help__note">ECHO</span>, <span class="help__note">REVERB</span>, <span class="help__note">RING MOD</span>, <span class="help__note">OTT</span>), a built-in instrument or one of your plugins, such as an amp plugin for the guitar. The sound runs through the plates from left to right: drag a plate, or use Move left and Move right in its menu, to change the order. An instrument always comes first; it plays the keys and takes no input</li>
-      <li>A plate's round lamp switches it on or bypasses it, and Remove in its menu takes it out. On a plugin's plate the window icon (or Editor in its menu) opens the plugin's own window, and its name opens its first parameters. A built-in effect's name opens its own panel: drag it anywhere, and resize it from its lower right corner</li>
+      <li>A plate's round lamp switches it on or bypasses it, and Remove in its menu takes it out. A plate that failed to load has a try again arrow in the lamp's place: it keeps its sound. On a plugin's plate the window icon (or Editor in its menu) opens the plugin's own window, and its name opens its first parameters. A built-in effect's name opens its own panel: drag it anywhere, and resize it from its lower right corner</li>
       <li>ECHO, REVERB and RING MOD add their sound to what reaches them and pass the dry sound on untouched. OTT evens out loud and quiet in three bands: <span class="help__note">DEPTH</span> sets how hard it works, <span class="help__note">TIME</span> how fast it lets go, <span class="help__note">UP</span> how much it lifts the quiet parts and <span class="help__note">DOWN</span> how much it tames the loud ones. What a chain does is heard as you play and recorded into the loop</li>
       <li>Each slot's volume sets its level after its chain</li>
     </ul>

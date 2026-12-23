@@ -356,17 +356,17 @@ fn e_an_early_stop_keeps_the_nearest_whole_loops_past_the_master_and_whole_bars_
 
 #[test]
 fn f_the_next_take_may_reach_the_longest_multiply_the_buffer_holds() {
-    // (rate, bpm, lane buffer seconds, the bound over a 1-, 2-, 3- and 4-bar master)
-    for (sr, bpm, seconds, want) in [
-        (48000, 120.0, 60.0, [30, 30, 30, 28]),
-        (48000, 120.0, 20.0, [10, 10, 9, 8]),
+    // (rate, bpm, lane buffer seconds, the bound before a master, over a 1-, 2-, 3- and 4-bar master)
+    for (sr, bpm, seconds, first, want) in [
+        (48000, 120.0, 60.0, 30, [30, 30, 30, 28]),
+        (48000, 120.0, 20.0, 10, [10, 10, 9, 8]),
         // 137 bpm at 44.1 kHz fits 34 bars in 60 s: the FIXED bound of 32 caps it.
-        (44100, 137.0, 60.0, [32, 32, 30, 32]),
+        (44100, 137.0, 60.0, 32, [32, 32, 30, 32]),
     ] {
         for (k, bars) in [1, 2, 3, 4].into_iter().enumerate() {
             let mut rig = Rig::with(Opts { sr, start: sr as Frame, loop_seconds: seconds, ..Default::default() });
             rig.set(Command::SetBpm(bpm));
-            assert_eq!(rig.engine.looper().next_take_max_bars(rig.bpm(), rig.meter()), 32, "no master: 32");
+            assert_eq!(rig.engine.looper().next_take_max_bars(rig.bpm(), rig.meter()), first, "sr={sr} bpm={bpm} {seconds} s, no master: what the buffer holds");
             master_of(&mut rig, bars, |_| 0.25);
             let max = rig.engine.looper().next_take_max_bars(rig.bpm(), rig.meter());
             assert_eq!(max, want[k], "sr={sr} bpm={bpm} {seconds} s, a {bars}-bar master");

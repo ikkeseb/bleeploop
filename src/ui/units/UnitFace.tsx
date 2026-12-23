@@ -3,6 +3,7 @@ import type { UnitParamId, UnitState } from '../../platform';
 import { setUnitParam, slotChain, toggleUnit } from '../state/chain';
 import { faceLayouts, nearHome, placeFace, sizeFromCorner, stepSize, type FaceAt, type FaceBox, type FaceInput } from './face-place';
 import { faceLayer, plateOf, raiseFace, type FaceKind } from './face-store';
+import { dragTravel, sideways } from '../transport/value-drag';
 import './unit-face.css';
 
 /**
@@ -358,7 +359,7 @@ export function FaceKnob(props: { def: KnobDef; narrow: () => boolean; unit: () 
     setUnitParam(props.unit().id, k.param, x);
     return x;
   };
-  let drag: { id: number; y: number; from: number; el: HTMLElement } | null = null;
+  let drag: { id: number; from: number; travel: ReturnType<typeof dragTravel>; el: HTMLElement } | null = null;
   const letGo = (returnToFrame = false) => {
     const el = drag?.el;
     drag = null;
@@ -377,12 +378,12 @@ export function FaceKnob(props: { def: KnobDef; narrow: () => boolean; unit: () 
     const el = e.currentTarget as HTMLElement;
     el.focus({ preventScroll: true });
     el.setPointerCapture(e.pointerId);
-    drag = { id: e.pointerId, y: e.clientY, from: log ? travel() : value(), el };
+    drag = { id: e.pointerId, from: log ? travel() : value(), travel: dragTravel(-e.clientY), el };
     setHeld(value());
   };
   const onMove = (e: PointerEvent) => {
     if (!drag || drag.id !== e.pointerId || !enabled()) return;
-    const d = ((drag.y - e.clientY) / DRAG_PX) * (e.shiftKey ? 0.25 : 1);
+    const d = drag.travel(-e.clientY, e.shiftKey) / DRAG_PX;
     setHeld(send(log ? fromTravel(drag.from + d) : drag.from + d * (max - min)));
   };
   const onUp = (e: PointerEvent) => {
@@ -399,7 +400,7 @@ export function FaceKnob(props: { def: KnobDef; narrow: () => boolean; unit: () 
     e.stopPropagation();
   };
   const wheel = (e: WheelEvent) => {
-    if (!enabled()) return;
+    if (!enabled() || sideways(e)) return;
     e.preventDefault();
     const step = e.deltaY < 0 ? 0.01 : -0.01;
     send(log ? fromTravel(travel() + step) : value() + step);

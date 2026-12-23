@@ -67,6 +67,7 @@ const chain: ChainHost = {
   caps: FULL_CHAIN_CAPS,
   add: absent,
   remove: absent,
+  recall: absent,
   reload: absent,
   move: absent,
   openEditor: absent,

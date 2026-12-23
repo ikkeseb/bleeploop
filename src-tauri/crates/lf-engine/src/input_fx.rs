@@ -38,10 +38,10 @@
 //!
 //! As the lane FX (`effects`): every value is a [`ToneParam`] and every change a 20 ms ramp ([`RAMP`])
 //! from the frame it lands on, computed per 128-frame quantum on the DSP clock, so a change sounds from
-//! the next quantum boundary and any block split renders the same bits. The echo's time follows the
-//! clock's tempo at once from the next quantum boundary (a lane delay's `set_timing`); a division change
-//! ramps. The ring's frequency ramps exponentially, as Tone ramps a frequency (`ToneParam::ramp_to`): its
-//! phase increment follows the ramp from the next quantum boundary and never jumps to the new value.
+//! the next quantum boundary and any block split renders the same bits. The echo's time ramps from that
+//! boundary, for a new tempo as for a new division, so its read head never jumps. The ring's frequency
+//! ramps exponentially, as Tone ramps a frequency (`ToneParam::ramp_to`): its phase increment follows the
+//! ramp from the next quantum boundary and never jumps to the new value.
 //!
 //! # Off, and idle
 //!
@@ -192,7 +192,7 @@ impl Echo {
         match param {
             InputSendParam::EchoTime => {
                 self.time = clamp_index(value, DIVISIONS.len());
-                self.delay.delay_time.ramp_to(self.delay_seconds(), RAMP, ctl.now, ctl.frame);
+                self.retime(ctl);
                 self.time as f64
             }
             InputSendParam::EchoFeedback => {
@@ -208,12 +208,18 @@ impl Echo {
         }
     }
 
-    /// A new beat replaces the delay time at once, from the context time (`DelayFx::set_timing`).
     pub(crate) fn set_beat_period(&mut self, beat_period: f64, ctl: Ctl) {
         self.beat_period = beat_period;
-        let now = ctl.context_time(self.sample_rate);
-        self.delay.delay_time.cancel_scheduled_values(now, ctl.frame);
-        self.delay.delay_time.set_value_at_time(self.delay_seconds(), now, ctl.frame);
+        self.retime(ctl);
+    }
+
+    /// The delay time glides to the beat's division: a jump of the read head clicks in a sounding echo.
+    /// The ramp starts on the quantum it is first heard from, at the time reached there. Started on the
+    /// control's own frame, a change inside a running ramp (a tempo being dragged) would step the read
+    /// head back to where it was on that frame.
+    fn retime(&mut self, ctl: Ctl) {
+        let start = ctl.context_time(self.sample_rate);
+        self.delay.delay_time.ramp_to(self.delay_seconds(), RAMP, start, ctl.frame);
     }
 
     pub(crate) fn begin_quantum(&mut self, q: u64) {
@@ -657,8 +663,8 @@ impl InputFx {
         }
     }
 
-    /// The clock's tempo and meter at `frame`: a new quarter note re-times the echo from the next quantum
-    /// boundary. The beat is the bar's quarter note, as the lane delays take it (`LaneFx::follow_grid`).
+    /// The clock's tempo and meter at `frame`: a new quarter note re-times the echo (`Echo::retime`). The
+    /// beat is the bar's quarter note, as the lane delays take it (`LaneFx::follow_grid`).
     pub fn follow_tempo(&mut self, bpm: u32, meter: Meter, frame: Frame) {
         if bpm == 0 {
             return;

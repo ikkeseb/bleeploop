@@ -1325,7 +1325,7 @@ mod engine {
         // The unload is asked for before the owner gets on: its loop ends without another turn.
         handle.stop_serving();
         release.send(()).unwrap();
-        let export = tone::decode(&export.recv_timeout(PATIENCE).unwrap().unwrap()).unwrap();
+        let export = tone::decode(&export.recv_timeout(PATIENCE).unwrap().unwrap().bytes).unwrap();
         assert_eq!(export.state, b"state v", "the export took the state before the change");
         handle.unload().unwrap();
         assert_eq!(obs.marked_dirty.load(Relaxed), 1, "the teardown delivered the callback");
@@ -1351,7 +1351,7 @@ mod engine {
         *b.saved.lock().unwrap() = b"slot b".to_vec();
         slot_a.set_param(101, 0.75).unwrap();
         slot_b.set_param(101, 0.25).unwrap();
-        let exit = slot_b.start_tone_save().unwrap().recv_timeout(PATIENCE).unwrap().unwrap();
+        let exit = slot_b.start_tone_save().unwrap().recv_timeout(PATIENCE).unwrap().unwrap().bytes;
         assert_eq!(tone::decode(&exit).unwrap().state, b"slot b", "an export or the exit still gets what B plays");
         slot_a.unload().unwrap();
         assert_eq!(stored(&dir).as_deref(), Some(&b"imported"[..]), "the store keeps the import");
@@ -1400,7 +1400,7 @@ mod engine {
         assert!(wait_for(|| second.processes.load(Relaxed) > 4), "and the load went on");
         // The app's exit: a save asked of every slot, then the unload. Neither writes the defaults over
         // the tone the plugin refused (a reinstalled version of it may take it again).
-        let exit = handle.start_tone_save().unwrap().recv_timeout(PATIENCE).unwrap().unwrap();
+        let exit = handle.start_tone_save().unwrap().recv_timeout(PATIENCE).unwrap().unwrap().bytes;
         assert_eq!(tone::decode(&exit).unwrap().state, b"", "the save still hands back what plays: the defaults");
         assert_eq!(stored(&dir).as_deref(), Some(&b"state v"[..]), "the exit's save leaves the stored tone alone");
         handle.unload().unwrap();
@@ -3963,12 +3963,12 @@ mod chain_cmds {
     }
 
     /// (f) The rest of the plugin path: `list_params` lists the fixture's ids and an unlisted id's set
-    /// is refused; `tone_take` answers the tone's bytes; an editor closed by the plugin's own close
-    /// emits `chain:editor-closed` with the unit.
+    /// is refused; a set with no device running reaches the plugin; `tone_take` answers the tone's bytes;
+    /// an editor closed by the plugin's own close emits `chain:editor-closed` with the unit.
     #[test]
     fn f_params_tone_take_and_an_editor_the_plugin_closed_reach_the_chain_commands() {
         let _one = engine_slot::one_engine_test_at_a_time();
-        let device = fx::device(48_000);
+        let mut device = fx::device(48_000);
         let _feed = FeedStandIn::start(device.host().clone());
         let dir = TempDir::new("p4r3-f");
         let rig = Rig::new(&device, &dir);
@@ -3982,6 +3982,16 @@ mod chain_cmds {
         assert!(rig.chains.set_param(&rig.host, rig.doc(), unit, 7, 0.5).is_err(), "an unlisted id is refused");
         assert_eq!(rig.chains.set_param(&rig.host, rig.doc(), unit, 101, 0.25), Ok(()));
         assert!(wait_for(|| a.last_param.load(Relaxed) == 101), "a listed id reaches the plugin");
+
+        // The interface is gone and nothing renders: an edit reaches the plugin all the same, in one silent
+        // frame on the command's thread.
+        device.stop();
+        let blocks = device.blocks.load(Relaxed);
+        assert_eq!(rig.chains.set_param(&rig.host, rig.doc(), unit, 101, 0.75), Ok(()));
+        assert_eq!(f64::from_bits(a.last_param_value.load(Relaxed)), 0.75, "the plugin holds the edit made with no device");
+        assert_eq!(device.blocks.load(Relaxed), blocks, "no block rendered");
+        assert_eq!(a.rt_calls_off_device.swap(0, Relaxed), 1, "one silent frame, off the device's thread");
+        device.resume();
 
         *a.saved.lock().unwrap() = b"f-state".to_vec();
         let taken = rig.chains.tone_take(&rig.host, rig.doc(), unit).expect("tone_take");

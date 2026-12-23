@@ -66,6 +66,7 @@ import {
   openEngineDevice,
   setEngineShare,
   switchEngineAsioDriver,
+  takeHoldsDevice,
 } from '../state/engine-store';
 import { sharesInterface } from './share-target';
 import { SETTINGS_PAGE_LABELS, type SettingsPage } from '../../settings-opener';
@@ -86,7 +87,9 @@ import './audio-settings.css';
  * A device, buffer, rate or driver pick reopens the engine's device at once (a rate the loops were not
  * recorded at asks first: `openEngineDevice`); the input channel is each slot's own pick (the slot
  * header, `src/ui/instrument/SlotControls.tsx`); the ASIO driver row switches the driver live, and the
- * Buffer and Sample rate selects offer only the sizes and rates that driver takes.
+ * Buffer and Sample rate selects offer only the sizes and rates that driver takes. A reopen ends a take,
+ * so while one is in flight every control that reopens the device is disabled and a line says why
+ * (`takeHoldsDevice`); Share, which switches in place, stays live.
  */
 
 /** Which pages this platform exposes, including through links from outside the panel. */
@@ -412,6 +415,11 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
       {/* DEVICE: the first move of every jam. The driver side (ASIO, its driver, buffer, rate) and the
           round trip those picks give, then the Windows devices and Share. */}
       <Page id="device" shown={props.page}>
+        <Show when={takeHoldsDevice()}>
+          <div class="audio-settings__hint audio-settings__hint--flush" role="status">
+            A take is recording: stop it to change the device or its settings.
+          </div>
+        </Show>
         {/* The ASIO row shows the toggle whenever the binary can do ASIO; the driver itself is contacted
             only by the startup probe (saved preference on) or by turning the toggle on / Retry. The
             status line under it says why ASIO is not in use (`AsioStartupStatus` in host.ts). */}
@@ -433,7 +441,7 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
                 <input
                   type="checkbox"
                   checked={asioEnabled()}
-                  disabled={asioStatus().status === 'probing'}
+                  disabled={asioStatus().status === 'probing' || takeHoldsDevice()}
                   onChange={(e) => {
                     const checkbox = e.currentTarget;
                     void setAsioEnabled(checkbox.checked).then(() => {
@@ -456,7 +464,7 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
             <select
               class="audio-settings__select"
               value={selectedDriver()}
-              disabled={asioStatus().status === 'probing' || asioStatus().status === 'timed-out'}
+              disabled={asioStatus().status === 'probing' || asioStatus().status === 'timed-out' || takeHoldsDevice()}
               onChange={(e) => {
                 const v = e.currentTarget.value;
                 setSelectedDriver(v);
@@ -492,6 +500,7 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
               <button
                 type="button"
                 class="audio-settings__btn"
+                disabled={takeHoldsDevice()}
                 onClick={() =>
                   void probeAsio(true).then((report) => {
                     // The device runs on WASAPI meanwhile: a driver that starts takes over at once.
@@ -511,7 +520,7 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
           <select
             class="audio-settings__select"
             classList={{ 'audio-settings__select--fixed': bufferChoice().options.length === 1 }}
-            disabled={bufferChoice().options.length === 1}
+            disabled={bufferChoice().options.length === 1 || takeHoldsDevice()}
             value={shownBuffer()}
             onChange={(e) => {
               const select = e.currentTarget;
@@ -553,7 +562,7 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
           <select
             class="audio-settings__select"
             classList={{ 'audio-settings__select--fixed': rates().options.length === 1 }}
-            disabled={rates().options.length === 1}
+            disabled={rates().options.length === 1 || takeHoldsDevice()}
             value={rateValue(rates().shown)}
             onChange={(e) => {
               const select = e.currentTarget;
@@ -598,7 +607,7 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
           <select
             class="audio-settings__select"
             value={usingAsio() ? '' : selectedDevice()}
-            disabled={usingAsio()}
+            disabled={usingAsio() || takeHoldsDevice()}
             onChange={(e) => {
               const v = e.currentTarget.value;
               if (jackHost) {
@@ -629,7 +638,7 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
           <select
             class="audio-settings__select"
             value={usingAsio() ? '' : selectedOutput()}
-            disabled={usingAsio()}
+            disabled={usingAsio() || takeHoldsDevice()}
             onChange={(e) => {
               const v = e.currentTarget.value;
               if (jackHost) {

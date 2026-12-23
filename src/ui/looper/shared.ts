@@ -51,8 +51,9 @@ export function volumeDb(v: number): string {
  * the lane CLEAR's (which the engine arms and the feed shows: `LaneInfo.clearArmed`). */
 export const CONFIRM_WINDOW_MS = 2500;
 
-/** A two-press control's `onKeyDown` (lane CLR, ✕ ALL): a held Enter's key repeats would each click it,
- * and a repeat is not a second press. Enter only: a held Tab must still move focus on past the button. */
+/** The `onKeyDown` of a key whose second press means something else (CLR and ✕ ALL confirm, a stopping
+ * lane's STOP stops at once, UNDO redoes, a latch goes back): a held Enter's key repeats would each click
+ * it, and a repeat is not a second press. Enter only: a held Tab must still move focus on past the button. */
 export function noEnterRepeat(e: KeyboardEvent): void {
   if (e.key === 'Enter' && e.repeat) e.preventDefault();
 }

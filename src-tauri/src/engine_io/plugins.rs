@@ -105,7 +105,7 @@ impl LoadTarget<'_> {
         let tone = self
             .tones
             .clone()
-            .map(|store| ToneBinding { store, key: ToneKey::Slot { slot: usize::from(slot), identity }, imported });
+            .map(|store| ToneBinding { store, key: ToneKey::Slot { slot: usize::from(slot), identity }, imported, required: false });
         let began = Instant::now();
         let loaded = (self.open)(format, path.clone(), id.clone(), self.host.slot(usize::from(slot)), tone);
         let mut slots = lock(self.slots)?;
@@ -401,7 +401,12 @@ impl EngineApp {
     /// racing an unload).
     pub(crate) fn plugin_set_param(&self, state: &PluginHostState, frontend_epoch: u32, slot: u8, id: u32, value: f64) -> Result<(), String> {
         match loaded(&self.slots, slot, Some((state, frontend_epoch)))? {
-            Some(handle) => handle.set_param(id, value),
+            Some(handle) => {
+                handle.set_param(id, value)?;
+                // As a chain unit's (`Chains::set_param`): with no device running the plugin takes it here.
+                super::unit_host::service_if_idle(&self.host()?.core);
+                Ok(())
+            }
             None => Ok(()),
         }
     }

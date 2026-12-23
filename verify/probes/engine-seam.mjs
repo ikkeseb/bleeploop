@@ -11,8 +11,9 @@
  *   hands-free `Action`), a lane volume, no MIC (a slot set to Off goes live instead: `slot-sources.mjs`),
  *   a PC key (its note to native MIDI's router, `__lf.native.inputSent`, by its owner `key:<code>`), the
  *   FIXED key's bars over a committed loop (a bar at a time up to the loop, whole loops past it: F14; its bars
- *   show only while FIXED is on), the take chain (CHAIN only on an EMPTY lane while FIXED is on, sending
- *   `SetChain` and lit by the feed's `chained`, never its own flip; the chained wells, NEXT on the lane after
+ *   take a step only while FIXED is on) and before one (what a lane holds at the tempo), the take chain
+ *   (CHAIN only on an EMPTY lane while FIXED is on, sending `SetChain` and lit by the feed's `chained`,
+ *   never its own flip; the chained wells, NEXT on the lane after
  *   the recording one through a scripted handoff; FIXED off: PLAY again, a waiting mark in its title), IN FX
  *   (ECHO, RING MOD and OTT switches and parameters, their persisted values, the engaged pill and an adopted OTT depth clamped on screen),
  *   ⧉ COPY and ↔ WIDE in the lane's EDIT menu (`Copy`, `CopyWide`; the `copyWide` action is the engine's
@@ -506,6 +507,22 @@ await probe(async ({ open }) => {
   await fixedToggle.press('ArrowDown');
   await page.waitForTimeout(100);
   assert.deepEqual(await sent(), [], 'FIXED off: its bars take no step');
+
+  // Before a loop the key says what a 60-second lane holds at the tempo, and keeps the player's choice.
+  await emit({ events: [laneEvent(0, lane('Empty')), transport(0, false, 120)] });
+  await fixedToggle.click();
+  for (let bars = 7; bars <= 16; bars++) await more();
+  assert.equal((await fixedBars.textContent()).trim(), '16 BARS');
+  await emit({ events: [transport(0, false, 60)] });
+  assert.equal((await fixedBars.textContent()).trim(), '15 BARS', 'FIXED 16 at 60 BPM records 15 bars');
+  await clearSent();
+  await more();
+  await page.waitForTimeout(100);
+  assert.deepEqual(await sent(), [], 'a step up at the most a lane holds leaves the choice alone');
+  await emit({ events: [transport(0, false, 120)] });
+  assert.equal((await fixedBars.textContent()).trim(), '16 BARS', 'a faster tempo gives the 16 back');
+  await fixedToggle.click();
+  await emit({ events: [laneEvent(0, committed), transport(BAR, true, 120)] });
   await page.evaluate(() => document.activeElement?.blur());
 
   // ── The take chain: CHAIN on an EMPTY lane while FIXED is on, the engine's mark, NEXT in a running chain ──

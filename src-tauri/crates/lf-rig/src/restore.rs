@@ -40,6 +40,11 @@
 //! store the record with the player's unit before that rewrite lands, and a crash between the two
 //! writes forgets the player's unit at the next launch.
 //!
+//! **A recall** exchanges a slot's whole chain once the restore is done (`engine_io/rig/recall.rs`). One that
+//! worked ends every unit the plan holds there, one waiting for its missing plugin too (`Replaced`). One that
+//! failed put the old units back as new plates: they take their places in the plan again, so a unit it holds
+//! with no plate keeps its own (`PutBack`).
+//!
 //! **Closing** stops every action: the machine answers only the marker's close (SEAT-C), a log line for
 //! each forget whose tone files still wait, and `Done`, and nothing after. Close reads the marker as written or in flight: with a marker write out, it writes
 //! its own unless both the old and the new content already say what close keeps. It keeps each load
@@ -102,6 +107,12 @@ pub enum Event {
     Seen(NoticeId),
     /// The wait of the last [`Action::Backoff`] passed.
     BackoffElapsed,
+    /// A recall's new chain plays in `slot`: the plan holds nothing there any more, `pending` included. No
+    /// action answers it, nor `PutBack`: both come once the restore is done, ahead of a fresh view.
+    Replaced { slot: usize },
+    /// A recall failed and `slot`'s old units are back under their ids: `units` is the slot's record as the
+    /// recall found it, the units with no plate at their places.
+    PutBack { slot: usize, units: Vec<UnitRecord> },
 }
 
 /// What the machine asks the driver to do.
@@ -241,6 +252,12 @@ impl Restore {
         &self.plan
     }
 
+    /// The restore has nothing left to do or wait for ([`Action::Done`] came): this launch's crash marker is
+    /// gone from disk.
+    pub fn done(&self) -> bool {
+        self.done
+    }
+
     /// What every open answers until the page confirms it (D13).
     pub fn notice(&self) -> Option<&Notice> {
         self.notice.as_ref()
@@ -270,6 +287,14 @@ impl Restore {
             }
             Event::Closing => {
                 self.close(&mut out);
+                return out;
+            }
+            Event::Replaced { slot } => {
+                self.replaced(slot);
+                return out;
+            }
+            Event::PutBack { slot, units } => {
+                self.put_back(slot, units);
                 return out;
             }
             // Before the open, and once done: only what the model and the device are.
@@ -843,6 +868,30 @@ impl Restore {
                 units.retain(|u| u.id != id);
             }
         }
+    }
+
+    fn replaced(&mut self, slot: usize) {
+        let ended = std::mem::take(&mut self.plan.units[slot]).into_iter().chain(std::mem::take(&mut self.plan.pending[slot]));
+        for unit in ended {
+            self.plan.dispositions.remove(&unit.id);
+            self.device_retry.remove(&unit.id);
+            self.placed.remove(&unit.id);
+        }
+    }
+
+    /// Each unit but a held one is matched to its new plate at the next view (`Queued` until then).
+    fn put_back(&mut self, slot: usize, units: Vec<UnitRecord>) {
+        for unit in std::mem::take(&mut self.plan.units[slot]) {
+            if units.iter().all(|u| u.id != unit.id) {
+                self.plan.dispositions.remove(&unit.id);
+            }
+        }
+        for unit in &units {
+            if !matches!(self.plan.dispositions.get(&unit.id), Some(Disposition::Held { .. })) {
+                self.plan.dispositions.insert(unit.id, Disposition::Queued);
+            }
+        }
+        self.plan.units[slot] = units;
     }
 
     /// Unit `id` is the plate `token` the model already holds (D9): never added, and its load, if

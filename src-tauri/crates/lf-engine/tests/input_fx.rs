@@ -171,6 +171,52 @@ fn the_echo_follows_the_division_and_the_tempo() {
     assert_eq!(rig.record.iter().filter(|&&x| x.abs() > 1e-2).count(), 2, "the hit and its echo");
 }
 
+/// A tempo tapped, or dragged a step every 800 frames, while a note sounds through the echo: from 120
+/// to 100 BPM the 1/8 grows by five and a half cycles of 110 Hz, so a jump of the read head would meet
+/// the note upside down.
+#[test]
+fn a_tempo_change_under_a_sustained_note_makes_no_click_in_the_echo() {
+    const HZ: f64 = 110.0;
+    const SLOW_EIGHTH: Frame = 14_400; // 1/8 at 100 BPM
+    let own = (0.5 * TAU * HZ / SR) as f32;
+    for (name, tempos) in [("tapped", &[100.0][..]), ("dragged", &[115.0, 110.0, 105.0, 100.0])] {
+        let mut worst = (0.0f32, 0, 0);
+        // The change on a quantum's first frame, just after it and on its last, at eight phases of the note.
+        for landing in [0, 1, 127] {
+            for eighth in 0..8 {
+                let note = move |f: Frame| 0.5 * (TAU * (HZ * f as f64 / SR + eighth as f64 / 8.0)).sin() as f32;
+                let mut rig = Rig::new();
+                rig.set_input(note);
+                echo(&mut rig, 1.0, 0.0);
+                let boundary = (rig.frame + 2 * EIGHTH) / 128 * 128;
+                rig.advance_to(boundary - 1);
+                rig.keep_output();
+                rig.advance_to(boundary + landing);
+                for &bpm in tempos {
+                    rig.set(Command::SetBpm(bpm));
+                    rig.advance(799);
+                }
+                let settled = added(&rig, note).len() + 1200;
+                rig.advance(SLOW_EIGHTH);
+                let e = added(&rig, note);
+                let step = max_step(&e);
+                if step > worst.0 {
+                    worst = (step, landing, eighth);
+                }
+                let start = rig.output.as_ref().unwrap().0;
+                for (k, &y) in e.iter().enumerate().skip(settled) {
+                    let want = note(start + k as Frame - SLOW_EIGHTH);
+                    assert!((y - want).abs() < 1e-3, "{name}, frame {k}: {y} where the note {SLOW_EIGHTH} frames ago is {want}");
+                }
+            }
+        }
+        let (step, landing, eighth) = worst;
+        println!("{name} from 120 to 100 BPM under 110 Hz: max step {step:.5} (landing {landing}, phase {eighth}/8), the note's own {own:.5}");
+        // The glide of a tap reads the line backwards, one and a half times as fast as it was written.
+        assert!(step <= 2.0 * own, "{name}: a step of {step} where the note's own is {own}");
+    }
+}
+
 #[test]
 fn the_reverb_adds_a_tail_from_the_dry_frame_on() {
     let mut rig = Rig::new();

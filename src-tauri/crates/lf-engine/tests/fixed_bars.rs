@@ -1,10 +1,10 @@
 //! FIXED's bar math, the engine's half of a parity check with the UI. The UI computes the same rule to
-//! bound its bar selector and to draw a later take's window (`src/ui/state/engine-store.ts`:
-//! `nextTakeMaxBars`, `laterTakeBars`); `verify/fixtures/fixed-bars.json` holds rows of (rate, BPM,
-//! master, FIXED request) and what both sides must answer, and `verify/guards/fixed-bars.mjs` runs the
-//! UI's code over the same rows. Here each row's master is loaded into an engine with the host's
-//! 60-second lanes, then the engine answers the selector's bound (`next_take_max_bars`) and records the
-//! window a FIXED take over it arms.
+//! bound its bar selector and to draw a take's window (`src/ui/state/engine-store.ts`:
+//! `nextTakeMaxBars`, `fixedTakeBars`, `laterTakeBars`); `verify/fixtures/fixed-bars.json` holds rows of
+//! (rate, BPM, master, FIXED request) and what both sides must answer, a master of 0 being no loop yet,
+//! and `verify/guards/fixed-bars.mjs` runs the UI's code over the same rows. Here each row's master is
+//! loaded into an engine with the host's 60-second lanes, then the engine answers the selector's bound
+//! (`next_take_max_bars`) and records the window a FIXED take over it arms.
 
 mod common;
 
@@ -35,9 +35,14 @@ struct Row {
     take_frames: Frame,
 }
 
-/// A silent one-lane session of `row`'s master, loaded into an engine at its rate: lane 0 plays it.
+/// A silent one-lane session of `row`'s master, loaded into an engine at its rate: lane 0 plays it. A row
+/// without a master is an empty engine at its tempo.
 fn loaded(row: &Row, lane_seconds: f64) -> Rig {
     let mut rig = Rig::with(Opts { sr: row.rate, start: row.rate as Frame, loop_seconds: lane_seconds, ..Opts::default() });
+    if row.master == 0 {
+        rig.set(Command::SetBpm(row.bpm as f64));
+        return rig;
+    }
     let mut buf = Vec::with_capacity(rig.engine.looper().capacity() as usize);
     buf.resize(rig.engine.looper().capacity() as usize, [0.0f32; 2]);
     let track = LoadTrack { index: 0, buf, peaks: Vec::new(), reversed: false, playing: true, mix: LaneMix::default() };
@@ -59,10 +64,10 @@ fn the_engine_answers_every_fixed_bars_row_the_ui_is_held_to() {
     let fixture: Fixture = serde_json::from_str(FIXTURE).expect("the fixture parses");
     assert!(fixture.rows.len() >= 8, "the fixture has its rows");
     // The host builds every engine with this lane buffer (`HostConfig`, the engine's default); the UI
-    // bounds a multiply by the same seconds (`LANE_BUFFER_SECONDS`).
+    // bounds a FIXED take by the same seconds (`LANE_BUFFER_SECONDS`).
     assert_eq!(EngineConfig::new(48_000).max_loop_seconds, fixture.lane_seconds);
     for row in &fixture.rows {
-        let tag = format!("{} Hz, {} BPM, a {}-bar master, FIXED {}", row.rate, row.bpm, row.bars, row.requested);
+        let tag = format!("{} Hz, {} BPM, a {}-bar master (0: none), FIXED {}", row.rate, row.bpm, row.bars, row.requested);
         let fpb = frames_per_bar(row.bpm as f64, row.rate, Meter::FOUR_FOUR);
         assert_eq!(row.bars * fpb, row.master, "{tag}: the row's master is its bars");
         assert_eq!(row.take_bars * fpb, row.take_frames, "{tag}: the row's window is its bars");
@@ -72,6 +77,10 @@ fn the_engine_answers_every_fixed_bars_row_the_ui_is_held_to() {
         rig.set(Command::SetFixedLength(true));
         rig.set(Command::SetFixedBars(row.requested as f64));
         rig.press(Command::RecDub(1));
+        // A first take's window is armed once its count-in ends.
+        while matches!(rig.window(), Some((_, None, _))) {
+            rig.advance(rig.block as Frame);
+        }
         assert_eq!(rig.end_frame() - rig.start_frame(), row.take_frames, "{tag}: the window FIXED arms");
     }
 }

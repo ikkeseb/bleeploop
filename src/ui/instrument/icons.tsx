@@ -12,6 +12,7 @@ const PATHS = {
   left: 'M10.5 4.5L6 9l4.5 4.5',
   right: 'M7.5 4.5L12 9l-4.5 4.5',
   plus: 'M9 3.5v11M3.5 9h11',
+  retry: 'M14.2 11a5.5 5.5 0 1 1-1.3-5.9L14.8 7M14.8 3.6V7h-3.4',
 } as const;
 
 /** A glyph's name in the row's set. */
