@@ -174,7 +174,10 @@ async function recall(slot: Slot, sound: ChainSound): Promise<void> {
       });
     }
     // A chain the host could not put back whole stays muted.
-    const back = await waitFor(() => chainKey(slot) === old);
+    // The host's word on it (`rig/recall.rs` `put_back`) comes ahead of the feed, which may still show the old chain.
+    // Tauri rejects with the host's text, the fake with an `Error`.
+    const lost = String(error).includes('could not be put back');
+    const back = !lost && await waitFor(() => chainKey(slot) === old);
     if (back) resume();
     // A plugin's own reason says neither which sound plays now nor, often, anything a player can read.
     if (exchanged && back) throw new Error('Could not load this sound. The one you had is back.', { cause: error });

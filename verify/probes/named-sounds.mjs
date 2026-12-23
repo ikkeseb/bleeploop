@@ -13,7 +13,7 @@ const ampTone = 'QkxUTgEABAAAAHZzdDMUAAAAQzpcRmFrZVxGYWtlQW1wLnZzdDMIAAAAZmFrZS5
 
 await probe(async ({ open }) => {
   for (const chain of [false, true]) {
-    const { page } = await open({
+    const { page, consumeConsoleErrors } = await open({
       viewport: { width: 1920, height: 1080 },
       init: async (p) => {
         if (!chain) await p.route('**/src/platform/host.web.ts', async (route) => {
@@ -119,6 +119,7 @@ await probe(async ({ open }) => {
       await show();
       await saved.click();
       await error(/The one you had is back/);
+      consumeConsoleErrors('[sounds] recall failed');
       assert.ok(await page.evaluate(() => window.recDisabled && !window.__lf.native.sent.some(
         (c) => c.Action === 'RecDub' || c.ActionOn?.[1] === 'RecDub',
       )), 'neither the lane nor a transport key starts a take mid-replacement');

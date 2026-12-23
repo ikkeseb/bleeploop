@@ -1,4 +1,5 @@
 import { createSignal, onCleanup, type Accessor } from 'solid-js';
+import { noEnterRepeat } from '../looper/shared';
 
 /**
  * The command bar's one value gesture (the app.css header's KEYS: a key carries its value, changed by a
@@ -155,6 +156,7 @@ export function createValueDrag(opts: ValueDragOptions): ValueDrag {
   };
   const onKeyDown = (e: KeyboardEvent): void => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
+    noEnterRepeat(e);
     if (opts.edge && (e.key === 'Home' || e.key === 'End')) {
       e.preventDefault();
       e.stopPropagation();

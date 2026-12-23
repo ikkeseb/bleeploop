@@ -577,6 +577,7 @@ export function Transport() {
           classList={{ 'is-muted': master.muted() }}
           aria-label="Mute master"
           aria-pressed={master.muted()}
+          onKeyDown={noEnterRepeat}
           onClick={() => master.setMuted(!master.muted())}
           title="Mute master output"
         >
