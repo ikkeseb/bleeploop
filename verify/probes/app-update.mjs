@@ -20,7 +20,7 @@
  *   which starts only once the save is in IndexedDB;
  * - a take during a held download, committed in the engine with its lane still RECORDING on the feed: the
  *   update waits and says so, and a second press installs once the lane plays. The loop is in the recovery
- *   (a save that read the feed's lanes would have skipped it);
+ *   (a save that read the feed's lanes would have skipped it). One that starts and ends inside the save holds it too;
  * - a failed download: no save, no install, the error toast and its line;
  * - a save that fails: no install and no native "close anyway?", the update's own toast, the jam playing
  *   on; a close asked while the update's save runs does not run a second quit sequence;
@@ -283,6 +283,26 @@ await probe(async ({ open }) => {
     const atInstall = await page.evaluate(() => window.__atInstall);
     assert.ok(atInstall.snapshots > during, `the save read the engine's snapshot after the download (${during} -> ${atInstall.snapshots})`);
     assert.equal(atInstall.saved, true, 'the loop the feed did not show yet is in IndexedDB before the installer starts');
+    await page.close();
+  }
+
+  // 7b. A take that starts and ends while the save runs is a loop at the end, but not in that save.
+  {
+    const { page } = await openApp({ update: OFFER });
+    await page.evaluate(async () => {
+      await window.__lf.autosave.ready();
+      window.__lf.native.snapshotHold = new Promise((resolve) => (window.__releaseSnapshot = resolve));
+    });
+    await press(page);
+    await page.waitForFunction(() => window.__lf.native.snapshots.length === 1, undefined, { timeout: 5000 });
+    await page.evaluate(async () => {
+      await window.__engine.commit({ feed: false });
+      await window.__engine.commit();
+      window.__lf.native.snapshotHold = null;
+      window.__releaseSnapshot();
+    });
+    await page.locator('.toast', { hasText: 'The update waits for your take' }).waitFor({ timeout: 10_000 });
+    assert.deepEqual(await calls(page), ['download'], 'no install over a take the save may lack');
     await page.close();
   }
 

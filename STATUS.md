@@ -102,8 +102,8 @@ settles.
 - ✕ ALL after clearing everything (or the last track's CLR) reads ↶ UNDO until the next take, an import or
   closing the app, and one press brings the loops back: does it read as the way back, and is it where you
   would look for it? (machine: `first-session`)
-- Closing the app asks «Close BleepLoop?» only while a take or an overdub records (the take would be lost);
-  with loops only playing it closes at once and they come back at the next launch: is that the right line,
+- Closing the app asks «Close BleepLoop?» only while a take or an overdub records, or an export is still being
+  saved; with loops only playing it closes at once and they come back at the next launch: is that the right line,
   and does the Windows dialog read well? (machine: `recovery-close`)
 
 ### Only on the rig
@@ -111,6 +111,10 @@ settles.
 Guitar in, ASIO or JACK, a pedal where named: feel, latency, devices, drivers, plugins, MIDI hardware, and
 anything else that needs the interface or a real plugin.
 
+- Switch between two saved sounds on the same amp plugin, then open the amp's window. Is it the right sound, and does
+  the window open every time? (2026-12-23, dev only until heard)
+- Record while something heavy starts beside BleepLoop (a gap in the input), and stop just past a bar line. Does the
+  take stay, with no hole you can hear in it? (2026-12-23, dev only until heard)
 - Save an amp sound, restart, then pick it from a track. Do its settings and level come back on the real plugin? (2026-12-22)
 - Undo a dub mid-loop. Does the old layer come back at once without a click? (2026-12-21)
 - Stop a free take or RETAKE anywhere in the last beat. Does it keep the whole bar? (2026-12-21)
