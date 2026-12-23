@@ -10,6 +10,9 @@
     {"rate": 48000, "bpm": 40, "bars": 6, "master": 1728000, "requested": 12, "maxBars": 6, "takeBars": 6, "takeFrames": 1728000},
     {"rate": 48000, "bpm": 300, "bars": 32, "master": 1228800, "requested": 16, "maxBars": 32, "takeBars": 16, "takeFrames": 614400},
     {"rate": 48000, "bpm": 300, "bars": 40, "master": 1536000, "requested": 20, "maxBars": 32, "takeBars": 20, "takeFrames": 768000},
-    {"rate": 44100, "bpm": 133, "bars": 2, "master": 159158, "requested": 5, "maxBars": 32, "takeBars": 4, "takeFrames": 318316}
+    {"rate": 44100, "bpm": 133, "bars": 2, "master": 159158, "requested": 5, "maxBars": 32, "takeBars": 4, "takeFrames": 318316},
+    {"rate": 48000, "bpm": 120, "bars": 0, "master": 0, "requested": 32, "maxBars": 30, "takeBars": 30, "takeFrames": 2880000},
+    {"rate": 48000, "bpm": 60, "bars": 0, "master": 0, "requested": 16, "maxBars": 15, "takeBars": 15, "takeFrames": 2880000},
+    {"rate": 44100, "bpm": 137, "bars": 0, "master": 0, "requested": 32, "maxBars": 32, "takeBars": 32, "takeFrames": 2472160}
   ]
 }

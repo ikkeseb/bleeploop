@@ -845,13 +845,15 @@ impl Looper {
         self.auto_sensitivity = s.round().clamp(autorec::MIN_SENSITIVITY, autorec::MAX_SENSITIVITY);
     }
 
-    /// The largest FIXED bar count the next take can use: 32 before a master; over one, the longest
-    /// later take (a multiply of the master's bars as long as the lane buffer holds, at least the master).
+    /// The largest FIXED bar count the next take can use: before a master, what the lane buffer holds
+    /// (`max_take_bars`); over one, the longest later take (a multiply of the master's bars as long as the
+    /// lane buffer holds, at least the master).
     pub fn next_take_max_bars(&self, bpm: u32, meter: Meter) -> Frame {
+        let fpb = frames_per_bar(bpm as f64, self.sample_rate, meter);
         if self.master > 0 {
-            self.later_bars(MAX_FIXED_BARS, frames_per_bar(bpm as f64, self.sample_rate, meter))
+            self.later_bars(MAX_FIXED_BARS, fpb)
         } else {
-            MAX_FIXED_BARS
+            self.max_take_bars(fpb)
         }
     }
 

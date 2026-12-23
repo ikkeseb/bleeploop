@@ -193,7 +193,7 @@ const [engineRate, setEngineRate] = createSignal(48000);
 
 const MAX_FIXED_BARS = 32; // the bar selector bound, the engine's `MAX_FIXED_BARS`
 /** The engine's lane buffer: the host builds every engine with `HostConfig { max_loop_seconds: 60.0 }`
- * (`src-tauri/src/engine_io/mod.rs`). It bounds a multiply (`nextTakeMaxBars`). */
+ * (`src-tauri/src/engine_io/mod.rs`). It bounds a FIXED take (`nextTakeMaxBars`). */
 const LANE_BUFFER_SECONDS = 60;
 const MASTER_KEY = 'lf.masterVolume'; // the saved master level, sent to every engine the feed resets
 const CLICK_KEY = 'lf.clickVolume'; // the saved click level, the same way
@@ -1353,24 +1353,24 @@ export function laterTakeBars(requested: number, loopBars: number, maxBars: numb
   return Math.min(Math.floor(requested / loopBars), Math.max(1, Math.floor(maxBars / loopBars))) * loopBars;
 }
 
-/** The longest FIXED take, as the engine's `next_take_max_bars` rules it: 32 before a loop; over one of
- * whole bars, the longest multiply of it the lane buffer holds; over one of no whole number of bars (a
- * foreign import), its whole bars. */
+/** The longest FIXED take, as the engine's `next_take_max_bars` rules it: before a loop, the whole bars the
+ * lane buffer holds at this tempo, meter and rate (at most `MAX_FIXED_BARS`); over one of whole bars, the
+ * longest multiply of it within that; over one of no whole number of bars (a foreign import), its whole
+ * bars. Reactive. */
 function nextTakeMaxBars(): number {
   const master = masterFrames();
-  if (master <= 0) return MAX_FIXED_BARS;
   const rate = engineSampleRate();
   const fpb = framesPerBar(bpm(), rate, meter().beats);
-  if (master % fpb !== 0) return Math.min(MAX_FIXED_BARS, maxWholeBars(master, fpb));
-  const bufferBars = maxWholeBars(Math.ceil(LANE_BUFFER_SECONDS * rate), fpb);
-  return laterTakeBars(MAX_FIXED_BARS, master / fpb, Math.min(MAX_FIXED_BARS, bufferBars));
+  if (master > 0 && master % fpb !== 0) return Math.min(MAX_FIXED_BARS, maxWholeBars(master, fpb));
+  const bufferBars = Math.min(MAX_FIXED_BARS, maxWholeBars(Math.ceil(LANE_BUFFER_SECONDS * rate), fpb));
+  return master > 0 ? laterTakeBars(MAX_FIXED_BARS, master / fpb, bufferBars) : bufferBars;
 }
 
 /** The bars the next FIXED take records, as the engine's `configure_end` bounds it with FIXED on and
  * RETAKE off (the take chain's case): FIXED's bars before a loop, a later take's over one. Reactive. */
 function fixedTakeBars(): number {
   const master = masterFrames();
-  if (master <= 0) return clampBars(fixedBars(), MAX_FIXED_BARS);
+  if (master <= 0) return clampBars(fixedBars(), nextTakeMaxBars());
   const fpb = framesPerBar(bpm(), engineSampleRate(), meter().beats);
   const max = nextTakeMaxBars();
   return master % fpb === 0 ? laterTakeBars(fixedBars(), master / fpb, max) : clampBars(fixedBars(), max);

@@ -1,15 +1,16 @@
 // verify/guards/fixed-bars.mjs — FIXED's bar math, the UI's half of a parity check with the engine.
 //
 // The UI computes the engine's FIXED rule itself, to bound the bar selector (`engineLooper.nextTakeMaxBars`,
-// the engine's `Looper::next_take_max_bars`) and to draw a later take's window (`laterTakeBars`, the
-// engine's `grid::later_take_bars`; the span the record head sweeps, `engineLooper.recSpanFrames`).
+// the engine's `Looper::next_take_max_bars`), to say what the next take records (`engineLooper.fixedTakeBars`)
+// and to draw a take's window (`laterTakeBars`, the engine's `grid::later_take_bars`; the frames it counts
+// down, `engineLooper.takeFramesValue`; the span the record head sweeps, `engineLooper.recSpanFrames`).
 // `verify/fixtures/fixed-bars.json` holds rows of (rate, BPM, master, FIXED request) and what both must
-// answer; `src-tauri/crates/lf-engine/tests/fixed_bars.rs` loads each row's master into the engine and
-// holds the engine to it. Here the REAL `src/ui/state/engine-store.ts`, under the verify hooks, reads each
-// row from the feed as the engine sends it (the device's rate, the transport, FIXED on, a take that
-// starts) through the browser build's engine fake, and must answer the same. A row neither side can
-// reach is not here: the engine loads no master of a fractional bar count, so the UI's branch for one
-// has no engine twin to hold it to.
+// answer, a master of 0 being no loop yet; `src-tauri/crates/lf-engine/tests/fixed_bars.rs` loads each
+// row's master into the engine and holds the engine to it. Here the REAL `src/ui/state/engine-store.ts`,
+// under the verify hooks, reads each row from the feed as the engine sends it (the device's rate, the
+// transport, FIXED on, a take that starts) through the browser build's engine fake, and must answer the
+// same. A row neither side can reach is not here: the engine loads no master of a fractional bar count,
+// so the UI's branch for one has no engine twin to hold it to.
 // Run: node verify/guards/fixed-bars.mjs
 
 import assert from 'node:assert/strict';
@@ -76,31 +77,36 @@ const recording = {
 
 await check('the fixture has its rows', () => {
   assert.ok(fixture.rows.length >= 8);
-  assert.equal(fixture.laneSeconds, 60, 'the host lane buffer the UI bounds a multiply by');
+  assert.equal(fixture.laneSeconds, 60, 'the host lane buffer the UI bounds a FIXED take by');
 });
 
 for (const row of fixture.rows) {
-  const tag = `${row.rate} Hz, ${row.bpm} BPM, a ${row.bars}-bar master, FIXED ${row.requested}`;
+  const over = row.master > 0 ? `a ${row.bars}-bar master` : 'no master';
+  const tag = `${row.rate} Hz, ${row.bpm} BPM, ${over}, FIXED ${row.requested}`;
   const { store, emit } = await freshStore();
   const { engineLooper, laterTakeBars } = store;
   emit(
     [
-      { Transport: { frame: 0, master: row.master, bpm: row.bpm, locked: true } },
+      { Transport: { frame: 0, master: row.master, bpm: row.bpm, locked: row.master > 0 } },
       { Toggled: { frame: 0, toggle: 'Fixed', on: true } },
     ],
     status(row.rate),
   );
   engineLooper.setFixedLengthBars(row.requested);
   await check(`${tag}: the selector's bound`, () => assert.equal(engineLooper.nextTakeMaxBars(), row.maxBars));
-  await check(`${tag}: the bars a later take records`, () =>
-    assert.equal(laterTakeBars(row.requested, row.bars, row.maxBars), row.takeBars),
-  );
-  // A take that starts over the master: its record head sweeps the window FIXED armed, never less than
-  // the loop (a shorter take repeats across it).
+  await check(`${tag}: the bars the take records`, () => {
+    assert.equal(laterTakeBars(row.requested, row.bars, row.maxBars), row.takeBars);
+    assert.equal(engineLooper.fixedTakeBars(), row.takeBars);
+  });
   emit([{ Lane: { frame: row.master, lane: 1, info: recording } }]);
-  await check(`${tag}: the window the head sweeps`, () =>
-    assert.equal(engineLooper.recSpanFrames(1), Math.max(row.master, row.takeFrames)),
-  );
+  await check(`${tag}: the window the take counts down`, () => assert.equal(engineLooper.takeFramesValue(1), row.takeFrames));
+  // Over a master the record head sweeps that window, never less than the loop (a shorter take repeats
+  // across it). A first take's head sweeps a span that doubles as it plays, FIXED or not.
+  if (row.master > 0) {
+    await check(`${tag}: the window the head sweeps`, () =>
+      assert.equal(engineLooper.recSpanFrames(1), Math.max(row.master, row.takeFrames)),
+    );
+  }
 }
 
 console.log(`\n=== RESULT: ${passed}/${passed + failed} checks passed, ${failed} failed ===`);
