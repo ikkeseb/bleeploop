@@ -172,27 +172,18 @@ export async function refreshAndPruneDevices(): Promise<void> {
  * saving it; while the device is gone, an edit that picks no endpoint is saved for the next open. */
 export type DeviceEdit = Partial<Pick<AudioDeviceSettings, 'bufferFrames' | 'inputDeviceId' | 'outputDeviceId' | 'inputChannel' | 'slotInputChannels'>>;
 
-/** Resolve vanished JACK endpoints inside the open queue, against the latest accepted picks. */
-export function jackEndpointFallback(): DeviceEdit | undefined {
+/** Whether JACK, last asked, lists a saved endpoint no more. A list that could not be read proves nothing. */
+export function jackPicksMissing(): boolean {
   const s = readAudioDeviceSettings();
-  const missingInput = inputsKnown && s.inputDeviceId && !inputDevices().some((d) => d.id === s.inputDeviceId);
-  const missingOutput = outputsKnown && s.outputDeviceId && !outputDevices().some((d) => d.id === s.outputDeviceId);
-  if (!missingInput && !missingOutput) return undefined;
-  return {
-    ...(missingInput ? { inputDeviceId: '', inputChannel: '', slotInputChannels: defaultSlotInputChannels() } : {}),
-    ...(missingOutput ? { outputDeviceId: '' } : {}),
-  };
+  const missing = (known: boolean, id: string, listed: readonly { id: string }[]) => known && !!id && !listed.some((d) => d.id === id);
+  return missing(inputsKnown, s.inputDeviceId, inputDevices()) || missing(outputsKnown, s.outputDeviceId, outputDevices());
 }
 
-/** The JACK endpoints a device ran on, by id (a System default as the device it took). `input` null: it ran
- * without one. */
-export interface JackRoute {
+/** JACK endpoints by id; null leaves the side to the saved pick, or to JACK's default. */
+export interface KeptRoute {
   input: string | null;
-  output: string;
+  output: string | null;
 }
-
-/** The sides of a `JackRoute` an open keeps, null where it does not. */
-export type KeptRoute = { [side in keyof JackRoute]: string | null };
 
 /**
  * Which sides of `route` JACK does not list now; a list that cannot be read has none. Asked every second
@@ -202,7 +193,7 @@ export type KeptRoute = { [side in keyof JackRoute]: string | null };
 export async function missingJackSides(route: KeptRoute): Promise<{ input: boolean; output: boolean }> {
   const inputs = await platform.pluginHost.listInputDevices().catch(() => null);
   const outputs = await platform.pluginHost.listOutputDevices().catch(() => null);
-  // An unread list proves no pick gone (`jackEndpointFallback`).
+  // An unread list proves no pick gone (`jackPicksMissing`).
   inputsKnown = inputs !== null;
   outputsKnown = outputs !== null;
   if (inputs && JSON.stringify(inputs) !== JSON.stringify(inputDevices())) setInputDevices(inputs);

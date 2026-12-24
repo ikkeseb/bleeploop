@@ -41,10 +41,9 @@ import { readStoredNumber, writeStoredNumber } from './persist';
 import { readAudioDeviceSettings, writeAudioDeviceSettings, type AudioDeviceSettings } from './audio-settings';
 import {
   commitDeviceEdit,
-  jackEndpointFallback,
+  jackPicksMissing,
   missingJackSides,
   type KeptRoute,
-  type JackRoute,
   type DeviceEdit,
   saveSlotInputChannels,
   setAsioEnabled,
@@ -794,7 +793,8 @@ function protectDepartedJam(rate: number, beforeReset: ClearToken | null): void 
   autosave.loopsDropped(rate, clear?.rate === rate ? clear : beforeReset);
 }
 
-/** `taking`: the lane that recorded when the frame came (-1 none); its events have ended the take already. */
+/** `taking`: the lane that recorded when the frame came (-1 none; one that still waited lost nothing). Its
+ * events have ended the take already. */
 function applyDeviceEvent(ev: DeviceEvent, beforeReset: ClearToken | null, taking: number): void {
   switch (ev.type) {
     case 'Lost': {
@@ -1041,7 +1041,7 @@ function applyFrame(f: FeedFrame): void {
 
 function applyFrameNow(f: FeedFrame): void {
   const beforeReset = f.reset ? engineSession.clearToken() : null;
-  const taking = lanes.findIndex(([info]) => capturing(info().state));
+  const taking = lanes.findIndex(([info]) => capturing(info().state) && !info().armed && !info().autoArmed);
   if (f.reset || f.catchUp) {
     for (const timer of beatTimers) clearTimeout(timer);
     beatTimers.clear();
@@ -1824,17 +1824,18 @@ export const engineSession: SessionSource = {
 
 const clampBpm = (n: number) => Math.max(40, Math.min(300, Math.round(n)));
 
-/** SetBpm, unless the tempo is locked. The feed's Transport echoes the tempo the engine took. */
+/** SetBpm, unless the tempo is locked. The feed's Transport echoes the tempo the engine took: without a device
+ * there is none, and the host would hold a tempo nobody sees for the engine that comes. */
 function setBpm(n: number): void {
-  if (bpmLocked() || !Number.isFinite(n)) return;
+  if (bpmLocked() || !device() || !Number.isFinite(n)) return;
   const clamped = clampBpm(n);
   if (clamped !== bpm()) sendEngine({ SetBpm: clamped });
 }
 
-/** Send SetMeter unless the tempo (and meter) is locked. Only the feed's Transport shows and keeps
- * the meter the engine applied. */
+/** Send SetMeter unless the tempo (and meter) is locked or no device runs (`setBpm`). Only the feed's Transport
+ * shows and keeps the meter the engine applied. */
 function setMeter(m: TimeSignature): void {
-  if (bpmLocked() || !TIME_SIGNATURES.includes(m) || m === meter()) return;
+  if (bpmLocked() || !device() || !TIME_SIGNATURES.includes(m) || m === meter()) return;
   sendEngine({ SetMeter: [m.num, m.den] });
 }
 
@@ -2028,43 +2029,52 @@ export function openEngineDevice(edit?: DeviceEdit): Promise<DeviceStatus | null
   // Resolve the patch inside the queue: a second gesture builds on the first only if it succeeded.
   return serialize(async () => {
     if (keptForTake()) return device();
-    if (jackHost && opened && lastRoute) {
-      if (!device()) return openWhileGone(lastRoute, edit, moves);
+    if (jackHost && lastRoute) {
+      if (!device()) return openWhileGone(lastRoute, edit);
       if (!edit) return device(); // Retry audio: the wait's own open came first
     }
-    if (jackHost && !device() && jackEndpointFallback()) {
-      const { inputDeviceId, outputDeviceId } = readAudioDeviceSettings();
-      return openWhileGone({ input: inputDeviceId || null, output: outputDeviceId || null }, edit, moves);
-    }
-    return (await openPicked(undefined, edit)).status;
+    if (!jackHost || opened || device()) return (await openPicked(undefined, edit)).status;
+    const { inputDeviceId, outputDeviceId } = readAudioDeviceSettings();
+    lastRoute = { input: inputDeviceId || null, output: outputDeviceId || null };
+    if (jackPicksMissing()) return openWhileGone(lastRoute, edit);
+    const { status, declined } = await openPicked(undefined, edit);
+    if (!status && !declined) awaitReturn(); // listed before its graph takes a client, or JACK is not up yet
+    return status;
   });
 }
 
 /**
- * The launch, Retry audio (no `edit`) or a pick while the device on `route` is gone: the one that ran, or at
- * launch the saved picks (null: a System default, which nothing waits for). A fallback nobody asked for would
- * move the player to another output and reset the slots' input picks because BleepLoop or the press came before
- * the interface. So without a picked endpoint (`moves`) only `route` opens; until it is back the edit is
- * saved for the open that comes (`awaitReturn`). With one, the other side stays where it ran, and falls back
- * only when it is gone, since nothing opens on it then.
+ * The launch, Retry audio (no `edit`) or a pick while the device on `ran` is gone. Nobody asked for a fallback:
+ * it would open a microphone beside the speakers, move the player to another output and reset the slots' input
+ * picks, because BleepLoop or the press came before the interface. So only `ran` opens, with the endpoints picked
+ * in `edit` in their place; a side still gone keeps its pick, the edit is saved for the open that comes, and the
+ * wait goes on (`awaitReturn`). Only a side left on System default moves on with a pick.
  */
-async function openWhileGone(route: KeptRoute, edit: DeviceEdit | undefined, moves: boolean): Promise<DeviceStatus | null> {
-  const gone = await missingJackSides(route);
+async function openWhileGone(ran: KeptRoute, edit: DeviceEdit | undefined): Promise<DeviceStatus | null> {
+  const moves = edit?.inputDeviceId !== undefined || edit?.outputDeviceId !== undefined;
+  const route = { ...ran };
+  let gone = await missingJackSides(ran);
   if (moves) {
-    const kept: KeptRoute = {
-      input: gone.input || edit?.inputDeviceId !== undefined ? null : route.input,
-      output: gone.output || edit?.outputDeviceId !== undefined ? null : route.output,
-    };
-    return (await openPicked(undefined, { ...jackEndpointFallback(), ...edit }, kept)).status;
+    const s = { ...readAudioDeviceSettings(), ...edit };
+    if (edit.inputDeviceId !== undefined || (gone.input && !s.inputDeviceId)) route.input = s.inputDeviceId || null;
+    if (edit.outputDeviceId !== undefined || (gone.output && !s.outputDeviceId)) route.output = s.outputDeviceId || null;
+    gone = await missingJackSides(route);
   }
-  if (!gone.input && !gone.output) return (await openPicked(undefined, edit, route)).status;
+  if (!gone.input && !gone.output) {
+    const { status, declined } = await openPicked(undefined, edit, route);
+    if (moves && !status && !declined) awaitReturn(); // the pick did not open: what it would have replaced still may
+    return status;
+  }
   if (edit) commitDeviceEdit(edit);
+  lastRoute = route;
+  if (edit?.inputDeviceId !== undefined) ranWithoutInput = false;
   const names = [...new Set([gone.input && route.input, gone.output && route.output])].filter(Boolean);
   const [are, them] = names.length > 1 ? ['are', 'them'] : ['is', 'it'];
   const missing = `${names.join(' and ')} ${are} not connected.`;
-  const waits = awaitReturn(opened ? undefined : route);
+  const picksUp = awaitReturn() ? ` and BleepLoop picks ${them} up` : '';
+  const side = gone.input && gone.output ? 'device' : gone.input ? 'input' : 'output';
   notifyNote(
-    `${missing} Connect ${them}${waits ? ` and BleepLoop picks ${them} up` : ''}, or pick another device.`,
+    `${missing} Connect ${them}${picksUp}, or pick another ${side}.`,
     edit && 'Your change is saved for when the device opens.',
     settingsAction('device'),
   );
@@ -2072,17 +2082,21 @@ async function openWhileGone(route: KeptRoute, edit: DeviceEdit | undefined, mov
   return null;
 }
 
-/** JACK: the endpoints that last ran. */
-let lastRoute: JackRoute | null = null;
+/** JACK: the endpoints the next open is for, null for a System default: those that last ran (at launch the saved
+ * picks), with one picked while they were gone in its place. */
+let lastRoute: KeptRoute | null = null;
+/** The device that last ran had no input: `lastRoute`'s null there is none, not a default. */
+let ranWithoutInput = false;
 
 /** Keep where `status` ran, which a wait already on follows. JACK names an endpoint by its id. */
 function noteRoute(status: DeviceStatus): void {
   if (!jackHost) return;
+  ranWithoutInput = !status.inputOpen;
   lastRoute = { input: status.inputOpen ? status.inputName : null, output: status.outputName };
-  if (lastRoute.input === null) returnWatch = null; // never waited for (`awaitReturn`)
+  if (ranWithoutInput) returnWatch = null; // never waited for (`awaitReturn`)
 }
 
-/** The wait for a lost JACK device to come back (its own token), null when there is none. */
+/** The wait for a JACK device to come (its own token), null when there is none. */
 let returnWatch: object | null = null;
 const RETURN_POLL_MS = 1000;
 /** After five minutes of polls the wait goes on, slower: the player was told BleepLoop picks the device up. */
@@ -2092,8 +2106,8 @@ const RETURN_SLOW_MS = 5000;
 const RETURN_BACKOFF_MAX = 8;
 
 /**
- * JACK, a device lost, or not there at launch (`launch`: the saved picks): list the devices every second and
- * open the saved picks once those endpoints (the ones that last ran), and no others, were listed twice in a row (an interface's two sides appear one by one). The open
+ * JACK, no device: list the devices every second and open the saved picks once the endpoints of `lastRoute`, and
+ * no others, were listed twice in a row (an interface's two sides appear one by one). The open
  * takes its turn on the queue, so one the player starts goes first. PipeWire can list an endpoint well before
  * its graph takes a client, so a failed open only makes the next one wait longer (1, 2, 4, then 8 polls), and
  * failures that go on are told once. A device that runs ends the wait; so do an endpoint the player picks and an
@@ -2101,13 +2115,12 @@ const RETURN_BACKOFF_MAX = 8;
  * False when there is nothing to wait for. A device that ran without an input is not waited for: JACK can
  * only be asked for a default input, not for none, so it could come back on a microphone nobody chose.
  */
-function awaitReturn(launch?: KeptRoute): boolean {
-  const from = launch ?? (lastRoute?.input == null ? null : lastRoute);
-  if (!jackHost || !from || device()) return false;
+function awaitReturn(): boolean {
+  if (!jackHost || !lastRoute || ranWithoutInput || device()) return false;
   if (returnWatch) return true; // a `Lost` from the wait's own failed open keeps its count
   const watch = (returnWatch = {});
   const over = () => returnWatch !== watch;
-  let route = from;
+  let route = lastRoute;
   let polls = 0;
   let listed = 0;
   let failedOpens = 0;
@@ -2127,7 +2140,7 @@ function awaitReturn(launch?: KeptRoute): boolean {
     if (over()) return;
     polls++;
     if (pause > 0) pause--;
-    route = lastRoute ?? route; // a pick that ran only until its open was answered
+    route = lastRoute ?? route; // a pick since
     const gone = await missingJackSides(route);
     listed = gone.input || gone.output ? 0 : listed + 1;
     if (listed >= 2 && pause === 0 && !over()) await reopen();

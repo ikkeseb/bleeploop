@@ -640,10 +640,29 @@ await lossCase('an output picked while a poll still lists wins and stands, the i
   assert.deepEqual([p.requests[0].input, p.requests[0].output], [EVO, HDMI]);
   assert.deepEqual(picksOf(p.saved()), { ...PICKS, outputDeviceId: HDMI });
 });
-await lossCase('an output picked while the input is gone too opens on the default input', undefined, async (p) => {
+await lossCase('an output picked while the input is gone too opens no microphone; two picks move him', undefined, async (p) => {
+  await p.lose();
+  await p.engine.openEngineDevice({ outputDeviceId: HDMI });
+  assert.equal(p.requests.length, 0);
+  assert.deepEqual(picksOf(p.saved()), { ...PICKS, outputDeviceId: HDMI });
+  assert.equal(p.said('or pick another input.'), 1);
+  await p.engine.openEngineDevice({ inputDeviceId: '' });
+  assert.deepEqual(p.requests.map((r) => [r.input, r.output]), [[null, HDMI]]);
+});
+await lossCase('on System default a picked output is enough', { inputDeviceId: '', outputDeviceId: '' }, async (p) => {
   await p.lose();
   await p.engine.openEngineDevice({ outputDeviceId: HDMI });
   assert.deepEqual(p.requests.map((r) => [r.input, r.output]), [[null, HDMI]]);
+});
+await lossCase('a pick that does not open leaves the wait for the one that ran', undefined, async (p) => {
+  await p.lose();
+  const works = p.open;
+  p.open = async () => { throw new Error('busy'); };
+  await p.engine.openEngineDevice({ inputDeviceId: HDMI, outputDeviceId: HDMI });
+  p.open = works;
+  p.back();
+  await p.seconds(2);
+  assert.deepEqual(p.requests.map((r) => r.input), [HDMI, EVO]);
 });
 await lossCase('a picked device lost before its open is answered is the one waited for', undefined, async (p) => {
   await p.lose();
@@ -732,12 +751,13 @@ await lossCase('a launch without the picked interface moves nowhere, says so and
   assert.deepEqual(p.requests.map((r) => [r.input, r.output, r.inputChannels]), [[EVO, EVO, [0, [2, 3]]]]);
   assert.deepEqual(picksOf(p.saved()), PICKS);
 }, [HDMI]);
-await lossCase('a launch without it: a pick moves the player at once and ends the wait', undefined, async (p) => {
+await lossCase('a launch without it: a picked input stands, and opens with the output when that comes', undefined, async (p) => {
   await p.engine.openEngineDevice({ inputDeviceId: HDMI });
+  assert.equal(p.requests.length, 0);
   p.back();
-  await p.seconds(5);
-  assert.deepEqual(p.requests.map((r) => [r.input, r.output]), [[HDMI, null]]);
-  assert.deepEqual([p.saved().inputDeviceId, p.saved().outputDeviceId], [HDMI, '']);
+  await p.seconds(2);
+  assert.deepEqual(p.requests.map((r) => [r.input, r.output]), [[HDMI, EVO]]);
+  assert.deepEqual([p.saved().inputDeviceId, p.saved().outputDeviceId], [HDMI, EVO]);
 }, [HDMI]);
 await lossCase('a launch on System default waits for nothing', { inputDeviceId: '', outputDeviceId: '' }, async (p) => {
   assert.ok(p.engine.engineDevice());

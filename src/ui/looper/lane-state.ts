@@ -1,6 +1,6 @@
 import { createMemo, type Accessor } from 'solid-js';
 import { clock, looper, type TrackState } from '../state/audio';
-import { engineDevice, engineSlotInputChannels } from '../state/engine-store';
+import { engineDevice, engineOpenFailure, engineSlotInputChannels } from '../state/engine-store';
 import { activeSlot, startLineOwed } from '../state/instrument-slots';
 import { slotLetter } from '../state/slot-tones';
 import { inputReachesTake, reachesTake, slotToHear } from '../state/sounds';
@@ -57,7 +57,7 @@ interface LaneView {
   /** A refused press's reason on this lane (gates.ts `refuseOnLane`), while the cue lasts, or CLEAR's arm
    * on it (`clearArmed`); else ''. */
   cue: Accessor<string>;
-  /** Why the lane's take hears nothing (`takeSilence`), while it does; else ''. */
+  /** No device runs (on the selected lane), or why the lane's take hears nothing (`takeSilence`); else ''. */
   silence: Accessor<string>;
   /** The well's message: the cue, else the pending stop, the take's silence, the armed wait, the AUTO REC
    * listen or the take chain's word; else ''. */
@@ -172,7 +172,10 @@ export function createLaneView(i: number): LaneView {
     }
     return 'CHAIN';
   });
-  const silence = createMemo(() => takeSilence(i));
+  // Without a device no key here does anything: the selected lane says so for as long as it lasts.
+  const silence = createMemo(() =>
+    !engineDevice() && engineOpenFailure() && looper.selectedTrack() === i ? 'NO AUDIO DEVICE' : takeSilence(i),
+  );
   const wellMsg = () => {
     if (cue()) return cue();
     if (fading()) return 'FADING OUT';
