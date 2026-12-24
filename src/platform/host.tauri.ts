@@ -501,12 +501,13 @@ const tauriChainHost: ChainHost = chainNative
           if (slot !== undefined && chainUnitSlots.get(unit) === slot) chainUnitSlots.delete(unit);
         });
       },
-      async recall(slot, units) {
+      async recall(slot, units, level, quiet) {
         const frontendEpoch = requireEpoch();
         return onChainSlot(slot, async () => {
-          await invoke('chain_recall', { slot, units, frontendEpoch });
+          if (!await invoke<boolean>('chain_recall', { slot, units, level, quiet, frontendEpoch })) return false;
           for (const [unit, at] of chainUnitSlots) if (at === slot) chainUnitSlots.delete(unit);
           for (const { id } of units) chainUnitSlots.set(id, slot);
+          return true;
         });
       },
       async reload(unit, plugin, since, toneToken) {

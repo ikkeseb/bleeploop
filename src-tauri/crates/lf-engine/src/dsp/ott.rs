@@ -284,6 +284,7 @@ impl Glided {
 
 /// The OTT over `C` channels, their detectors linked: [`MonoOtt`] on a plugin slot, [`StereoOtt`] on the
 /// built-in instruments. One implementation; the channel count is the only difference.
+#[derive(Clone)]
 pub struct Ott<const C: usize> {
     lp_lo: Coefs,
     hp_lo: Coefs,

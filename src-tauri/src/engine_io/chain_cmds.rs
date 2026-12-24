@@ -231,6 +231,14 @@ impl Affinity {
     }
 }
 
+/// Whether `plugin`'s file binds its editor to one instance's window thread, as [`Affinity`] assumes of a
+/// plugin it knows nothing of (JUCE does). BleepLoop Amp does not: each of its editors has an X connection of
+/// its own on its owner's thread, and nothing in the module outlives or outranks an instance
+/// (`crates/lf-amp-clap/src/gui`). The one exemption, so a sound that keeps the amp can load beside it.
+pub(crate) fn binds_window(plugin: &PluginRef) -> bool {
+    !(cfg!(target_os = "linux") && plugin.format == "clap" && plugin.id == "dev.bleeploop.amp")
+}
+
 /// `chain_add`'s answer: the engine took the install, or holds it until a take ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -397,15 +405,6 @@ fn set_aside_tone(dir: &std::path::Path, name: &str) -> std::io::Result<()> {
         target = dir.join(format!("{name}.recovered-{n}"));
     }
     std::fs::rename(source, target)
-}
-
-/// Who takes a unit out ([`Chains::take_out`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TakenBy {
-    /// `chain_remove`: the unit's tone retires into the slot's file. Refused while a recall has the slot.
-    Player,
-    /// The recall that has the slot: the unit's files stay under its id.
-    Recall,
 }
 
 /// The tone an added plugin loads with.
@@ -616,8 +615,9 @@ impl Chains {
         }
     }
 
-    /// Wait until the owners of the installs a recall took out ([`Self::take_out`]'s tokens) have ended,
-    /// their tones saved. A plugin stuck in its teardown costs [`RECALL_DEPART_WAIT`]; the recall goes on.
+    /// Wait until the owners of the installs a recall took out ([`Self::taken_out`]'s tokens) have ended,
+    /// their tones saved. A plugin stuck in its teardown costs [`RECALL_DEPART_WAIT`]; the recall goes on,
+    /// though not to load that file again ([`Self::add_plugin`]).
     pub(crate) fn wait_departed(&self, host: &EngineHost, taken: &[InstallToken]) {
         if !self.wait_departing(host, RECALL_DEPART_WAIT, |e| taken.contains(&e.token)) {
             log::warn!("[chain_cmds] a unit a recall took out is still closing after {} s; the recall goes on", RECALL_DEPART_WAIT.as_secs());
@@ -953,11 +953,10 @@ impl Chains {
         self.add_at(host, slots, tones, slot, unit, spec, At::Place(place), engine, LoadTone::Stored, sink, open)
     }
 
-    /// A recall's add (`rig/recall.rs`): [`Self::add_unit`] at the slot's end, as a host add. So an old unit
-    /// the slot still holds answers `Matched`, and an effect that comes back an instrument never takes the
-    /// head from the unit before it, whose tone would then retire into the slot's file.
+    /// A recall's load (`rig/recall.rs`): [`Self::add_unit`] up to where the unit would enter the engine. It
+    /// has no plate, and answers `Waiting`, until [`Self::exchange`] seats it or [`Self::unstage`] ends it.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn add_recalled<E: Into<LoadFail>>(
+    pub(crate) fn stage<E: Into<LoadFail>>(
         &self,
         host: &EngineHost,
         slots: &Mutex<[EngineSlot; SLOT_COUNT]>,
@@ -969,7 +968,32 @@ impl Chains {
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<AddOk, AddFail> {
-        self.add_at(host, slots, tones, slot, unit, spec, At::Place(&lf_rig::Place::End), None, load_tone, sink, open)
+        self.add_at(host, slots, tones, slot, unit, spec, At::Staged, None, load_tone, sink, open)
+    }
+
+    /// End those of `ids` that were staged ([`Self::taken_out`]), one the engine refused included.
+    pub(crate) fn unstage(&self, host: &EngineHost, ids: &[UnitId]) -> Vec<InstallToken> {
+        for &id in ids.iter().filter(|&&id| host.staged(id)) {
+            if let Err(why) = host.remove_unit(id) {
+                log::warn!("[chain_cmds] prepared unit {id} was not let go: {why}");
+            }
+        }
+        self.taken_out(ids)
+    }
+
+    /// A recall's exchange in the slot it has ([`EngineHost::exchange`]).
+    pub(crate) fn exchange(&self, host: &EngineHost, slot: usize, into: &[(UnitId, Option<bool>)], gain: f32) -> Result<Option<(Op, Vec<UnitId>)>, String> {
+        let _order = self.order[slot].lock().unwrap_or_else(|e| e.into_inner());
+        let _id_guard = self.id_guard.lock().unwrap_or_else(|e| e.into_inner());
+        host.exchange(slot, into, gain)
+    }
+
+    /// The units `ids` have left their chain, or never came to one: answers the owners that end
+    /// ([`Self::wait_departed`]).
+    pub(crate) fn taken_out(&self, ids: &[UnitId]) -> Vec<InstallToken> {
+        let token = |id: &UnitId| lock_registry(&self.registry).get(id).map(|e| e.token);
+        let taken: Vec<_> = ids.iter().filter_map(|id| token(id).map(|token| (*id, token))).collect();
+        taken.into_iter().map(|(id, token)| { self.retire_to_gone(id, Some(token)); token }).collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1098,8 +1122,12 @@ impl Chains {
             return Err(refused(format!("no slot {slot}")));
         }
 
-        // A plugin stuck in its teardown costs the add this wait, never the add itself.
+        // A plugin stuck in its teardown costs the player's add this wait, never the add itself. A recalled
+        // unit's window would be lost beside it: the recall fails, and the sound the player had comes back.
         if !self.wait_departing(host, DEPART_WAIT, |e| matches!(&e.owner, Owner::Plugin(p) if p.plugin.path == plugin.path)) {
+            if matches!(at, At::Staged) && binds_window(&plugin) {
+                return Err(refused("The plugin it needs is still closing. Try again in a moment.".to_string()));
+            }
             log::warn!("[chain_cmds] {} is still closing after {} s; loading it again beside it", plugin.path, DEPART_WAIT.as_secs());
         }
         let order = self.order[slot].lock().unwrap_or_else(|e| e.into_inner());
@@ -1273,6 +1301,7 @@ impl Chains {
         let minted = match at {
             At::Index(at) => host.unit(slot, unit, spec, at, bypassed).map(HostMint::New),
             At::Place(place) => host.host_unit(slot, unit, spec, place, bypassed),
+            At::Staged => host.stage_unit(slot, unit, spec, bypassed),
         };
         minted.map_err(|why| {
             if !host.core.closing.load(Acquire) && is_unit_leaving(host, unit) {
@@ -1485,7 +1514,9 @@ impl Chains {
         }
     }
 
-    /// Remove `unit` from its chain, as the player asked.
+    /// Remove `unit` from its chain, as the player asked. Resolves the slot and unit under the slot's order
+    /// mutex (and `id_guard`, so a freed id reused in the other slot cannot be mutated under the wrong lock),
+    /// then releases `order` before waiting across a take, however long that take is.
     pub(crate) fn remove(
         &self,
         host: &EngineHost,
@@ -1493,14 +1524,6 @@ impl Chains {
         unit: UnitId,
     ) -> Result<(), String> {
         current_document(doc.0, doc.1)?;
-        self.take_out(host, unit, TakenBy::Player).map(drop)
-    }
-
-    /// Take `unit` out of its chain and answer its owner's install token, if it had an owner
-    /// ([`Self::wait_departed`]). Resolves the slot and unit under the slot's order mutex (and
-    /// `id_guard`, so a freed id reused in the other slot cannot be mutated under the wrong lock),
-    /// then releases `order` before waiting across a take, however long that take is.
-    pub(crate) fn take_out(&self, host: &EngineHost, unit: UnitId, by: TakenBy) -> Result<Option<InstallToken>, String> {
         self.sweep(Some(host));
         let (order, token, removal) = loop {
             let slot = find_unit_slot(host, unit)?;
@@ -1528,35 +1551,16 @@ impl Chains {
                 let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
                 reg.get(&unit).map(|e| e.token)
             };
-            let removal = match by {
-                TakenBy::Player => {
-                    self.not_recalled(slot)?;
-                    host.remove_unit(unit)?
-                }
-                TakenBy::Recall => host.remove_unit_keeping_tone(unit)?,
-            };
-            break (order, token, removal);
+            self.not_recalled(slot)?;
+            break (order, token, host.remove_unit(unit)?);
         };
-        let op = match removal {
-            Removal::Plate => {
-                drop(order);
-                if token.is_some() {
-                    self.retire_to_gone(unit, token);
-                }
-                return Ok(token);
-            }
-            Removal::Sent(op) => op,
-        };
-        let state = wait_ordered(host, order, op, REMOVE_TIMEOUT)?;
-        match state {
-            OpState::Applied => {
-                self.retire_to_gone(unit, token);
-                Ok(token)
-            }
-            OpState::Refused(why) => Err(format!("removing unit {unit} was refused: {}", refusal_reason(why))),
-            OpState::Held => Err(format!("removing unit {unit} was interrupted by shutdown")),
-            other => Err(format!("removing unit {unit} did not apply ({other:?})")),
+        match removal {
+            Removal::Plate if token.is_none() => return Ok(()),
+            Removal::Plate => drop(order),
+            Removal::Sent(op) => removal_applied(unit, wait_ordered(host, order, op, REMOVE_TIMEOUT)?)?,
         }
+        self.retire_to_gone(unit, token);
+        Ok(())
     }
 
     /// Move `unit` to plate index `to` within its own slot. Resolves the slot and unit under the
@@ -2019,7 +2023,7 @@ impl Chains {
         match &entry.owner {
             Owner::Builtin(_) => Err(format!("unit {unit} has no plugin editor")),
             Owner::Plugin(p) => {
-                {
+                if binds_window(&p.plugin) {
                     let aff = self.affinity.lock().unwrap_or_else(|e| e.into_inner());
                     aff.check(&p.plugin.path, p.inst)?;
                 }
@@ -2468,6 +2472,20 @@ fn is_unit_leaving(host: &EngineHost, unit: UnitId) -> bool {
     }
 }
 
+fn lock_registry(registry: &Mutex<BTreeMap<UnitId, Arc<Entry>>>) -> std::sync::MutexGuard<'_, BTreeMap<UnitId, Arc<Entry>>> {
+    registry.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// How the removal of `unit` settled, for its caller.
+fn removal_applied(unit: UnitId, state: OpState) -> Result<(), String> {
+    match state {
+        OpState::Applied => Ok(()),
+        OpState::Refused(why) => Err(format!("removing unit {unit} was refused: {}", refusal_reason(why))),
+        OpState::Held => Err(format!("removing unit {unit} was interrupted by shutdown")),
+        other => Err(format!("removing unit {unit} did not apply ({other:?})")),
+    }
+}
+
 /// Wait on `op` while holding `order` until it settles or becomes `Held`; on `Held`, release `order`
 /// first so other calls on the slot are never blocked across a take, then finish with `host.wait_op`.
 fn wait_ordered(
@@ -2496,7 +2514,7 @@ fn builtin_display_name(kind: UnitKind) -> &'static str {
     }
 }
 
-fn refusal_reason(why: SeatRefusal) -> String {
+pub(super) fn refusal_reason(why: SeatRefusal) -> String {
     match why {
         SeatRefusal::Full => "the chain already seats the maximum number of units (Full)".to_string(),
         SeatRefusal::Latency => "the chain latency exceeds the maximum allowed (Latency)".to_string(),
@@ -2588,7 +2606,7 @@ fn send_first_answer(ready: &mut Option<SyncSender<BuiltinFirst>>, answer: Built
 }
 
 /// What a built-in owner builds its box again from when the engine runs at another rate: the factory
-/// that built it, its kind, and the host whose model holds its params as applied.
+/// that built it, its kind, and the host that holds its params: its plate's, or a staged unit's own.
 struct Rebuild {
     factory: Arc<dyn BuiltinFactory>,
     kind: UnitKind,
@@ -2598,11 +2616,12 @@ struct Rebuild {
 impl Rebuild {
     /// A box at `terms`' rate with the params the model holds as applied (the engine's last answers;
     /// a rebuild reads the old engine's unanswered ones into it first, `unit_host::rebuild_handoff`),
-    /// so a SYNTH keeps its pick and levels. The model's answer is unchanged: the same values again.
+    /// or those a recall prepared it with ([`unit_host::Table::staged_params`]), so a SYNTH keeps its pick
+    /// and levels. The model's answer is unchanged: the same values again.
     fn build(&self, id: UnitId, terms: unit_host::Terms) -> Result<Unit, String> {
         let params = {
             let state = self.host.core.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.model.find_plate(id).and_then(|(_, p)| p.params.clone()).unwrap_or_default()
+            state.table.staged_params(id).or_else(|| state.model.find_plate(id).and_then(|(_, p)| p.params.clone())).unwrap_or_default()
         };
         self.factory.build(self.kind, &params, terms).map(|(unit, _)| unit)
     }

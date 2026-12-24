@@ -33,10 +33,11 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
   it ends with a removal. The native chain host still removes every unit at shutdown, but a plugin unit
   that removal ends keeps its own file (`unit-<id>.tone`, or its pin `unit-<id>.pin`), so the rig record's
   restore at the next launch brings it back under its id with its own tone; a unit already leaving (the
-  player's removal, a source replacement) retires as any removal does. A recall (§2) takes the old units out
-  the same way, and retires them only once the new chain is on disk, and with them each unit the restore
-  still holds in that slot with no plate; if the sound fails, they come back under their ids, and a plugin
-  that then refuses its own settings leaves the old chain to the next launch's restore.
+  player's removal, a source replacement) retires as any removal does. A recall (§2) keeps the old units'
+  files the same way, and retires them only once the new chain is on disk, and with them each unit the restore
+  still holds in that slot with no plate. A sound that fails leaves the old units playing; where a plugin file
+  on both sides made them leave first (below), they come back under their ids, and a plugin that then refuses
+  its own settings leaves the old chain to the next launch's restore.
 - **The rig record is the native host's** (decided 2026-11-25: the record, its writer, the restore and the
   crash marker; their rules in `src-tauri/crates/lf-rig`, the glue in `src-tauri/src/engine_io/rig/`). The
   page keeps only the one-time upgrade of the WebView's old record and hands it over (§6). The record, its
@@ -80,7 +81,10 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
 - **D29 follows the unit.** The editor affinity is per plugin FILE (`instrument.ts` `editorAffinity`);
   each plugin unit has its own owner thread, so a file's editor belongs to the unit loaded first, in either
   slot; a second instance in the SAME chain is refused its editor (its parameters work). An add waits, 2 s at
-  most, for a leaving instance of its file, so the one that takes its place owns the editor. `unordered` and
+  most, for a leaving instance of its file, so the one that takes its place owns the editor. A recalled sound
+  loads beside the chain it replaces, but a plugin file that chain holds loads only once the old instance has
+  ended, with the slot's live input off; one still closing after 12 s fails the sound. BleepLoop Amp is exempt on Linux: its windows share nothing
+  (`chain_cmds.rs` `binds_window`, the rule's one home). `unordered` and
   `orphaned` apply per unit as per slot today; `instrument-controls.mjs` gains each case.
 - **Changes:** `MAX_UNITS = 8` beside `SLOT_COUNT` (`api.rs`); `EngineSlot` (`engine_io/plugins.rs`) and
   the holder and eviction tokens (`engine_io/slot_host.rs`) per unit; `tone.rs`; `rig-recall.ts`.
@@ -104,9 +108,11 @@ interface ChainHost {
   /** Reserve, build, hand over at `at`; settles on the engine's answer. */
   add(slot: 0 | 1, unit: UnitId, spec: UnitSpec, at: number, toneToken?: number): Promise<'seated' | 'waiting'>;
   remove(unit: UnitId): Promise<void>;
-  /** A saved sound for the slot's whole chain, as one native transaction (`engine_io/rig/recall.rs`): it plays
-   *  whole, or the old chain is back under its ids with its tones and no slot default moved. */
-  recall(slot: 0 | 1, units: { id: UnitId; spec: UnitSpec; source: boolean; toneToken?: number }[]): Promise<void>;
+  /** A saved sound for the slot's whole chain, as one native transaction (`engine_io/rig/recall.rs`): prepared
+   *  beside the old one, then exchanged for it whole, `level` with it (§3). It plays, or the old chain does,
+   *  under its ids with its tones, and no slot default moved. False: nothing changed, call again with the slot's live
+   *  input off (`quiet`, D29). */
+  recall(slot: 0 | 1, units: { id: UnitId; spec: UnitSpec; source: boolean; toneToken?: number }[], level: number, quiet: boolean): Promise<boolean>;
   /** A fresh instance under the same id, place and bypass (§3's replace of itself), if `unit` is still
    *  `plugin` and was not re-added since `since` (a `chains` frame); the load applies `toneToken`. */
   reload(unit: UnitId, plugin: PluginRef, since: number, toneToken: number): Promise<'reloaded' | 'moved' | 'failed'>;
@@ -132,7 +138,7 @@ param, value }`, the value it took (ECHO's level sent as 2 reads 1), owed as `Se
 engine carrying its params and bypass; `engine_io/settings.rs` keeps no per-unit key.
 
 **Seating is acknowledged.** A port push only queues. The engine answers every port message with
-`Event::Seat { slot, unit, op, outcome }` (install, remove, withdraw, move; waiting, applied, or refused
+`Event::Seat { slot, unit, op, outcome }` (install, remove, withdraw, move, exchange; waiting, applied, or refused
 with its reason), owed until the ring takes it, as a lane's `Mix`; `add` and `remove` settle on it.
 **A `waiting` answer is the first of two:** the held message gets a second `Seat` (applied or refused)
 when it resolves, and the slot keeps room owed for it. `add` settles on the first (`seated` or
@@ -211,6 +217,14 @@ today's `FADE_SECONDS`): lifecycle (undelayed input ↔ what the seat sounds), i
 - **Replace:** a source added where one is seated (§4) is one install that `replaces` the old id, sent
   once the new unit is activated: one crossfade. A failed load leaves the old seated, LIVE untouched. A
   reload `replaces` its own id: the same place and bypass.
+- **Exchange:** a recalled sound is one message, the whole new chain and its slot gain: refused or taken
+  whole. Both chains play the same input side by side, the old one alone heard until the new one has run
+  in (its latency sum and 10 ms), then one 10 ms crossfade between the two finished sounds, each at its
+  own gain; the old units then get their releases, stop and go back. No silence, no level outside the two
+  sounds', no delay on the monitor (`slots.rs`). The host follows it as one operation: until the engine
+  applies it, the feed's plates, the slot gain in the settings and the record are the old sound's (`held`
+  alone says that a take holds it), and the player's moves of that gain are heard; then all of them turn at
+  once. A restart of an old unit under way ends with the old chain (`unit_host.rs` `EngineHost::exchange`).
 - **Move:** the chain's output dips to silence over 10 ms, the order changes on the frame the dip ends,
   it comes back over 10 ms. Every unit is called for every frame once, so a tail rings on through its new
   successors. A dip, because one stateful instance cannot run in two orders at once. A move changes no
@@ -242,8 +256,8 @@ today's `FADE_SECONDS`): lifecycle (undelayed input ↔ what the seat sounds), i
   unsent (its op settles as rebuilt), and each owner re-activates at the new engine's terms and submits
   again.
 - **Changes:** `SlotPort` (`slots.rs`) carries `Install { id, token, at, bypassed, replaces, unit }`,
-  `Remove { id }`, `Withdraw { id }`, `Move { id, to }`, each answered by `Seat`; the rack holds
-  `[Seat; MAX_UNITS]` and an order per slot; `src-tauri/AGENTS.md`'s unload order loses its live-off step.
+  `Remove { id }`, `Withdraw { id }`, `Move { id, to }`, `Exchange { units, gain }`, each answered by
+  `Seat`; the rack holds two chains of `[Seat; MAX_UNITS]` per slot; `src-tauri/AGENTS.md`'s unload order loses its live-off step.
 
 Invariant 4 reads unit-scoped since the owner's word of 2026-11-20 (`docs/ARCHITECTURE.md`).
 
@@ -447,11 +461,11 @@ implement it for plugins (`host/clap_engine.rs`, `vst3_engine.rs`, `vst2_engine.
   compensation while a capture runs and the unit changes anyway. Now an install, removal or reseat that
   changes a chain's sum OR its role (input-fed ↔ source, in or out of the live set: a zero-latency source
   included) stays in its port, the slot's later messages behind it, until no capture holds the alignment,
-  answered `waiting` (`ChainState.held`); the engine judges it at a block start. Any other edit, a move
-  and a bypass apply at once. After any edit that can move audio in time, AUTO REC's listening ignores
+  answered `waiting` (`ChainState.held`); the engine judges it at a block start. So does every exchange,
+  so a take keeps its sound and its level whole. Any other edit, a move and a bypass apply at once. After any edit that can move audio in time, AUTO REC's listening ignores
   the tap for a fade plus the longest delay any path to it had or has (`Rack::latch_record`): sound
   rendered at the old timing never starts a take.
-- **One port for plugins and built-ins;** an eviction hands back every seat and every waiting install.
+- **One port for plugins and built-ins;** an eviction hands back every seat and every waiting unit.
 - **The lanes are stereo:** interleaved `[f32; 2]` frames in the looper's pool (`looper.rs`), one index per
   job, reversal and edge. Eleven 60 s buffers: 126.7 → 253.4 MB at 48 kHz (116.4 → 232.8 at 44.1). Lane FX
   per channel, shared controls; pan becomes a balance. Record tap, lookback, monitor and instruments'

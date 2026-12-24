@@ -468,10 +468,12 @@ export interface ChainHost {
    * the alignment. Rejects at once for a reserved id or a full chain; rejects on a failed load. */
   add(slot: PluginSlot, unit: UnitId, spec: UnitSpec, at: number, toneToken?: number): Promise<'seated' | 'waiting'>;
   remove(unit: UnitId): Promise<void>;
-  /** Exchange `slot`'s whole chain for `units`, as one transaction the host owns. Settles once every unit
-   * plays, however long a take holds one. A rejection says why, with the old chain back under its own ids
-   * and settings; where it could not be put back, the reason says that too. */
-  recall(slot: PluginSlot, units: readonly RecallUnit[]): Promise<void>;
+  /** Exchange `slot`'s whole chain for `units` at `level`, as one transaction the host owns; the old one plays
+   * until the new one is ready. Settles once every unit plays: true. False, with nothing changed: this sound
+   * loads only after the old one left, so call again once the slot's live input is off (`quiet`). A rejection
+   * says why, with the old chain back under its own ids and settings; where it could not be put back, the
+   * reason says that too. */
+  recall(slot: PluginSlot, units: readonly RecallUnit[], level: number, quiet: boolean): Promise<boolean>;
   /** A fresh instance under the same id, place and bypass, if `unit` is still `plugin` and was not re-added
    * since `since` (a `chains` frame's `seq`); the load applies `toneToken`. */
   reload(unit: UnitId, plugin: PluginRef, since: number, toneToken: number): Promise<'reloaded' | 'moved' | 'failed'>;

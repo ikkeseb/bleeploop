@@ -226,6 +226,9 @@ pub(crate) struct Core {
     /// test opens a JACK device.
     #[cfg(test)]
     test_device: AtomicBool,
+    /// Test-only: the test renders the engine as a callback would, so nothing is applied idle, unfaded.
+    #[cfg(test)]
+    test_renders: AtomicBool,
     /// Test-only: called once by `retire_engine` after the handoff, before it takes `settings`, where a
     /// test sends through the real path into the window.
     #[cfg(test)]
@@ -281,6 +284,8 @@ impl Default for Core {
             #[cfg(test)]
             test_device: AtomicBool::default(),
             #[cfg(test)]
+            test_renders: AtomicBool::default(),
+            #[cfg(test)]
             before_retire_locks: Mutex::default(),
             #[cfg(test)]
             feed_hook: Mutex::default(),
@@ -333,6 +338,10 @@ impl Core {
     /// that panics there is faulted as a callback's would be: its units go back to their owners.
     fn service_idle_locked(&self, run: &mut Run) {
         if run.device.is_some() {
+            return;
+        }
+        #[cfg(test)]
+        if self.test_renders.load(Acquire) {
             return;
         }
         let Some(engine) = run.idle.as_mut() else { return };
@@ -641,6 +650,13 @@ impl EngineHost {
                 true
             }
         };
+        // The gain an exchange brought the old engine unseen: the replay above read the settings before it.
+        for command in lock(&self.core.state).model.take_levels() {
+            settings.record(&command);
+            if ends.commands.push(TimedCommand { frame: None, command }).is_ok() {
+                ends.pushed += 1;
+            }
+        }
         let unapplied: Vec<_> = old.as_deref_mut().map(|e| e.unapplied_unit_commands().collect()).unwrap_or_default();
         let (fold, input_units) = run.input.take_rebuilt();
         for (port, new) in ports.iter_mut().zip(new_ports) {

@@ -1,6 +1,7 @@
 //! N units per slot (`docs/unit-contract.md` §9 E2): a chain's order, a move and its dip, the bypass,
 //! the edits held for a take, the lifecycle (install at an index, a source's replacement, removal
-//! anywhere, a withdrawn seat, a park, an eviction), the latency sums, and a proptest of edit scripts.
+//! anywhere, a withdrawn seat, a park, an eviction), the latency sums, a proptest of edit scripts, and an
+//! exchange of the whole chain.
 //! Every scenario renders through the rig (`tests/common`), so every `process` runs under
 //! `assert_no_alloc`, and those the contract asks it of at block sizes 1, 32, 64, 127, 128, 480 and
 //! 1024, against values computed frame by frame (so bit-identical across them).
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 use assert_no_alloc::assert_no_alloc;
 use common::{code, violation_count, Opts, Rig};
 use lf_engine::grid::Frame;
-use lf_engine::{ChainSeat, Command, Engine, EngineConfig, Event, InputSend, InstallToken, LaneState, Left, NoteTarget, Pair, ProcessContext, SeatOp, SeatOutcome, SeatRefusal, SlotEvent, SlotEventKind, SlotKind, UnitCx, UnitId, UnitInfo, UnitKind, UnitProcessor, MAX_UNITS};
+use lf_engine::{ChainSeat, Command, Engine, EngineConfig, Event, Incoming, InputSend, InstallToken, LaneState, Left, NoteTarget, Pair, ProcessContext, SeatOp, SeatOutcome, SeatRefusal, SlotEvent, SlotEventKind, SlotKind, UnitCx, UnitId, UnitInfo, UnitKind, UnitProcessor, MAX_UNITS};
 use proptest::prelude::*;
 
 const BLOCKS: [usize; 7] = [1, 32, 64, 127, 128, 480, 1024];
@@ -2727,4 +2728,115 @@ fn evict_with_queued_same_id_reload_and_reply_room_returns_replaced_and_evicted(
     assert!(ticket.answered());
     assert_eq!(p.drops(), 0);
     drop(kept);
+}
+
+// ── An exchange ──────────────────────────────────────────────────────────────────────────────────────
+
+/// Exchange slot 0's chain for `dsps` (ids and tokens from `id` on, head first) at `gain`.
+fn exchange(rig: &mut Rig, id: UnitId, dsps: &[Dsp], gain: f32, p: &Probe) {
+    let units = dsps.iter().zip(id..).map(|(&dsp, id)| Incoming { id, token: id as InstallToken, bypassed: false, unit: Unit::new(dsp, p) }).collect();
+    assert!(rig.port(0).exchange(units, gain).is_ok(), "slot 0's message ring is full");
+}
+
+/// A sound picked while the guitar plays: each frame is the old sound, one crossfade of the two finished
+/// sounds, or the new one, whatever the new chain's latency, its length or its level.
+#[test]
+fn an_exchange_is_one_crossfade_of_two_whole_sounds() {
+    let level = |g: f32, y: f32| (g as f64 * y as f64) as f32;
+    for (units, lag, was, now) in [(2, 0, 0.8, 0.2), (2, 1024, 0.2, 0.8), (8, 0, 0.2, 0.8), (8, 1024, 0.8, 0.2)] {
+        for block in BLOCKS {
+            let what = format!("{units} units, {lag} late, {was} to {now}, block {block}");
+            let (po, pn) = (Probe::new(), Probe::new());
+            let mut rig = rig(block);
+            rig.set_input(saw);
+            let chain = |drive: Dsp, clip: f32| [vec![drive, Dsp::Clip(clip)], vec![Dsp::Gain(1.0); units - 2]].concat();
+            exchange(&mut rig, 1, &chain(Dsp::Gain(3.0), 0.5), was, &po);
+            rig.advance_to(F0 + 2000);
+            let s = rig.frame;
+            exchange(&mut rig, 11, &chain(Dsp::Lag(lag, 0.75), 0.625), now, &pn);
+            rig.keep_output();
+            rig.advance(3000);
+            let old = |f: Frame| level(was, (3.0 * saw(f)).clamp(-0.5, 0.5));
+            let new = |f: Frame| level(now, (0.75 * saw(f - lag as Frame)).clamp(-0.625, 0.625));
+            let from = s + lag as Frame + FADE as Frame;
+            assert_frames(&rig.monitor, s, |f| if f < from { old(f) } else { xfade(old(f), new(f), ((f - from) as u32).min(FADE)) }, &what);
+            assert_eq!(answers(&rig, 0).last(), Some(&(s, 11, SeatOp::Exchange, SeatOutcome::Applied)), "{what}");
+            assert_eq!(ids(&chains(&rig, 0).last().unwrap().1), (11..11 + units as UnitId).collect::<Vec<_>>(), "{what}");
+            let mut kept = Vec::new();
+            let back: Vec<_> = (1..=units as UnitId).map(|id| (id, id as InstallToken, false, Left::Removed)).collect();
+            assert_eq!((take_returned(&mut rig, 0, &mut kept), po.stops()), (back, units), "{what}: the old chain back, stopped once");
+            rig.engine.evict_slots();
+            take_returned(&mut rig, 0, &mut kept);
+        }
+    }
+}
+
+/// A sound picked in the block a take starts on: the take holds the old sound at the old level whole (as
+/// without the pick), though neither latency nor role changes, and the new one lands once it ends.
+#[test]
+fn an_exchange_waits_whole_for_the_take() {
+    for block in [1, 127, 1024] {
+        let take = |pick: bool| {
+            let p = Probe::new();
+            let mut rig = rig(block);
+            rig.set_input(saw);
+            exchange(&mut rig, 1, &[Dsp::Gain(0.5)], 0.75, &p);
+            let start = arm(&mut rig, 1.0);
+            let end = rig.end_frame();
+            rig.advance_to(start);
+            if pick {
+                exchange(&mut rig, 2, &[Dsp::Gain(1.0)], 0.25, &p);
+            }
+            rig.keep_output();
+            rig.advance_to(end + 3000);
+            let heard = rig.monitor.split_off((end - start) as usize);
+            let last = answers(&rig, 0).last().copied().unwrap();
+            let out = (rig.pcm(0), std::mem::take(&mut rig.monitor), heard, last, end);
+            rig.engine.evict_slots();
+            out
+        };
+        let ((pcm, during, ..), (held, held_during, after, last, end)) = (take(false), take(true));
+        assert!(pcm == held && during == held_during, "block {block}: the take and what is heard under it");
+        assert!((end..=end + block as Frame).contains(&last.0) && (last.1, last.3) == (2, SeatOutcome::Applied), "block {block}: {last:?}");
+        assert_frames(&after[2100..], end + 2100, |f| 0.25 * saw(f), &format!("block {block}: then the new sound"));
+    }
+}
+
+/// A source holding a note exchanged for an effect, played through, idle and evicted midway: the note is
+/// released once, and every unit comes back once; played, the source leaves the bus as the input's sound
+/// comes up on the monitor.
+#[test]
+fn an_exchanged_source_is_released_once_and_every_unit_comes_back_once() {
+    for (block, end) in BLOCKS.into_iter().flat_map(|b| ["played", "idle", "evicted"].map(|e| (b, e))) {
+        let what = format!("block {block}, {end}");
+        let (po, pn) = (Probe::new(), Probe::new());
+        let mut rig = rig(block);
+        rig.set_level(0.125);
+        exchange(&mut rig, 1, &[Dsp::Level(0.25)], 1.0, &po);
+        rig.set(Command::SelectInstrument(NoteTarget::Slot(0)));
+        rig.advance(500);
+        rig.set(Command::NoteOn(60, 1.0));
+        rig.advance(1000);
+        let s = rig.frame;
+        exchange(&mut rig, 2, &[Dsp::Gain(2.0)], 1.0, &pn);
+        rig.keep_output();
+        match end {
+            "played" => {
+                rig.advance(3000);
+                let k = |f: Frame| (f - s - FADE as Frame).clamp(0, FADE as Frame) as u32;
+                assert_frames(&rig.bus, s, |f| xfade(0.25, 0.0, k(f)), &what);
+                assert_frames(&rig.monitor, s, |f| xfade(0.0, 0.25, k(f)), &what);
+            }
+            "idle" => rig.engine.service_slots_idle(),
+            _ => rig.advance(600),
+        }
+        let mut kept = Vec::new();
+        let mut back = if end == "evicted" { vec![] } else { take_returned(&mut rig, 0, &mut kept) };
+        assert_eq!(back.len(), (end != "evicted") as usize, "{what}: the old unit back before any eviction");
+        rig.engine.evict_slots();
+        back.extend(take_returned(&mut rig, 0, &mut kept));
+        assert_eq!(back, vec![(1, 1, false, Left::Removed), (2, 2, false, Left::Evicted)], "{what}");
+        assert_eq!(notes(&po).iter().map(|n| n.1).collect::<Vec<_>>(), vec![ON60, OFF60], "{what}: released once");
+        assert_eq!((notes(&pn), po.stops(), pn.stops()), (vec![], 1, 1), "{what}: the new unit holds nothing, each stopped once");
+    }
 }
