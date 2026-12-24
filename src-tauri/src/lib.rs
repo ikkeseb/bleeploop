@@ -26,6 +26,9 @@ mod engine_io {
 mod chirp_lag;
 // A session export's .zip, written in parts into the player's Downloads folder.
 mod export_save;
+// The kernel's limit on realtime threads, held where it warns before it kills (the feed's thread asks).
+#[cfg(target_os = "linux")]
+mod rt_limit_linux;
 // A session's bytes between the page and the engine host, in parts: both hosts' snapshot and load.
 mod session_parts;
 // One running app, in release builds (`single_instance.rs`): `run()` is its one caller.

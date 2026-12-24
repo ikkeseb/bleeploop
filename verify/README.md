@@ -22,7 +22,8 @@ For ports, invocation and the meaning of PASS, see [the Linux device probe](../d
 | Documented in | the header of each guard | the header of each probe: what it drives, what it proves, what it cannot see |
 
 `harness/` holds what both share: the module hooks for guards (`hooks.ts`), the probe module
-(`probe.ts`) and the runner's verdict on one probe run (`run-probe.mjs`). It is TypeScript and
+(`probe.ts`), the way to watch or fail the jam's saves, which the session worker writes
+(`jam-saves.ts`), and the runner's verdict on one probe run (`run-probe.mjs`). It is TypeScript and
 typechecked, except `run-probe.mjs`, which the probe runner imports in plain Node.
 
 ## Guards

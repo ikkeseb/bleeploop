@@ -24,10 +24,16 @@
  * - A clear takes two presses, and the first saves what no save holds yet (`saveUnsaved`), so the undo has
  *   the loop recorded just before it. The clear itself never waits for that save. One that took a loop the
  *   save still missed offers the last saved jam, and bringing it back says that the newest loop is missing.
+ * - The session worker encodes and writes each save (`saveRecovery`), off this thread. Everything else the
+ *   store does (reads, deletes, a kept jam becoming the latest) runs here, on the same queue (`serialized`).
  */
 import { createSignal } from 'solid-js';
 import { notifyError, notifyNote } from '../notify';
-import { encodeRecovery } from './recovery-encode';
+import { encodeRecovery, saveRecovery } from './recovery-encode';
+import {
+  conflictsAt, elsewhere, keptKey, KEPT_PREFIX, LATEST, openDatabase, requestResult, STORE, transactionDone, write,
+  type RecoveryRecord,
+} from './recovery-store';
 import { exportBase, snapshotBars, type StemSnapshot } from './stem-archive';
 import { importSession } from './import';
 import type { ClearToken, SessionSource } from './session-source';
@@ -35,26 +41,10 @@ import type { FxState } from '../ui/state/fx-metadata';
 import type { TrackState } from '../ui/state/looper-types';
 import { parseZip } from './unzip';
 
-const DB_NAME = 'bleeploop';
-const DB_VERSION = 1;
-const STORE = 'recovery';
-/** The most recent jam, whatever its rate. */
-const LATEST = 'latest';
-/** The key of the jam kept at `rate` while `LATEST` holds one at another rate. */
-const KEPT_PREFIX = 'kept-';
-const keptKey = (rate: number) => `${KEPT_PREFIX}${rate}`;
 const POLL_MS = 500;
 const QUIET_MS = 2000;
 const RETRY_MS = 2000;
 const MAX_RETRY_MS = 60_000;
-
-interface RecoveryRecord {
-  key: string;
-  savedAt: number;
-  /** The jam's sample rate. Records from before it was stored name it only in their archive. */
-  rate?: number;
-  bytes: ArrayBuffer;
-}
 
 interface JamFingerprint {
   /** The committed jam, cheaply: what a save would hold changes only when this does. */
@@ -122,7 +112,6 @@ interface Restore {
   keptAt: number | null;
 }
 
-let database: Promise<IDBDatabase> | null = null;
 let operation: Promise<void> = Promise.resolve();
 let readyPromise: Promise<void> = Promise.resolve();
 let stopActive: (() => void) | null = null;
@@ -181,46 +170,6 @@ function spendClear(token: ClearToken): void {
   jam().spendClear(token);
 }
 
-function openDatabase(): Promise<IDBDatabase> {
-  if (database) return database;
-  database = new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = () => {
-      if (!request.result.objectStoreNames.contains(STORE)) {
-        request.result.createObjectStore(STORE, { keyPath: 'key' });
-      }
-    };
-    request.onsuccess = () => {
-      request.result.onversionchange = () => {
-        request.result.close();
-        database = null;
-      };
-      resolve(request.result);
-    };
-    request.onerror = () => reject(request.error ?? new Error('IndexedDB open failed'));
-  }).catch((error) => {
-    // Cache successful/in-flight opens, never a failure that would disable saving until reload.
-    database = null;
-    throw error;
-  });
-  return database;
-}
-
-function transactionDone(tx: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    // A failed request aborts its transaction, and only then does `tx.error` name why (a full disk).
-    tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
-  });
-}
-
-function requestResult<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed'));
-  });
-}
-
 /** What the store holds is no recovery record: no retry reads it. */
 class InvalidRecord extends Error {}
 
@@ -243,22 +192,6 @@ async function readRecord(key: string): Promise<RecoveryRecord | null> {
   return record as RecoveryRecord;
 }
 
-/** One write transaction: `place` puts its requests on the store. One that throws as it is placed (a
- * quota error) aborts the transaction, so none of its writes land without the others. */
-async function write(place: (store: IDBObjectStore) => void): Promise<void> {
-  const db = await openDatabase();
-  const tx = db.transaction(STORE, 'readwrite');
-  const done = transactionDone(tx);
-  try {
-    place(tx.objectStore(STORE));
-  } catch (error) {
-    tx.abort();
-    await done.catch(() => undefined);
-    throw error;
-  }
-  await done;
-}
-
 /** A record's sample rate: stored, or read from its archive's session.json (undefined if unreadable). */
 function recordRate(record: RecoveryRecord): number | undefined {
   if (record.rate !== undefined) return record.rate;
@@ -270,9 +203,6 @@ function recordRate(record: RecoveryRecord): number | undefined {
     return undefined;
   }
 }
-
-/** A known rate that is not `rate`: that jam cannot play here, and waits for a launch at its own. */
-const elsewhere = (known: number | null | undefined, rate: number): known is number => typeof known === 'number' && known !== rate;
 
 async function readLatest(): Promise<RecoveryRecord | null> {
   const latest = await readRecord(LATEST);
@@ -287,46 +217,6 @@ async function readLatest(): Promise<RecoveryRecord | null> {
 async function latestRateNow(): Promise<number | null | undefined> {
   if (latestRate === undefined || startupScanPending) await readLatest();
   return latestRate;
-}
-
-// Only a collision uses numeric array keys. The old jam stays behind the newer one until a clear,
-// including across a restart. Another collision pushes one more jam without replacing either.
-const conflictsAt = (rate: number) => IDBKeyRange.bound([rate, 0], [rate, Infinity]);
-
-function keepBeforeReplacing(store: IDBObjectStore, key: string, rate: number): void {
-  const old = store.get(key);
-  const last = store.openKeyCursor(conflictsAt(rate), 'prev');
-  last.onsuccess = () => {
-    if (!old.result) return;
-    const sequence = last.result ? (last.result.key as number[])[1] + 1 : 1;
-    store.add({ ...old.result, key: [rate, sequence] });
-  };
-}
-
-/** Save a jam at `rate` as the latest. It supersedes the jam kept at its rate, and a latest at another
- * rate moves to that rate's key. A refused restore keeps the earlier jam in this same transaction. */
-async function saveLatest(bytes: Uint8Array<ArrayBuffer>, rate: number): Promise<void> {
-  const from = await latestRateNow();
-  const record: RecoveryRecord = { key: LATEST, savedAt: Date.now(), rate, bytes: bytes.buffer };
-  await write((store) => {
-    if (unrestoredRates.has(rate)) {
-      // Another rate may have been cleared, leaving only this rate's kept slot.
-      const previous = from === null || elsewhere(from, rate) ? keptKey(rate) : LATEST;
-      keepBeforeReplacing(store, previous, rate);
-    }
-    if (elsewhere(from, rate)) {
-      // Read before the put below replaces it; moved aside once read.
-      const previous = store.get(LATEST);
-      previous.onsuccess = () => {
-        const old = previous.result as RecoveryRecord | undefined;
-        if (old) store.put({ ...old, key: keptKey(from), rate: from } satisfies RecoveryRecord);
-      };
-    }
-    store.put(record);
-    store.delete(keptKey(rate));
-  });
-  latestRate = rate;
-  unrestoredRates.delete(rate);
 }
 
 /** Clear the live jam at this rate. True when a previously unplayed jam now occupies its slot. */
@@ -476,12 +366,16 @@ async function saveSnapshot(committed: StemSnapshot, compareRestored = false): P
   }
   // A failed switch may leave the same jam live. Keeping it as its own predecessor would undo CLEAR ALL.
   const latest = compareRestored || unrestoredRates.has(rate) ? await latestArchive(rate) : null;
-  // The snapshot holds copies of the PCM with each lane's state as it was read; the worker compares and
-  // encodes them off the UI thread. The serialized save queue keeps a slow encode/write from overtaking a
+  const from = await latestRateNow(); // It may finish the startup scan, which adds to `unrestoredRates`.
+  // The snapshot holds copies of the PCM with each lane's state as it was read; the worker compares, encodes
+  // and writes them off the UI thread. The serialized save queue keeps a slow encode/write from overtaking a
   // newer save or CLEAR ALL.
-  const bytes = await encodeRecovery({ snapshot: committed, meta: { bpm, bars }, base: exportBase(), ...(latest ? { latest } : {}) });
-  if (bytes) await saveLatest(bytes, rate);
-  else unrestoredRates.delete(rate); // `LATEST` already holds it.
+  const written = await saveRecovery(
+    { snapshot: committed, meta: { bpm, bars }, base: exportBase(), ...(latest ? { latest } : {}) },
+    { from, keepUnplayed: unrestoredRates.has(rate) },
+  );
+  if (written) latestRate = rate; // Else `LATEST` already holds it.
+  unrestoredRates.delete(rate);
   broughtBack = null;
   failedRestoreFingerprint = '';
 }

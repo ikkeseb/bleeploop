@@ -32,6 +32,8 @@
 #[cfg(any(windows, target_os = "linux"))]
 mod clap;
 mod commands;
+#[cfg(target_os = "linux")]
+pub(crate) use commands::place_editor_windows;
 #[cfg(windows)]
 mod editor_window;
 #[cfg(target_os = "linux")]
