@@ -19,6 +19,7 @@ import {
   sampleEnvelope,
   turnTo,
   waitColor,
+  wake,
   withAlpha,
   type Palette,
   type StageViewDef,
@@ -503,19 +504,6 @@ function createEmber(): ViewDraw {
     full = true;
   }
 
-  /** A wake: the lane's light rising from nothing a beat behind the playhead to full at it, drawn
-   * turned to a beat before the head (`wakeSteps`), so it runs from 0 to `span`. */
-  function wake(c: CanvasRenderingContext2D, color: string, span: number): CanvasGradient {
-    const g = c.createConicGradient(0, 0, 0);
-    const end = span / TAU;
-    g.addColorStop(0, withAlpha(color, 0));
-    g.addColorStop(end * 0.55, withAlpha(color, 0.3));
-    g.addColorStop(end, withAlpha(color, 1));
-    g.addColorStop(Math.min(1, end + 0.0005), withAlpha(color, 0));
-    g.addColorStop(1, withAlpha(color, 0));
-    return g;
-  }
-
   /**
    * Lane `i`'s band round (x0, y0) at `radius` as the current path, by `shape`: its ENVELOPE (out by the
    * peak, in by the trough), its BODY (out and in by the smoothed level) or its TIPS (where its needles
@@ -839,7 +827,9 @@ function createEmber(): ViewDraw {
     }
     if (!wakes) {
       const span = SPANS[wakeSteps];
-      wakes = { ice: wake(c, ice, span), ember: wake(c, amber, span), ghost: wake(c, pal.faint, span) };
+      // Drawn turned to a beat before the head (`wakeSteps`), so each runs from 0 to `span`.
+      const lit = (color: string): CanvasGradient => wake(c, color, 0, span, 0.55, 0.3);
+      wakes = { ice: lit(ice), ember: lit(amber), ghost: lit(pal.faint) };
     }
 
     const still = feed.reduced;

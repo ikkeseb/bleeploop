@@ -125,6 +125,42 @@ function Page(props: { id: SettingsPage; shown: SettingsPage; readOnly?: boolean
   );
 }
 
+/** One setting's row: its label, its select over the options (`children`), and what stands `after` it. A pick
+ * that is declined or changed on the way puts the select back on the value shown. */
+function SelectRow(props: {
+  label: string;
+  /** The select's accessible name. */
+  name: string;
+  title?: string;
+  value: string;
+  /** One option alone: nothing to pick. */
+  fixed?: boolean;
+  disabled?: boolean;
+  onPick: (value: string) => void | Promise<unknown>;
+  children: JSX.Element;
+  after?: JSX.Element;
+}) {
+  return (
+    <div class="audio-settings__row" title={props.title}>
+      <span class="audio-settings__label">{props.label}</span>
+      <select
+        class="audio-settings__select"
+        classList={{ 'audio-settings__select--fixed': props.fixed }}
+        value={props.value}
+        disabled={props.fixed || props.disabled}
+        onChange={(e) => {
+          const select = e.currentTarget;
+          void Promise.resolve(props.onPick(select.value)).then(() => (select.value = props.value));
+        }}
+        aria-label={props.name}
+      >
+        {props.children}
+      </select>
+      {props.after}
+    </div>
+  );
+}
+
 /** "2 PEDALS", "1 PLUGIN", "NONE": a rail count. */
 const count = (n: number, one: string, many: string): string => (n === 0 ? 'none' : `${n} ${n === 1 ? one : many}`);
 
@@ -293,6 +329,39 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
     return `System default (${name})`;
   };
 
+  // The input's or the output's device row.
+  const endpointRow = (side: 'input' | 'output') => {
+    const input = side === 'input';
+    const [picked, setPicked] = input ? [selectedDevice, setSelectedDevice] : [selectedOutput, setSelectedOutput];
+    const devices = input ? inputDevices : outputDevices;
+    return (
+      <SelectRow
+        label={side}
+        name={input ? 'Audio input device' : 'Output device'}
+        value={usingAsio() ? '' : picked()}
+        disabled={usingAsio() || takeHoldsDevice()}
+        onPick={(v) => {
+          const change = input ? { inputDeviceId: v, inputChannel: '' as const } : { outputDeviceId: v };
+          // The slots' picks to the install's default too (a declined switch puts them back).
+          const slots = defaultSlotInputChannels();
+          if (jackHost) return reopenEngine(syncPicks, input ? { ...change, slotInputChannels: slots } : change);
+          setPicked(v);
+          writeAudioDeviceSettings(change);
+          if (input) saveSlotInputChannels(slots);
+          reopenEngine(syncPicks);
+        }}
+      >
+        <option value="">{defaultEndpoint(side)}</option>
+        <Show when={jackHost && picked() && !devices().some((d) => d.id === picked())}>
+          <option value={picked()} selected>{picked()} (unavailable)</option>
+        </Show>
+        <For each={devices()}>
+          {(d) => <option value={d.id} selected={!usingAsio() && d.id === picked()}>{d.name}</option>}
+        </For>
+      </SelectRow>
+    );
+  };
+
   const syncPicks = () => {
     const s = readAudioDeviceSettings();
     setSelectedDevice(s.inputDeviceId);
@@ -459,31 +528,28 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
         {/* The ASIO driver: picking one switches live — the device closes, the driver
             starts, the device reopens (`switchEngineAsioDriver`). Automatic names the driver it took. */}
         <Show when={asioOffered() && asioEnabled()}>
-          <div class="audio-settings__row" title="The ASIO driver the engine opens. Automatic takes the first one that starts.">
-            <span class="audio-settings__label">driver</span>
-            <select
-              class="audio-settings__select"
-              value={selectedDriver()}
-              disabled={asioStatus().status === 'probing' || asioStatus().status === 'timed-out' || takeHoldsDevice()}
-              onChange={(e) => {
-                const v = e.currentTarget.value;
-                setSelectedDriver(v);
-                void switchEngineAsioDriver(v).then(syncPicks);
-              }}
-              aria-label="ASIO driver"
-            >
-              <option value="" selected={selectedDriver() === ''}>
-                {selectedDriver() === '' && asioDeviceInfo() ? `Automatic (${asioDeviceInfo()?.name})` : 'Automatic'}
-              </option>
-              <For each={driverOptions()}>
-                {(name) => (
-                  <option value={name} selected={name === selectedDriver()}>
-                    {asioDrivers().length === 0 || asioDrivers().includes(name) ? name : `${name} (not installed)`}
-                  </option>
-                )}
-              </For>
-            </select>
-          </div>
+          <SelectRow
+            label="driver"
+            title="The ASIO driver the engine opens. Automatic takes the first one that starts."
+            name="ASIO driver"
+            value={selectedDriver()}
+            disabled={asioStatus().status === 'probing' || asioStatus().status === 'timed-out' || takeHoldsDevice()}
+            onPick={(v) => {
+              setSelectedDriver(v);
+              void switchEngineAsioDriver(v).then(syncPicks);
+            }}
+          >
+            <option value="" selected={selectedDriver() === ''}>
+              {selectedDriver() === '' && asioDeviceInfo() ? `Automatic (${asioDeviceInfo()?.name})` : 'Automatic'}
+            </option>
+            <For each={driverOptions()}>
+              {(name) => (
+                <option value={name} selected={name === selectedDriver()}>
+                  {asioDrivers().length === 0 || asioDrivers().includes(name) ? name : `${name} (not installed)`}
+                </option>
+              )}
+            </For>
+          </SelectRow>
         </Show>
         <Show when={asioOffered() && asioEnabled() && !asioAvailable() && asioStatus().status !== 'probing'}>
           <div class="audio-settings__hint audio-settings__hint--asio" role="status">
@@ -515,40 +581,26 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
           </div>
         </Show>
 
-        <div class="audio-settings__row">
-          <span class="audio-settings__label">buffer</span>
-          <select
-            class="audio-settings__select"
-            classList={{ 'audio-settings__select--fixed': bufferChoice().options.length === 1 }}
-            disabled={bufferChoice().options.length === 1 || takeHoldsDevice()}
-            value={shownBuffer()}
-            onChange={(e) => {
-              const select = e.currentTarget;
-              const v = jackHost && select.value === '' ? null : Number(select.value);
-              // A size outside the list is the driver's own, shown because it runs: nothing to save.
-              if (v !== null && !(BUFFER_FRAMES_OPTIONS as readonly number[]).includes(v)) {
-                select.value = shownBuffer();
-                return;
-              }
-              if (jackHost) {
-                select.value = shownBuffer();
-                reopenEngine(syncPicks, { bufferFrames: v as BufferFrames | null });
-                return;
-              }
-              void setBufferSize(v as BufferFrames).then(() => {
-                select.value = shownBuffer();
-                reopenEngine(syncPicks);
-              });
-            }}
-            aria-label="Buffer size in frames"
-          >
-            <Show when={jackHost}><option value="" selected={bufferChoice().shown === null}>Server default</option></Show>
-            <For each={bufferChoice().options}>
-              {(f) => <option value={String(f)} selected={f === bufferChoice().shown}>{f} frames</option>}
-            </For>
-          </select>
-          <span class="audio-settings__readout">{bufferReadout()}</span>
-        </div>
+        <SelectRow
+          label="buffer"
+          name="Buffer size in frames"
+          value={shownBuffer()}
+          fixed={bufferChoice().options.length === 1}
+          disabled={takeHoldsDevice()}
+          onPick={(value) => {
+            const v = (jackHost && value === '' ? null : Number(value)) as BufferFrames | null;
+            // A size outside the list is the driver's own, shown because it runs: nothing to save.
+            if (v !== null && !BUFFER_FRAMES_OPTIONS.includes(v)) return;
+            if (jackHost) return reopenEngine(syncPicks, { bufferFrames: v });
+            return setBufferSize(v as BufferFrames).then(() => reopenEngine(syncPicks));
+          }}
+          after={<span class="audio-settings__readout">{bufferReadout()}</span>}
+        >
+          <Show when={jackHost}><option value="" selected={bufferChoice().shown === null}>Server default</option></Show>
+          <For each={bufferChoice().options}>
+            {(f) => <option value={String(f)} selected={f === bufferChoice().shown}>{f} frames</option>}
+          </For>
+        </SelectRow>
         <div class="audio-settings__hint audio-settings__hint--info" role="note">
           {jackHost
             ? 'A frame count requests that buffer size for the shared JACK graph. Server default follows the graph.'
@@ -557,32 +609,22 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
               : 'Frames per device callback: smaller is lower latency, larger is safer.'}
         </div>
 
-        <div class="audio-settings__row">
-          <span class="audio-settings__label">sample rate</span>
-          <select
-            class="audio-settings__select"
-            classList={{ 'audio-settings__select--fixed': rates().options.length === 1 }}
-            disabled={rates().options.length === 1 || takeHoldsDevice()}
-            value={rateValue(rates().shown)}
-            onChange={(e) => {
-              const select = e.currentTarget;
-              const rate = select.value === '' ? null : (Number(select.value) as SampleRate);
-              void setSampleRatePick(rate).then(() => {
-                select.value = rateValue(rates().shown);
-                reopenEngine(syncPicks);
-              });
-            }}
-            aria-label="Sample rate"
-          >
-            <For each={rates().options}>
-              {(rate) => (
-                <option value={rateValue(rate)} selected={rate === rates().shown}>
-                  {rate === null ? deviceRateLabel() : kHz(rate)}
-                </option>
-              )}
-            </For>
-          </select>
-        </div>
+        <SelectRow
+          label="sample rate"
+          name="Sample rate"
+          value={rateValue(rates().shown)}
+          fixed={rates().options.length === 1}
+          disabled={takeHoldsDevice()}
+          onPick={(v) => setSampleRatePick(v === '' ? null : (Number(v) as SampleRate)).then(() => reopenEngine(syncPicks))}
+        >
+          <For each={rates().options}>
+            {(rate) => (
+              <option value={rateValue(rate)} selected={rate === rates().shown}>
+                {rate === null ? deviceRateLabel() : kHz(rate)}
+              </option>
+            )}
+          </For>
+        </SelectRow>
         <div class="audio-settings__hint audio-settings__hint--info" role="note">
           {!rates().fixed
             ? "The engine's rate. Loops recorded at one rate wait in recovery at another."
@@ -602,65 +644,8 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
         </div>
 
         <div class="audio-settings__sub">{jackHost ? 'JACK devices' : 'Windows devices'}</div>
-        <div class="audio-settings__row">
-          <span class="audio-settings__label">input</span>
-          <select
-            class="audio-settings__select"
-            value={usingAsio() ? '' : selectedDevice()}
-            disabled={usingAsio() || takeHoldsDevice()}
-            onChange={(e) => {
-              const v = e.currentTarget.value;
-              if (jackHost) {
-                e.currentTarget.value = selectedDevice();
-                reopenEngine(syncPicks, { inputDeviceId: v, inputChannel: '', slotInputChannels: defaultSlotInputChannels() });
-                return;
-              }
-              setSelectedDevice(v);
-              writeAudioDeviceSettings({ inputDeviceId: v, inputChannel: '' });
-              // The slots' picks to the install's default too (a declined switch puts them back).
-              saveSlotInputChannels(defaultSlotInputChannels());
-              reopenEngine(syncPicks);
-            }}
-            aria-label="Audio input device"
-          >
-            <option value="">{defaultEndpoint('input')}</option>
-            <Show when={jackHost && selectedDevice() && !inputDevices().some((d) => d.id === selectedDevice())}>
-              <option value={selectedDevice()} selected>{selectedDevice()} (unavailable)</option>
-            </Show>
-            <For each={inputDevices()}>
-              {(d) => <option value={d.id} selected={!usingAsio() && d.id === selectedDevice()}>{d.name}</option>}
-            </For>
-          </select>
-        </div>
-
-        <div class="audio-settings__row">
-          <span class="audio-settings__label">output</span>
-          <select
-            class="audio-settings__select"
-            value={usingAsio() ? '' : selectedOutput()}
-            disabled={usingAsio() || takeHoldsDevice()}
-            onChange={(e) => {
-              const v = e.currentTarget.value;
-              if (jackHost) {
-                e.currentTarget.value = selectedOutput();
-                reopenEngine(syncPicks, { outputDeviceId: v });
-                return;
-              }
-              setSelectedOutput(v);
-              writeAudioDeviceSettings({ outputDeviceId: v });
-              reopenEngine(syncPicks);
-            }}
-            aria-label="Output device"
-          >
-            <option value="">{defaultEndpoint('output')}</option>
-            <Show when={jackHost && selectedOutput() && !outputDevices().some((d) => d.id === selectedOutput())}>
-              <option value={selectedOutput()} selected>{selectedOutput()} (unavailable)</option>
-            </Show>
-            <For each={outputDevices()}>
-              {(d) => <option value={d.id} selected={!usingAsio() && d.id === selectedOutput()}>{d.name}</option>}
-            </For>
-          </select>
-        </div>
+        {endpointRow('input')}
+        {endpointRow('output')}
 
         <Show when={jackHost && !engineDevice() && engineOpenFailure()}>
           <div class="audio-settings__hint" role="status">
@@ -684,25 +669,18 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
             device for OBS, a browser or a call, while the engine runs on ASIO. A device that goes away
             turns it off with a toast. */}
         <Show when={!jackHost}>
-          <div class="audio-settings__row" title="Mirror the master, without the click, to another Windows device while ASIO runs">
-            <span class="audio-settings__label">share</span>
-            <select
-              class="audio-settings__select"
-              value={engineShare()}
-              onChange={(e) => {
-                const select = e.currentTarget;
-                void setEngineShare(select.value).then(() => {
-                  select.value = engineShare();
-                });
-              }}
-              aria-label="Share output device"
-            >
-              <option value="">Off</option>
-              <For each={outputDevices()}>
-                {(d) => <option value={d.id} selected={d.id === engineShare()}>{d.name}</option>}
-              </For>
-            </select>
-          </div>
+          <SelectRow
+            label="share"
+            title="Mirror the master, without the click, to another Windows device while ASIO runs"
+            name="Share output device"
+            value={engineShare()}
+            onPick={setEngineShare}
+          >
+            <option value="">Off</option>
+            <For each={outputDevices()}>
+              {(d) => <option value={d.id} selected={d.id === engineShare()}>{d.name}</option>}
+            </For>
+          </SelectRow>
           <div class="audio-settings__hint audio-settings__hint--info" role="note">
             Mirrors the master, without the click, to that device while ASIO runs: capture that device in OBS
             or the call. Pick one you don't listen on, such as a virtual cable: on the interface in your ears,
@@ -737,51 +715,49 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
             the momentary/latching read are native MIDI's (`state/midi.ts` asks it); each line can switch the
             kind, a momentary REC/DUB pedal can HOLD, one from the previous version says so, and a line that
             does not run says why; one no port can be found for alone is assigned to a port picked here. */}
-        <div class="audio-settings__row" title="A MIDI footswitch or key runs this action">
-          <span class="audio-settings__label">midi learn</span>
-          <select
-            class="audio-settings__select"
-            value={learnPick()}
-            disabled={learning() !== null}
-            onChange={(e) => setLearnPick(e.currentTarget.value as ActionId)}
-            aria-label="Action to learn"
-          >
-            <optgroup label="Track actions">
-              <For each={LANE_ACTION_IDS}>{(id) => <option value={id}>{ACTION_LABELS[id]}</option>}</For>
-            </optgroup>
-            <optgroup label="Global actions">
-              <For each={GLOBAL_ACTION_IDS}>{(id) => <option value={id}>{ACTION_LABELS[id]}</option>}</For>
-            </optgroup>
-          </select>
-          <button
-            type="button"
-            class="audio-settings__btn"
-            classList={{ 'audio-settings__btn--listening': learning() !== null }}
-            aria-pressed={learning() !== null}
-            disabled={learning() === null && learnBlocked() !== null}
-            title={learning() === null ? (learnBlocked() ?? undefined) : undefined}
-            onClick={() =>
-              learning() === null ? learn(learnPick(), isLaneAction(learnPick()) ? learnTarget() : null) : cancelLearn()
-            }
-            aria-label="Learn a MIDI control for this action"
-          >
-            {learning() === null ? 'LEARN' : 'LISTENING'}
-          </button>
-        </div>
-        <Show when={isLaneAction(learnPick())}>
-          <div class="audio-settings__row" title="The track this action acts on">
-            <span class="audio-settings__label">on track</span>
-            <select
-              class="audio-settings__select"
-              value={learnTarget() === null ? '' : String(learnTarget())}
-              disabled={learning() !== null}
-              onChange={(e) => setLearnTarget(e.currentTarget.value === '' ? null : Number(e.currentTarget.value))}
-              aria-label="Track the action acts on"
+        <SelectRow
+          label="midi learn"
+          title="A MIDI footswitch or key runs this action"
+          name="Action to learn"
+          value={learnPick()}
+          disabled={learning() !== null}
+          onPick={(v) => void setLearnPick(v as ActionId)}
+          after={
+            <button
+              type="button"
+              class="audio-settings__btn"
+              classList={{ 'audio-settings__btn--listening': learning() !== null }}
+              aria-pressed={learning() !== null}
+              disabled={learning() === null && learnBlocked() !== null}
+              title={learning() === null ? (learnBlocked() ?? undefined) : undefined}
+              onClick={() =>
+                learning() === null ? learn(learnPick(), isLaneAction(learnPick()) ? learnTarget() : null) : cancelLearn()
+              }
+              aria-label="Learn a MIDI control for this action"
             >
-              <option value="">Selected track</option>
-              <For each={Array.from({ length: looper.trackCount }, (_, i) => i)}>{(i) => <option value={String(i)}>Track {i + 1}</option>}</For>
-            </select>
-          </div>
+              {learning() === null ? 'LEARN' : 'LISTENING'}
+            </button>
+          }
+        >
+          <optgroup label="Track actions">
+            <For each={LANE_ACTION_IDS}>{(id) => <option value={id}>{ACTION_LABELS[id]}</option>}</For>
+          </optgroup>
+          <optgroup label="Global actions">
+            <For each={GLOBAL_ACTION_IDS}>{(id) => <option value={id}>{ACTION_LABELS[id]}</option>}</For>
+          </optgroup>
+        </SelectRow>
+        <Show when={isLaneAction(learnPick())}>
+          <SelectRow
+            label="on track"
+            title="The track this action acts on"
+            name="Track the action acts on"
+            value={learnTarget() === null ? '' : String(learnTarget())}
+            disabled={learning() !== null}
+            onPick={(v) => void setLearnTarget(v === '' ? null : Number(v))}
+          >
+            <option value="">Selected track</option>
+            <For each={Array.from({ length: looper.trackCount }, (_, i) => i)}>{(i) => <option value={String(i)}>Track {i + 1}</option>}</For>
+          </SelectRow>
         </Show>
         <Show when={learning() !== null}>
           <div class="audio-settings__hint audio-settings__hint--info" role="status">Tap a pedal or key on a MIDI device. Esc cancels.</div>

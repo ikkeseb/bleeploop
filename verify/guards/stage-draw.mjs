@@ -12,7 +12,7 @@
 // in-tune or the no-signal state changes); for the faces, `ott-loop.ts`, `echo-loop.ts` (its view a plain
 // object the face's Solid side writes), `reverb-loop.ts`, `ring-loop.ts` (its params a plain view too), the echo's time arithmetic (`echo-time.ts`) and the units' plain
 // meter mirror (`unit-meters.ts`, which the engine store writes from the feed). Each
-// may import only its siblings and, from `../state/audio`, the looper facade,
+// may import only its siblings (the stage also the looper's `marks.ts`, by name) and, from `../state/audio`, the looper facade,
 // `PEAK_FRAMES` and types; none may import `solid-js`; and on the looper facade it may touch only the
 // plain getters (`PLAIN`), since the same object also carries signal accessors (`selectedTrack`,
 // `trackVolume`, `track`, ...). Solid's side of the stage (`StageView.tsx`, `stage-store.ts`) is not
@@ -41,8 +41,9 @@ const PLAIN = new Set(['peaksInto', 'scopeInto', 'tunerInto', 'phaseValue', 'lev
 /** What a draw module may take from `../state/audio`. */
 const AUDIO = ['looper', 'PEAK_FRAMES', 'PeakView', 'TrackState', 'ScopeView', 'SCOPE_MASTER', 'SCOPE_MONITOR'];
 
-/** The stage view's loop: no exception. */
-const STAGE = { dir: 'stage', roots: ['stage-loop', 'views'], audio: new Set(AUDIO), named: {}, gated: null };
+/** The stage view's loop: beside its siblings only the ruler's numbers and the meters' scale, which the
+ * looper's walk checks. */
+const STAGE = { dir: 'stage', roots: ['stage-loop', 'views'], audio: new Set(AUDIO), named: { '../looper/marks': ['barNumbers', 'digitAdvance', 'meterFrac'] }, gated: null };
 /** The tuner's loop: no exception; it takes the reading's type too. */
 const TUNER = { dir: 'tuner', roots: ['tuner-loop'], audio: new Set([...AUDIO, 'TunerReading']), named: {}, gated: null };
 /** The unit faces' loops (the OTT's glass and plate miniature, the ECHO's tape): no exception, nothing from
@@ -242,6 +243,7 @@ check('the Solid side stays out of the stage walk', () => {
   assert.ok(!stage.has('stage-store'), 'stage-store.ts (signals) is imported by a draw module');
 });
 const looperLoop = walk(LOOPER);
+check('the looper walk reached what the stage takes from it', () => assert.ok(looperLoop.has('marks'), 'marks.ts is not reached from waveform.ts, so nothing checks it'));
 const tunerLoop = walk(TUNER);
 const ottLoop = walk(OTT);
 

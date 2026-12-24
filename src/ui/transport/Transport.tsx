@@ -3,15 +3,8 @@ import { clock, looper, master, sampleRate } from '../state/audio';
 import { FADE_BARS, engineFade, laterTakeBars } from '../state/engine-store';
 import { anyTrackIn, beatIndices, createTwoStepConfirm, masterBars, noEnterRepeat } from '../looper/shared';
 import { autoRecGate, fadeGate, fixedGate, retakeGate, tapGate, why } from '../looper/gates';
-import {
-  meterFrac,
-  registerInputMeter,
-  registerPhaseDial,
-  registerPositionReadout,
-  unregisterInputMeter,
-  unregisterPhaseDial,
-  unregisterPositionReadout,
-} from '../looper/waveform';
+import { meterFrac } from '../looper/marks';
+import { drawInputMeter, drawPhaseDial, drawPosition } from '../looper/waveform';
 import { autoRecordThreshold } from '../state/auto-record';
 import { autosave } from '../../session/autosave';
 import { RangeScale, StepScale, ValueKey } from './ValueKey';
@@ -148,13 +141,13 @@ export function Transport() {
   const loopBars = () => masterBars(masterFrames(), clock.bpm(), sampleRate(), clock.meter().beats);
   const loopSecs = () => masterFrames() / sampleRate();
   // The position (BAR.BEAT): read off the loop's phase by the waveform rAF loop, the clock the progress
-  // line rides (registerPositionReadout); this effect hands it the grid as plain numbers (invariant 6).
+  // line rides (drawPosition); this effect hands it the grid as plain numbers (invariant 6).
   const positionGrid = { total: 0, beats: 4 };
   createEffect(() => {
     positionGrid.beats = clock.meter().beats;
     positionGrid.total = hasMaster() ? loopBars() * positionGrid.beats : 0;
   });
-  // The progress line is drawn by the waveform rAF loop through the dial's dash (registerPhaseDial), as
+  // The progress line is drawn by the waveform rAF loop through the dial's dash (drawPhaseDial), as
   // a line PROGRESS units long, never through a signal (invariant 6).
   const PROGRESS = 1000;
   const barTicks = () => {
@@ -362,8 +355,7 @@ export function Transport() {
                 class="transport__fig transport__pos-v"
                 classList={{ 'is-long': hasMaster() && loopBars() >= 100 }}
                 ref={(el) => {
-                  registerPositionReadout(el, positionGrid);
-                  onCleanup(unregisterPositionReadout);
+                  onCleanup(drawPosition(el, positionGrid));
                 }}
               >
                 —
@@ -389,8 +381,7 @@ export function Transport() {
                     stroke-dasharray={String(PROGRESS)}
                     stroke-dashoffset={String(PROGRESS)}
                     ref={(el) => {
-                      registerPhaseDial(el as unknown as SVGCircleElement, PROGRESS);
-                      onCleanup(unregisterPhaseDial);
+                      onCleanup(drawPhaseDial(el as unknown as SVGCircleElement, PROGRESS));
                     }}
                   />
                 </svg>
@@ -599,8 +590,7 @@ export function Transport() {
             aria-valuenow="0"
             title="Record level: what the looper hears (synths, plugins, a live input); with AUTO on, the cyan tick is the trigger level"
             ref={(el) => {
-              registerInputMeter(el);
-              onCleanup(unregisterInputMeter);
+              onCleanup(drawInputMeter(el));
               createEffect(() => {
                 el.classList.toggle('has-thr', looper.autoRecordEnabled());
                 el.style.setProperty('--thr', meterFrac(autoRecordThreshold(looper.autoRecordSensitivity())).toFixed(3));

@@ -71,13 +71,17 @@
  *   sampling heap profiler attributes under 32 bytes a frame to the frame's call tree. The floor is one
  *   boxed number a frame, about 16 to 22 bytes: the looper's `phaseValue` reads Date.now(). An array or
  *   an object a frame adds 32 bytes or more and fails. Closing the stage stops its rAF loop. Also prints
- *   the frame interval and the hidden looper lanes' cost.
+ *   the frame interval and what the looper's loop costs under the stage.
  * - keys: a held A lights no key and sends native MIDI's router no note (`__lf.native.inputSent`) inside
  *   the view (it does outside); drum mode's 3
  *   plays no pad inside it but selects lane 3; V plays the Hi Tom pad outside the view and leaves the
  *   look alone (as the `stageNextView` action does there, a pedal's path), and inside it steps the look
  *   and sends the engine nothing but the `SetScope` that step owes; a pad key released with
  *   Shift down still releases its pad.
+ * - covered: under the stage view and under the tuner the looper's lanes draw nothing, and the first frame
+ *   after either closes shows, pixel for pixel, what the lanes show had nothing covered them: meanwhile the
+ *   clock moved, the window was resized, a lane stopped, one was muted, one began a fade, one an overdub
+ *   that laid a layer (its warm core needs the loop as the overdub began) and one a take.
  * - shots: gallery on request (`pnpm probe stage-view --case=shots`), per look and size (the three above
  *   and the owner's 2560x1440): a rich scene (four lanes with different loops: playing, muted,
  *   overdubbing, stopped, and one empty), with the
@@ -2488,6 +2492,71 @@ await probe(async ({ browser, open }) => {
     assert.deepEqual(insideV.played, [], 'inside the view, V plays no note');
     assert.notEqual(await view(), look, 'inside the view, V steps the look');
     await setOpen(false);
+  });
+
+  await group('covered', async () => {
+    /** The five lanes' pixels on the frame after `cover` closes (or with nothing over them), and what they
+     * drew under it. */
+    const lanesAfter = async (cover) => {
+      await fresh();
+      await page.setViewportSize({ width: 1280, height: 820 });
+      const T = await page.evaluate(() => {
+        window.__realNow ??= Date.now;
+        const at = window.__realNow();
+        Date.now = () => at;
+        return at;
+      });
+      const anchor = { ...anchorAt(RATE), atMs: T };
+      await emit({
+        events: [transport(LOOP, true, 120), ...[0, 1, 2, 3].map((i) => laneEvent(i, playing(LOOP))), ...empties(4), beatAt(RATE)],
+        anchor,
+        peaks: [0, 1, 2, 3].map((i) => wave(i, LOOP)),
+      });
+      await settle();
+      if (cover === 'stage') await setOpen(true);
+      if (cover === 'tuner') await emit({ events: [{ Tuner: { frame: 0, on: true } }] });
+      await settle();
+      await page.evaluate(() => {
+        window.__laneDraws = 0;
+        for (const c of document.querySelectorAll('.lp-lane canvas')) {
+          const g = c.getContext('2d');
+          g.drawImage = function (...a) {
+            window.__laneDraws++;
+            return CanvasRenderingContext2D.prototype.drawImage.apply(this, a);
+          };
+        }
+      });
+      await emit({ events: [laneEvent(0, stopped(LOOP)), laneEvent(1, lane('Playing', { length: LOOP, canReverse: true, fading: true, stopAt: RATE + 2 * BAR })), laneEvent(2, lane('Overdubbing', { length: LOOP })), laneEvent(4, lane('Recording'), RATE)] });
+      await settle(100);
+      const loud = wave(2, LOOP);
+      await emit({ peaks: [{ ...loud, min: loud.min.map((v) => v * 1.5), max: loud.max.map((v) => v * 1.5) }, wave(4, 0, 3, 30)] });
+      await page.evaluate(() => window.__lf.looper.setMute(3, true));
+      await page.setViewportSize({ width: 1100, height: 760 });
+      await settle(100);
+      await page.evaluate((at) => { Date.now = () => at; }, T + 1500);
+      await settle();
+      const seen = await page.evaluate(async ({ how, frame }) => {
+        const drawn = window.__laneDraws;
+        if (how === 'stage') (await import('/src/app/actions.ts')).runAction('stageView');
+        if (how === 'tuner') window.__lf.native.emit(frame);
+        await new Promise((next) => requestAnimationFrame(next)); // behind the looper's own callback
+        const pixels = [...document.querySelectorAll('.lp-lane canvas')].map((c) => c.toDataURL());
+        return { drawn, pixels };
+      }, { how: cover, frame: { seq: ++seq, reset: false, events: [{ Tuner: { frame: 0, on: false } }] } });
+      await page.evaluate(() => {
+        Date.now = window.__realNow;
+        for (const c of document.querySelectorAll('.lp-lane canvas')) delete c.getContext('2d').drawImage;
+      });
+      return seen;
+    };
+    const open = await lanesAfter(null);
+    assert.ok(open.drawn > 0, 'the count sees the lanes draw');
+    assert.equal(new Set(open.pixels).size, 5, 'five different lanes');
+    for (const cover of ['stage', 'tuner']) {
+      const under = await lanesAfter(cover);
+      assert.equal(under.drawn, 0, `no lane draws under the ${cover}`);
+      under.pixels.forEach((p, i) => assert.ok(p === open.pixels[i], `lane ${i + 1} is right on the first frame after the ${cover} closes`));
+    }
   });
 
   await group('shots', async () => {

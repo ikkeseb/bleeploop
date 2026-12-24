@@ -4,11 +4,11 @@ import {
   ALPHAS,
   GLASS_SEL,
   TICK,
+  contour,
   contourAlpha,
   contourColor,
   createStamp,
   decay,
-  env,
   createPanel,
   holdsAudio,
   laneChanged,
@@ -295,17 +295,6 @@ function createScope(): ViewDraw {
     for (let i = 0; i < LANES; i++) stamp.version[i] = -2;
   }
 
-  /** One layer of the envelope over `cols` columns of the trace rectangle: up by `hi`, down by `lo`. */
-  function layer(c: CanvasRenderingContext2D, cols: number, mid: number, r: number, hi: Float32Array, lo: Float32Array | null): void {
-    c.beginPath();
-    c.moveTo(x0, mid - Math.max(0.5, r * hi[0]));
-    for (let x = 1; x < cols; x++) c.lineTo(x0 + x + 0.5, mid - Math.max(0.5, r * hi[x]));
-    c.lineTo(x0 + cols, mid);
-    for (let x = cols - 1; x >= 0; x--) c.lineTo(x0 + x + 0.5, mid + Math.max(0.5, r * (lo ? -lo[x] : hi[x])));
-    c.closePath();
-    c.fill();
-  }
-
   /**
    * Lane `i`'s band of the still bitmap: its rows repainted whole (`paintRows`: the head cell, the glass
    * bay, and for the last lane the card's bottom frame and corners), then its recorded take as the dim
@@ -333,10 +322,7 @@ function createScope(): ViewDraw {
       c.clip();
       c.clip(well);
       c.fillStyle = contourColor(pal, i);
-      c.globalAlpha = A[(0.34 * mul * 255) | 0];
-      layer(c, cols, mid, r, env.hi, env.lo);
-      c.globalAlpha = A[(0.95 * mul * 255) | 0];
-      layer(c, cols, mid, r, env.body, null);
+      contour(c, x0, cols, mid, r, A[(0.34 * mul * 255) | 0], A[(0.95 * mul * 255) | 0]);
       c.restore();
     }
   }

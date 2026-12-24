@@ -51,8 +51,6 @@ interface KeyLayout {
 interface Hold {
   note: number;
   owner: string;
-  active: boolean;
-  sounding: boolean;
   /** The chain SYNTH picks sent before its press (`chain.ts` `picksSentSoFar`): a pick taken after it
    * released it natively. */
   picks: number;
@@ -99,17 +97,14 @@ export function Keyboard(props: KeyboardProps = {}) {
   });
 
   // --- shared press/release: native MIDI's router decides what sounds ---
-  function startHold(hold: Hold, velocity: number) {
-    if (!hold.active) return;
+  function startHold(owner: string, note: number, velocity: number): Hold {
+    const picks = picksSentSoFar();
     ensureActive();
-    hold.sounding = true;
-    own(hold.note, 1);
-    input.note(hold.owner, hold.note, velocity, true);
+    own(note, 1);
+    input.note(owner, note, velocity, true);
+    return { note, owner, picks };
   }
   function endHold(hold: Hold) {
-    hold.active = false;
-    if (!hold.sounding) return;
-    hold.sounding = false;
     own(hold.note, -1);
     input.note(hold.owner, hold.note, 0, false);
   }
@@ -124,22 +119,12 @@ export function Keyboard(props: KeyboardProps = {}) {
   // Only the main button plays: a right or middle click is not a press, and with a lane recording it
   // would land in the take. `button`, not `isPrimary`: every finger of a touch chord reports button 0,
   // but only the first is primary.
-  function onPointerDown(e: PointerEvent, note: number) {
-    if (e.button !== 0) return;
-    const el = e.currentTarget as HTMLElement;
-    el.setPointerCapture(e.pointerId);
-    const hold: Hold = { note, owner: `pointer:${e.pointerId}`, active: true, sounding: false, picks: picksSentSoFar() };
-    pointerNotes.set(e.pointerId, hold);
-    startHold(hold, velocityFromPointer(e, el));
-  }
   // Drum pads fire at a fixed velocity (they're one-shots, not a velocity-sensitive key surface).
-  function onPadPointerDown(e: PointerEvent, note: number) {
+  function onPointerDown(e: PointerEvent, note: number, velocity?: number) {
     if (e.button !== 0) return;
     const el = e.currentTarget as HTMLElement;
     el.setPointerCapture(e.pointerId);
-    const hold: Hold = { note, owner: `pointer:${e.pointerId}`, active: true, sounding: false, picks: picksSentSoFar() };
-    pointerNotes.set(e.pointerId, hold);
-    startHold(hold, PAD_VELOCITY);
+    pointerNotes.set(e.pointerId, startHold(`pointer:${e.pointerId}`, note, velocity ?? velocityFromPointer(e, el)));
   }
   function onPointerUp(e: PointerEvent) {
     const hold = pointerNotes.get(e.pointerId);
@@ -187,9 +172,7 @@ export function Keyboard(props: KeyboardProps = {}) {
       const pad = DRUM_KIT.find((p) => p.key === k);
       if (pad === undefined || heldKeyNote.has(e.code)) return;
       e.preventDefault();
-      const hold: Hold = { note: pad.note, owner: `key:${e.code}`, active: true, sounding: false, picks: picksSentSoFar() };
-      heldKeyNote.set(e.code, hold);
-      startHold(hold, PAD_VELOCITY);
+      heldKeyNote.set(e.code, startHold(`key:${e.code}`, pad.note, PAD_VELOCITY));
       return;
     }
     if (k === 'z') {
@@ -206,9 +189,7 @@ export function Keyboard(props: KeyboardProps = {}) {
     const note = octaveBase(keyboardOctave()) + offset;
     // Owner per physical key: after an octave shift two held keys can land on the SAME note, and native
     // MIDI's router must keep it sounding (and lit) until the last of them lifts.
-    const hold: Hold = { note, owner: `key:${e.code}`, active: true, sounding: false, picks: picksSentSoFar() };
-    heldKeyNote.set(e.code, hold);
-    startHold(hold, 100);
+    heldKeyNote.set(e.code, startHold(`key:${e.code}`, note, 100));
   }
   function onKeyUp(e: KeyboardEvent) {
     // No focus guard here (deliberate): a key held while focus moves into a field must still release
@@ -221,8 +202,6 @@ export function Keyboard(props: KeyboardProps = {}) {
   }
   /** Drop this keyboard's own held-note bookkeeping and its lit keys. No input traffic. */
   function clearLocalHeld() {
-    for (const hold of heldKeyNote.values()) hold.active = false;
-    for (const hold of pointerNotes.values()) hold.active = false;
     pointerNotes.clear();
     heldKeyNote.clear();
     setOwnDown(new Map());
@@ -250,9 +229,7 @@ export function Keyboard(props: KeyboardProps = {}) {
   function dropFrom<K>(holds: Map<K, Hold>, pick: number) {
     for (const [owner, hold] of holds) {
       if (hold.picks >= pick) continue;
-      hold.active = false;
-      if (hold.sounding) own(hold.note, -1);
-      hold.sounding = false;
+      own(hold.note, -1);
       holds.delete(owner);
     }
   }
@@ -362,7 +339,7 @@ export function Keyboard(props: KeyboardProps = {}) {
               <div
                 classList={{ kb__pad: true, 'kb__pad--down': downNotes().has(pad.note) }}
                 data-note={pad.note}
-                onPointerDown={(e) => onPadPointerDown(e, pad.note)}
+                onPointerDown={(e) => onPointerDown(e, pad.note, PAD_VELOCITY)}
                 onPointerUp={onPointerUp}
                 onPointerCancel={onPointerUp}
                 onLostPointerCapture={onPointerUp}
