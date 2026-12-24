@@ -364,6 +364,12 @@ pub async fn plugin_open_editor(slot: u8, frontend_epoch: u32, app: tauri::AppHa
     validate_slot(slot)?;
     blocking(app, "plugin_open_editor", move |engine, state| engine.plugin_open_editor(state, frontend_epoch, slot)).await
 }
+/// The next editor window opens centred on the BleepLoop window's monitor (`editor_window_linux.rs`): asked
+/// before every open, a slot's and a chain unit's (`chain_open_editor`) alike.
+#[cfg(target_os = "linux")]
+pub(crate) fn place_editor_windows(app: &tauri::AppHandle) {
+    super::editor_window::set_placement(main_window_monitor(app));
+}
 /// The monitor the main window is on, as the toolkit reports it; `None` when it cannot be read.
 #[cfg(target_os = "linux")]
 fn main_window_monitor(app: &tauri::AppHandle) -> Option<super::editor_window::Placement> {

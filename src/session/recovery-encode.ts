@@ -4,9 +4,11 @@
 import type { TimeSignature } from '../platform';
 import type { readSessionArchive } from './archive-read.ts';
 import RecoveryWorker from './recovery-worker?worker';
+import type { SavePlan } from './recovery-store';
 import type { RecoveryEncodeRequest, RecoveryEncodeResult, SessionWorkerRequest } from './recovery-worker';
 import type { ZipInput } from './zip';
 
+/** For the packing alone: a save's write has no limit, however slow the disk. */
 const ENCODE_TIMEOUT_MS = 30_000;
 
 /** Run one job; `accept` reads its answer (undefined: not this job's answer). */
@@ -25,7 +27,12 @@ function runJob<T>(request: SessionWorkerRequest, transfer: ArrayBuffer[], accep
     const timeout = setTimeout(() => finish(new Error('The session worker timed out')), ENCODE_TIMEOUT_MS);
     worker.onmessage = ({ data }: MessageEvent<RecoveryEncodeResult>) => {
       if (!data || typeof data !== 'object') return finish(new Error('The session worker returned invalid data'));
-      if ('error' in data) return finish(new Error(String(data.error)));
+      if ('error' in data) return finish(Object.assign(new Error(String(data.error)), { name: data.name }));
+      if ('packed' in data) {
+        clearTimeout(timeout);
+        worker.postMessage(null); // Go ahead and write.
+        return;
+      }
       const value = accept(data);
       if (value === undefined) finish(new Error('The session worker returned invalid data'));
       else finish(undefined, value);
@@ -47,15 +54,23 @@ function runJob<T>(request: SessionWorkerRequest, transfer: ArrayBuffer[], accep
 const archiveBytes = (data: RecoveryEncodeResult) =>
   'bytes' in data && data.bytes instanceof Uint8Array && data.bytes.buffer instanceof ArrayBuffer ? data.bytes : undefined;
 
-/** The recovery archive of `request`'s snapshot; null when `request.latest` already holds it. Owns the
- * snapshot's PCM and `latest`: success and failure both release the worker and its memory. */
-export function encodeRecovery(request: RecoveryEncodeRequest): Promise<Uint8Array<ArrayBuffer> | null> {
+/** A recovery job. Owns the snapshot's PCM and `latest`: success and failure both release the worker and
+ * its memory. */
+function runRecovery<T>(request: RecoveryEncodeRequest, accept: (data: RecoveryEncodeResult) => T | undefined): Promise<T> {
   // exportSnapshot() already copied committed PCM. Transfer those copies only; live track buffers stay
   // attached, and later edits cannot change this archive mid-encode.
   const pcm = request.snapshot.tracks.flatMap((t) => t.pcm.map((c) => c.buffer as ArrayBuffer));
-  return runJob({ job: 'recovery', ...request }, request.latest ? [...pcm, request.latest] : pcm,
-    (data) => ('holds' in data && data.holds === true ? null : archiveBytes(data)));
+  return runJob({ job: 'recovery', ...request }, request.latest ? [...pcm, request.latest] : pcm, accept);
 }
+
+/** The recovery archive of `request`'s snapshot; null when `request.latest` already holds it. */
+export const encodeRecovery = (request: RecoveryEncodeRequest): Promise<Uint8Array<ArrayBuffer> | null> =>
+  runRecovery(request, (data) => ('holds' in data ? null : archiveBytes(data)));
+
+/** Save `request`'s snapshot as the latest jam, encoded and written in the worker; resolves once it is on
+ * disk. False when `request.latest` already holds it, and nothing is written. */
+export const saveRecovery = (request: RecoveryEncodeRequest, save: SavePlan): Promise<boolean> =>
+  runRecovery({ ...request, save }, (data) => ('saved' in data ? true : 'holds' in data ? false : undefined));
 
 /** Build a store-only ZIP, taking ownership of the snapshot PCM, fresh plugin tones and JSON. */
 export function zipInWorker(entries: ZipInput[]): Promise<Uint8Array<ArrayBuffer>> {

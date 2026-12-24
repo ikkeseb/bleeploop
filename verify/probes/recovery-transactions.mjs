@@ -1,8 +1,9 @@
 /**
  * Real IndexedDB recovery writes and rollback (`src/session/autosave.ts`), with failures injected at
- * transaction/request boundaries: an aborted put after apparent success, a QuotaExceededError at put,
- * an aborted delete after apparent success (the player's CLEAR ALL), an aborted read transaction, and an
- * automatic retry once a later state change (a lane's volume) gives the failed save a fresh fingerprint.
+ * transaction/request boundaries: an aborted put after apparent success and a QuotaExceededError at put
+ * (where the session worker writes, `verify/harness/jam-saves.ts`), an aborted delete after apparent
+ * success (the player's CLEAR ALL), an aborted read transaction, and an automatic retry once a later state
+ * change (a lane's volume) gives the failed save a fresh fingerprint.
  * The loops come from the web engine fake (`src/platform/host.web.ts`): the probe scripts each commit on
  * the feed and the snapshot the engine answers. The quota case injects the error at put(), not actual
  * disk exhaustion; no worker replacement, so every save encodes its production recovery archive.
@@ -11,11 +12,17 @@
  * Run: pnpm probe recovery-transactions
  */
 import assert from 'node:assert/strict';
+import { watchJamSaves } from '../harness/jam-saves.ts';
 import { probe } from '../harness/probe.ts';
 
 await probe(async ({ open }) => {
   const { page, consumeConsoleErrors } = await open({ init: (p) => p.addInitScript(() => void (window.__lfEngineFake = true)) });
   await page.waitForFunction(() => window.__lf.native.opened.length >= 1, undefined, { timeout: 10000 });
+  const saves = await watchJamSaves(page);
+  let failNext = '';
+  saves.fault = () => { const fault = failNext; failNext = ''; return fault; };
+  /** The saves written so far; `fault`: what the next one meets. */
+  await page.exposeFunction('__jamSaves', (fault = failNext) => { failNext = fault; return saves.at.length; });
   const result = await page.evaluate(async () => {
     const lf = window.__lf;
     await lf.autosave.ready();
@@ -53,7 +60,6 @@ await probe(async ({ open }) => {
     const unhandled = [];
     const onUnhandled = (event) => { unhandled.push(String(event.reason)); event.preventDefault(); };
     window.addEventListener('unhandledrejection', onUnhandled);
-    const nativePut = IDBObjectStore.prototype.put;
     const nativeDelete = IDBObjectStore.prototype.delete;
     const nativeGet = IDBObjectStore.prototype.get;
     const target = (store) => store.name === 'recovery' && store.transaction.db.name === 'bleeploop';
@@ -85,14 +91,7 @@ await probe(async ({ open }) => {
         if (mode.startsWith('abort-delete')) clearAll();
         else load(0.375);
         let injected = 0;
-        IDBObjectStore.prototype.put = function (...args) {
-          if (!target(this)) return nativePut.apply(this, args);
-          injected++;
-          if (mode === 'quota-put') throw new DOMException('Injected storage quota failure', 'QuotaExceededError');
-          const request = nativePut.apply(this, args);
-          if (mode === 'abort-put-after-success') request.addEventListener('success', () => this.transaction.abort(), { once: true });
-          return request;
-        };
+        const before = await window.__jamSaves({ 'abort-put-after-success': 'abort', 'quota-put': 'quota' }[mode]);
         // A clear deletes its rate's jam from both keys in one transaction: one injection per transaction.
         const aborted = new WeakSet();
         IDBObjectStore.prototype.delete = function (...args) {
@@ -106,8 +105,8 @@ await probe(async ({ open }) => {
         };
         let error = '';
         try { await lf.autosave.flush(); } catch (failure) { error = String(failure); }
-        IDBObjectStore.prototype.put = nativePut;
         IDBObjectStore.prototype.delete = nativeDelete;
+        injected += (await window.__jamSaves()) - before;
         const prior = await saved();
         await lf.autosave.flush();
         const next = await saved();
@@ -131,19 +130,12 @@ await probe(async ({ open }) => {
       cases.push({ mode: 'abort-read-request', readError, readableAgain, unhandled: [...unhandled],
         pass: readError !== '' && readableAgain && unhandled.length === 0 });
 
-      let autoAborts = 0;
-      IDBObjectStore.prototype.put = function (...args) {
-        const request = nativePut.apply(this, args);
-        if (target(this) && autoAborts === 0) {
-          autoAborts++;
-          request.addEventListener('success', () => this.transaction.abort(), { once: true });
-        }
-        return request;
-      };
+      const before = await window.__jamSaves('abort');
       load(0.625);
       const stop = lf.autosave.start(session); // The timer again, as boot starts it.
       const deadline = performance.now() + 15000;
-      while (autoAborts === 0 && performance.now() < deadline) await wait(100);
+      while ((await window.__jamSaves()) === before && performance.now() < deadline) await wait(100);
+      const autoAborts = (await window.__jamSaves()) - before;
       await wait(100);
       const prior = await saved();
       lf.looper.setVolume(0, 0.25); // A fresh fingerprint must retry after the failed save.
@@ -154,7 +146,6 @@ await probe(async ({ open }) => {
       cases.push({ mode: 'automatic-retry-after-state-change', autoAborts, prior, next,
         pass: autoAborts === 1 && prior?.sample === 1.75 && next?.sample === 0.625 && next.volume === 0.25 });
     } finally {
-      IDBObjectStore.prototype.put = nativePut;
       IDBObjectStore.prototype.delete = nativeDelete;
       IDBObjectStore.prototype.get = nativeGet;
       window.removeEventListener('unhandledrejection', onUnhandled);

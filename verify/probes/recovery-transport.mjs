@@ -8,11 +8,12 @@
  * - the first save holds the lane STOPPED, as its snapshot does;
  * - the jam does not count as saved: a second save follows, holding the lane PLAYING.
  *
- * Counts every write to the recovery's `latest` slot. Cannot see the native engine or its snapshot over
- * Tauri IPC.
+ * Counts every save of the jam as the session worker writes it (`verify/harness/jam-saves.ts`). Cannot see
+ * the native engine or its snapshot over Tauri IPC.
  * Run: pnpm probe recovery-transport
  */
 import assert from 'node:assert/strict';
+import { watchJamSaves } from '../harness/jam-saves.ts';
 import { probe } from '../harness/probe.ts';
 
 const RATE = 48000;
@@ -33,23 +34,12 @@ const lane = (state) => ({
 const laneEvent = (i, info) => ({ Lane: { frame: 0, lane: i, info } });
 
 await probe(async ({ open }) => {
-  const { page } = await open({
-    init: (p) =>
-      p.addInitScript(() => {
-        window.__lfEngineFake = true;
-        window.__latestPuts = 0;
-        const put = IDBObjectStore.prototype.put;
-        IDBObjectStore.prototype.put = function (value, key) {
-          if (this.name === 'recovery' && value?.key === 'latest') window.__latestPuts++;
-          return put.call(this, value, key);
-        };
-      }),
-  });
+  const { page } = await open({ init: (p) => p.addInitScript(() => void (window.__lfEngineFake = true)) });
+  const saves = await watchJamSaves(page);
   await page.waitForFunction(() => window.__lf.native.opened.length === 1, undefined, { timeout: 10000 });
   await page.evaluate(() => window.__lf.autosave.ready());
   let seq = 0;
   const emit = (frame) => page.evaluate((f) => window.__lf.native.emit(f), { seq: ++seq, reset: false, events: [], ...frame });
-  const puts = () => page.evaluate(() => window.__latestPuts);
   /** The snapshot the engine answers: lane 1 holding one loop in `state`. */
   const snapshot = (state) =>
     page.evaluate(
@@ -81,8 +71,8 @@ await probe(async ({ open }) => {
       const entries = parseZip(new Uint8Array(record.bytes));
       return JSON.parse(new TextDecoder().decode(entries.find((e) => e.name.endsWith('-session.json')).data)).tracks[0].state;
     });
-  const waitPuts = async (n, ms) => {
-    for (const t0 = Date.now(); (await puts()) < n; await page.waitForTimeout(200)) if (Date.now() - t0 > ms) return false;
+  const waitSaves = async (n, ms) => {
+    for (const t0 = Date.now(); saves.at.length < n; await page.waitForTimeout(200)) if (Date.now() - t0 > ms) return false;
     return true;
   };
 
@@ -96,13 +86,13 @@ await probe(async ({ open }) => {
   // The feed: lane 1 commits and plays. The engine's snapshot for the save: the lane STOPPED.
   await snapshot('Stopped');
   await emit({ events: [{ Transport: { frame: 0, master: MASTER, bpm: 120, locked: true } }, laneEvent(0, lane('Playing'))] });
-  assert.ok(await waitPuts(1, 8000), 'the committed loop is saved');
+  assert.ok(await waitSaves(1, 8000), 'the committed loop is saved');
   const first = await savedState();
   // Played again: the engine's snapshot holds it PLAYING now, as the feed shows all along.
   await snapshot('Playing');
-  const second = await waitPuts(2, 6000);
+  const second = await waitSaves(2, 6000);
   const last = await savedState();
-  console.log(JSON.stringify({ puts: await puts(), first, second, last }));
+  console.log(JSON.stringify({ saves: saves.at.length, first, second, last }));
   assert.equal(first, 'STOPPED', 'the first save holds the state its snapshot pinned');
   assert.ok(second, 'a jam whose save pinned another transport state does not count as saved: a second save follows');
   assert.equal(last, 'PLAYING', 'and holds the lane playing');

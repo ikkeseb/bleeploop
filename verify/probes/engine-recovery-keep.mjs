@@ -45,6 +45,7 @@
  * Run: pnpm probe engine-recovery-keep
  */
 import assert from 'node:assert/strict';
+import { watchJamSaves } from '../harness/jam-saves.ts';
 import { arg, probe } from '../harness/probe.ts';
 
 const only = arg('case');
@@ -954,12 +955,9 @@ const cases = {
         native.refusal = rate === 48000 ? null : { device: 'Probe Interface', from: 48000, to: rate };
         return openDevice.call(native, request, force);
       };
-      const put = IDBObjectStore.prototype.put;
-      IDBObjectStore.prototype.put = function (...args) {
-        if (this.name === 'recovery') throw new DOMException('Injected storage quota failure', 'QuotaExceededError');
-        return put.apply(this, args);
-      };
     }, running);
+    const saves = await watchJamSaves(page);
+    saves.fault = () => 'quota';
     const others = ['256', '512', '1024'].filter((v) => v !== String(running));
     /** What the fake runs, and what the store shows. */
     const device = () =>
@@ -988,6 +986,7 @@ const cases = {
     const failures = consumeConsoleErrors('the recovery save before a rate change failed');
     console.log('failed saves logged', failures.length);
     assert.equal(failures.length, others.length, 'each failed save reaches the release log');
+    assert.equal(saves.at.length, others.length, 'each was refused at its write');
     await context.close();
   },
 

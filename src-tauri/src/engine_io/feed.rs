@@ -845,6 +845,8 @@ impl FeedThread {
                     let mut sub = sub.lock().unwrap_or_else(|e| e.into_inner());
                     turn(&mut feed, &mut sub, &held);
                 }
+                #[cfg(target_os = "linux")]
+                crate::rt_limit_linux::keep();
                 next += TICK;
                 let now = Instant::now();
                 if next > now {

@@ -20,6 +20,7 @@
  * Run: pnpm probe session-state-roundtrip
  */
 import assert from 'node:assert/strict';
+import { watchJamSaves } from '../harness/jam-saves.ts';
 import { probe } from '../harness/probe.ts';
 
 const RATE = 48000;
@@ -85,22 +86,12 @@ await probe(async ({ browser, open }) => {
   await page.evaluate(async () => {
     const { setAutoDismissMsForProbe } = await import('/src/notify.ts');
     setAutoDismissMsForProbe(15_000);
-    const writes = window.__recoveryWrites = [];
-    const put = IDBObjectStore.prototype.put;
-    IDBObjectStore.prototype.put = function (record, ...keys) {
-      if (window.__diskFull && this.name === 'recovery') {
-        window.__refusedWrites = (window.__refusedWrites ?? 0) + 1;
-        throw new DOMException('Injected storage quota failure', 'QuotaExceededError');
-      }
-      const request = put.call(this, record, ...keys);
-      if (this.name === 'recovery' && this.transaction.db.name === 'bleeploop' && record?.key === 'latest') {
-        if (writes.push(performance.now()) <= 2 || writes.length === 5) {
-          request.addEventListener('success', () => this.transaction.abort(), { once: true });
-        }
-      }
-      return request;
-    };
   });
+  const saves = await watchJamSaves(page);
+  saves.fault = (n) => (n <= 2 || n === 5 ? 'abort' : '');
+  const savesPast = async (n, ms) => {
+    for (const t0 = Date.now(); saves.at.length <= n; await page.waitForTimeout(50)) assert.ok(Date.now() - t0 < ms, `no save ${n + 1} within ${ms} ms`);
+  };
   await engineHolds(['Playing', 'Stopped']);
   const savedAt = () => page.evaluate(() => new Promise((resolve, reject) => {
     const request = indexedDB.open('bleeploop', 1);
@@ -116,12 +107,10 @@ await probe(async ({ browser, open }) => {
   // Keep the jam untouched through both failures and let the normal poll save it.
   let firstSavedAt = 0;
   for (const t0 = Date.now(); firstSavedAt === 0 && Date.now() - t0 < 15_000; await page.waitForTimeout(100)) firstSavedAt = await savedAt();
-  const { writes, notices } = await page.evaluate(() => ({
-    writes: window.__recoveryWrites,
-    notices: window.__lf.notify.toasts()
-      .filter((t) => t.message === 'Could not save the loops for recovery. Export them to keep them.')
-      .map((t) => t.count),
-  }));
+  const writes = saves.at.slice();
+  const notices = await page.evaluate(() => window.__lf.notify.toasts()
+    .filter((t) => t.message === 'Could not save the loops for recovery. Export them to keep them.')
+    .map((t) => t.count));
   console.log(JSON.stringify({ firstSavedAt, writes, notices }));
   assert.ok(firstSavedAt > 0, 'normal autosave retries an unchanged jam after storage failures');
   assert.equal(writes.length, 3, 'two failed writes and one successful retry');
@@ -145,9 +134,9 @@ await probe(async ({ browser, open }) => {
 
   // The fifth write (a new take after the state-only save) fails. Keep moving a fader
   // faster than the quiet window until the retry commits, without forcing a flush.
-  assert.equal(await page.evaluate(() => window.__recoveryWrites.length), 4);
+  assert.equal(saves.at.length, 4);
   await engineHolds(['Stopped', 'Stopped', 'Stopped']);
-  await page.waitForFunction(() => window.__recoveryWrites.length === 5, undefined, { timeout: 5000 });
+  await savesPast(4, 5000);
   let takeSavedAt = stoppedSavedAt;
   const volumes = new Set();
   for (let i = 0; i < 40 && takeSavedAt === stoppedSavedAt; i++) {
@@ -156,7 +145,7 @@ await probe(async ({ browser, open }) => {
     volumes.add(await page.evaluate(() => window.__lf.looper.trackVolume(0)));
     takeSavedAt = await savedAt();
   }
-  const attempts = await page.evaluate(() => window.__recoveryWrites.slice(4));
+  const attempts = saves.at.slice(4);
   console.log(JSON.stringify({ takeSavedAt, attempts, distinctVolumes: volumes.size }));
   assert.ok(volumes.size >= 3, 'the mix moved during backoff');
   assert.ok(takeSavedAt > stoppedSavedAt, 'the take retries despite continuous mix edits');
@@ -169,8 +158,6 @@ await probe(async ({ browser, open }) => {
     await emit({ events: [laneEvent(0, lane('Overdubbing'))] });
     await engineHolds(['Stopped', 'Stopped', 'Stopped']);
   };
-  const refused = () => page.evaluate(() => window.__refusedWrites ?? 0);
-  const refusedPast = (n) => page.waitForFunction((n) => (window.__refusedWrites ?? 0) > n, n, { timeout: 10_000 });
   const told = () => page.evaluate(() => {
     const toasts = window.__lf.notify.toasts();
     const count = (words) => toasts.filter((t) => t.message.includes(words)).reduce((n, t) => n + t.count, 0);
@@ -178,17 +165,17 @@ await probe(async ({ browser, open }) => {
   });
   await page.evaluate(() => {
     for (const t of window.__lf.notify.toasts()) window.__lf.notify.dismissToast(t.id);
-    window.__diskFull = true;
   });
+  saves.fault = () => 'quota';
   const heard = [];
   for (const change of [layer, layer, () => page.evaluate(() => window.__lf.looper.setVolume(0, 0.33))]) {
-    const before = await refused();
+    const before = saves.at.length;
     await change();
-    await refusedPast(before);
+    await savesPast(before, 10_000);
     await page.waitForTimeout(200);
     heard.push(await told());
   }
-  await page.evaluate(() => void (window.__diskFull = false));
+  saves.fault = () => '';
   const fullSince = await savedAt();
   for (const t0 = Date.now(); (await savedAt()) === fullSince && Date.now() - t0 < 15_000;) await page.waitForTimeout(100);
   await page.waitForTimeout(700); // more than a poll

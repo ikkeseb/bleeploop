@@ -3074,6 +3074,8 @@ pub async fn chain_move(unit: UnitId, to: usize, frontend_epoch: u32, app: tauri
 /// Open `unit`'s editor on its owner thread (one editor per plugin file at a time: the affinity table).
 #[tauri::command]
 pub async fn chain_open_editor(unit: UnitId, frontend_epoch: u32, app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    crate::host::place_editor_windows(&app);
     blocking(app, "chain_open_editor", move |app, state| {
         let host = app.host()?;
         app.chains.open_editor(&host, (state, frontend_epoch), unit)

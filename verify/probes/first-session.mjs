@@ -29,6 +29,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
+import { watchJamSaves } from '../harness/jam-saves.ts';
 import { probe } from '../harness/probe.ts';
 import { parseZip } from '../../src/session/unzip.ts';
 import { decodeWav } from '../../src/session/wav.ts';
@@ -278,20 +279,15 @@ await probe(async ({ open, browser }) => {
   await emit(page, { events: [laneEvent(0, lane('Playing')), laneEvent(1, lane('Playing')), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }] });
   await waitSaved(page, true);
   // ── A full disk: the newest loop reaches no save, and the clear still leaves the last saved jam ───
-  await page.evaluate(() => {
-    const put = IDBObjectStore.prototype.put;
-    window.__diskWorks = () => void (IDBObjectStore.prototype.put = put);
-    IDBObjectStore.prototype.put = function (...args) {
-      if (this.name !== 'recovery') return put.apply(this, args);
-      throw new DOMException('Injected storage quota failure', 'QuotaExceededError');
-    };
-  });
+  const saves = await watchJamSaves(page);
+  saves.fault = () => 'quota';
   const savedJam = await page.evaluate(() => {
     window.__savedJam = window.__lf.native.snapshotBytes;
     return window.__lf.native.loadedSessions.length;
   });
   // Rounds 1 and 2 lose a loop played since the copy they come back to; round 3 clears that copy untouched.
   for (const round of [1, 2, 3]) {
+    const refused = saves.at.length;
     if (round === 3) await page.evaluate(() => void (window.__lf.native.snapshotBytes = window.__savedJam.slice(0)));
     else await page.evaluate(async () => {
       const { encodeSessionBytes, splitSessionBytes } = await import('/src/platform/engine-wire.ts');
@@ -317,13 +313,12 @@ await probe(async ({ open, browser }) => {
     await page.waitForFunction((n) => window.__lf.native.loadedSessions.length === n, savedJam + round, { timeout: 10000 });
     assert.deepEqual((await loaded(page)).hashes, [...recorded.hashes, second, second], `clear ${round}: the last saved loops come back`);
     await page.waitForFunction((n) => window.__lf.notify.toasts().some((t) => t.kind === 'note' && t.message.includes('newest loop') && t.count === n), Math.min(round, 2), { timeout: 5000 });
+    assert.ok(saves.at.length > refused, `round ${round}: its save was refused`);
   }
   await page.waitForTimeout(300);
   assert.equal(await page.evaluate(() => window.__lf.notify.toasts().find((t) => t.message.includes('newest loop')).count), 2, 'nothing was missing in round 3');
-  await page.evaluate(() => {
-    window.__diskWorks();
-    window.__lf.native.snapshotBytes = window.__savedJam;
-  });
+  saves.fault = () => '';
+  await page.evaluate(() => void (window.__lf.native.snapshotBytes = window.__savedJam));
   await emit(page, { events: [...[0, 1].map((i) => laneEvent(i, lane('Playing'))), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }] });
   await waitSaved(page, true);
   importer.consumeConsoleErrors('[autosave] Jam autosave failed');
