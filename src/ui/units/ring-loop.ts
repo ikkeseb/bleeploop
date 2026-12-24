@@ -1,5 +1,5 @@
-import { clamp, createDrawLoop, drawOutLadder, prepCanvas, rgba } from './unit-draw';
-import { OUT_HISTORY, unitMeters, type UnitMeterView } from './unit-meters';
+import { clamp, createGlassLoop, drawOutLadder, fillGlow, rgba, type Glow } from './unit-draw';
+import { OUT_HISTORY } from './unit-meters';
 
 /**
  * The RING MOD pedal's live OLED draw loop: glowing amber sine carrier, stereo output energy,
@@ -15,16 +15,6 @@ export interface RingView {
   level: number;
 }
 
-interface Glass {
-  canvas: HTMLCanvasElement;
-  unit: number;
-  view: RingView;
-  drawn: number;
-  src: UnitMeterView | undefined;
-  laid: string;
-  resting: boolean;
-}
-
 const PEAK_HOLD_MS = 1000;
 const FLOOR = -54;
 const CYCLES_MIN = 1.5;
@@ -36,6 +26,7 @@ const A4_HZ = 440;
 const AMBER_HI: readonly number[] = [255, 243, 224];
 const AMBER: readonly number[] = [255, 176, 46];
 const AMBER_DEEP: readonly number[] = [217, 119, 24];
+const GLOW: Glow = [[AMBER_DEEP, 0.08], [AMBER, 0.4], [AMBER_HI, 0.85]];
 
 export function freqFrac(hz: number): number {
   const f = clamp(hz, RING_FREQ_MIN, RING_FREQ_MAX);
@@ -64,36 +55,6 @@ export function ringGeometry(W: number, H: number) {
   };
 }
 
-const loop = createDrawLoop<Glass>('unit-draw:ring', (glasses) => {
-  const now = performance.now();
-  for (const g of glasses) {
-    const v = unitMeters.get(g.unit);
-    const version = v ? v.version : 0;
-    const w = g.view;
-    const shown = Math.round(g.canvas.getBoundingClientRect().width);
-    const laid = `${g.canvas.clientWidth}x${g.canvas.clientHeight}@${shown}x${window.devicePixelRatio || 1}:${w.freq}:${w.level}`;
-    if (g.resting && laid === g.laid && v === g.src) {
-      if (version === g.drawn) continue;
-      if (v !== undefined && v.loud <= g.drawn) {
-        g.drawn = version;
-        continue;
-      }
-    }
-    const res = drawRingGlass(g, v, now);
-    if (res === null) continue;
-    g.resting = res;
-    g.drawn = version;
-    g.src = v;
-    g.laid = laid;
-  }
-});
-
-export function registerRingGlass(canvas: HTMLCanvasElement, unit: number, view: RingView): () => void {
-  return loop.add({ canvas, unit, view, drawn: -1, src: undefined, laid: '', resting: false });
-}
-
-export const suspendRingDraw = (on: boolean): void => loop.suspend(on);
-
 const energyOf = (a: number): number => {
   if (a <= 0) return 0;
   const db = 20 * Math.log10(Math.max(1e-6, a));
@@ -107,14 +68,8 @@ const edgeWindow = (p: number): number => {
   return 1;
 };
 
-function drawRingGlass(gl: Glass, v: UnitMeterView | undefined, nowMs: number): boolean | null {
-  const ctx = prepCanvas(gl.canvas);
-  if (!ctx) return null;
-  const { g, W, H } = ctx;
-
-  const narrow = H < 145;
-  const G = ringGeometry(W, H);
-  const { X0, X1, MX, YC, HALF } = G;
+export const ringGlass = createGlassLoop<RingView>('unit-draw:ring', (g, { W, H, view }, v, now) => {
+  const { X0, X1, MX, YC, HALF, rule } = ringGeometry(W, H);
   const spanW = X1 - X0;
 
   // Graticule & engraved zero line
@@ -143,16 +98,16 @@ function drawRingGlass(gl: Glass, v: UnitMeterView | undefined, nowMs: number): 
     nowR = v.outR[newest];
     for (let s = 0; s < count; s++) {
       const i = (v.outCount - 1 - s) % OUT_HISTORY;
-      if (nowMs - v.outAt[i] > PEAK_HOLD_MS) break;
+      if (now - v.outAt[i] > PEAK_HOLD_MS) break;
       if (v.outL[i] > pkL) pkL = v.outL[i];
       if (v.outR[i] > pkR) pkR = v.outR[i];
     }
   }
   const envL = energyOf(nowL);
   const envR = energyOf(nowR);
-  const uFreq = freqFrac(gl.view.freq);
+  const uFreq = freqFrac(view.freq);
   const cycles = CYCLES_MIN * Math.pow(CYCLES_MAX / CYCLES_MIN, uFreq);
-  const restAmp = narrow ? 5 : 7;
+  const restAmp = H < 145 ? 5 : 7;
   const ampL = restAmp + envL * (HALF - restAmp);
   const ampR = restAmp + envR * (HALF - restAmp);
 
@@ -171,29 +126,13 @@ function drawRingGlass(gl: Glass, v: UnitMeterView | undefined, nowMs: number): 
       const p = (x + 1) / spanW;
       const w = edgeWindow(p);
       const s = Math.sin(p * cycles * Math.PI * 2);
-      if (s > 0.01 && envL > 0.015) {
-        const h = ampL * s * w;
-        if (h >= 1.5) {
-          const ye = YC - h;
-          const gr = g.createLinearGradient(0, YC, 0, ye);
-          gr.addColorStop(0, rgba(AMBER_DEEP, 0.08 * envL));
-          gr.addColorStop(0.55, rgba(AMBER, 0.4 * envL));
-          gr.addColorStop(1, rgba(AMBER_HI, 0.85 * envL));
-          g.fillStyle = gr;
-          g.fillRect(X0 + x, ye, 2, h);
-        }
-      } else if (s < -0.01 && envR > 0.015) {
-        const h = ampR * -s * w;
-        if (h >= 1.5) {
-          const ye = YC + h;
-          const gr = g.createLinearGradient(0, YC, 0, ye);
-          gr.addColorStop(0, rgba(AMBER_DEEP, 0.08 * envR));
-          gr.addColorStop(0.55, rgba(AMBER, 0.4 * envR));
-          gr.addColorStop(1, rgba(AMBER_HI, 0.85 * envR));
-          g.fillStyle = gr;
-          g.fillRect(X0 + x, YC + 1, 2, h);
-        }
-      }
+      const up = s > 0;
+      const env = up ? envL : envR;
+      if (Math.abs(s) <= 0.01 || env <= 0.015) continue;
+      const h = (up ? ampL : ampR) * Math.abs(s) * w;
+      if (h < 1.5) continue;
+      fillGlow(g, YC, up ? YC - h : YC + h, GLOW, env);
+      g.fillRect(X0 + x, up ? YC - h : YC + 1, 2, h);
     }
   }
 
@@ -225,28 +164,28 @@ function drawRingGlass(gl: Glass, v: UnitMeterView | undefined, nowMs: number): 
 
   // Log frequency ruler with lit amber fill bar and jewel cursor
   const xOfHz = (hz: number) => X0 + freqFrac(hz) * spanW;
-  const xFreq = xOfHz(gl.view.freq);
+  const xFreq = xOfHz(view.freq);
   g.fillStyle = '#191d22';
-  g.fillRect(X0, G.rule, spanW, 3);
+  g.fillRect(X0, rule, spanW, 3);
   const grF = g.createLinearGradient(X0, 0, Math.max(X0 + 1, xFreq), 0);
   grF.addColorStop(0, rgba(AMBER_DEEP, 0.45));
   grF.addColorStop(1, rgba(AMBER, 0.92));
   g.fillStyle = grF;
-  g.fillRect(X0, G.rule, Math.max(0, xFreq - X0), 3);
+  g.fillRect(X0, rule, Math.max(0, xFreq - X0), 3);
   g.fillStyle = 'rgba(255,255,255,.14)';
-  for (const hz of MINOR_HZ) g.fillRect(Math.round(xOfHz(hz)), G.rule - 2, 1, 6);
+  for (const hz of MINOR_HZ) g.fillRect(Math.round(xOfHz(hz)), rule - 2, 1, 6);
   g.fillStyle = 'rgba(255,255,255,.28)';
-  for (const hz of MAJOR_HZ) g.fillRect(Math.round(xOfHz(hz)), G.rule - 3, 1, 9);
+  for (const hz of MAJOR_HZ) g.fillRect(Math.round(xOfHz(hz)), rule - 3, 1, 9);
   g.fillStyle = rgba(AMBER_HI, 0.35);
-  g.fillRect(Math.round(xOfHz(A4_HZ)), G.rule - 5, 1, 4);
+  g.fillRect(Math.round(xOfHz(A4_HZ)), rule - 5, 1, 4);
   const mx = Math.round(xFreq);
   g.fillStyle = '#fff3e0';
-  g.fillRect(mx - 1.5, G.rule - 3, 3, 9);
+  g.fillRect(mx - 1.5, rule - 3, 3, 9);
 
   // Stereo OUT ladders
   const top = YC - HALF;
   const bot = YC + HALF;
   const litL = drawOutLadder(g, MX + 2, top, bot, FLOOR, nowL, pkL, true);
   const litR = drawOutLadder(g, MX + 14, top, bot, FLOOR, nowR, pkR, true);
-  return envL <= 0.015 && envR <= 0.015 && !litL && !litR;
-}
+  return envL > 0.015 || envR > 0.015 || litL || litR;
+});

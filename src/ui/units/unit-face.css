@@ -69,18 +69,24 @@
 }
 .uface.echo {
   --pedal-accent: #9ad8f4;
+  --print-cap: #96a4b5;
+  --print-unit: #748496;
   --pedal-glow: rgba(125, 211, 252, 0.6);
   --pedal-shell: linear-gradient(170deg, #252c36 0%, #1a1f28 30%, #12161d 100%);
   --pedal-face: radial-gradient(85% 38% at 50% 0%, rgba(138, 214, 251, 0.068), transparent 65%), linear-gradient(180deg, #1c222c, #13171f);
 }
 .uface.reverb {
   --pedal-accent: #a7e6f0;
+  --print-cap: #96a4b0;
+  --print-unit: #748490;
   --pedal-glow: rgba(140, 224, 238, 0.58);
   --pedal-shell: linear-gradient(170deg, #1f2b31 0%, #162025 30%, #10171b 100%);
   --pedal-face: radial-gradient(85% 38% at 50% 0%, rgba(140, 224, 238, 0.07), transparent 65%), linear-gradient(180deg, #182329, #11181d);
 }
 .uface.ring {
   --pedal-accent: #ffb02e;
+  --print-cap: #96a0ad;
+  --print-unit: #8a95a4;
   --pedal-glow: rgba(255, 176, 46, 0.58);
   --pedal-shell: linear-gradient(170deg, #28292e 0%, #1c1d21 30%, #141518 100%);
   --pedal-face: radial-gradient(85% 38% at 50% 0%, rgba(255, 176, 46, 0.048), transparent 65%), linear-gradient(180deg, #1f2024, #15161a);
@@ -191,6 +197,61 @@
   z-index: 3;
   line-height: 1;
   white-space: nowrap;
+}
+
+/* The glass's print: a caption, a read-out, the dB and time scales, the channel letters and OUT */
+.uface__title {
+  font: 600 12px / 1 var(--font-legend);
+  letter-spacing: 0.1em;
+  color: var(--print-cap);
+}
+.uface__read {
+  transform: translateX(-100%);
+  text-align: right;
+  font: 500 13px / 1 var(--font-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--pedal-accent);
+}
+.uface__read .uface__u {
+  color: var(--print-unit);
+}
+.uface__db {
+  transform: translateY(-50%);
+  text-align: right;
+  font: 500 12px / 1 var(--font-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+.uface__db.is-zero {
+  color: var(--legend);
+}
+.uface__ago {
+  transform: translateX(-50%);
+  font: 500 12px / 1 var(--font-num);
+  font-variant-numeric: tabular-nums;
+  color: var(--faint);
+}
+.uface__ago--left {
+  transform: none;
+}
+.uface__ago--right {
+  transform: translateX(-100%);
+}
+.uface__now {
+  font: 600 12px / 1 var(--font-legend);
+  letter-spacing: 0.08em;
+  color: #aeb5be;
+}
+.uface__ch {
+  transform: translateX(-50%);
+  font: 600 12px / 1 var(--font-legend);
+  letter-spacing: 0.06em;
+  color: var(--faint);
+}
+.uface__out {
+  font: 600 12px / 1 var(--font-legend);
+  letter-spacing: 0.08em;
+  color: var(--legend);
 }
 
 /* ---- Engraved divider & Stomp Foot Zone ---- */

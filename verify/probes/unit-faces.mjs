@@ -491,7 +491,7 @@ await probe(async ({ open }) => {
         await settle();
         assert.equal(await lastTime(), 2, 'a press on 1/8.');
         assert.match(await page.locator('.echo .echo__st.is-on').textContent(), /^1\/8\.$/, 'the position lit');
-        assert.match(await page.locator('.echo .echo__span').textContent(), /^375\s*ms$/, 'the glass’s span');
+        assert.match(await page.locator('.echo .uface__read').textContent(), /^375\s*ms$/, 'the glass’s span');
         // a drag down by two steps: 1/8. to 1/16
         const kb = await time.boundingBox();
         await drag(kb.x + kb.width / 2, kb.y + kb.height / 2, 0, 74, 6);
@@ -1905,8 +1905,8 @@ await probe(async ({ open }) => {
         const ring = await unitOf('ring');
         const freq = page.getByRole('slider', { name: 'RING MOD frequency' });
         const freqVal = page.locator('.ring .uface__ctl:has([data-param="ringFreq"]) .uface__val');
-        const glassCap = page.locator('.ring .ring__cap');
-        const glassRead = page.locator('.ring .ring__read');
+        const glassCap = page.locator('.ring .uface__title');
+        const glassRead = page.locator('.ring .uface__read');
         assert.equal(await freq.getAttribute('aria-valuetext'), '440 Hz, A4', 'default 440 Hz · A4');
         assert.match(await freqVal.textContent(), /^440\s*Hz\s*·\s*A4$/);
         assert.match(await glassCap.textContent(), /^SINE\s*·\s*A4$/);

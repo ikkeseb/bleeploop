@@ -3,8 +3,16 @@ import type { UnitParamId, UnitState } from '../../platform';
 import { setUnitParam, slotChain, toggleUnit } from '../state/chain';
 import { faceLayouts, nearHome, placeFace, sizeFromCorner, stepSize, type FaceAt, type FaceBox, type FaceInput } from './face-place';
 import { faceLayer, plateOf, raiseFace, type FaceKind } from './face-store';
+import type { Glass, GlassLoop } from './unit-draw';
 import { dragTravel, sideways } from '../transport/value-drag';
 import './unit-face.css';
+
+/** What `FaceHost.tsx` hands every face. */
+export interface FaceProps {
+  unit: () => UnitState;
+  slotLetter: () => string;
+  close: (keyboard: boolean) => void;
+}
 
 /**
  * A built-in unit's boutique stompbox face, the shared
@@ -12,19 +20,26 @@ import './unit-face.css';
  * the row under and beside it play as ever, a press outside never closes it, a slot folded under it leaves
  * it open where it stands, and all four pedals can stand side by side on screen.
  */
-export function UnitFace(props: {
-  unit: () => UnitState;
-  slotLetter: () => string;
+export function UnitFace<V>(props: FaceProps & {
   /** The unit's kind: the pedal finish class and the key its place is kept under. */
   kind: FaceKind;
   /** The bold silkscreened pedal wordmark (e.g. `ECHO`). */
   name: string;
   /** Subtle top-left silkscreen spec (e.g. `STEREO TEMPO DELAY`). */
   spec: string;
-  close: (keyboard: boolean) => void;
-  children: (narrow: () => boolean) => JSX.Element;
+  /** The glass in CSS pixels: its width, and its height full and narrow (`unit-face.css`, `.uface__bezel`). */
+  glass: { w: number; wide: number; narrow: number };
+  /** The kind's draw loop, and what it reads of the unit's params (written to it as a plain value). */
+  loop: GlassLoop<V>;
+  view: V;
+  knobs: readonly KnobDef[];
+  /** What the deck holds between the glass and the knobs. */
+  deck?: (narrow: () => boolean) => JSX.Element;
+  /** The glass's print, by the glass's height. */
+  children: (H: () => number) => JSX.Element;
 }) {
   let frame!: HTMLDivElement;
+  let canvas!: HTMLCanvasElement;
   const id = () => props.unit().id;
   const plateEl = () => plateOf(id())?.el;
   const [plateBox, setPlateBox] = createSignal<FaceInput['plate']>({ left: 0, width: 0, bottom: 0 });
@@ -80,6 +95,14 @@ export function UnitFace(props: {
     };
   };
   const box = createMemo(() => placeFace(input()));
+  const narrow = createMemo(() => box().narrow);
+  const scale = createMemo(() => box().scale);
+  const glassH = () => (narrow() ? props.glass.narrow : props.glass.wide);
+  onMount(() => {
+    const glass: Glass<V> = { canvas, unit: id(), view: props.view, W: props.glass.w, H: glassH(), scale: scale(), stale: true };
+    createEffect(() => Object.assign(glass, { view: props.view, H: glassH(), scale: scale(), stale: true }));
+    onCleanup(props.loop(glass));
+  });
   const keepSize = (b: FaceBox): Kept['size'] => ({ narrow: b.narrow, k: b.scale / ui() });
   const commit = (k: Kept) => {
     setLive(null);
@@ -223,7 +246,14 @@ export function UnitFace(props: {
               </svg>
             </button>
           </div>
-          {props.children(() => box().narrow)}
+          <div class="uface__bezel">
+            <div class="uface__glass">
+              <canvas ref={canvas} class={`uface__canvas ${props.kind}__canvas`} aria-hidden="true" />
+              {props.children(glassH)}
+            </div>
+          </div>
+          {props.deck?.(narrow)}
+          <For each={props.knobs}>{(k) => <FaceKnob def={k} narrow={narrow} unit={props.unit} unitName={props.name} />}</For>
           <div class="uface__rule" aria-hidden="true" />
           <div class="uface__foot">
             <div class="uface__ident" aria-hidden="true">
@@ -257,6 +287,17 @@ export function UnitFace(props: {
         <i class="uface__grip" aria-hidden="true" data-control title="Drag to resize" onPointerDown={(e) => begin(e, true)} />
       </div>
     </div>
+  );
+}
+
+/** One label printed on a glass, at its place in the glass's CSS pixels. For the eye only, unless it has a
+ * tooltip. */
+export function Print(props: { class: string; x?: number; y?: number; title?: string; ref?: (el: HTMLSpanElement) => void; children: JSX.Element }) {
+  const px = (n?: number) => (n === undefined ? undefined : `${n}px`);
+  return (
+    <span ref={props.ref} class={props.class} style={{ left: px(props.x), top: px(props.y) }} title={props.title} aria-hidden={props.title ? undefined : 'true'}>
+      {props.children}
+    </span>
   );
 }
 
@@ -333,7 +374,7 @@ const DRAG_PX = 220;
 
 /** A machined anodized stompbox knob: cast shadow, skirt, knurl, specular chamfer, brushed top dish, bright
  * pointer, plus hero LED dot ring or secondary illuminated arc + ticks, legend and recessed value readout. */
-export function FaceKnob(props: { def: KnobDef; narrow: () => boolean; unit: () => UnitState; unitName: string }) {
+function FaceKnob(props: { def: KnobDef; narrow: () => boolean; unit: () => UnitState; unitName: string }) {
   const k = props.def;
   const min = k.min ?? 0;
   const max = k.max ?? 1;

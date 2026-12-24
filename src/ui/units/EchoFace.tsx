@@ -1,11 +1,11 @@
-import { For, createEffect, createSignal, on, onCleanup, onMount } from 'solid-js';
+import { For, createEffect, createSignal, on, onCleanup } from 'solid-js';
 import type { UnitState } from '../../platform';
 import { clock } from '../state/audio';
 import { setUnitParam } from '../state/chain';
 import { sideways } from '../transport/value-drag';
-import { FaceKnob, UnitFace, paramOf, type KnobDef } from './UnitFace';
-import { echoGeometry, registerEchoGlass, type EchoView } from './echo-loop';
-import { ECHO_FEEDBACK_MAX, ECHO_STEPS, barSeconds, stepOfIndex, stepSeconds, type EchoTempo } from './echo-time';
+import { Print, UnitFace, paramOf, type FaceProps, type KnobDef } from './UnitFace';
+import { echoGeometry, echoGlass, type EchoView } from './echo-loop';
+import { ECHO_FEEDBACK_MAX, ECHO_STEPS, stepOfIndex, stepSeconds, type EchoTempo } from './echo-time';
 import './echo-face.css';
 
 /**
@@ -24,83 +24,62 @@ const GLASS = { w: 398, wide: 168, narrow: 110 };
 
 const ms = (s: number): number => Math.round(s * 1000);
 
-export function EchoFace(props: { unit: () => UnitState; slotLetter: () => string; close: (keyboard: boolean) => void }) {
+export function EchoFace(props: FaceProps) {
   const tempo = (): EchoTempo => {
     const m = clock.meter();
     return { bpm: clock.bpm(), beats: m.beats, num: m.num, den: m.den };
   };
   const step = () => stepOfIndex(paramOf(props.unit(), 'echoTime', DEF.time));
-  const view: EchoView = { step: step(), feedback: DEF.feedback, level: DEF.level, tempo: tempo() };
-  createEffect(() => {
-    view.step = step();
-    view.feedback = paramOf(props.unit(), 'echoFeedback', DEF.feedback);
-    view.level = paramOf(props.unit(), 'echoLevel', DEF.level);
-    view.tempo = tempo();
+  const view = (): EchoView => ({
+    step: step(),
+    feedback: paramOf(props.unit(), 'echoFeedback', DEF.feedback),
+    level: paramOf(props.unit(), 'echoLevel', DEF.level),
+    tempo: tempo(),
   });
   return (
-    <UnitFace unit={props.unit} slotLetter={props.slotLetter} close={props.close} kind="echo" name="ECHO" spec="STEREO TEMPO DELAY">
-      {(narrow) => (
-        <>
-          <Glass unit={props.unit().id} view={view} narrow={narrow()} step={step()} tempo={tempo()} />
-          <TimeBank unit={props.unit} narrow={narrow()} step={step()} tempo={tempo()} />
-          <For each={KNOBS}>{(k) => <FaceKnob def={k} narrow={narrow} unit={props.unit} unitName="ECHO" />}</For>
-        </>
-      )}
+    <UnitFace
+      {...props}
+      kind="echo"
+      name="ECHO"
+      spec="STEREO TEMPO DELAY"
+      glass={GLASS}
+      loop={echoGlass}
+      view={view()}
+      knobs={KNOBS}
+      deck={(narrow) => <TimeBank unit={props.unit} narrow={narrow()} step={step()} tempo={tempo()} />}
+    >
+      {(H) => {
+        const G = () => echoGeometry(GLASS.w, H());
+        const barsX = (bars: number) => G().X1 - (bars / 2) * (G().X1 - G().X0);
+        return (
+          <>
+            <Print class="uface__title" x={G().X0} y={G().spanTop}>
+              {Math.round(tempo().bpm)} BPM · {ECHO_STEPS[step()].label}
+            </Print>
+            <Print class="uface__read" x={G().X1} y={G().spanTop} title="the time between repeats">
+              {ms(stepSeconds(tempo(), step()))}
+              <span class="uface__u">ms</span>
+            </Print>
+            <Print class="uface__ago uface__now" x={G().X1} y={G().print}>
+              NOW
+            </Print>
+            <For each={[1, 2]}>
+              {(bars) => (
+                <Print class={bars === 2 ? 'uface__ago uface__ago--left' : 'uface__ago'} x={barsX(bars)} y={G().print}>
+                  −{bars}
+                  <span class="uface__u">{bars === 1 ? 'bar' : 'bars'}</span>
+                </Print>
+              )}
+            </For>
+            <Print class="uface__ch" x={G().X0 - 16} y={G().lTop}>L</Print>
+            <Print class="uface__ch" x={G().X0 - 16} y={G().rTop}>R</Print>
+            <Print class="uface__out" x={G().MX} y={G().outTop}>OUT</Print>
+            <Print class="uface__ch" x={G().MX + 4} y={G().print}>L</Print>
+            <Print class="uface__ch" x={G().MX + 16} y={G().print}>R</Print>
+          </>
+        );
+      }}
     </UnitFace>
-  );
-}
-
-function Glass(props: { unit: number; view: EchoView; narrow: boolean; step: number; tempo: EchoTempo }) {
-  let canvas!: HTMLCanvasElement;
-  onMount(() => onCleanup(registerEchoGlass(canvas, props.unit, props.view)));
-  const G = () => echoGeometry(GLASS.w, props.narrow ? GLASS.narrow : GLASS.wide);
-  const span = () => 2 * barSeconds(props.tempo);
-  const X = (ago: number) => G().X1 - (ago / span()) * (G().X1 - G().X0);
-  const T = () => stepSeconds(props.tempo, props.step);
-  return (
-    <div class="uface__bezel">
-      <div class="uface__glass">
-        <canvas ref={canvas} class="uface__canvas echo__canvas" aria-hidden="true" />
-        <span class="echo__tempo" style={{ left: `${G().X0}px`, top: `${G().spanTop}px` }} aria-hidden="true">
-          {Math.round(props.tempo.bpm)} BPM · {ECHO_STEPS[props.step].label}
-        </span>
-        <span class="echo__span" style={{ left: `${G().X1}px`, top: `${G().spanTop}px` }} title="the time between repeats">
-          {ms(T())}
-          <span class="uface__u">ms</span>
-        </span>
-        <span class="echo__ago echo__now" style={{ left: `${G().X1}px`, top: `${G().print}px` }} aria-hidden="true">
-          NOW
-        </span>
-        <For each={[1, 2]}>
-          {(bars) => (
-            <span
-              class="echo__ago"
-              classList={{ 'echo__ago--left': bars === 2 }}
-              style={{ left: `${X(bars * barSeconds(props.tempo))}px`, top: `${G().print}px` }}
-              aria-hidden="true"
-            >
-              −{bars}
-              <span class="uface__u">{bars === 1 ? 'bar' : 'bars'}</span>
-            </span>
-          )}
-        </For>
-        <span class="echo__ch" style={{ left: `${G().X0 - 16}px`, top: `${G().lTop}px` }} aria-hidden="true">
-          L
-        </span>
-        <span class="echo__ch" style={{ left: `${G().X0 - 16}px`, top: `${G().rTop}px` }} aria-hidden="true">
-          R
-        </span>
-        <span class="echo__out" style={{ left: `${G().MX}px`, top: `${G().outTop}px` }} aria-hidden="true">
-          OUT
-        </span>
-        <span class="echo__ch" style={{ left: `${G().MX + 4}px`, top: `${G().print}px` }} aria-hidden="true">
-          L
-        </span>
-        <span class="echo__ch" style={{ left: `${G().MX + 16}px`, top: `${G().print}px` }} aria-hidden="true">
-          R
-        </span>
-      </div>
-    </div>
   );
 }
 
