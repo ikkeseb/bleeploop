@@ -1696,47 +1696,31 @@ async function exportSnapshot(options: { master?: boolean } = {}): Promise<StemS
  * Load a session into an all-empty engine: the loops and each lane's mix go to the engine in one load
  * (which sets and locks the tempo, sets each lane's mix and starts the PLAYING lanes together, so the
  * first loaded sample plays at its saved level), then, once the engine took it, the mix to this store.
- * Checks the payload before sending anything; the engine checks again.
+ * The archive's reader checked the payload (`src/session/archive-read.ts`), and native refuses one that does
+ * not fit its engine (`src-tauri/src/engine_io/session.rs` `load_session`), changing nothing.
  */
 async function loadSession(payload: LoadSessionPayload): Promise<void> {
-  const rate = device()?.sampleRate;
-  if (!rate) throw new Error('loadSession: no audio device is open');
+  if (!device()) throw new Error('loadSession: no audio device is open');
   const { bpm, bars, masterLengthFrames: master, tracks } = payload;
   const timeSig = payload.meter ?? FOUR_FOUR;
-  if (!Array.isArray(tracks) || tracks.length < 1) throw new Error('loadSession: payload has no tracks');
-  if (!Number.isInteger(bpm) || bpm < 40 || bpm > 300) throw new Error(`loadSession: bpm must be an integer in 40..300, got ${bpm}`);
-  if (!Number.isInteger(bars) || bars < 1) throw new Error(`loadSession: bars must be a positive integer, got ${bars}`);
-  const expected = bars * framesPerBar(bpm, rate, timeSig.beats);
-  if (master !== expected) {
-    throw new Error(`loadSession: BPM, ${timeSig.num}/${timeSig.den} bars and masterLengthFrames disagree (expected ${expected}, got ${master})`);
-  }
-  const seen = new Set<number>();
-  const loaded = tracks.map((t) => {
-    if (!Number.isInteger(t.index) || t.index < 0 || t.index >= ENGINE_LANES) throw new Error(`loadSession: track index ${t.index} out of range`);
-    if (seen.has(t.index)) throw new Error(`loadSession: duplicate track index ${t.index}`);
-    seen.add(t.index);
-    if (t.pcm.length !== 1 && t.pcm.length !== 2) throw new Error(`loadSession: track ${t.index + 1} has ${t.pcm.length} channels, expected 1 or 2`);
-    for (const c of t.pcm) {
-      if (c.length !== master) throw new Error(`loadSession: track ${t.index + 1} pcm is ${c.length} frames, expected ${master}`);
-    }
-    const state = t.state ?? 'PLAYING';
-    if (state !== 'PLAYING' && state !== 'STOPPED') throw new Error(`loadSession: track ${t.index + 1} state must be PLAYING or STOPPED`);
-    const states = validateFxStates(t.fx, `loadSession: track ${t.index + 1}`);
-    // A session saved before DUB FEEDBACK sums, as it did; one saved before pan is centred.
-    const pan = clampMix('pan', t.pan ?? 0) ?? 0;
-    const mix = wireMix(Math.max(0, Math.min(1.5, t.volume)), t.muted, Math.max(0, Math.min(1, t.dubFeedback ?? 1)), pan, states);
-    return { index: t.index, pcm: t.pcm, reversed: t.reversed, state, fx: states, mix };
-  });
   const header: LoadHeader = {
     bpm,
     // A 4/4 header names no meter, as one from before meters.
     ...(timeSig === FOUR_FOUR ? {} : { meter: timeSig }),
     bars,
     masterLengthFrames: master,
-    tracks: loaded.map((t) => ({ index: t.index, frames: master, channels: t.pcm.length === 1 ? 1 : 2, reversed: t.reversed, state: TO_LOAD[t.state], mix: t.mix })),
+    tracks: tracks.map((t) => ({
+      index: t.index,
+      frames: master,
+      channels: t.pcm.length === 1 ? 1 : 2,
+      reversed: t.reversed,
+      state: TO_LOAD[t.state ?? 'PLAYING'],
+      // A session saved before DUB FEEDBACK sums, as it did; one saved before pan is centred.
+      mix: wireMix(t.volume, t.muted, t.dubFeedback ?? 1, t.pan ?? 0, t.fx),
+    })),
   };
   // A one-channel track goes as it is: the engine plays it on both sides.
-  await platform.engine.loadSession(encodeSessionBytes(header, loaded.flatMap((t) => t.pcm)));
+  await platform.engine.loadSession(encodeSessionBytes(header, tracks.flatMap((t) => t.pcm)));
   loadTags(tracks);
   // The engine applied the mix with the loops, and each loaded lane's `Mix` shows it; a control's pending
   // gesture is over (a refused load changes nothing).
