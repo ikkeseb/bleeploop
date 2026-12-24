@@ -505,15 +505,13 @@ pub async fn plugin_open_editor(slot: u8, frontend_epoch: u32, app: tauri::AppHa
 /// and from a second thread that aborts the app.
 #[cfg(target_os = "linux")]
 pub(crate) async fn place_editor_windows(app: &tauri::AppHandle) {
-    let (placed, mut done) = tauri::async_runtime::channel(1);
+    let (answer, mut monitor) = tauri::async_runtime::channel(1);
     let main = app.clone();
-    let asked = app.run_on_main_thread(move || {
-        super::editor_window::set_placement(main_window_monitor(&main));
-        let _ = placed.try_send(());
+    // Not queued (the app closes): the sender goes with the closure, and the answer is none.
+    let _ = app.run_on_main_thread(move || {
+        let _ = answer.try_send(main_window_monitor(&main));
     });
-    if asked.is_ok() {
-        done.recv().await;
-    }
+    super::editor_window::set_placement(monitor.recv().await.flatten());
 }
 /// The monitor the main window is on, as the toolkit reports it; `None` when it cannot be read. Main thread only.
 #[cfg(target_os = "linux")]
