@@ -148,7 +148,7 @@ export async function refreshAndPruneDevices(): Promise<void> {
   if (!hasDeviceSettings()) return;
   const inputRefreshSucceeded = await refreshInputDevices();
   const outputRefreshSucceeded = await refreshOutputDevices();
-  if (jackHost) return; // The next open saves a vanished endpoint's fallback only if it runs.
+  if (jackHost) return; // A vanished endpoint is waited for (`openEngineDevice`), and stays picked.
   const s = readAudioDeviceSettings();
   if (
     inputRefreshSucceeded &&
@@ -172,41 +172,37 @@ export async function refreshAndPruneDevices(): Promise<void> {
  * saving it; while the device is gone, an edit that picks no endpoint is saved for the next open. */
 export type DeviceEdit = Partial<Pick<AudioDeviceSettings, 'bufferFrames' | 'inputDeviceId' | 'outputDeviceId' | 'inputChannel' | 'slotInputChannels'>>;
 
-/** Resolve vanished JACK endpoints inside the open queue, against the latest accepted picks. */
-export function jackEndpointFallback(): DeviceEdit | undefined {
+/** Whether JACK, last asked, lists a saved endpoint no more. A list that could not be read proves nothing. */
+export function jackPicksMissing(): boolean {
   const s = readAudioDeviceSettings();
-  const missingInput = inputsKnown && s.inputDeviceId && !inputDevices().some((d) => d.id === s.inputDeviceId);
-  const missingOutput = outputsKnown && s.outputDeviceId && !outputDevices().some((d) => d.id === s.outputDeviceId);
-  if (!missingInput && !missingOutput) return undefined;
-  return {
-    ...(missingInput ? { inputDeviceId: '', inputChannel: '', slotInputChannels: defaultSlotInputChannels() } : {}),
-    ...(missingOutput ? { outputDeviceId: '' } : {}),
-  };
+  const missing = (known: boolean, id: string, listed: readonly { id: string }[]) => known && !!id && !listed.some((d) => d.id === id);
+  return missing(inputsKnown, s.inputDeviceId, inputDevices()) || missing(outputsKnown, s.outputDeviceId, outputDevices());
 }
 
-/** The JACK endpoints a device ran on, by id (a System default as the device it took). `input` null: it ran
- * without one. */
-export interface JackRoute {
+/** JACK endpoints by id; null leaves the side to the saved pick, or to JACK's default. */
+export interface KeptRoute {
   input: string | null;
-  output: string;
+  output: string | null;
 }
 
 /**
- * Which sides of `route` JACK does not list now; a list that cannot be read has none. Asked every second
+ * Which sides of `route` JACK does not list now, and whether it lists no output at all (`all`: a System default
+ * has nothing to open either); a list that cannot be read has none. Asked every second
  * while a lost device is waited for, so a failed read neither toasts nor logs (a stopped server fails each
  * one), and the shown lists change only when their content did: an open select keeps its options.
  */
-export async function missingJackSides(route: JackRoute): Promise<{ input: boolean; output: boolean }> {
+export async function missingJackSides(route: KeptRoute): Promise<{ input: boolean; output: boolean; all: boolean }> {
   const inputs = await platform.pluginHost.listInputDevices().catch(() => null);
   const outputs = await platform.pluginHost.listOutputDevices().catch(() => null);
-  // An unread list proves no pick gone (`jackEndpointFallback`).
+  // An unread list proves no pick gone (`jackPicksMissing`).
   inputsKnown = inputs !== null;
   outputsKnown = outputs !== null;
   if (inputs && JSON.stringify(inputs) !== JSON.stringify(inputDevices())) setInputDevices(inputs);
   if (outputs && JSON.stringify(outputs) !== JSON.stringify(outputDevices())) setOutputDevices(outputs);
   return {
     input: route.input !== null && !inputs?.some((d) => d.id === route.input),
-    output: !outputs?.some((d) => d.id === route.output),
+    output: route.output !== null && !outputs?.some((d) => d.id === route.output),
+    all: !outputs?.length,
   };
 }
 

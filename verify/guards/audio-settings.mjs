@@ -377,12 +377,11 @@ const next = openEngineDevice({ inputDeviceId: 'In' });
 const reload = await import('../../src/ui/state/audio-settings.ts?g=2');
 check('a reload during a JACK switch retains the accepted buffer', () =>
   assert.equal(reload.readAudioDeviceSettings().bufferFrames, 128));
-// The console.error is also the release log. Consume only the two expected failed-open reports.
-const reported = [];
+// The console.error is also the release log. Consume only the expected failed-open report.
 const realError = console.error;
 async function expectedOpenFailure(open) {
   try {
-    console.error = (...args) => reported.push(args[0]);
+    console.error = () => {};
     return await open();
   } finally {
     console.error = realError;
@@ -403,29 +402,14 @@ check('a refused JACK buffer leaves the accepted pick for the next queued route'
 });
 const reloadedHost = (await import('../../src/platform/index.ts?g=2')).platform;
 const devices = await import('../../src/ui/state/audio-devices.ts?g=2');
-const reopened = (await import('../../src/ui/state/engine-store.ts?g=2')).openEngineDevice;
 let asioQueries = 0;
 reloadedHost.pluginHost.asioStatus = async () => { asioQueries++; };
 await devices.initAudioDeviceSettings();
 await devices.refreshAndPruneDevices(); // Both saved endpoints are now absent from the returned lists.
-check('JACK skips ASIO and preserves missing endpoint picks until a fallback works', () => {
+check('JACK skips ASIO and preserves missing endpoint picks', () => {
   assert.equal(asioQueries, 0);
   assert.equal(reload.readAudioDeviceSettings().inputDeviceId, 'In');
   assert.equal(reload.readAudioDeviceSettings().outputDeviceId, 'Out');
-});
-reloadedHost.engine.open = async () => { throw new Error('No default JACK output'); };
-await expectedOpenFailure(() => reopened());
-check('a failed default route on reload preserves the last working endpoints', () => {
-  assert.equal(reload.readAudioDeviceSettings().inputDeviceId, 'In');
-  assert.equal(reload.readAudioDeviceSettings().outputDeviceId, 'Out');
-  assert.deepEqual(reported, ['[engine] device open failed', '[engine] device open failed']);
-});
-reloadedHost.engine.open = async () => status;
-await reopened();
-check('the replacement default route is saved once it opens', () => {
-  assert.equal(reload.readAudioDeviceSettings().inputDeviceId, '');
-  assert.equal(reload.readAudioDeviceSettings().outputDeviceId, '');
-  assert.equal(reload.readAudioDeviceSettings().bufferFrames, 128);
 });
 // JACK's default request is a low buffer (PipeWire releases it with the client); an explicit "Server
 // default" pick is stored apart from the old default's null, and survives unrelated writes.
@@ -458,8 +442,9 @@ const EVO = 'EVO4 0';
 const HDMI = 'Monitor';
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
 let generation = 10;
-/** A page whose device `saved` names runs on EVO; `lists` is what JACK lists, `open` answers an open. */
-async function lostPage(saved = { inputDeviceId: EVO, outputDeviceId: EVO }) {
+/** A page whose device `saved` names runs on EVO, unless `there` lists only others at launch; `lists` is what
+ * JACK lists, `open` answers an open. */
+async function lostPage(saved = { inputDeviceId: EVO, outputDeviceId: EVO }, there = [EVO, HDMI]) {
   reset();
   store.set(KEY, JSON.stringify({ ...saved, slotInputChannels: [0, [2, 3]] }));
   const g = `?g=${generation++}`;
@@ -473,9 +458,12 @@ async function lostPage(saved = { inputDeviceId: EVO, outputDeviceId: EVO }) {
   const p = {
     engine, devices, confirmSeam, requests: [], asked: 0,
     runs: null, // what the host says runs, asked when an open crossed a loss
-    lists: { in: [EVO, HDMI], out: [EVO, HDMI] },
+    lists: there && { in: there, out: there }, // null: no server answers
     listing: async () => {},
-    open: async (r) => ({ ...status, inputName: r.input ?? EVO, outputName: r.output ?? EVO }),
+    open: async (r) => {
+      if (!p.lists) throw new Error('The JACK server is not running');
+      return { ...status, inputName: r.input ?? EVO, outputName: r.output ?? EVO };
+    },
     saved: () => stored.readAudioDeviceSettings(),
     /** How often he was told: toasts of one text merge into one with a count. */
     said: (text) => toasts().filter((t) => t.message.includes(text)).reduce((n, t) => n + t.count, 0),
@@ -528,12 +516,12 @@ async function lostPage(saved = { inputDeviceId: EVO, outputDeviceId: EVO }) {
 }
 const PICKS = { inputDeviceId: EVO, outputDeviceId: EVO, slotInputChannels: [0, [2, 3]] };
 const picksOf = ({ inputDeviceId, outputDeviceId, slotInputChannels }) => ({ inputDeviceId, outputDeviceId, slotInputChannels });
-async function lossCase(name, saved, fn) {
+async function lossCase(name, saved, fn, there) {
   mock.timers.enable({ apis: ['setTimeout'] });
   console.error = () => {}; // the lost device and the scripted refusals, each a release-log line
   let failure = null;
   try {
-    await fn(await lostPage(saved));
+    await fn(await lostPage(saved, there));
   } catch (e) {
     failure = e;
   } finally {
@@ -631,7 +619,7 @@ await lossCase('Retry audio before the device is back changes nothing and names 
   await p.retry();
   assert.equal(p.requests.length, 0);
   assert.deepEqual(picksOf(p.saved()), PICKS);
-  assert.equal(p.said(`${EVO} is not back yet. Reconnect it, or pick another device.`), 1);
+  assert.equal(p.said(`${EVO} is not connected. Connect it and BleepLoop picks it up, or pick another device.`), 1);
   p.back();
   await p.retry();
   assert.deepEqual(p.requests.map((r) => [r.input, r.output]), [[EVO, EVO]]);
@@ -655,10 +643,29 @@ await lossCase('an output picked while a poll still lists wins and stands, the i
   assert.deepEqual([p.requests[0].input, p.requests[0].output], [EVO, HDMI]);
   assert.deepEqual(picksOf(p.saved()), { ...PICKS, outputDeviceId: HDMI });
 });
-await lossCase('an output picked while the input is gone too opens on the default input', undefined, async (p) => {
+await lossCase('an output picked while the input is gone too opens no microphone; two picks move him', undefined, async (p) => {
+  await p.lose();
+  await p.engine.openEngineDevice({ outputDeviceId: HDMI });
+  assert.equal(p.requests.length, 0);
+  assert.deepEqual(picksOf(p.saved()), { ...PICKS, outputDeviceId: HDMI });
+  assert.equal(p.said('or pick another input.'), 1);
+  await p.engine.openEngineDevice({ inputDeviceId: '' });
+  assert.deepEqual(p.requests.map((r) => [r.input, r.output]), [[null, HDMI]]);
+});
+await lossCase('on System default a picked output is enough', { inputDeviceId: '', outputDeviceId: '' }, async (p) => {
   await p.lose();
   await p.engine.openEngineDevice({ outputDeviceId: HDMI });
   assert.deepEqual(p.requests.map((r) => [r.input, r.output]), [[null, HDMI]]);
+});
+await lossCase('a pick that does not open leaves the wait for the one that ran', undefined, async (p) => {
+  await p.lose();
+  const works = p.open;
+  p.open = async () => { throw new Error('busy'); };
+  await p.engine.openEngineDevice({ inputDeviceId: HDMI, outputDeviceId: HDMI });
+  p.open = works;
+  p.back();
+  await p.seconds(2);
+  assert.deepEqual(p.requests.map((r) => r.input), [HDMI, EVO]);
 });
 await lossCase('a picked device lost before its open is answered is the one waited for', undefined, async (p) => {
   await p.lose();
@@ -722,19 +729,59 @@ await lossCase('failed opens back off, are told once and do not end the wait', u
   assert.deepEqual(picksOf(p.saved()), { ...PICKS, slotInputChannels: [1, [2, 3]] });
   assert.equal(p.said('Audio device back'), 1);
 });
-await lossCase('the wait ends after five minutes of polls, and Retry audio still opens', undefined, async (p) => {
+await lossCase('the wait goes on after five minutes, but what never opened is tried again only on a replug', undefined, async (p) => {
   await p.lose();
-  await p.seconds(298);
   p.back();
-  await p.seconds(1);
+  const works = p.open;
+  p.open = async () => { throw new Error('busy'); };
+  await p.seconds(330);
+  const tried = p.requests.length;
+  await p.seconds(200);
+  assert.equal(p.requests.length, tried);
   p.lists = { in: [HDMI], out: [HDMI] };
-  await p.seconds(1);
+  await p.seconds(10);
+  p.open = works;
   p.back();
   await p.seconds(10);
-  assert.equal(p.requests.length, 0);
-  await p.retry();
-  assert.equal(p.requests.length, 1);
+  assert.equal(p.requests.length, tried + 1);
+  assert.ok(p.engine.engineDevice());
 });
+await lossCase('a loss names the track whose recording it ended', undefined, async (p) => {
+  const lane = (state) => ({ type: 'Lane', frame: 0, lane: 1, info: { state, length: 0, armed: false, autoArmed: false, stopAt: null, retakePass: 0 } });
+  p.feed({ events: [lane('Recording')] });
+  await p.lost({ status: null, events: [lane('Playing')] });
+  assert.equal(p.said('Recording on track 2 ended there.'), 1);
+});
+await lossCase('a launch without the picked interface moves nowhere, says so and opens on it when it comes', undefined, async (p) => {
+  assert.equal(p.engine.engineDevice(), null, 'opened another device');
+  assert.deepEqual(picksOf(p.saved()), PICKS);
+  assert.equal(p.said(`${EVO} is not connected. Connect it and BleepLoop picks it up`), 1);
+  assert.equal(p.engine.engineOpenFailure(), `${EVO} is not connected.`);
+  await p.seconds(3);
+  p.back();
+  await p.seconds(2);
+  assert.deepEqual(p.requests.map((r) => [r.input, r.output, r.inputChannels]), [[EVO, EVO, [0, [2, 3]]]]);
+  assert.deepEqual(picksOf(p.saved()), PICKS);
+}, [HDMI]);
+await lossCase('a launch without it: a picked input stands, and opens with the output when that comes', undefined, async (p) => {
+  await p.engine.openEngineDevice({ inputDeviceId: HDMI });
+  assert.equal(p.requests.length, 0);
+  p.back();
+  await p.seconds(2);
+  assert.deepEqual(p.requests.map((r) => [r.input, r.output]), [[HDMI, EVO]]);
+  assert.deepEqual([p.saved().inputDeviceId, p.saved().outputDeviceId], [HDMI, EVO]);
+}, [HDMI]);
+await lossCase('a launch on System default before JACK is up opens once it lists an output', { inputDeviceId: '', outputDeviceId: '' }, async (p) => {
+  await p.seconds(20);
+  assert.equal(p.requests.length, 0, 'opened on no listing');
+  assert.equal(p.said('is back'), 0);
+  p.back();
+  await p.seconds(2);
+  assert.deepEqual(p.requests.map((r) => [r.input, r.output]), [[null, null]]);
+}, null);
+await lossCase('a launch on System default waits for nothing', { inputDeviceId: '', outputDeviceId: '' }, async (p) => {
+  assert.ok(p.engine.engineDevice());
+}, [HDMI]);
 delete globalThis.__LF_JACK__;
 
 console.log(`\n=== RESULT: ${passed}/${passed + failed} checks passed, ${failed} failed ===`);
