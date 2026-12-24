@@ -462,6 +462,7 @@ async function lostPage(saved = { inputDeviceId: EVO, outputDeviceId: EVO }, the
     listing: async () => {},
     open: async (r) => {
       if (!p.lists) throw new Error('The JACK server is not running');
+      if (r.input && !p.lists.in.includes(r.input)) throw new Error(`JACK capture endpoint "${r.input}" is unavailable`);
       return { ...status, inputName: r.input ?? EVO, outputName: r.output ?? EVO };
     },
     saved: () => stored.readAudioDeviceSettings(),
@@ -490,7 +491,10 @@ async function lostPage(saved = { inputDeviceId: EVO, outputDeviceId: EVO }, the
       await engine.openEngineDevice();
     },
   };
+  const asked = Promise.withResolvers();
+  let boots = 2; // boot's own two lists answer only once the open was asked: it does not wait for them
   const list = async (side) => {
+    if (boots-- > 0) await asked.promise;
     await p.listing();
     if (!p.lists) throw new Error('The JACK server is not running');
     return p.lists[side].map((id) => ({ id, name: id, channels: 4 }));
@@ -499,6 +503,7 @@ async function lostPage(saved = { inputDeviceId: EVO, outputDeviceId: EVO }, the
   host.pluginHost.listOutputDevices = () => list('out');
   host.engine.open = async (r) => {
     p.requests.push(r);
+    asked.resolve();
     return p.open(r);
   };
   host.engine.status = async () => p.runs;
@@ -509,8 +514,9 @@ async function lostPage(saved = { inputDeviceId: EVO, outputDeviceId: EVO }, the
   };
   const feed = (f) => onFrame({ seq: 0, reset: false, catchUp: false, events: [], device: [], anchor: null, meter: null, peaks: [], scope: null, tuner: null, ...f });
   engine.startEngineStore();
-  await devices.refreshAndPruneDevices();
+  const lists = devices.refreshAndPruneDevices();
   await engine.openEngineDevice();
+  await lists;
   p.requests.length = 0;
   return p;
 }
@@ -757,6 +763,7 @@ await lossCase('a launch without the picked interface moves nowhere, says so and
   assert.deepEqual(picksOf(p.saved()), PICKS);
   assert.equal(p.said(`${EVO} is not connected. Connect it and BleepLoop picks it up`), 1);
   assert.equal(p.engine.engineOpenFailure(), `${EVO} is not connected.`);
+  assert.equal(p.said('Could not open'), 0, 'the refused open is not told as well');
   await p.seconds(3);
   p.back();
   await p.seconds(2);

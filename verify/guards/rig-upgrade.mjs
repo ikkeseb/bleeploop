@@ -359,6 +359,7 @@ await asyncCheck('JACK boot: the scan of the legacy plugin (the full scan only a
   };
   const DEVICE = { backend: 'Jack', sampleRate: 48000, block: 128, inputName: 'system', outputName: 'system', alignFrames: 0, inputFrames: 0, inputOpen: true };
   let imported = null;
+  const opened = Promise.withResolvers();
   const scans = [];
   ipc = [];
   answer = (command, args) => {
@@ -368,8 +369,8 @@ await asyncCheck('JACK boot: the scan of the legacy plugin (the full scan only a
       case 'rig_open': return { status: 'absent', volumes: null, notice: null };
       case 'host_init': return 7;
       case 'plugin_list_input_devices':
-      case 'plugin_list_output_devices': return [];
-      case 'engine_open': return DEVICE;
+      case 'plugin_list_output_devices': return opened.promise.then(() => []); // the open does not wait for them
+      case 'engine_open': opened.resolve(); return DEVICE;
       // Native runs one scan at a time (`host/scan.rs`'s lock): the targeted scan answers a beat later, and the
       // full scan must not be asked for before it did, or the import would wait behind the whole library.
       case 'plugin_scan_paths':

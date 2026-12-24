@@ -141,13 +141,12 @@ export async function refreshOutputDevices(): Promise<boolean> {
  * device instead of failing on a stale id, and both slots' channel picks with a pruned input device.
  * A slot's pick the device lacks is not pruned: it stays what the player asked for, the device reads
  * auto for it, and the slot shows both (`SlotControls.tsx`); a device that has it again reads it again.
- * Called once at startup — so pruning happens before the user can arm — and again whenever the Audio
- * Settings popover opens (to catch a mid-session unplug). No-op in the web build.
+ * Called once at startup — before the first open, except on JACK, which prunes nothing — and again whenever
+ * the Audio Settings popover opens (to catch a mid-session unplug). No-op in the web build.
  */
 export async function refreshAndPruneDevices(): Promise<void> {
   if (!hasDeviceSettings()) return;
-  const inputRefreshSucceeded = await refreshInputDevices();
-  const outputRefreshSucceeded = await refreshOutputDevices();
+  const [inputRefreshSucceeded, outputRefreshSucceeded] = await Promise.all([refreshInputDevices(), refreshOutputDevices()]);
   if (jackHost) return; // A vanished endpoint is waited for (`openEngineDevice`), and stays picked.
   const s = readAudioDeviceSettings();
   if (

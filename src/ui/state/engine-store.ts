@@ -2038,7 +2038,8 @@ export function openEngineDevice(edit?: DeviceEdit): Promise<DeviceStatus | null
     const { inputDeviceId, outputDeviceId } = readAudioDeviceSettings();
     lastRoute = { input: inputDeviceId || null, output: outputDeviceId || null };
     if (jackPicksMissing()) return openWhileGone(lastRoute, edit);
-    const { status, declined } = await openPicked(undefined, edit);
+    const { status, declined, gone } = await openPicked(undefined, edit, undefined, false, true);
+    if (gone) return openWhileGone(lastRoute, edit);
     if (!status && !declined) awaitReturn(); // listed before its graph takes a client, or JACK is not up yet
     return status;
   });
@@ -2203,9 +2204,11 @@ function openWithRecovery(request: DeviceRequest, force = false): Promise<Device
 
 /** `openEngineDevice`'s open, inside the queue. `declined`: the player kept the device that runs.
  * `restore` (a driver switch's) puts the driver that ran back when a recovery save fails. `route` as `picked`.
- * `quiet`: the caller tells of a failure (the log has each). `status` is null too when the device died before
+ * `quiet`: the caller tells of a failure (the log has each). `launch`: JACK's first open, which boot does not
+ * hold for the device lists; JACK refuses an endpoint it lacks, and `gone` then says a saved one is not there,
+ * with nothing told, logged or put back. `status` is null too when the device died before
  * the open was answered. */
-async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit, route?: KeptRoute, quiet = false): Promise<{ status: DeviceStatus | null; declined: boolean }> {
+async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit, route?: KeptRoute, quiet = false, launch = false): Promise<{ status: DeviceStatus | null; declined: boolean; gone?: boolean }> {
   const wanted = picked(edit, route);
   // Legacy callers already stored their picks. A pending edit has touched no preference, and neither has an open
   // on the last `route`: what differs from the device that ran is a pick made while it was gone.
@@ -2236,6 +2239,10 @@ async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit, rout
     opened = { request: runs.request, picks: runs.picks };
     return { status: device(), declined: false };
   } catch (err) {
+    if (launch && !asked) {
+      await missingJackSides({ input: null, output: null }); // reads the lists `jackPicksMissing` asks
+      if (jackPicksMissing()) return { status: null, declined: false, gone: true };
+    }
     console.error('[engine] device open failed', err);
     if (!quiet || asked) notifyError('Could not open the audio device. Pick another.', err, settingsAction('device'));
     setOpenFailure(errorText(err));
