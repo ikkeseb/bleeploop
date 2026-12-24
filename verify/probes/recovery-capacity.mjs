@@ -2,7 +2,7 @@
  * Recovery archive capacity and cross-decoder interoperability, in disposable browser storage, on the
  * web engine fake (`src/platform/host.web.ts`): the engine's snapshot answers a 5-track, 30-bar session
  * (60 s, the longest loop) near the practical size ceiling. Times the autosave flush
- * (`src/session/autosave.ts`), exports it (`src/session/export.ts`, float32 stems, no master), checks the
+ * (`src/session/autosave.ts`), exports it (`src/session/export.ts`, float32 stems and the master), checks the
  * archive fits the import limit, and imports it (`src/session/import.ts`) back to an exact PCM match in
  * the session the fake engine was asked to load. Decodes a hand-built float32 WAV
  * (`src/session/wav.ts`) through Chromium's own independent decoder (an OfflineAudioContext of the
@@ -47,7 +47,7 @@ await probe(async ({ open }) => {
     const t0 = performance.now();
     await lf.autosave.flush();
     const saveMs = performance.now() - t0;
-    const bundle = await lf.buildExportBundle(session, { includeMaster: false });
+    const bundle = await lf.buildExportBundle(session);
     // The player's CLEAR ALL empties the engine; the import loads into it.
     lf.native.snapshotBytes = null;
     emit({ events: [...[0, 1, 2, 3, 4].flatMap((i) => [{ Cleared: { frame: 0, lane: i } },

@@ -31,8 +31,8 @@
  *   live, after a silent bar of the record tap, naming the input as the slot's control does, gone with the
  *   first sound for the rest of the take, an overdub judged apart. A take with sound, a synth nobody has
  *   played yet and an AUTO REC listen never show it. Played before any take, the word stands under LIVE. The lines fit the well at 1440, 1366 and 960.
- * - EXPORT (`src/session/export.ts`): while a lane overdubs, the Export button is disabled and a wet export
- *   refuses ("Finish the active recording"), while a recovery snapshot (`includeMaster: false`) still builds.
+ * - EXPORT (`src/session/export.ts`): while a lane overdubs, the Export button is disabled and the export
+ *   refuses ("Finish the active recording"); the recovery's saves during a dub: `engine-dub-save`.
  *
  * Cannot see the native engine, Tauri IPC or any timing: the fake answers no command by itself but a
  * lane's mix and a toggle, so every state, selection, refusal and rejection the DOM shows was scripted; whether the engine wraps, confirms,
@@ -200,7 +200,7 @@ await probe(async ({ open }) => {
     for (const t of window.__lf.notify.toasts()) window.__lf.notify.dismissToast(t.id);
   });
 
-  // ── EXPORT: blocked while a lane overdubs, recovery still builds ───────────────────────────────────
+  // ── EXPORT: blocked while a lane overdubs ──────────────────────────────────────────────────────────
   await page.evaluate(async (master) => {
     const { encodeSessionBytes } = await import('/src/platform/engine-wire.ts');
     const pcm = Float32Array.from({ length: master }, (_, i) => (i % 24000 === 0 ? 0.9 : 0));
@@ -221,13 +221,11 @@ await probe(async ({ open }) => {
     } catch (e) {
       error = String(e);
     }
-    const recovery = await window.__lf.buildExportBundle(session, { includeMaster: false });
-    return { error, recovery: recovery !== null };
+    return { error };
   });
   console.log('export during a dub', JSON.stringify(blocked));
   assert.equal(await exportBtn.isDisabled(), true, 'Export is disabled while a lane overdubs');
-  assert.match(blocked.error, /Finish the active recording/, 'a wet export refuses during capture');
-  assert.equal(blocked.recovery, true, 'a recovery snapshot still builds during capture');
+  assert.match(blocked.error, /Finish the active recording/, 'the export refuses during capture');
 
   // ── KEYS: a refused Space shows its reason on its lane only, and leaves by itself ──────────────────
   await emit({ events: [laneEvent(0, looping('Stopped', { canUndo: true })), laneEvent(1, looping('Playing'))] });
