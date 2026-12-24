@@ -43,7 +43,6 @@ import { importSession, loadRead } from './import';
 import type { ClearToken, SessionSource } from './session-source';
 import type { FxState } from '../ui/state/fx-metadata';
 import type { TrackState } from '../ui/state/looper-types';
-import { parseZip } from './unzip';
 
 const POLL_MS = 500;
 const QUIET_MS = 2000;
@@ -176,18 +175,6 @@ function spendClear(token: ClearToken): void {
   jam().spendClear(token);
 }
 
-/** A record's sample rate: stored, or read from its archive's session.json (undefined if unreadable). */
-function recordRate(record: RecoveryRecord): number | undefined {
-  if (record.rate !== undefined) return record.rate;
-  try {
-    const entry = parseZip(new Uint8Array(record.bytes)).find((e) => e.name.endsWith('-session.json'));
-    const rate: unknown = entry && (JSON.parse(new TextDecoder().decode(entry.data)) as { sampleRate?: unknown }).sampleRate;
-    return typeof rate === 'number' ? rate : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** The latest jam as `readAhead` read it; null when none was, once it was taken, and once the store changed. */
 let ahead: Promise<Awaited<ReturnType<typeof readLatestInWorker>> | null> | null = null;
 const dropAhead = () => { ahead = null; };
@@ -218,7 +205,7 @@ const write: typeof writeStore = (place) => {
 
 async function readLatest(): Promise<RecoveryRecord | null> {
   const latest = await readRecord(LATEST);
-  await noteLatest(latest ? recordRate(latest) : null);
+  await noteLatest(latest ? latest.rate : null);
   return latest;
 }
 
