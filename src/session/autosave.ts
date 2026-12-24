@@ -3,7 +3,7 @@
  *
  * - A save holds the committed loops only, and lands while the player keeps capturing: a take in flight
  *   has no loop yet, and a lane mid-overdub is saved as its loop before the layer (the source's
- *   snapshot). Committed audio that changed (a take, a layer landing, an undo: `committedAudio`) saves on
+ *   snapshot). Committed audio that changed (a take, a layer landing, an undo: `JamView.audio`) saves on
  *   the next poll, so a take survives an abrupt exit; a mix-only change waits for `QUIET_MS` without
  *   another change, so a fader drag costs one save.
  *   A failure retries a still-dirty jam with capped backoff. The player hears of it once for each new
@@ -41,9 +41,6 @@ import {
 import { exportBase, snapshotBars, type StemSnapshot } from './stem-archive';
 import { importSession, loadRead } from './import';
 import type { ClearToken, SessionSource } from './session-source';
-import type { FxState } from '../ui/state/fx-metadata';
-import type { TrackState } from '../ui/state/looper-types';
-import { parseZip } from './unzip';
 
 const POLL_MS = 500;
 const QUIET_MS = 2000;
@@ -52,64 +49,17 @@ const MAX_RETRY_MS = 60_000;
 /** How long a jam read ahead waits for its device: a launch without its interface must not hold it on. */
 const AHEAD_MS = 15_000;
 
-interface JamFingerprint {
-  /** The committed jam, cheaply: what a save would hold changes only when this does. */
-  value: string;
+interface JamView {
+  /** `SessionSource.changes`, read before the rest: what a save would hold changes only when it moves. */
+  changes: number;
   /** Every lane EMPTY: a restore may load into it. */
   blank: boolean;
   /** Some lane holds a committed loop. */
   committed: boolean;
-  /** `value` without the lanes' mixes: a save records its snapshot's mix in them (`persistedFingerprint`). */
-  parts: FingerprintParts;
-}
-
-/** A fingerprint's master, and each lane's part before its mix (`loop`: the lane holds one, so a mix
- * follows; `length` and `revision` build its head with a state, `laneHead`). */
-interface FingerprintParts {
-  master: string;
-  lanes: { index: number; head: string; loop: boolean; length: number; revision: number }[];
-}
-
-/** A lane's head in a fingerprint: a lane with no loop gives only its revision; one with a loop its
- * transport state too (mid-overdub reads as the loop it plays, as a save holds it). */
-function laneHead(index: number, state: TrackState, length: number, revision: number): string {
-  if (state === 'EMPTY' || state === 'RECORDING') return `${index}:-:${revision}`;
-  return `${index}:${state === 'OVERDUBBING' ? 'PLAYING' : state}:${length}:${revision}`;
-}
-
-/** A lane's mix in a fingerprint: each effect's params in key order, whatever order they were built in,
- * and every number as an f32 holds it (a `Mix` prints an FX param's f32, a snapshot the value it was sent
- * as: one mix must give one part). */
-function mixPart(volume: number, muted: boolean, dubFeedback: number, pan: number, fx: readonly FxState[]): string {
-  const effects = fx.map((s) => [s.bypassed, ...Object.keys(s.params).sort().map((key) => Math.fround(s.params[key]))]);
-  return `${Math.fround(volume)}:${Number(muted)}:${Math.fround(dubFeedback)}:${Math.fround(pan)}:${JSON.stringify(effects)}`;
-}
-
-/** The committed audio alone: the master and each loop's length and revision, without transport or mix. */
-function committedAudio(parts: FingerprintParts): string {
-  return `${parts.master}|${parts.lanes.map((l) => (l.loop ? `${l.length}:${l.revision}` : '-')).join('|')}`;
-}
-
-function joinFingerprint(parts: FingerprintParts, mixOf: (i: number) => string): string {
-  return `${parts.master}|${parts.lanes.map((l) => (l.loop ? `${l.head}:${mixOf(l.index)}` : l.head)).join('|')}`;
-}
-
-/**
- * What a save of `snapshot` records as saved: the inspection it was taken for, with each lane's
- * transport state and mix as the snapshot carries them (the engine's where it pinned the loops), not as
- * inspected before. A state or mix that changed between the two (PLAYING inspected, STOPPED pinned) then
- * leaves the jam dirty when it is back where it was inspected. The revision and length stay the
- * inspection's: a loop that changed after it is dirty by its revision.
- */
-function persistedFingerprint(inspected: JamFingerprint, snapshot: StemSnapshot): string {
-  const lanes = inspected.parts.lanes.map((lane) => {
-    const t = lane.loop ? snapshot.tracks.find((track) => track.index === lane.index) : undefined;
-    return t ? { ...lane, head: laneHead(lane.index, t.state, lane.length, lane.revision) } : lane;
-  });
-  return joinFingerprint({ ...inspected.parts, lanes }, (i) => {
-    const t = snapshot.tracks.find((track) => track.index === i);
-    return t ? mixPart(t.volume, t.muted, t.dubFeedback ?? 1, t.pan ?? 0, t.fx) : 'none';
-  });
+  /** The committed audio alone: the master and each loop's length and revision, without transport or mix. */
+  audio: string;
+  /** Each committed loop's lane and the revision it has. */
+  loops: Map<number, number>;
 }
 
 /** The outcome of the startup restore; `keptAt`: the latest jam's rate when it is not this device's. */
@@ -131,8 +81,9 @@ function jam(): SessionSource {
 }
 /** Whether `start` ever ran: before it, `flush` must not replace a recovery nothing has tried to restore. */
 let started = false;
-/** Preserve the last valid archive while live state still matches a failed restore's rollback. */
-let failedRestoreFingerprint = '';
+/** Preserve the last valid archive while the jam has not changed since a failed restore: its `changes` then
+ * (-1: none failed). */
+let failedRestoreAt = -1;
 /** The rate of the jam in `LATEST`: null when there is none, undefined until read (or unreadable). */
 let latestRate: number | null | undefined;
 /** A failed first read leaves the scan due before any save or clear can replace an unseen jam. */
@@ -176,18 +127,6 @@ function spendClear(token: ClearToken): void {
   jam().spendClear(token);
 }
 
-/** A record's sample rate: stored, or read from its archive's session.json (undefined if unreadable). */
-function recordRate(record: RecoveryRecord): number | undefined {
-  if (record.rate !== undefined) return record.rate;
-  try {
-    const entry = parseZip(new Uint8Array(record.bytes)).find((e) => e.name.endsWith('-session.json'));
-    const rate: unknown = entry && (JSON.parse(new TextDecoder().decode(entry.data)) as { sampleRate?: unknown }).sampleRate;
-    return typeof rate === 'number' ? rate : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** The latest jam as `readAhead` read it; null when none was, once it was taken, and once the store changed. */
 let ahead: Promise<Awaited<ReturnType<typeof readLatestInWorker>> | null> | null = null;
 const dropAhead = () => { ahead = null; };
@@ -218,7 +157,7 @@ const write: typeof writeStore = (place) => {
 
 async function readLatest(): Promise<RecoveryRecord | null> {
   const latest = await readRecord(LATEST);
-  await noteLatest(latest ? recordRate(latest) : null);
+  await noteLatest(latest ? latest.rate : null);
   return latest;
 }
 
@@ -278,31 +217,25 @@ function serialized<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Cheap metadata-only dirty check of the committed jam. A lane with no loop (EMPTY, or a take in
- * flight) gives only its revision; a lane mid-overdub reads as the loop it plays, which the save holds
- * until the layer commits. PCM is copied only inside persistCurrent().
+ * The committed jam as it stands, no PCM read. A lane with no loop (EMPTY, or a take in flight) counts for
+ * nothing; a lane mid-overdub reads as the loop it plays, which the save holds until the layer commits. PCM
+ * is copied only inside persistCurrent().
  */
-function inspectJam(): JamFingerprint {
+function inspectJam(): JamView {
+  const changes = jam().changes();
   const master = jam().masterFramesValue();
   let blank = master === 0;
-  let committed = false;
-  const lanes: FingerprintParts['lanes'] = [];
-
+  let audio = String(master);
+  const loops: JamView['loops'] = new Map();
   for (let i = 0; i < jam().trackCount; i++) {
     const state = jam().stateOf(i);
-    const revision = jam().revision(i);
-    if (state !== 'EMPTY') blank = false;
-    const loop = state !== 'EMPTY' && state !== 'RECORDING';
-    const length = loop ? jam().trackInfo(i).lengthFrames : 0;
-    if (loop) committed = true;
-    lanes.push({ index: i, head: laneHead(i, state, length, revision), loop, length, revision });
+    if (state === 'EMPTY') continue;
+    blank = false;
+    if (state === 'RECORDING') continue;
+    loops.set(i, jam().revision(i));
+    audio += `|${i}:${jam().trackInfo(i).lengthFrames}:${jam().revision(i)}`;
   }
-
-  const parts = { master: committed ? String(master) : '-', lanes };
-  const value = joinFingerprint(parts, (i) =>
-    mixPart(jam().trackVolume(i), jam().trackMuted(i), jam().trackDubFeedback(i), jam().trackPan(i), jam().fxState(i)),
-  );
-  return { value, blank, committed, parts };
+  return { changes, blank, committed: loops.size > 0, audio: loops.size > 0 ? audio : '', loops };
 }
 
 /**
@@ -335,35 +268,28 @@ async function forgetJam(): Promise<void> {
     spendClear(token);
     if (recover && jam().sampleRate() === token.rate) await restoreAt(token.rate, jam().loadSession);
   }
-  failedRestoreFingerprint = '';
+  failedRestoreAt = -1;
 }
 
-/** Persist the jam `snapshot` inspected; resolves with the fingerprint that now counts as saved: the
- * saved snapshot's (`persistedFingerprint`), else the inspected one. */
-async function persistCurrent(snapshot = inspectJam()): Promise<string> {
-  if (failedRestoreFingerprint && snapshot.value === failedRestoreFingerprint) return snapshot.value;
+/** Persist the jam. `seen` was read before the snapshot is taken, so whatever changes from then on moves
+ * `changes` past it, and the jam stays dirty. */
+async function persistCurrent(seen = inspectJam()): Promise<void> {
+  if (seen.changes === failedRestoreAt) return;
   // "Nothing committed" is decided BEFORE the grid is validated. A first take in flight has no loop and
   // the master grid is still 0 frames: the whole-bar check below would reject that as a save failure and
   // the close guard would warn about losing loops that never existed.
-  if (!snapshot.committed) {
-    await forgetJam();
-    return snapshot.value;
-  }
+  if (!seen.committed) return forgetJam();
   const committed = await jam().exportSnapshot();
-  if (committed.tracks.length === 0) {
-    await forgetJam();
-    return snapshot.value;
-  }
+  if (committed.tracks.length === 0) return forgetJam();
   // The first save after a restore keeps the archive when the jam did not move, and only then.
   await saveSnapshot(committed, restoredUnchecked);
   restoredUnchecked = false;
-  savedLoops = new Map(snapshot.parts.lanes.filter((l) => l.loop).map((l) => [l.index, l.revision]));
-  return persistedFingerprint(snapshot, committed);
+  savedLoops = seen.loops;
 }
 
 /** `LATEST`'s archive when it may hold a jam at `rate`, for the session worker to compare a snapshot with
  * (`latestHolds`, `recovery-worker.ts`): the stems to the byte, and the session but for when it was
- * written, every number as an f32 holds it (`mixPart`). Null when it cannot hold one, or is unreadable: a
+ * written, every number as an f32 holds it. Null when it cannot hold one, or is unreadable: a
  * needless save costs less than a lost take. */
 async function latestArchive(rate: number): Promise<ArrayBuffer | null> {
   if (latestRate === null || elsewhere(latestRate, rate)) return null;
@@ -395,7 +321,7 @@ async function saveSnapshot(committed: StemSnapshot, compareRestored = false): P
   if (written) latestRate = rate; // Else `LATEST` already holds it.
   unrestoredRates.delete(rate);
   broughtBack = null;
-  failedRestoreFingerprint = '';
+  failedRestoreAt = -1;
 }
 
 // The latest record carries its rate; older jams name theirs in their keys. Only read the keys,
@@ -428,7 +354,7 @@ async function restoreLatestImpl(rebuilt?: SessionSource, startup = false): Prom
     // After a rate change the feed may still show the previous engine. The new engine checks its
     // own empty-lane precondition atomically when it takes the load.
     if (!saved || (!rebuilt && !inspectJam().blank)) {
-      failedRestoreFingerprint = '';
+      failedRestoreAt = -1;
       return { restored: false, keptAt: !saved && elsewhere(latestRate, rate) ? latestRate : null };
     }
     const takes = from.takes();
@@ -443,13 +369,13 @@ async function restoreLatestImpl(rebuilt?: SessionSource, startup = false): Prom
     restoredUnchecked = true;
     savedLoops = null;
     takesAtLoad = takes;
-    failedRestoreFingerprint = '';
+    failedRestoreAt = -1;
     console.info(`[autosave] restored local recovery from ${new Date(saved.savedAt).toISOString()}`);
     return { restored: true, keptAt: null };
   } catch (error) {
     const current = inspectJam();
     // Avoid retrying the same blank state. A live take that beat the restore still needs to save.
-    failedRestoreFingerprint = current.blank ? current.value : '';
+    failedRestoreAt = current.blank ? current.changes : -1;
     throw error;
   }
 }
@@ -583,8 +509,9 @@ function start(from: SessionSource): () => void {
   started = true;
   let stopped = false;
   let timer: ReturnType<typeof setInterval> | null = null;
-  let observed = '';
-  let saved = '';
+  /** `JamView.changes` at the last poll, and as the last save read it (-1: nothing is known to be saved). */
+  let observed = -1;
+  let saved = -1;
   let quietSince = performance.now();
   let saving = false;
   /** `saveUnsaved` was asked for during a save, which may not hold the newest loop: look again after it. */
@@ -619,21 +546,20 @@ function start(from: SessionSource): () => void {
     .then(() => {
       if (stopped) return;
       const initial = inspectJam();
-      observed = initial.value;
-      audio = committedAudio(initial.parts);
-      saved = saveInitial ? '' : initial.value;
+      observed = initial.changes;
+      audio = initial.audio;
+      saved = saveInitial ? -1 : initial.changes;
       quietSince = performance.now();
 
-      const save = (current: JamFingerprint): void => {
+      const save = (current: JamView): void => {
         saving = true;
-        const currentAudio = committedAudio(current.parts);
         void serialized(() => persistCurrent(current))
-          .then((persisted) => {
-            saved = persisted;
+          .then(() => {
+            saved = current.changes;
             urgent = false;
             retryDelay = 0;
             retryAt = 0;
-            settledAudio = currentAudio;
+            settledAudio = current.audio;
             // Not after a clear, whose "save" is a deletion: the next loop's save tells it then.
             if (toldFailure && current.committed && inspectJam().committed) {
               toldFailure = false;
@@ -643,8 +569,8 @@ function start(from: SessionSource): () => void {
           .catch((error) => {
             // Retry a fresh snapshot after backoff. A take or layer that fails is told once, a clear
             // once a streak; a mix change reaches the log alone.
-            if (current.committed && currentAudio !== settledAudio) {
-              settledAudio = currentAudio;
+            if (current.committed && current.audio !== settledAudio) {
+              settledAudio = current.audio;
               toldFailure = true;
               reportFailure(
                 'Jam autosave failed',
@@ -675,7 +601,7 @@ function start(from: SessionSource): () => void {
           return;
         }
         const current = inspectJam();
-        if (current.committed && current.value !== saved) save(current);
+        if (current.committed && current.changes !== saved) save(current);
       };
 
       timer = setInterval(() => {
@@ -685,18 +611,17 @@ function start(from: SessionSource): () => void {
         if (undoCopy && !current.blank) holdUndo(null);
         if (saving) return;
         const now = performance.now();
-        const nextAudio = committedAudio(current.parts);
-        if (nextAudio !== audio) {
+        if (current.audio !== audio) {
           // Only a new audio commit can jump an outstanding retry deadline.
           retryAt = 0;
-          audio = nextAudio;
+          audio = current.audio;
           urgent = true;
         }
-        if (current.value !== observed) {
-          observed = current.value;
+        if (current.changes !== observed) {
+          observed = current.changes;
           quietSince = now;
         }
-        if (current.value === saved) {
+        if (current.changes === saved) {
           retryDelay = 0;
           retryAt = 0;
           urgent = false;
@@ -789,7 +714,7 @@ export const autosave = {
     latestRate = null;
     startupScanPending = false;
     unrestoredRates.clear();
-    failedRestoreFingerprint = '';
+    failedRestoreAt = -1;
   }),
   /** Bring back the jam the last clear deleted (`undoRate`). */
   undoClear: () => serialized(undoClearImpl),

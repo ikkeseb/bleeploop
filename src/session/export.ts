@@ -19,22 +19,15 @@ import { zipInWorker } from './recovery-encode';
 import { addRigToArchive } from './rig-archive';
 import { slotLetter, takeChainRig, takeSlotTones } from '../ui/state/slot-tones';
 
-export interface BuildExportOptions {
-  /** False for recovery snapshots: stems + session.json only; the snapshot never asks the engine for
-   *  its (expensive) master render. */
-  includeMaster?: boolean;
-}
-
 /**
  * Build the export bundle: every committed track as a stereo WAV (its two sides as the engine holds
- * them) + session.json, optionally with the
- * stereo master mix, packed into a single timestamped .zip — everything exportLoops does EXCEPT the
- * save itself (the seam that lets a headless probe byte-parse the archive without touching
- * <a download>).
+ * them) + session.json + the stereo master mix, packed into a single timestamped .zip — everything
+ * exportLoops does EXCEPT the save itself (the seam that lets a headless probe byte-parse the archive
+ * without touching <a download>).
  * session.json's tempo and bars are the snapshot's own (the engine's device-frame clock is the
  * authority): a grid that changed while the export waited cannot pair with its loops. Per-track WAVs
  * are the RAW capture (unity, pre-volume/pre-mute/pre-limiter/pre-FX): EVERY committed track (incl.
- * STOPPED) exports its stem, so no audio is ever lost. When included, the master (session.json `master.kind`
+ * STOPPED) exports its stem, so no audio is ever lost. The master (session.json `master.kind`
  * 'wet-engine') is the engine's own: the snapshot asks for it, and lf-engine renders it offline from the
  * same loops with the mix each track carries in session.json (the engine's, where the snapshot pinned
  * the loops: lane volume, mute and FX) and the engine host's master volume and mute, through the reverb
@@ -43,29 +36,24 @@ export interface BuildExportOptions {
  * silence, tester report F26); only MUTE leaves a track out. If the engine's render fails, the export
  * still completes with the DRY volume/mute/pan stereo mixdown (master.kind 'dry-fallback') — a degraded
  * master beats a lost take. Returns null when nothing is committed.
- * An export with the master requires a finished take so its snapshot cannot contain an unfinished layer.
- * Recovery snapshots pass `includeMaster:false`: they never ask the engine for a master and remain
- * available during capture. `source` is the looper to read (`session-source.ts`).
+ * It requires a finished take so its snapshot cannot contain an unfinished layer; the recovery's own
+ * saves (`autosave.ts`) land during capture. `source` is the looper to read (`session-source.ts`).
  */
 export async function buildExportBundle(
   source: SessionSource,
-  options: BuildExportOptions = {},
 ): Promise<{ zipBytes: Uint8Array<ArrayBuffer>; base: string } | null> {
-  if (options.includeMaster !== false) {
-    for (let i = 0; i < source.trackCount; i++) {
-      const state = source.stateOf(i);
-      if (state === 'RECORDING' || state === 'OVERDUBBING') {
-        throw new Error('Finish the active recording before exporting');
-      }
+  for (let i = 0; i < source.trackCount; i++) {
+    const state = source.stateOf(i);
+    if (state === 'RECORDING' || state === 'OVERDUBBING') {
+      throw new Error('Finish the active recording before exporting');
     }
   }
   // Each track carries the state it had as its PCM was read (the engine reads both in one snapshot), so
   // they can't disagree; session.json keeps it for the import.
-  const withMaster = options.includeMaster !== false;
   // The master level as the snapshot is asked for, not after its render (the lanes' mix is the
   // snapshot's own, as the engine applied it where the snapshot pinned the loops: `exportSnapshot`).
   const masterLevel = source.masterLevel();
-  const snap = await source.exportSnapshot({ master: withMaster });
+  const snap = await source.exportSnapshot({ master: true });
   if (snap.masterLengthFrames <= 0 || snap.tracks.length === 0) return null; // button should already guard this
   const base = exportBase();
   const sr = snap.sampleRate;
@@ -74,35 +62,32 @@ export async function buildExportBundle(
   const { entries: stems, session } = prepareStemArchive(snap, meta, base);
   const entries: ZipInput[] = stems;
 
-  if (withMaster) {
-    // The engine's wet master; the dry mixdown as the fallback so one render failure can't lose the
-    // whole export. Both mix every committed track, STOPPED included; mute, volume and pan apply as heard.
-    // Recovery snapshots skip this whole branch: their job is preserving editable stems, not a mix.
-    let masterChannels: Float32Array[];
-    let masterKind: Exclude<SessionMasterKind, 'wet-v1'>;
-    if (snap.master) {
-      masterChannels = [snap.master.left, snap.master.right];
-      masterKind = 'wet-engine';
-    } else {
-      console.error('[export] the engine rendered no wet master — falling back to the dry mixdown', snap.masterError ?? 'no reason given');
-      notifyError('Could not render the master with its effects. Export again to retry.', 'This export holds a dry master mix instead.');
-      masterChannels = mixStereo(snap.tracks, snap.masterLengthFrames, masterLevel);
-      masterKind = 'dry-fallback';
-    }
-    const masterFile = `${base}-master.wav`;
-    entries.push({ name: masterFile, wav: { channels: masterChannels, sampleRate: sr, format: 'pcm16' } });
-    Object.assign(session, {
-      master: {
-        file: masterFile,
-        // 'wet-engine' or 'dry-fallback' (the render failed; see the error toast/log):
-        // `SessionMasterKind` documents them.
-        kind: masterKind,
-        // Effective live master gain (mute is recorded as 0): in the wet master already; the fallback
-        // applies it to its mixdown.
-        level: masterLevel,
-      },
-    });
+  // The engine's wet master; the dry mixdown as the fallback so one render failure can't lose the
+  // whole export. Both mix every committed track, STOPPED included; mute, volume and pan apply as heard.
+  let masterChannels: Float32Array[];
+  let masterKind: Exclude<SessionMasterKind, 'wet-v1'>;
+  if (snap.master) {
+    masterChannels = [snap.master.left, snap.master.right];
+    masterKind = 'wet-engine';
+  } else {
+    console.error('[export] the engine rendered no wet master — falling back to the dry mixdown', snap.masterError ?? 'no reason given');
+    notifyError('Could not render the master with its effects. Export again to retry.', 'This export holds a dry master mix instead.');
+    masterChannels = mixStereo(snap.tracks, snap.masterLengthFrames, masterLevel);
+    masterKind = 'dry-fallback';
   }
+  const masterFile = `${base}-master.wav`;
+  entries.push({ name: masterFile, wav: { channels: masterChannels, sampleRate: sr, format: 'pcm16' } });
+  Object.assign(session, {
+    master: {
+      file: masterFile,
+      // 'wet-engine' or 'dry-fallback' (the render failed; see the error toast/log):
+      // `SessionMasterKind` documents them.
+      kind: masterKind,
+      // Effective live master gain (mute is recorded as 0): in the wet master already; the fallback
+      // applies it to its mixdown.
+      level: masterLevel,
+    },
+  });
   if (platform.chain.available) {
     // The rig as it stands, each plugin unit's tone taken fresh (`slot-tones.ts` `takeChainRig`): `rig`, a
     // tone entry per unit, and the `plugins` mirror (`rig-archive.ts`).

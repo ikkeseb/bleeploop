@@ -233,7 +233,7 @@ impl Default for HostConfig {
 
 /// A device to open (or switch to).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", from = "RequestWire")]
+#[serde(rename_all = "camelCase")]
 pub struct DeviceRequest {
     pub backend: AudioBackend,
     /// WASAPI capture device id (`audio_input::list_input_devices`); `None` = the default. ASIO uses
@@ -242,8 +242,7 @@ pub struct DeviceRequest {
     /// WASAPI render device id (`audio_output::list_output_devices`); `None` = the default.
     pub output: Option<String>,
     /// Each plugin slot's input pick; `None` = auto (`transition::input_channel`). On the wire
-    /// `inputChannels: [a, b]`, each `null`, a channel or `[left, right]` (0-based); a request with one
-    /// `inputChannel` (a channel or `null`) instead sets both slots.
+    /// `inputChannels: [a, b]`, each `null`, a channel or `[left, right]` (0-based).
     pub input_channels: [Option<InputPick>; SLOT_COUNT],
     /// Frames per device callback; `None` = the driver's default.
     pub buffer: Option<u32>,
@@ -275,29 +274,6 @@ impl InputPick {
             InputPick::Mono(c) => [c, c],
             InputPick::Pair(pair) => pair,
         }
-    }
-}
-
-/// A [`DeviceRequest`] as it arrives: each slot's pick, or one channel for both.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RequestWire {
-    backend: AudioBackend,
-    input: Option<String>,
-    output: Option<String>,
-    #[serde(default)]
-    input_channels: Option<[Option<InputPick>; SLOT_COUNT]>,
-    #[serde(default)]
-    input_channel: Option<u32>,
-    buffer: Option<u32>,
-    #[serde(default)]
-    sample_rate: Option<u32>,
-}
-
-impl From<RequestWire> for DeviceRequest {
-    fn from(w: RequestWire) -> DeviceRequest {
-        let input_channels = w.input_channels.unwrap_or([w.input_channel.map(InputPick::Mono); SLOT_COUNT]);
-        DeviceRequest { backend: w.backend, input: w.input, output: w.output, input_channels, buffer: w.buffer, sample_rate: w.sample_rate }
     }
 }
 

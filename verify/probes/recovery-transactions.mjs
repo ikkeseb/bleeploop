@@ -3,7 +3,7 @@
  * transaction/request boundaries: an aborted put after apparent success and a QuotaExceededError at put
  * (where the session worker writes, `verify/harness/jam-saves.ts`), an aborted delete after apparent
  * success (the player's CLEAR ALL), an aborted read transaction, and an automatic retry once a later state
- * change (a lane's volume) gives the failed save a fresh fingerprint.
+ * change (a lane's volume) moves the jam on from the failed save.
  * The loops come from the web engine fake (`src/platform/host.web.ts`): the probe scripts each commit on
  * the feed and the snapshot the engine answers. The quota case injects the error at put(), not actual
  * disk exhaustion; no worker replacement, so every save encodes its production recovery archive.
@@ -138,7 +138,7 @@ await probe(async ({ open }) => {
       const autoAborts = (await window.__jamSaves()) - before;
       await wait(100);
       const prior = await saved();
-      lf.looper.setVolume(0, 0.25); // A fresh fingerprint must retry after the failed save.
+      lf.looper.setVolume(0, 0.25); // A changed jam must retry after the failed save.
       let next;
       do { await wait(200); next = await saved(); }
       while (next?.sample !== 0.625 && performance.now() < deadline);

@@ -282,7 +282,7 @@ await probe(async ({ open, browser }) => {
 
   // A real user load can win while the startup restore waits for its archive read. The engine refuses
   // the restore's load (its feed already shows the user's loops): the failed restore must not protect
-  // the fingerprint, and the older archive must not come back at close.
+  // what the player loaded, and the older archive must not come back at close.
   {
     const { page, pageErrors: errors, reportedFailures, context } = await (async () => {
       const app = await saveJam(browser, open, [{ base: 0.15, slope: 0, volume: 0.8, muted: false }]);

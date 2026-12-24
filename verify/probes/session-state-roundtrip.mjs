@@ -121,7 +121,7 @@ await probe(async ({ browser, open }) => {
   await page.waitForTimeout(3500);
   assert.equal(await savedAt(), firstSavedAt, 'with nothing changed, no further save');
 
-  // State is the only change. Normal autosave (not flush) must observe it through the fingerprint.
+  // State is the only change. Normal autosave (not flush) must observe it.
   await engineHolds(['Stopped', 'Stopped']);
   const deadline = Date.now() + 7000;
   let stoppedSavedAt = firstSavedAt;

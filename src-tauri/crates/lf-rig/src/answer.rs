@@ -5,10 +5,11 @@
 //! - `rig_open() -> RigAnswer`: what the native record holds. A chain-mode page calls it before it
 //!   opens the device. The first call of a process starts the restore; a later one (a reload) answers
 //!   the same facts and starts nothing.
-//! - `rig_import(text, frontendEpoch) -> RigAnswer`, the args as [`RigImport`]: on `absent`, the page's
-//!   upgrade of the legacy keys. Stored only while no record exists (else it answers `present` and
-//!   stores nothing); its commit is the import's durability. A replaced page's import is refused with
-//!   [`IMPORT_STALE`]; a failed commit is an `Err` with the reason, and nothing is restored.
+//! - `rig_import(text, frontendEpoch) -> RigAnswer`: on `absent`, the page's upgrade of the legacy keys
+//!   (`text`, `lf.rig` v1's JSON as `serializeRig` writes it, D12) and its document epoch from
+//!   `host_init`. Stored only while no record exists (else it answers `present` and stores nothing);
+//!   its commit is the import's durability. A replaced page's import is refused with [`IMPORT_STALE`];
+//!   a failed commit is an `Err` with the reason, and nothing is restored.
 //! - `rig_seen(id)`: the page showed the notice [`NoticeId`] `id`; it clears it. Answers nothing.
 //!
 //! And one event to every page, `rig:notice`, carrying a [`Notice`] as the answers do, once per notice as
@@ -65,13 +66,3 @@ pub struct Notice {
 
 /// A notice's id. A `u32`, so the page's number holds it exactly.
 pub type NoticeId = u32;
-
-/// `rig_import`'s arguments, as the page names them (`{ text, frontendEpoch }`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RigImport {
-    /// The record as `serializeRig` writes it (`lf.rig` v1's JSON, D12).
-    pub text: String,
-    /// The page's document epoch from `host_init` (the plugin host's `frontendEpoch`).
-    pub frontend_epoch: u32,
-}

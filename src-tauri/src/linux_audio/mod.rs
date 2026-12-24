@@ -1035,7 +1035,7 @@ mod tests {
         engine.process(&cx, &[0.0; 128], &mut [0.0; 128], &mut [0.0; 128]);
         lock(&host.core.run).idle = Some(Box::new(engine));
 
-        let req: DeviceRequest = serde_json::from_value(json!({"backend":"Jack"})).unwrap();
+        let req: DeviceRequest = serde_json::from_value(json!({"backend":"Jack","inputChannels":[0,0]})).unwrap();
         let (started, preparing) = mpsc::sync_channel(0);
         let (resume, gate) = mpsc::channel();
         let (response, received) = mpsc::channel();

@@ -38,7 +38,7 @@ impl InputPick {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", from = "RequestWire")]
+#[serde(rename_all = "camelCase")]
 pub struct DeviceRequest {
     pub backend: String,
     pub input: Option<String>,
@@ -46,33 +46,6 @@ pub struct DeviceRequest {
     pub input_channels: [Option<InputPick>; SLOT_COUNT],
     pub buffer: Option<u32>,
     pub sample_rate: Option<u32>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RequestWire {
-    backend: String,
-    input: Option<String>,
-    output: Option<String>,
-    input_channels: Option<[Option<InputPick>; SLOT_COUNT]>,
-    input_channel: Option<u32>,
-    buffer: Option<u32>,
-    sample_rate: Option<u32>,
-}
-
-impl From<RequestWire> for DeviceRequest {
-    fn from(w: RequestWire) -> Self {
-        Self {
-            backend: w.backend,
-            input: w.input,
-            output: w.output,
-            input_channels: w
-                .input_channels
-                .unwrap_or([w.input_channel.map(InputPick::Mono); SLOT_COUNT]),
-            buffer: w.buffer,
-            sample_rate: w.sample_rate,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

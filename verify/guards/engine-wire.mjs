@@ -167,10 +167,6 @@ check('a refusal with a drifted field is refused', () =>
 for (const r of fixture.deviceRequests) {
   check(`device request ${JSON.stringify(r)}`, () => assert.deepEqual(decodeDeviceRequest(structuredClone(r)), r));
 }
-check('a device request with one channel for both slots reads as sent (the Rust side sets both)', () => {
-  const one = { backend: 'Asio', input: null, output: null, inputChannel: 2, buffer: null, sampleRate: null };
-  assert.deepEqual(decodeDeviceRequest(structuredClone(one)), one);
-});
 check('a device request from before the rate pick asks for the device rate (null, as Rust reads it)', () => {
   const old = { backend: 'Wasapi', input: null, output: null, inputChannels: [null, 1], buffer: 256 };
   assert.deepEqual(decodeDeviceRequest(structuredClone(old)), { ...old, sampleRate: null });
@@ -349,8 +345,8 @@ const refused = {
     decodeDeviceRequest({ backend: 'Asio', input: null, output: null, inputChannels: [[0, 1, 2], null], buffer: null }),
   'a device request with a negative channel': () =>
     decodeDeviceRequest({ backend: 'Asio', input: null, output: null, inputChannels: [-1, null], buffer: null }),
-  'a device request whose one channel is a pair': () =>
-    decodeDeviceRequest({ backend: 'Asio', input: null, output: null, inputChannel: [0, 1], buffer: null }),
+  'a device request without a pick per slot': () =>
+    decodeDeviceRequest({ backend: 'Asio', input: null, output: null, inputChannel: 2, buffer: null }),
   'a status that reads auto (null)': () => {
     const s = structuredClone(fixture.deviceStatuses[0]);
     s.inputChannels = [null, 1];

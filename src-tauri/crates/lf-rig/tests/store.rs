@@ -11,7 +11,6 @@ use lf_rig::{
     Commit, Disk, Opened, Refusal, RigRecord, RigStatus, SlotRecord, Store, UnitBody, UnitKind, UnitParam, UnitRecord, Version1, DEV_FILES,
     RELEASE_FILES, SAVE_QUIET, TICK,
 };
-use serde_json::Value;
 
 // ── the fake data folder ─────────────────────────────────────────────────────────────────────────────
 
@@ -171,20 +170,6 @@ fn whole_record_faults_are_unreadable() {
     }
     assert!(RigRecord::read(&[0xff, 0xfe]).is_err(), "not UTF-8");
     assert!(RigRecord::read(br#"{"version":1,"slots":[{},{}]}"#).is_ok(), "two empty slots are a record");
-}
-
-/// The tolerant reader and the strict serde read the fixture (and the records the page writes) as one
-/// value, so the file the store reads back is the record the import stored.
-#[test]
-fn tolerant_read_holds_the_fixture() {
-    let fixture: Value = serde_json::from_str(include_str!("../../../../verify/fixtures/rig-record.json")).expect("JSON");
-    let written = fixture["written"].as_array().cloned().expect("written records");
-    for json in std::iter::once(fixture["record"].clone()).chain(written) {
-        let strict: RigRecord = serde_json::from_value(json.clone()).expect("strict parse");
-        let tolerant = RigRecord::read(json.to_string().as_bytes()).expect("tolerant read");
-        assert_eq!(tolerant, strict);
-        assert_eq!(RigRecord::read(&bytes(&strict)).expect("its own output"), strict);
-    }
 }
 
 // ── the store ────────────────────────────────────────────────────────────────────────────────────────

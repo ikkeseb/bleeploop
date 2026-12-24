@@ -128,7 +128,7 @@ await probe(async ({ open }) => {
     const { header, pcm: [restored] } = splitSessionBytes(lf.native.loadedSessions.at(-1).slice().buffer);
     const want = Float32Array.from(pcm);
     const errors = exported.stemErrors + want.reduce((n, x, k) => n + Number(restored[k] !== x), 0);
-    const volume = session.trackVolume(0);
+    const volume = lf.looper.trackVolume(0);
     // The saved volume rides in the load header (the engine sets it with the loop); no lane setting follows.
     const headerVolume = header.tracks[0].mix.volume;
     const mixSent = lf.native.sent.slice(sentBefore).filter((c) => ['SetVolume', 'SetMute', 'SetDubFeedback', 'SetFxParam', 'SetFxBypass'].some((k) => k in c));
@@ -205,7 +205,7 @@ await probe(async ({ open }) => {
     const lf = window.__lf;
     const { session } = await import('/src/ui/state/audio.ts');
     const { parseZip } = await import('/src/session/unzip.ts');
-    const volume = session.trackVolume(0);
+    const volume = lf.looper.trackVolume(0);
     const level = session.masterLevel();
     let release = () => {};
     lf.native.snapshotHold = new Promise((resolve) => (release = resolve));
@@ -226,10 +226,10 @@ await probe(async ({ open }) => {
     }
     const kept = { volume: meta.tracks[0].volume, level: meta.master.level };
     // The lane shows what the engine applied: wait for its report of the moved fader.
-    for (const until = performance.now() + 2000; session.trackVolume(0) === volume && performance.now() < until; ) {
+    for (const until = performance.now() + 2000; lf.looper.trackVolume(0) === volume && performance.now() < until; ) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
-    const moved = { volume: session.trackVolume(0), level: session.masterLevel() };
+    const moved = { volume: lf.looper.trackVolume(0), level: session.masterLevel() };
     return { name: 'A fader moved while the master renders stays out of session.json', before: { volume, level }, kept, moved,
       pass: kept.volume === volume && kept.level === level && moved.volume !== volume && moved.level !== level };
   }));

@@ -45,9 +45,8 @@
  * is one log line; a refused import, a refused, unanswered (2 s, no device before) or invalid open, an open
  * answered `unreadable` or `unavailable`, and an import answered other than `present` are one log line and one
  * toast each (the unanswered one's says a late answer may still restore), the device opening anyway, and a late
- * open answer still brings its levels and notice (a late `unreadable` or `unavailable` only its log line, no second toast); `lf.rig` and `lf.rigInFlight` are deleted before the
- * open, and no device opens before the open settled, one Audio Settings or an ASIO driver switch asks for
- * included; a refused or partly refused reset send-off goes again in batches of its own until taken (an owed
+ * open answer still brings its levels and notice (a late `unreadable` or `unavailable` only its log line, no second toast); no
+ * device opens before the open settled, one Audio Settings or an ASIO driver switch asks for included; a refused or partly refused reset send-off goes again in batches of its own until taken (an owed
  * blur never among them), while other commands queue, one log line at 10 s; a device that stops during the
  * scan or the bindings wait gets no import (one log line, one toast), and an import with no answer in 5 s ends the
  * handover with one toast (a late answer still shows its levels and notice, a late rejection is one log line).
@@ -620,13 +619,13 @@ await probe(async ({ browser, open }) => {
           + ' window.__devicesAnswered = (window.__devicesAnswered ?? 0) + 1; return status; }; }\n'
           // `host_init` (the plugin host's `init`), counted.
           + '\n{ const init = webPluginHost.init; webPluginHost.init = async () => { await init.call(webPluginHost); window.__hostInits = (window.__hostInits ?? 0) + 1; }; }\n'
-          // The native record's calls (`__lfRigFake`): what the page had kept of the WebView's record and how many
-          // devices it had opened when it called open, and how many when the open settled; the devices and the
+          // The native record's calls (`__lfRigFake`): how many devices the page
+          // had opened when it called open, and how many when the open settled; the devices and the
           // host inits at the import; the toasts at `seen`; when the page asked for the notice's subscription.
           + '\n{ const rig = webEngineFake.rig; const on = rig.onNotice;'
           + ' rig.onNotice = (cb) => { window.__rigListenAt ??= performance.now(); return on(cb); };'
           + ' const open = rig.open; rig.open = () => {'
-          + ' window.__rigOpenSaw = { rig: localStorage.getItem(\'lf.rig\'), inFlight: localStorage.getItem(\'lf.rigInFlight\'), devices: webEngineFake.opened.length, at: performance.now() };'
+          + ' window.__rigOpenSaw = { devices: webEngineFake.opened.length, at: performance.now() };'
           + ' const answer = open(); const settled = () => void (window.__rigOpenSettled = webEngineFake.opened.length);'
           + ' answer.then(settled, settled); return answer; };'
           + ' const imp = rig.import; rig.import = (text) => {'
@@ -723,8 +722,6 @@ await probe(async ({ browser, open }) => {
     ] },
     { volume: 1, units: [{ id: 1005, kind: 'synth', params: { instrument: 2, ...SYNTH_LEVELS }, bypass: false }] },
   ] };
-  /** A WebView chain record and its crash marker from before the native record (D12 deletes both). */
-  const OLD_DEV_RIG = JSON.stringify({ version: 1, slots: [{ volume: 1, units: [{ id: 1001, kind: 'plugin', plugin: saved(AMP), bypass: false }] }, { volume: 1, units: [] }] });
 
   // ── The native record's handover (D12, D13; `rig-recall.ts` `openRig`, `importRig`) ───────────────────
   // The rig fake on (`__lfRigFake`, scripted per launch as that launch's process holds the record): the page
@@ -736,13 +733,11 @@ await probe(async ({ browser, open }) => {
     await fader.waitFor({ timeout: 5000 });
     return fader.inputValue();
   }));
-  /** What the handover did: the rig calls in order (an import's text parsed), what the page still kept of the
-   * WebView's record when it opened, the fake's state, the slot gains sent, the slots armed, the adds, the
-   * toasts, the keys. */
+  /** What the handover did: the rig calls in order (an import's text parsed), the devices it
+   * saw open, the fake's state, the slot gains sent, the slots armed, the adds, the toasts, the legacy key. */
   const rigRead = async () => ({
     ...(await cp.evaluate(() => {
       const rig = window.__lf.native.rig;
-      const ls = (k) => localStorage.getItem(k);
       const untimed = (saw) => saw && Object.fromEntries(Object.entries(saw).filter(([k]) => k !== 'at'));
       return {
         calls: rig.calls.map(([name, ...args]) => (name === 'import' ? [name, JSON.parse(args[0])] : [name, ...args])),
@@ -756,7 +751,7 @@ await probe(async ({ browser, open }) => {
         live: window.__lf.native.sent.filter((c) => c.SetSlotLive?.[1] === true).map((c) => c.SetSlotLive[0]),
         adds: window.__chainProbe.adds.length,
         toasts: window.__lf.notify.toasts().map((t) => `${t.message} x${t.count}`),
-        keys: { rig: ls('lf.rig'), inFlight: ls('lf.rigInFlight'), rigRecall: localStorage['lf.rigRecall'] ?? null },
+        rigRecall: localStorage['lf.rigRecall'] ?? null,
       };
     })),
     faders: await faderValues(),
@@ -838,7 +833,7 @@ await probe(async ({ browser, open }) => {
     const r = await rigSettle({ recall: [/^\[rig-recall\] the rig record's handover failed/] });
     assert.deepEqual(r.calls, [['open']], denyRead);
     assert.deepEqual(r.toasts, [THIS_TIME]);
-    assert.equal(r.keys.rigRecall, V089['lf.rigRecall']);
+    assert.equal(r.rigRecall, V089['lf.rigRecall']);
     await chainLaunch({ rig: held(r) });
   }
   await retryAfterDeniedRead(V089, 'lf.rigRecall');
@@ -1116,11 +1111,10 @@ await probe(async ({ browser, open }) => {
     }
   }
 
-  // H8. The DEV cutover: `lf.rig` and `lf.rigInFlight` deleted before the open; no device opens before the open
-  // settled, the one Audio Settings asks for meanwhile and an ASIO driver switch's included (all open after it);
-  // the legacy keys untouched.
+  // H8. No device opens before the open settled, the one Audio Settings asks for meanwhile and an ASIO
+  // driver switch's included (all open after it); the legacy keys untouched.
   await chainLaunch({
-    seed: { ...V089, 'lf.rig': OLD_DEV_RIG, 'lf.rigInFlight': '[1001]' },
+    seed: V089,
     rig: { status: 'present', volumes: [1, 1], hold: ['open'] },
     devices: 3,
     whileBoot: async () => {
@@ -1138,9 +1132,9 @@ await probe(async ({ browser, open }) => {
     },
   });
   r = await rigSettle();
-  assert.deepEqual(r.saw, { rig: null, inFlight: null, devices: 0 }, 'the old keys gone and no device opened at the open');
+  assert.deepEqual(r.saw, { devices: 0 }, 'no device opened at the open');
   assert.equal(r.openSettled, 0, 'no device opened before the open settled');
-  assert.deepEqual(r.keys, { rig: null, inFlight: null, rigRecall: V089['lf.rigRecall'] }, 'nothing writes them back; the legacy keys kept');
+  assert.equal(r.rigRecall, V089['lf.rigRecall'], 'the legacy keys kept');
 
   // H9. The engine refuses every batch carrying the reset's send-off of the legacy sends (a full command ring),
   // past the 10 s log point, while other commands keep coming (each batch busy for a while, so they queue): the
