@@ -192,6 +192,7 @@ await probe(async ({ browser, open }) => {
     window.Worker = class extends window.Worker {
       postMessage(message, transfer) {
         if (message?.job === 'read') window.__reads.push(window.__lf?.native.opened.length ?? 0);
+        if (message?.latest) window.__readAhead = new Promise((done) => this.addEventListener('message', ({ data }) => done('read' in data)));
         super.postMessage(message, transfer);
       }
     };
@@ -210,16 +211,17 @@ await probe(async ({ browser, open }) => {
   // A second copy of the recovery, as another boot: the jam goes after it was read ahead.
   const loads = await page.evaluate(async () => {
     const { session } = await import('/src/ui/state/audio.ts');
-    const count = async (copy, between) => {
+    const count = async (copy, between = async () => {}) => {
       const { autosave } = await import(`/src/session/autosave.ts?${copy}`);
       let loaded = 0;
       autosave.readAhead();
+      if (!(await window.__readAhead)) throw new Error('the jam was not read ahead');
       await between(autosave);
       autosave.start({ ...session, loadSession: async () => void loaded++ })();
       await autosave.ready();
       return loaded;
     };
-    return [await count('kept', async () => {}), await count('cleared', (autosave) => autosave.clearSaved())];
+    return [await count('kept'), await count('cleared', (autosave) => autosave.clearSaved())];
   });
   assert.deepEqual(loads, [1, 0], 'a jam read ahead is restored, and one deleted since is not');
   await context.close();

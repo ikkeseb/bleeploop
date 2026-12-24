@@ -87,33 +87,16 @@ function engineScript({ rate }) {
   };
 }
 
-/** Hold the first read of the recovery store until `window.__releaseRecoveryRead()`. */
+/** Hold boot's read of the latest jam (the session worker's, `autosave.readAhead`) until
+ * `window.__releaseRecoveryRead()`. */
 function gateRecoveryRead() {
-  let releaseRead;
-  const readGate = new Promise((resolve) => { releaseRead = resolve; });
-  window.__releaseRecoveryRead = releaseRead;
-  window.__recoveryReadDelivered = false;
-  const nativeGet = IDBObjectStore.prototype.get;
-  let delayedRead = false;
-  IDBObjectStore.prototype.get = function (...args) {
-    const request = nativeGet.apply(this, args);
-    if (delayedRead || this.name !== 'recovery' || this.transaction.db.name !== 'bleeploop') return request;
-    delayedRead = true;
-    return {
-      get result() { return request.result; },
-      get error() { return request.error; },
-      set onsuccess(handler) {
-        request.addEventListener('success', (event) => {
-          void readGate.then(() => {
-            window.__recoveryReadDelivered = true;
-            handler.call(request, event);
-          });
-        }, { once: true });
-      },
-      set onerror(handler) {
-        request.addEventListener('error', (event) => handler.call(request, event), { once: true });
-      },
-    };
+  const gate = Promise.withResolvers();
+  window.__releaseRecoveryRead = gate.resolve;
+  window.Worker = class extends window.Worker {
+    postMessage(message, transfer) {
+      if (message?.latest !== true) return super.postMessage(message, transfer);
+      void gate.promise.then(() => super.postMessage(message, transfer));
+    }
   };
 }
 
@@ -159,7 +142,14 @@ await probe(async ({ open, browser }) => {
     if (scenario.otherRate) assert.ok(other?.sampleRate === 44100 && other.first === 0.75);
 
     if (scenario.failure === 'read') {
+      // Boot's read in the session worker fails, silently, and so does the restore's own.
       await page.addInitScript(() => {
+        window.Worker = class extends window.Worker {
+          postMessage(message, transfer) {
+            if (message?.latest === true) throw new Error('injected early read failure');
+            super.postMessage(message, transfer);
+          }
+        };
         const real = IDBObjectStore.prototype.get;
         let calls = 0;
         IDBObjectStore.prototype.get = function (...args) {
@@ -331,7 +321,6 @@ await probe(async ({ open, browser }) => {
       }] });
     }, { frames: FRAMES, refusal: REFUSAL });
     await page.evaluate(() => window.__releaseRecoveryRead());
-    await page.waitForFunction(() => window.__recoveryReadDelivered === true);
 
     const result = await page.evaluate(async () => {
       const lf = window.__lf;
