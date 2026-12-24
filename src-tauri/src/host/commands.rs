@@ -490,7 +490,7 @@ pub async fn plugin_open_editor(slot: u8, frontend_epoch: u32, app: tauri::AppHa
     }
     #[cfg(target_os = "linux")]
     {
-        place_editor_windows(&app);
+        place_editor_windows(&app).await;
         linux_blocking(app, "plugin_open_editor", move |slots, state| slots.open_editor(state, frontend_epoch, slot)).await
     }
     #[cfg(not(any(windows, target_os = "linux")))]
@@ -500,12 +500,22 @@ pub async fn plugin_open_editor(slot: u8, frontend_epoch: u32, app: tauri::AppHa
     }
 }
 /// The next editor window opens centred on the BleepLoop window's monitor (`editor_window_linux.rs`): asked
-/// before every open, a slot's and a chain unit's (`chain_open_editor`) alike.
+/// before every open, a slot's and a chain unit's (`chain_open_editor`) alike. Read on the main thread: Tauri
+/// reads a monitor's work area on the thread that asks, over GTK's own X connection (the AppImage runs on X11),
+/// and from a second thread that aborts the app.
 #[cfg(target_os = "linux")]
-pub(crate) fn place_editor_windows(app: &tauri::AppHandle) {
-    super::editor_window::set_placement(main_window_monitor(app));
+pub(crate) async fn place_editor_windows(app: &tauri::AppHandle) {
+    let (placed, mut done) = tauri::async_runtime::channel(1);
+    let main = app.clone();
+    let asked = app.run_on_main_thread(move || {
+        super::editor_window::set_placement(main_window_monitor(&main));
+        let _ = placed.try_send(());
+    });
+    if asked.is_ok() {
+        done.recv().await;
+    }
 }
-/// The monitor the main window is on, as the toolkit reports it; `None` when it cannot be read.
+/// The monitor the main window is on, as the toolkit reports it; `None` when it cannot be read. Main thread only.
 #[cfg(target_os = "linux")]
 fn main_window_monitor(app: &tauri::AppHandle) -> Option<super::editor_window::Placement> {
     use tauri::Manager;

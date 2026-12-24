@@ -3038,7 +3038,7 @@ pub async fn chain_move(unit: UnitId, to: usize, frontend_epoch: u32, app: tauri
 #[tauri::command]
 pub async fn chain_open_editor(unit: UnitId, frontend_epoch: u32, app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(target_os = "linux")]
-    crate::host::place_editor_windows(&app);
+    crate::host::place_editor_windows(&app).await;
     blocking(app, "chain_open_editor", move |app, state| {
         let host = app.host()?;
         app.chains.open_editor(&host, (state, frontend_epoch), unit)
