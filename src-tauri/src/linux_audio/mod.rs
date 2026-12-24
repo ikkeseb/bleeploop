@@ -491,22 +491,21 @@ impl EngineHost {
         let (engine, handle) = Engine::new(config);
         let (mut ends, new_ports) = engine_ends(handle, rate);
         let mut run = lock(&self.core.jack.run);
+        // Before the locks below: one that faulted while idle is retired here, and that takes them.
+        let old = self.core.take_idle(&mut run).map(|(engine, _)| engine);
+        // Up before a first engine reaches a device too; a failed start parks the old one, which clears it.
+        self.core.running.store(true, Release);
         // Lock order: run → ports → settings (`Core`).
         let mut ports = self.core.ports.each_ref().map(lock);
         let mut settings = lock(&self.core.settings);
         let replay: Vec<_> = settings.replay().collect();
         for &command in &replay {
-            ends.commands
-                .push(TimedCommand {
-                    frame: None,
-                    command,
-                })
-                .map_err(|_| "settings exceed the engine command ring".to_string())?;
+            if ends.commands.push(TimedCommand { frame: None, command }).is_err() {
+                self.core.park(old);
+                return Err("settings exceed the engine command ring".to_string());
+            }
             ends.pushed += 1;
         }
-        let old = self.core.take_idle(&mut run).map(|(engine, _)| engine);
-        // Up before a first engine reaches a device too; a failed start parks the old one, which clears it.
-        self.core.running.store(true, Release);
         let started = match start(Box::new(engine)) {
             Ok(started) => started,
             Err(why) => {
@@ -656,7 +655,12 @@ impl EngineHost {
     /// on Windows, then the slots' ports.
     pub(crate) fn jack_tick(&self) {
         self.poll_fault();
-        lock(&self.core.jack.run).input.drain(self);
+        {
+            let mut run = lock(&self.core.jack.run);
+            // No owner thread sees a fault latched while idle (`publish_if_idle`, a session job).
+            self.core.retire_latched(&mut run);
+            run.input.drain(self);
+        }
         self.core.service_slots_if_idle();
     }
 
