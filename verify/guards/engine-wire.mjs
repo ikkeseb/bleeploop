@@ -627,7 +627,7 @@ check("the browser fake's load sets each loaded lane's mix, clamped as the engin
     assert.deepEqual(s.pcm.map((sides) => sides.map((b) => Array.from(b))), stems.map((b) => [Array.from(b), Array.from(b)]));
     assert.ok(s.pcm.every(([l, r]) => l !== r), 'two arrays, not one twice');
     assert.equal(s.master, null);
-    assert.deepEqual(Object.keys(s.header).sort(), ['bpm', 'masterLengthFrames', 'meter', 'rate', 'tracks']);
+    assert.deepEqual(Object.keys(s.header).sort(), ['bpm', 'engine', 'masterLengthFrames', 'meter', 'rate', 'tracks']);
     assert.deepEqual(s.header.meter, { num: 4, den: 4, beats: 4 }, 'a scripted header without a meter reads as 4/4');
   });
   check("an export's snapshot carries its master after the stems, left then right", () => {

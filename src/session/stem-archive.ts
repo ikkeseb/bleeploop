@@ -5,6 +5,8 @@ import { framesPerBar } from '../ui/state/quantize.ts';
 import type { WavEntry } from './zip';
 
 export interface StemSnapshot extends Omit<ExportSnapshot, 'tracks'> {
+  /** The engine it was read from (`SessionSource.engine`). */
+  engine: number;
   /** `dubFeedback`: the lane's DUB FEEDBACK (0..1); saved as 1 when absent. */
   tracks: (ExportSnapshot['tracks'][number] & { state: TrackState; dubFeedback?: number })[];
   /** The engine's wet master of these tracks, frame 0 at loop position 0 (an export's snapshot). */
