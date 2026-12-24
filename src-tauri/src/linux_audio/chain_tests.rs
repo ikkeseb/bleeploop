@@ -548,7 +548,9 @@ fn an_idle_fault_is_retired_by_the_tick_and_never_hangs_an_open_at_another_rate(
     assert!(faulted() && lock(&rig.host.core.rt).engine.is_none(), "the tick retired it");
     rig.engine_at(48_000);
     rig.host.core.latch_fault(&mut lock(&rig.host.core.rt));
+    rig.host.core.break_tuner(600 * 48_000); // ten minutes in, a close; the next engine counts from 0
     rig.engine_at(44_100);
+    assert_eq!(rig.host.core.tuner_fence.load(Relaxed), 0, "the tuner reads the new engine from its first frame");
     assert!(faulted() && !lock(&rig.host.core.rt).faulted, "retired on the way to the new engine");
     assert_eq!(rig.host.core.engine_rate(), Some(44_100));
 }

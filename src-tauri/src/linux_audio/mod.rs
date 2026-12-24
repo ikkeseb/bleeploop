@@ -557,6 +557,7 @@ impl EngineHost {
         drop(settings);
         drop(ports);
         self.core.frame.store(0, Relaxed);
+        self.core.break_tuner(0);
         run.input.resend(self, fold);
         drop(run);
         if let Some(old) = old {
@@ -588,8 +589,7 @@ impl EngineHost {
         engine.punch_out();
         self.core.frame.store(frame, Relaxed);
         self.core.park(Some(engine));
-        self.core.tuner_fence.store(frame, Relaxed);
-        self.core.tuner_breaks.fetch_add(1, Release);
+        self.core.break_tuner(frame);
         if let Some(why) = reason {
             self.core.device_event(DeviceEvent::Lost {
                 backend: AudioBackend::Jack,

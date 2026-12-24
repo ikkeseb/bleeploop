@@ -945,6 +945,20 @@ impl Core {
         ends.as_ref().is_some_and(|e| (0..TRACK_COUNT).any(|i| e.overview.lane(i).state != LaneState::Empty))
     }
 
+    /// What an idle engine owes the event ring, offered again under the engine lock. A panic there faults it
+    /// as a callback's would; a faulted engine is left alone.
+    pub(crate) fn publish_idle(&self, rt: &mut Rt) {
+        // The owner raises `running` under this lock: a device may have started while the caller waited.
+        if self.running.load(Acquire) || rt.faulted {
+            return;
+        }
+        let Some(engine) = rt.engine.as_mut() else { return };
+        if catch_unwind(AssertUnwindSafe(|| engine.publish_idle())).is_err() {
+            self.counters.panics.fetch_add(1, Relaxed);
+            self.latch_fault(rt);
+        }
+    }
+
     /// A panic was caught under the engine lock: silence the engine and tell the owner.
     pub(crate) fn latch_fault(&self, rt: &mut Rt) {
         rt.faulted = true;
@@ -1444,19 +1458,8 @@ impl EngineHost {
     pub(crate) fn publish_if_idle(&self) {
         #[cfg(target_os = "linux")]
         self.jack_tick();
-        if self.core.running.load(Acquire) {
-            return;
-        }
-        let mut rt = self.core.rt.lock().unwrap_or_else(|e| e.into_inner());
-        // The owner raises `running` under this lock: a device may have started while this waited.
-        if self.core.running.load(Acquire) || rt.faulted {
-            return;
-        }
-        let rt = &mut *rt;
-        let Some(engine) = rt.engine.as_mut() else { return };
-        if catch_unwind(AssertUnwindSafe(|| engine.publish_idle())).is_err() {
-            self.core.counters.panics.fetch_add(1, Relaxed);
-            self.core.latch_fault(rt);
+        if !self.core.running.load(Acquire) {
+            self.core.publish_idle(&mut self.core.rt.lock().unwrap_or_else(|e| e.into_inner()));
         }
     }
 

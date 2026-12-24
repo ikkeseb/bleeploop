@@ -49,10 +49,11 @@ impl EngineHost {
         let Some(mut rt) = lock_by(&self.core.rt, by) else {
             return BlockClock::Unread;
         };
-        if let Some(engine) = rt.engine.as_mut().filter(|_| !self.core.running.load(Acquire)) {
-            engine.publish_idle();
+        if rt.engine.is_some() && !self.core.running.load(Acquire) {
+            self.core.publish_idle(&mut rt);
             return BlockClock::Idle;
         }
+        drop(rt);
         if lock(&self.core.ends).is_none() {
             BlockClock::Idle
         } else {
