@@ -127,7 +127,8 @@ open the audio. Re-export there drops the labels and leaves the separate library
 **Session files** (`src/session/`): export writes a zip of Float32 WAV stems, each lane's two sides as
 the engine holds them (format v3: `docs/unit-contract.md` §8; a v1 or v2 session's mono stem loads onto both
 sides), a PCM16 wet master and `<base>-session.json`; import takes one back while every lane is EMPTY. The PCM comes from `engine_snapshot`
-and goes back through `engine_load_session` (the bytes: `src/platform/engine-wire.ts`), each lane with
+and goes back through `engine_load_session` (the bytes: `src/platform/engine-wire.ts`; both ways in parts of
+4 MiB at most, since one body the size of a full jam can end the app on WebKitGTK: `src-tauri/src/session_parts.rs`), each lane with
 its mix, which the engine sets on the frame the loop goes in (the first loaded sample plays at it) and
 the host keeps as its replayed settings; a session job comes after every command sent before it, by
 the command ring's own count. A load also waits for those a block job holds, and no command sent after

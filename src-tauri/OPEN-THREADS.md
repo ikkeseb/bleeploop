@@ -1,5 +1,15 @@
 # src-tauri/: open threads (no gate)
 
+- Linux, a realtime run that is not a session's bytes: the kernel kills the app when WebKitGTK's `ReceiveQueue` runs 200 ms
+  without a sleep (`session_parts.rs`). With the parts it ran 10 to 20 ms a save on a full jam (five 60 s lanes, the release
+  AppImage, 2026-12-24), yet with the limit lowered to 60 ms the app was killed once in 16 saves, by a run of 65 ms after a save's
+  last part; 52 ms came in an empty app. Both at load 40 to 50 with the PC swapping. Not understood: the thread may spin on a
+  lock whose holder gets no processor time. Next check: the same run at load under 20, then an empty app under load, reading
+  user against kernel time for every run over 12 ms.
+- Linux, dropouts beside a full jam's saves: at block 128 on a virtual sink the output missed about 1000 frames over some 20 saves
+  of a full jam and none in the 20 s control before them, before and after the parts alike; the app's xrun count stayed 0. The PC
+  was loaded, and holes fell outside the saves too. Next check: a quiet PC and the real interface, `missingFrames` read before and
+  after ten fader moves with five full lanes, against as long without a touch.
 - Linux, Surge XT VST3: a preset picked inside the plugin's own window saves and recalls its tone, but the
   slot's parameter drawer shows no new values (0 edit events; after a user-preset recall the probe read the
   edited value, 0.796, not the saved 1). Not understood: whether Surge raises `kParamValuesChanged` or the host

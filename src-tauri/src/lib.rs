@@ -29,6 +29,8 @@ mod engine_io {
 mod chirp_lag;
 // A session export's .zip, written in parts into the player's Downloads folder.
 mod export_save;
+// A session's bytes between the page and the engine host, in parts: both hosts' snapshot and load.
+mod session_parts;
 // One running app, in release builds (`single_instance.rs`): `run()` is its one caller.
 #[cfg(windows)]
 #[cfg_attr(debug_assertions, allow(dead_code))]
@@ -378,6 +380,7 @@ pub fn run() {
             app_open_log_dir,
             app_confirm_close,
             export_save::export_save_part,
+            session_parts::engine_snapshot_part,
             update::app_update_check,
             update::app_update_download,
             update::app_update_install,

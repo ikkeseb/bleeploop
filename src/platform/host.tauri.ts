@@ -143,7 +143,7 @@ const tauriPluginHost: PluginHost = {
   onEditorClosed(cb) {
     return subscribe<PluginSlot>('plugin:editor-closed', (slot) => cb(slot));
   },
-  // A tone moves as raw bytes both ways, as a session does (`engine_snapshot`).
+  // A tone moves as raw bytes both ways, in one body: it is 16 MiB at most (`host/tone.rs`).
   async takeTone(slot) {
     const bytes = await invoke<ArrayBuffer>('plugin_tone_take', { slot });
     return bytes.byteLength > 0 ? new Uint8Array(bytes) : null;
@@ -192,6 +192,10 @@ function retireFeedChannel(channel: Channel<unknown> | null): void {
   internals?.unregisterCallback?.(channel.id);
 }
 
+/** One `engine_load_session` call's bytes, and the most `engine_snapshot_part` answers (`PART_BYTES` in
+ * `src-tauri/src/session_parts.rs`, with why). */
+const SESSION_PART_BYTES = 4 * 1024 * 1024;
+
 /**
  * The native engine over Tauri IPC: each method maps to an `engine_*` command in Rust
  * (`src-tauri/src/engine_io`); the feed arrives on a Tauri Channel. Payloads: `engine-wire.ts`.
@@ -215,12 +219,29 @@ const tauriEngineHost: EngineHost = {
     await invoke('engine_set_share', { endpoint });
   },
   // The session moves as raw bytes both ways: a JSON number array of a minute of five lanes would be
-  // tens of megabytes of text.
-  snapshot(master) {
-    return invoke<ArrayBuffer>('engine_snapshot', { master });
+  // tens of megabytes of text. In parts, each awaited before the next, so no body is large
+  // (`src-tauri/src/session_parts.rs`, which lets go of a transfer that stops halfway).
+  async snapshot(master) {
+    const { id, total } = await invoke<{ id: number; total: number }>('engine_snapshot', { master });
+    const bytes = new Uint8Array(total);
+    for (let offset = 0; offset < total; ) {
+      const part = new Uint8Array(await invoke<ArrayBuffer>('engine_snapshot_part', { id, offset }));
+      if (part.byteLength === 0) throw new Error('A part of the snapshot came back empty.');
+      bytes.set(part, offset); // throws for a part past the end
+      offset += part.byteLength;
+    }
+    return bytes.buffer;
   },
   async loadSession(bytes) {
-    await invoke('engine_load_session', bytes);
+    const total = bytes.byteLength;
+    let id: number | null = null;
+    for (let offset = 0; offset === 0 || id !== null; offset += SESSION_PART_BYTES) {
+      const part = bytes.slice(offset, offset + SESSION_PART_BYTES);
+      const headers: Record<string, string> = { offset: String(offset), total: String(total) };
+      if (id !== null) headers.id = String(id);
+      // The id the next part carries, or null: the engine has the session.
+      id = await invoke<number | null>('engine_load_session', part, { headers });
+    }
   },
   subscribe(onFrame) {
     stopEngineFeed?.();
