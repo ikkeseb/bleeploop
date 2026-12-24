@@ -59,15 +59,22 @@ impl CrossFade {
     /// to it (connect with `fade.param.connect_signal(true, ..)`, which zeroes the fade's own value).
     pub fn begin_quantum_driven(&mut self, quantum_start: u64, fade_input: Option<&[f32; QUANTUM]>) {
         let fade = self.fade.process(quantum_start, fade_input);
-        let gains = |fade: f32| pan_gains(self.gain_to_audio.shape(fade));
         if fade.iter().all(|&v| v == fade[0]) {
             // A fade holding still (every quantum but a ramp's) shapes and pans one value.
-            let (a, b) = gains(fade[0]);
+            let (a, b) = pan_gains(self.gain_to_audio.shape(fade[0]));
             self.gain_a.fill(a);
             self.gain_b.fill(b);
         } else {
+            // The curve is flat around fade 0: a slow fade there pans one value for whole quanta.
+            let mut pan = self.gain_to_audio.shape(fade[0]);
+            let mut gains = pan_gains(pan);
             for ((a, b), &fade) in self.gain_a.iter_mut().zip(self.gain_b.iter_mut()).zip(fade) {
-                (*a, *b) = gains(fade);
+                let next = self.gain_to_audio.shape(fade);
+                if next != pan {
+                    pan = next;
+                    gains = pan_gains(pan);
+                }
+                (*a, *b) = gains;
             }
         }
     }
