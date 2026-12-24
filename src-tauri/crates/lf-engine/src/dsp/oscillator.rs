@@ -7,14 +7,15 @@
 //! `audio_scheduled_source_handler.cc`, at Chromium 153.0.8010.12. A wave is one table per third of an
 //! octave (36 at 44.1 and 48 kHz), each with the partials that stay below Nyquist for its pitch range,
 //! all normalized by the first table's peak. The oscillator reads two neighbouring tables per frame
-//! (picked by the frequency, one `log2f` each) and blends them; frequency and detune are a-rate,
-//! detune scales by `exp2f(cents / 1200)`, the result is clamped to ±Nyquist. Blink's float and double
-//! rounding is kept step for step (the SSE kernels' float read index, the double one of the a-rate
+//! (picked by the frequency, one `log2f` each) and blends them; frequency and detune are a-rate, a
+//! signal connected into each, detune scales by `exp2f(cents / 1200)`, the result is clamped to
+//! ±Nyquist. Blink's float and double rounding is kept step for step (the double read index of the a-rate
 //! kernel, the Lagrange interpolation below 0.3 table samples per frame), including Blink's first
 //! quantum quirk: a source starting mid-quantum reads the phase increments from the quantum's start.
 //! The tables are built with an f64 FFT instead of Blink's f32 one (rustfft or PFFFT, a runtime flag
 //! decides): they agree to about one float ulp. Deliberately not ported: custom waves with
-//! `disableNormalization` (Tone never asks for one).
+//! `disableNormalization` (Tone never asks for one) and the k-rate path, which a node with a signal
+//! connected into its params never takes.
 //!
 //! [`ToneOscillator`] ports Tone.js 15.1.22's `source/oscillator/OmniOscillator.js` over
 //! `Oscillator.js` for the basic types, with the start/stop state of `source/Source.js` and the native
@@ -357,14 +358,15 @@ impl Schedule {
     }
 }
 
-/// Blink's OscillatorNode. One call to [`Oscillator::process`] renders one quantum.
+/// Blink's OscillatorNode with a signal connected into its frequency and its detune. One call to
+/// [`Oscillator::process`] renders one quantum.
 pub struct Oscillator {
     wave: Arc<PeriodicWave>,
     nyquist: f32,
     /// a-rate, 440 Hz, ±Nyquist.
-    pub frequency: AudioParam,
+    frequency: AudioParam,
     /// a-rate, 0 cents, ±1200·log2(FLT_MAX).
-    pub detune: AudioParam,
+    detune: AudioParam,
     schedule: Schedule,
     virtual_read_index: f64,
     phase_increments: [f32; Q],
@@ -374,11 +376,11 @@ pub struct Oscillator {
 }
 
 impl Oscillator {
-    pub fn new(wave: Arc<PeriodicWave>, sample_rate: f32) -> Self {
+    pub fn new(wave: Arc<PeriodicWave>, sample_rate: f32, frame: u64) -> Self {
         let nyquist = sample_rate / 2.0;
         // 1200 * log2f(FLT_MAX), in float.
         let detune_limit = 1200.0 * f32::MAX.log2();
-        Oscillator {
+        let mut osc = Oscillator {
             wave,
             nyquist,
             frequency: AudioParam::new(sample_rate as f64, 440.0, -nyquist, nyquist, Rate::A),
@@ -389,14 +391,23 @@ impl Oscillator {
             detune_values: [0.0; Q],
             out: [0.0; Q],
             silent: true,
-        }
+        };
+        osc.connect_signals(frame);
+        osc
+    }
+
+    /// The owner's frequency and detune signals connect in.
+    fn connect_signals(&mut self, frame: u64) {
+        connect_signal(&mut self.frequency, frame);
+        connect_signal(&mut self.detune, frame);
     }
 
     /// Back to a freshly built node playing `wave`.
-    pub fn reset(&mut self, wave: Arc<PeriodicWave>) {
+    pub fn reset(&mut self, wave: Arc<PeriodicWave>, frame: u64) {
         self.wave = wave;
         self.frequency.reset();
         self.detune.reset();
+        self.connect_signals(frame);
         self.schedule.state = PlaybackState::Unscheduled;
         self.schedule.start_time = 0.0;
         self.schedule.end_time = None;
@@ -445,8 +456,8 @@ impl Oscillator {
     }
 
     /// Render the quantum at `quantum_start`; `frequency` and `detune` are the signals connected to
-    /// the params, if any. An unscheduled or finished oscillator propagates silence.
-    pub fn process(&mut self, quantum_start: u64, frequency: Option<&[f32; Q]>, detune: Option<&[f32; Q]>) {
+    /// the params. An unscheduled or finished oscillator propagates silence.
+    pub fn process(&mut self, quantum_start: u64, frequency: &[f32; Q], detune: &[f32; Q]) {
         if matches!(self.schedule.state, PlaybackState::Unscheduled | PlaybackState::Finished) {
             self.silence();
             return;
@@ -456,30 +467,12 @@ impl Oscillator {
             self.silence();
             return;
         }
-        let mut virtual_read_index = self.virtual_read_index;
-        let rate_scale = self.wave.rate_scale;
-        let has_sample_accurate_values = self.calculate_sample_accurate_phase_increments(quantum_start, frequency, detune);
-        let mut k_rate_frequency = 0.0f32;
-        if !has_sample_accurate_values {
-            k_rate_frequency = self.k_rate_frequency(quantum_start, frequency, detune);
-        }
-        let mut destination = offset;
-        let mut n = frames;
-        if start_frame_offset > 0.0 {
-            destination += 1;
-            n -= 1;
-            virtual_read_index += (1.0 - start_frame_offset) * k_rate_frequency as f64 * rate_scale as f64;
-        } else if start_frame_offset < 0.0 {
-            virtual_read_index = -start_frame_offset * k_rate_frequency as f64 * rate_scale as f64;
-        }
-        let wave = Arc::clone(&self.wave);
-        let out = &mut self.out[destination..destination + n];
-        virtual_read_index = if has_sample_accurate_values {
-            process_a_rate(&wave, out, virtual_read_index, &self.phase_increments)
-        } else {
-            process_k_rate(&wave, out, virtual_read_index, k_rate_frequency)
-        };
-        self.virtual_read_index = virtual_read_index;
+        self.calculate_phase_increments(quantum_start, frequency, detune);
+        // A start just past a frame boundary begins on the next frame. Blink also moves the read index by
+        // the fraction times the k-rate frequency, which it leaves at 0 for an a-rate node.
+        let skip = usize::from(start_frame_offset > 0.0);
+        let out = &mut self.out[offset + skip..offset + frames];
+        self.virtual_read_index = process_a_rate(&self.wave, out, self.virtual_read_index, &self.phase_increments);
         self.silent = false;
     }
 
@@ -489,52 +482,15 @@ impl Oscillator {
     }
 
     /// `CalculateSampleAccuratePhaseIncrements`: table samples per frame into `phase_increments`.
-    fn calculate_sample_accurate_phase_increments(&mut self, q: u64, frequency: Option<&[f32; Q]>, detune: Option<&[f32; Q]>) -> bool {
-        let mut has_sample_accurate_values = false;
-        let mut has_frequency_changes = false;
-        let mut final_scale = self.wave.rate_scale;
-        if self.frequency.has_sample_accurate_values(q) && self.frequency.rate() == Rate::A {
-            has_sample_accurate_values = true;
-            has_frequency_changes = true;
-            self.frequency.calculate_sample_accurate_values(q, &mut self.phase_increments, frequency);
-        } else {
-            final_scale *= self.frequency.final_value(q, frequency.map(|x| x[0]));
+    fn calculate_phase_increments(&mut self, q: u64, frequency: &[f32; Q], detune: &[f32; Q]) {
+        self.frequency.calculate_sample_accurate_values(q, &mut self.phase_increments, Some(frequency));
+        self.detune.calculate_sample_accurate_values(q, &mut self.detune_values, Some(detune));
+        // `DetuneToFrequencyMultiplier`: `exp2(cents / 1200)` in float, the reciprocal multiplied.
+        let k = (1.0f64 / 1200.0) as f32;
+        for (p, &d) in self.phase_increments.iter_mut().zip(&self.detune_values) {
+            *p = clamp_frequency(*p * (d * k).exp2(), self.nyquist) * self.wave.rate_scale;
         }
-        if self.detune.has_sample_accurate_values(q) && self.detune.rate() == Rate::A {
-            has_sample_accurate_values = true;
-            let values = if has_frequency_changes { &mut self.detune_values } else { &mut self.phase_increments };
-            self.detune.calculate_sample_accurate_values(q, values, detune);
-            let k = (1.0f64 / 1200.0) as f32;
-            for v in values.iter_mut() {
-                *v = (*v * k).exp2();
-            }
-            if has_frequency_changes {
-                for (p, &d) in self.phase_increments.iter_mut().zip(&self.detune_values) {
-                    *p *= d;
-                }
-            }
-        } else {
-            final_scale *= detune_to_frequency_multiplier(self.detune.final_value(q, detune.map(|x| x[0])));
-        }
-        if has_sample_accurate_values {
-            for p in self.phase_increments.iter_mut() {
-                *p = clamp_frequency(*p, self.nyquist) * final_scale;
-            }
-        }
-        has_sample_accurate_values
     }
-
-    /// The k-rate frequency Blink recomputes in `Process` and `ProcessKRate`.
-    fn k_rate_frequency(&mut self, q: u64, frequency: Option<&[f32; Q]>, detune: Option<&[f32; Q]>) -> f32 {
-        let f = self.frequency.final_value(q, frequency.map(|x| x[0]));
-        let d = self.detune.final_value(q, detune.map(|x| x[0]));
-        clamp_frequency(f * detune_to_frequency_multiplier(d), self.nyquist)
-    }
-}
-
-/// `DetuneToFrequencyMultiplier`: `exp2(cents / 1200)` in float.
-fn detune_to_frequency_multiplier(detune: f32) -> f32 {
-    (detune / 1200.0).exp2()
 }
 
 /// `ClampFrequency`: NaN goes to +Nyquist.
@@ -655,66 +611,6 @@ fn wrap_pd(x: f64, size: f64, inv_size: f64) -> f64 {
     x - f as f64 * size
 }
 
-/// `WrapVirtualIndexVector`, the float version of [`wrap_pd`].
-fn wrap_ps(x: f32, size: f32, inv_size: f32) -> f32 {
-    let r = x * inv_size;
-    let mut f = r as i32;
-    if r < f as f32 {
-        f -= 1;
-    }
-    x - f as f32 * size
-}
-
-/// `ProcessKRate`: one frequency for the quantum. At 0.3 table samples per frame and above, the SSE2
-/// loop with a float read index, then the scalar remainder; the returned index is recomputed from
-/// the start in double.
-fn process_k_rate(wave: &PeriodicWave, out: &mut [f32], virtual_read_index: f64, frequency: f32) -> f64 {
-    let n = out.len();
-    let size = wave.size as f64;
-    let inv_size = 1.0 / size;
-    let mask = (wave.size - 1) as u32;
-    let (lower, higher, table_factor) = wave.wave_data(frequency);
-    let incr = frequency * wave.rate_scale;
-    if incr >= INTERPOLATE_2_POINT {
-        let size_f = wave.size as f32;
-        let inv_size_f = 1.0 / size_f;
-        let mut v = [0.0f32, 1.0, 2.0, 3.0].map(|m| wrap_ps((virtual_read_index + (m * incr) as f64) as f32, size_f, inv_size_f));
-        let v_incr = 4.0 * incr;
-        let mut k = 0;
-        while k + 4 <= n {
-            for m in 0..4 {
-                let read0 = (v[m] as i32 as u32) & mask;
-                let read1 = (read0 + 1) & mask;
-                let factor = v[m] - read0 as i32 as f32;
-                let sample_higher = higher[read0 as usize] + factor * (higher[read1 as usize] - higher[read0 as usize]);
-                let sample_lower = lower[read0 as usize] + factor * (lower[read1 as usize] - lower[read0 as usize]);
-                out[k + m] = sample_higher + table_factor * (sample_lower - sample_higher);
-                v[m] = wrap_ps(v[m] + v_incr, size_f, inv_size_f);
-            }
-            k += 4;
-        }
-        let mut index = wrap(virtual_read_index + (k as f32 * incr) as f64, size, inv_size);
-        // ProcessKRateScalar.
-        for o in out[k..].iter_mut() {
-            let read0 = (index as u32) & mask;
-            let read1 = (read0 + 1) & mask;
-            let factor = index as f32 - read0 as f32;
-            let sample_higher = higher[read0 as usize] + factor * (higher[read1 as usize] - higher[read0 as usize]);
-            let sample_lower = lower[read0 as usize] + factor * (lower[read1 as usize] - lower[read0 as usize]);
-            *o = sample_higher + table_factor * (sample_lower - sample_higher);
-            index = wrap(index + incr as f64, size, inv_size);
-        }
-        wrap(virtual_read_index + (n as f32 * incr) as f64, size, inv_size)
-    } else {
-        let mut index = virtual_read_index;
-        for o in out.iter_mut() {
-            *o = do_interpolation(index, incr.abs(), mask, table_factor, lower, higher);
-            index = wrap(index + incr as f64, size, inv_size);
-        }
-        index
-    }
-}
-
 // ── Tone's layer ────────────────────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -771,27 +667,18 @@ struct OneShotOscillator {
 
 impl OneShotOscillator {
     fn new(wave: Arc<PeriodicWave>, sample_rate: f32, frame: u64) -> Self {
-        let mut node = OneShotOscillator {
-            osc: Oscillator::new(wave, sample_rate),
+        OneShotOscillator {
+            osc: Oscillator::new(wave, sample_rate, frame),
             gain: GainNode::new(sample_rate as f64, 0.0, Units::Gain, frame),
             start_time: -1.0,
             out: [[0.0; Q]],
-        };
-        node.connect_signals(frame);
-        node
+        }
     }
 
     fn reset(&mut self, wave: Arc<PeriodicWave>, frame: u64) {
-        self.osc.reset(wave);
+        self.osc.reset(wave, frame);
         self.gain.reset(0.0, frame);
         self.start_time = -1.0;
-        self.connect_signals(frame);
-    }
-
-    /// The owner's frequency and detune signals connect in.
-    fn connect_signals(&mut self, frame: u64) {
-        connect_signal(&mut self.osc.frequency, frame);
-        connect_signal(&mut self.osc.detune, frame);
     }
 
     fn free(&self) -> bool {
@@ -830,7 +717,7 @@ impl OneShotOscillator {
         if self.free() {
             return None;
         }
-        self.osc.process(q, Some(frequency), Some(detune));
+        self.osc.process(q, frequency, detune);
         if self.osc.silent() {
             return None;
         }
@@ -985,7 +872,7 @@ mod tests {
         let d = [0.0f32; Q];
         let mut out = Vec::new();
         for q in 0..quanta {
-            osc.process(q * Q as u64, Some(&f), Some(&d));
+            osc.process(q * Q as u64, &f, &d);
             out.extend_from_slice(osc.output());
         }
         out
@@ -995,10 +882,7 @@ mod tests {
     fn a_basic_sine_is_a_sine() {
         let rate = 48000.0f32;
         let wave = Arc::new(PeriodicWave::basic(OscillatorType::Sine, rate));
-        let mut osc = Oscillator::new(wave, rate);
-        osc.frequency.set_connected(true);
-        osc.detune.set_connected(true);
-        osc.frequency.set_value_at_time(0.0, 0.0, 0);
+        let mut osc = Oscillator::new(wave, rate, 0);
         osc.start(0.0, 0);
         let v = render(&mut osc, 440.0, 8);
         for (n, &x) in v.iter().enumerate() {
@@ -1023,7 +907,7 @@ mod tests {
     fn a_stop_lands_on_its_frame_and_finishes() {
         let rate = 48000.0f32;
         let wave = Arc::new(PeriodicWave::basic(OscillatorType::Square, rate));
-        let mut osc = Oscillator::new(wave, rate);
+        let mut osc = Oscillator::new(wave, rate, 0);
         osc.start(10.0 / rate as f64, 0);
         osc.stop(200.0 / rate as f64);
         let v = render(&mut osc, 1000.0, 3);
