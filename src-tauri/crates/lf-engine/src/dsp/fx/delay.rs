@@ -70,21 +70,9 @@ impl DelayFx {
         }
     }
 
-    pub fn is_bypassed(&self) -> bool {
-        self.bypassed
-    }
-
     pub fn set_bypass(&mut self, bypassed: bool, ctl: Ctl) {
         self.bypassed = bypassed;
         self.dry_wet.fade.ramp_to(if bypassed { 0.0 } else { self.mix }, RAMP, ctl.now, ctl.frame);
-    }
-
-    pub fn get_param(&self, param: FxParam) -> f64 {
-        match param {
-            FxParam::Time => self.time as f64,
-            FxParam::Feedback => self.feedback,
-            _ => self.mix,
-        }
     }
 
     pub fn set_param(&mut self, param: FxParam, value: f64, ctl: Ctl) {

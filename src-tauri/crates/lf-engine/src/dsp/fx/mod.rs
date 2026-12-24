@@ -302,16 +302,6 @@ impl FxChain {
         }
     }
 
-    pub fn param(&self, param: FxParam) -> f64 {
-        match param.kind() {
-            FxKind::Filter => self.filter.get_param(param),
-            FxKind::Pitch => self.pitch.get_param(),
-            FxKind::Stutter => self.stutter.get_param(),
-            FxKind::Delay => self.delay.get_param(param),
-            FxKind::Reverb => self.reverb.get_param(),
-        }
-    }
-
     pub fn set_bypass(&mut self, kind: FxKind, bypassed: bool, ctl: Ctl) {
         match kind {
             FxKind::Filter => self.filter.set_bypass(bypassed, ctl),
@@ -319,16 +309,6 @@ impl FxChain {
             FxKind::Stutter => self.stutter.set_bypass(bypassed, ctl),
             FxKind::Delay => self.delay.set_bypass(bypassed, ctl),
             FxKind::Reverb => self.reverb.set_bypass(bypassed, ctl),
-        }
-    }
-
-    pub fn is_bypassed(&self, kind: FxKind) -> bool {
-        match kind {
-            FxKind::Filter => self.filter.is_bypassed(),
-            FxKind::Pitch => self.pitch.is_bypassed(),
-            FxKind::Stutter => self.stutter.is_bypassed(),
-            FxKind::Delay => self.delay.is_bypassed(),
-            FxKind::Reverb => self.reverb.is_bypassed(),
         }
     }
 

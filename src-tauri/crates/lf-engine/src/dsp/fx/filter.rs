@@ -28,21 +28,9 @@ impl FilterFx {
         }
     }
 
-    pub fn is_bypassed(&self) -> bool {
-        self.bypassed
-    }
-
     pub fn set_bypass(&mut self, bypassed: bool, ctl: Ctl) {
         self.bypassed = bypassed;
         self.xfade.fade.ramp_to(if bypassed { 0.0 } else { 1.0 }, RAMP, ctl.now, ctl.frame);
-    }
-
-    pub fn get_param(&self, param: FxParam) -> f64 {
-        if param == FxParam::Cutoff {
-            self.cutoff
-        } else {
-            self.q
-        }
     }
 
     /// Unclamped, as fx.ts sets them: the UI and session import keep them in range.

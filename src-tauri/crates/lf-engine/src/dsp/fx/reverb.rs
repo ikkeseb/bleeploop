@@ -48,17 +48,9 @@ impl ReverbSendFx {
         }
     }
 
-    pub fn is_bypassed(&self) -> bool {
-        self.bypassed
-    }
-
     pub fn set_bypass(&mut self, bypassed: bool, ctl: Ctl) {
         self.bypassed = bypassed;
         self.send.ramp_to(if bypassed { 0.0 } else { self.amount }, RAMP, ctl.now, ctl.frame);
-    }
-
-    pub fn get_param(&self) -> f64 {
-        self.amount
     }
 
     pub fn set_param(&mut self, value: f64, ctl: Ctl) {

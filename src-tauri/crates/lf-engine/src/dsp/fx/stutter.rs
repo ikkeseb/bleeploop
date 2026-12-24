@@ -64,17 +64,9 @@ impl StutterFx {
         }
     }
 
-    pub fn is_bypassed(&self) -> bool {
-        self.bypassed
-    }
-
     pub fn set_bypass(&mut self, bypassed: bool, ctl: Ctl) {
         self.bypassed = bypassed;
         self.xfade.fade.ramp_to(if bypassed { 0.0 } else { 1.0 }, RAMP, ctl.now, ctl.frame);
-    }
-
-    pub fn get_param(&self) -> f64 {
-        self.rate as f64
     }
 
     pub fn set_param(&mut self, value: f64, ctl: Ctl) {

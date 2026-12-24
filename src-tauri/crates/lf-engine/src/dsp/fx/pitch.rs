@@ -155,10 +155,6 @@ impl PitchFx {
         }
     }
 
-    pub fn is_bypassed(&self) -> bool {
-        self.bypassed
-    }
-
     /// The first enable builds the PitchShift (here: starts it); every call ramps the fade.
     pub fn set_bypass(&mut self, bypassed: bool, ctl: Ctl) {
         if !bypassed && self.connected_at.is_none() {
@@ -167,10 +163,6 @@ impl PitchFx {
         }
         self.bypassed = bypassed;
         self.xfade.fade.ramp_to(if bypassed { 0.0 } else { 1.0 }, RAMP, ctl.now, ctl.frame);
-    }
-
-    pub fn get_param(&self) -> f64 {
-        self.semitones
     }
 
     /// Stored always; it reaches the PitchShift once that is built.
