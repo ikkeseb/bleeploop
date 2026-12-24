@@ -1,19 +1,10 @@
-import { createDrawLoop, fillOutSlices, prepCanvas, rgba } from './unit-draw';
-import { OUT_HISTORY, unitMeters, type UnitMeterView } from './unit-meters';
+import { createGlassLoop, fillOutSlices, rgba } from './unit-draw';
+import { OUT_HISTORY } from './unit-meters';
 
 /**
  * The REVERB pedal's live OLED draw loop: stereo hall tail in the pedal's luminous slate-teal palette.
  * Invariant 6: reads no Solid signal and writes none (`verify/guards/stage-draw.mjs` walks it).
  */
-
-interface Glass {
-  canvas: HTMLCanvasElement;
-  unit: number;
-  drawn: number;
-  src: UnitMeterView | undefined;
-  laid: string;
-  lit: boolean;
-}
 
 const LAG = 0.034;
 const MAX_COVER = 0.05;
@@ -44,30 +35,6 @@ export function reverbGeometry(W: number, H: number) {
 export const DB_LINES: readonly number[] = [0, -20, -40];
 export const levelShare = (db: number): number => Math.max(0, Math.min(1, (db - FLOOR) / -FLOOR));
 
-const loop = createDrawLoop<Glass>('unit-draw:reverb', (glasses) => {
-  const now = performance.now() / 1000;
-  for (const g of glasses) {
-    const v = unitMeters.get(g.unit);
-    const version = v ? v.version : 0;
-    const shown = Math.round(g.canvas.getBoundingClientRect().width);
-    const laid = `${g.canvas.clientWidth}x${g.canvas.clientHeight}@${shown}x${window.devicePixelRatio || 1}`;
-    const fresh = v !== g.src || (v !== undefined && v.loud > g.drawn);
-    if (!g.lit && laid === g.laid && !fresh) continue;
-    const lit = drawRoom(g, v, now - LAG);
-    if (lit === null) continue;
-    g.lit = lit;
-    g.drawn = version;
-    g.src = v;
-    g.laid = laid;
-  }
-});
-
-export function registerReverbGlass(canvas: HTMLCanvasElement, unit: number): () => void {
-  return loop.add({ canvas, unit, drawn: -1, src: undefined, laid: '', lit: false });
-}
-
-export const suspendReverbDraw = (on: boolean): void => loop.suspend(on);
-
 const height = (a: number, half: number): number => levelShare(20 * Math.log10(Math.max(1e-6, a))) * half;
 
 let sliceL = new Float32Array(0);
@@ -76,12 +43,9 @@ let hL = new Float32Array(0);
 let hR = new Float32Array(0);
 let xs = new Float32Array(0);
 
-function drawRoom(gl: Glass, v: UnitMeterView | undefined, t: number): boolean | null {
-  const ctx = prepCanvas(gl.canvas);
-  if (!ctx) return null;
-  const { g, W, H } = ctx;
-  const G = reverbGeometry(W, H);
-  const { X0, X1, YC, HALF } = G;
+export const reverbGlass = createGlassLoop<undefined>('unit-draw:reverb', (g, { W, H }, v, now) => {
+  const t = now / 1000 - LAG;
+  const { X0, X1, YC, HALF, rule } = reverbGeometry(W, H);
   const pxs = (X1 - X0) / SPAN;
   const sliceS = SLICE_PX / pxs;
 
@@ -170,10 +134,10 @@ function drawRoom(gl: Glass, v: UnitMeterView | undefined, t: number): boolean |
   g.fillRect(X1, YC - HALF - 4, 1, 2 * HALF + 8);
   for (let s = 0; s <= SPAN; s++) {
     g.fillStyle = s % 2 === 0 ? 'rgba(255,255,255,.24)' : 'rgba(255,255,255,.12)';
-    g.fillRect(Math.round(X1 - s * pxs), G.rule, 1, s % 2 === 0 ? 6 : 3);
+    g.fillRect(Math.round(X1 - s * pxs), rule, 1, s % 2 === 0 ? 6 : 3);
   }
   g.fillStyle = 'rgba(255,255,255,.09)';
-  g.fillRect(X0, G.rule, X1 - X0, 1);
+  g.fillRect(X0, rule, X1 - X0, 1);
   g.globalCompositeOperation = 'source-over';
   return lit || ahead;
-}
+});

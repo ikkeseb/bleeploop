@@ -1,6 +1,6 @@
 import { barSeconds, beatSeconds, repeatGain, stepSeconds, type EchoTempo } from './echo-time';
-import { createDrawLoop, drawOutLadder, fillOutSlices, prepCanvas, rgba } from './unit-draw';
-import { OUT_HISTORY, unitMeters, type UnitMeterView } from './unit-meters';
+import { createGlassLoop, drawOutLadder, fillGlow, fillOutSlices, rgba, type Glow } from './unit-draw';
+import { OUT_HISTORY } from './unit-meters';
 
 /**
  * The ECHO pedal's live OLED draw loop: stereo tape delay in the pedal's cool ice-blue palette.
@@ -14,16 +14,6 @@ export interface EchoView {
   tempo: EchoTempo;
 }
 
-interface Glass {
-  canvas: HTMLCanvasElement;
-  unit: number;
-  view: EchoView;
-  drawn: number;
-  src: UnitMeterView | undefined;
-  laid: string;
-  lit: boolean;
-}
-
 const LAG = 0.034;
 const MAX_COVER = 0.05;
 const FLOOR = -54;
@@ -31,6 +21,7 @@ const BARS = 2;
 
 const ICE_HI: readonly number[] = [226, 244, 255];
 const ICE: readonly number[] = [125, 211, 252];
+const GLOW: Glow = [[ICE, 0.1], [ICE, 0.54], [ICE_HI, 0.94]];
 
 /** Glass geometry in CSS pixels, full (398x168) or narrow (398x112). */
 export function echoGeometry(W: number, H: number) {
@@ -56,31 +47,6 @@ export function echoGeometry(W: number, H: number) {
   };
 }
 
-const loop = createDrawLoop<Glass>('unit-draw:echo', (glasses) => {
-  const now = performance.now() / 1000;
-  for (const g of glasses) {
-    const v = unitMeters.get(g.unit);
-    const version = v ? v.version : 0;
-    const w = g.view;
-    const shown = Math.round(g.canvas.getBoundingClientRect().width);
-    const laid = `${g.canvas.clientWidth}x${g.canvas.clientHeight}@${shown}:${w.step}:${w.feedback}:${w.level}:${w.tempo.bpm}:${w.tempo.beats}:${w.tempo.num}/${w.tempo.den}`;
-    const fresh = v !== g.src || (v !== undefined && v.loud > g.drawn);
-    if (!g.lit && laid === g.laid && !fresh) continue;
-    const lit = drawGlass(g, v, now - LAG);
-    if (lit === null) continue;
-    g.lit = lit;
-    g.drawn = version;
-    g.src = v;
-    g.laid = laid;
-  }
-});
-
-export function registerEchoGlass(canvas: HTMLCanvasElement, unit: number, view: EchoView): () => void {
-  return loop.add({ canvas, unit, view, drawn: -1, src: undefined, laid: '', lit: false });
-}
-
-export const suspendEchoDraw = (on: boolean): void => loop.suspend(on);
-
 const height = (a: number, half: number): number => {
   const db = 20 * Math.log10(Math.max(1e-6, a));
   return Math.max(0, Math.min(1, (db - FLOOR) / -FLOOR)) * half;
@@ -89,13 +55,9 @@ const height = (a: number, half: number): number => {
 let sliceL = new Float32Array(0);
 let sliceR = new Float32Array(0);
 
-function drawGlass(gl: Glass, v: UnitMeterView | undefined, t: number): boolean | null {
-  const ctx = prepCanvas(gl.canvas);
-  if (!ctx) return null;
-  const { g, W, H } = ctx;
-  const G = echoGeometry(W, H);
-  const { X0, X1, MX, YC, HALF } = G;
-  const view = gl.view;
+export const echoGlass = createGlassLoop<EchoView>('unit-draw:echo', (g, { W, H, view }, v, now) => {
+  const t = now / 1000 - LAG;
+  const { X0, X1, MX, YC, HALF, ...G } = echoGeometry(W, H);
   const beat = beatSeconds(view.tempo);
   const span = BARS * barSeconds(view.tempo);
   const T = stepSeconds(view.tempo, view.step);
@@ -179,11 +141,7 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined, t: number): boolean 
       if (h < 1.5) continue;
       lit = true;
       const ye = YC + dir * h;
-      const gr = g.createLinearGradient(0, YC, 0, ye);
-      gr.addColorStop(0, rgba(ICE, 0.1 * f));
-      gr.addColorStop(0.55, rgba(ICE, 0.54 * f));
-      gr.addColorStop(1, rgba(ICE_HI, 0.94 * f));
-      g.fillStyle = gr;
+      fillGlow(g, YC, ye, GLOW, f);
       if (dir < 0) g.fillRect(x, ye, 2, h);
       else g.fillRect(x, YC + 1, 2, h);
     }
@@ -211,4 +169,4 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined, t: number): boolean 
     if (drawOutLadder(g, MX + 2 + ch * 12, top, bot, FLOOR, now, pk)) lit = true;
   }
   return lit;
-}
+});

@@ -7,46 +7,11 @@
   top: 344px;
 }
 
-.echo__tempo {
-  font: 600 12px / 1 var(--font-legend);
-  letter-spacing: 0.1em;
-  color: #96a4b5;
-}
-.echo__span {
-  transform: translateX(-100%);
-  text-align: right;
-  font: 500 13px / 1 var(--font-num);
-  font-variant-numeric: tabular-nums;
+.echo .uface__read {
   color: #8ad6fb;
 }
-.echo__span .uface__u {
-  color: #748496;
-}
-.echo__ago {
-  transform: translateX(-50%);
-  font: 500 12px / 1 var(--font-num);
-  font-variant-numeric: tabular-nums;
-  color: var(--faint);
-}
-.echo__ago--left {
-  transform: none;
-}
-.echo__now {
+.echo .uface__now {
   transform: translateX(-100%);
-  font: 600 12px / 1 var(--font-legend);
-  letter-spacing: 0.08em;
-  color: #aeb5be;
-}
-.echo__ch {
-  transform: translateX(-50%);
-  font: 600 12px / 1 var(--font-legend);
-  letter-spacing: 0.06em;
-  color: var(--faint);
-}
-.echo__out {
-  font: 600 12px / 1 var(--font-legend);
-  letter-spacing: 0.08em;
-  color: var(--legend);
 }
 
 /* ---- Milled 4-key hardware division bank ---- */

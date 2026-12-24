@@ -1,16 +1,13 @@
-import { For, Match, Switch, createEffect, onCleanup } from 'solid-js';
-import { Portal } from 'solid-js/web';
+import { For, Show, createEffect, onCleanup } from 'solid-js';
+import { Dynamic, Portal } from 'solid-js/web';
 import type { UnitState } from '../../platform';
 import { slotChain } from '../state/chain';
 import { stageOpen } from '../stage/stage-store';
 import { EchoFace } from './EchoFace';
-import { suspendEchoDraw } from './echo-loop';
 import { OttFace } from './OttFace';
-import { suspendOttDraw } from './ott-loop';
 import { RingFace } from './RingFace';
-import { suspendRingDraw } from './ring-loop';
 import { ReverbFace } from './ReverbFace';
-import { suspendReverbDraw } from './reverb-loop';
+import { suspendUnitDraw } from './unit-draw';
 import { closeFace, openFaces, plateOf, type OpenFace } from './face-store';
 
 /**
@@ -73,16 +70,10 @@ export function FaceHost(props: { inert?: boolean; returnFocus?: (el: HTMLElemen
   createEffect(() => {
     // covered by the stage view, or inert under the tuner that covers it
     const hidden = stageOpen() || !!props.inert;
-    suspendEchoDraw(hidden);
-    suspendOttDraw(hidden);
-    suspendRingDraw(hidden);
-    suspendReverbDraw(hidden);
+    suspendUnitDraw(hidden);
   });
   onCleanup(() => {
-    suspendEchoDraw(false);
-    suspendOttDraw(false);
-    suspendRingDraw(false);
-    suspendReverbDraw(false);
+    suspendUnitDraw(false);
     slots.clear();
   });
   return (
@@ -93,6 +84,8 @@ export function FaceHost(props: { inert?: boolean; returnFocus?: (el: HTMLElemen
     </Portal>
   );
 }
+
+const FACES = { ott: OttFace, echo: EchoFace, reverb: ReverbFace, ring: RingFace };
 
 function Face(props: {
   face: OpenFace;
@@ -111,19 +104,8 @@ function Face(props: {
     if (keyboard) props.handFocus(f.unit, slot, 'name');
   };
   return (
-    <Switch>
-      <Match when={!!at() && f.kind === 'ott'}>
-        <OttFace unit={unit} slotLetter={slotLetter} close={close} />
-      </Match>
-      <Match when={!!at() && f.kind === 'echo'}>
-        <EchoFace unit={unit} slotLetter={slotLetter} close={close} />
-      </Match>
-      <Match when={!!at() && f.kind === 'ring'}>
-        <RingFace unit={unit} slotLetter={slotLetter} close={close} />
-      </Match>
-      <Match when={!!at() && f.kind === 'reverb'}>
-        <ReverbFace unit={unit} slotLetter={slotLetter} close={close} />
-      </Match>
-    </Switch>
+    <Show when={!!at()}>
+      <Dynamic component={FACES[f.kind]} unit={unit} slotLetter={slotLetter} close={close} />
+    </Show>
   );
 }

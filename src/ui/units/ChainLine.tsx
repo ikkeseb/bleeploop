@@ -20,22 +20,20 @@ import {
   unitSeated,
   unitStatus,
 } from '../state/chain';
-import { engineInputSends } from '../state/engine-store';
 import { SYNTHS } from '../state/instruments';
 import { availablePlugins } from '../state/instrument';
 import { pluginDescriptorKey, samePluginDescriptor } from '../state/plugin-descriptor';
 import { markUnitEdited, soundLabel } from '../state/sounds';
 import { SoundLibrary } from '../instrument/SoundLibrary';
 import { slotLetter } from '../state/slot-tones';
-import { formatVal } from '../looper/FxPanel';
-import type { FxParamDef } from '../state/fx-metadata';
 import { Icon } from '../instrument/icons';
 import { PlateMenu, type PlateMenuItem } from '../instrument/PlateMenu';
 import { RowPopoverPanel, createRowPopover } from '../instrument/RowPopover';
 import { chainCompact, chainScroll } from '../instrument/row-fit';
 import { revealKeyboardForSynth } from '../layout/layout-store';
 import { faceOpen, registerPlate, toggleFace, type FaceKind } from './face-store';
-import { registerOttMini } from './ott-loop';
+import { addOttMini } from './ott-loop';
+import { paramOf } from './UnitFace';
 import '../looper/fxpanel.css';
 import '../transport/input-fx.css';
 import './units.css';
@@ -462,7 +460,7 @@ function UnitPlate(props: {
     );
   });
   const pluginEditor = () => u().kind === 'plugin' && platform.chain.caps.editor;
-  const params = () => (u().kind === 'plugin' && platform.chain.caps.params) || u().kind === 'synth' || face() !== null || u().kind in KIND_SENDS;
+  const params = () => (u().kind === 'plugin' && platform.chain.caps.params) || u().kind === 'synth' || face() !== null;
   const items = (): PlateMenuItem[][] => {
     const i = props.index();
     const gone = u().state === 'leaving';
@@ -618,7 +616,7 @@ function UnitMark(props: { unit: UnitState; seated: boolean; compact: boolean })
         <span
           class="unit-mini unit-mini--ott"
           aria-hidden="true"
-          ref={(el) => onMount(() => onCleanup(registerOttMini(el, u().id)))}
+          ref={(el) => onMount(() => onCleanup(addOttMini({ el, unit: u().id, drawn: -1 })))}
         >
           <i style={{ '--b': 0 }} />
           <i style={{ '--b': 1 }} />
@@ -648,82 +646,43 @@ const GLYPHS = {
   ring: 'M3 8c2.5-6 5-6 7.5 0s5 6 7.5 0 5-6 7.5 0',
 } as const;
 
-/** ECHO, REVERB and RING MOD take today's settings (the old sends' defs); REVERB and RING MOD show them in
- * the row's popover, ECHO on its own face. */
-const KIND_SENDS: Record<string, 'echo' | 'reverb' | 'ring'> = { echo: 'echo', reverb: 'reverb', ring: 'ring' };
-const BLURBS: Record<string, string> = {
-  echo: 'Repeats in time with the tempo',
-  reverb: 'A room around the note',
-  ring: 'Metallic, bell-like overtones',
-  synth: 'Each instrument’s level',
-  plugin: 'The plugin’s first parameters',
-};
-
-interface ParamRow {
-  key: UnitParamId;
-  def: FxParamDef;
-}
-const synthRows = (): ParamRow[] =>
-  SYNTHS.map((s) => ({
-    key: `gain${s.name}` as UnitParamId,
-    def: { label: s.name, min: 0, max: 1.5, step: 0.01, default: 1 } as FxParamDef,
-  }));
-
-/** A unit's parameters in the row's settings popover: a built-in's from the feed (`SetUnitParam`), a
- * plugin's through its host (`listParams`, `setParameter`). */
+/** A SYNTH unit's or a plugin's parameters in the row's settings popover (a built-in effect has its face): the
+ * synth's levels from the feed (`SetUnitParam`), a plugin's through its host (`listParams`, `setParameter`). */
 function UnitParams(props: { unit: () => UnitState }) {
   const u = props.unit;
-  const kind = u().kind;
-  const rows = (): ParamRow[] =>
-    kind === 'synth'
-      ? synthRows()
-      : engineInputSends.params.filter((d) => d.send === KIND_SENDS[kind]).map((d) => ({ key: d.key as UnitParamId, def: d }));
-  const value = (r: ParamRow): number => ('params' in u() ? (u() as { params?: Partial<Record<UnitParamId, number>> }).params?.[r.key] : undefined) ?? r.def.default;
-  const show = (r: ParamRow, v: number): string => (kind === 'synth' ? `${Math.round(v * 100)} %` : formatVal(v, r.def));
+  const synth = u().kind === 'synth';
   return (
     <div class="fxp infx infx--one">
       <p class="infx__head">
         <span class="infx__name">{plateName(u())}</span>
-        <span class="infx__blurb">{BLURBS[kind] ?? ''}</span>
+        <span class="infx__blurb">{synth ? 'Each instrument’s level' : 'The plugin’s first parameters'}</span>
       </p>
-      <Show when={kind !== 'plugin'} fallback={<PluginParamRows unit={u().id} />}>
+      <Show when={synth} fallback={<PluginParamRows unit={u().id} />}>
         <div class="fxp-mod__params">
-          <For each={rows()}>
-            {(r) => (
-              <label class="fxp-param">
-                <span class="fxp-param__label">{r.def.label}</span>
-                <Show
-                  when={r.def.choices}
-                  fallback={
-                    <input
-                      type="range"
-                      class="lf-range fxp-param__range"
-                      min={r.def.min}
-                      max={r.def.max}
-                      step={r.def.step}
-                      value={value(r)}
-                      aria-label={`${plateName(u())} ${r.def.label.toLowerCase()}`}
-                      aria-valuetext={show(r, value(r))}
-                      data-param={r.key}
-                      onInput={(e) => setUnitParam(u().id, r.key, Number(e.currentTarget.value))}
-                    />
-                  }
-                >
-                  <select
-                    class="fxp-param__select"
-                    value={value(r)}
-                    aria-label={`${plateName(u())} ${r.def.label.toLowerCase()}`}
-                    data-param={r.key}
-                    onChange={(e) => setUnitParam(u().id, r.key, Number(e.currentTarget.value))}
-                  >
-                    <For each={r.def.choices}>{(c, i) => <option value={i()}>{c}</option>}</For>
-                  </select>
-                </Show>
-                <Show when={!r.def.choices}>
-                  <span class="fxp-param__val">{show(r, value(r))}</span>
-                </Show>
-              </label>
-            )}
+          <For each={SYNTHS}>
+            {(s) => {
+              const key = `gain${s.name}` as UnitParamId;
+              const value = () => paramOf(u(), key, 1);
+              const shown = () => `${Math.round(value() * 100)} %`;
+              return (
+                <label class="fxp-param">
+                  <span class="fxp-param__label">{s.name}</span>
+                  <input
+                    type="range"
+                    class="lf-range fxp-param__range"
+                    min={0}
+                    max={1.5}
+                    step={0.01}
+                    value={value()}
+                    aria-label={`${plateName(u())} ${s.name.toLowerCase()}`}
+                    aria-valuetext={shown()}
+                    data-param={key}
+                    onInput={(e) => setUnitParam(u().id, key, Number(e.currentTarget.value))}
+                  />
+                  <span class="fxp-param__val">{shown()}</span>
+                </label>
+              );
+            }}
           </For>
         </div>
       </Show>
