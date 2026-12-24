@@ -20,8 +20,7 @@
 //!
 //! `DeviceRequest`, `DeviceStatus`, `DeviceEvent`, `OpenError` and `AudioBackend` derive serde where they
 //! are defined (camelCase fields, backends as `"Asio"` / `"Wasapi"`; a request's `inputChannels` is one
-//! pick per slot, and one `inputChannel` instead sets both; a request without `sampleRate` asks for the
-//! device's own rate; an `OpenError` is its text, or
+//! pick per slot; a request without `sampleRate` asks for the device's own rate; an `OpenError` is its text, or
 //! `{"RateChange":{…}}` for a refusal).
 //!
 //! The commands that carry it are `mode.rs`'s `engine_*` and `midi_mode.rs`'s `input_send`, the UI's one
@@ -1049,8 +1048,6 @@ mod tests {
         assert!(requests.iter().any(|r| r.input_channels[0] != r.input_channels[1]), "each slot its own");
         assert!(requests.iter().any(|r| r.buffer.is_some()), "null and set fields");
         assert!(requests.iter().any(|r| r.sample_rate.is_some()) && requests.iter().any(|r| r.sample_rate.is_none()), "a rate pick and none");
-        let one: DeviceRequest = serde_json::from_str(r#"{"backend":"Asio","input":null,"output":null,"inputChannel":3,"buffer":null}"#).unwrap();
-        assert_eq!(one.input_channels, [Some(InputPick::Mono(3)); SLOT_COUNT], "one inputChannel sets both slots");
         assert!(picks.clone().any(|c| matches!(c, Some(InputPick::Pair(_)))) && picks.clone().any(|c| matches!(c, Some(InputPick::Mono(_)))), "a pair and a mono pick");
         let pair: DeviceRequest = serde_json::from_str(r#"{"backend":"Asio","input":null,"output":null,"inputChannels":[[0,1],2],"buffer":null}"#).unwrap();
         assert_eq!(pair.input_channels, [Some(InputPick::Pair([0, 1])), Some(InputPick::Mono(2))], "a pair is [left, right], a channel a number");
@@ -1058,7 +1055,7 @@ mod tests {
             let json = format!(r#"{{"backend":"Asio","input":null,"output":null,"inputChannels":{bad},"buffer":null}}"#);
             assert!(serde_json::from_str::<DeviceRequest>(&json).is_err(), "{bad} is no pick");
         }
-        let auto: DeviceRequest = serde_json::from_str(r#"{"backend":"Wasapi","input":null,"output":null,"inputChannel":null,"buffer":null}"#).unwrap();
+        let auto: DeviceRequest = serde_json::from_str(r#"{"backend":"Wasapi","input":null,"output":null,"inputChannels":[null,null],"buffer":null}"#).unwrap();
         assert_eq!(auto.input_channels, [None, None]);
         assert_eq!(auto.sample_rate, None, "a request from before the rate pick asks for the device's own");
         let frames: Vec<FeedFrame> = round_trip("feed");

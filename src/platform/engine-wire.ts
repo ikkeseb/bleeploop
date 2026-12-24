@@ -384,20 +384,20 @@ export function isUnitCommand(c: EngineCommand): boolean {
 }
 
 /** Rust `engine_io::DeviceRequest`: what `engine_open` opens (or switches to). The input picks are each
- * plugin slot's (`inputChannels`, `InputPick`s), or one channel for both (`inputChannel`, from before the
- * per-slot pick); 0-based, null = auto (input 2 on a device with two or more). */
+ * plugin slot's; 0-based, null = auto (input 2 on a device with two or more). */
 export type DeviceRequest = {
   backend: AudioBackend;
   /** WASAPI capture / render endpoint id; null = the default. ASIO ignores both (the cached driver). */
   input: string | null;
   output: string | null;
+  inputChannels: [InputPick, InputPick];
   /** Frames per device callback; null = the driver's default. */
   buffer: number | null;
   /** The engine's rate, 44100 or 48000; null = the device's own. ASIO runs it when the driver can, else
    * its own; WASAPI runs the endpoint's own (`DeviceStatus.sampleRate` says what runs). A request
    * without it asks for the device's own. */
   sampleRate: number | null;
-} & ({ inputChannels: [InputPick, InputPick] } | { inputChannel: number | null });
+};
 
 /** Rust `engine_io::DeviceStatus`: the device that runs. */
 export interface DeviceStatus {
@@ -1154,7 +1154,6 @@ export function decodeDeviceRequest(raw: unknown): DeviceRequest {
     // Absent (a request from before the pick): the device's own rate, as the Rust side reads it.
     sampleRate: o.sampleRate === undefined ? null : nullable(o.sampleRate, (v) => int(v, 'DeviceRequest.sampleRate', 1)),
   };
-  if (o.inputChannels === undefined) return { ...base, inputChannel: nullable(o.inputChannel, (c) => int(c, 'DeviceRequest.inputChannel', 0, 0xffff_ffff)) };
   const [a, b] = array(o.inputChannels, 'DeviceRequest.inputChannels', ENGINE_SLOTS);
   const pick = (v: unknown, what: string): InputPick => nullable(v, (p) => readPick(p, what));
   return { ...base, inputChannels: [pick(a, 'DeviceRequest.inputChannels[0]'), pick(b, 'DeviceRequest.inputChannels[1]')] };
