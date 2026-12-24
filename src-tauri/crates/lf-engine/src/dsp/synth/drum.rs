@@ -43,7 +43,7 @@ use crate::dsp::biquad::FilterType;
 use crate::dsp::buffer_source::{AudioBuffer, Noise, MAX_CHANNELS};
 use crate::dsp::envelope::{Adsr, AmplitudeEnvelope, Curve, Envelope};
 use crate::dsp::fdlibm;
-use crate::dsp::filter::{Filter, Rolloff};
+use crate::dsp::filter::Filter;
 use crate::dsp::gain::{GainNode, ParamGain};
 use crate::dsp::oscillator::{OscillatorType, PeriodicWave, ToneOscillator};
 use crate::dsp::param::{self, Units, QUANTUM};
@@ -251,7 +251,7 @@ impl MetalSynth {
     /// `new MetalSynth({ volume, ...options })` then `frequency.value = frequency`, at Tone time `now`.
     pub fn new(square: &Arc<PeriodicWave>, options: MetalOptions, frequency: f64, sample_rate: f32, now: f64, frame: u64) -> Self {
         let rate = sample_rate as f64;
-        let mut highpass = Filter::new(sample_rate, FilterType::Highpass, 350.0, 0.0, Rolloff::Db12, frame);
+        let mut highpass = Filter::new(sample_rate, FilterType::Highpass, 350.0, 0.0, 1, frame);
         // `envelope.chain(_filterFreqScaler, _highpass.frequency)`.
         highpass.frequency.param.connect_signal(true, frame);
         let resonance = 1.0 / (1.0 / options.resonance);

@@ -1066,7 +1066,6 @@ pub struct ToneParam {
     pub native: AudioParam,
     events: Timeline<ToneEvent>,
     units: Units,
-    convert: bool,
     min_value: Option<f64>,
     max_value: Option<f64>,
     /// A signal drives this param: Tone schedules only zeros on it.
@@ -1088,7 +1087,6 @@ impl ToneParam {
             native,
             events: Timeline::new(TONE_MEMORY, |e: &ToneEvent| e.time),
             units,
-            convert: true,
             min_value: None,
             max_value: None,
             overridden: false,
@@ -1119,12 +1117,6 @@ impl ToneParam {
     pub fn with_range(mut self, min: Option<f64>, max: Option<f64>) -> Self {
         self.min_value = min;
         self.max_value = max;
-        self
-    }
-
-    /// Tone's `convert: false`.
-    pub fn without_conversion(mut self) -> Self {
-        self.convert = false;
         self
     }
 
@@ -1167,14 +1159,10 @@ impl ToneParam {
 
     /// Tone's `_fromType`: a value in the param's units as the native param takes it.
     fn numeric(&self, value: f64) -> f64 {
-        if self.convert && !self.overridden {
-            if self.units == Units::Decibels {
-                db_to_gain(value)
-            } else {
-                value
-            }
-        } else if self.overridden {
+        if self.overridden {
             0.0
+        } else if self.units == Units::Decibels {
+            db_to_gain(value)
         } else {
             value
         }
@@ -1182,7 +1170,7 @@ impl ToneParam {
 
     /// Tone's `_toType`: a native value in the param's units.
     fn in_units(&self, value: f64) -> f64 {
-        if self.convert && self.units == Units::Decibels {
+        if self.units == Units::Decibels {
             gain_to_db(value)
         } else {
             value

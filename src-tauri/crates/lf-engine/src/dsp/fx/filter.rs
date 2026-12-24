@@ -3,7 +3,7 @@
 use super::{Ctl, FxParam, FxState, RAMP};
 use crate::dsp::biquad::FilterType;
 use crate::dsp::crossfade::CrossFade;
-use crate::dsp::filter::{Filter, Rolloff};
+use crate::dsp::filter::Filter;
 use crate::dsp::param::QUANTUM;
 
 pub struct FilterFx {
@@ -22,7 +22,7 @@ impl FilterFx {
             bypassed: true,
             cutoff,
             q,
-            filter: Filter::new(sample_rate, FilterType::Lowpass, cutoff, q, Rolloff::Db24, ctl.frame),
+            filter: Filter::new(sample_rate, FilterType::Lowpass, cutoff, q, 2, ctl.frame),
             xfade: CrossFade::new(sample_rate, 0.0, ctl.frame),
             wet: [0.0; QUANTUM],
         }

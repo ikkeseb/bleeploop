@@ -38,13 +38,6 @@ impl Signal {
         Signal { param: ToneParam::new(Self::offset(sample_rate), units, Some(value), frame), out: [0.0; Q] }
     }
 
-    /// `new Signal({ value, units, convert: false })`.
-    pub fn unconverted(sample_rate: f32, units: Units, value: f64, frame: u64) -> Self {
-        let mut param = ToneParam::new(Self::offset(sample_rate), units, None, frame).without_conversion();
-        param.reset(Some(value), frame);
-        Signal { param, out: [0.0; Q] }
-    }
-
     /// ConstantSourceNode.offset: a-rate, default 1, the whole float range.
     fn offset(sample_rate: f32) -> AudioParam {
         AudioParam::new(sample_rate as f64, 1.0, f32::MIN, f32::MAX, Rate::A)

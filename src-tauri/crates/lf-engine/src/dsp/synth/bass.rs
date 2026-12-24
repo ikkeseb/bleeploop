@@ -18,7 +18,7 @@
 use super::poly::{midi_to_freq, ModulationBus};
 use crate::dsp::biquad::FilterType;
 use crate::dsp::envelope::{Adsr, AmplitudeEnvelope, FrequencyEnvelope};
-use crate::dsp::filter::{Filter, Rolloff};
+use crate::dsp::filter::Filter;
 use crate::dsp::gain::GainNode;
 use crate::dsp::oscillator::{OscillatorType, PeriodicWave, ToneOscillator};
 use crate::dsp::param::{self, Units, QUANTUM};
@@ -63,7 +63,7 @@ impl MonoSynth {
     /// `new MonoSynth({...})` with `createBass`'s options (allocates the square wave's tables).
     pub fn bass(sample_rate: f32, frame: u64) -> Self {
         let wave = PeriodicWave::shared(OscillatorType::Square, sample_rate);
-        let mut filter = Filter::new(sample_rate, FilterType::Lowpass, FILTER_FREQUENCY, FILTER_Q, Rolloff::Db24, frame);
+        let mut filter = Filter::new(sample_rate, FilterType::Lowpass, FILTER_FREQUENCY, FILTER_Q, 2, frame);
         // `filterEnvelope.connect(filter.frequency)`.
         filter.frequency.param.connect_signal(true, frame);
         MonoSynth {
