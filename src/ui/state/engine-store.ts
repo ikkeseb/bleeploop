@@ -1025,7 +1025,6 @@ function applyFrameNow(f: FeedFrame): void {
     dropScope();
     dropUnitMeters();
     plain.resets++;
-    plain.engine = f.engine ?? 0;
     setFeedResets(plain.resets);
     plain.clearing.fill(false);
     plain.counting = false;
@@ -1065,6 +1064,8 @@ function applyFrameNow(f: FeedFrame): void {
   noteClear();
   // EngineFaulted carries no rate. It belongs to the departing engine, even on a new device.
   for (const d of f.device) applyDeviceEvent(d, beforeReset, taking);
+  // Last: a save this frame's events asked for stands ahead of what a fault just queued (`protectDepartedJam`).
+  if (f.reset) plain.engine = f.engine ?? 0;
   if (f.status) setEngineRate(f.status.sampleRate);
   // No meter: no device runs, so the input reads silent.
   plain.recordLevel = f.meter?.record ?? 0;

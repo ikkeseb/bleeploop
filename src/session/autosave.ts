@@ -273,8 +273,9 @@ async function forgetJam(): Promise<void> {
 }
 
 /** Persist the jam. `seen` was read before the snapshot is taken, so whatever changes from then on moves
- * `changes` past it, and the jam stays dirty. `engine`: the one the lanes showed as the save was queued. */
-async function persistCurrent(engine: number, seen = inspectJam()): Promise<void> {
+ * `changes` past it, and the jam stays dirty. `engine`: the one the lanes showed as the save was queued; the
+ * loops of another are not saved ('unheard'), and the jam stays dirty. */
+async function persistCurrent(engine: number, seen = inspectJam()): Promise<void | 'unheard'> {
   if (seen.changes === failedRestoreAt) return;
   // "Nothing committed" is decided BEFORE the grid is validated. A first take in flight has no loop and
   // the master grid is still 0 frames: the whole-bar check below would reject that as a save failure and
@@ -282,9 +283,9 @@ async function persistCurrent(engine: number, seen = inspectJam()): Promise<void
   if (!seen.committed) return forgetJam();
   const committed = await jam().exportSnapshot();
   if (committed.tracks.length === 0) return forgetJam();
-  // Another engine's loops, before the frame that tells of it: that frame moves `changes`, and queues what
-  // protects the saved jam (`loopsDropped`) ahead of the save it brings.
-  if (committed.engine !== engine) return;
+  // Another engine's loops, before the whole frame that tells of it: that frame queues what protects the saved
+  // jam (`loopsDropped`), and the next poll saves behind it.
+  if (committed.engine !== engine) return 'unheard';
   // The first save after a restore keeps the archive when the jam did not move, and only then.
   await saveSnapshot(committed, restoredUnchecked);
   restoredUnchecked = false;
@@ -559,7 +560,8 @@ function start(from: SessionSource): () => void {
         saving = true;
         const engine = from.engine();
         void serialized(() => persistCurrent(engine, current))
-          .then(() => {
+          .then((unheard) => {
+            if (unheard) return;
             saved = current.changes;
             urgent = false;
             retryDelay = 0;
@@ -673,7 +675,7 @@ async function flush(): Promise<void> {
   if (!started) return;
   await readyPromise;
   const engine = jam().engine();
-  await serialized(() => persistCurrent(engine));
+  await serialized(async () => void (await persistCurrent(engine)));
 }
 
 /**

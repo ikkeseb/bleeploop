@@ -616,7 +616,7 @@ const cases = {
   },
 
   async 'fault-unheard'({ browser, open }) {
-    for (const how of ['flush', 'quitSave']) {
+    for (const how of ['flush', 'quitSave', 'clearPress']) {
       const { page, context, consumeConsoleErrors } = await boot(browser, open);
       await emptyEngine(page, 48000);
       const original = await commitJam(page, 48000, 24);
@@ -624,14 +624,23 @@ const cases = {
       await holdPolls(page, true);
       // The engine faulted, a new one was built, and a take closed in it, all before its reset frame came.
       const next = await page.evaluate(() => window.__probe.jam(48000, 26, [0, 1], 1));
-      await page.evaluate((save) => window.__lf.autosave[save](), how);
+      if (how !== 'clearPress') await page.evaluate((save) => window.__lf.autosave[save](), how);
       const unheard = { latest: (await slot(page, 'latest'))?.stems, kept: (await slot(page, [48000, 1]))?.stems };
       console.log('before the fault is heard', how, unheard);
-      if (how === 'flush') {
-        await emit(page, { reset: true, engine: 1, status: fallback(48000), device: ['EngineFaulted'] });
+      if (how !== 'quitSave') {
+        // The frame that tells of it all; with `clearPress`, of a first CLEAR too, which saves at once.
         await emit(page, {
-          events: [{ Transport: { frame: 0, master: bar(48000), bpm: 120, locked: true } }, laneEvent(0, lane('Playing', bar(48000)))],
-          peaks: [wave(0, 26)],
+          reset: true,
+          engine: 1,
+          status: fallback(48000),
+          device: ['EngineFaulted'],
+          events: [
+            { Transport: { frame: 0, master: bar(48000), bpm: 120, locked: true } },
+            laneEvent(0, lane('Playing', bar(48000))),
+            laneEvent(1, lane('Stopped', bar(48000))),
+            ...(how === 'clearPress' ? [{ Refused: { frame: 0, lane: 0, reason: 'ConfirmClear' } }] : []),
+          ],
+          peaks: [wave(0, 26), wave(1, 26)],
         });
         await holdPolls(page, false);
         await saved(page, next, 'the new take');
