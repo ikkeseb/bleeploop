@@ -64,7 +64,8 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
   restore's first add and before each plugin load, and rewritten as soon as a load ends. A returned
   setup failure keeps the unit and its tone for the next launch. A process's first open that finds
   a crash marker forgets the named units and tells the page until it confirms (the rules:
-  `crates/lf-rig`, `marker.rs`, `restore.rs`). Orderly close withdraws an add still running in setup,
+  `crates/lf-rig`, `marker.rs`, `restore.rs`). A marker that cannot be written stops the restore, and the
+  page is told: the units held back stay in the record. Orderly close withdraws an add still running in setup,
   as well as one cancelled before its start. A panic or an unresolved timeout stays marked. A load
   that applied goes, including during its settle.
 - **A tone is the unit's:** one file per unit id, `unit-<id>.tone` (`src-tauri/src/host/tone.rs`), beside
