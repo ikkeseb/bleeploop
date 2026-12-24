@@ -25,17 +25,21 @@
  *   the loop recorded just before it. The clear itself never waits for that save. One that took a loop the
  *   save still missed offers the last saved jam, and bringing it back says that the newest loop is missing.
  * - The session worker encodes and writes each save (`saveRecovery`), off this thread. Everything else the
- *   store does (reads, deletes, a kept jam becoming the latest) runs here, on the same queue (`serialized`).
+ *   store does (reads, deletes, a kept jam becoming the latest) runs here, on the same queue (`serialized`),
+ *   but for one read: boot has the worker read and decode the latest jam while the device opens
+ *   (`readAhead`). Only the startup restore takes it, and reads again unless it is still what the store holds.
  */
 import { createSignal } from 'solid-js';
 import { notifyError, notifyNote } from '../notify';
-import { encodeRecovery, saveRecovery } from './recovery-encode';
+import { TIME_SIGNATURES } from '../platform';
+import { encodeRecovery, readLatestInWorker, saveRecovery } from './recovery-encode';
 import {
-  conflictsAt, elsewhere, keptKey, KEPT_PREFIX, LATEST, openDatabase, requestResult, STORE, transactionDone, write,
+  conflictsAt, elsewhere, InvalidRecord, keptKey, KEPT_PREFIX, LATEST, openDatabase, readRecord, requestResult, STORE,
+  transactionDone, write as writeStore,
   type RecoveryRecord,
 } from './recovery-store';
 import { exportBase, snapshotBars, type StemSnapshot } from './stem-archive';
-import { importSession } from './import';
+import { importSession, loadRead } from './import';
 import type { ClearToken, SessionSource } from './session-source';
 import type { FxState } from '../ui/state/fx-metadata';
 import type { TrackState } from '../ui/state/looper-types';
@@ -45,6 +49,8 @@ const POLL_MS = 500;
 const QUIET_MS = 2000;
 const RETRY_MS = 2000;
 const MAX_RETRY_MS = 60_000;
+/** How long a jam read ahead waits for its device: a launch without its interface must not hold it on. */
+const AHEAD_MS = 15_000;
 
 interface JamFingerprint {
   /** The committed jam, cheaply: what a save would hold changes only when this does. */
@@ -170,28 +176,6 @@ function spendClear(token: ClearToken): void {
   jam().spendClear(token);
 }
 
-/** What the store holds is no recovery record: no retry reads it. */
-class InvalidRecord extends Error {}
-
-async function readRecord(key: string): Promise<RecoveryRecord | null> {
-  const db = await openDatabase();
-  const tx = db.transaction(STORE, 'readonly');
-  const done = transactionDone(tx);
-  // Observe both failures immediately: an aborted request also rejects its transaction.
-  const [value] = await Promise.all([requestResult(tx.objectStore(STORE).get(key)), done]);
-  if (value === undefined) return null;
-  const record = value as Partial<RecoveryRecord>;
-  if (
-    record.key !== key ||
-    typeof record.savedAt !== 'number' ||
-    !(record.bytes instanceof ArrayBuffer) ||
-    (record.rate !== undefined && typeof record.rate !== 'number')
-  ) {
-    throw new InvalidRecord('Saved recovery data has an invalid shape');
-  }
-  return record as RecoveryRecord;
-}
-
 /** A record's sample rate: stored, or read from its archive's session.json (undefined if unreadable). */
 function recordRate(record: RecoveryRecord): number | undefined {
   if (record.rate !== undefined) return record.rate;
@@ -204,14 +188,47 @@ function recordRate(record: RecoveryRecord): number | undefined {
   }
 }
 
+/** The latest jam as `readAhead` read it; null when none was, once it was taken, and once the store changed. */
+let ahead: Promise<Awaited<ReturnType<typeof readLatestInWorker>> | null> | null = null;
+const dropAhead = () => { ahead = null; };
+
+/** Boot, before the device opens: read and decode the latest jam for the startup restore. A failure is silent,
+ * since the restore then reads for itself. Returns what lets go of it. */
+function readAhead(): () => void {
+  if (!started) {
+    ahead = readLatestInWorker(TIME_SIGNATURES).catch(() => null);
+    setTimeout(dropAhead, AHEAD_MS);
+  }
+  return dropAhead;
+}
+
+/** The jam read ahead, once, if it can play at `rate`. */
+async function takeAhead(rate: number) {
+  const read = ahead;
+  dropAhead();
+  const held = await read;
+  return held?.rate === rate ? held : null;
+}
+
+/** Every write of the store from this thread: what was read ahead of it may be gone. */
+const write: typeof writeStore = (place) => {
+  dropAhead();
+  return writeStore(place);
+};
+
 async function readLatest(): Promise<RecoveryRecord | null> {
   const latest = await readRecord(LATEST);
-  latestRate = latest ? recordRate(latest) : null;
+  await noteLatest(latest ? recordRate(latest) : null);
+  return latest;
+}
+
+/** `LATEST` was read and holds a jam at `rate` (`latestRate`). */
+async function noteLatest(rate: typeof latestRate): Promise<void> {
+  latestRate = rate;
   if (startupScanPending) {
     await markStartupArchives();
     startupScanPending = false;
   }
-  return latest;
 }
 
 async function latestRateNow(): Promise<number | null | undefined> {
@@ -367,6 +384,7 @@ async function saveSnapshot(committed: StemSnapshot, compareRestored = false): P
   // A failed switch may leave the same jam live. Keeping it as its own predecessor would undo CLEAR ALL.
   const latest = compareRestored || unrestoredRates.has(rate) ? await latestArchive(rate) : null;
   const from = await latestRateNow(); // It may finish the startup scan, which adds to `unrestoredRates`.
+  dropAhead();
   // The snapshot holds copies of the PCM with each lane's state as it was read; the worker compares, encodes
   // and writes them off the UI thread. The serialized save queue keeps a slow encode/write from overtaking a
   // newer save or CLEAR ALL.
@@ -401,10 +419,12 @@ async function restoreLatestImpl(rebuilt?: SessionSource, startup = false): Prom
     const from = rebuilt ?? jam();
     const rate = from.sampleRate();
     if (startup) startupScanPending = true;
-    const latest = await readLatest();
+    const read = startup ? await takeAhead(rate) : null;
+    if (read) await noteLatest(rate);
+    const latest = read ? null : await readLatest();
     const here = latest && !elsewhere(latestRate, rate) ? latest : null;
-    const kept = here ? null : await readRecord(keptKey(rate));
-    const saved = here ?? kept;
+    const kept = read || here ? null : await readRecord(keptKey(rate));
+    const saved = read ?? here ?? kept;
     // After a rate change the feed may still show the previous engine. The new engine checks its
     // own empty-lane precondition atomically when it takes the load.
     if (!saved || (!rebuilt && !inspectJam().blank)) {
@@ -413,8 +433,12 @@ async function restoreLatestImpl(rebuilt?: SessionSource, startup = false): Prom
     }
     const takes = from.takes();
     // The import takes the archive's buffer; a kept jam's is written again as the latest (`promote`).
-    await importSession(saved === kept ? new Uint8Array(saved.bytes) : saved.bytes, from);
-    if (saved === kept) await promote(kept, rate, latest);
+    if (read) await loadRead(read.read, from);
+    else if (here) await importSession(here.bytes, from);
+    else if (kept) {
+      await importSession(new Uint8Array(kept.bytes), from);
+      await promote(kept, rate, latest);
+    }
     unrestoredRates.delete(rate);
     restoredUnchecked = true;
     savedLoops = null;
@@ -743,6 +767,7 @@ async function saveBefore(reason: 'quit' | 'deviceSwitch'): Promise<void> {
 }
 
 export const autosave = {
+  readAhead,
   start,
   /** Resolves when the one startup restore attempt has completed. */
   ready: () => readyPromise,

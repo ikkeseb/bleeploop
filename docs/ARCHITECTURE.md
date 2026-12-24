@@ -146,7 +146,8 @@ mixdown (`master.kind` 'dry-fallback'); recovery autosaves never ask for a maste
 the archive. Legacy missing state and OVERDUBBING restore as PLAYING. Autosave saves once the committed
 loops have held still, also while a take records or a layer sums (a lane mid-overdub is saved as its
 loop before the layer); an abrupt crash inside that window can lose the latest committed change. The
-engine cannot resample. Recovery starts once a device runs. Starting the app or selecting a device in
+engine cannot resample. Recovery starts once a device runs; boot reads the latest jam ahead of that, beside the
+device's open, and the restore reads again if anything changed the store meanwhile. Starting the app or selecting a device in
 Audio Settings restores the jam at its rate when the engine has lost it. If a new take beats the
 restore, both jams stay in recovery. If startup could not read the archives, the first save or clear
 must finish that scan before replacing anything. The latest plays on restart. Only the player's clear that
