@@ -137,7 +137,7 @@ param, value }`, the value it took (ECHO's level sent as 2 reads 1), owed as `Se
 engine carrying its params and bypass; `engine_io/settings.rs` keeps no per-unit key.
 
 **Seating is acknowledged.** A port push only queues. The engine answers every port message with
-`Event::Seat { slot, unit, op, outcome }` (install, remove, withdraw, move; waiting, applied, or refused
+`Event::Seat { slot, unit, op, outcome }` (install, remove, withdraw, move, exchange; waiting, applied, or refused
 with its reason), owed until the ring takes it, as a lane's `Mix`; `add` and `remove` settle on it.
 **A `waiting` answer is the first of two:** the held message gets a second `Seat` (applied or refused)
 when it resolves, and the slot keeps room owed for it. `add` settles on the first (`seated` or
@@ -216,6 +216,11 @@ today's `FADE_SECONDS`): lifecycle (undelayed input ↔ what the seat sounds), i
 - **Replace:** a source added where one is seated (§4) is one install that `replaces` the old id, sent
   once the new unit is activated: one crossfade. A failed load leaves the old seated, LIVE untouched. A
   reload `replaces` its own id: the same place and bypass.
+- **Exchange:** a recalled sound is one message, the whole new chain and its slot gain: refused or taken
+  whole. Both chains play the same input side by side, the old one alone heard until the new one has run
+  in (its latency sum and 10 ms), then one 10 ms crossfade between the two finished sounds, each at its
+  own gain; the old units then get their releases, stop and go back. No silence, no level outside the two
+  sounds', no delay on the monitor (`slots.rs`).
 - **Move:** the chain's output dips to silence over 10 ms, the order changes on the frame the dip ends,
   it comes back over 10 ms. Every unit is called for every frame once, so a tail rings on through its new
   successors. A dip, because one stateful instance cannot run in two orders at once. A move changes no
@@ -247,8 +252,8 @@ today's `FADE_SECONDS`): lifecycle (undelayed input ↔ what the seat sounds), i
   unsent (its op settles as rebuilt), and each owner re-activates at the new engine's terms and submits
   again.
 - **Changes:** `SlotPort` (`slots.rs`) carries `Install { id, token, at, bypassed, replaces, unit }`,
-  `Remove { id }`, `Withdraw { id }`, `Move { id, to }`, each answered by `Seat`; the rack holds
-  `[Seat; MAX_UNITS]` and an order per slot; `src-tauri/AGENTS.md`'s unload order loses its live-off step.
+  `Remove { id }`, `Withdraw { id }`, `Move { id, to }`, `Exchange { units, gain }`, each answered by
+  `Seat`; the rack holds two chains of `[Seat; MAX_UNITS]` per slot; `src-tauri/AGENTS.md`'s unload order loses its live-off step.
 
 Invariant 4 reads unit-scoped since the owner's word of 2026-11-20 (`docs/ARCHITECTURE.md`).
 
@@ -452,11 +457,11 @@ implement it for plugins (`host/clap_engine.rs`, `vst3_engine.rs`, `vst2_engine.
   compensation while a capture runs and the unit changes anyway. Now an install, removal or reseat that
   changes a chain's sum OR its role (input-fed ↔ source, in or out of the live set: a zero-latency source
   included) stays in its port, the slot's later messages behind it, until no capture holds the alignment,
-  answered `waiting` (`ChainState.held`); the engine judges it at a block start. Any other edit, a move
-  and a bypass apply at once. After any edit that can move audio in time, AUTO REC's listening ignores
+  answered `waiting` (`ChainState.held`); the engine judges it at a block start. So does every exchange,
+  so a take keeps its sound and its level whole. Any other edit, a move and a bypass apply at once. After any edit that can move audio in time, AUTO REC's listening ignores
   the tap for a fade plus the longest delay any path to it had or has (`Rack::latch_record`): sound
   rendered at the old timing never starts a take.
-- **One port for plugins and built-ins;** an eviction hands back every seat and every waiting install.
+- **One port for plugins and built-ins;** an eviction hands back every seat and every waiting unit.
 - **The lanes are stereo:** interleaved `[f32; 2]` frames in the looper's pool (`looper.rs`), one index per
   job, reversal and edge. Eleven 60 s buffers: 126.7 → 253.4 MB at 48 kHz (116.4 → 232.8 at 44.1). Lane FX
   per channel, shared controls; pan becomes a balance. Record tap, lookback, monitor and instruments'
