@@ -76,20 +76,27 @@ function openLibrary(): Promise<void> {
   });
 }
 
+/** A plugin's tone changed by hand: flag it, and keep the original name as a link back to the saved
+ * starting point. A plugin reports what its own editor does (`watchSounds`), but need not echo a value set
+ * from outside, so a parameter drawer says it itself once the plugin has taken the value. */
+export function markSlotEdited(slot: Slot): void {
+  selected[slot][1]((choice) => choice && !choice.edited ? { ...choice, edited: true } : choice);
+}
+export function markUnitEdited(unit: UnitId): void {
+  for (const slot of [0, 1] as const) if (slotChain(slot).units.some((u) => u.id === unit)) markSlotEdited(slot);
+}
+
 export function watchSounds(slot: Slot): void {
   createEffect(() => {
     if (selected[slot][0]() && !currentSound(slot)) forgetSelection(slot);
   });
-  // Plugin editors can change a tone outside the slot's own controls. Flag reported
-  // changes and keep the original name as a link back to the saved starting point.
-  const mark = () => selected[slot][1]((choice) => choice && !choice.edited ? { ...choice, edited: true } : choice);
   if (platform.chain.available && platform.chain.caps.params) {
-    const changed = (id: UnitId) => { if (slotChain(slot).units.some((u) => u.id === id)) mark(); };
+    const changed = (id: UnitId) => { if (slotChain(slot).units.some((u) => u.id === id)) markSlotEdited(slot); };
     onCleanup(platform.chain.onParamChanged(({ unit }) => changed(unit)));
     onCleanup(platform.chain.onParamsChanged(changed));
   } else if (platform.pluginHost.available) {
-    onCleanup(platform.pluginHost.onParamChanged((e) => { if (e.slot === slot) mark(); }));
-    onCleanup(platform.pluginHost.onParamsChanged((s) => { if (s === slot) mark(); }));
+    onCleanup(platform.pluginHost.onParamChanged((e) => { if (e.slot === slot) markSlotEdited(slot); }));
+    onCleanup(platform.pluginHost.onParamsChanged((s) => { if (s === slot) markSlotEdited(slot); }));
   }
   if (slot === 0) {
     try {

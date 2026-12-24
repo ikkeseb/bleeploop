@@ -24,7 +24,7 @@ import { engineInputSends } from '../state/engine-store';
 import { SYNTHS } from '../state/instruments';
 import { availablePlugins } from '../state/instrument';
 import { pluginDescriptorKey, samePluginDescriptor } from '../state/plugin-descriptor';
-import { soundLabel } from '../state/sounds';
+import { markUnitEdited, soundLabel } from '../state/sounds';
 import { SoundLibrary } from '../instrument/SoundLibrary';
 import { slotLetter } from '../state/slot-tones';
 import { formatVal } from '../looper/FxPanel';
@@ -773,7 +773,7 @@ async function sendWaiting(unit: number, q: ParamSends) {
       // held until the call settles, not just while it waits: a relist begun before the plugin has the
       // value would otherwise reseed the slider with the old one (a CLAP plugin need not echo a set)
       q.flight = { id, value };
-      await platform.chain.setParameter(unit, id, value).catch((err: unknown) => console.error('[chain] plugin parameter refused', err));
+      await platform.chain.setParameter(unit, id, value).then(() => markUnitEdited(unit), (err: unknown) => console.error('[chain] plugin parameter refused', err));
       q.flight = null;
     }
   } finally {

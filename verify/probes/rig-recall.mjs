@@ -1041,6 +1041,24 @@ await probe(async ({ browser, open }) => {
   consumeRefused(false);
   assert.deepEqual({ gains: await gainsSent(), faders: await faderValues() }, { gains: [[1, 0.45], [1, 0.45]], faders: ['0.7', '0.45'] }, 'the fader stays on the gesture');
 
+  // H5, refused behind a newer one. The first level's batch (0.8) is refused partly while a newer level (0.3) already
+  // waits: the older one never goes again, or it would land last and the next take would record at it.
+  await chainLaunch({ seed: V089, rig: { status: 'present', volumes: [0.7, 0.6] }, sendDelay: 40 });
+  await rigSettle();
+  await cp.evaluate(async () => {
+    window.__refusePartly = ['SetMasterVolume'];
+    const { sendEngine } = await import('/src/platform/index.ts');
+    const { setSlotLevel } = await import('/src/ui/state/instrument.ts');
+    void sendEngine({ SetMasterVolume: 0.8 });
+    setSlotLevel(1, 0.8);
+    await new Promise((resolve) => setTimeout(resolve, 10)); // the batch is on its way
+    setSlotLevel(1, 0.3);
+  });
+  await cp.waitForTimeout(700);
+  await cp.evaluate(() => void (window.__refusePartly = null));
+  consumeRefused(false);
+  assert.deepEqual({ gains: await gainsSent(), faders: await faderValues() }, { gains: [[1, 0.8], [1, 0.3]], faders: ['0.7', '0.3'] }, 'the newest level is the last one the engine gets');
+
   // H6. The import refused (a failed write): one log line and one toast; stale (a replaced page, which the newer
   // page tells): one log line, nothing else.
   for (const [why, line, toasts] of [

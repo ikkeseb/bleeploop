@@ -214,6 +214,8 @@ export async function resendUntilTaken(what: string, send: () => Promise<boolean
   const logAt = Date.now() + RESEND_LOG_MS;
   let logged = false;
   for (let wait = 20; ; wait = Math.min(wait * 2, 500)) {
+    // Asked before every send, the first included: a newer value may have left while the refusal was on its way
+    if (!wanted()) return false;
     if (await send()) return true;
     if (!wanted()) return false;
     if (!logged && Date.now() >= logAt) {
@@ -221,7 +223,6 @@ export async function resendUntilTaken(what: string, send: () => Promise<boolean
       console.error(`[instrument] ${what} was refused for ${RESEND_LOG_MS / 1000} s; still sending it until the engine takes it`);
     }
     await new Promise((resolve) => setTimeout(resolve, wait));
-    if (!wanted()) return false;
   }
 }
 
