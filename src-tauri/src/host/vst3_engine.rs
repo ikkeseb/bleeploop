@@ -3,8 +3,7 @@
 //! the shared owner loop `engine_slot::serve` drives): the load, activation, a restart and a
 //! re-activation after an eviction, and the teardown's order, keeping the plugin's tone as `engine_slot` describes: the component's and the edit controller's states in
 //! one container (`save_state`, `restore_state`). It followed the WebView bridge's VST3 owner (deleted in
-//! Stage 6) minus its RT thread, its hop-1 ring and the device; the Stage 1 spike's `PluginUnit` was
-//! the unit's prototype. Unlike that owner's, this load creates the
+//! Stage 6) minus its RT thread, its hop-1 ring and the device. Unlike that owner's, this load creates the
 //! edit controller and sets its component handler before the component activates, the SDK host's
 //! order, so a stored tone reaches both halves before anything processes; a component that refuses the
 //! tone is torn down and created again from the same module (`load`).
@@ -128,7 +127,7 @@ impl UnitProcessor for Vst3Unit {
                 return;
             }
             // SAFETY: the processor is active (the owner activated it before the install);
-            // setProcessing runs on the thread that processes, as the Stage 1 spike does. It is an
+            // setProcessing runs on the thread that processes. It is an
             // optional notification: the SDK's AudioEffect answers kNotImplemented and processes.
             let started = unsafe { self.processor.setProcessing(1) };
             if started != kResultOk && started != kNotImplemented {

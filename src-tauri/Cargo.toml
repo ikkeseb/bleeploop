@@ -99,7 +99,8 @@ libc             = "0.2"
 # deny the WebView2 Web MIDI permission (`lib.rs`) — already transitive via tauri; pinned to the resolved
 # versions so the ICoreWebView2 types unify with Tauri's.
 webview2-com = "0.38.2"
-# Win32_System_Com + Win32_Media_Audio: the DEV engine and share probes' raw WASAPI endpoint queries;
+# Win32_System_Com: the plugin folder dialog's COM object (host/folders.rs); Win32_Media_Audio: the MIDI
+# device-interface class (engine_io/midi/liveness.rs);
 # Win32_System_Threading: AvSetMmThreadCharacteristicsW — promote the device callbacks to "Pro Audio"
 # MMCSS ourselves, so cpal's `realtime` feature stays off.
 windows = { version = "0.61", features = [
@@ -113,10 +114,6 @@ windows = { version = "0.61", features = [
     # P10.0 plugin-editor host window: create + pump a top-level Win32 window the plugin embeds into.
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_LibraryLoader",
-    # DEV share probe (share_probe.rs): ActivateAudioInterfaceAsync takes a PROPVARIANT. cpal already
-    # enables both; listed here so the probe does not depend on feature unification.
-    "Win32_System_Com_StructuredStorage",
-    "Win32_System_Variant",
     # The plugin folder dialog (host/folders.rs): IFileOpenDialog.
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",

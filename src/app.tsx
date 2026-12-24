@@ -249,41 +249,22 @@ export function App() {
         openHelp: () => setHelpOpen(true),
         closeHelp: () => setHelpOpen(false),
       });
-      // Env-triggered native probes (DEV, PC only): `src/debug/restart-survey.ts`,
-      // `src/debug/editor-smoke.ts`, `src/debug/swap-stress.ts`, `src/debug/recall-restart.ts`,
-      // `src/debug/engine-smoke.ts`, `src/debug/engine-recovery.ts`, `src/debug/engine-loopback.ts`,
-      // `src/debug/tone-recall.ts`, `src/debug/export-master.ts`, `src/debug/midi-switch.ts`,
-      // `src/debug/bench-load.ts`, `src/debug/editor-premise.ts`, `src/debug/tuner-smoke.ts`,
-      // `src/debug/storage-kill.ts`.
-      if (import.meta.env.VITE_LF_PROBE === 'restart-survey') {
-        void import('./debug/restart-survey').then((m) => m.runRestartSurvey());
-      } else if (import.meta.env.VITE_LF_PROBE === 'editor-premise') {
-        void import('./debug/editor-premise').then((m) => m.runEditorPremise());
-      } else if (import.meta.env.VITE_LF_PROBE === 'editor-smoke') {
-        void import('./debug/editor-smoke').then((m) => m.runEditorSmoke());
-      } else if (import.meta.env.VITE_LF_PROBE === 'swap-stress') {
-        void import('./debug/swap-stress').then((m) => m.runSwapStress());
-      } else if (import.meta.env.VITE_LF_PROBE === 'recall-restart') {
-        void import('./debug/recall-restart').then((m) => m.runRecallRestart());
-      } else if (import.meta.env.VITE_LF_PROBE === 'engine-smoke') {
-        void import('./debug/engine-smoke').then((m) => m.runEngineSmoke());
-      } else if (import.meta.env.VITE_LF_PROBE === 'tuner-smoke') {
-        void import('./debug/tuner-smoke').then((m) => m.runTunerSmoke());
-      } else if (import.meta.env.VITE_LF_PROBE === 'engine-recovery') {
-        void import('./debug/engine-recovery').then((m) => m.runEngineRecovery());
-      } else if (import.meta.env.VITE_LF_PROBE === 'engine-loopback') {
-        void import('./debug/engine-loopback').then((m) => m.runEngineLoopback());
-      } else if (import.meta.env.VITE_LF_PROBE === 'tone-recall') {
-        void import('./debug/tone-recall').then((m) => m.runToneRecall());
-      } else if (import.meta.env.VITE_LF_PROBE === 'export-master') {
-        void import('./debug/export-master').then((m) => m.runExportMaster());
-      } else if (import.meta.env.VITE_LF_PROBE === 'midi-switch') {
-        void import('./debug/midi-switch').then((m) => m.runMidiSwitch());
-      } else if (import.meta.env.VITE_LF_PROBE === 'bench-load') {
-        void import('./debug/bench-load').then((m) => m.runBenchLoad());
-      } else if (import.meta.env.VITE_LF_PROBE === 'storage-kill') {
-        void import('./debug/storage-kill').then((m) => m.runStorageKill());
-      }
+      // Env-triggered native probes (DEV, PC only), one file each in `src/debug/`.
+      const probes: Record<string, () => Promise<void>> = {
+        'restart-survey': () => import('./debug/restart-survey').then((m) => m.runRestartSurvey()),
+        'editor-smoke': () => import('./debug/editor-smoke').then((m) => m.runEditorSmoke()),
+        'swap-stress': () => import('./debug/swap-stress').then((m) => m.runSwapStress()),
+        'recall-restart': () => import('./debug/recall-restart').then((m) => m.runRecallRestart()),
+        'engine-smoke': () => import('./debug/engine-smoke').then((m) => m.runEngineSmoke()),
+        'tuner-smoke': () => import('./debug/tuner-smoke').then((m) => m.runTunerSmoke()),
+        'engine-recovery': () => import('./debug/engine-recovery').then((m) => m.runEngineRecovery()),
+        'engine-loopback': () => import('./debug/engine-loopback').then((m) => m.runEngineLoopback()),
+        'tone-recall': () => import('./debug/tone-recall').then((m) => m.runToneRecall()),
+        'export-master': () => import('./debug/export-master').then((m) => m.runExportMaster()),
+        'midi-switch': () => import('./debug/midi-switch').then((m) => m.runMidiSwitch()),
+        'bench-load': () => import('./debug/bench-load').then((m) => m.runBenchLoad()),
+      };
+      void probes[import.meta.env.VITE_LF_PROBE as string]?.();
     }
   });
 

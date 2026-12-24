@@ -108,6 +108,7 @@ settles.
 Guitar in, ASIO or JACK, a pedal where named: feel, latency, devices, drivers, plugins, MIDI hardware, and
 anything else that needs the interface or a real plugin.
 
+- Fill all five lanes with 60-second takes and play on for a long while, moving faders as you go. Does the screen keep moving while the jam saves itself, REC answer at once, and the app stay up? (2026-12-24; Linux; machine: `feed-channel` guard, `session_parts.rs`)
 - Pull the interface's cable while a loop plays, count to five, put it back. Do the loops, LIVE and the guitar's sound come back without a press? And does BleepLoop find the interface when it is switched on after the app? (2026-12-24; Linux; machine: `audio-settings` guard)
 - Play with LIVE off. Does the line under LIVE show in time, and stay away when you only touch the strings? Press REC anyway: do you see NOTHING LIVE on the lane from where you stand? (2026-12-24; machine: `jam-keys`)
 - RETAKE, first round: press REC on an empty track in the middle of it. Does that track say NEXT at once, and is the round before it whole? (2026-12-24; machine: `tests/retake.rs`)

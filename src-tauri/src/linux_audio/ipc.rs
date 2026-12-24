@@ -2,7 +2,7 @@
 use serde_json::Value;
 use std::time::Instant;
 use tauri::{
-    ipc::{Channel, InvokeBody, Request, Response},
+    ipc::{Channel, Request},
     State,
 };
 
@@ -12,6 +12,7 @@ use super::{
     wire::{FeedFrame, InputItem},
     App, OpenError,
 };
+use crate::session_parts::{self, LoadPart, ParkedSnapshot};
 
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
@@ -112,19 +113,16 @@ pub(crate) async fn engine_feed_ack(
 pub(crate) async fn engine_snapshot(
     state: State<'_, App>,
     master: bool,
-) -> Result<Response, String> {
+) -> Result<ParkedSnapshot, String> {
     let host = state.host.clone();
-    blocking(move || host.snapshot(master).map(Response::new)).await
+    blocking(move || host.snapshot(master).map(session_parts::park_snapshot)).await
 }
 
 #[tauri::command]
 pub(crate) async fn engine_load_session(
     state: State<'_, App>,
     request: Request<'_>,
-) -> Result<(), String> {
-    let InvokeBody::Raw(bytes) = request.body() else {
-        return Err("engine_load_session takes raw session bytes".into());
-    };
-    let (host, bytes) = (state.host.clone(), bytes.clone());
-    blocking(move || host.load_session(&bytes)).await
+) -> Result<Option<u64>, String> {
+    let (host, part) = (state.host.clone(), LoadPart::read(&request)?);
+    blocking(move || part.arrive(|bytes| host.load_session(bytes))).await
 }

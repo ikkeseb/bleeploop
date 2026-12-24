@@ -640,7 +640,7 @@ const LABEL = /^BleepLoop \d+\.\d+\.\d+\S* · ([0-9a-f]{7,}|unknown)(-dirty)?$/;
  * version and a commit (`commit`, when given), and Copy diagnostics' "<label> (release build)" for the Linux
  * app. Answers the page, the texts and each part. */
 async function releaseIdentity(commit) {
-  const page = await wd.exec('return { origin: location.origin, lf: typeof window.__lf, internals: typeof window.__TAURI_INTERNALS__, chain: window.__LF_TEST_CHAIN__ === true, title: document.title }');
+  const page = await wd.exec('return { origin: location.origin, lf: typeof window.__lf, internals: typeof window.__TAURI_INTERNALS__, chain: "__LF_JACK__" in window, title: document.title }');
   const { label, copied } = await buildLabel();
   const shape = LABEL.exec(label);
   const parts = {

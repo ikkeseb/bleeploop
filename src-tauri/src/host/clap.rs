@@ -972,23 +972,6 @@ impl<T: lf_engine::UnitProcessor + ?Sized> ProcessMono for T {
     }
 }
 
-/// The engine spike's mono wet (`engine_spike.rs`, a DEV premise probe, not a unit): every channel's
-/// mean.
-fn sum_to_mono(out_bufs: &[Vec<f32>], mono: &mut [f32], block: usize, chans: usize) {
-    if chans <= 1 {
-        mono[..block].copy_from_slice(&out_bufs[0][..block]);
-        return;
-    }
-    let scale = 1.0 / chans as f32;
-    for i in 0..block {
-        let mut s = 0.0f32;
-        for c in out_bufs.iter() {
-            s += c[i];
-        }
-        mono[i] = s * scale;
-    }
-}
-
 /// P10.1 — native VST3 host (second format): the COM host objects, module loader, activation,
 /// editor and parameter listing its engine unit (`vst3_engine.rs`) runs on, sharing this file's
 /// `ParamEvent` ring and request types. Lives in a child module so its `vst3::Steinberg` imports
@@ -1012,5 +995,3 @@ mod clap_engine;
 #[cfg(windows)]
 #[path = "vst2_engine.rs"]
 mod vst2_engine;
-#[cfg(all(windows, debug_assertions))]
-pub(crate) use vst3_host::engine_spike_run;

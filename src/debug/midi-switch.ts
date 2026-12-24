@@ -45,6 +45,7 @@ import { activeSlot, selectSynth, setActiveSlot, slotIds, slotPlugins } from '..
 import { nativeHostReady } from '../ui/state/instrument-slots';
 import { bindings, devMidi, heldNotes, learn, learning, ports } from '../ui/state/midi';
 import { keyboardOctave } from '../ui/keyboard/Keyboard';
+import { check as expect, logger, sleep, until } from './probe-kit';
 
 const TAG = '[midi-switch]';
 const STATE_KEY = 'lf.probe.midi-switch';
@@ -53,20 +54,7 @@ const SETTLE_MS = 300;
 /** How long the master's glide to 0 gets before the first note. */
 const GLIDE_MS = 600;
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-const log = (...args: unknown[]) => console.error(TAG, ...args);
-
-async function until(label: string, predicate: () => boolean, seconds: number): Promise<void> {
-  for (let i = 0; i < seconds * 50; i++) {
-    if (predicate()) return;
-    await sleep(20);
-  }
-  throw Error(`timed out after ${seconds} s waiting for ${label}`);
-}
-
-function expect(ok: boolean, what: string): asserts ok {
-  if (!ok) throw Error(what);
-}
+const log = logger(TAG);
 
 // ── What the outbox sends ──────────────────────────────────────────────────────────────────────────
 // Every `input_send` batch, in order, with its epoch; `frozen` drops them (the reloading document's last

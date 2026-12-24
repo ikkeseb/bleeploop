@@ -21,14 +21,13 @@ mod engine_io {
     #[allow(unused_imports)]
     pub(crate) use crate::linux_audio::{chain, chain_cmds, rig, unit_host};
 }
-// DEV: the loopback chirp analysis the spike and the engine probe share.
+// DEV: the loopback chirp analysis of the engine probe's lag phase.
 #[cfg(all(windows, debug_assertions))]
 mod chirp_lag;
 // A session export's .zip, written in parts into the player's Downloads folder.
 mod export_save;
-// Stage 1 silent-share probe (docs/ARCHITECTURE.md § Measured premise, S1).
-#[cfg(all(windows, debug_assertions))]
-mod share_probe;
+// A session's bytes between the page and the engine host, in parts: both hosts' snapshot and load.
+mod session_parts;
 // One running app, in release builds (`single_instance.rs`): `run()` is its one caller.
 #[cfg(windows)]
 #[cfg_attr(debug_assertions, allow(dead_code))]
@@ -76,18 +75,6 @@ fn panic_hook(prev: PanicHook, log: fn(&str)) -> PanicHook {
 fn diag(report: String) {
     println!("[diag] {report}");
     log::info!("diag: {report}");
-}
-
-/// DEV: end the process at once, as a plugin crashing the host would (`std::process::abort`: no
-/// unwinding, no exit handlers, nothing flushed). The storage-kill probe (`src/debug/storage-kill.ts`)
-/// calls it right after a `localStorage.setItem`; `set_at` is the page's `Date.now()` at that write,
-/// printed beside this side's clock on stderr (unbuffered), so the run's log shows the lag.
-#[cfg(debug_assertions)]
-#[tauri::command]
-fn debug_abort(set_at: f64) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
-    eprintln!("[storage-kill] abort: called {:.0} ms after the page's write", now - set_at);
-    std::process::abort();
 }
 
 /// Close guard (2026-08-16): a window close used to kill a jam with zero warning. The frontend owns
@@ -246,17 +233,6 @@ pub fn run() {
     #[cfg(any(windows, target_os = "linux"))]
     {
         let args: Vec<String> = std::env::args().collect();
-        // Native-engine Stage 1 premise spike (`docs/ARCHITECTURE.md` § Measured premise).
-        #[cfg(all(windows, debug_assertions))]
-        if let Some(pos) = args.iter().position(|a| a == "--probe-engine-spike") {
-            match host::engine_spike_run(&args[pos + 1..]) {
-                Ok(()) => std::process::exit(0),
-                Err(error) => {
-                    eprintln!("[engine-spike] {error}");
-                    std::process::exit(1);
-                }
-            }
-        }
         // The native engine's rig probe (`engine_io/probe.rs`).
         #[cfg(all(windows, debug_assertions))]
         if let Some(pos) = args.iter().position(|a| a == "--probe-engine") {
@@ -264,16 +240,6 @@ pub fn run() {
                 Ok(()) => std::process::exit(0),
                 Err(error) => {
                     eprintln!("[engine-probe] {error}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        #[cfg(all(windows, debug_assertions))]
-        if let Some(pos) = args.iter().position(|a| a == "--probe-share" || a == "--probe-share-child") {
-            match share_probe::run(args[pos] == "--probe-share-child", &args[pos + 1..]) {
-                Ok(()) => std::process::exit(0),
-                Err(error) => {
-                    eprintln!("[share-probe] {error}");
                     std::process::exit(1);
                 }
             }
@@ -334,12 +300,9 @@ pub fn run() {
     } else {
         builder
     };
-    // The page's chain marker (`src/platform/host.tauri.ts`), in every Linux build.
-    // The chain shares the ordinary profile (the identifier selects native app data, WebKit storage and the
-    // autosave): its first launch upgrades the legacy setup in place, and the legacy keys stay (unit-contract §6).
-    // The release AppImage's chain and that upgrade are driven by `verify/linux-app/appimage-chain.mjs`.
-    #[cfg(target_os = "linux")]
-    let builder = builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_TEST_CHAIN__', {value:true});");
+    // The Linux chain shares the ordinary profile (the identifier selects native app data, WebKit storage and
+    // the autosave): its first launch upgrades the legacy setup in place, and the legacy keys stay
+    // (unit-contract §6). `verify/linux-app/appimage-chain.mjs` drives the release AppImage's chain and that upgrade.
     builder
         // Shared host state: the WebView document epoch (`host_init`).
         .manage(host::PluginHostState::default())
@@ -401,13 +364,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             #[cfg(debug_assertions)]
             diag,
-            #[cfg(debug_assertions)]
-            debug_abort,
             frontend_log,
             app_log_dir,
             app_open_log_dir,
             app_confirm_close,
             export_save::export_save_part,
+            session_parts::engine_snapshot_part,
             update::app_update_check,
             update::app_update_download,
             update::app_update_install,

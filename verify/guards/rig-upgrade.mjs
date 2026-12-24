@@ -212,8 +212,8 @@ check('the text: a plugin keeps its name inside plugin; an empty pending is not 
 });
 
 // ── the boot's bindings decision per chain profile (seat decision on QUESTION 1) ─────────────────────
-// The real Tauri platform under the module hooks: once as the JACK chain profile (`__LF_JACK__` and
-// `__LF_TEST_CHAIN__`), once as Windows DEV with `lf.chainNative`. Its `chain.caps` is what
+// The real Tauri platform under the module hooks: once as the JACK app (`__LF_JACK__`),
+// once as Windows DEV with `lf.chainNative`. Its `chain.caps` is what
 // boot hands `legacyBound`; `known` stands in for `midi.ts` `bindingsKnown`, whose report JACK never sends
 // (`linux_audio/input.rs` sends only `held`). The JACK boot itself runs below.
 
@@ -235,20 +235,15 @@ globalThis.window = {
 };
 globalThis.__importMetaEnv = { DEV: true };
 globalThis.__LF_JACK__ = true;
-globalThis.__LF_TEST_CHAIN__ = true;
 const jack = (await import('../../src/platform/host.tauri.ts?g=1')).tauriPlatform;
 delete globalThis.__LF_JACK__;
-delete globalThis.__LF_TEST_CHAIN__;
 globalThis.localStorage = { getItem: (key) => (key === 'lf.chainNative' ? '1' : null) };
 const windows = (await import('../../src/platform/host.tauri.ts?g=2')).tauriPlatform;
 delete globalThis.localStorage;
-// A bundled (release) page: DEV is false. JACK follows the marker its host injects in every build.
+// A bundled (release) page: DEV is false. JACK runs the chain in every build.
 globalThis.__importMetaEnv = { DEV: false };
 globalThis.__LF_JACK__ = true;
-globalThis.__LF_TEST_CHAIN__ = true;
 const jackRelease = (await import('../../src/platform/host.tauri.ts?g=11')).tauriPlatform;
-delete globalThis.__LF_TEST_CHAIN__;
-const jackPlayer = (await import('../../src/platform/host.tauri.ts?g=12')).tauriPlatform;
 delete globalThis.__LF_JACK__;
 globalThis.localStorage = { getItem: (key) => (key === 'lf.chainNative' ? '1' : null) };
 const windowsRelease = (await import('../../src/platform/host.tauri.ts?g=13')).tauriPlatform;
@@ -295,14 +290,12 @@ await asyncCheck('JACK chain profile: the native rig record is on, over rig_open
 });
 
 await asyncCheck('JACK release page: the injected marker alone selects the chain', () => {
-  assert.equal(jackRelease.chain.available, true, 'a bundled page ignores the native chain marker');
+  assert.equal(jackRelease.chain.available, true, 'a bundled JACK page has no chain');
   assert.equal(jackRelease.rig.available, true, 'the rig follows the chain');
   assert.equal(jackRelease.pluginHost.available, false, 'legacy slots shown while native runs the chain');
 });
 
-await asyncCheck('release page controls: JACK without the marker, and Windows release, stay legacy', () => {
-  assert.equal(jackPlayer.chain.available, false, 'JACK without the marker has no chain');
-  assert.equal(jackPlayer.pluginHost.available, true, 'the player who never opts in keeps the plugin host');
+await asyncCheck('release page control: Windows release stays legacy', () => {
   assert.equal(windowsRelease.chain.available, false, 'Windows release ignores lf.chainNative');
   assert.equal(windowsRelease.pluginHost.available, true);
 });
@@ -310,11 +303,10 @@ await asyncCheck('release page controls: JACK without the marker, and Windows re
 // The plugin library (scan, folders, the Plugins page, the Rescan) is apart from the legacy slots: every Tauri
 // profile has it, the JACK chain's release page included, whose slot host is off; the page's gate reads it.
 await asyncCheck('the plugin library on every Tauri profile, and the Plugins page with it on the JACK chain', async () => {
-  const profiles = { 'JACK chain DEV': jack, 'JACK chain release': jackRelease, 'JACK player': jackPlayer, 'Windows chain DEV': windows, 'Windows release': windowsRelease };
+  const profiles = { 'JACK chain DEV': jack, 'JACK chain release': jackRelease, 'Windows chain DEV': windows, 'Windows release': windowsRelease };
   for (const [name, p] of Object.entries(profiles)) assert.equal(p.pluginHost.library, true, `${name}: the plugin library`);
   const { pluginsPageShown } = await import('../../src/ui/state/plugin-folders.ts?g=14');
   assert.equal(pluginsPageShown(true, jackRelease.pluginHost), true, 'the JACK chain release page shows the Plugins page');
-  assert.equal(pluginsPageShown(true, jackPlayer.pluginHost), true, 'the legacy JACK page keeps it');
   assert.equal(pluginsPageShown(true, { library: false }), false, 'a JACK page without a library hides it');
   assert.equal(pluginsPageShown(false, { library: false }), true, 'the browser build keeps its page (no library: the lamp off)');
 });
@@ -400,7 +392,6 @@ await asyncCheck('JACK boot: the scan of the legacy plugin (the full scan only a
   console.error = (...line) => void errors.push(line.map(String).join(' '));
   globalThis.isTauri = true;
   globalThis.__LF_JACK__ = true;
-  globalThis.__LF_TEST_CHAIN__ = true;
   let dispose = () => {};
   try {
     const { bootEngine } = await import('../../src/app/boot.ts?g=3');
@@ -429,7 +420,6 @@ await asyncCheck('JACK boot: the scan of the legacy plugin (the full scan only a
     console.error = consoleError;
     delete globalThis.isTauri;
     delete globalThis.__LF_JACK__;
-    delete globalThis.__LF_TEST_CHAIN__;
     delete globalThis.localStorage;
   }
 });
