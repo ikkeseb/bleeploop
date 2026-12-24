@@ -25,11 +25,11 @@ export function fixedKey(slot: Slot): string {
   return !slotOff()[slot] && synthName(id) ? id : '';
 }
 
+/** The slot's sound as it plays. A plugin need not be in the scan (a launch restores one ahead of it). */
 export async function captureFixedSound(slot: Slot): Promise<FixedSound> {
-  const key = fixedKey(slot);
   const level = slotLevel(slot);
-  if (!key || level === null) throw new Error('Pick an available instrument or plugin first.');
   const desc = slotPlugins()[slot];
+  if (level === null || !(desc || fixedKey(slot))) throw new Error('Pick an available instrument or plugin first.');
   if (!desc) return { kind: 'fixed', level, synth: slotIds()[slot] };
 
   const since = slotSourceGeneration(slot);
@@ -38,7 +38,7 @@ export async function captureFixedSound(slot: Slot): Promise<FixedSound> {
     throw new Error(`Could not save the settings for ${desc.name}.`);
   });
   if (!bytes?.length) throw new Error(`${desc.name} did not provide any settings to save.`);
-  if (since !== slotSourceGeneration(slot) || fixedKey(slot) !== key) throw new Error('The slot changed. Save again.');
+  if (since !== slotSourceGeneration(slot)) throw new Error('The slot changed. Save again.');
   const { format, path, id, name } = desc;
   return { kind: 'fixed', level, plugin: { format, path, id, name }, bytes };
 }

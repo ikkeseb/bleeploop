@@ -3,8 +3,8 @@ import type { PluginDescriptor } from '../../platform';
 import { SYNTHS } from '../state/instruments';
 import { pluginDescriptorKey, pluginPickerLabel } from '../state/plugin-descriptor';
 import {
-  currentSound, loadSoundNames, soundLabel, recallSound, recentSources, rememberSource, saveSound,
-  soundBusy, soundError, sounds, soundTracks,
+  currentSound, loadSoundNames, soundLabel, recallSound, recentSources, rememberSource, replacedDetail, saveSound,
+  soundBusy, soundError, sounds, soundTracks, undoReplaced,
 } from '../state/sounds';
 import './sound-library.css';
 
@@ -158,6 +158,21 @@ export function SoundLibrary(props: {
           </div>
           <Show when={currentSound(props.slot) && soundLabel(props.slot) !== currentSound(props.slot)?.name}>
             <p class="sound-library__hint">* Edited since saving. Loading recalls the saved settings.</p>
+          </Show>
+          <Show when={!query() && replacedDetail(props.slot)}>
+            {(detail) => (
+              <button
+                class="sound-library__row sound-library__undo"
+                disabled={soundBusy()}
+                onClick={async () => {
+                  search.focus({ preventScroll: true });
+                  if (await undoReplaced(props.slot)) props.close();
+                }}
+              >
+                <span>↶ UNDO</span>
+                <small>Brings back {detail()}, not saved</small>
+              </button>
+            )}
           </Show>
           <For each={saved()} fallback={<p>{query() ? 'No sound by that name' : 'No saved sounds yet'}</p>}>
             {(sound) => {

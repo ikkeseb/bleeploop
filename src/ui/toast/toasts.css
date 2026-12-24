@@ -110,14 +110,21 @@
   word-break: break-word;
 }
 
-/* the toast's action: an inline link (.lf-link, app.css) in the detail's size, under the message */
+/* the toast's action: an inline link (.lf-link, app.css) in the message's size and tone, under it */
 .toast .toast__action {
+  position: relative; /* anchors the ::before hit pad */
   align-self: flex-start;
   margin-top: 3px;
-  color: var(--dim);
-  font-size: 11px;
+  color: var(--text);
+  font-size: 12px;
   line-height: 1.35;
   text-align: left;
+}
+/* room for a hurried press: a miss beside the word would dismiss the toast, and the action with it */
+.toast .toast__action::before {
+  content: '';
+  position: absolute;
+  inset: -4px -14px -10px;
 }
 
 /* close affordance — a matte key face; the whole toast body is also a pointer dismiss shortcut */

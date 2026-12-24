@@ -97,6 +97,11 @@ settles.
   (2026-12-24; machine: `chain-ui`)
 - Audio Settings locks the device, buffer and rate while a track records, with a line that says why. Is it in the way?
   (2026-12-24; machine: `audio-settings-startup`)
+- Load a saved sound, or click its name in a track, over a chain you have not saved; then import an old session over the
+  amp you play. A note offers UNDO, and ↶ UNDO stays at the top of My sounds until you quit: is it where you look for it,
+  and does it bring back what you had? (2026-12-24; machine: `named-sounds`, `session-tones`)
+- With ECHO's or REVERB's panel open, or a knob on it held, the arrows pick the track and Space records there; Shift+arrow
+  moves the panel: does the next take land where you look? (2026-12-24; machine: `unit-faces`)
 
 ### Only on the rig
 

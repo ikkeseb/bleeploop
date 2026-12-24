@@ -2,7 +2,8 @@
  * pnpm probe named-sounds
  * Drive My sounds and a note slot's take label while the other slot is live.
  * Reload through IndexedDB, refuse a changed plugin before
- * touching the slot, restore the original bytes, open the recalled amp's editor, and roll back a half-loaded chain. Scripted feed
+ * touching the slot, restore the original bytes, open the recalled amp's editor, and roll back a half-loaded chain. An unsaved
+ * sound a saved one replaced comes back by UNDO, from the note and from the library, its LIVE with it. Scripted feed
  * and host replies only: no native plugin, real audio, or on-disk desktop upgrade.
  */
 import assert from 'node:assert/strict';
@@ -140,7 +141,68 @@ await probe(async ({ open }) => {
     }
     await saved.click();
     await closed();
+    const undo = page.locator('.toast').getByRole('button', { name: 'UNDO', exact: true });
     if (chain) {
+      const plays = (kinds) => page.waitForFunction((want) => {
+        const now = window.__lf.native.chain.chains()[0].units;
+        return now.map((u) => u.kind).join() === want && now.every((u) => u.state === 'seated');
+      }, kinds);
+      const live = (want) => page.waitForFunction(async (on) =>
+        (await import('/src/ui/state/native-io.ts')).inputArmed()[0] === on, want);
+      // The unsaved REVERB is one UNDO away, its LIVE with it. A second saved sound clicked by mistake, one that
+      // fails to load included, does not push it out, and only the last replacement's note stands.
+      await undo.click();
+      await plays('reverb');
+      await page.locator('.slot--a .slot__live').click();
+      await live(true);
+      await show();
+      await saved.click();
+      await closed();
+      await plays('synth,echo,plugin');
+      await live(false);
+      await page.evaluate(() => {
+        const { host, failures } = window.__lf.native.chain;
+        const recall = host.recall.bind(host);
+        host.recall = async (slot, units) => {
+          host.recall = recall;
+          failures.set(units.find((u) => u.spec.kind === 'echo').id, 'Cannot seat echo');
+          return recall(slot, units);
+        };
+      });
+      await show();
+      await saved.click();
+      await error(/The one you had is back/);
+      consumeConsoleErrors('[sounds] recall failed');
+      await saved.click();
+      await closed();
+      assert.equal(await undo.count(), 0, 'a note about an older replacement is gone');
+      await show();
+      await library.getByRole('button', { name: /UNDO.*REVERB/ }).click();
+      await closed();
+      await plays('reverb');
+      await live(true);
+      await show();
+      assert.equal(await library.getByRole('button', { name: /UNDO/ }).count(), 0, 'nothing unsaved was replaced by the UNDO');
+      await saved.click();
+      await closed();
+      // Off by the player's hand it stays off: the synth taken out leaves LIVE off, and he does not press it.
+      await page.evaluate(() => {
+        const { host, chains } = window.__lf.native.chain;
+        return host.remove(chains()[0].units[0].id);
+      });
+      await plays('echo,plugin');
+      await pick('Lead');
+      await plays('synth,echo,plugin');
+      await show();
+      await library.getByRole('button', { name: /UNDO.*REVERB/ }).click();
+      await closed();
+      await plays('reverb');
+      await page.waitForTimeout(200);
+      await live(false);
+      await show();
+      await saved.click();
+      await closed();
+      await plays('synth,echo,plugin');
       const restored = await units();
       console.log('Restored chain:', restored);
       assert.deepEqual(restored, [['synth', 1, false], ['echo', null, true], ['plugin', null, false]]);
@@ -166,8 +228,18 @@ await probe(async ({ open }) => {
       await page.waitForFunction(() => document.querySelector('.slot--a .plate__name').textContent.trim() === 'After dark *', undefined, { timeout: 3000 })
         .catch(() => {});
       assert.equal(await label(), 'After dark *', 'a knob turned in the drawer marks the saved sound as changed');
-      // A name typed into the open menu is a search, spaces included: it adds nothing.
+      // The edit is unsaved too: loading the saved one over it leaves the edit one UNDO away, still marked.
       await page.keyboard.press('Escape');
+      await page.locator('.slot--a [data-kind="echo"] .plate__lamp').click();
+      await page.waitForFunction(() => !window.__lf.native.chain.chains()[0].units[1].bypass);
+      await show();
+      await saved.click();
+      await closed();
+      assert.deepEqual([await label(), (await units())[1]], ['After dark', ['echo', null, true]]);
+      await undo.click();
+      await page.waitForFunction(() => document.querySelector('.slot--a .plate__name').textContent.trim() === 'After dark *');
+      assert.deepEqual((await units())[1], ['echo', null, false], 'the edit is back');
+      // A name typed into the open menu is a search, spaces included: it adds nothing.
       await show();
       await page.keyboard.type('fake amp');
       assert.equal((await units()).length, 3, 'a typed name adds nothing to the chain');
@@ -196,5 +268,21 @@ await probe(async ({ open }) => {
     await page.locator('.lp-lane').first().locator('.lp-lane__sound').filter({ hasText: 'After dark' }).click();
     await page.waitForFunction(() => window.loads.length >= 4);
     assert.deepEqual(await page.evaluate(() => window.loads.slice(2)), restored, 'track recalled the original tone');
+    // A plugin over a slot set to Off, its level changed since: UNDO brings the plugin back, not Off.
+    await pick('Off');
+    await show();
+    await library.locator('.sound-library__source').filter({ hasText: 'Probe Keys' }).click();
+    await page.waitForFunction(async () => {
+      const { setSlotLevel, slotPlugins } = await import('/src/ui/state/instrument.ts');
+      if (!slotPlugins()[0]) return false;
+      setSlotLevel(0, 0.5);
+      return true;
+    });
+    await page.locator('.lp-lane').first().locator('.lp-lane__sound').filter({ hasText: 'After dark' }).click();
+    await undo.click();
+    await page.waitForFunction(async () => {
+      const { slotLevel, slotPlugins } = await import('/src/ui/state/instrument.ts');
+      return slotPlugins()[0]?.id === 'keys' && slotLevel(0) === 0.5;
+    });
   }
 });
