@@ -1,5 +1,5 @@
 import { createEffect, createSignal, onCleanup } from 'solid-js';
-import { dismissToast, notifyError, notifyNote, type ToastAction } from '../../notify';
+import { dismissToast, notifyError, notifyNote } from '../../notify';
 import { activeSlot, slotLevel, slotOff, slotPlugins, slotTakesInput, slotUnset } from './instrument';
 import { serializeLive } from './instrument-slots';
 import { inputArmed, resumeEngineLive } from './native-io';
@@ -104,7 +104,13 @@ export function markUnitEdited(unit: UnitId): void {
   for (const slot of [0, 1] as const) if (slotChain(slot).units.some((u) => u.id === unit)) markSlotEdited(slot);
 }
 
+/** Each slot's LIVE as the player last had it (`watchSounds`): a recalled sound that takes no input switches it off. */
+const liveChoice = [false, false];
+
 export function watchSounds(slot: Slot): void {
+  createEffect(() => {
+    if (!soundBusy() && takesInput(slot)) liveChoice[slot] = inputArmed()[slot];
+  });
   // A slot without a key is between two states: a reload or a new device brings the same source back.
   createEffect(() => {
     if (sourceKey(slot) && !currentSound(slot)) forgetSelection(slot);
@@ -159,9 +165,14 @@ async function operate(work: () => Promise<void>): Promise<boolean> {
 const capture = (slot: Slot): Promise<Sound> => chainShown() ? captureChainSound(slot) : captureFixedSound(slot);
 const detailOf = (sound: Sound): string => sound.kind === 'chain' ? chainDetail(sound) : fixedDetail(sound);
 
+/** Resolves once no recall, save or import of a sound is under way. */
+async function soundsFree(): Promise<void> {
+  while (soundBusy()) await new Promise((resolve) => setTimeout(resolve, 50));
+}
+
 /** An import's settings go in with no recall or save of a sound beside them, and wait for one under way. */
 export async function withSoundsHeld(work: () => Promise<void>): Promise<void> {
-  while (soundBusy()) await new Promise((resolve) => setTimeout(resolve, 50));
+  await soundsFree();
   setBusy(true);
   try {
     await work();
@@ -211,18 +222,21 @@ async function unsavedSound(slot: Slot): Promise<Replaced | null> {
   return { sound: await capture(slot), row };
 }
 
-/** Each slot's note about its last replacement: a newer one, or its UNDO, takes it down. */
+/** Each slot's note about its last replacement: a newer one, or its UNDO, takes it down. Its press waits for a
+ * sound still loading in the other slot, and is dropped where this slot's sound was replaced meanwhile. */
 const notes: (number | null)[] = [null, null];
-function tellReplaced(slot: Slot, message = '', detail = '', undo?: ToastAction['run']): void {
+function tellReplaced(slot: Slot, message = '', detail = '', undo?: () => void): void {
   const last = notes[slot];
   if (last !== null) dismissToast(last);
-  notes[slot] = undo ? notifyNote(message, detail, { label: 'UNDO', run: undo }) : null;
+  if (!undo) {
+    notes[slot] = null;
+    return;
+  }
+  const note = notifyNote(message, detail, { label: 'UNDO', run: () => void soundsFree().then(() => notes[slot] === note && undo()) });
+  notes[slot] = note;
 }
 const offerUndo = (slot: Slot, message: string): void =>
   tellReplaced(slot, message, 'UNDO is also at the top of My sounds until you quit.', () => void undoReplaced(slot));
-
-/** Each slot's LIVE as the player last had it: a sound that takes no input switches it off. */
-const liveChoice = [false, false];
 
 /** Swap `slot`'s sound for `sound`, answering the one it replaced (`unsavedSound`). */
 async function exchange(slot: Slot, sound: Sound): Promise<Replaced | null> {
@@ -231,7 +245,6 @@ async function exchange(slot: Slot, sound: Sound): Promise<Replaced | null> {
     if (state === 'RECORDING' || state === 'OVERDUBBING') throw new Error('Finish the take before changing sounds.');
   }
   const choice = selected[slot][0]();
-  if (takesInput(slot)) liveChoice[slot] = inputArmed()[slot];
   const old = await unsavedSound(slot);
   try {
     if (sound.kind === 'chain') await applyChainSound(slot, sound);

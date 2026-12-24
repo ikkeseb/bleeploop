@@ -181,18 +181,25 @@ await probe(async ({ open }) => {
       await closed();
       await plays('reverb');
       await live(true);
-      // LIVE the player switched off stays off.
-      await page.locator('.slot--a .slot__live').click();
-      await live(false);
-      await show();
-      await saved.click();
-      await closed();
-      await undo.click();
-      await plays('reverb');
-      await page.waitForFunction(async () => !(await import('/src/ui/state/sounds.ts')).soundBusy());
-      await live(false);
       await show();
       assert.equal(await library.getByRole('button', { name: /UNDO/ }).count(), 0, 'nothing unsaved was replaced by the UNDO');
+      await saved.click();
+      await closed();
+      // Off by the player's hand it stays off: the synth taken out leaves LIVE off, and he does not press it.
+      await page.evaluate(() => {
+        const { host, chains } = window.__lf.native.chain;
+        return host.remove(chains()[0].units[0].id);
+      });
+      await plays('echo,plugin');
+      await pick('Lead');
+      await plays('synth,echo,plugin');
+      await show();
+      await library.getByRole('button', { name: /UNDO.*REVERB/ }).click();
+      await closed();
+      await plays('reverb');
+      await page.waitForTimeout(200);
+      await live(false);
+      await show();
       await saved.click();
       await closed();
       await plays('synth,echo,plugin');
