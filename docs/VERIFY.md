@@ -492,7 +492,8 @@ LF_AMP_CLAP="<dir>/BleepLoop Amp.clap" cargo test --lib --no-default-features li
 ```
 
 With `DISPLAY` naming a private Xvfb, `plugin_tests::a_second_amp_takes_over_and_opens_its_editor` run the same
-way takes one amp over by a second and opens its window (D29's exemption).
+way exchanges one amp for a second, measures the change against the sound of either, and opens the second's
+window and a third's (D29's exemption).
 
 The DSP's tests are `lf-engine`'s `tests/amp.rs`.
 

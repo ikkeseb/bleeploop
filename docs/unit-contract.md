@@ -33,10 +33,11 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
   it ends with a removal. The native chain host still removes every unit at shutdown, but a plugin unit
   that removal ends keeps its own file (`unit-<id>.tone`, or its pin `unit-<id>.pin`), so the rig record's
   restore at the next launch brings it back under its id with its own tone; a unit already leaving (the
-  player's removal, a source replacement) retires as any removal does. A recall (§2) takes the old units out
-  the same way, and retires them only once the new chain is on disk, and with them each unit the restore
-  still holds in that slot with no plate; if the sound fails, they come back under their ids, and a plugin
-  that then refuses its own settings leaves the old chain to the next launch's restore.
+  player's removal, a source replacement) retires as any removal does. A recall (§2) keeps the old units'
+  files the same way, and retires them only once the new chain is on disk, and with them each unit the restore
+  still holds in that slot with no plate. A sound that fails leaves the old units playing; where a plugin file
+  on both sides made them leave first (below), they come back under their ids, and a plugin that then refuses
+  its own settings leaves the old chain to the next launch's restore.
 - **The rig record is the native host's** (decided 2026-11-25: the record, its writer, the restore and the
   crash marker; their rules in `src-tauri/crates/lf-rig`, the glue in `src-tauri/src/engine_io/rig/`). The
   page keeps only the one-time upgrade of the WebView's old record and hands it over (§6). The record, its
@@ -82,7 +83,7 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
   slot; a second instance in the SAME chain is refused its editor (its parameters work). An add waits, 2 s at
   most, for a leaving instance of its file, so the one that takes its place owns the editor. A recalled sound
   loads beside the chain it replaces, but a plugin file that chain holds loads only once the old instance has
-  ended, with the slot's live input off. BleepLoop Amp is exempt on Linux: its windows share nothing
+  ended, with the slot's live input off; one still closing after 12 s fails the sound. BleepLoop Amp is exempt on Linux: its windows share nothing
   (`chain_cmds.rs` `binds_window`, the rule's one home). `unordered` and
   `orphaned` apply per unit as per slot today; `instrument-controls.mjs` gains each case.
 - **Changes:** `MAX_UNITS = 8` beside `SLOT_COUNT` (`api.rs`); `EngineSlot` (`engine_io/plugins.rs`) and
@@ -108,8 +109,8 @@ interface ChainHost {
   add(slot: 0 | 1, unit: UnitId, spec: UnitSpec, at: number, toneToken?: number): Promise<'seated' | 'waiting'>;
   remove(unit: UnitId): Promise<void>;
   /** A saved sound for the slot's whole chain, as one native transaction (`engine_io/rig/recall.rs`): prepared
-   *  beside the old one, then exchanged in one block at `level`. It plays whole, or the old chain is back under
-   *  its ids with its tones and no slot default moved. False: nothing changed, call again with the slot's live
+   *  beside the old one, then exchanged for it whole, `level` with it (§3). It plays, or the old chain does,
+   *  under its ids with its tones, and no slot default moved. False: nothing changed, call again with the slot's live
    *  input off (`quiet`, D29). */
   recall(slot: 0 | 1, units: { id: UnitId; spec: UnitSpec; source: boolean; toneToken?: number }[], level: number, quiet: boolean): Promise<boolean>;
   /** A fresh instance under the same id, place and bypass (§3's replace of itself), if `unit` is still
@@ -220,7 +221,10 @@ today's `FADE_SECONDS`): lifecycle (undelayed input ↔ what the seat sounds), i
   whole. Both chains play the same input side by side, the old one alone heard until the new one has run
   in (its latency sum and 10 ms), then one 10 ms crossfade between the two finished sounds, each at its
   own gain; the old units then get their releases, stop and go back. No silence, no level outside the two
-  sounds', no delay on the monitor (`slots.rs`).
+  sounds', no delay on the monitor (`slots.rs`). The host follows it as one operation: until the engine
+  applies it, the feed's plates, the slot gain in the settings and the record are the old sound's (`held`
+  alone says that a take holds it), and the player's moves of that gain are heard; then all of them turn at
+  once. A restart of an old unit under way ends with the old chain (`unit_host.rs` `EngineHost::exchange`).
 - **Move:** the chain's output dips to silence over 10 ms, the order changes on the frame the dip ends,
   it comes back over 10 ms. Every unit is called for every frame once, so a tail rings on through its new
   successors. A dip, because one stateful instance cannot run in two orders at once. A move changes no
