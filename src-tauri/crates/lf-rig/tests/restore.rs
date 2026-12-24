@@ -667,7 +667,22 @@ fn c25_first_marker_write_fails_before_any_builtin_add() {
     assert!(!rig.trace.contains(&Action::Commit), "nothing placed");
     assert!(rig.held(1) && rig.held(2));
     assert_eq!(rig.m.plan().pending[0].len(), 1);
+    assert!(rig.m.notice().is_some_and(|n| n.plugins_held && n.forgotten.is_empty()), "the page is told");
     assert!(rig.done());
+}
+
+#[test]
+fn a_load_marker_that_cannot_be_written_tells_and_keeps_what_was_told() {
+    // Writes: 1 the record without the leftover marker's unit, 2 that marker's removal, 3 the first
+    // marker, 4 the one naming the plugin, which fails.
+    let mut rig = Rig::new();
+    rig.fail_writes = vec![4];
+    rig.open(record(slot(vec![plug(1), fx(2, UnitKind::Echo), plug(3)], vec![]), slot(vec![], vec![])), MarkerRead::Names(vec![1]));
+    assert_eq!(rig.adds(), [2]);
+    assert!(rig.held(3));
+    let notice = rig.m.notice().expect("told");
+    assert!(notice.plugins_held);
+    assert_eq!(notice.forgotten.len(), 1, "a page that comes later still hears what was forgotten");
 }
 
 #[test]
