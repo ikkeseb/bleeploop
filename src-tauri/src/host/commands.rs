@@ -364,17 +364,34 @@ pub async fn plugin_open_editor(slot: u8, frontend_epoch: u32, app: tauri::AppHa
     validate_slot(slot)?;
     blocking(app, "plugin_open_editor", move |engine, state| engine.plugin_open_editor(state, frontend_epoch, slot)).await
 }
-/// The next editor window opens centred on the BleepLoop window's monitor (`editor_window_linux.rs`): asked
-/// before every open, a slot's and a chain unit's (`chain_open_editor`) alike.
+/// BleepLoop's window, kept at startup so that no open copies an app handle on a command's thread for it: tao
+/// counts the copies without atomics, and a lost count in the end frees the handle under the main loop.
 #[cfg(target_os = "linux")]
-pub(crate) fn place_editor_windows(app: &tauri::AppHandle) {
-    super::editor_window::set_placement(main_window_monitor(app));
-}
-/// The monitor the main window is on, as the toolkit reports it; `None` when it cannot be read.
+static MAIN_WINDOW: std::sync::OnceLock<tauri::WebviewWindow> = std::sync::OnceLock::new();
 #[cfg(target_os = "linux")]
-fn main_window_monitor(app: &tauri::AppHandle) -> Option<super::editor_window::Placement> {
+pub(crate) fn keep_main_window(app: &tauri::App) {
     use tauri::Manager;
-    let monitor = app.get_webview_window("main")?.current_monitor().ok()??;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = MAIN_WINDOW.set(window);
+    }
+}
+/// The next editor window opens centred on the BleepLoop window's monitor (`editor_window_linux.rs`): asked
+/// before a chain unit's editor opens (`chain_open_editor`). Read on the main thread: Tauri
+/// reads a monitor's work area on the thread that asks, over GTK's own X connection (the AppImage runs on X11),
+/// and from a second thread that aborts the app.
+#[cfg(target_os = "linux")]
+pub(crate) async fn place_editor_windows(app: &tauri::AppHandle) {
+    let (answer, mut monitor) = tauri::async_runtime::channel(1);
+    // Not queued (the app closes): the sender goes with the closure, and the answer is none.
+    let _ = app.run_on_main_thread(move || {
+        let _ = answer.try_send(main_window_monitor());
+    });
+    super::editor_window::set_placement(monitor.recv().await.flatten());
+}
+/// The monitor the main window is on, as the toolkit reports it; `None` when it cannot be read. Main thread only.
+#[cfg(target_os = "linux")]
+fn main_window_monitor() -> Option<super::editor_window::Placement> {
+    let monitor = MAIN_WINDOW.get()?.current_monitor().ok()??;
     let (at, size) = (monitor.position(), monitor.size());
     let monitor_rect = super::editor_window::Rect {
         x: at.x,

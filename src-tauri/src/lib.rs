@@ -352,7 +352,10 @@ pub fn run() {
                 engine_io::mode::EngineApp::setup(app.handle());
             }
             #[cfg(target_os = "linux")]
-            linux_audio::setup(app)?;
+            {
+                host::keep_main_window(app);
+                linux_audio::setup(app)?;
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
