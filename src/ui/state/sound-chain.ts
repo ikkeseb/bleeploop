@@ -59,7 +59,7 @@ function validParam(key: UnitParamId, v: number | undefined): boolean {
   return v <= (key.startsWith('gain') ? SLOT_GAIN_MAX : 1);
 }
 
-async function validate(sound: ChainSound): Promise<void> {
+function validate(sound: ChainSound): void {
   const { caps } = platform.chain;
   const invalid = new Error('This chain sound is incomplete or incompatible.');
   if (sound?.kind !== 'chain' || !Array.isArray(sound.units) || sound.units.length > MAX_CHAIN ||
@@ -70,13 +70,19 @@ async function validate(sound: ChainSound): Promise<void> {
     if (u.kind === 'plugin') {
       if (!caps.tones || !caps.exportTones) throw new Error('This host cannot restore plugin settings.');
       if (!(u.tone instanceof Uint8Array) || !u.tone.length || u.tone.length > MAX_TONE_BYTES) throw invalid;
-      if (!(await scannedPickerPlugins()).some((p) => samePluginDescriptor(p, u.plugin))) {
-        throw new Error(`${u.name} is missing or has changed. Rescan plugins and try again.`);
-      }
     } else {
       if (!Object.hasOwn(fields, u.kind) || !offersBuiltin(caps, u.kind) || u.source !== (u.kind === 'synth') ||
           !u.params || Object.keys(u.params).length !== fields[u.kind].length ||
           !fields[u.kind].every((key) => validParam(key, u.params[key]))) throw invalid;
+    }
+  }
+}
+
+/** Asked before a recall only: a chain that plays can be taken while the launch's scan still runs. */
+async function checkInstalled(sound: ChainSound): Promise<void> {
+  for (const u of sound.units) {
+    if (u.kind === 'plugin' && !(await scannedPickerPlugins()).some((p) => samePluginDescriptor(p, u.plugin))) {
+      throw new Error(`${u.name} is missing or has changed. Rescan plugins and try again.`);
     }
   }
 }
@@ -106,7 +112,7 @@ export async function captureChainSound(slot: Slot): Promise<ChainSound> {
     }
   }
   const sound: ChainSound = { kind: 'chain', units, level };
-  await validate(sound);
+  validate(sound);
   if (before !== stamp(slot)) throw new Error('The chain changed while saving. Try again.');
   return sound;
 }
@@ -142,7 +148,8 @@ async function park(slot: Slot, sound: ChainSound, tokens: number[]): Promise<Re
 // The host owns the exchange: the sound plays whole, or the old chain is back with its settings.
 async function recall(slot: Slot, sound: ChainSound): Promise<void> {
   const before = stamp(slot);
-  await validate(sound);
+  validate(sound);
+  await checkInstalled(sound);
   const old = chainKey(slot);
   const tokens: number[] = [];
   chooseChainUnit(slot);
