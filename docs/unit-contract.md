@@ -41,8 +41,8 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
   crash marker; their rules in `src-tauri/crates/lf-rig`, the glue in `src-tauri/src/engine_io/rig/`). The
   page keeps only the one-time upgrade of the WebView's old record and hands it over (§6). The record, its
   writer and the shutdown's close are wired into the app with chain mode: on Windows DEV only, behind
-  `lf.chainNative`; on Linux in any build running the JACK chain (the default; `BLEEPLOOP_TEST_CHAIN=0` keeps the legacy seats; on the ordinary
-  profile, whose legacy setup its first launch upgrades in place), whose restore host (`src-tauri/src/linux_audio/rig_host.rs`) holds
+  `lf.chainNative`; on Linux in every build (on the ordinary
+  profile, whose legacy setup its first launch upgrades in place), whose restore holds
   what JACK does not seat (§6). The restore and the crash
   marker run behind a host interface (`RestoreHost`, `engine_io/rig/restore.rs`) the app provides
   (`engine_io/rig/host.rs`); with no engine started, no restore runs. `rig.json` in the app-local data folder (`rig.dev.json`
@@ -371,9 +371,9 @@ below reads an old key through the resolver that reads it today, so a missing ke
   pin aside with a `.recovered` suffix (numbered on collision). They remain available for manual
   recovery and are never loaded automatically.
 - **The JACK exception:** the JACK chain profile seats what Windows seats but a VST2
-  (`src-tauri/src/linux_audio/chain_mode.rs` `Guarded::seats`, one arm per kind). The player's add of one
+  (`src-tauri/src/engine_io/chain_cmds.rs` `check_plugin_format`). The player's add of one
   is refused before anything is built; a record unit of one is held at its place and keeps its record
-  entry and its tone (`src-tauri/src/linux_audio/rig_host.rs`). What it seats takes Windows' rules:
+  entry and its tone. What it seats takes Windows' rules:
   a source heads its slot, and an effect that comes back a source behind another seat parks on `Placement`.
 - **Tones:** a migrated plugin unit's first load starts from its slot and plugin's v0.8.9 file (§1).
 - **Slot volume:** a plugin slot takes `savedPluginLevel` (`lf.pluginGain.*`, else 0.9 for a scanned

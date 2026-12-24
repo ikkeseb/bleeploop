@@ -92,7 +92,7 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   effect pick's auto-start) `SetSlotLive`; the cap shows the feed's `live` (`state/native-io.ts`).
 - **The chain seam:** DEV opts in with `__lfChainFake` in the browser and `lf.chainNative` (localStorage,
   read once per page: `src/platform/host.tauri.ts`) on Windows; a Windows release never does. JACK runs
-  it in any Linux build unless `BLEEPLOOP_TEST_CHAIN=0`.
+  it in every Linux build.
   When `platform.chain.available`, each slot draws the feed's `chains` (`units/ChainLine.tsx`,
   `state/chain.ts`): one plate anatomy, the `+`, moves by menu and drag, the OTT's, the ECHO's, the REVERB's and the RING MOD's faces (one
   frame, `units/UnitFace.tsx`: home just under the plate, nothing drawn between them, moved and scaled by
@@ -125,7 +125,7 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
 ## Open threads (non-gate)
 
 - **Chain mode's activation.** Without its platform's opt-in, `tauriChainHost` rejects chain calls before IPC:
-  Windows' is DEV only (`lf.chainNative`); JACK's is native's marker in any build (absent only under `BLEEPLOOP_TEST_CHAIN=0`), which
+  Windows' is DEV only (`lf.chainNative`); JACK's is native's marker in every build, which
   also gives the chain the plugin library (`PluginHost.library`: Plugins page, Rescan, `+`) without a legacy slot host.
   The JACK switch enables every built-in and CLAP/VST3 plugins of any role (not VST2). Both hosts support contract §6's durable migration
   (the record, its restore and its crash marker native, `engine_io/rig/` with its rules in

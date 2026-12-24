@@ -1,5 +1,15 @@
 # src-tauri/: open threads (no gate)
 
+- Linux, a realtime run that is not a session's bytes: the kernel kills the app when WebKitGTK's `ReceiveQueue` runs 200 ms
+  without a sleep (`session_parts.rs`). With the parts it ran 10 to 20 ms a save on a full jam (five 60 s lanes, the release
+  AppImage, 2026-12-24), yet with the limit lowered to 60 ms the app was killed once in 16 saves, by a run of 65 ms after a save's
+  last part; 52 ms came in an empty app. Both at load 40 to 50 with the PC swapping. Not understood: the thread may spin on a
+  lock whose holder gets no processor time. Next check: the same run at load under 20, then an empty app under load, reading
+  user against kernel time for every run over 12 ms.
+- Linux, dropouts beside a full jam's saves: at block 128 on a virtual sink the output missed about 1000 frames over some 20 saves
+  of a full jam and none in the 20 s control before them, before and after the parts alike; the app's xrun count stayed 0. The PC
+  was loaded, and holes fell outside the saves too. Next check: a quiet PC and the real interface, `missingFrames` read before and
+  after ten fader moves with five full lanes, against as long without a touch.
 - Linux, Surge XT VST3: a preset picked inside the plugin's own window saves and recalls its tone, but the
   slot's parameter drawer shows no new values (0 edit events; after a user-preset recall the probe read the
   edited value, 0.796, not the saved 1). Not understood: whether Surge raises `kParamValuesChanged` or the host
@@ -62,9 +72,7 @@
   unit the player changed, or one that redeemed an import, retiring into a slot file the release reads,
   and a DEV scan's cache entries. Not new with the native record (DEV chain units did it before).
   Linux's too: every Linux build runs the JACK chain on the ordinary profile, so a debug launch shares
-  the release app's `tones/` and scan cache the same way. A known effect, not a defect: a
-  legacy launch (`BLEEPLOOP_TEST_CHAIN=0`) after chain launches plays its slot's file, which a chain unit of the same plugin may have
-  retired into (rig-restart's T1 runs before any retire, so it hears the slot's own tone). Next check, before chains reach players: a DEV run on a copy of a release profile, diffing `tones/` and
+  the release app's `tones/` and scan cache the same way. Next check, before chains reach players: a DEV run on a copy of a release profile, diffing `tones/` and
   the scan cache after a session; if the release's tones moved, a DEV tone folder of its own with the
   release's as a read-only fallback.
 - A chain boot's full plugin scan (`src/app/boot.ts`, started once the rig's targeted scan settled, or after

@@ -107,8 +107,7 @@ displays. The first selects the endpoints in Audio Settings. It pins the observe
 offers it, and otherwise verifies the server-default preference.
 The second reopens the same private profile and verifies the controls and native device status.
 The test records two notes from the built-in organ using the lane and keyboard controls; it picks
-the organ from slot A's `+`, as the chain every Linux build runs offers it, or from the legacy source
-picker when `BLEEPLOOP_TEST_CHAIN=0` is set. The
+the organ from slot A's `+`, as the chain offers it. The
 stereo sink monitor must contain the live phrase and two matching replays at the engine's bar
 length followed by silence. The runner prints its temporary directory with the unamplified WAV,
 app logs and measurements. An increase in JACK xruns or skipped device frames fails the timing
@@ -141,7 +140,7 @@ node verify/linux-app/chain-probe.mjs src-tauri/target/debug/app
 
 The probe starts a fresh app profile, a private PipeWire graph and an Xvfb display.
 It runs the debug process serving the development frontend with the chain, which every Linux build
-runs (`BLEEPLOOP_TEST_CHAIN=0` keeps the legacy one-plugin seats), a bundled one included, on the ordinary
+runs, a bundled one included, on the ordinary
 profile (`com.bleeploop.app`: native data, WebView storage and autosave). Its first launch on a
 profile upgrades the legacy setup in place, and the legacy keys stay (`docs/unit-contract.md` §6),
 so any launch on a real legacy profile migrates it. A debug build keeps its
@@ -307,8 +306,8 @@ Each must fail its copy's value, level, archive tone and post-import value, leve
 node verify/linux-app/rig-restart.mjs src-tauri/target/debug/app "$fixtures" [CONTROL]
 ```
 
-The same rig and fixtures, sixteen launches on one private ordinary profile, which the chain shares
-(about 2.5 min, 99 checks). The page
+The same rig and fixtures, thirteen launches on one private ordinary profile, which the chain shares
+(about 2 min). The page
 (`verify/linux-app/rig-restart-page.mjs`) asks the runner for each step and reports what it sees;
 the runner keeps the disk side (the rig record and its crash marker, `lf_rig::DEV_FILES`, and
 `tones/` in the profile's `com.bleeploop.app` folder), the sound at the sink and the app's own exit status (the
@@ -317,10 +316,10 @@ failure). With a 0.1 pulse and the master at 0.5, the CLAP gain at 1.5 (G) and a
 VST3 signed square (Q, whose place changes the level) and ECHO at level 0 (no repeat), the order
 and each copy's tone are heard.
 
-0. The same binary with `BLEEPLOOP_TEST_CHAIN=0`: G into slot A through its picker, GAIN 1.5, level
-   0.8, a graceful exit: `lf.rigRecall` names G and `slot0-*.tone` holds 1.5. Nothing is copied or
-   injected: the chain launches run on this profile as it is, plus the probe's own seed, ECHO's send
-   on at level 0 (RING MOD's untouched).
+0. No launch: `verify/linux-app/legacy-profile.json` is what the one-plugin host Linux had stored (recorded once,
+   before it went) with G in slot A, GAIN 1.5, level 0.8: `lf.rigRecall` names G, `slot0-*.tone` holds 1.5. The
+   runner moves its paths to this run's HOME (the tone's checksum and file name made anew), and seeds it
+   with the probe's own ECHO send, on at level 0 (RING MOD's untouched).
 1. The upgrade in place: `rig_open` answers `absent`, the import `present`; slot A is G (1.5 from the legacy
    tone, fader 0.8) and ECHO with its value; no RING MOD, on the page or on disk; heard at 0.06.
    Then Q and G2 (0.25) are added, Q moved behind G, the levels set to 1.2 and 0.7: heard at
@@ -329,15 +328,8 @@ and each copy's tone are heard.
    `unit-<id>.tone`, else the `unit-<id>.pin` it started from) decodes to its own gain; G2's reads
    0.25, written within 2 s of that change (`SAVE_QUIET`), so only the exit's own save can have
    written it. The record is in `com.bleeploop.app`, no `.chain-test` folder exists, and every
-   `lf.*` key but the probe's own is as launch 0's own snapshot holds it, the seeded send by value
+   `lf.*` key but the probe's own is as the stored profile holds it, the seeded send by value
    (read by the next launch's first page).
-
-- T1, a legacy launch (no flag) after the chain's: G is back in slot A from `lf.rigRecall`, its tone
-  restored from the slot file (GAIN 1.5), at level 0.8, heard at 0.06; the record and every
-  `unit-*` file are byte-identical after it.
-- T2, a chain launch after it: `rig_open` answers `present`, no import call leaves the page; launch
-  1's chain is back with its gains and faders, and the legacy launch's keys are as its own last
-  snapshot holds them (read by launch 2).
 
 2. The restart: the same ids, order, values, faders and sound; the crash marker gone after the
    settle; a reload adds nothing; 48 → 44.1 → 48 kHz keeps the chain and the record, heard at each.
@@ -383,7 +375,7 @@ its scenario runs with the fault and the run stops there, printing `CONTROL HELD
 checks it names failed and nothing else did (its launch's exit, the earlier launches, the run and the
 teardown included); its list names what follows from its fault too (`CONTROLS` in the runner). `--kill-at-exit` (SIGKILL where launch 1 exits: G2's tone and the exit's
 save), `--late-exit` (the exit 3 s after G2's change: the exit's save, the quiet save having written
-it), `--no-legacy` (no launch 0 and no seed, an empty profile: the upgrade's plugin, level and sound),
+it), `--no-legacy` (nothing seeded, an empty profile: the upgrade's plugin, level and sound),
 `--drop-record` (the record deleted before launch 2: the ids and order), `--swap-tones` (G's and
 G2's tones swapped: their gains and the sound), `--keep-file` (Q's bundle stays: the held chain and
 its sound), `--drop-marker` (the marker deleted before launch 7: the app aborts again; it holds only on the app's
@@ -397,18 +389,19 @@ and must be gone (a failed check if one is not).
 
 ## Linux plugin hosting
 
-The Linux app hosts CLAP and VST3 plugins in its slots with the Windows host's owners
-(`src-tauri/src/linux_audio/plugins.rs`). Two tests load real test plugins through that host and
-render offline on the idle engine, no device and nothing audible: a steady input through slot 0 with
+The Linux app hosts CLAP and VST3 plugins as units of its slots' chains, with the Windows host's owners
+(`host/unit_owner.rs`). Two tests (`src-tauri/src/linux_audio/plugin_tests.rs`) add real test plugins as a
+player's add does and render offline on the idle engine, no device and nothing audible: a steady input through slot 0 with
 GO LIVE must come out ×0.5 at the plugin's default, ×1.5 after a host-set parameter, ×1.5 again once a
-rebuild at 44.1 kHz has evicted and re-activated it, dry after the unload, and ×1.5 at the next load
-from the tone the unload saved. A pass-through build of the plugin fails the first check. A third
+rebuild at 44.1 kHz has evicted and re-activated it, dry after its removal, and ×1.5 at the next load
+from the tone the removal saved. A pass-through build of the plugin fails the first check. A third
 runs the CLAP plugin's own 10 ms timer and fd (a socket pair it writes on each tick) through the
 owner loop with no editor and no display: both counts (its TICKS and FD WAKES parameters) must rise
 while it is loaded, and the plugin aborts the process on a callback after its `destroy` or for a
 registration it does not hold. A fourth stores the tone `LEAKREGS`, which the plugin refuses and then
 leaves its timer and fd registered at `destroy`: the owner creates the next instance on the same loop,
 and the host must have forgotten both (without `forget_registrations` on that path the plugin aborts).
+The plugin's own count of instances destroyed so must rise by one, so build it from the same tree.
 The same filter selects the Surge editor tests below; without `DISPLAY` and their plugin they print
 `SKIPPED` and pass.
 
@@ -416,7 +409,7 @@ The same filter selects the Surge editor tests below; without `DISPLAY` and thei
 sh verify/linux-plugins/build.sh /tmp/lf-plugins
 cd src-tauri && LF_TEST_CLAP=/tmp/lf-plugins/clap/LfTestGain.clap \
   LF_TEST_VST3=/tmp/lf-plugins/vst3/LfTestGain.vst3 \
-  cargo test --lib linux_audio::plugins -- --ignored --nocapture
+  cargo test --lib linux_audio::plugin_tests -- --ignored --nocapture --skip amp_clap_round_trip
 ```
 
 The scan child runs on its own too: `target/debug/app --scan-one <path>` prints the descriptor. The
@@ -432,9 +425,9 @@ Surge XT's CLAP and VST3 editors from slot 0 on a private X display. Each must s
 plugin draws into, take an XTEST drag that moves exactly one parameter, the host reads it back (VST3:
 it reaches the host as that parameter's `performEdit`) and the plugin redraws the drag's area; stay open
 across a rebuild at 44.1 kHz whose re-activated unit plays a note, where the same drag back must move the
-same parameter again; close by `CloseEditor` and by a `WM_DELETE_WINDOW` sent as a window manager sends
+same parameter again; close by the app and by a `WM_DELETE_WINDOW` sent as a window manager sends
 it, only after the window advertised it in `WM_PROTOCOLS` (arriving as `EditorClosed`), and leave no
-window behind after either or after an unload with it open. Surge XT 1.3.4 passes both (the drag moves
+window behind after either or after a removal with it open. Surge XT 1.3.4 passes both (the drag moves
 "A LFO 1 Delay"); `LF_TEST_SHOTS` keeps a screenshot of each step.
 
 No window manager runs on the Xvfb, so the test's own X client stands in for one: it interns the
@@ -449,7 +442,7 @@ Xvfb :93 -screen 0 1600x1000x24 -nolisten tcp &
 mkdir -p /tmp/lf-home/.local/share && ln -s "$SURGE/share/surge-xt" /tmp/lf-home/.local/share/
 cd src-tauri && env -u WAYLAND_DISPLAY DISPLAY=:93 HOME=/tmp/lf-home LF_TEST_SHOTS=/tmp/lf-shots \
   LF_TEST_SURGE_CLAP="$SURGE/lib/clap/Surge XT.clap" LF_TEST_SURGE_VST3="$SURGE/lib/vst3/Surge XT.vst3" \
-  cargo test --lib linux_audio::plugins::tests::surge -- --ignored --nocapture --test-threads=1
+  cargo test --lib linux_audio::plugin_tests::surge -- --ignored --nocapture --test-threads=1
 ```
 
 Where the window opens: the ignored `an_editor_window_asks_for_its_centred_place` gives the window a
@@ -466,15 +459,15 @@ Hyprland session shows.
 In the app: `verify/linux-app/plugin-probe.mjs` runs a debug app (built with `build.devUrl`
 `http://127.0.0.1:14937`, as § Linux desktop audio builds it) on a private PipeWire graph of two null
 sinks, its own X display and a temporary HOME, with the test plugins as its only plugin folders, and
-picks the CLAP one in slot A and the VST3 one in slot B through the slots' own pickers. Each must load,
-show its name on the slot and list its Gain; then Off in slot A must unload its plugin from the running
-engine. Given an unpacked Surge XT release as a fourth argument, the page then picks Surge XT (CLAP) in
-slot A, whose editor opens with the pick, closes and reopens it with the slot's editor control, and
-picks Surge XT (VST3) there; at each open the runner must find the editor window on the display
+adds the CLAP one in slot A and the VST3 one in slot B from the slots' own `+` menus. Each must seat
+and list its Gain; then slot A's must leave the running
+engine. Given an unpacked Surge XT release as a fourth argument, the page then adds Surge XT (CLAP) in
+slot A, opens its editor, closes and reopens it with its plate's editor control, removes it and
+adds Surge XT (VST3) there; at each open the runner must find the editor window on the display
 (`xprop`: the plugin's name, the host's `WM_CLASS`), check that the window the app logged
-(`editor window 0x… open`) is alive, and screenshot the whole display beside `probe.png`; after the
-close by the control and after the unload, that window must be gone (`xprop -id` fails with
-`BadWindow`; any other failure fails the probe). It passes with Surge XT 1.3.4 on the Omarchy PC
+(`editor window 0x… open`) is alive and centred on the monitor, and screenshot the whole display beside `probe.png`; after the
+close by the control and after the removal, that window must be gone (`xprop -id` fails with
+`BadWindow`; any other failure fails the probe). On the slot pickers it had until the chain became the only slot host it passed with Surge XT 1.3.4 on the Omarchy PC
 (`/usr/bin/Xvfb`; the app's own GTK window has interned the window manager atoms there).
 
 ```sh
@@ -492,10 +485,10 @@ BleepLoop Amp, the built-in guitar amp as a CLAP effect (`src-tauri/crates/lf-am
 cargo test -p lf-amp-clap --test gui -- --ignored
 ```
 
-The real-host test scans, loads, drives and recalls it through a Linux slot:
+The real-host test scans, loads, drives and recalls it on the Linux chain:
 
 ```sh
-LF_AMP_CLAP="<dir>/BleepLoop Amp.clap" cargo test --lib --no-default-features linux_audio::plugins::tests::amp_clap_round_trip -- --ignored --nocapture --test-threads=1
+LF_AMP_CLAP="<dir>/BleepLoop Amp.clap" cargo test --lib --no-default-features linux_audio::plugin_tests::amp_clap_round_trip -- --ignored --nocapture --test-threads=1
 ```
 
 The DSP's tests are `lf-engine`'s `tests/amp.rs`.
@@ -508,18 +501,16 @@ without FUSE 2 and prints its version (`--version`, before Tauri starts). The sm
 click would, on a private graph and display with a temporary HOME. The first launch must log its
 startup and plugin scan. A second launch sharing its profile must exit successfully before startup,
 leaving the first launch running. The test then closes the first app.
-It clears `BLEEPLOOP_TEST_CHAIN`, so it launches as a player does: the chain.
 
 ```sh
 XVFB=/path/to/Xvfb sh verify/linux-app/appimage-smoke.sh \
   src-tauri/target/release/bundle/appimage/BleepLoop-x86_64.AppImage /tmp/appimage.png /tmp/lf-plugins
 ```
 
-The JACK chain is the AppImage's default; `BLEEPLOOP_TEST_CHAIN=0` keeps the legacy one-plugin seats. On disk, an
+On disk, an
 empty profile's first chain launch writes the release record, rig.json, in the `com.bleeploop.app` data folder (a debug
-build keeps rig.dev.json), and `rig.lock` is free after exit; a launch with `BLEEPLOOP_TEST_CHAIN=0` on that profile
-leaves rig.json byte-identical. The
-release log (`com.bleeploop.app/logs/bleeploop.log`) names neither mode: a clean rig open logs nothing.
+build keeps rig.dev.json), and `rig.lock` is free after exit. In the
+release log (`com.bleeploop.app/logs/bleeploop.log`) a clean rig open logs nothing.
 
 **An AppImage built on Arch never runs on the owner's profile.** It bundles Arch's WebKitGTK, which on its first
 launch moves the profile's IndexedDB (`databases/indexeddb/v1/tauri_localhost_0/…/IndexedDB.sqlite3`) to a newer

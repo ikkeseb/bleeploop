@@ -76,8 +76,7 @@ function requireEpoch(): number {
 /** Present before the app loads in the Linux JACK shell. A browser on Linux still uses its own platform. */
 export const jackHost = '__LF_JACK__' in globalThis;
 
-/** Windows DEV opt-in, read once per page. JACK follows the marker its host injects in every build unless
- * `BLEEPLOOP_TEST_CHAIN=0` keeps the legacy one-plugin seats. */
+/** Windows DEV opt-in, read once per page. JACK always runs the chain. */
 function readWindowsChain(): boolean {
   if (jackHost || !import.meta.env.DEV) return false;
   try {
@@ -88,11 +87,10 @@ function readWindowsChain(): boolean {
 }
 
 const windowsChain = readWindowsChain();
-const jackChain = jackHost && '__LF_TEST_CHAIN__' in globalThis;
-const chainNative = windowsChain || jackChain;
+const chainNative = windowsChain || jackHost;
 
 const tauriPluginHost: PluginHost = {
-  available: !jackChain,
+  available: !jackHost,
   library: true,
   async init() {
     frontendEpoch = await invoke<number>('host_init');
@@ -143,7 +141,7 @@ const tauriPluginHost: PluginHost = {
   onEditorClosed(cb) {
     return subscribe<PluginSlot>('plugin:editor-closed', (slot) => cb(slot));
   },
-  // A tone moves as raw bytes both ways, as a session does (`engine_snapshot`).
+  // A tone moves as raw bytes both ways, in one body: it is 16 MiB at most (`host/tone.rs`).
   async takeTone(slot) {
     const bytes = await invoke<ArrayBuffer>('plugin_tone_take', { slot });
     return bytes.byteLength > 0 ? new Uint8Array(bytes) : null;
@@ -192,6 +190,10 @@ function retireFeedChannel(channel: Channel<unknown> | null): void {
   internals?.unregisterCallback?.(channel.id);
 }
 
+/** One `engine_load_session` call's bytes, and the most `engine_snapshot_part` answers (`PART_BYTES` in
+ * `src-tauri/src/session_parts.rs`, with why). */
+const SESSION_PART_BYTES = 4 * 1024 * 1024;
+
 /**
  * The native engine over Tauri IPC: each method maps to an `engine_*` command in Rust
  * (`src-tauri/src/engine_io`); the feed arrives on a Tauri Channel. Payloads: `engine-wire.ts`.
@@ -215,12 +217,29 @@ const tauriEngineHost: EngineHost = {
     await invoke('engine_set_share', { endpoint });
   },
   // The session moves as raw bytes both ways: a JSON number array of a minute of five lanes would be
-  // tens of megabytes of text.
-  snapshot(master) {
-    return invoke<ArrayBuffer>('engine_snapshot', { master });
+  // tens of megabytes of text. In parts, each awaited before the next, so no body is large
+  // (`src-tauri/src/session_parts.rs`, which lets go of a transfer that stops halfway).
+  async snapshot(master) {
+    const { id, total } = await invoke<{ id: number; total: number }>('engine_snapshot', { master });
+    const bytes = new Uint8Array(total);
+    for (let offset = 0; offset < total; ) {
+      const part = new Uint8Array(await invoke<ArrayBuffer>('engine_snapshot_part', { id, offset }));
+      if (part.byteLength === 0) throw new Error('A part of the snapshot came back empty.');
+      bytes.set(part, offset); // throws for a part past the end
+      offset += part.byteLength;
+    }
+    return bytes.buffer;
   },
   async loadSession(bytes) {
-    await invoke('engine_load_session', bytes);
+    const total = bytes.byteLength;
+    let id: number | null = null;
+    for (let offset = 0; offset === 0 || id !== null; offset += SESSION_PART_BYTES) {
+      const part = bytes.slice(offset, offset + SESSION_PART_BYTES);
+      const headers: Record<string, string> = { offset: String(offset), total: String(total) };
+      if (id !== null) headers.id = String(id);
+      // The id the next part carries, or null: the engine has the session.
+      id = await invoke<number | null>('engine_load_session', part, { headers });
+    }
   },
   subscribe(onFrame) {
     stopEngineFeed?.();
@@ -425,7 +444,7 @@ const tauriUpdates: AppUpdates = {
   },
 };
 
-const NO_CHAIN = 'The native chain host is off (enable lf.chainNative in DEV; on JACK, BLEEPLOOP_TEST_CHAIN=0 turns it off).';
+const NO_CHAIN = 'The native chain host is off (enable lf.chainNative in DEV).';
 const noChain = async (): Promise<never> => {
   throw new Error(NO_CHAIN);
 };
@@ -564,7 +583,7 @@ const tauriChainHost: ChainHost = chainNative
       ...noChainTake,
     };
 
-const NO_RIG = 'The native rig record is off (enable lf.chainNative in DEV; on JACK, BLEEPLOOP_TEST_CHAIN=0 turns it off).';
+const NO_RIG = 'The native rig record is off (enable lf.chainNative in DEV).';
 
 /** The event native tells every page a restore notice with (`src-tauri/src/engine_io/rig/host.rs` `RIG_NOTICE`). */
 const RIG_NOTICE = 'rig:notice';
@@ -687,15 +706,6 @@ async function runBenchStalls(): Promise<void> {
       })
       .catch(() => clearInterval(timer));
   }, everyMs);
-}
-
-/**
- * DEV: end the host process at once (`debug_abort`: `std::process::abort`, as a plugin crashing the host
- * would), for the storage-kill probe (`src/debug/storage-kill.ts`). `setAt` is the page's `Date.now()` at
- * the write it measures; Rust prints the lag. Resolves never when it works; rejects in a release build.
- */
-export function tauriDebugAbort(setAt: number): Promise<void> {
-  return invoke('debug_abort', { setAt });
 }
 
 async function emitDiag(report: Record<string, unknown>): Promise<void> {

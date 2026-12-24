@@ -22,6 +22,7 @@ use super::midi::MidiHost;
 use super::plugins::EngineSlot;
 use super::rig::{self, Rig};
 use crate::host::tone::{ToneHandoff, ToneStore};
+use crate::session_parts::{self, LoadPart, ParkedSnapshot};
 use super::wire::FeedFrame;
 use super::{DeviceRequest, DeviceStatus, EngineHost, HostConfig, OpenError};
 
@@ -253,25 +254,25 @@ pub async fn engine_set_share(endpoint: Option<String>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || host.set_share(endpoint)).await.map_err(|e| format!("engine_set_share: {e}"))?
 }
 
-/// The committed loops as raw bytes (`session.rs`'s layout): JS gets an ArrayBuffer, not a JSON array.
-/// With `master` (an export's), the wet master rendered offline from them too. Off the IPC thread: a
-/// snapshot copies for up to about a second and a half, and a master's render can take longer.
+/// The committed loops as bytes (`session.rs`'s layout), parked for the page to pull in parts
+/// (`session_parts.rs`). With `master` (an export's), the wet master rendered offline from them too. Off
+/// the IPC thread: a snapshot copies for up to about a second and a half, and a master's render can take longer.
 #[tauri::command]
-pub async fn engine_snapshot(master: bool) -> Result<tauri::ipc::Response, String> {
+pub async fn engine_snapshot(master: bool) -> Result<ParkedSnapshot, String> {
     let host = app()?.host()?;
-    let bytes = tauri::async_runtime::spawn_blocking(move || host.snapshot(master)).await.map_err(|e| format!("engine_snapshot: {e}"))??;
-    Ok(tauri::ipc::Response::new(bytes))
+    tauri::async_runtime::spawn_blocking(move || host.snapshot(master).map(session_parts::park_snapshot))
+        .await
+        .map_err(|e| format!("engine_snapshot: {e}"))?
 }
 
-/// Load a session into an engine whose lanes are all EMPTY: the raw request body is the session's
-/// bytes (`session.rs`'s layout; `invoke('engine_load_session', bytes)` with a `Uint8Array`).
+/// Load a session into an engine whose lanes are all EMPTY: one part of its bytes (`session.rs`'s
+/// layout) per call (`session_parts.rs`), the engine asked at the last.
 #[tauri::command]
-pub async fn engine_load_session(request: tauri::ipc::Request<'_>) -> Result<(), String> {
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err("engine_load_session takes the session's bytes as the raw request body".to_string());
-    };
-    let (host, bytes) = (app()?.host()?, bytes.clone());
-    tauri::async_runtime::spawn_blocking(move || host.load_session(&bytes)).await.map_err(|e| format!("engine_load_session: {e}"))?
+pub async fn engine_load_session(request: tauri::ipc::Request<'_>) -> Result<Option<u64>, String> {
+    let (host, part) = (app()?.host()?, LoadPart::read(&request)?);
+    tauri::async_runtime::spawn_blocking(move || part.arrive(|bytes| host.load_session(bytes)))
+        .await
+        .map_err(|e| format!("engine_load_session: {e}"))?
 }
 
 /// Subscribe `channel` to the feed (replacing the last subscriber); its first frame is a reset.
