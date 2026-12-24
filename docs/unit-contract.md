@@ -357,8 +357,7 @@ below reads an old key through the resolver that reads it today, so a missing ke
   subscription registered late asks `rig.open()` once more for the notice); only on `absent` it runs the upgrade and, if the device
   still runs, calls `rig.import(record)` (5 s at most), which native stores only while it has none
   (`src/ui/state/rig-recall.ts` `openRig`, `importRig`). An answer of another shape than D13's counts as a
-  refusal. The first chain-mode page of this build deletes `lf.rig` and `lf.rigInFlight` (a DEV record never
-  restored natively). The upgrade runs after a scan of the legacy recall's plugin paths: each slot's plugin a
+  refusal. The upgrade runs after a scan of the legacy recall's plugin paths: each slot's plugin a
   plugin unit with a fresh id (dropped when the legacy crash marker is stored, as v0.8.9 would have), else its
   source as `instrument.ts` resolves `lf.slotSource.<n>` (unset: Lead in A, Bass in B, Off on a guitar-first
   install) as a SYNTH unit or an empty chain. The old keys stay one release.
