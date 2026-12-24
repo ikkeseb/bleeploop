@@ -324,8 +324,8 @@ async function forgetJam(): Promise<void> {
 
 /** Persist the jam `snapshot` inspected; resolves with the fingerprint that now counts as saved: the
  * saved snapshot's (`persistedFingerprint`), else the inspected one. `engine`: the one the lanes showed as
- * the save was queued. */
-async function persistCurrent(engine: number, snapshot = inspectJam()): Promise<string> {
+ * the save was queued; the loops of another are not saved (null), and the jam stays dirty. */
+async function persistCurrent(engine: number, snapshot = inspectJam()): Promise<string | null> {
   if (failedRestoreFingerprint && snapshot.value === failedRestoreFingerprint) return snapshot.value;
   // "Nothing committed" is decided BEFORE the grid is validated. A first take in flight has no loop and
   // the master grid is still 0 frames: the whole-bar check below would reject that as a save failure and
@@ -339,9 +339,9 @@ async function persistCurrent(engine: number, snapshot = inspectJam()): Promise<
     await forgetJam();
     return snapshot.value;
   }
-  // Another engine's loops, before the frame that tells of it: that frame moves every `revision`, and queues
-  // what protects the saved jam (`loopsDropped`) ahead of the save it brings.
-  if (committed.engine !== engine) return snapshot.value;
+  // Another engine's loops, before the whole frame that tells of it: that frame queues what protects the saved
+  // jam (`loopsDropped`), and the next poll saves behind it.
+  if (committed.engine !== engine) return null;
   // The first save after a restore keeps the archive when the jam did not move, and only then.
   await saveSnapshot(committed, restoredUnchecked);
   restoredUnchecked = false;
@@ -611,6 +611,7 @@ function start(from: SessionSource): () => void {
         const engine = from.engine();
         void serialized(() => persistCurrent(engine, current))
           .then((persisted) => {
+            if (persisted === null) return;
             saved = persisted;
             urgent = false;
             retryDelay = 0;
@@ -725,7 +726,7 @@ async function flush(): Promise<void> {
   if (!started) return;
   await readyPromise;
   const engine = jam().engine();
-  await serialized(() => persistCurrent(engine));
+  await serialized(async () => void (await persistCurrent(engine)));
 }
 
 /**
