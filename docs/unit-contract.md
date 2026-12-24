@@ -362,8 +362,7 @@ below reads an old key through the resolver that reads it today, so a missing ke
   subscription registered late asks `rig.open()` once more for the notice); only on `absent` it runs the upgrade and, if the device
   still runs, calls `rig.import(record)` (5 s at most), which native stores only while it has none
   (`src/ui/state/rig-recall.ts` `openRig`, `importRig`). An answer of another shape than D13's counts as a
-  refusal. The first chain-mode page of this build deletes `lf.rig` and `lf.rigInFlight` (a DEV record never
-  restored natively). The upgrade runs after a scan of the legacy recall's plugin paths: each slot's plugin a
+  refusal. The upgrade runs after a scan of the legacy recall's plugin paths: each slot's plugin a
   plugin unit with a fresh id (dropped when the legacy crash marker is stored, as v0.8.9 would have), else its
   source as `instrument.ts` resolves `lf.slotSource.<n>` (unset: Lead in A, Bass in B, Off on a guitar-first
   install) as a SYNTH unit or an empty chain. The old keys stay one release.
@@ -618,7 +617,7 @@ The UI is built against `src/platform/host.web.ts` first. The fake models the ch
 ## Still to measure
 
 - **Memory at an export and the worst callback** with stereo lanes: measured (`tests/perf.rs`, the
-  five-lane 60 s export): about 737 MB of the engine's own buffers held at the render's peak (live pool,
+  five-lane 60 s export; the render's own peak, `tests/export_memory.rs`): about 737 MB of the engine's own buffers held at the render's peak (live pool,
   snapshot, load, render engine), before the WAVs and the zip. The timings there were taken on a busy PC
   (Stage 3 read 50.8 % against its 50 % bar): a quiet rerun settles them.
 - **The lane FX per channel** (the pitch shifter above all) and two SYNTH banks: E1's and E3's perf bars;

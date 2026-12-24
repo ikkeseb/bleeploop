@@ -1,8 +1,9 @@
-import { Show, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
+import { Show, createEffect, createSignal, onCleanup, onMount, type JSX } from 'solid-js';
 import { activeIsDrum, availablePlugins, libraryReady, scanForPlugins, scanning } from './ui/state/instrument';
 import { cancelLearn, portsSummary } from './ui/state/midi';
 import { Keyboard } from './ui/keyboard/Keyboard';
 import { Looper } from './ui/looper/Looper';
+import { coverLanes } from './ui/looper/waveform';
 import { Transport } from './ui/transport/Transport';
 import { SessionTools } from './ui/transport/SessionTools';
 import { InstrumentSlot } from './ui/instrument/InstrumentSlot';
@@ -33,43 +34,60 @@ import { runAction } from './app/actions';
 import { installTransportKeys, type TransportKeys } from './app/transport-keys';
 import { installLfDebug } from './debug/lf';
 
+type Panel = 'settings' | 'help' | 'update';
+
+/** One of the command bar's tool icons: a toggle, or with `panel` the opener of the popover by that id. */
+function Tool(props: {
+  name: string;
+  label: string;
+  title: string;
+  on: boolean;
+  panel?: string;
+  ref?: (el: HTMLButtonElement) => void;
+  onClick: () => void;
+  children: JSX.Element;
+}) {
+  return (
+    <button
+      type="button"
+      class={`tool tool--${props.name}`}
+      classList={{ 'tool--on': props.on }}
+      aria-label={props.label}
+      aria-pressed={props.panel ? undefined : props.on}
+      aria-expanded={props.panel ? props.on : undefined}
+      aria-controls={props.panel}
+      ref={props.ref}
+      title={props.title}
+      onClick={() => props.onClick()}
+    >
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+        {props.children}
+      </svg>
+    </button>
+  );
+}
+
 export function App() {
-  const [settingsOpen, setSettingsOpen] = createSignal(false);
+  // The command-bar popovers share one anchor (top-right), so one is open at a time.
+  const [panel, setPanel] = createSignal<Panel | null>(null);
+  const togglePanel = (p: Panel) => setPanel((open) => (open === p ? null : p));
   // The Audio Settings page the panel shows: the gear opens DEVICE; an opener that names a page (a toast's
   // action, Help's link, an empty slot's line, `__lf.ui`: `src/settings-opener.ts`) lands there.
   const [settingsPage, setSettingsPage] = createSignal<SettingsPage>('device');
-  const [helpOpen, setHelpOpen] = createSignal(false);
-  const [updateOpen, setUpdateOpen] = createSignal(false);
-  // The command-bar popovers share one anchor (top-right), so opening one closes the others — they can
-  // never overlap, and the open caps stay mutually exclusive.
   const openSettings = () => {
-    setHelpOpen(false);
-    setUpdateOpen(false);
     setSettingsPage('device');
-    setSettingsOpen((v) => !v);
+    togglePanel('settings');
   };
   // Open Audio Settings on `page`, or switch an open panel to it; the panel takes focus either way, so an
   // opener that goes away (a toast's action) never leaves focus on <body>.
-  let settingsEl: HTMLDivElement | undefined;
+  let panelEl: HTMLDivElement | undefined;
   const showSettings = (page: SettingsPage) => {
-    setHelpOpen(false);
-    setUpdateOpen(false);
     setSettingsPage(settingsPageAvailable(page) ? page : 'device');
-    if (settingsOpen()) queueMicrotask(() => settingsEl?.focus());
-    else setSettingsOpen(true);
-  };
-  const openHelp = () => {
-    setSettingsOpen(false);
-    setUpdateOpen(false);
-    setHelpOpen((v) => !v);
-  };
-  const openUpdate = () => {
-    setSettingsOpen(false);
-    setHelpOpen(false);
-    setUpdateOpen((v) => !v);
+    if (panel() === 'settings') queueMicrotask(() => panelEl?.focus());
+    else setPanel('settings');
   };
 
-  // A11y: manage focus for the two command-bar popovers. On open, focus moves into the panel (so a
+  // A11y: manage focus for the command-bar popovers. On open, focus moves into the panel (so a
   // keyboard/SR user lands on the content, not stranded on the trigger); on a KEYBOARD close, focus
   // returns to the trigger that opened it (no lost focus after Escape). These are non-modal popovers
   // — the play path stays live behind them, Escape and a backdrop click close them — so role="dialog"
@@ -77,16 +95,13 @@ export function App() {
   // controls past its edges lie hidden under it. The return goes through transportKeys.returnFocus so
   // Space/Enter on the returned trigger still drive the looper (the transport yield rule lives at the
   // handler in transport-keys.ts).
-  let helpBtn: HTMLButtonElement | undefined;
-  let gearBtn: HTMLButtonElement | undefined;
+  const openers: Partial<Record<Panel, HTMLButtonElement>> = {};
   let stageBtn: HTMLButtonElement | undefined;
-  let updateBtn: HTMLButtonElement | undefined;
   // Pointer-vs-keyboard provenance of the last input lives in the transport-keys handler (installed
   // in onMount): a pointer-driven close must not return focus to the trigger (see TransportKeys).
   // Read (never written) here, so no signal churn.
   let transportKeys: TransportKeys | undefined;
   const lastInputWasPointer = () => transportKeys?.lastInputWasPointer() ?? false;
-  const focusPanel = (el: HTMLDivElement) => queueMicrotask(() => el.focus());
   // Tab past the panel's last control lands on its first, Shift+Tab before the first (or from the panel
   // itself, where an open puts focus) on its last. The panel's Tab stops in DOM order (no positive
   // tabindex in it); a hidden page's controls are not stops.
@@ -105,32 +120,21 @@ export function App() {
     e.preventDefault();
     to.focus();
   };
-  createEffect<boolean>((prevOpen) => {
-    const open = helpOpen();
-    if (prevOpen && !open && !lastInputWasPointer()) transportKeys?.returnFocus(helpBtn);
+  createEffect<Panel | null>((prev) => {
+    const open = panel();
+    if (prev && open !== prev && !lastInputWasPointer()) transportKeys?.returnFocus(openers[prev]);
     return open;
-  }, false);
-  createEffect<boolean>((prevOpen) => {
-    const open = settingsOpen();
-    if (prevOpen && !open && !lastInputWasPointer()) transportKeys?.returnFocus(gearBtn);
-    return open;
-  }, false);
-  createEffect<boolean>((prevOpen) => {
-    const open = updateOpen();
-    if (prevOpen && !open && !lastInputWasPointer()) transportKeys?.returnFocus(updateBtn);
-    return open;
-  }, false);
-  // The stage view's draw loop idles under the tuner, which covers it (the unit faces': `FaceHost`). The
-  // looper's keeps running under both: it is cheap, and it must see each overdub start to draw its layer.
+  }, null);
+  // The stage view's draw loop idles under the tuner, which covers it, and the looper's lanes under both
+  // (the unit faces': `FaceHost`).
   createEffect(() => suspendStageDraw(looper.tunerOn()));
+  createEffect(() => coverLanes(stageOpen() || looper.tunerOn()));
   // The stage view (`src/ui/stage/`) hides the popovers with the rest of the normal UI, so opening it
   // closes them; a keyboard close returns focus to its command-bar cap, as the popovers do.
   createEffect<boolean>((prevOpen) => {
     const open = stageOpen();
     if (open) {
-      setSettingsOpen(false);
-      setHelpOpen(false);
-      setUpdateOpen(false);
+      setPanel(null);
     } else if (prevOpen && !lastInputWasPointer()) transportKeys?.returnFocus(stageBtn);
     return open;
   }, false);
@@ -155,9 +159,7 @@ export function App() {
     const open = looper.tunerOn();
     if (open && !prevOpen) {
       tunerReturn = document.activeElement;
-      setSettingsOpen(false);
-      setHelpOpen(false);
-      setUpdateOpen(false);
+      setPanel(null);
     } else if (!open && prevOpen) {
       const back = tunerReturn;
       tunerReturn = null;
@@ -200,6 +202,29 @@ export function App() {
     });
   });
 
+  /** A command-bar popover's shell: a full-screen transparent backdrop click-catcher (closes on outside
+   * click; Escape handled at the window level) anchoring the panel top-right under the tools. The
+   * keyboard/MIDI play path still works behind it (keydown isn't blocked). */
+  const PanelPopover = (props: { id: string; label: string; children: JSX.Element }) => (
+    <div class="settings-popover__backdrop" onClick={() => setPanel(null)}>
+      <div
+        class="settings-popover"
+        id={props.id}
+        role="dialog"
+        aria-label={props.label}
+        tabindex={-1}
+        ref={(el) => {
+          panelEl = el;
+          queueMicrotask(() => el.focus());
+        }}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={wrapTab}
+      >
+        {props.children}
+      </div>
+    </div>
+  );
+
   onMount(() => {
     // First: pipe console.error + uncaught errors into the native log, so even a plugin-host init
     // failure below is captured in a release build (no visible WebView2 console otherwise).
@@ -223,9 +248,7 @@ export function App() {
         }
         // A pending MIDI learn takes the Escape next; the panel it was started from stays open.
         if (cancelLearn()) return;
-        if (settingsOpen()) setSettingsOpen(false);
-        if (helpOpen()) setHelpOpen(false);
-        if (updateOpen()) setUpdateOpen(false);
+        setPanel(null);
         if (stageOpen()) setStageOpen(false);
       },
     });
@@ -245,9 +268,9 @@ export function App() {
       // The popover drivers are supplied here because their signals are component-local.
       installLfDebug({
         openSettings: (page = 'device') => showSettings(page),
-        closeSettings: () => setSettingsOpen(false),
-        openHelp: () => setHelpOpen(true),
-        closeHelp: () => setHelpOpen(false),
+        closeSettings: () => setPanel((p) => (p === 'settings' ? null : p)),
+        openHelp: () => setPanel('help'),
+        closeHelp: () => setPanel((p) => (p === 'help' ? null : p)),
       });
       // Env-triggered native probes (DEV, PC only), one file each in `src/debug/`.
       const probes: Record<string, () => Promise<void>> = {
@@ -399,13 +422,13 @@ export function App() {
             <button
               type="button"
               class="tool-pill"
-              classList={{ 'tool-pill--on': updateOpen() }}
+              classList={{ 'tool-pill--on': panel() === 'update' }}
               aria-label={`Update ready, version ${updateOffered()?.version}`}
-              aria-expanded={updateOpen()}
+              aria-expanded={panel() === 'update'}
               aria-controls="lf-update-popover"
-              ref={updateBtn}
+              ref={(el) => (openers.update = el)}
               title={`BleepLoop v${updateOffered()?.version} is ready to install`}
-              onClick={openUpdate}
+              onClick={() => togglePanel('update')}
             >
               Update
             </button>
@@ -415,20 +438,16 @@ export function App() {
               restore affordance when the on-screen keyboard is hidden. Engaged = visible. One accessible
               name, the state through aria-pressed (a name that flips reads "Hide keyboard, pressed"); the
               title still says the action. */}
-          <button
-            type="button"
-            class="tool tool--kbd"
-            classList={{ 'tool--on': layoutStore.keyboardVisible() }}
-            aria-label={`On-screen ${keyboardNoun()}`}
-            aria-pressed={layoutStore.keyboardVisible()}
+          <Tool
+            name="kbd"
+            label={`On-screen ${keyboardNoun()}`}
             title={layoutStore.keyboardVisible() ? `Hide ${keyboardNoun()}` : `Show ${keyboardNoun()}`}
+            on={layoutStore.keyboardVisible()}
             onClick={layoutStore.toggleKeyboardHidden}
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-              <rect x="3" y="6" width="18" height="12" rx="1.5" />
-              <path d="M8 6v8M12 6v8M16 6v8" stroke-linecap="round" />
-            </svg>
-          </button>
+            <rect x="3" y="6" width="18" height="12" rx="1.5" />
+            <path d="M8 6v8M12 6v8M16 6v8" stroke-linecap="round" />
+          </Tool>
           {/* Rescan — re-runs the native scan so a plugin installed after startup shows up without a
               restart, in the slot picker and the chain's `+` alike. Hidden without a plugin library (the
               web build); disabled + spinning while a scan runs (aria-busy reflects that; the plugin chip's
@@ -458,137 +477,48 @@ export function App() {
           </Show>
           {/* Stage view — the performance layer read from across the room (`src/ui/stage/`); also on the
               B key and a learnable pedal (the `stageView` action). Engaged = open. */}
-          <button
-            type="button"
-            class="tool tool--stage"
-            classList={{ 'tool--on': stageOpen() }}
-            aria-label="Stage view"
-            aria-pressed={stageOpen()}
-            ref={stageBtn}
-            title="Stage view (B)"
-            onClick={toggleStage}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="16" rx="2" />
-              <path d="M7 9h2M7 12h2M7 15h2M12 9h5M12 12h5M12 15h5" stroke-linecap="round" />
-            </svg>
-          </button>
+          <Tool name="stage" label="Stage view" title="Stage view (B)" on={stageOpen()} ref={(el) => (stageBtn = el)} onClick={toggleStage}>
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <path d="M7 9h2M7 12h2M7 15h2M12 9h5M12 12h5M12 15h5" stroke-linecap="round" />
+          </Tool>
           {/* Tuner — the full-window tuner (`src/ui/tuner/`); also the N key and a learnable pedal (the
               `tunerToggle` action, which this key runs). Engaged = the engine says it is on. A tuning fork. */}
-          <button
-            ref={tunerBtn}
-            type="button"
-            class="tool tool--tuner"
-            classList={{ 'tool--on': looper.tunerOn() }}
-            aria-label="Tuner"
-            aria-pressed={looper.tunerOn()}
-            title="Tuner (N)"
-            onClick={() => runAction('tunerToggle')}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-              <path d="M8.5 3v7.5a3.5 3.5 0 0 0 7 0V3M12 14v7" />
-            </svg>
-          </button>
+          <Tool name="tuner" label="Tuner" title="Tuner (N)" on={looper.tunerOn()} ref={(el) => (tunerBtn = el)} onClick={() => runAction('tunerToggle')}>
+            <path d="M8.5 3v7.5a3.5 3.5 0 0 0 7 0V3M12 14v7" stroke-linecap="round" />
+          </Tool>
           {/* Help / shortcuts — universal (the keyboard play map applies in every build), so unlike the
               native-only rescan/gear it isn't gated on the plugin host. Engaged = panel open. */}
-          <button
-            type="button"
-            class="tool tool--help"
-            classList={{ 'tool--on': helpOpen() }}
-            aria-label="Help"
-            aria-expanded={helpOpen()}
-            aria-controls="lf-help-popover"
-            ref={helpBtn}
-            title="Help"
-            onClick={openHelp}
-          >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-              <circle cx="12" cy="12" r="9" />
-              <path d="M9.2 9.3a2.8 2.8 0 0 1 5.4 1c0 1.9-2.8 2.5-2.8 4" stroke-linecap="round" />
-              <circle cx="12" cy="17.4" r="0.9" fill="currentColor" stroke="none" />
-            </svg>
-          </button>
+          <Tool name="help" label="Help" title="Help" on={panel() === 'help'} panel="lf-help-popover" ref={(el) => (openers.help = el)} onClick={() => togglePanel('help')}>
+            <circle cx="12" cy="12" r="9" />
+            <path d="M9.2 9.3a2.8 2.8 0 0 1 5.4 1c0 1.9-2.8 2.5-2.8 4" stroke-linecap="round" />
+            <circle cx="12" cy="17.4" r="0.9" fill="currentColor" stroke="none" />
+          </Tool>
           {/* Audio Settings gear: opens the global device/buffer-size popover. Native-only. */}
           <Show when={hasDeviceSettings()}>
-            <button
-              type="button"
-              class="tool tool--gear"
-              classList={{ 'tool--on': settingsOpen() }}
-              aria-label="Audio Settings"
-              aria-expanded={settingsOpen()}
-              aria-controls="lf-audio-popover"
-              ref={gearBtn}
-              title="Audio Settings"
-              onClick={openSettings}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                {/* Drawn as Lucide's settings icon (ISC): six rounded teeth, one pointing up, and its hub, at the
-                    siblings' 1.8 stroke. The owner's pick 2026-10-17. */}
-                <path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" />
-                <circle cx="12" cy="12" r="3" />
-              </svg>
-            </button>
+            <Tool name="gear" label="Audio Settings" title="Audio Settings" on={panel() === 'settings'} panel="lf-audio-popover" ref={(el) => (openers.settings = el)} onClick={openSettings}>
+              {/* Drawn as Lucide's settings icon (ISC): six rounded teeth, one pointing up, and its hub, at the
+                  siblings' 1.8 stroke. The owner's pick 2026-10-17. */}
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" />
+              <circle cx="12" cy="12" r="3" />
+            </Tool>
           </Show>
         </div>
       </header>
 
-      {/* Audio Settings popover: a full-screen transparent backdrop click-catcher (closes on
-          outside click; Escape handled at the window level above) anchoring the panel top-right under
-          the command-bar gear. The keyboard/MIDI play path still works behind it (keydown isn't blocked). */}
-      <Show when={settingsOpen()}>
-        <div class="settings-popover__backdrop" onClick={() => setSettingsOpen(false)}>
-          <div
-            class="settings-popover"
-            id="lf-audio-popover"
-            role="dialog"
-            aria-label="Audio Settings"
-            tabindex={-1}
-            ref={(el) => {
-              settingsEl = el;
-              focusPanel(el);
-            }}
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={wrapTab}
-          >
-            <AudioSettings page={settingsPage()} onPage={setSettingsPage} />
-          </div>
-        </div>
+      <Show when={panel() === 'settings'}>
+        <PanelPopover id="lf-audio-popover" label="Audio Settings">
+          <AudioSettings page={settingsPage()} onPage={setSettingsPage} />
+        </PanelPopover>
       </Show>
-
-      {/* Update popover — same shell + anchor as the other two (one is open at a time). */}
-      <Show when={updateOpen()}>
-        <div class="settings-popover__backdrop" onClick={() => setUpdateOpen(false)}>
-          <div
-            class="settings-popover"
-            id="lf-update-popover"
-            role="dialog"
-            aria-label="Update"
-            tabindex={-1}
-            ref={focusPanel}
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={wrapTab}
-          >
-            <UpdatePanel />
-          </div>
-        </div>
+      <Show when={panel() === 'update'}>
+        <PanelPopover id="lf-update-popover" label="Update">
+          <UpdatePanel />
+        </PanelPopover>
       </Show>
-
-      {/* Help / shortcuts popover — same shell + anchor as the settings popover (one is open at a time). */}
-      <Show when={helpOpen()}>
-        <div class="settings-popover__backdrop" onClick={() => setHelpOpen(false)}>
-          <div
-            class="settings-popover"
-            id="lf-help-popover"
-            role="dialog"
-            aria-label="Help"
-            tabindex={-1}
-            ref={focusPanel}
-            onClick={(e) => e.stopPropagation()}
-            onKeyDown={wrapTab}
-          >
-            <Help />
-          </div>
-        </div>
+      <Show when={panel() === 'help'}>
+        <PanelPopover id="lf-help-popover" label="Help">
+          <Help />
+        </PanelPopover>
       </Show>
 
       {/* The open unit faces (the chain's OTT and ECHO): free-standing, over the row and the lanes; inert under the tuner. */}
@@ -601,7 +531,7 @@ export function App() {
       <Confirm suspended={looper.tunerOn()} />
 
       {/* The stage view: a full-window layer over the command bar and the stage below, which stay mounted
-          (no pane remounts, the looper keeps drawing) but go inert and unpainted while it is open. */}
+          (no pane remounts) but go inert and unpainted while it is open. */}
       <Show when={stageOpen()}>
         {/* inert under the tuner, which covers it */}
         <div class="sv-host" inert={looper.tunerOn()}>
@@ -620,7 +550,6 @@ export function App() {
           divider between it and its neighbour. */}
       <main class="stage" inert={stageOpen() || looper.tunerOn()}>
         <SplitStack
-          orientation="vertical"
           panels={stagePanels()}
           sizes={layoutStore.stageSizes}
           onSizes={layoutStore.setStageSizes}

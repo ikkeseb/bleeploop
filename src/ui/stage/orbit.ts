@@ -21,7 +21,7 @@ import {
   sampleEnvelope,
   turnTo,
   waitColor,
-  withAlpha,
+  wake,
   type Palette,
   type StageViewDef,
   type Surface,
@@ -136,18 +136,6 @@ function createOrbit(): ViewDraw {
     wakes = null;
     dirty = true;
     full = true;
-  }
-
-  /** A wake: the lane colour rising from nothing, one beat behind the playhead, to full at it. */
-  function wake(c: CanvasRenderingContext2D, color: string, span: number): CanvasGradient {
-    const g = c.createConicGradient(-span, 0, 0);
-    const end = span / TAU;
-    g.addColorStop(0, withAlpha(color, 0));
-    g.addColorStop(end * 0.6, withAlpha(color, 0.35));
-    g.addColorStop(end, withAlpha(color, 1));
-    g.addColorStop(Math.min(1, end + 0.0005), withAlpha(color, 0));
-    g.addColorStop(1, withAlpha(color, 0));
-    return g;
   }
 
   /**
@@ -303,7 +291,8 @@ function createOrbit(): ViewDraw {
     }
     if (!wakes) {
       const span = beats > 0 ? TAU / beats : TAU / 16;
-      wakes = { play: wake(c, pal.play, span), dub: wake(c, pal.dub, span), faint: wake(c, pal.faint, span) };
+      // Up to the playhead. No helper closure: one that captures `c` costs every frame an allocation.
+      wakes = { play: wake(c, pal.play, -span, span, 0.6, 0.35), dub: wake(c, pal.dub, -span, span, 0.6, 0.35), faint: wake(c, pal.faint, -span, span, 0.6, 0.35) };
     }
 
     const still = feed.reduced;

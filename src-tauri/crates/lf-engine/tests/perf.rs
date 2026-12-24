@@ -33,9 +33,9 @@
 //!   blocks it runs in, and no step of it moves more than `JOB_RATE` positions a frame.
 //! - A five-lane 60 s stereo export at 48 kHz (`a_five_lane_60s_export_memory_and_snapshot_callback`,
 //!   E1): records five full-buffer stereo lanes (30 bars at 120 BPM), takes the export's snapshot over
-//!   live 64-frame callbacks and renders the wet master (`render::wet_master_measured`). Prints the
-//!   exact `Vec` capacities held at each step (live pool, snapshot, load, render engine, output) and
-//!   the callback time while the snapshot copies (no bar of its own).
+//!   live 64-frame callbacks and renders the wet master (`render::wet_master`). Prints the
+//!   exact `Vec` capacities held at each step (live pool, snapshot, load, wet master) and the callback
+//!   time while the snapshot copies (no bar of its own). The render's own peak: `tests/export_memory.rs`.
 //!
 //! lf-engine builds at opt-level 3 in the dev profile too, but the Stage 3 load mixes in this file,
 //! which the dev profile leaves unoptimized: take the numbers from `--release`. The one test that is
@@ -63,9 +63,8 @@
 //! of 64): mean 20.5 % (after it 14.2 %, +6.3 %), worst 40.6 %, largest job step 65,536 positions.
 //! Five-lane 60 s stereo export at 48 kHz (deterministic `Vec` capacities): live pool 241.7 MiB (253.4 MB,
 //! 253,440,000 B), snapshot `pcm` 109.9 MiB (115.2 MB, 115,200,000 B; live + snap 351.6 MiB / 368.6 MB),
-//! render `Load` 110.0 MiB (115.3 MB, 115,312,520 B), render engine pool 241.7 MiB (253.4 MB, 253,440,000 B;
-//! peak held during render 703.2 MiB / 737.4 MB, render-only peak 351.7 MiB / 368.8 MB), render output
-//! 22.0 MiB (23.1 MB, 23,052,288 B; `WetMaster` 22.0 MiB / 23.0 MB, after render 373.5 MiB / 391.7 MB).
+//! render `Load` 110.0 MiB (115.3 MB, 115,312,520 B), `WetMaster` 22.0 MiB (23.0 MB; after render 373.5 MiB /
+//! 391.7 MB).
 //! Snapshot callback (220 blocks of 64): mean 180.8 µs / 13.56 % (after it 107.0 µs / 8.03 %), p99.9 and
 //! worst 377.3 µs (28.3 %) on a standalone rerun (under a contention spike in the full-suite run: mean
 //! 3321.3 µs / 249.1 %, after it 1886.1 µs / 141.5 %, worst 25061.4 µs / 1879.6 %).
@@ -82,14 +81,14 @@ use std::time::Instant;
 
 use assert_no_alloc::assert_no_alloc;
 use common::{code, violation_count, Opts, Rig};
-use lf_engine::dsp::compressor::{Compressor, Params};
+use lf_engine::dsp::compressor::{Compressor, THRESHOLD_DB};
 use lf_engine::dsp::fx::{FxKind, FxParam, MAX_FEEDBACK};
 use lf_engine::dsp::ott::{MonoOtt, Setting, StereoOtt};
 use lf_engine::dsp::synth::{Bass, PolyKind, PolySynth};
 use lf_engine::grid::{frames_per_bar, Frame, Meter};
 use lf_engine::looper::{job_frames, JOB_RATE};
 use lf_engine::overview::PEAK_FRAMES;
-use lf_engine::render::{wet_master_measured, RenderOptions};
+use lf_engine::render::wet_master;
 use lf_engine::units::{SynthUnit, SYNTH_IDS};
 use lf_engine::{
     Command, InputSend, InputSendParam, Instrument, LaneState, Load, LoadTrack, NoteTarget, Pair, ProcessContext, SessionJob, SlotEvent, SlotEventKind, Snapshot, UnitCx,
@@ -195,7 +194,7 @@ fn five_lanes_one_overdubbing_and_the_click_cost_under_a_tenth_of_the_block() {
 fn the_master_cost_at_64_and_128_frames() {
     let loud = |f: Frame| 0.8 * (f as f32 * std::f32::consts::TAU * 220.0 / RATE).sin();
     let square = |f: Frame| if (f as f32 * 220.0 / RATE).fract() < 0.5 { 1.0f32 } else { -1.0 };
-    let threshold = 10f32.powf(Params::MASTER_LIMITER.threshold / 20.0);
+    let threshold = 10f32.powf(THRESHOLD_DB / 20.0);
     let row = |name: &str, block: usize, mut times: Vec<f64>| {
         let period = block as f64 / 48000.0;
         let mean = times.iter().sum::<f64>() / times.len() as f64;
@@ -416,9 +415,9 @@ fn a_trim_of_the_longest_loop_costs_under_a_tenth_of_the_block_more() {
 /// Five-lane 60 s stereo export at 48 kHz: records five full-buffer stereo lanes (30 bars of 4/4 at
 /// 120 BPM), takes the export snapshot over live 64-frame callbacks (timing every block, plus the same
 /// number of steady-state blocks after it), builds the load and renders the wet stereo master
-/// (`lf_engine::render::wet_master_measured`). Prints the heap `Vec` capacities held at each step (the
-/// live pool, the snapshot, the load, the render's peak and its output) and the callback time while the
-/// snapshot copies. No bar of its own.
+/// (`lf_engine::render::wet_master`). Prints the heap `Vec` capacities held at each step (the live pool,
+/// the snapshot, the load, the wet master) and the callback time while the snapshot copies. No bar of
+/// its own; the render's peak is `tests/export_memory.rs`' to measure.
 #[test]
 #[ignore]
 fn a_five_lane_60s_export_memory_and_snapshot_callback() {
@@ -506,7 +505,7 @@ fn a_five_lane_60s_export_memory_and_snapshot_callback() {
         .sum();
     let load = Load { bpm: snapshot.bpm, meter: snapshot.meter, bars: snapshot.master / fpb, master: snapshot.master, tracks, result: None };
 
-    let (wet, render_bytes) = wet_master_measured(snapshot.rate, load, &[], RenderOptions::default()).expect("wet master renders");
+    let wet = wet_master(snapshot.rate, load, &[]).expect("wet master renders");
     assert_eq!(wet.left.len(), samples);
     assert_eq!(wet.right.len(), samples);
     let wet_bytes = (wet.left.capacity() + wet.right.capacity()) * std::mem::size_of::<f32>();
@@ -534,15 +533,11 @@ fn a_five_lane_60s_export_memory_and_snapshot_callback() {
         pct(worst)
     );
     println!(
-        "export memory (5 x 60 s stereo @ 48 kHz, Vec capacities):\n  live pool:     {:>6.1} MiB ({:>5.1} MB, {} B)\n  snapshot pcm:  {:>6.1} MiB ({:>5.1} MB, {} B)  [live + snap: {:.1} MiB / {:.1} MB]\n  render load:   {:>6.1} MiB ({:>5.1} MB, {} B)  [live + snap + load: {:.1} MiB / {:.1} MB]\n  render engine: {:>6.1} MiB ({:>5.1} MB, {} B)  [peak during render: {:.1} MiB / {:.1} MB; render-only peak: {:.1} MiB / {:.1} MB]\n  render output: {:>6.1} MiB ({:>5.1} MB, {} B)  [wet master: {:.1} MiB / {:.1} MB; after render: {:.1} MiB / {:.1} MB]",
+        "export memory (5 x 60 s stereo @ 48 kHz, Vec capacities):\n  live pool:     {:>6.1} MiB ({:>5.1} MB, {} B)\n  snapshot pcm:  {:>6.1} MiB ({:>5.1} MB, {} B)  [live + snap: {:.1} MiB / {:.1} MB]\n  render load:   {:>6.1} MiB ({:>5.1} MB, {} B)  [live + snap + load: {:.1} MiB / {:.1} MB]\n  wet master:    {:>6.1} MiB ({:>5.1} MB, {} B)  [after render: {:.1} MiB / {:.1} MB]",
         mib(live_pool), mb(live_pool), live_pool,
         mib(snapshot_bytes), mb(snapshot_bytes), snapshot_bytes, mib(live_pool + snapshot_bytes), mb(live_pool + snapshot_bytes),
         mib(load_bytes), mb(load_bytes), load_bytes, mib(live_pool + snapshot_bytes + load_bytes), mb(live_pool + snapshot_bytes + load_bytes),
-        mib(render_bytes.engine_pool), mb(render_bytes.engine_pool), render_bytes.engine_pool,
-        mib(live_pool + snapshot_bytes + render_bytes.peak), mb(live_pool + snapshot_bytes + render_bytes.peak),
-        mib(render_bytes.peak), mb(render_bytes.peak),
-        mib(render_bytes.output), mb(render_bytes.output), render_bytes.output,
-        mib(wet_bytes), mb(wet_bytes),
+        mib(wet_bytes), mb(wet_bytes), wet_bytes,
         mib(live_pool + snapshot_bytes + wet_bytes), mb(live_pool + snapshot_bytes + wet_bytes),
     );
     std::hint::black_box((&rig.engine, &snapshot.pcm, &wet.left, &wet.right));

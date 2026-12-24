@@ -1,4 +1,5 @@
 import { PEAK_FRAMES, clock, looper, sampleRate, type PeakView, type TrackState } from '../state/audio';
+import { METER_FLOOR_DB, barNumbers, digitAdvance, meterFrac } from './marks';
 import { masterBars } from './shared';
 import {
   PART_AHEAD,
@@ -13,9 +14,8 @@ import {
   paint,
   prepare,
   rgbOf,
-  waveInput,
   waveLook,
-  type WaveInput,
+  WaveInput,
   type WaveLook,
 } from './wave-looks';
 
@@ -38,6 +38,7 @@ import {
  * repaints only what moved (`repaint`): the playhead's old and new columns, the played/to-come cut's
  * step either way, the dense look's trail, a fade's band edges, blitted from the cached bitmaps — a few
  * small `drawImage`s and a `fillRect` per track, holding 60fps with flat GC even with all five tracks live.
+ * Nothing is drawn under the stage view or the tuner, which cover the lanes (`coverLanes`).
  *
  * The bar grid is derived from `masterBars()` (the shared bar-math in `shared.ts`) so it can
  * never disagree with the spoken loop length. That is the ONLY place Solid signals are read
@@ -60,8 +61,6 @@ const GRID_BAR = 'rgba(148,168,215,.11)'; //   bar lines — readable, a step ov
 /** The ruler (`drawGrid`), CSS px: its numbers' top margin, and the clear gap under them to the wave. */
 const RULER_TOP = 4;
 const RULER_GAP = 3;
-/** The ruler's digits, one string each, so a numeral draws without allocating. */
-const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 /**
  * The plain look: the wave is one filled, anti-aliased BODY in its colour, the take's level, its own
  * edge the only edge (no second silhouette around it). Alpha per state (of the colour): a sounding take
@@ -109,13 +108,9 @@ const fadeTo: number[] = [];
 const fadeFrom: number[] = [];
 
 interface LaneColors {
-  empty: string;
-  recording: string;
-  overdubbing: string;
-  playing: string;
-  stopped: string;
+  /** The take's colour per tone (`TONE_*`). */
+  tones: string[];
   playhead: string;
-  rec: string;
   mid: string;
   /** The same tokens as packed RGB, for the looks' gradients, with the glass under them. */
   rgb: WaveInput['rgb'];
@@ -127,100 +122,95 @@ interface Remaining {
   mode: string;
 }
 
-interface Lane {
-  remaining?: Remaining;
-  index: number;
-  canvas: HTMLCanvasElement;
-  ctx: CanvasRenderingContext2D;
-  /** Off-screen cached waveform+grid bitmap (device pixels). */
-  wave: HTMLCanvasElement;
-  wctx: CanvasRenderingContext2D;
-  colors: LaneColors;
+class Lane {
+  constructor(
+    readonly index: number,
+    readonly canvas: HTMLCanvasElement,
+    readonly ctx: CanvasRenderingContext2D,
+    /** Off-screen cached waveform+grid bitmap (device pixels). */
+    readonly wave: HTMLCanvasElement,
+    readonly wctx: CanvasRenderingContext2D,
+    readonly colors: LaneColors,
+    readonly remaining?: Remaining,
+  ) {
+    this.wi = new WaveInput(colors.rgb);
+  }
   /** Device-pixel backing-store size and the CSS size it was derived from. */
-  dw: number;
-  dh: number;
-  cssW: number;
-  cssH: number;
-  dpr: number;
+  dw = 0;
+  dh = 0;
+  cssW = -1;
+  cssH = -1;
+  dpr = 0;
   /** The element or the device-pixel ratio moved since the last measure (`sizes`, `markAllResized`). */
-  resized: boolean;
+  resized = false;
   /** Dirty trackers — re-rasterise the bitmap when any of these change. */
-  lastVersion: number;
-  lastWaiting: boolean;
-  lastState: TrackState | '';
+  lastVersion = -2;
+  /** The state at the last frame, drawn or covered (`coverLanes`): an overdub's start is seen by it. */
+  seen: TrackState | '' = '';
+  lastWaiting = false;
+  lastState: TrackState | '' = '';
   /** Mute at the last rasterise — a muted take is drawn dimmed so silence reads from the stage. */
-  lastMuted: boolean;
+  lastMuted = false;
   /** Master loop length at the last rasterise — grid geometry changes when this does. */
-  lastMasterFrames: number;
+  lastMasterFrames = -1;
   /** A recording take's span at the last rasterise (0: none) — its bins are placed over it. */
-  lastSpan: number;
+  lastSpan = 0;
   /** Grid cache: the bar count for `gridMaster`, recomputed (reading bpm) only when master changes. */
-  gridMaster: number;
-  gridBars: number;
+  gridMaster = -1;
+  gridBars = 0;
   /** Cached bar-number font string (depends on dpr and the row's height) — so rasterise allocates nothing. */
-  gridFont: string;
-  /** The ruler's metrics for `rulerFont` (`measureRuler`): one digit's advance (every figure one width,
+  gridFont = '';
+  /** The ruler's metrics for `rulerFont` (`drawGrid`): one digit's advance (every figure one width,
    * tabular), the digits' ascent, device px. `strip`: the band the ruler holds at the row's top at the last
    * rasterise (0: no ruler); the wave's reach stops under it. */
-  rulerFont: string;
-  digitW: number;
-  rulerAsc: number;
-  strip: number;
+  rulerFont = '';
+  digitW = 0;
+  rulerAsc = 0;
+  strip = 0;
   /** The wave's per-column scratch, 4 × `dw` (set on resize, reused by every rasterise): the outer
    * envelope's top and bottom and the body's, as signed amplitudes. */
-  cols: Float32Array;
-  /** Per bin, on the display's scale (`shown`), filled once per rasterise ahead of `envelope`: the body's
-   * level (`level` × `BODY_K`) and the bin's max and min. They grow with the take, never shrink. Computed
-   * once per bin rather than per column and per knot, and read from an array, so no double crosses a
-   * call that might not inline (a boxed return was ~1.4 MB/s in a take). The cubic runs through the
-   * shown values, so an attack's rise keeps its place in its bin (wave-steady). */
-  levels: Float64Array;
-  shownMax: Float32Array;
-  shownMin: Float32Array;
-  /** Per bin, the cubic's slopes into and out of each knot of those three rows (`slopes`), stride the
-   * arrays' length. */
-  slopes: Float32Array;
+  cols = new Float32Array(0);
   /** A fade at the last rasterise: `wave` holds the take grey, as it will be once stopped, and `fading`
    * (and `fadeAhead` where the look splits) the take sounding a step toward grey over it, each with the
    * grid (`fadeLayer`); `repaint` shows the sounding bitmaps inside the fade's band, `wave` outside it. */
-  lastFading: boolean;
-  fading: Fade | null;
-  fadeAhead: Fade | null;
+  lastFading = false;
+  fading: Fade | null = null;
+  fadeAhead: Fade | null = null;
   /** The last rasterise drew a fade's bitmaps. */
-  fadeOn: boolean;
+  fadeOn = false;
   /** The fade's band at the last frame, device rows [bandTop, bandBot) (both 0: none). */
-  bandTop: number;
-  bandBot: number;
+  bandTop = 0;
+  bandBot = 0;
   /** The look at the last rasterise (`wave-looks.ts`). */
-  lastLook: WaveLook | '';
+  lastLook: WaveLook | '' = '';
   /** The take as the looks other than `plain` read it (`wave-looks.ts`), reused by every rasterise. */
-  wi: WaveInput;
+  readonly wi: WaveInput;
   /** A look that draws the part to come turned down (`split`): `wave` holds the take as played, `ahead`
    * the same take as to come, both over the grid; each frame shows `wave` left of the cut, `ahead` right
    * of it (`repaint`). Made on the first split rasterise. */
-  split: boolean;
-  ahead: Fade | null;
+  split = false;
+  ahead: Fade | null = null;
   /** The dense look's trail (`trail`): `hot` the take at full burn (no grid), laid over the played part
    * behind the head through `mask`'s ramp (`trailW` device px wide) on the scratch `burn` (`drawTrail`). */
-  trail: boolean;
-  hot: Fade | null;
-  burn: Fade | null;
-  mask: HTMLCanvasElement | null;
-  trailW: number;
+  trail = false;
+  hot: Fade | null = null;
+  burn: Fade | null = null;
+  mask: HTMLCanvasElement | null = null;
+  trailW = 0;
   /** What the last frame drew over the bitmaps (`repaint`): the head's left edge (-1: none) and width,
    * the cut, the trail's span, so the next frame repaints only what moved. */
-  lastHX: number;
-  lastHW: number;
-  lastCut: number;
-  lastT0: number;
-  lastT1: number;
-  headColor: string;
+  lastHX = -1;
+  lastHW = 0;
+  lastCut = 0;
+  lastT0 = 0;
+  lastT1 = 0;
+  headColor = '';
   /** The loop as an overdub began (`keepBase`): the layer laid since is what the peaks gained over it
    * (`layerOf`, into `nu`). */
-  baseMin: Float32Array;
-  baseMax: Float32Array;
-  baseCount: number;
-  nu: Float64Array;
+  baseMin = new Float32Array(0);
+  baseMax = new Float32Array(0);
+  baseCount = 0;
+  nu = new Float64Array(0);
 }
 
 interface Fade {
@@ -265,20 +255,40 @@ function askGridFont(font: string): void {
 
 const lanes = new Map<HTMLCanvasElement, Lane>();
 
-/**
- * The command-bar ring dial rides the same loop: one SVG circle whose stroke-dashoffset follows the
- * plain loop phase. Registered by Transport.tsx; a signal here would be 40 writes/s from the drain
- * timer (invariant 6), so the dial is driven from this frame instead.
- */
-let dial: { el: SVGCircleElement; circumference: number; last: number } | null = null;
+/** The command bar's parts that ride the same loop, each drawn once a frame. */
+const riders = new Set<() => void>();
 
-function drawDial(): void {
-  if (!dial) return;
-  const offset = dial.circumference * (1 - looper.phaseValue());
-  if (Math.abs(offset - dial.last) < 0.05) return;
-  dial.last = offset;
-  dial.el.setAttribute('stroke-dashoffset', offset.toFixed(2));
+/** Draw `rider` every frame, starting the shared rAF loop if nothing else has; returns its stop. */
+function ride(rider: () => void): () => void {
+  riders.add(rider);
+  startLoop();
+  return () => {
+    riders.delete(rider);
+    stopIfIdle();
+  };
 }
+
+/**
+ * The command-bar ring dial (Transport.tsx): one SVG circle whose stroke-dashoffset follows the
+ * plain loop phase; a signal here would be 40 writes/s from the drain timer (invariant 6), so the dial is
+ * driven from this frame instead. Returns its stop.
+ */
+export function drawPhaseDial(el: SVGCircleElement, circumference: number): () => void {
+  let last = -1;
+  return ride(() => {
+    const offset = circumference * (1 - looper.phaseValue());
+    if (Math.abs(offset - last) < 0.05) return;
+    last = offset;
+    el.setAttribute('stroke-dashoffset', offset.toFixed(2));
+  });
+}
+
+/** A level at or above this (linear; −1 dBFS) reads hot: the command bar's meter turns red. */
+const HOT = 0.89;
+
+/** Frames since the record meter's aria text was last written; at `ARIA_FRAMES` it is written again. */
+const ARIA_FRAMES = 10;
+let ariaTick = 0;
 
 /**
  * The command-bar record-level meter rides the loop too: `--lvl` (0..1 over −60..0 dBFS, so a quiet
@@ -286,41 +296,31 @@ function drawDial(): void {
  * aria-valuenow/aria-valuetext refreshed ~6×/s. The text says "near clipping" from that red, and
  * "clipping" only at full scale (a record level of 1 or more).
  * Transport.tsx puts the AUTO threshold on the same scale via `meterFrac` (a low-frequency effect, not
- * this loop).
+ * this loop). Returns its stop.
  */
-let meter: { el: HTMLElement; last: number; hot: boolean; ariaTick: number } | null = null;
-
-const METER_FLOOR_DB = -60;
-/** A level at or above this (linear; −1 dBFS) reads hot: the command bar's meter turns red. */
-const HOT = 0.89;
-
-/** Linear amplitude → 0..1 across the meter's span (−60..0 dBFS); 0 and below → 0. */
-export function meterFrac(linear: number): number {
-  if (!(linear > 0)) return 0;
-  const frac = (20 * Math.log10(linear) - METER_FLOOR_DB) / -METER_FLOOR_DB;
-  return frac < 0 ? 0 : frac > 1 ? 1 : frac;
-}
-
-function drawMeter(): void {
-  if (!meter) return;
-  const raw = looper.recordLevel();
-  // Match the cyan tick's precision. A small change can take the level across it.
-  const lvl = Math.round(meterFrac(raw) * 1000) / 1000;
-  if (lvl !== meter.last) {
-    meter.last = lvl;
-    meter.el.style.setProperty('--lvl', lvl.toFixed(3));
-  }
-  const hot = raw >= HOT;
-  if (hot !== meter.hot) {
-    meter.hot = hot;
-    meter.el.classList.toggle('is-hot', hot);
-  }
-  if (++meter.ariaTick >= 10) {
-    meter.ariaTick = 0;
-    meter.el.setAttribute('aria-valuenow', lvl.toFixed(2));
-    const db = Math.round(METER_FLOOR_DB + -METER_FLOOR_DB * lvl);
-    meter.el.setAttribute('aria-valuetext', `${db} dBFS${raw >= 1 ? ', clipping' : hot ? ', near clipping' : ''}`);
-  }
+export function drawInputMeter(el: HTMLElement): () => void {
+  let last = -1;
+  let wasHot = false;
+  return ride(() => {
+    const raw = looper.recordLevel();
+    // Match the cyan tick's precision. A small change can take the level across it.
+    const lvl = Math.round(meterFrac(raw) * 1000) / 1000;
+    if (lvl !== last) {
+      last = lvl;
+      el.style.setProperty('--lvl', lvl.toFixed(3));
+    }
+    const hot = raw >= HOT;
+    if (hot !== wasHot) {
+      wasHot = hot;
+      el.classList.toggle('is-hot', hot);
+    }
+    if (++ariaTick >= ARIA_FRAMES) {
+      ariaTick = 0;
+      el.setAttribute('aria-valuenow', lvl.toFixed(2));
+      const db = Math.round(METER_FLOOR_DB + -METER_FLOOR_DB * lvl);
+      el.setAttribute('aria-valuetext', `${db} dBFS${raw >= 1 ? ', clipping' : hot ? ', near clipping' : ''}`);
+    }
+  });
 }
 
 /** How long a slot card's meter holds its peak, and its CLIP lamp after a clip (ms). */
@@ -412,39 +412,6 @@ export function setGridBeats(beats: number): void {
   }
 }
 
-/** Register the record-level meter element (Transport.tsx). */
-export function registerInputMeter(el: HTMLElement): void {
-  meter = { el, last: -1, hot: false, ariaTick: 0 };
-  startLoop();
-}
-
-/** Unregister the record-level meter; stops the loop if nothing else is registered. */
-export function unregisterInputMeter(): void {
-  meter = null;
-  stopIfIdle();
-}
-
-/** Register the ring-dial arc (Transport.tsx). Starts the shared rAF loop if nothing else has. */
-export function registerPhaseDial(el: SVGCircleElement, circumference: number): void {
-  dial = { el, circumference, last: -1 };
-  startLoop();
-}
-
-/** Unregister the ring-dial arc; stops the loop when no lane is registered either. */
-export function unregisterPhaseDial(): void {
-  dial = null;
-  stopIfIdle();
-}
-
-/**
- * The display's BAR.BEAT (Transport.tsx) is read off the same clock as the progress line, every frame:
- * the loop's phase, so a new clock anchor that moves the playhead moves the position with it (a read that
- * waited for the next beat once kept the bar a correction left behind). `grid` is plain: the loop's beats
- * (0 without a loop) and the beats a bar, kept by a Transport effect; the text is written only when it
- * changes (no signal, invariant 6).
- */
-let position: { el: HTMLElement; grid: { total: number; beats: number }; last: string } | null = null;
-
 // Once per change of beat, on the same heard frame as the head. Never start a second clock.
 function drawRemaining(lane: Lane): void {
   const r = lane.remaining;
@@ -480,30 +447,27 @@ function drawRemaining(lane: Lane): void {
   }
 }
 
-function drawPosition(): void {
-  if (!position) return;
-  const { total, beats } = position.grid;
-  let text = '—';
-  if (total > 0 && beats > 0 && looper.masterFramesValue() > 0) {
-    // a hair over, so a phase that lands a rounding error under a beat line counts that beat
-    const at = Math.floor(looper.phaseValue() * total + 1e-6) % total;
-    text = `${Math.floor(at / beats) + 1}.${(at % beats) + 1}`;
-  }
-  if (text === position.last) return;
-  position.last = text;
-  position.el.textContent = text;
-}
-
-/** Register the display's position read-out (Transport.tsx). Starts the shared rAF loop if nothing else has. */
-export function registerPositionReadout(el: HTMLElement, grid: { total: number; beats: number }): void {
-  position = { el, grid, last: '' };
-  startLoop();
-}
-
-/** Unregister the position read-out; stops the loop when nothing else is registered. */
-export function unregisterPositionReadout(): void {
-  position = null;
-  stopIfIdle();
+/**
+ * The display's BAR.BEAT (Transport.tsx) is read off the same clock as the progress line, every frame:
+ * the loop's phase, so a new clock anchor that moves the playhead moves the position with it (a read that
+ * waited for the next beat once kept the bar a correction left behind). `grid` is plain: the loop's beats
+ * (0 without a loop) and the beats a bar, kept by a Transport effect; the text is written only when it
+ * changes (no signal, invariant 6). Returns its stop.
+ */
+export function drawPosition(el: HTMLElement, grid: { total: number; beats: number }): () => void {
+  let last = '';
+  return ride(() => {
+    const { total, beats } = grid;
+    let text = '—';
+    if (total > 0 && beats > 0 && looper.masterFramesValue() > 0) {
+      // a hair over, so a phase that lands a rounding error under a beat line counts that beat
+      const at = Math.floor(looper.phaseValue() * total + 1e-6) % total;
+      text = `${Math.floor(at / beats) + 1}.${(at % beats) + 1}`;
+    }
+    if (text === last) return;
+    last = text;
+    el.textContent = text;
+  });
 }
 
 /** Start the shared rAF loop unless it runs. */
@@ -512,7 +476,7 @@ function startLoop(): void {
 }
 
 function stopIfIdle(): void {
-  if (lanes.size === 0 && dial === null && position === null && meter === null && !cardMeters[0] && !cardMeters[1] && rafId !== 0) {
+  if (lanes.size === 0 && riders.size === 0 && !cardMeters[0] && !cardMeters[1] && rafId !== 0) {
     cancelAnimationFrame(rafId);
     rafId = 0;
   }
@@ -530,13 +494,8 @@ function readColors(el: HTMLElement): LaneColors {
   const dub = v('--dub', '#ffb02e');
   const play = v('--play', '#2be48a');
   return {
-    empty: dim,
-    recording: rec,
-    overdubbing: dub,
-    playing: play,
-    stopped: dim,
+    tones: [play, rec, dub, dim, dim],
     playhead: v('--text', '#eef1f8'),
-    rec,
     mid: v('--faint', '#7c8498'),
     rgb: {
       play: rgbOf(play, 0x2be48a),
@@ -548,22 +507,12 @@ function readColors(el: HTMLElement): LaneColors {
   };
 }
 
-/** Pick the waveform colour for a track state: a muted take that plays or stops is silent, so grey (the
- * lane's word says MUTED, `lane-state.ts`); a muted lane that captures keeps its capture colour. */
-function waveColor(c: LaneColors, state: TrackState, muted: boolean): string {
-  if (muted && (state === 'PLAYING' || state === 'STOPPED')) return c.stopped;
-  switch (state) {
-    case 'RECORDING':
-      return c.recording;
-    case 'OVERDUBBING':
-      return c.overdubbing;
-    case 'PLAYING':
-      return c.playing;
-    case 'STOPPED':
-      return c.stopped;
-    default:
-      return c.empty;
-  }
+/** A take's tone for its track state: a muted take that plays or stops is silent, so grey (the lane's word
+ * says MUTED, `lane-state.ts`); a muted lane that captures keeps its capture tone. */
+function toneOf(state: TrackState, muted: boolean): number {
+  if (state === 'RECORDING') return TONE_REC;
+  if (state === 'OVERDUBBING') return TONE_DUB;
+  return muted ? TONE_MUTED : state === 'PLAYING' ? TONE_PLAY : TONE_STOPPED;
 }
 
 /**
@@ -595,20 +544,6 @@ function syncSize(lane: Lane): boolean {
   return true;
 }
 
-/** The ruler's metrics in `lane.gridFont` (set on `wctx`): the widest digit's advance, which every digit
- * takes (tabular figures: a canvas cannot ask the face for them), and the digits' ascent. Once per font. */
-function measureRuler(lane: Lane): void {
-  const { wctx } = lane;
-  let w = 0;
-  for (let d = 0; d < 10; d++) {
-    const m = wctx.measureText(DIGITS[d]).width;
-    if (m > w) w = m;
-  }
-  lane.digitW = w;
-  lane.rulerAsc = wctx.measureText('0').actualBoundingBoxAscent;
-  lane.rulerFont = lane.gridFont;
-}
-
 /** Draw the bar/beat grid UNDER the wave, and on the pane's top row its one ruler, in a strip at the row's
  * top that the wave never reaches (`lane.strip`, `rasterise`). `bars` from the shared bar-math. */
 function drawGrid(lane: Lane, bars: number): void {
@@ -626,33 +561,18 @@ function drawGrid(lane: Lane, bars: number): void {
   // whenever a loop exists), and not at all on a one-bar loop, where a lone 1 says nothing. Each number
   // hangs off the top of the bar line it names, as on a ruler: its left edge a hair right of the line, in
   // the numerals' face, every digit one advance wide (as tabular figures), in --faint (6.2:1 on the glass).
-  // A long loop's bars grow narrower than their numbers: the ruler then names every 2nd, 4th, 8th … bar
-  // (1, 3, 5 … or 1, 5, 9 …), the fewest skipped for the widest number and a digit's air to fit in the
-  // stride; every bar and beat line stays.
   if (lane.index !== 0 || bars < 2) return;
   wctx.font = lane.gridFont;
-  if (lane.rulerFont !== lane.gridFont) measureRuler(lane);
+  if (lane.rulerFont !== lane.gridFont) {
+    lane.digitW = digitAdvance(wctx);
+    lane.rulerAsc = wctx.measureText('0').actualBoundingBoxAscent;
+    lane.rulerFont = lane.gridFont;
+  }
   wctx.fillStyle = lane.colors.mid;
   wctx.textAlign = 'center';
   wctx.textBaseline = 'alphabetic';
-  const pad = 1 + Math.round(4 * dpr);
   const base = Math.round(RULER_TOP * dpr + lane.rulerAsc);
-  const adv = lane.digitW;
-  let widest = 1;
-  for (let m = bars; m >= 10; m = (m / 10) | 0) widest++;
-  const need = (widest + 1) * adv + pad;
-  let every = 1;
-  while (every < bars && (every * dw) / bars < need) every *= 2;
-  for (let b = 0; b < bars; b += every) {
-    let n = b + 1;
-    let digits = 1;
-    for (let m = n; m >= 10; m = (m / 10) | 0) digits++;
-    const x = Math.round((b / bars) * dw) + pad;
-    for (let i = digits - 1; i >= 0; i--) {
-      wctx.fillText(DIGITS[n % 10], x + (i + 0.5) * adv, base);
-      n = (n / 10) | 0;
-    }
-  }
+  barNumbers(wctx, bars, dw, lane.digitW, 1 + Math.round(4 * dpr), base);
   wctx.textAlign = 'start';
   lane.strip = base + Math.round(RULER_GAP * dpr);
 }
@@ -748,7 +668,7 @@ function level(min: Float32Array, max: Float32Array, p: number, last: number): n
 
 /**
  * Sample the take once per device column into `out` (4 × `dw`, signed, on the display's scale: `min`,
- * `max` and `lv` come shown, `Lane.levels`): the outer
+ * `max` and `lv` come shown, `WaveInput.lv`): the outer
  * envelope's top at [0, dw), its bottom at [dw, 2dw), the body's top at [2dw, 3dw) and its bottom at
  * [3dw, 4dw). `across` bins span the width; the first `cols` columns hold the take. A column narrower
  * than a bin takes the monotone cubic through the bin centres at its own centre, its knots' slopes from
@@ -1020,7 +940,7 @@ function keepBase(lane: Lane, view: PeakView): void {
  * bin gained, as two uncorrelated parts sum (√(now² − then²); a bin that lost level, under a DUB FEEDBACK
  * below 1, adds none). The feed carries one summed buffer per lane, so this is read, not sent. */
 function layerOf(lane: Lane, min: Float32Array, max: Float32Array, count: number): Float64Array {
-  if (lane.nu.length < lane.levels.length) lane.nu = new Float64Array(lane.levels.length);
+  if (lane.nu.length < lane.wi.z) lane.nu = new Float64Array(lane.wi.z);
   const nu = lane.nu;
   const last = count - 1;
   const bl = lane.baseCount - 1;
@@ -1048,8 +968,8 @@ function drawLook(
   min: Float32Array,
   max: Float32Array,
   state: TrackState,
-  muted: boolean,
-  capturing: boolean,
+  tone: number,
+  mul: number,
   f: Fade | null,
   A: number,
   end: number,
@@ -1064,11 +984,6 @@ function drawLook(
   w.beats = gridBeats;
   w.count = count;
   w.across = across;
-  w.hs = lane.shownMax;
-  w.ls = lane.shownMin;
-  w.lv = lane.levels;
-  w.sl = lane.slopes;
-  w.z = lane.levels.length;
   w.bars = lane.gridBars;
   w.nu = state === 'OVERDUBBING' && lane.baseCount > 0 ? layerOf(lane, min, max, count) : null;
   const n = prepare(look, w);
@@ -1086,17 +1001,6 @@ function drawLook(
     }
     return;
   }
-  const tone =
-    muted && !capturing
-      ? TONE_MUTED
-      : state === 'RECORDING'
-        ? TONE_REC
-        : state === 'OVERDUBBING'
-          ? TONE_DUB
-          : state === 'PLAYING'
-            ? TONE_PLAY
-            : TONE_STOPPED;
-  const mul = muted && capturing ? MUTED_CAPTURE : 1;
   if (state === 'PLAYING' || state === 'OVERDUBBING') {
     lane.ahead = layerFor(lane.ahead, dw, dh);
     if (lane.ahead) {
@@ -1206,15 +1110,17 @@ function rasterise(
   if (hasTake && min && max) {
     // Where the recorded region ends (device px): the take's last bin, a crisp cut while it records.
     const end = span > 0 ? Math.min(dw, (count / across) * dw) : dw;
-    if (lane.levels.length < count) {
-      const size = Math.max(256, count, 2 * lane.levels.length);
-      lane.levels = new Float64Array(size);
-      lane.shownMax = new Float32Array(size);
-      lane.shownMin = new Float32Array(size);
-      lane.slopes = new Float32Array(6 * size);
+    const w = lane.wi;
+    if (w.lv.length < count) {
+      const size = Math.max(256, count, 2 * w.lv.length);
+      w.lv = new Float64Array(size);
+      w.hs = new Float32Array(size);
+      w.ls = new Float32Array(size);
+      w.sl = new Float32Array(6 * size);
+      w.z = size;
     }
-    const { levels: lv, shownMax: hs, shownMin: ls, slopes: sl } = lane;
-    const z = lv.length;
+    const { lv, hs, ls, sl } = w;
+    const z = w.z;
     for (let p = 0; p < count; p++) {
       lv[p] = shown(level(min, max, p, count - 1) * BODY_K);
       const hi = max[p];
@@ -1225,12 +1131,13 @@ function rasterise(
     slopes(hs, 1, count, sl, 0, z);
     slopes(ls, -1, count, sl, 2 * z, 3 * z);
     slopes(lv, 1, count, sl, 4 * z, 5 * z);
-    const capturing = state === 'RECORDING' || state === 'OVERDUBBING';
+    const tone = toneOf(state, muted);
+    const mul = muted && (tone === TONE_REC || tone === TONE_DUB) ? MUTED_CAPTURE : 1;
     const f = fade ? fadeFor(lane) : null;
     lane.fadeOn = f !== null;
     const look = waveLook();
     if (look !== 'plain') {
-      drawLook(lane, look, count, across, min, max, state, muted, capturing, f, A, end);
+      drawLook(lane, look, count, across, min, max, state, tone, mul, f, A, end);
     } else {
       const n = envelope(lane.cols, dw, cols, count, across, ls, hs, lv, sl, z);
       // A vertex every 2 device px where a bin spans 4 or more (the cubic is near-straight over 2 px),
@@ -1239,23 +1146,22 @@ function rasterise(
       if (f) {
         // A fading lane's take twice: grey, as it will be once stopped, and on its own canvas over that grey
         // in its sounding colour a step toward grey, which `repaint` shows inside the fade's band.
-        drawTake(wctx, lane.cols, n, end, midY, A, step, lane.colors.stopped, LOOK_STOPPED, 0);
+        drawTake(wctx, lane.cols, n, end, midY, A, step, lane.colors.tones[TONE_STOPPED], LOOK_STOPPED, 0);
         const g = fadeLayer(lane, f);
         g.globalAlpha = 1;
-        drawTake(g, lane.cols, n, end, midY, A, step, waveColor(lane.colors, state, false), LOOK_SOUNDING, 0, FADE_STEP);
+        drawTake(g, lane.cols, n, end, midY, A, step, lane.colors.tones[tone], LOOK_SOUNDING, 0, FADE_STEP);
       } else {
-        const hushed = muted && !capturing;
-        const body = hushed ? LOOK_MUTED : state === 'STOPPED' ? LOOK_STOPPED : LOOK_SOUNDING;
-        const mul = muted && capturing ? MUTED_CAPTURE : 1;
+        const hushed = tone === TONE_MUTED;
+        const body = hushed ? LOOK_MUTED : tone === TONE_STOPPED ? LOOK_STOPPED : LOOK_SOUNDING;
         const edge = hushed ? (lane.cssW >= PLAYHEAD_WIDE ? MUTED_EDGE.wide : MUTED_EDGE.width) * dpr : 0;
-        drawTake(wctx, lane.cols, n, end, midY, A, step, waveColor(lane.colors, state, muted), body, edge, mul);
+        drawTake(wctx, lane.cols, n, end, midY, A, step, lane.colors.tones[tone], body, edge, mul);
       }
     }
   }
 
   // Dotted rec-red "tape to fill" over the remainder to the right of the recorded region.
   if (hasTape) {
-    wctx.fillStyle = lane.colors.rec;
+    wctx.fillStyle = lane.colors.tones[TONE_REC];
     wctx.globalAlpha = 0.5;
     const dashY = Math.round(midY - dpr / 2);
     const dashH = Math.max(1, Math.round(dpr));
@@ -1277,7 +1183,7 @@ function headOf(lane: Lane, state: TrackState, waiting: boolean): number {
     // sync with the other lanes. A count-in (a first take's, or a later take's from stopped loops, which
     // restart from the top on its downbeat) and AUTO LISTEN have no phase to ride → no head at all.
     if (looper.masterFramesValue() > 0 && !looper.countingValue()) {
-      lane.headColor = lane.colors.overdubbing;
+      lane.headColor = lane.colors.tones[TONE_DUB];
       return looper.phaseValue() * dw;
     }
     return -1;
@@ -1288,7 +1194,7 @@ function headOf(lane: Lane, state: TrackState, waiting: boolean): number {
     // draws the head over the new span while the cached bitmap still holds the old one. -1 (no track
     // yet): the right edge.
     const frac = looper.recHeadFrac(lane.index, lane.lastSpan);
-    lane.headColor = lane.colors.rec;
+    lane.headColor = lane.colors.tones[TONE_REC];
     return frac < 0 ? dw - lane.dpr : frac * dw;
   }
   // An overdub's head stays warm white like a playing one: the take is amber already, an amber head
@@ -1470,13 +1376,39 @@ export function setLaneFade(index: number, stopAt: number | null): void {
   fadeFrom[index] = looper.heardFrameValue();
 }
 
+/** The stage view or the tuner covers the lanes and the command bar (`src/app.tsx`). */
+let covered = false;
+
+/**
+ * Stop drawing the lanes and the command bar's riders while a full-window layer covers them. The loop runs
+ * on for what a later frame could not make up: the loop as an overdub begins (`keepBase`) and the slot
+ * cards' held peaks and clips. The first frame after `on` goes false draws what moved meanwhile: every
+ * dirty tracker still holds what is on the canvas. It writes the record meter's aria text too.
+ */
+export function coverLanes(on: boolean): void {
+  covered = on;
+  if (!on) ariaTick = ARIA_FRAMES;
+}
+
 /** The single rAF loop: draw every registered lane, then schedule the next frame. */
 function frame(now: number): void {
   for (const lane of lanes.values()) {
+    const state = looper.stateOf(lane.index);
+    if (state !== lane.seen) {
+      if (state === 'OVERDUBBING') {
+        keepBase(lane, looper.peaksInto(lane.index, peakScratch));
+        lane.lastVersion = -2;
+      }
+      lane.seen = state;
+    }
+    if (covered) {
+      // Another loop may land on the old length at another tempo: its grid is counted again.
+      if (looper.masterFramesValue() !== lane.lastMasterFrames) lane.gridMaster = lane.lastMasterFrames = -1;
+      continue;
+    }
     drawRemaining(lane);
     const sizeChanged = lane.resized && syncSize(lane);
     lane.resized = false;
-    const state = looper.stateOf(lane.index);
     const muted = looper.mutedOf(lane.index);
     const master = looper.masterFramesValue();
     // Armed / count-in / AUTO LISTEN: the chrome says ARMED/LISTENING, so the well draws no rec-red.
@@ -1500,7 +1432,6 @@ function frame(now: number): void {
       fade !== lane.lastFading ||
       look !== lane.lastLook;
     if (dirty) {
-      if (state === 'OVERDUBBING' && lane.lastState !== 'OVERDUBBING') keepBase(lane, peakScratch);
       rasterise(lane, peakScratch.count, peakScratch.min, peakScratch.max, state, master, muted, span, fade);
       lane.lastFading = fade;
       lane.lastVersion = peakScratch.version;
@@ -1520,9 +1451,7 @@ function frame(now: number): void {
     const moving = state === 'RECORDING' || state === 'PLAYING' || state === 'OVERDUBBING';
     if (dirty || moving) repaint(lane, state, waiting, dirty, fade ? to : -1);
   }
-  drawDial();
-  drawPosition();
-  drawMeter();
+  if (!covered) for (const rider of riders) rider();
   for (const m of cardMeters) if (m) drawCardMeter(m, now);
   rafId = requestAnimationFrame(frame);
 }
@@ -1537,68 +1466,10 @@ export function registerLane(index: number, canvas: HTMLCanvasElement, remaining
     return;
   }
 
-  const colors = readColors(canvas);
   if (!numFamily) {
     numFamily = getComputedStyle(canvas).getPropertyValue('--font-num').trim() || "'Instrument Sans', system-ui, sans-serif";
   }
-  const lane: Lane = {
-    remaining,
-    index,
-    canvas,
-    ctx,
-    wave,
-    wctx,
-    colors,
-    dw: 0,
-    dh: 0,
-    cssW: -1,
-    cssH: -1,
-    dpr: 0,
-    resized: false,
-    lastVersion: -2,
-    lastWaiting: false,
-    lastState: '',
-    lastMuted: false,
-    lastMasterFrames: -1,
-    lastSpan: 0,
-    gridMaster: -1,
-    gridBars: 0,
-    gridFont: gridFontFor(self.devicePixelRatio || 1, canvas.clientHeight),
-    rulerFont: '',
-    digitW: 0,
-    rulerAsc: 0,
-    strip: 0,
-    cols: new Float32Array(0),
-    levels: new Float64Array(0),
-    shownMax: new Float32Array(0),
-    shownMin: new Float32Array(0),
-    slopes: new Float32Array(0),
-    lastFading: false,
-    fading: null,
-    fadeAhead: null,
-    fadeOn: false,
-    bandTop: 0,
-    bandBot: 0,
-    lastLook: '',
-    wi: waveInput(colors.rgb),
-    split: false,
-    ahead: null,
-    trail: false,
-    hot: null,
-    burn: null,
-    mask: null,
-    trailW: 0,
-    lastHX: -1,
-    lastHW: 0,
-    lastCut: 0,
-    lastT0: 0,
-    lastT1: 0,
-    headColor: colors.playhead,
-    baseMin: new Float32Array(0),
-    baseMax: new Float32Array(0),
-    baseCount: 0,
-    nu: new Float64Array(0),
-  };
+  const lane = new Lane(index, canvas, ctx, wave, wctx, readColors(canvas), remaining);
   syncSize(lane);
   lanes.set(canvas, lane);
   if (!sizes) {

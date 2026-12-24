@@ -55,14 +55,15 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
 - **Invariant 6 lives here:** the 60 fps canvas draw loop reads a plain mutable object, never a
   signal (`looper/waveform.ts` reads non-reactive looper getters). One exception: the bar grid reads
   the BPM and sample-rate signals only when the master loop's length changes, and caches the bar
-  count (`waveform.ts` `rasterise`); the meter's beats a bar reach it plain (`setGridBeats`). The stage view's own loop (`stage/stage-loop.ts`) holds the same
+  count (`waveform.ts` `rasterise`); the meter's beats a bar reach it plain (`setGridBeats`). Under the stage view and the tuner the loop draws nothing and runs on for what a
+  later frame could not make up (`coverLanes`). The stage view's own loop (`stage/stage-loop.ts`) holds the same
   line through a plain feed that Solid effects write. `verify/guards/stage-draw.mjs` checks both loops,
   the grid's exception by name and only inside its master-length gate, and the tuner's
   (`tuner/tuner-loop.ts`), which tells its Solid side the note, the in-tune state and the no-signal
-  state through a callback, on change only; and the unit faces' (`units/ott-loop.ts`: the OTT face's glass
-  and its plate's miniature; `units/echo-loop.ts`: the ECHO face's tape, its params and tempo a plain view
-  the face's effect writes; `units/reverb-loop.ts`: the REVERB face's glass; `units/ring-loop.ts`: the RING MOD face's carrier, its params a plain view the
-  face's effect writes), which read the units' meter mirror (`units/unit-meters.ts`) the engine store
+  state through a callback, on change only; and the unit faces' (`units/ott-loop.ts`, its plate's miniature too,
+  `echo-loop.ts`, `reverb-loop.ts` and `ring-loop.ts`, on the one glass loop of `units/unit-draw.ts`; the
+  glass's size and scale and the unit's params are a plain record `UnitFace.tsx`'s effect writes, so the loop
+  reads no layout either), which read the units' meter mirror (`units/unit-meters.ts`) the engine store
   writes from the feed's `unitMeters`, never a signal. The tuner overlay shows exactly while the feed's last
   `Tuner` event said on (every reset frame turns it off before its events apply); Esc and its close
   send `SetTuner(false)`, never a local flip.

@@ -1,3 +1,4 @@
+import { barNumbers, digitAdvance, meterFrac } from '../looper/marks';
 import { PEAK_FRAMES, looper } from '../state/audio';
 import { LANES, feed } from './stage-feed';
 import {
@@ -5,12 +6,12 @@ import {
   GLASS_SEL,
   TICK,
   clamp,
+  contour,
   contourAlpha,
   contourColor,
   createPanel,
   createStamp,
   decay,
-  env,
   glassRow,
   holdsAudio,
   laneChanged,
@@ -46,7 +47,6 @@ import {
  * nothing in steady playback (the stage-view probe's budget case).
  */
 
-const DIGITS = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
 const NOW = 0.38; // of the pane's width: the past left of it, what comes next right of it
 /** The playhead, as the main screen's (`looper/waveform.ts`): one crisp solid line, 2 CSS px, 2.5 on a
  * pane 1600 CSS px wide or wider. */
@@ -55,18 +55,10 @@ const PLAYHEAD_WIDE = 1600;
 const REACH = 0.42;
 /** The IN meter's segments at most, and where its ladder turns amber and red: -12 and -3 dBFS (the
  * `.k-meter` ladder's zones, the `src/app.css` header) on the -60..0 dBFS scale of the command bar's
- * record-level meter (`looper/waveform.ts` `meterFrac`). */
+ * record-level meter (`looper/marks.ts` `meterFrac`). */
 const MAX_SEGS = 48;
-const METER_FLOOR_DB = -60;
 const AMBER_AT = 0.8;
 const RED_AT = 0.95;
-
-/** A linear level on the IN meter's -60..0 dBFS scale, 0..1. */
-function meterFrac(linear: number): number {
-  if (!(linear > 0)) return 0;
-  const f = (20 * Math.log10(linear) - METER_FLOOR_DB) / -METER_FLOOR_DB;
-  return f < 0 ? 0 : f > 1 ? 1 : f;
-}
 
 function createStrata(): ViewDraw {
   const strips = Array.from({ length: LANES }, () => document.createElement('canvas'));
@@ -170,12 +162,7 @@ function createStrata(): ViewDraw {
     rulerFont = `500 ${Math.round(rulerPx * dpr)}px ${numFamily}`;
     if (rctx) {
       rctx.font = rulerFont;
-      let w = 0;
-      for (let d = 0; d < 10; d++) {
-        const m = rctx.measureText(DIGITS[d]).width;
-        if (m > w) w = m;
-      }
-      digitW = w;
+      digitW = digitAdvance(rctx);
     }
     back.width = s.dw;
     back.height = panel.ch;
@@ -234,8 +221,7 @@ function createStrata(): ViewDraw {
    * The ruler: each bar's number hangs off the top of its bar line, as on the main screen's pane
    * (`looper/waveform.ts` `drawGrid`): its left edge a hair right of the line, in the numerals' face,
    * every digit one advance wide, in --faint. A long loop's bars grow narrower than their numbers: it
-   * then names every 2nd, 4th, 8th … bar, the fewest skipped for the widest number and a digit's air.
-   * A one-bar loop, or none, has no numbers: a lone 1 says nothing. The last bars of a long loop keep
+   * then skips some (`barNumbers`). A one-bar loop, or none, has no numbers: a lone 1 says nothing. The last bars of a long loop keep
    * their number only where it fits whole before the seam.
    */
   function rasteriseRuler(pal: Palette): void {
@@ -247,37 +233,8 @@ function createStrata(): ViewDraw {
     c.fillStyle = pal.faint;
     c.textAlign = 'center';
     c.textBaseline = 'middle';
-    const pad = 1 + Math.round(4 * panel.dpr);
-    const mid = (strip >> 1) + Math.round(panel.dpr);
-    let widest = 1;
-    for (let m = bars; m >= 10; m = (m / 10) | 0) widest++;
-    const need = (widest + 1) * digitW + pad;
-    let every = 1;
-    while (every < bars && (every * stripW) / bars < need) every *= 2;
-    for (let b = 0; b < bars; b += every) {
-      let n = b + 1;
-      let digits = 1;
-      for (let m = n; m >= 10; m = (m / 10) | 0) digits++;
-      const x = ticks[b] + pad;
-      // The strip ends at the loop's seam, where bar 1's number follows: a number that would run over it
-      // is left out whole, never cut to its first digits.
-      if (x + digits * digitW > stripW) continue;
-      for (let k = digits - 1; k >= 0; k--) {
-        c.fillText(DIGITS[n % 10], x + (k + 0.5) * digitW, mid);
-        n = (n / 10) | 0;
-      }
-    }
-  }
-
-  /** One layer of the envelope over `cols` columns: up by `hi`, down by `lo`. */
-  function layer(c: CanvasRenderingContext2D, cols: number, mid: number, reach: number, hi: Float32Array, lo: Float32Array | null): void {
-    c.beginPath();
-    c.moveTo(0, mid - Math.max(0.5, reach * hi[0]));
-    for (let x = 1; x < cols; x++) c.lineTo(x + 0.5, mid - Math.max(0.5, reach * hi[x]));
-    c.lineTo(cols, mid);
-    for (let x = cols - 1; x >= 0; x--) c.lineTo(x + 0.5, mid + Math.max(0.5, reach * (lo ? -lo[x] : hi[x])));
-    c.closePath();
-    c.fill();
+    // The strip ends at the loop's seam, where bar 1's number follows: none runs over it.
+    barNumbers(c, bars, stripW, digitW, 1 + Math.round(4 * panel.dpr), (strip >> 1) + Math.round(panel.dpr), stripW);
   }
 
   /** Redraw lane `i`'s strip: its recorded take as the dim two-layer contour, in its state's colour. */
@@ -289,14 +246,9 @@ function createStrata(): ViewDraw {
     looper.peaksInto(i, peaks);
     const cols = holdsAudio(feed.kind[i]) ? sampleEnvelope(stripW, span > 0 ? span / PEAK_FRAMES : peaks.count) : 0;
     if (cols > 0) {
-      const mid = rowH / 2;
-      const reach = rowH * REACH;
       const mul = contourAlpha(i);
       c.fillStyle = contourColor(pal, i);
-      c.globalAlpha = 0.34 * mul;
-      layer(c, cols, mid, reach, env.hi, env.lo);
-      c.globalAlpha = 0.95 * mul;
-      layer(c, cols, mid, reach, env.body, null);
+      contour(c, 0, cols, rowH / 2, rowH * REACH, 0.34 * mul, 0.95 * mul);
     }
     c.globalAlpha = 1;
     // An overdub: the same loop in --dub at full strength, for the part this overdub has written.
@@ -310,13 +262,8 @@ function createStrata(): ViewDraw {
       ds.width = stripW;
       ds.height = rowH;
     } else d.clearRect(0, 0, stripW, rowH);
-    const mid = rowH / 2;
-    const reach = rowH * REACH;
     d.fillStyle = pal.dub;
-    d.globalAlpha = 0.34;
-    layer(d, cols, mid, reach, env.hi, env.lo);
-    d.globalAlpha = 0.95;
-    layer(d, cols, mid, reach, env.body, null);
+    contour(d, 0, cols, rowH / 2, rowH * REACH, 0.34, 0.95);
     d.globalAlpha = 1;
   }
 

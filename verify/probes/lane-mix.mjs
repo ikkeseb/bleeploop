@@ -26,7 +26,7 @@
  *   nothing when it already shows 0 dB or the lane is EMPTY;
  * - (h) a lane's `Cleared` and a `Copied` into it cancel its pending overlay; the lane going EMPTY and a
  *   reset frame too;
- * - (g) autosave: a save whose snapshot pinned another mix (B) than the one it inspected (A) does not
+ * - (g) autosave: a save whose snapshot pinned another mix (B) than the one before and after it (A) does not
  *   record A as saved, so the jam saves again; once a save's snapshot carries A, none follows.
  *
  * Cannot see the native engine's reports (their timing, their coalescing across a feed tick), WebView2's
@@ -402,10 +402,10 @@ await probe(async ({ open }) => {
   assert.equal(afterEmpty, 100, 'the lane going EMPTY cancels it');
   assert.equal(afterReset, 100, 'a reset frame cancels it');
 
-  // ── (g) Autosave: the saved fingerprint is the persisted snapshot's mix ───────────────────────────
+  // ── (g) Autosave: a mix that moves while a save runs leaves the jam unsaved ───────────────────────
   // One loop on lane 1, its jam saved and clean at A (the engine's mix). A change of its loop dirties it;
-  // that save's snapshot pins B (another volume) once: it must not count A as saved, so a second save
-  // follows (with A), and then none.
+  // that save's snapshot pins B (another volume), and the engine is back at A before the save is done, its
+  // `Mix` telling both: the jam must not count as saved, so a second save follows (with A), and then none.
   const snapshots = () => page.evaluate(() => window.__lf.native.snapshots.length);
   /** Wait until no snapshot was asked for `quietMs` (autosave is clean). */
   const autosaveSettles = async (quietMs) => {
@@ -421,21 +421,25 @@ await probe(async ({ open }) => {
   };
   await page.evaluate(async ([BAR]) => {
     const { encodeSessionBytes } = await import('/src/platform/engine-wire.ts');
-    const { defaultLaneMix } = await import('/src/platform/host.web.ts');
     const native = window.__lf.native;
     const pcm = new Float32Array(BAR).fill(0.25);
-    const script = (mix) =>
-      (native.snapshotBytes = encodeSessionBytes({ rate: 48000, masterLengthFrames: BAR, bpm: 120,
-        tracks: [{ index: 0, frames: BAR, reversed: false, state: 'Playing', ...(mix ? { mix } : {}) }] }, [pcm]).buffer);
-    script(null); // A: the fake's own mix of the lane
-    // Arm B for one snapshot: it answers B, and the snapshots after it answer A again.
+    // The fake's own mix of the lane.
+    native.snapshotBytes = encodeSessionBytes({ rate: 48000, masterLengthFrames: BAR, bpm: 120,
+      tracks: [{ index: 0, frames: BAR, reversed: false, state: 'Playing' }] }, [pcm]).buffer;
+    // Arm B for one snapshot: the engine is at B as it answers, and at A again before the answer arrives.
     window.__pinB = () => {
-      script({ ...defaultLaneMix(), volume: 0.25 });
+      const { looper } = window.__lf;
+      const a = looper.trackVolume(0);
+      const at = async (volume) => {
+        looper.setVolume(0, volume);
+        while (looper.trackVolume(0) !== volume) await new Promise((resolve) => setTimeout(resolve, 5));
+      };
       const real = native.snapshot;
       native.snapshot = async (master) => {
         native.snapshot = real;
+        await at(0.25);
         const answer = await real.call(native, master);
-        script(null);
+        await at(a);
         return answer;
       };
     };

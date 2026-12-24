@@ -1,42 +1,7 @@
 /* The RING MOD carrier modulator pedal's glass print and note readout (RingFace.tsx). */
 
-.ring__cap {
-  font: 600 12px / 1 var(--font-legend);
-  letter-spacing: 0.1em;
-  color: #96a0ad;
-}
-.ring__read {
-  transform: translateX(-100%);
-  text-align: right;
-  font: 500 14px / 1 var(--font-num);
-  font-variant-numeric: tabular-nums;
-  color: #ffb02e;
-}
-.ring__read .uface__u {
-  color: #8a95a4;
-}
-.ring__ch {
-  transform: translateX(-50%);
-  font: 600 12px / 1 var(--font-legend);
-  letter-spacing: 0.06em;
-  color: var(--faint);
-}
-.ring__out {
-  font: 600 12px / 1 var(--font-legend);
-  letter-spacing: 0.08em;
-  color: var(--legend);
-}
-.ring__hz {
-  transform: translateX(-50%);
-  font: 500 12px / 1 var(--font-num);
-  font-variant-numeric: tabular-nums;
-  color: var(--faint);
-}
-.ring__hz--left {
-  transform: none;
-}
-.ring__hz--right {
-  transform: translateX(-100%);
+.ring .uface__read {
+  font-size: 14px;
 }
 
 .ring .uface__note {

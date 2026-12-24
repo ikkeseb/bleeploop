@@ -3,11 +3,10 @@
 //! (`RigRecord`, `RigSlot`, `RigUnit`); `verify/fixtures/rig-record.json` holds both sides to one value
 //! (`verify/guards/rig-upgrade.mjs` on the TS side, `tests/fixture.rs` here).
 //!
-//! The serde derive here is the strict shape: a field of the wrong type, an unknown kind or parameter,
-//! a plugin unit without its plugin or a unit id 0 fails the whole parse. The reader the store uses on
-//! a file, and the import on the page's text, is tolerant ([`RigRecord::read`], the rules the WebView's old reader had: a
-//! bad unit, an unknown parameter or a reused id skipped, a bad volume read as unity); what it cannot
-//! read as a v1 record at all is [`Unreadable`].
+//! The one reader, the store's on a file and the import's on the page's text, is tolerant
+//! ([`RigRecord::read`], the rules the WebView's old reader had: a bad unit, an unknown parameter or a
+//! reused id skipped, a bad volume read as unity); what it cannot read as a v1 record at all is
+//! [`Unreadable`]. Serde only writes.
 //!
 //! **Field presence round-trips (D12).** The page reads and writes `bypass` and `params` as optional,
 //! so a record it wrote may omit a unit's `bypass` or carry `params: {}`; the native record keeps each
@@ -18,7 +17,7 @@
 use std::collections::BTreeMap;
 
 use lf_engine::{UnitId, UnitKind, UnitParam};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::view::PluginRefView;
@@ -29,7 +28,7 @@ pub type Params = Vec<(UnitParam, f64)>;
 
 /// The whole record: `{ version: 1, slots: [slot, slot] }`. Set by the page's import (once, while no
 /// record exists) and from then on only by `Rig::commit`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RigRecord {
     pub version: Version1,
     /// Slot A, then slot B.
@@ -37,8 +36,7 @@ pub struct RigRecord {
 }
 
 /// The record's version, always 1: a value of this type is a v1 record. Serialized as the number `1`;
-/// any other version fails the strict parse (the store reports it as `unreadable` and never writes
-/// over it, D8).
+/// any other version is [`Unreadable`] (the store never writes over it, D8).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Version1;
 
@@ -48,17 +46,8 @@ impl Serialize for Version1 {
     }
 }
 
-impl<'de> Deserialize<'de> for Version1 {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        match u64::deserialize(d)? {
-            1 => Ok(Version1),
-            other => Err(serde::de::Error::custom(format!("rig record version {other} is not 1"))),
-        }
-    }
-}
-
 /// One slot's record.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SlotRecord {
     /// The slot volume after the chain, 0..=1.5 (`SLOT_GAIN_MAX`), unity at 1. Every durable write
     /// takes it from the settings memory's slot gain when that holds one (the player's level wins),
@@ -69,13 +58,13 @@ pub struct SlotRecord {
     pub units: Vec<UnitRecord>,
     /// The legacy sends' units still to place (unit contract §6), ids minted and values read; empty
     /// once placed. Stored only when not empty (as `serializeRig` writes it); absent reads empty.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<UnitRecord>,
 }
 
 /// One unit as the record keeps it: what an add restores, under its id (unit contract §2 `UnitRecord`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "RawUnit", into = "RawUnit")]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(into = "RawUnit")]
 pub struct UnitRecord {
     /// The unit's id, 1..=u32::MAX, unique across both slots' `units` and `pending`; kept for the
     /// unit's life, across launches (its tone file is `unit-<id>.tone`).
@@ -107,11 +96,11 @@ pub enum UnitBody {
 
 /// A plugin as the record keeps it (`RigPlugin` in TS): its identity and, for the notice and the logs,
 /// its display name.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PluginRecord {
     #[serde(flatten)]
     pub plugin: PluginRefView,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
@@ -128,48 +117,17 @@ const KIND_KEYS: [(UnitKind, &str); 6] = [
 ];
 
 /// A unit as JSON spells it: `{ id, kind, plugin?, params?, bypass? }`, each optional field kept
-/// present or absent as read.
-#[derive(Serialize, Deserialize)]
+/// present or absent as the record holds it.
+#[derive(Serialize)]
 struct RawUnit {
     id: UnitId,
     kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     plugin: Option<PluginRecord>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     params: Option<BTreeMap<String, f64>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     bypass: Option<bool>,
-}
-
-impl TryFrom<RawUnit> for UnitRecord {
-    type Error = String;
-
-    fn try_from(raw: RawUnit) -> Result<Self, String> {
-        if raw.id == 0 {
-            return Err("unit id 0".into());
-        }
-        let kind = KIND_KEYS.iter().find(|(_, key)| *key == raw.kind).map(|(kind, _)| *kind);
-        let body = match (kind, raw.plugin) {
-            (None, _) => return Err(format!("unknown unit kind {:?}", raw.kind)),
-            (Some(UnitKind::Plugin), Some(plugin)) => UnitBody::Plugin(plugin),
-            (Some(UnitKind::Plugin), None) => return Err(format!("plugin unit {} without its plugin", raw.id)),
-            (Some(kind), _) => {
-                let params = raw
-                    .params
-                    .map(|map| {
-                        map.into_iter()
-                            .map(|(key, value)| {
-                                let param = UnitParam::from_key(&key).ok_or_else(|| format!("unknown unit parameter {key:?}"))?;
-                                Ok((param, value))
-                            })
-                            .collect::<Result<Params, String>>()
-                    })
-                    .transpose()?;
-                UnitBody::Builtin { kind, params }
-            }
-        };
-        Ok(UnitRecord { id: raw.id, body, bypass: raw.bypass })
-    }
 }
 
 impl From<UnitRecord> for RawUnit {
@@ -272,7 +230,7 @@ fn read_unit(v: &Value) -> Option<UnitRecord> {
         let params = match v.get("params") {
             None => None,
             Some(params) => {
-                // Sorted by key, as the strict parse reads them, so both readers give one value.
+                // Sorted by key, so the order a file lists them in never makes another value.
                 let known: BTreeMap<&str, f64> = params
                     .as_object()?
                     .iter()

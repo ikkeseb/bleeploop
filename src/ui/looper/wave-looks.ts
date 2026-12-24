@@ -92,80 +92,48 @@ export interface WaveRGB {
  * the bins on the display's scale and the cubic's slopes (`waveform.ts` `slopes`, stride `z`), the
  * device size, and per-slice scratch this module owns.
  */
-export interface WaveInput {
-  dw: number;
-  dh: number;
-  dpr: number;
+export class WaveInput {
+  constructor(readonly rgb: WaveRGB) {}
+  dw = 0;
+  dh = 0;
+  dpr = 1;
   /** The loudest peak's reach from the centre line, device px. */
-  A: number;
+  A = 0;
   /** Bins held, and bins across the full width (a recording take's span in bins, else `count`). */
-  count: number;
-  across: number;
-  hs: Float32Array;
-  ls: Float32Array;
-  lv: Float64Array;
-  sl: Float32Array;
-  z: number;
+  count = 0;
+  across = 0;
+  hs = new Float32Array(0);
+  ls = new Float32Array(0);
+  lv = new Float64Array(0);
+  sl = new Float32Array(0);
+  z = 0;
   /** While a layer sums: per bin, the level the layer adds over the loop as the dub began (display
    * scale); else null. */
-  nu: Float64Array | null;
+  nu: Float64Array | null = null;
   /** The grid's bar count across the width (0: no loop yet, the stripes run free), and the meter's
    * counted beats a bar (`waveform.ts` `setGridBeats`; 6/8 counts two). */
-  bars: number;
-  beats: number;
+  bars = 0;
+  beats = 4;
   /** The recorded boundary, device px: no element reaches past it (a take that records ends short of the
    * width; else `dw`). */
-  end: number;
-  rgb: WaveRGB;
+  end = 0;
   /** Per slice, filled by `prepare`: the peak, the level, the layer's level (display scale). */
-  pk: Float32Array;
-  rm: Float32Array;
-  nr: Float32Array;
-  tmp: Float32Array;
+  pk = new Float32Array(0);
+  rm = new Float32Array(0);
+  nr = new Float32Array(0);
+  tmp = new Float32Array(0);
   /** The look's element geometry, device px (`prepare`): pitch, and the first element's left edge. */
-  pitch: number;
-  width: number;
+  pitch = 1;
+  width = 1;
   /** The cut (`cutAt`): element j's left edge is round(j·pitch + co); it is played once j·pitch + co + cq
    * is left of the head. */
-  co: number;
-  cq: number;
+  co = 0;
+  cq = 0;
   /** Gradient caches: the stripes' (lane-tall, rebuilt when `gradH` is not the lane's height) and the
    * dense bars' (unit height, scaled per bar, never stale). */
-  stripeGrads: (CanvasGradient | undefined)[];
-  gradH: number;
-  denseGrads: (CanvasGradient | undefined)[];
-}
-
-export function waveInput(rgb: WaveRGB): WaveInput {
-  return {
-    dw: 0,
-    dh: 0,
-    dpr: 1,
-    A: 0,
-    count: 0,
-    across: 0,
-    hs: new Float32Array(0),
-    ls: new Float32Array(0),
-    lv: new Float64Array(0),
-    sl: new Float32Array(0),
-    z: 0,
-    nu: null,
-    bars: 0,
-    beats: 4,
-    end: 0,
-    rgb,
-    pk: new Float32Array(0),
-    rm: new Float32Array(0),
-    nr: new Float32Array(0),
-    tmp: new Float32Array(0),
-    pitch: 1,
-    width: 1,
-    co: 0,
-    cq: 0,
-    stripeGrads: [],
-    gradH: -1,
-    denseGrads: [],
-  };
+  stripeGrads: (CanvasGradient | undefined)[] = [];
+  gradH = -1;
+  denseGrads: (CanvasGradient | undefined)[] = [];
 }
 
 // ── colour ──────────────────────────────────────────────────────────────────────────────────────────

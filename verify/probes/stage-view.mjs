@@ -68,16 +68,21 @@
  *   numeral do not overlap and stay inside the window; a chip number's cap height is at least 14 px.
  * - budget (per look, 1920x1080): five lanes PLAYING on an 8-bar loop, the frame's code warmed up by
  *   running it by hand: the mean script time of the stage's frame over 240 frames is under 6 ms, and the
- *   sampling heap profiler attributes under 32 bytes a frame to the frame's call tree. The floor is one
- *   boxed number a frame, about 16 to 22 bytes: the looper's `phaseValue` reads Date.now(). An array or
- *   an object a frame adds 32 bytes or more and fails. Closing the stage stops its rAF loop. Also prints
- *   the frame interval and the hidden looper lanes' cost.
+ *   sampling heap profiler finds no object allocated per frame in the frame's call tree (boxed numbers left
+ *   out; red after three samples in a row over the bar). Closing the stage stops its rAF loop. Also prints
+ *   the frame interval and what the looper's loop costs under the stage.
  * - keys: a held A lights no key and sends native MIDI's router no note (`__lf.native.inputSent`) inside
  *   the view (it does outside); drum mode's 3
  *   plays no pad inside it but selects lane 3; V plays the Hi Tom pad outside the view and leaves the
  *   look alone (as the `stageNextView` action does there, a pedal's path), and inside it steps the look
  *   and sends the engine nothing but the `SetScope` that step owes; a pad key released with
  *   Shift down still releases its pad.
+ * - covered: under the stage view and under the tuner the looper's lanes draw nothing, and the first frame
+ *   after either closes shows, pixel for pixel, what the lanes show had nothing covered them: meanwhile the
+ *   clock moved, a lane stopped, one was muted, one began a fade, one an overdub that laid a layer (its warm
+ *   core needs the loop as the overdub began) and one a take. Then, one at a time: the window is resized (a
+ *   full redraw); the overdub is kept, a layer undone and a lane cleared; or all is cleared and a loop of the
+ *   old length comes at half the tempo. The command bar and the slot card's held peak read the same too.
  * - shots: gallery on request (`pnpm probe stage-view --case=shots`), per look and size (the three above
  *   and the owner's 2560x1440): a rich scene (four lanes with different loops: playing, muted,
  *   overdubbing, stopped, and one empty), with the
@@ -111,8 +116,7 @@
  * and `verify/probes/scope-mirror.mjs` own that), and the `budget` case still runs the look with no
  * column at all: what the fold and the per-column strips cost a frame is `verify/probes/frame-cost.mjs`'s
  * report, under no bar.
- * @alone its 6 ms frame-time bar misses under its neighbours' load, and its `budget-*` groups alone, in a
- * process of their own, miss the heap bar (shared helpers left un-inlined), so the whole probe runs alone
+ * @alone its 6 ms frame-time bar misses under its neighbours' load
  * Run: pnpm probe stage-view
  */
 import assert from 'node:assert/strict';
@@ -1944,12 +1948,12 @@ await probe(async ({ browser, open }) => {
     });
   }
 
-  // Open thread: the heap bar leans on the groups before these. Run without them (`--case=budget-orbit,budget-strata,…`
-  // here, 2026-12-05, 3 of 3 runs), orbit, strata and ember read 34 to 57 bytes a frame, `phaseValue` and
-  // `levelValue` (engine-store.ts) boxing apart where the whole run has them inlined (10 to 26 bytes a
-  // frame); ten warm-up bursts fixed strata only. So a `--case=` of budget groups alone is no verdict, and the
-  // runner runs this probe whole (`@alone`). Next check: does the looper's own rAF loop, run a few seconds
-  // before the hand warm-up, give the whole run's numbers?
+  // The heap bar counts objects and leaves boxed numbers out. V8 boxes a number that crosses a call it did not
+  // inline, and what it inlines (`phaseValue`, `levelValue`, engine-store.ts) changes from run to run and holds
+  // for the rest of it: one source read 11 to 96 bytes a frame of them. The sampling profiler reports a boxed
+  // number (12 bytes) as BOXED bytes at this interval. A sample over the bar is taken again (something that
+  // allocates once lands in one of them), and only three over it in a row are red.
+  const BOXED = 72;
   for (const v of VIEWS) {
     await group(`budget-${v.id}`, async () => {
       await page.setViewportSize({ width: 1920, height: 1080 });
@@ -1998,39 +2002,48 @@ await probe(async ({ browser, open }) => {
       await settle(400);
       const cdp = await page.context().newCDPSession(page);
       await cdp.send('HeapProfiler.enable');
-      await cdp.send('HeapProfiler.startSampling', { samplingInterval: 64, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
-      const stats = await page.evaluate(async () => {
-        const s = window.__raf;
-        for (const k of ['stageFrame', 'frame']) Object.assign(s[k], { n: 0, ms: 0, max: 0 });
-        s.on = true;
-        const until = performance.now() + 20000; // a dead loop fails below instead of hanging here
-        while (s.stageFrame.n < 240 && performance.now() < until) await new Promise((r) => setTimeout(r, 50));
-        s.on = false;
-        const c = document.querySelector('.sv-canvas');
-        return { stage: { ...s.stageFrame }, lanes: { ...s.frame }, canvas: [c.width, c.height], hiddenLaneWidth: document.querySelector('.lp-lane canvas').clientWidth };
-      });
-      const { profile } = await cdp.send('HeapProfiler.stopSampling');
-      await cdp.detach();
-      // Everything allocated under the stage's frame, by the function the profiler names for it. One
-      // boxed number a frame is the floor: the looper's `phaseValue` reads Date.now(), a fresh heap number
-      // each time (as it does for the looper lanes' loop), named as `phaseValue` or, once inlined, as its
-      // caller in the stage. The probe's own trampoline (its performance.now()) is left out.
-      const by = {};
-      let bytes = 0;
-      const walk = (node, inside) => {
-        const here = inside || node.callFrame.functionName === 'stageFrame';
-        if (here && node.selfSize > 0) {
-          const name = `${node.callFrame.functionName || '(anonymous)'}@${node.callFrame.url.split('/').pop().split('?')[0]}`;
-          by[name] = (by[name] ?? 0) + node.selfSize;
-          if (node.callFrame.url !== '') bytes += node.selfSize;
+      // A sample over the bar is taken again (above).
+      let stats;
+      let by;
+      const samples = [];
+      do {
+        await cdp.send('HeapProfiler.startSampling', { samplingInterval: 64, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+        stats = await page.evaluate(async () => {
+          const s = window.__raf;
+          for (const k of ['stageFrame', 'frame']) Object.assign(s[k], { n: 0, ms: 0, max: 0 });
+          s.on = true;
+          const until = performance.now() + 20000; // a dead loop fails below instead of hanging here
+          while (s.stageFrame.n < 240 && performance.now() < until) await new Promise((r) => setTimeout(r, 50));
+          s.on = false;
+          const c = document.querySelector('.sv-canvas');
+          return { stage: { ...s.stageFrame }, lanes: { ...s.frame }, canvas: [c.width, c.height], hiddenLaneWidth: document.querySelector('.lp-lane canvas').clientWidth };
+        });
+        const { profile } = await cdp.send('HeapProfiler.stopSampling');
+        // Everything allocated under the stage's frame, by the function the profiler names for it. The
+        // probe's own trampoline (its performance.now()) has no url and is left out.
+        const names = new Map();
+        const walk = (node, inside) => {
+          const here = inside || node.callFrame.functionName === 'stageFrame';
+          if (here && node.callFrame.url !== '') names.set(node.id, `${node.callFrame.functionName || '(anonymous)'}@${node.callFrame.url.split('/').pop().split('?')[0]}`);
+          for (const child of node.children) walk(child, here);
+        };
+        walk(profile.head, false);
+        by = { objects: {}, boxed: {} };
+        let bytes = 0;
+        for (const { nodeId, size } of profile.samples) {
+          const name = names.get(nodeId);
+          if (!name) continue;
+          const kind = size === BOXED ? by.boxed : by.objects;
+          kind[name] = (kind[name] ?? 0) + size;
+          if (size !== BOXED) bytes += size;
         }
-        for (const child of node.children) walk(child, here);
-      };
-      walk(profile.head, false);
+        samples.push(+(bytes / stats.stage.n).toFixed(1));
+      } while (stats.stage.n >= 240 && samples.at(-1) >= 8 && samples.length < 3);
+      await cdp.detach();
       const mean = stats.stage.ms / stats.stage.n;
       console.log(JSON.stringify({ view: v.id, warm, frames: stats.stage.n, meanMs: +mean.toFixed(3), maxMs: +stats.stage.max.toFixed(2), canvas: stats.canvas,
         frameIntervalMs: +((stats.stage.last - stats.stage.first) / (stats.stage.n - 1)).toFixed(2),
-        bytesPerFrame: +(bytes / stats.stage.n).toFixed(1), allocatedBy: by,
+        objectBytesPerFrame: samples, allocatedBy: by,
         hiddenLooperLanes: { meanMs: +(stats.lanes.ms / Math.max(1, stats.lanes.n)).toFixed(3), clientWidth: stats.hiddenLaneWidth } }));
       // Without this the warm-up can run out of bursts or clock having never settled, and the heap bar
       // below would then be read off a frame still climbing down the tiers, which is the exact failure
@@ -2038,7 +2051,7 @@ await probe(async ({ browser, open }) => {
       assert.ok(warm.settled, `${v.id}: the frame's cost settled before the heap window was sampled (${warm.passes} warm-up bursts, best ${warm.bestMs} ms)`);
       assert.ok(stats.stage.n >= 240, `${v.id}: the stage frame ran 240 times within 20 s (${stats.stage.n})`);
       assert.ok(mean < 6, `${v.id}: mean frame script time under 6 ms (${mean.toFixed(3)} ms)`);
-      assert.ok(bytes / stats.stage.n < 32, `${v.id}: the frame allocates no object in the steady state (${(bytes / stats.stage.n).toFixed(1)} bytes a frame, the floor is one boxed number: ${JSON.stringify(by)})`);
+      assert.ok(samples.at(-1) < 8, `${v.id}: the frame allocates no object in the steady state (${samples.join(', ')} bytes a frame: ${JSON.stringify(by.objects)})`);
 
       // A take in flight: lane 5 records beside four playing lanes and a peak bin arrives every frame, so
       // its form changes every frame and the cached drawing is rebuilt each time (in playback it never
@@ -2488,6 +2501,100 @@ await probe(async ({ browser, open }) => {
     assert.deepEqual(insideV.played, [], 'inside the view, V plays no note');
     assert.notEqual(await view(), look, 'inside the view, V steps the look');
     await setOpen(false);
+  });
+
+  await group('covered', async () => {
+    const LOUD = { peak: [0.7, 0], clip: [false, false], record: 0.5 };
+    const QUIET = { peak: [0.05, 0], clip: [false, false], record: 0.05 };
+    /** The five lanes' pixels and the bars' readings on the frame after `cover` closes (or with nothing over
+     * them), and what the lanes drew under it. `end` is the last that happened under it (the header). */
+    const lanesAfter = async (cover, end) => {
+      await fresh();
+      await page.setViewportSize({ width: 1280, height: 820 });
+      const T = await page.evaluate(() => {
+        window.__realNow ??= Date.now;
+        const at = window.__realNow();
+        Date.now = () => at;
+        return at;
+      });
+      const anchor = { ...anchorAt(RATE), atMs: T };
+      await emit({
+        events: [transport(LOOP, true, 120), ...[0, 1, 2, 3].map((i) => laneEvent(i, playing(LOOP))), ...empties(4), beatAt(RATE)],
+        anchor,
+        peaks: [0, 1, 2, 3].map((i) => wave(i, LOOP)),
+        live: [true, false],
+        meter: { peak: [0, 0], clip: [false, false], record: 1 },
+      });
+      await settle();
+      if (cover === 'stage') await setOpen(true);
+      if (cover === 'tuner') await emit({ events: [{ Tuner: { frame: 0, on: true } }] });
+      await settle();
+      await page.evaluate(() => {
+        window.__laneDraws = 0;
+        for (const c of document.querySelectorAll('.lp-lane canvas')) {
+          const g = c.getContext('2d');
+          g.drawImage = function (...a) {
+            window.__laneDraws++;
+            return CanvasRenderingContext2D.prototype.drawImage.apply(this, a);
+          };
+        }
+      });
+      await emit({ events: [laneEvent(0, stopped(LOOP)), laneEvent(1, lane('Playing', { length: LOOP, canReverse: true, fading: true, stopAt: RATE + 2 * BAR })), laneEvent(2, lane('Overdubbing', { length: LOOP })), laneEvent(4, lane('Recording'), RATE)] });
+      await settle(100);
+      const loud = wave(2, LOOP);
+      await emit({ peaks: [{ ...loud, min: loud.min.map((v) => v * 1.5), max: loud.max.map((v) => v * 1.5) }, wave(4, 0, 3, 30)] });
+      await page.evaluate(() => window.__lf.looper.setMute(3, true));
+      if (end === 'resize') await page.setViewportSize({ width: 1100, height: 760 });
+      if (end === 'takes') {
+        // The overdub is kept, lane 2's layer is undone, lane 4 is cleared.
+        await emit({ events: [laneEvent(2, playing(LOOP)), laneEvent(1, playing(LOOP)), laneEvent(3, lane('Empty'))], peaks: [wave(1, LOOP, 0)] });
+      }
+      if (end === 'tempo') {
+        await emit({ events: [...empties(0, 1, 2, 3, 4), transport(0, false, 60)] });
+        await settle(100);
+        await emit({ events: [transport(LOOP, true, 60), laneEvent(0, playing(LOOP))], anchor, peaks: [wave(0, LOOP)] });
+      }
+      await settle(100);
+      await page.evaluate((at) => { Date.now = () => at; }, T + 1500);
+      await emit({ meter: LOUD });
+      await emit({ meter: QUIET });
+      await settle();
+      const seen = await page.evaluate(async ({ how, frame }) => {
+        const drawn = window.__laneDraws;
+        if (how === 'stage') (await import('/src/app/actions.ts')).runAction('stageView');
+        window.__lf.native.emit(frame);
+        await new Promise((next) => requestAnimationFrame(next)); // behind the looper's own callback
+        const meter = document.querySelector('.transport__inmeter');
+        const card = document.querySelector('.slot--a .slot__meter');
+        const bars = {
+          position: document.querySelector('.transport__pos-v').textContent,
+          progress: document.querySelector('.cmd [stroke-dashoffset]').getAttribute('stroke-dashoffset'),
+          record: [meter.style.getPropertyValue('--lvl'), meter.classList.contains('is-hot'), meter.getAttribute('aria-valuetext')],
+          held: card.style.getPropertyValue('--pk'),
+        };
+        const pixels = [...document.querySelectorAll('.lp-lane canvas')].map((c) => c.toDataURL());
+        return { drawn, pixels, bars };
+      }, { how: cover, frame: { seq: ++seq, reset: false, events: [{ Tuner: { frame: 0, on: false } }], meter: QUIET } });
+      await page.evaluate(() => {
+        Date.now = window.__realNow;
+        for (const c of document.querySelectorAll('.lp-lane canvas')) delete c.getContext('2d').drawImage;
+      });
+      return seen;
+    };
+    // Slot A plays its input, so its card has a meter.
+    await page.evaluate(() => import('/src/ui/state/instrument.ts').then((m) => m.selectOff(0)));
+    for (const end of ['resize', 'takes', 'tempo']) {
+      const open = await lanesAfter(null, end);
+      assert.ok(open.drawn > 0, 'the count sees the lanes draw');
+      if (end !== 'tempo') assert.equal(new Set(open.pixels).size, 5, `${end}: five different lanes`);
+      assert.ok(Number(open.bars.held) > 0.9, `the slot card holds its peak (${JSON.stringify(open.bars)})`);
+      for (const cover of ['stage', 'tuner']) {
+        const under = await lanesAfter(cover, end);
+        assert.equal(under.drawn, 0, `no lane draws under the ${cover}`);
+        under.pixels.forEach((p, i) => assert.ok(p === open.pixels[i], `${end}: lane ${i + 1} is right on the first frame after the ${cover} closes`));
+        assert.deepEqual(under.bars, open.bars, `${end}: the bars are right on the first frame after the ${cover} closes`);
+      }
+    }
   });
 
   await group('shots', async () => {

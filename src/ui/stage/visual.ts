@@ -199,6 +199,39 @@ export function sampleEnvelope(n: number, across: number): number {
   return x;
 }
 
+/** One layer of the envelope over `cols` columns from `x0`: up by `hi`, down by `lo`. */
+function layer(c: CanvasRenderingContext2D, x0: number, cols: number, mid: number, reach: number, hi: Float32Array, lo: Float32Array | null): void {
+  c.beginPath();
+  c.moveTo(x0, mid - Math.max(0.5, reach * hi[0]));
+  for (let x = 1; x < cols; x++) c.lineTo(x0 + x + 0.5, mid - Math.max(0.5, reach * hi[x]));
+  c.lineTo(x0 + cols, mid);
+  for (let x = cols - 1; x >= 0; x--) c.lineTo(x0 + x + 0.5, mid + Math.max(0.5, reach * (lo ? -lo[x] : hi[x])));
+  c.closePath();
+  c.fill();
+}
+
+/** The take `sampleEnvelope` left in `env` as a flat contour in `c`'s fill: its peaks at alpha `outer`, its
+ * body over them at `inner`. Leaves the alpha at `inner`. */
+export function contour(c: CanvasRenderingContext2D, x0: number, cols: number, mid: number, reach: number, outer: number, inner: number): void {
+  c.globalAlpha = outer;
+  layer(c, x0, cols, mid, reach, env.hi, env.lo);
+  c.globalAlpha = inner;
+  layer(c, x0, cols, mid, reach, env.body, null);
+}
+
+/** A ring's wake as a conic gradient from `from` radians over `span`: `color` rising from nothing through
+ * `alpha` at `knee` of the way to full at its end. */
+export function wake(c: CanvasRenderingContext2D, color: string, from: number, span: number, knee: number, alpha: number): CanvasGradient {
+  const g = c.createConicGradient(from, 0, 0);
+  const end = span / (Math.PI * 2);
+  g.addColorStop(0, withAlpha(color, 0));
+  g.addColorStop(end * knee, withAlpha(color, alpha));
+  g.addColorStop(end, withAlpha(color, 1));
+  g.addColorStop(Math.min(1, end + 0.0005), withAlpha(color, 0));
+  g.addColorStop(1, withAlpha(color, 0));
+  return g;
+}
+
 /** What a lane's cached drawing was made from: it is redrawn when any of these moves. */
 export interface Stamp {
   version: Int32Array;

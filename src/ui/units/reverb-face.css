@@ -1,46 +1,6 @@
 /* The REVERB stereo hall pedal's glass print (ReverbFace.tsx). */
 
-.reverb__cap {
-  font: 600 12px / 1 var(--font-legend);
-  letter-spacing: 0.1em;
-  color: #96a4b0;
-}
-.reverb__read {
-  transform: translateX(-100%);
-  text-align: right;
-  font: 500 13px / 1 var(--font-num);
-  font-variant-numeric: tabular-nums;
-  color: #a7e6f0;
-}
-.reverb__read .uface__u {
-  color: #748490;
-}
-.reverb__db {
+.reverb .uface__db {
   left: 3px;
   width: 26px;
-  transform: translateY(-50%);
-  text-align: right;
-  font: 500 12px / 1 var(--font-num);
-  font-variant-numeric: tabular-nums;
-  color: var(--faint);
-}
-.reverb__db.is-zero {
-  color: var(--legend);
-}
-.reverb__ago {
-  transform: translateX(-50%);
-  font: 500 12px / 1 var(--font-num);
-  font-variant-numeric: tabular-nums;
-  color: var(--faint);
-}
-.reverb__now {
-  font: 600 12px / 1 var(--font-legend);
-  letter-spacing: 0.08em;
-  color: #aeb5be;
-}
-.reverb__ch {
-  transform: translateX(-50%);
-  font: 600 12px / 1 var(--font-legend);
-  letter-spacing: 0.06em;
-  color: var(--faint);
 }

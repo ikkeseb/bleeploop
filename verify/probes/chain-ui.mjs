@@ -480,10 +480,10 @@ await probe(async ({ open }) => {
             const at = (x, y) => [...cv.getContext('2d').getImageData(Math.round(x * d), Math.round(y * d), 1, 1).data];
             // the brightest of a few columns (the history draws 2 px columns on a 3 px pitch)
             const near = (x, y) => [0, 1, 2, 3].map((k) => at(x + k, y)).reduce((a, b) => (b[0] + b[1] > a[0] + a[1] ? b : a));
-            // the geometry ott-loop.ts draws (ottGeometry + data-y0/data-px)
+            // the geometry ott-loop.ts draws (ottGeometry)
             const W = cv.clientWidth;
-            const Y0 = Number(cv.dataset.y0) || 88;
-            const PX = Number(cv.dataset.px) || 4.6;
+            const Y0 = cv.clientHeight < 145 ? 64 : 88;
+            const PX = (cv.clientHeight < 145 ? 37.2 : 55.2) / 36;
             const X0 = 34;
             const BW = (W - 6 - X0) / 3;
             const LAD = Math.min(46, Math.max(24, Math.round(BW * 0.25)));

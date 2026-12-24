@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createSignal } from 'solid-js';
+import { For, Show, createEffect, createSignal } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { runAction } from '../../app/actions';
 import { looper } from '../state/audio';
@@ -113,11 +113,15 @@ export function Edit(props: { index: number; returnFocus?: (el: HTMLElement | un
   // copy fills the last empty lane) disables its row, and a disabled button drops the focus to the page,
   // out of the lane. The menu closes as a keyboard close does: the focus goes back to the lane's EDIT, on
   // the app's behalf, so Space there still arms REC.
-  let menu: HTMLDivElement | undefined;
+  let panel: HTMLDivElement | undefined;
+  // Each view takes the focus as it opens.
+  createEffect(() => {
+    if (view()) queueMicrotask(() => panel?.focus());
+  });
   createEffect(() => {
     for (const item of items()) item.gate(props.index);
     const el = document.activeElement;
-    if (menu && el instanceof HTMLButtonElement && el.disabled && menu.contains(el)) close(true);
+    if (el instanceof HTMLButtonElement && el.disabled && panel?.contains(el) && view() === 'menu') close(true);
   });
 
   const press = (item: Item, e: MouseEvent) => {
@@ -148,57 +152,49 @@ export function Edit(props: { index: number; returnFocus?: (el: HTMLElement | un
         <EscapeCloses close={() => close(true)} />
         <Portal>
           <div class="settings-popover__backdrop" onClick={() => close(false)}>
-            <Switch>
-              <Match when={view() === 'menu'}>
-                <div
-                  class="edit-popover"
-                  id={id}
-                  role="dialog"
-                  aria-label={`Edit track ${track}`}
-                  tabindex={-1}
-                  ref={(el) => {
-                    menu = el;
-                    queueMicrotask(() => el.focus());
-                  }}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div class="edit">
-                    <For each={items()}>
-                      {(item) => {
-                        const g = () => item.gate(props.index);
-                        // The hint reads on from the word ("COPY to the first empty track"), a refusal too.
-                        const hint = () => {
-                          const r = g();
-                          return r.ok ? item.hint : r.reason;
-                        };
-                        return (
-                          <button
-                            class="edit__item"
-                            classList={{ 'is-on': item.word === 'REV' && looper.track(props.index)().reversed }}
-                            aria-pressed={item.word === 'REV' ? looper.track(props.index)().reversed : undefined}
-                            disabled={!g().ok}
-                            aria-label={item.label(track)}
-                            title={g().ok ? item.title : undefined}
-                            onClick={(e) => press(item, e)}
-                          >
-                            <span class="edit__word">
-                              <span class="edit__glyph" aria-hidden="true">
-                                {item.glyph}
-                              </span>
-                              {item.word}
+            <div
+              class="edit-popover"
+              id={id}
+              role="dialog"
+              aria-label={`${view() === 'trim' ? 'Trim' : 'Edit'} track ${track}`}
+              tabindex={-1}
+              ref={panel}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <Show when={view() === 'menu'} fallback={<TrimDialog index={props.index} panel={() => panel} done={close} />}>
+                <div class="edit">
+                  <For each={items()}>
+                    {(item) => {
+                      const g = () => item.gate(props.index);
+                      // The hint reads on from the word ("COPY to the first empty track"), a refusal too.
+                      const hint = () => {
+                        const r = g();
+                        return r.ok ? item.hint : r.reason;
+                      };
+                      return (
+                        <button
+                          class="edit__item"
+                          classList={{ 'is-on': item.word === 'REV' && looper.track(props.index)().reversed }}
+                          aria-pressed={item.word === 'REV' ? looper.track(props.index)().reversed : undefined}
+                          disabled={!g().ok}
+                          aria-label={item.label(track)}
+                          title={g().ok ? item.title : undefined}
+                          onClick={(e) => press(item, e)}
+                        >
+                          <span class="edit__word">
+                            <span class="edit__glyph" aria-hidden="true">
+                              {item.glyph}
                             </span>
-                            <span class="edit__hint">{hint()}</span>
-                          </button>
-                        );
-                      }}
-                    </For>
-                  </div>
+                            {item.word}
+                          </span>
+                          <span class="edit__hint">{hint()}</span>
+                        </button>
+                      );
+                    }}
+                  </For>
                 </div>
-              </Match>
-              <Match when={view() === 'trim'}>
-                <TrimDialog index={props.index} id={id} done={close} />
-              </Match>
-            </Switch>
+              </Show>
+            </div>
           </div>
         </Portal>
       </Show>

@@ -13,7 +13,8 @@
  *   space; a fader moved meanwhile tells nothing; the first save that works again is one note;
  * - a reloaded page (a fresh engine) loads that jam back with all three lanes STOPPED, the lane that played
  *   when it was first saved included, in its meter and bars (the jam is three bars of 3/4, which 4/4
- *   would call 2.25 bars: a recovery that counted 4/4 bars would not save at all).
+ *   would call 2.25 bars: a recovery that counted 4/4 bars would not save at all). The session worker read it
+ *   once, asked before the device opened; a jam deleted after such a read does not come back.
  *
  * Cannot see the native engine (what a load or PLAY ALL does to the lanes: lf-engine `tests/session.rs`
  * and `tests/fade.rs`), Tauri IPC or the rig: the fake answers no command by itself.
@@ -120,7 +121,7 @@ await probe(async ({ browser, open }) => {
   await page.waitForTimeout(3500);
   assert.equal(await savedAt(), firstSavedAt, 'with nothing changed, no further save');
 
-  // State is the only change. Normal autosave (not flush) must observe it through the fingerprint.
+  // State is the only change. Normal autosave (not flush) must observe it.
   await engineHolds(['Stopped', 'Stopped']);
   const deadline = Date.now() + 7000;
   let stoppedSavedAt = firstSavedAt;
@@ -185,7 +186,17 @@ await probe(async ({ browser, open }) => {
   assert.deepEqual(heard.map((h) => h.again), [0, 0, 0, 1], 'one note once saving works again');
   consumeConsoleErrors('[autosave] Jam autosave failed');
 
-  // A fresh engine: the reloaded page restores the jam into it.
+  // A fresh engine: the reloaded page restores the jam into it. Each read job notes how many devices had opened.
+  await page.addInitScript(() => {
+    window.__reads = [];
+    window.Worker = class extends window.Worker {
+      postMessage(message, transfer) {
+        if (message?.job === 'read') window.__reads.push(window.__lf?.native.opened.length ?? 0);
+        if (message?.latest) window.__readAhead = new Promise((done) => this.addEventListener('message', ({ data }) => done('read' in data)));
+        super.postMessage(message, transfer);
+      }
+    };
+  });
   await page.reload();
   await page.waitForFunction(() => '__lf' in window && window.__lf.native.loadedSessions.length === 1, undefined, { timeout: 15000 });
   const restored = await page.evaluate(async () => {
@@ -195,5 +206,23 @@ await probe(async ({ browser, open }) => {
   console.log('restored', JSON.stringify(restored));
   assert.deepEqual(restored.tracks.map((t) => [t.index, t.state]), [[0, 'Stopped'], [1, 'Stopped'], [2, 'Stopped']], 'the jam comes back with all three lanes STOPPED');
   assert.deepEqual([restored.meter, restored.bars], [THREE, 3], 'the jam comes back in its meter: three bars of 3/4');
+  assert.deepEqual(await page.evaluate(() => window.__reads), [0], 'one read, asked before the device opened, was the one restored');
+
+  // A second copy of the recovery, as another boot: the jam goes after it was read ahead.
+  const loads = await page.evaluate(async () => {
+    const { session } = await import('/src/ui/state/audio.ts');
+    const count = async (copy, between = async () => {}) => {
+      const { autosave } = await import(`/src/session/autosave.ts?${copy}`);
+      let loaded = 0;
+      autosave.readAhead();
+      if (!(await window.__readAhead)) throw new Error('the jam was not read ahead');
+      await between(autosave);
+      autosave.start({ ...session, loadSession: async () => void loaded++ })();
+      await autosave.ready();
+      return loaded;
+    };
+    return [await count('kept'), await count('cleared', (autosave) => autosave.clearSaved())];
+  });
+  assert.deepEqual(loads, [1, 0], 'a jam read ahead is restored, and one deleted since is not');
   await context.close();
 });

@@ -96,29 +96,8 @@ import type { StoredSend } from './rig-record';
  * only from the engine's `Tuner` event and set off by every reset frame before its events.
  */
 
-/** A lane's public shape, filled from the feed's `LaneInfo`. */
-interface TrackView {
-  readonly state: TrackState;
-  readonly lengthFrames: number;
-  readonly armed: boolean;
-  readonly autoArmed: boolean;
-  readonly canUndo: boolean;
-  readonly canReverse: boolean;
-  readonly reversed: boolean;
-  /** The frame of a pending stop, at the loop end or where a fade ends (the UI tests only for
-   * null). */
-  readonly stopAt: number | null;
-  /** FADE: the lane fades out and stops at `stopAt`. */
-  readonly fading: boolean;
-  readonly retakePass: number;
-  /** CLEAR is armed on this lane, as the engine holds it (`LaneInfo.clearArmed`): the CLR pill reads SURE?. */
-  readonly clearArmed: boolean;
-  /** The lane is in the take chain, as the engine holds it (`LaneInfo.chained`): set while EMPTY, kept
-   * while its chain take records. */
-  readonly chained: boolean;
-  /** The lane records next, when the approved RETAKE's pass has finished (`LaneInfo.next`). */
-  readonly next: boolean;
-}
+/** A lane's public shape: the feed's `LaneInfo`, its state by the UI's name and its length in frames. */
+type TrackView = Readonly<Omit<LaneInfo, 'state' | 'length'> & { state: TrackState; lengthFrames: number }>;
 
 const TRACK_STATE: Record<LaneState, TrackState> = {
   Empty: 'EMPTY',
@@ -144,40 +123,13 @@ const EMPTY_INFO: LaneInfo = {
   next: false,
 };
 
-function trackView(info: LaneInfo): TrackView {
-  return {
-    state: TRACK_STATE[info.state],
-    lengthFrames: info.length,
-    armed: info.armed,
-    autoArmed: info.autoArmed,
-    canUndo: info.canUndo,
-    canReverse: info.canReverse,
-    reversed: info.reversed,
-    stopAt: info.stopAt,
-    fading: info.fading,
-    retakePass: info.retakePass,
-    clearArmed: info.clearArmed,
-    chained: info.chained,
-    next: info.next,
-  };
+function trackView({ state, length, ...info }: LaneInfo): TrackView {
+  return { ...info, state: TRACK_STATE[state], lengthFrames: length };
 }
 
+/** Every field alike: a frame that repeats a lane writes no signal (invariant 6). */
 function sameTrack(a: TrackView, b: TrackView): boolean {
-  return (
-    a.state === b.state &&
-    a.lengthFrames === b.lengthFrames &&
-    a.armed === b.armed &&
-    a.autoArmed === b.autoArmed &&
-    a.canUndo === b.canUndo &&
-    a.canReverse === b.canReverse &&
-    a.reversed === b.reversed &&
-    a.stopAt === b.stopAt &&
-    a.fading === b.fading &&
-    a.retakePass === b.retakePass &&
-    a.clearArmed === b.clearArmed &&
-    a.chained === b.chained &&
-    a.next === b.next
-  );
+  return (Object.keys(a) as (keyof TrackView)[]).every((key) => a[key] === b[key]);
 }
 
 const lanes = Array.from({ length: ENGINE_LANES }, () => createSignal<TrackView>(trackView(EMPTY_INFO), { equals: sameTrack }));
@@ -465,6 +417,11 @@ const plain = {
    * records nor overdubs, and the end of a take or layer. Still while a layer sums, whose snapshot is
    * the loop before it (`engineSession.revision`). */
   revision: Array.from({ length: ENGINE_LANES }, () => 0),
+  /** Moved by everything a save of the jam would hold (`engineSession.changes`): each `revision`, a lane that
+   * comes to hold a loop, stops, plays or lets go of it, its loop's length and orientation, a `Mix`, the
+   * grid, and the sounds a copy or a load names. Moved per event, never judged against a value: a change
+   * and its undoing inside one frame still tell that a snapshot may have pinned what lay between. */
+  changes: 0,
   /** Takes, layers and copies made on this page (`engineSession.takes`). */
   takes: 0,
   /** Reset frames applied: the engine this view follows (a new one: another rate, a fault; or a new
@@ -482,6 +439,13 @@ const plain = {
 const capturing = (s: TrackState) => s === 'RECORDING' || s === 'OVERDUBBING';
 /** The lane holds a committed loop (overdubbing included; a take in flight has none yet). */
 const holdsLoop = (s: TrackState) => s === 'PLAYING' || s === 'STOPPED' || s === 'OVERDUBBING';
+/** `s` as a save holds it: a take in flight is no loop yet, a dub the loop it plays. */
+const savedAs = (s: TrackState): TrackState => (s === 'RECORDING' ? 'EMPTY' : s === 'OVERDUBBING' ? 'PLAYING' : s);
+/** Lane `lane`'s committed loop may have changed. */
+function revise(lane: number): void {
+  plain.revision[lane]++;
+  plain.changes++;
+}
 /** A `Cleared` in the frame being applied took a loop (`noteClear`). */
 let tookLoop = false;
 
@@ -662,9 +626,11 @@ function applyLane(lane: number, frame: number, info: LaneInfo): void {
     plain.span[lane] = 0;
   }
   if (capturing(prev) && !capturing(next)) {
-    plain.revision[lane]++;
+    revise(lane);
     if (next !== 'EMPTY') plain.takes++;
   }
+  const was = lanes[lane][0]();
+  if (savedAs(prev) !== savedAs(next) || (holdsLoop(next) && (was.lengthFrames !== info.length || was.reversed !== info.reversed))) plain.changes++;
   // By the event's own frame, so a close that reaches the page late (a catch-up) is as old as it is.
   if (prev === 'RECORDING' && !plain.waiting[lane] && next === 'PLAYING') plain.closedAt[lane] = plain.clock.rate > 0 ? heardAtMs(frame) : 0;
   else if (next !== 'PLAYING' && next !== 'OVERDUBBING') plain.closedAt[lane] = 0;
@@ -694,6 +660,7 @@ function applyEvent(ev: EngineEvent): void {
       applyLane(ev.lane, ev.frame, ev.info);
       break;
     case 'Transport':
+      plain.changes++;
       plain.master = ev.master;
       setMasterFrames(ev.master);
       setBpmSignal(ev.bpm);
@@ -744,6 +711,7 @@ function applyEvent(ev: EngineEvent): void {
     case 'Copied':
       copyTags(ev.from, ev.to);
       plain.takes++; // a loop no save holds yet, as a take is
+      plain.changes++; // its sounds; the loop and its mix come with their own events
       cancelOverlays(ev.to);
       break;
     case 'Cleared':
@@ -907,7 +875,7 @@ function applyPeaks(lane: number, start: number, count: number, min: readonly nu
   p.max.set(max, start);
   p.count = count;
   p.version++;
-  if (catchUp || !capturing(plain.state[lane])) plain.revision[lane]++;
+  if (catchUp || !capturing(plain.state[lane])) revise(lane);
 }
 
 // ── A take that hears nothing (`lane-state.ts` says it on the lane) ─────────────────────────────────
@@ -1051,7 +1019,7 @@ function applyFrameNow(f: FeedFrame): void {
       p.count = 0;
       p.version++;
     }
-    for (let i = 0; i < ENGINE_LANES; i++) plain.revision[i]++;
+    for (let i = 0; i < ENGINE_LANES; i++) revise(i);
     dropScope();
     dropUnitMeters();
     plain.resets++;
@@ -1190,6 +1158,7 @@ function adoptMix(lane: number, mix: LaneMix | MixView): void {
     fx: mix.fx.map((s) => ({ bypassed: s.bypassed, params: { ...s.params } })),
   });
   plain.muted[lane] = mix.muted;
+  plain.changes++;
 }
 
 /** A mix control's key among its lane's overlays: the volume, DUB FEEDBACK, the pan, effect `k`'s bypass
@@ -1744,48 +1713,33 @@ async function exportSnapshot(options: { master?: boolean } = {}): Promise<StemS
  * Load a session into an all-empty engine: the loops and each lane's mix go to the engine in one load
  * (which sets and locks the tempo, sets each lane's mix and starts the PLAYING lanes together, so the
  * first loaded sample plays at its saved level), then, once the engine took it, the mix to this store.
- * Checks the payload before sending anything; the engine checks again.
+ * The archive's reader checked the payload (`src/session/archive-read.ts`), and native refuses one that does
+ * not fit its engine (`src-tauri/src/engine_io/session.rs` `load_session`), changing nothing.
  */
 async function loadSession(payload: LoadSessionPayload): Promise<void> {
-  const rate = device()?.sampleRate;
-  if (!rate) throw new Error('loadSession: no audio device is open');
+  if (!device()) throw new Error('loadSession: no audio device is open');
   const { bpm, bars, masterLengthFrames: master, tracks } = payload;
   const timeSig = payload.meter ?? FOUR_FOUR;
-  if (!Array.isArray(tracks) || tracks.length < 1) throw new Error('loadSession: payload has no tracks');
-  if (!Number.isInteger(bpm) || bpm < 40 || bpm > 300) throw new Error(`loadSession: bpm must be an integer in 40..300, got ${bpm}`);
-  if (!Number.isInteger(bars) || bars < 1) throw new Error(`loadSession: bars must be a positive integer, got ${bars}`);
-  const expected = bars * framesPerBar(bpm, rate, timeSig.beats);
-  if (master !== expected) {
-    throw new Error(`loadSession: BPM, ${timeSig.num}/${timeSig.den} bars and masterLengthFrames disagree (expected ${expected}, got ${master})`);
-  }
-  const seen = new Set<number>();
-  const loaded = tracks.map((t) => {
-    if (!Number.isInteger(t.index) || t.index < 0 || t.index >= ENGINE_LANES) throw new Error(`loadSession: track index ${t.index} out of range`);
-    if (seen.has(t.index)) throw new Error(`loadSession: duplicate track index ${t.index}`);
-    seen.add(t.index);
-    if (t.pcm.length !== 1 && t.pcm.length !== 2) throw new Error(`loadSession: track ${t.index + 1} has ${t.pcm.length} channels, expected 1 or 2`);
-    for (const c of t.pcm) {
-      if (c.length !== master) throw new Error(`loadSession: track ${t.index + 1} pcm is ${c.length} frames, expected ${master}`);
-    }
-    const state = t.state ?? 'PLAYING';
-    if (state !== 'PLAYING' && state !== 'STOPPED') throw new Error(`loadSession: track ${t.index + 1} state must be PLAYING or STOPPED`);
-    const states = validateFxStates(t.fx, `loadSession: track ${t.index + 1}`);
-    // A session saved before DUB FEEDBACK sums, as it did; one saved before pan is centred.
-    const pan = clampMix('pan', t.pan ?? 0) ?? 0;
-    const mix = wireMix(Math.max(0, Math.min(1.5, t.volume)), t.muted, Math.max(0, Math.min(1, t.dubFeedback ?? 1)), pan, states);
-    return { index: t.index, pcm: t.pcm, reversed: t.reversed, state, fx: states, mix };
-  });
   const header: LoadHeader = {
     bpm,
     // A 4/4 header names no meter, as one from before meters.
     ...(timeSig === FOUR_FOUR ? {} : { meter: timeSig }),
     bars,
     masterLengthFrames: master,
-    tracks: loaded.map((t) => ({ index: t.index, frames: master, channels: t.pcm.length === 1 ? 1 : 2, reversed: t.reversed, state: TO_LOAD[t.state], mix: t.mix })),
+    tracks: tracks.map((t) => ({
+      index: t.index,
+      frames: master,
+      channels: t.pcm.length === 1 ? 1 : 2,
+      reversed: t.reversed,
+      state: TO_LOAD[t.state ?? 'PLAYING'],
+      // A session saved before DUB FEEDBACK sums, as it did; one saved before pan is centred.
+      mix: wireMix(t.volume, t.muted, t.dubFeedback ?? 1, t.pan ?? 0, t.fx),
+    })),
   };
   // A one-channel track goes as it is: the engine plays it on both sides.
-  await platform.engine.loadSession(encodeSessionBytes(header, loaded.flatMap((t) => t.pcm)));
+  await platform.engine.loadSession(encodeSessionBytes(header, tracks.flatMap((t) => t.pcm)));
   loadTags(tracks);
+  plain.changes++;
   // The engine applied the mix with the loops, and each loaded lane's `Mix` shows it; a control's pending
   // gesture is over (a refused load changes nothing).
   for (let i = 0; i < ENGINE_LANES; i++) cancelOverlays(i);
@@ -1796,6 +1750,7 @@ export const engineSession: SessionSource = {
   trackCount: ENGINE_LANES,
   stateOf: (i) => plain.state[i] ?? 'EMPTY',
   trackInfo: (i) => lanes[i][0](),
+  changes: () => plain.changes,
   revision: (i) => plain.revision[i] ?? 0,
   takes: () => plain.takes,
   // A new engine since (a reset frame) voids it: its empty lanes are not the player's clear.
@@ -1803,11 +1758,6 @@ export const engineSession: SessionSource = {
   spendClear: (token) => {
     if (plain.clear === token) plain.clear = null;
   },
-  trackVolume: (i) => mixes[i][0]().volume,
-  trackMuted: (i) => mixes[i][0]().muted,
-  trackDubFeedback: (i) => mixes[i][0]().dubFeedback,
-  trackPan: (i) => mixes[i][0]().pan,
-  fxState: (i) => mixes[i][0]().fx,
   masterFramesValue: () => plain.master,
   exportSnapshot,
   async loadSession(payload) {
@@ -2038,7 +1988,8 @@ export function openEngineDevice(edit?: DeviceEdit): Promise<DeviceStatus | null
     const { inputDeviceId, outputDeviceId } = readAudioDeviceSettings();
     lastRoute = { input: inputDeviceId || null, output: outputDeviceId || null };
     if (jackPicksMissing()) return openWhileGone(lastRoute, edit);
-    const { status, declined } = await openPicked(undefined, edit);
+    const { status, declined, gone } = await openPicked(undefined, edit, undefined, false, true);
+    if (gone) return openWhileGone(lastRoute, edit);
     if (!status && !declined) awaitReturn(); // listed before its graph takes a client, or JACK is not up yet
     return status;
   });
@@ -2063,7 +2014,8 @@ async function openWhileGone(ran: KeptRoute, edit: DeviceEdit | undefined): Prom
   }
   if (!gone.input && !gone.output) {
     const { status, declined } = await openPicked(undefined, edit, route);
-    if (moves && !status && !declined) awaitReturn(); // the pick did not open: what it would have replaced still may
+    // The pick did not open: what it would have replaced still may. Nor did the launch's, listed a moment ago.
+    if ((moves || !opened) && !status && !declined) awaitReturn();
     return status;
   }
   if (edit) commitDeviceEdit(edit);
@@ -2203,9 +2155,11 @@ function openWithRecovery(request: DeviceRequest, force = false): Promise<Device
 
 /** `openEngineDevice`'s open, inside the queue. `declined`: the player kept the device that runs.
  * `restore` (a driver switch's) puts the driver that ran back when a recovery save fails. `route` as `picked`.
- * `quiet`: the caller tells of a failure (the log has each). `status` is null too when the device died before
+ * `quiet`: the caller tells of a failure (the log has each). `launch`: JACK's first open, which boot does not
+ * hold for the device lists; JACK refuses an endpoint it lacks, and `gone` then says a saved one is not there,
+ * with nothing told, logged or put back. `status` is null too when the device died before
  * the open was answered. */
-async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit, route?: KeptRoute, quiet = false): Promise<{ status: DeviceStatus | null; declined: boolean }> {
+async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit, route?: KeptRoute, quiet = false, launch = false): Promise<{ status: DeviceStatus | null; declined: boolean; gone?: boolean }> {
   const wanted = picked(edit, route);
   // Legacy callers already stored their picks. A pending edit has touched no preference, and neither has an open
   // on the last `route`: what differs from the device that ran is a pick made while it was gone.
@@ -2236,6 +2190,10 @@ async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit, rout
     opened = { request: runs.request, picks: runs.picks };
     return { status: device(), declined: false };
   } catch (err) {
+    if (launch && !asked) {
+      await missingJackSides({ input: null, output: null }); // reads the lists `jackPicksMissing` asks
+      if (jackPicksMissing()) return { status: null, declined: false, gone: true };
+    }
     console.error('[engine] device open failed', err);
     if (!quiet || asked) notifyError('Could not open the audio device. Pick another.', err, settingsAction('device'));
     setOpenFailure(errorText(err));

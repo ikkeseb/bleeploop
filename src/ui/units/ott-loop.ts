@@ -1,26 +1,11 @@
-import { clamp, createDrawLoop, prepCanvas, rgba } from './unit-draw';
-import { HISTORY, LEVEL_FLOOR, unitMeters, type UnitMeterView } from './unit-meters';
+import { clamp, createDrawLoop, createGlassLoop, fillGlow, rgba, type Glow } from './unit-draw';
+import { HISTORY, LEVEL_FLOOR, unitMeters } from './unit-meters';
 
 /**
  * The OTT's draw loop: one requestAnimationFrame loop for every OTT face's glass and every OTT plate's
  * miniature on screen, drawn from the units' plain meter mirror (`unit-meters.ts`, written by the feed).
  * Invariant 6: it reads no signal and writes none (`verify/guards/stage-draw.mjs` walks it).
  */
-
-interface Glass {
-  kind: 'glass';
-  canvas: HTMLCanvasElement;
-  values: HTMLElement[];
-  unit: number;
-  drawn: number;
-  laid: string;
-}
-interface Mini {
-  kind: 'mini';
-  el: HTMLElement;
-  unit: number;
-  drawn: number;
-}
 
 /**
  * The glass's and the miniature's span: ±36 dB around 0, symmetric, every trace and cell clamped there (a
@@ -37,11 +22,15 @@ const PEAK_FRAMES = 60;
 
 const LIFT: readonly number[] = [255, 243, 224];
 const CUT: readonly number[] = [255, 176, 46];
+const LIFT_GLOW: Glow = [[LIFT, 0.1], [LIFT, 0.42], [LIFT, 0.85]];
+const CUT_GLOW: Glow = [[CUT, 0.1], [CUT, 0.42], [CUT, 0.85]];
 const NEUT: readonly number[] = [214, 219, 225];
 const UNLIT = '#121417';
 
-/** Band layout geometry inside the OTT glass of CSS width `W` (shared by `OttFace.tsx` and `drawGlass`). */
-export function ottGeometry(W: number) {
+/** Glass geometry in CSS pixels, full (546x168) or narrow (546x126): its 0 dB line (`Y0`), px per dB (`PX`,
+ * the half-height over `OTT_SPAN`) and the bands' layout. */
+export function ottGeometry(W: number, H: number) {
+  const narrow = H < 145;
   const X0 = 34;
   const X1 = W - 6;
   const BW = (X1 - X0) / 3;
@@ -56,48 +45,25 @@ export function ottGeometry(W: number) {
     const lx = mx - GAP - LAD;
     return { tx0: Math.round(bx(i)) + PAD, tx1: lx - 3, lx, mx };
   };
-  return { X0, X1, BW, LAD, MW, bx, band };
-}
-
-const loop = createDrawLoop<Glass | Mini>('unit-draw:ott', (items) => {
-  for (const item of items) {
-    const v = unitMeters.get(item.unit);
-    const version = v ? v.version : 0;
-    if (item.kind === 'glass') {
-      const laid = `${item.canvas.clientWidth}x${item.canvas.clientHeight}@${Math.round(item.canvas.getBoundingClientRect().width)}:${item.canvas.dataset.y0}:${item.canvas.dataset.px}`;
-      if ((version !== item.drawn || laid !== item.laid) && drawGlass(item, v)) {
-        item.drawn = version;
-        item.laid = laid;
-      }
-    } else if (version !== item.drawn) {
-      item.drawn = version;
-      for (let b = 0; b < 3; b++) item.el.style.setProperty(`--g${b}`, String(v?.bands ? span(v.gain[b]) : 0));
-    }
-  }
-});
-
-/** Draw an OTT face's glass for `unit` while it is mounted. */
-export function registerOttGlass(canvas: HTMLCanvasElement, values: HTMLElement[], unit: number): () => void {
-  return loop.add({ kind: 'glass', canvas, values, unit, drawn: -1, laid: '' });
+  return { X0, X1, Y0: narrow ? 64 : 88, PX: (narrow ? 37.2 : 55.2) / OTT_SPAN, LAD, MW, bx, band };
 }
 
 /** Draw an OTT plate's miniature (three band bars, `--g0`..`--g2` in dB) for `unit` while it is mounted. */
-export function registerOttMini(el: HTMLElement, unit: number): () => void {
-  return loop.add({ kind: 'mini', el, unit, drawn: -1 });
-}
-
-export const suspendOttDraw = (on: boolean): void => loop.suspend(on);
+export const addOttMini = createDrawLoop<{ el: HTMLElement; unit: number; drawn: number }>('unit-draw:ott-mini', (minis) => {
+  for (const mini of minis) {
+    const v = unitMeters.get(mini.unit);
+    const version = v ? v.version : 0;
+    if (version === mini.drawn) continue;
+    mini.drawn = version;
+    for (let b = 0; b < 3; b++) mini.el.style.setProperty(`--g${b}`, String(v?.bands ? span(v.gain[b]) : 0));
+  }
+});
 
 const span = (db: number): number => clamp(db, -OTT_SPAN, OTT_SPAN);
 
-function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
-  const ctx = prepCanvas(gl.canvas);
-  if (!ctx) return false;
-  const { g, W, H } = ctx;
-  const Y0 = Number(gl.canvas.dataset.y0) || 88;
-  const PX = Number(gl.canvas.dataset.px) || 55.2 / OTT_SPAN;
-  const G = ottGeometry(W);
-  const { X0, X1, LAD, MW, bx, band } = G;
+/** The glass; its view is the bands' read-out elements, whose numbers it keeps. */
+export const ottGlass = createGlassLoop<HTMLElement[]>('unit-draw:ott', (g, { W, H, view: values }, v) => {
+  const { X0, X1, Y0, PX, LAD, MW, bx, band } = ottGeometry(W, H);
   const Y = (db: number): number => Y0 - db * PX;
 
   // Grid: ±12 and ±24 as fine lines, ±36 (the span's edge) stronger, engraved 0 dB line, band dividers,
@@ -139,23 +105,13 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
         const hi = v.gainMax[i][k];
         const lo = v.gainMin[i][k];
         const f = fade(x + 1);
-        if (hi > 0.05) {
-          const ye = Y(Math.min(hi, OTT_SPAN));
-          const gr = g.createLinearGradient(0, Y0, 0, ye);
-          gr.addColorStop(0, rgba(LIFT, 0.1 * f));
-          gr.addColorStop(0.55, rgba(LIFT, 0.42 * f));
-          gr.addColorStop(1, rgba(LIFT, 0.85 * f));
-          g.fillStyle = gr;
-          g.fillRect(tx0 + x, ye, 2, Y0 - ye);
-        }
-        if (lo < -0.05) {
-          const ye = Y(Math.max(lo, -OTT_SPAN));
-          const gr = g.createLinearGradient(0, Y0, 0, ye);
-          gr.addColorStop(0, rgba(CUT, 0.1 * f));
-          gr.addColorStop(0.55, rgba(CUT, 0.42 * f));
-          gr.addColorStop(1, rgba(CUT, 0.85 * f));
-          g.fillStyle = gr;
-          g.fillRect(tx0 + x, Y0 + 1, 2, ye - Y0 - 1);
+        for (const up of [true, false]) {
+          const db = up ? hi : lo;
+          if (up ? db <= 0.05 : db >= -0.05) continue;
+          const ye = Y(span(db));
+          fillGlow(g, Y0, ye, up ? LIFT_GLOW : CUT_GLOW, f);
+          if (up) g.fillRect(tx0 + x, ye, 2, Y0 - ye);
+          else g.fillRect(tx0 + x, Y0 + 1, 2, ye - Y0 - 1);
         }
       }
       for (let x = 0; x < w; x++) {
@@ -226,7 +182,7 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
       }
     }
 
-    const el = gl.values[i];
+    const el = values[i];
     if (el) {
       const shown = Math.abs(gv) < 0.05 ? 0 : gv;
       const text = `${shown > 0 ? '+' : shown < 0 ? '−' : ''}${Math.abs(shown).toFixed(1)}`;
@@ -235,5 +191,5 @@ function drawGlass(gl: Glass, v: UnitMeterView | undefined): boolean {
       el.dataset.dir = shown > 0 ? 'up' : shown < 0 ? 'dn' : '';
     }
   }
-  return true;
-}
+  return false;
+}, true);

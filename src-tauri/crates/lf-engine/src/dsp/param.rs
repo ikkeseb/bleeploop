@@ -112,13 +112,6 @@ fn exponential_ramp_at_time(t: f64, value1: f32, time1: f64, value2: f32, time2:
     }
 }
 
-/// a-rate: one value per frame; k-rate: one value per quantum.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Rate {
-    A,
-    K,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     SetValue,
@@ -158,9 +151,8 @@ impl Event {
 }
 
 /// Blink's AudioParam (`AudioParamHandler`): an intrinsic value, a nominal range and a timeline of
-/// automation events. Times are seconds on the context clock.
+/// automation events, a-rate as every param the app builds is. Times are seconds on the context clock.
 pub struct AudioParam {
-    rate: Rate,
     sample_rate: f64,
     intrinsic: f32,
     default: f32,
@@ -169,15 +161,11 @@ pub struct AudioParam {
     events: Vec<Event>,
     /// An audio-rate connection sums into the param (the owner passes its values in).
     connected: bool,
-    /// The quantum [`AudioParam::fill`] last computed.
-    cached: Option<u64>,
-    cache: [f32; QUANTUM],
 }
 
 impl AudioParam {
-    pub fn new(sample_rate: f64, default: f32, min: f32, max: f32, rate: Rate) -> Self {
+    pub fn new(sample_rate: f64, default: f32, min: f32, max: f32) -> Self {
         AudioParam {
-            rate,
             sample_rate,
             intrinsic: default,
             default,
@@ -185,8 +173,6 @@ impl AudioParam {
             max,
             events: Vec::with_capacity(EVENT_CAPACITY),
             connected: false,
-            cached: None,
-            cache: [0.0; QUANTUM],
         }
     }
 
@@ -195,7 +181,6 @@ impl AudioParam {
         self.events.clear();
         self.intrinsic = self.default;
         self.connected = false;
-        self.cached = None;
     }
 
     pub fn sample_rate(&self) -> f64 {
@@ -212,14 +197,6 @@ impl AudioParam {
 
     pub fn max_value(&self) -> f32 {
         self.max
-    }
-
-    pub fn rate(&self) -> Rate {
-        self.rate
-    }
-
-    pub fn intrinsic_value(&self) -> f32 {
-        self.intrinsic
     }
 
     /// A signal is (or is no longer) connected into this param.
@@ -404,28 +381,16 @@ impl AudioParam {
         }
     }
 
-    /// `CalculateSampleAccurateValues`: this quantum's values (a-rate), or the k-rate value in every
-    /// slot, plus the connected signal's `input`.
+    /// `CalculateSampleAccurateValues`: this quantum's values, plus the connected signal's `input`.
     pub fn calculate_sample_accurate_values(&mut self, quantum_start: u64, values: &mut [f32; QUANTUM], input: Option<&[f32; QUANTUM]>) {
         debug_assert_eq!(quantum_start % QUANTUM as u64, 0);
-        if self.rate == Rate::A {
-            let (min, max) = (self.min, self.max);
-            let last = self.values_for_frame_range(quantum_start, quantum_start + QUANTUM as u64, self.intrinsic, values, self.sample_rate, min, max);
-            self.set_intrinsic_value(last);
-        } else {
-            let value = self.timeline_value(quantum_start);
-            values.fill(value);
-            self.set_intrinsic_value(value);
-        }
+        let (min, max) = (self.min, self.max);
+        let last = self.values_for_frame_range(quantum_start, quantum_start + QUANTUM as u64, self.intrinsic, values, self.sample_rate, min, max);
+        self.set_intrinsic_value(last);
         if self.connected {
             if let Some(input) = input {
-                if self.rate == Rate::A {
-                    for (v, x) in values.iter_mut().zip(input) {
-                        *v += x;
-                    }
-                } else {
-                    let v = values[0] + input[0];
-                    values.fill(v);
+                for (v, x) in values.iter_mut().zip(input) {
+                    *v += x;
                 }
             }
             for v in values.iter_mut() {
@@ -437,22 +402,6 @@ impl AudioParam {
         }
     }
 
-    /// `FinalValue`: the k-rate value for this quantum, plus the first frame of a connected `input`.
-    pub fn final_value(&mut self, quantum_start: u64, input: Option<f32>) -> f32 {
-        let mut value = self.timeline_value(quantum_start);
-        self.set_intrinsic_value(value);
-        if self.connected {
-            if let Some(x) = input {
-                value += x;
-            }
-            if value.is_nan() {
-                value = self.default;
-            }
-            value = value.clamp(self.min, self.max);
-        }
-        value
-    }
-
     /// `Value()` on the audio thread: the k-rate timeline value, stored as the intrinsic value.
     pub fn value(&mut self, quantum_start: u64) -> f32 {
         let value = self.timeline_value(quantum_start);
@@ -460,29 +409,16 @@ impl AudioParam {
         self.intrinsic
     }
 
-    /// This param as a GainNode reads it each quantum (sample-accurate a-rate values, else the k-rate
-    /// value), for any block size: `out[k]` is the value at frame `frame + k`. Quanta must be visited
-    /// in order, each once.
-    pub fn fill(&mut self, frame: u64, out: &mut [f32]) {
-        let mut done = 0;
-        while done < out.len() {
-            let f = frame + done as u64;
-            let q = f - f % QUANTUM as u64;
-            if self.cached != Some(q) {
-                self.cached = Some(q);
-                let mut cache = self.cache;
-                if self.rate == Rate::A && self.has_sample_accurate_values(q) {
-                    self.calculate_sample_accurate_values(q, &mut cache, None);
-                } else {
-                    cache.fill(self.value(q));
-                }
-                self.cache = cache;
-            }
-            let at = (f - q) as usize;
-            let n = (QUANTUM - at).min(out.len() - done);
-            out[done..done + n].copy_from_slice(&self.cache[at..at + n]);
-            done += n;
+    /// This param as a node reads it each quantum: sample-accurate values, `None`, or the one value it
+    /// rests at, `Some`. Quanta must be visited in order, each once.
+    pub fn fill(&mut self, quantum_start: u64, values: &mut [f32; QUANTUM], input: Option<&[f32; QUANTUM]>) -> Option<f32> {
+        if self.has_sample_accurate_values(quantum_start) {
+            self.calculate_sample_accurate_values(quantum_start, values, input);
+            return None;
         }
+        let value = self.value(quantum_start);
+        values.fill(value);
+        Some(value)
     }
 
     /// `ValueForContextTime`: the timeline at the quantum start, at control rate; the intrinsic value
@@ -880,15 +816,11 @@ fn process_set_target(
 
 // ── Tone's layer ────────────────────────────────────────────────────────────────────────────────
 
-/// Tone's EPSILON comparisons (`core/util/Math.js`: `GT`, `GTE`, `LT`, `EQ`).
+/// Tone's EPSILON comparisons (`core/util/Math.js`: `GT`, `LT`, `EQ`).
 const EPSILON: f64 = 1e-6;
 
 pub(crate) fn gt(a: f64, b: f64) -> bool {
     a > b + EPSILON
-}
-
-pub(crate) fn gte(a: f64, b: f64) -> bool {
-    gt(a, b) || eq(a, b)
 }
 
 pub(crate) fn lt(a: f64, b: f64) -> bool {
@@ -1031,7 +963,6 @@ pub enum Units {
     Frequency,
     Time,
     NormalRange,
-    AudioRange,
     Positive,
     Cents,
 }
@@ -1066,7 +997,6 @@ pub struct ToneParam {
     pub native: AudioParam,
     events: Timeline<ToneEvent>,
     units: Units,
-    convert: bool,
     min_value: Option<f64>,
     max_value: Option<f64>,
     /// A signal drives this param: Tone schedules only zeros on it.
@@ -1088,7 +1018,6 @@ impl ToneParam {
             native,
             events: Timeline::new(TONE_MEMORY, |e: &ToneEvent| e.time),
             units,
-            convert: true,
             min_value: None,
             max_value: None,
             overridden: false,
@@ -1122,12 +1051,6 @@ impl ToneParam {
         self
     }
 
-    /// Tone's `convert: false`.
-    pub fn without_conversion(mut self) -> Self {
-        self.convert = false;
-        self
-    }
-
     pub fn units(&self) -> Units {
         self.units
     }
@@ -1141,7 +1064,6 @@ impl ToneParam {
             Some(v) => v,
             None => match self.units {
                 Units::Time | Units::Frequency | Units::NormalRange | Units::Positive => 0.0,
-                Units::AudioRange => -1.0,
                 Units::Decibels => f64::NEG_INFINITY,
                 _ => self.native.min_value() as f64,
             },
@@ -1152,7 +1074,7 @@ impl ToneParam {
         match self.max_value {
             Some(v) => v,
             None => match self.units {
-                Units::NormalRange | Units::AudioRange => 1.0,
+                Units::NormalRange => 1.0,
                 _ => self.native.max_value() as f64,
             },
         }
@@ -1167,14 +1089,10 @@ impl ToneParam {
 
     /// Tone's `_fromType`: a value in the param's units as the native param takes it.
     fn numeric(&self, value: f64) -> f64 {
-        if self.convert && !self.overridden {
-            if self.units == Units::Decibels {
-                db_to_gain(value)
-            } else {
-                value
-            }
-        } else if self.overridden {
+        if self.overridden {
             0.0
+        } else if self.units == Units::Decibels {
+            db_to_gain(value)
         } else {
             value
         }
@@ -1182,7 +1100,7 @@ impl ToneParam {
 
     /// Tone's `_toType`: a native value in the param's units.
     fn in_units(&self, value: f64) -> f64 {
-        if self.convert && self.units == Units::Decibels {
+        if self.units == Units::Decibels {
             gain_to_db(value)
         } else {
             value
@@ -1368,13 +1286,18 @@ mod tests {
     const RATE: f64 = 48000.0;
 
     fn render(p: &mut AudioParam, frames: usize) -> Vec<f32> {
-        let mut out = vec![0.0; frames];
-        p.fill(0, &mut out);
+        let mut out = Vec::new();
+        let mut values = [0.0; QUANTUM];
+        for q in 0..frames.div_ceil(QUANTUM) {
+            p.fill((q * QUANTUM) as u64, &mut values, None);
+            out.extend_from_slice(&values);
+        }
+        out.truncate(frames);
         out
     }
 
     fn gain() -> AudioParam {
-        AudioParam::new(RATE, 1.0, f32::MIN, f32::MAX, Rate::A)
+        AudioParam::new(RATE, 1.0, f32::MIN, f32::MAX)
     }
 
     // The Web Audio spec's formulas, evaluated in f64, at non-integer event times. Blink's float
@@ -1458,18 +1381,6 @@ mod tests {
             let want = if t < tc { (t - t0) / (t1 - t0) } else { held };
             assert!(near(x, want, 1e-5), "frame {n}: {x} vs {want}");
         }
-    }
-
-    #[test]
-    fn k_rate_holds_one_value_per_quantum() {
-        let mut p = AudioParam::new(RATE, 0.0, f32::MIN, f32::MAX, Rate::K);
-        p.set_value_at_time(0.0, 0.0, 0);
-        p.linear_ramp_to_value_at_time(1.0, 1000.0 / RATE, 0);
-        let v = render(&mut p, 1024);
-        for q in v.chunks(QUANTUM) {
-            assert!(q.iter().all(|&x| x == q[0]));
-        }
-        assert!(near(v[256], 256.0 / 1000.0, 1e-6));
     }
 
     #[test]

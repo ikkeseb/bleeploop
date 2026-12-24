@@ -3,7 +3,7 @@
 //! the app's `chain.rs` `Plate`; legacy plates never appear in it.
 
 use lf_engine::{InstallToken, UnitId, UnitKind};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::record::Params;
 
@@ -68,7 +68,7 @@ pub enum PlateState {
 /// A plugin's identity as the scan names it (`format`, `path`, `id`): the tone store's key, so a
 /// unit's plugin and its tone are one key (the app's `ToneIdentity`). `format` is `clap`, `vst3` or
 /// `vst2`, kept as text as the app keeps it; paths are compared byte for byte, never canonicalised.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct PluginRefView {
     pub format: String,
     pub path: String,

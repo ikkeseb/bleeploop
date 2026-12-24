@@ -9,7 +9,8 @@ mod common;
 use assert_no_alloc::assert_no_alloc;
 use common::refs::{self, Class};
 use common::violation_count;
-use lf_engine::dsp::compressor::{Compressor, QUANTUM};
+use lf_engine::dsp::compressor::Compressor;
+use lf_engine::dsp::param::QUANTUM;
 use lf_engine::grid::Frame;
 
 const SCENARIOS: [&str; 2] = ["limiter-sweep-48000", "limiter-sweep-44100"];
@@ -46,7 +47,7 @@ fn limiter_renders_the_same_bits_at_any_block_size_and_quantum_aligned_start() {
             assert!(render(id, block, 0) == reference, "{id}: block {block} differs");
         }
         // Control steps follow the absolute frame: a start on a later quantum boundary is the same render.
-        assert!(render(id, 127, 1000 * QUANTUM) == reference, "{id}: a later start differs");
+        assert!(render(id, 127, 1000 * QUANTUM as Frame) == reference, "{id}: a later start differs");
     }
 }
 

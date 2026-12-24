@@ -1916,7 +1916,7 @@ fn a_reopen_on_a_driver_with_fewer_inputs_takes_auto_for_the_pick_it_lacks() {
 }
 
 #[test]
-fn a_reopen_keeps_each_slots_channel_and_one_input_channel_sets_both() {
+fn a_reopen_keeps_each_slots_channel_and_one_channel_on_both_passes_once() {
     let h = Harness::new();
     h.fake.asio.lock().unwrap().as_mut().unwrap().in_channels = 4;
     h.fake.set_input(|_| 0.0625);
@@ -1931,9 +1931,7 @@ fn a_reopen_keeps_each_slots_channel_and_one_input_channel_sets_both() {
     let events = h.device_events(2);
     assert!(matches!(events[1], DeviceEvent::Recovered(_)), "{events:?}");
     assert_heard(&h, 0.1, 0.0625 + 0.1875, "both picks survive the reopen");
-    // A request with one channel (the Audio Settings pick) sets both slots.
-    let one: DeviceRequest = serde_json::from_value(serde_json::json!({ "backend": "Asio", "input": null, "output": null, "inputChannel": 3, "buffer": 128 })).unwrap();
-    h.open(one);
+    h.open(DeviceRequest { input_channels: [Some(Mono(3)); 2], ..asio(Some(128)) });
     assert_heard(&h, 0.1, 0.25, "input 4 on both slots, passed once");
 }
 

@@ -1187,8 +1187,7 @@ export const webEngineFake: EngineFake = {
     if (webEngineFake.refusal && !force) throw { RateChange: { ...webEngineFake.refusal } };
     // Auto (null) reads input 2, as the engine picks it; so does a pick the fake's inputs lack, either
     // side of a pair (the engine opens it as auto).
-    const asked = 'inputChannels' in request ? request.inputChannels : [request.inputChannel, request.inputChannel];
-    const picks = asked.map((p) => (p === null || lacksPick(p) ? 1 : Array.isArray(p) ? ([p[0], p[1]] as [number, number]) : p));
+    const picks = request.inputChannels.map((p) => (p === null || lacksPick(p) ? 1 : Array.isArray(p) ? ([p[0], p[1]] as [number, number]) : p));
     fakeStatus = {
       backend: request.backend,
       sampleRate: fakeRate(),
@@ -1199,7 +1198,7 @@ export const webEngineFake: EngineFake = {
       inputFrames: 0,
       inputOpen: true,
       inputChannels: [picks[0], picks[1]],
-      inputRequests: [asked[0], asked[1]],
+      inputRequests: [request.inputChannels[0], request.inputChannels[1]],
     };
     return fakeStatus;
   },
