@@ -9,6 +9,8 @@
  * - a state-only change (a PLAYING lane the engine reports STOPPED, no PCM or mix edit) advances the
  *   recovery on the next normal autosave (no forced flush), where an unchanged jam saves nothing more;
  * - a third take retries after a failure even while the first lane’s volume keeps moving;
+ * - on a full disk each newly committed layer that fails to save is told once, with the words to free some
+ *   space; a fader moved meanwhile tells nothing; the first save that works again is one note;
  * - a reloaded page (a fresh engine) loads that jam back with all three lanes STOPPED, the lane that played
  *   when it was first saved included, in its meter and bars (the jam is three bars of 3/4, which 4/4
  *   would call 2.25 bars: a recovery that counted 4/4 bars would not save at all).
@@ -86,6 +88,10 @@ await probe(async ({ browser, open }) => {
     const writes = window.__recoveryWrites = [];
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (record, ...keys) {
+      if (window.__diskFull && this.name === 'recovery') {
+        window.__refusedWrites = (window.__refusedWrites ?? 0) + 1;
+        throw new DOMException('Injected storage quota failure', 'QuotaExceededError');
+      }
       const request = put.call(this, record, ...keys);
       if (this.name === 'recovery' && this.transaction.db.name === 'bleeploop' && record?.key === 'latest') {
         if (writes.push(performance.now()) <= 2 || writes.length === 5) {
@@ -157,6 +163,40 @@ await probe(async ({ browser, open }) => {
   assert.equal(attempts.length, 2);
   assert.ok(attempts[1] - attempts[0] >= 1500, 'mix edits respect retry backoff');
   assert.equal(consumeConsoleErrors('[autosave] Jam autosave failed').length, 1);
+
+  // A full disk: two layers commit, each refused; then only a fader moves, through at least one more retry.
+  const layer = async () => {
+    await emit({ events: [laneEvent(0, lane('Overdubbing'))] });
+    await engineHolds(['Stopped', 'Stopped', 'Stopped']);
+  };
+  const refused = () => page.evaluate(() => window.__refusedWrites ?? 0);
+  const refusedPast = (n) => page.waitForFunction((n) => (window.__refusedWrites ?? 0) > n, n, { timeout: 10_000 });
+  const told = () => page.evaluate(() => {
+    const toasts = window.__lf.notify.toasts();
+    const count = (words) => toasts.filter((t) => t.message.includes(words)).reduce((n, t) => n + t.count, 0);
+    return { full: count('Free some space'), again: count('saved again') };
+  });
+  await page.evaluate(() => {
+    for (const t of window.__lf.notify.toasts()) window.__lf.notify.dismissToast(t.id);
+    window.__diskFull = true;
+  });
+  const heard = [];
+  for (const change of [layer, layer, () => page.evaluate(() => window.__lf.looper.setVolume(0, 0.33))]) {
+    const before = await refused();
+    await change();
+    await refusedPast(before);
+    await page.waitForTimeout(200);
+    heard.push(await told());
+  }
+  await page.evaluate(() => void (window.__diskFull = false));
+  const fullSince = await savedAt();
+  for (const t0 = Date.now(); (await savedAt()) === fullSince && Date.now() - t0 < 15_000;) await page.waitForTimeout(100);
+  await page.waitForTimeout(700); // more than a poll
+  heard.push(await told());
+  console.log('full disk', JSON.stringify(heard));
+  assert.deepEqual(heard.slice(0, 3).map((h) => h.full), [1, 2, 2], 'told once per new layer, never for a fader');
+  assert.deepEqual(heard.map((h) => h.again), [0, 0, 0, 1], 'one note once saving works again');
+  consumeConsoleErrors('[autosave] Jam autosave failed');
 
   // A fresh engine: the reloaded page restores the jam into it.
   await page.reload();

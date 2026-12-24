@@ -6,7 +6,8 @@
  *   snapshot). Committed audio that changed (a take, a layer landing, an undo: `committedAudio`) saves on
  *   the next poll, so a take survives an abrupt exit; a mix-only change waits for `QUIET_MS` without
  *   another change, so a fader drag costs one save.
- *   A failure retries a still-dirty jam with capped backoff.
+ *   A failure retries a still-dirty jam with capped backoff. The player hears of it once for each new
+ *   committed audio that fails, never for a mix, and once more when a save works again.
  * - Only the player's clear that emptied the looper empties the recovery (`SessionSource.clearToken`,
  *   spent by the deletion). A looper that went empty because it was replaced (another sample rate, a
  *   fault) keeps its last jam in recovery.
@@ -206,7 +207,7 @@ function openDatabase(): Promise<IDBDatabase> {
 function transactionDone(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'));
+    // A failed request aborts its transaction, and only then does `tx.error` name why (a full disk).
     tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
   });
 }
@@ -632,6 +633,12 @@ function reportFailure(log: string, toast: string, error: unknown): void {
   notifyError(toast, error);
 }
 
+/** Whether a save failed for want of room: an export to the same disk would fail too. */
+function outOfSpace(error: unknown): boolean {
+  if (!(error instanceof Error || error instanceof DOMException)) return false;
+  return error.name === 'QuotaExceededError' || /quota|(disk|database).*full|no space|not enough space/i.test(error.message);
+}
+
 const kHz = (rate: number) => `${rate / 1000} kHz`;
 
 /** The latest jam is at another rate than the device's: it stays, and the player hears why. */
@@ -664,6 +671,10 @@ function start(from: SessionSource): () => void {
   let audio = '';
   /** Unsaved committed audio skips the quiet window, including on retries. */
   let urgent = false;
+  /** The committed audio that needs no word about a failed save: a save holds it, or its failure was told. */
+  let settledAudio = '';
+  /** A failed save was told, and none has worked since. */
+  let toldFailure = false;
 
   readyPromise = serialized(() => restoreLatestImpl(undefined, true))
     .then(({ restored, keptAt }) => {
@@ -691,17 +702,37 @@ function start(from: SessionSource): () => void {
 
       const save = (current: JamFingerprint): void => {
         saving = true;
+        const currentAudio = committedAudio(current.parts);
         void serialized(() => persistCurrent(current))
           .then((persisted) => {
             saved = persisted;
             urgent = false;
             retryDelay = 0;
             retryAt = 0;
+            settledAudio = currentAudio;
+            // Not after a clear, whose "save" is a deletion: the next loop's save tells it then.
+            if (toldFailure && current.committed && inspectJam().committed) {
+              toldFailure = false;
+              notifyNote('The loops are saved again.');
+            }
           })
           .catch((error) => {
-            // Retry a fresh snapshot after backoff. Report the first failure of the streak once.
-            if (retryDelay === 0) {
-              reportFailure('Jam autosave failed', 'Could not save the loops for recovery. Export them to keep them.', error);
+            // Retry a fresh snapshot after backoff. A take or layer that fails is told once, a clear
+            // once a streak; a mix change reaches the log alone.
+            if (current.committed && currentAudio !== settledAudio) {
+              settledAudio = currentAudio;
+              toldFailure = true;
+              reportFailure(
+                'Jam autosave failed',
+                outOfSpace(error)
+                  ? 'Could not save the loops for recovery. Free some space on the disk to keep them.'
+                  : 'Could not save the loops for recovery. Export them to keep them.',
+                error,
+              );
+            } else if (retryDelay === 0 && !current.committed) {
+              reportFailure('Jam recovery clear failed', 'Could not clear the saved loops. Trying again.', error);
+            } else if (retryDelay === 0) {
+              console.error('[autosave] Jam autosave failed', error);
             }
             retryDelay = retryDelay === 0 ? RETRY_MS : Math.min(retryDelay * 2, MAX_RETRY_MS);
             retryAt = performance.now() + retryDelay;
