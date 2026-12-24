@@ -99,11 +99,13 @@ export function StageView(props: { onExit: () => void }) {
     if (msg) return `${l.fading() || l.stopping() ? 'stop' : l.displayState() === 'LISTENING' ? 'listen' : 'wait'}|${l.i + 1} · ${msg}`;
     return l.word() === 'TAKE' ? `take|${l.i + 1} · TAKE ${l.track().retakePass}` : '';
   };
-  // The message line, as "tone|text": a refused press's reason outranks everything; under a count-in
-  // numeral nothing else speaks; else the selected lane's message, else the take chain's NEXT lane (it
-  // outranks the other marks' setup lines), else the first lane that has one.
+  // The message line, as "tone|text": a refused press's reason outranks everything, then a take that
+  // hears nothing, which speaks beside the count too; else under a count-in numeral nothing else speaks;
+  // else the selected lane's message, else the take chain's NEXT lane (it outranks the other marks' setup
+  // lines), else the first lane that has one.
   const message = createMemo(() => {
     for (const l of lanes) if (l.cue()) return `cue|${l.i + 1} · ${l.cue()}`;
+    for (const l of lanes) if (l.silence()) return said(l);
     if (count() > 0) return '';
     const own = said(lanes[looper.selectedTrack()] ?? lanes[0]);
     if (own) return own;

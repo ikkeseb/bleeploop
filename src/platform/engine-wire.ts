@@ -448,6 +448,9 @@ export interface LaneInfo {
    * dropped by its commit or a CLEAR. The native engine always sends it; a scripted probe frame may leave
    * it out. */
   chained: boolean;
+  /** The EMPTY lane an approved RETAKE hands the recording to once its pass has finished; false as soon
+   * as that no longer holds. The native engine always sends it; a scripted probe frame may leave it out. */
+  next: boolean;
 }
 
 /** Rust `lf_engine::Event`, decoded to a `type`-tagged union. */
@@ -673,6 +676,7 @@ function decodeLaneInfo(v: unknown): LaneInfo {
     retakePass: int(o.retakePass, 'LaneInfo.retakePass'),
     clearArmed: o.clearArmed === undefined ? false : bool(o.clearArmed, 'LaneInfo.clearArmed'),
     chained: o.chained === undefined ? false : bool(o.chained, 'LaneInfo.chained'),
+    next: o.next === undefined ? false : bool(o.next, 'LaneInfo.next'),
   };
 }
 

@@ -507,10 +507,10 @@
 .lp-lane__wellmsg.is-cue .lp-lane__cue {
   border-color: color-mix(in srgb, var(--engaged) 60%, transparent);
 }
-/* NEXT (lane-state.ts `chain`): the lane the running take chain records after the take in flight. A cue
-   to read from the guitar: the word a step up at the state word's size, lit warm white in its framed box,
-   standing while the take before it records; no ring round the glass and no entrance, which stay the
-   refusal's */
+/* NEXT (lane-state.ts `chain`): the lane the running take chain records after the take in flight, and a take
+   that hears nothing (`takeSilence`). A cue to read from the guitar: the word a step up at the state word's
+   size, lit warm white in its framed box, standing while a take records; no ring round the glass and no
+   entrance, which stay the refusal's */
 .lp-lane .lp-lane__wellmsg.is-next {
   color: var(--engaged);
   font-size: var(--word);
@@ -518,6 +518,10 @@
 .lp-lane__wellmsg.is-next .lp-lane__cue {
   padding: 6px 16px;
   border-color: color-mix(in srgb, var(--engaged) 60%, transparent);
+}
+/* beside the bars left, never over them */
+.lp-lane__remaining:not([hidden]) + .lp-lane__wellmsg.is-next {
+  right: max(25%, min(100%, 116cqh + 7 * clamp(11px, 15cqh, 23px)));
 }
 .lp__lanes .lp-lane.is-cued.is-cued .lp-lane__well {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--engaged) 60%, transparent);

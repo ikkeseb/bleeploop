@@ -168,7 +168,8 @@ export async function refreshAndPruneDevices(): Promise<void> {
   }
 }
 
-/** A settings gesture changes only these fields. JACK opens against the last accepted picks before saving it. */
+/** A settings gesture changes only these fields. JACK opens against the last accepted picks before
+ * saving it; while the device is gone, an edit that picks no endpoint is saved for the next open. */
 export type DeviceEdit = Partial<Pick<AudioDeviceSettings, 'bufferFrames' | 'inputDeviceId' | 'outputDeviceId' | 'inputChannel' | 'slotInputChannels'>>;
 
 /** Resolve vanished JACK endpoints inside the open queue, against the latest accepted picks. */
@@ -180,6 +181,32 @@ export function jackEndpointFallback(): DeviceEdit | undefined {
   return {
     ...(missingInput ? { inputDeviceId: '', inputChannel: '', slotInputChannels: defaultSlotInputChannels() } : {}),
     ...(missingOutput ? { outputDeviceId: '' } : {}),
+  };
+}
+
+/** The JACK endpoints a device ran on, by id (a System default as the device it took). `input` null: it ran
+ * without one. */
+export interface JackRoute {
+  input: string | null;
+  output: string;
+}
+
+/**
+ * Which sides of `route` JACK does not list now; a list that cannot be read has none. Asked every second
+ * while a lost device is waited for, so a failed read neither toasts nor logs (a stopped server fails each
+ * one), and the shown lists change only when their content did: an open select keeps its options.
+ */
+export async function missingJackSides(route: JackRoute): Promise<{ input: boolean; output: boolean }> {
+  const inputs = await platform.pluginHost.listInputDevices().catch(() => null);
+  const outputs = await platform.pluginHost.listOutputDevices().catch(() => null);
+  // An unread list proves no pick gone (`jackEndpointFallback`).
+  inputsKnown = inputs !== null;
+  outputsKnown = outputs !== null;
+  if (inputs && JSON.stringify(inputs) !== JSON.stringify(inputDevices())) setInputDevices(inputs);
+  if (outputs && JSON.stringify(outputs) !== JSON.stringify(outputDevices())) setOutputDevices(outputs);
+  return {
+    input: route.input !== null && !inputs?.some((d) => d.id === route.input),
+    output: !outputs?.some((d) => d.id === route.output),
   };
 }
 

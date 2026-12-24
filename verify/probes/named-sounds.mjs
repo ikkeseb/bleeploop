@@ -154,6 +154,24 @@ await probe(async ({ open }) => {
         return bytes && btoa(String.fromCharCode(...bytes));
       });
       assert.equal(tone, ampTone, 'the recalled amp loaded the saved tone after a page reload');
+      // A knob turned in the drawer: the amp sends no echo of it, and the sound is still no longer the saved one.
+      await page.evaluate(() => {
+        const { chains, params } = window.__lf.native.chain;
+        params.set(chains()[0].units[2].id, [{ id: 1, name: 'Drive', minValue: 0, maxValue: 1, value: 0.5, flags: 0 }]);
+      });
+      const label = () => page.locator('.slot--a .plate__name').first().innerText();
+      assert.equal(await label(), 'After dark');
+      await page.locator('.slot--a [data-kind="plugin"] .unit__name').click();
+      await page.getByRole('slider', { name: 'Drive' }).fill('0.2');
+      await page.waitForFunction(() => document.querySelector('.slot--a .plate__name').textContent.trim() === 'After dark *', undefined, { timeout: 3000 })
+        .catch(() => {});
+      assert.equal(await label(), 'After dark *', 'a knob turned in the drawer marks the saved sound as changed');
+      // A name typed into the open menu is a search, spaces included: it adds nothing.
+      await page.keyboard.press('Escape');
+      await show();
+      await page.keyboard.type('fake amp');
+      assert.equal((await units()).length, 3, 'a typed name adds nothing to the chain');
+      assert.equal(await library.getByRole('searchbox').inputValue(), 'fake amp');
       continue;
     }
     const restored = await page.evaluate(() => window.loads);

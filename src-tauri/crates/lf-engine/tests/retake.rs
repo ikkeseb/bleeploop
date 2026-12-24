@@ -20,7 +20,7 @@ mod common;
 use common::{code, Rig};
 use common::mono;
 use lf_engine::grid::Frame;
-use lf_engine::{Command, Event, LaneState};
+use lf_engine::{Action, Command, Event, LaneState};
 
 const MARKER: f32 = 0.75;
 
@@ -39,6 +39,28 @@ impl Roll {
     fn pass_start(&self, p: Frame) -> Frame {
         self.start + (p - 1) * self.len
     }
+
+    /// Pressed in pass `p` with nothing kept yet: REC on lane 1 lets that pass finish on lane 0, whole,
+    /// and lane 1 records from its edge.
+    fn hands_off(&mut self, p: Frame) {
+        self.rig.press(Command::RecDub(1));
+        assert!(self.rig.state(0) == LaneState::Recording && self.rig.state(1) == LaneState::Empty, "pass {p} runs on");
+        assert_eq!(self.rig.end_frame(), self.pass_start(p + 1), "to its own edge");
+        assert_eq!(next_lanes(&self.rig), [1], "lane 1 says it is next");
+        self.rig.advance_to(self.pass_start(p + 1) + self.len / 4);
+        assert!(self.rig.state(0) == LaneState::Playing && self.rig.master() == self.len && self.rig.rejected() == 0, "pass {p} commits");
+        assert_eq!(mismatches(&self.rig.pcm(0), self.pass_start(p)), 0, "the whole pass {p} is kept");
+        assert_eq!(self.rig.window().map(|w| (w.0, w.1)), Some((1, Some(self.pass_start(p + 1)))), "lane 1 records from the seam");
+        let take = mono(self.rig.engine.looper().take_pcm(1));
+        assert_eq!(take.len() as Frame, self.len / 4);
+        assert_eq!(mismatches(&take, self.pass_start(p + 1)), 0, "seamless: no frame lost at the handoff");
+        assert!(next_lanes(&self.rig).is_empty(), "its turn has come");
+    }
+}
+
+/// The lanes the feed says record next.
+fn next_lanes(rig: &Rig) -> Vec<usize> {
+    (0..5).filter(|&i| rig.lane(i).next).collect()
 }
 
 /// FIXED `bars` + RETAKE on lane 0. Pass p captures [start + (p-1)L, start + pL).
@@ -127,13 +149,9 @@ fn f_a_damaged_pass_is_dropped_with_the_kept_pass_and_only_that_pass() {
     r.rig.gap();
     r.rig.advance_to(r.pass_start(3) + r.len / 4);
     assert!(r.rig.events.iter().any(|e| matches!(e, Event::PassDropped { pass: 2, .. })));
-    // Pass 1 was kept until pass 2 dropped it: nothing is kept now, so REC on another lane is ignored.
-    r.rig.press(Command::RecDub(1));
-    assert!(r.rig.state(1) == LaneState::Empty && r.rig.state(0) == LaneState::Recording);
-    r.rig.advance_to(r.pass_start(4) + r.len / 4);
-    r.rig.press(Command::RecDub(0));
-    assert_eq!(r.rig.master(), r.len);
-    assert_eq!(mismatches(&r.rig.pcm(0), r.pass_start(3)), 0, "the clean pass after the gap is kept");
+    // Pass 1 was kept until pass 2 dropped it: nothing is kept now, so REC on another lane lets the clean
+    // pass in flight run to its end.
+    r.hands_off(3);
 
     // A stop mid pass 3 with nothing kept is an ordinary stop of that clean pass.
     let mut r = rolling_first_take(48000, 120, 1.0, 0);
@@ -157,13 +175,8 @@ fn f_a_jump_across_a_pass_edge_drops_both_passes_it_cut() {
     r.rig.advance_to(r.pass_start(4) + r.len / 4);
     let dropped: Vec<u32> = r.rig.events.iter().filter_map(|e| if let Event::PassDropped { pass, .. } = *e { Some(pass) } else { None }).collect();
     assert_eq!(dropped, [2, 3], "both passes the jump cut are dropped");
-    // Nothing is kept now, so REC on another lane is ignored.
-    r.rig.press(Command::RecDub(1));
-    assert!(r.rig.state(1) == LaneState::Empty && r.rig.state(0) == LaneState::Recording);
-    r.rig.advance_to(r.pass_start(5) + r.len / 4);
-    r.rig.press(Command::RecDub(0));
-    assert!(r.rig.master() == r.len && r.rig.rejected() == 0);
-    assert_eq!(mismatches(&r.rig.pcm(0), r.pass_start(4)), 0, "the clean pass after the jump is kept");
+    // Nothing is kept now, so REC on another lane keeps the clean pass in flight.
+    r.hands_off(4);
 }
 
 #[test]
@@ -176,13 +189,9 @@ fn f_a_jump_over_many_passes_then_another_gap_keeps_none_of_them() {
     r.rig.advance(r.len / 4);
     let dropped: Vec<u32> = r.rig.events.iter().filter_map(|e| if let Event::PassDropped { pass, .. } = *e { Some(pass) } else { None }).collect();
     assert_eq!(dropped, (2..=11).collect::<Vec<u32>>(), "every pass the jump cut is dropped");
-    // Nothing is kept, so REC on another lane is ignored and the roll goes on.
-    r.rig.press(Command::RecDub(1));
-    assert!(r.rig.state(1) == LaneState::Empty && r.rig.state(0) == LaneState::Recording && r.rig.master() == 0);
-    r.rig.advance_to(r.pass_start(14) + r.len / 4);
-    r.rig.press(Command::RecDub(0));
-    assert!(r.rig.master() == r.len && r.rig.rejected() == 0);
-    assert_eq!(mismatches(&r.rig.pcm(0), r.pass_start(13)), 0, "the first clean pass after the jump is kept");
+    // Pass 12 lost its first frames too, so the first clean pass is the one REC on another lane keeps.
+    r.rig.advance_to(r.pass_start(13) + r.len / 4);
+    r.hands_off(13);
 }
 
 #[test]
@@ -288,6 +297,90 @@ fn g_rec_on_another_lane_approves_a_later_roll_and_records_next() {
     rig.advance_to(s1 + 3 * master + fpb / 4);
     assert!(rig.state(1) == LaneState::Playing && rig.window().is_none());
     assert_eq!(mismatches(&rig.pcm(1), s1 + 2 * master), 0, "commits the pass in flight (3)");
+}
+
+#[test]
+fn i_rec_on_another_lane_in_pass_1_keeps_that_pass_and_records_next() {
+    for align in [0, 1920] {
+        let mut r = rolling_first_take(48000, 120, 4.0, align);
+        r.rig.advance_to(r.start + r.len / 3);
+        r.hands_off(1);
+    }
+    // Over a loop, and the last press wins: lane 2 pressed twice, then lane 3 instead.
+    let mut rig = Rig::new();
+    rig.set_level(0.5);
+    let master = rig.record_first_take(0, 2, 2400);
+    rig.set(Command::SetRetake(true));
+    rig.set_input(code);
+    rig.press(Command::RecDub(1));
+    let s1 = rig.start_frame();
+    rig.advance_to(s1 + master / 4);
+    for lane in [2, 2, 3] {
+        rig.press(Command::ActionOn(lane, Action::RecDub));
+        assert_eq!(next_lanes(&rig), [lane as usize], "the last press wins");
+        rig.advance(2400);
+    }
+    assert!(!rig.events.iter().any(|e| matches!(e, Event::Refused { .. })), "no press in the wait is refused");
+    rig.advance_to(s1 + master + master / 2);
+    assert!(rig.state(1) == LaneState::Playing && rig.state(2) == LaneState::Empty);
+    assert_eq!(mismatches(&rig.pcm(1), s1), 0, "pass 1 is kept whole");
+    assert_eq!(rig.window().map(|w| (w.0, w.1)), Some((3, Some(s1 + master))), "lane 3 records from the seam");
+    assert_eq!(mismatches(&mono(rig.engine.looper().take_pcm(3)), s1 + master), 0);
+}
+
+#[test]
+fn i_a_pass_damaged_while_it_finishes_is_rejected_and_nothing_records_next() {
+    let mut r = rolling_first_take(48000, 120, 2.0, 0);
+    r.rig.advance_to(r.start + r.len / 4);
+    r.rig.press(Command::RecDub(1));
+    r.rig.advance(2400);
+    r.rig.gap();
+    r.rig.advance(256);
+    assert!(next_lanes(&r.rig).is_empty() && r.rig.state(0) == LaneState::Recording, "the turn is lost with the pass");
+    r.rig.advance_to(r.pass_start(2) + r.len / 4);
+    assert_eq!(r.rig.rejected(), 1, "the take is rejected as any damaged take");
+    assert!(r.rig.window().is_none() && r.rig.master() == 0 && !r.rig.locked());
+    assert!((0..5).all(|i| r.rig.state(i) == LaneState::Empty), "no lane is left hanging");
+}
+
+#[test]
+fn i_an_early_stop_of_the_finishing_pass_starts_the_next_lane_on_the_new_loop() {
+    // REC on lane 0 again, a bar and a bit into its 4-bar pass: it keeps one bar at once. That bar's end
+    // is behind the press, so lane 1 waits for the next downbeat of the loop it made.
+    let mut r = rolling_first_take(48000, 120, 4.0, 0);
+    let fpb = r.rig.fpb();
+    r.rig.advance_to(r.start + fpb / 2);
+    r.rig.press(Command::RecDub(1));
+    r.rig.advance_to(r.start + fpb * 5 / 4);
+    r.rig.press(Command::RecDub(0));
+    assert!(r.rig.state(0) == LaneState::Playing && r.rig.master() == fpb);
+    r.rig.advance_to(r.start + 2 * fpb + fpb / 2);
+    assert_eq!(r.rig.window().map(|w| (w.0, w.1)), Some((1, Some(r.start + 2 * fpb))), "from a loop downbeat, not the past seam");
+    assert_eq!(mismatches(&mono(r.rig.engine.looper().take_pcm(1)), r.start + 2 * fpb), 0, "no frame missing");
+}
+
+#[test]
+fn i_ending_the_wait_leaves_no_lane_to_record() {
+    // Each ends the wait before the seam: the finishing lane stopped or cleared, every lane stopped, the
+    // device gone, and the pedal that holds the waiting lane let go.
+    for what in 0..5 {
+        let mut r = rolling_first_take(48000, 120, 4.0, 0);
+        r.rig.advance_to(r.start + r.len / 4);
+        r.rig.press(Command::ActionOn(1, Action::Hold(0)));
+        r.rig.advance(2400);
+        match what {
+            0 => r.rig.press(Command::PlayStop(0)),
+            1 => r.rig.press(Command::Clear(0)),
+            2 => r.rig.press(Command::StopAll),
+            3 => r.rig.punch_out(),
+            _ => r.rig.press(Command::Action(Action::Release(0))),
+        }
+        assert!(next_lanes(&r.rig).is_empty(), "case {what}: the wait is over");
+        r.rig.advance_to(r.pass_start(2) + r.len / 2);
+        assert!(r.rig.window().is_none() && r.rig.state(1) == LaneState::Empty, "case {what}: nothing records next");
+        let held = if what == 1 { LaneState::Empty } else if what == 0 || what == 2 { LaneState::Stopped } else { LaneState::Playing };
+        assert_eq!(r.rig.state(0), held, "case {what}");
+    }
 }
 
 #[test]

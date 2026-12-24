@@ -42,6 +42,8 @@ import { readAudioDeviceSettings, writeAudioDeviceSettings, type AudioDeviceSett
 import {
   commitDeviceEdit,
   jackEndpointFallback,
+  missingJackSides,
+  type JackRoute,
   type DeviceEdit,
   saveSlotInputChannels,
   setAsioEnabled,
@@ -55,7 +57,7 @@ import { autosave } from '../../session/autosave';
 import { engineResync, resendUntilTaken } from './instrument';
 import { clearTags, copyTags, emptyTags, loadTags, restoreClearedTags, takeStarted, trackTags } from './sound-tags';
 import { endStartLine, withAt } from './instrument-slots';
-import { adoptEngineLive, engineInputLive, setEngineInput } from './native-io';
+import { adoptEngineLive, engineInputLive, inputArmed, setEngineInput } from './native-io';
 import { notifyError, notifyInfo, notifyNote } from '../../notify';
 import { settingsAction } from '../../settings-opener';
 import { confirm } from '../confirm/confirm-store';
@@ -114,6 +116,8 @@ interface TrackView {
   /** The lane is in the take chain, as the engine holds it (`LaneInfo.chained`): set while EMPTY, kept
    * while its chain take records. */
   readonly chained: boolean;
+  /** The lane records next, when the approved RETAKE's pass has finished (`LaneInfo.next`). */
+  readonly next: boolean;
 }
 
 const TRACK_STATE: Record<LaneState, TrackState> = {
@@ -137,6 +141,7 @@ const EMPTY_INFO: LaneInfo = {
   retakePass: 0,
   clearArmed: false,
   chained: false,
+  next: false,
 };
 
 function trackView(info: LaneInfo): TrackView {
@@ -153,6 +158,7 @@ function trackView(info: LaneInfo): TrackView {
     retakePass: info.retakePass,
     clearArmed: info.clearArmed,
     chained: info.chained,
+    next: info.next,
   };
 }
 
@@ -169,7 +175,8 @@ function sameTrack(a: TrackView, b: TrackView): boolean {
     a.fading === b.fading &&
     a.retakePass === b.retakePass &&
     a.clearArmed === b.clearArmed &&
-    a.chained === b.chained
+    a.chained === b.chained &&
+    a.next === b.next
   );
 }
 
@@ -458,6 +465,8 @@ const plain = {
    * records nor overdubs, and the end of a take or layer. Still while a layer sums, whose snapshot is
    * the loop before it (`engineSession.revision`). */
   revision: Array.from({ length: ENGINE_LANES }, () => 0),
+  /** Takes, layers and copies made on this page (`engineSession.takes`). */
+  takes: 0,
   /** Reset frames applied: the engine this view follows (a new one: another rate, a fault; or a new
    * subscriber, a WebView reload). */
   resets: 0,
@@ -640,7 +649,9 @@ function applyLane(lane: number, frame: number, info: LaneInfo): void {
   const prev = plain.state[lane];
   const next = TRACK_STATE[info.state];
   const waiting = info.armed || info.autoArmed;
-  if (next === 'RECORDING' && !waiting && (prev !== 'RECORDING' || plain.waiting[lane] || info.retakePass !== plain.retakePass[lane])) {
+  // An approved roll's last pass records on with its number gone (0): the same take, not a new one.
+  const newPass = info.retakePass > 0 && info.retakePass !== plain.retakePass[lane];
+  if (next === 'RECORDING' && !waiting && (prev !== 'RECORDING' || plain.waiting[lane] || newPass)) {
     takeStarted(lane);
     // Pin the length at the start of the pass, even if FIXED changes for the next take.
     plain.takeFrames[lane] = plain.master === 0 && fixedLength()
@@ -650,7 +661,10 @@ function applyLane(lane: number, frame: number, info: LaneInfo): void {
     plain.opening[lane] = openingSpan(bpm(), engineSampleRate(), meter().beats);
     plain.span[lane] = 0;
   }
-  if (capturing(prev) && !capturing(next)) plain.revision[lane]++;
+  if (capturing(prev) && !capturing(next)) {
+    plain.revision[lane]++;
+    if (next !== 'EMPTY') plain.takes++;
+  }
   // By the event's own frame, so a close that reaches the page late (a catch-up) is as old as it is.
   if (prev === 'RECORDING' && !plain.waiting[lane] && next === 'PLAYING') plain.closedAt[lane] = plain.clock.rate > 0 ? heardAtMs(frame) : 0;
   else if (next !== 'PLAYING' && next !== 'OVERDUBBING') plain.closedAt[lane] = 0;
@@ -729,6 +743,7 @@ function applyEvent(ev: EngineEvent): void {
     // they replace is over.
     case 'Copied':
       copyTags(ev.from, ev.to);
+      plain.takes++; // a loop no save holds yet, as a take is
       cancelOverlays(ev.to);
       break;
     case 'Cleared':
@@ -780,13 +795,24 @@ function protectDepartedJam(rate: number, beforeReset: ClearToken | null): void 
 
 function applyDeviceEvent(ev: DeviceEvent, beforeReset: ClearToken | null): void {
   switch (ev.type) {
-    case 'Lost':
+    case 'Lost': {
       console.error(`[engine] ${ev.backend} device lost: ${ev.reason}`);
-      notifyError('Could not reach the audio device. Reconnect it and pick it again, or restart BleepLoop.', ev.reason, settingsAction('device'));
+      const told = returnWatch !== null; // one of the wait's own opens failed: the same loss
+      const waits = awaitReturn();
+      if (!told) {
+        notifyError(
+          waits
+            ? 'The audio device is gone. Your loops are still here. Reconnect it and BleepLoop picks it up.'
+            : 'Could not reach the audio device. Reconnect it and pick it again, or restart BleepLoop.',
+          ev.reason,
+          settingsAction('device'),
+        );
+      }
       // Kept as why no device runs; every reader gates it on the device status, which a recovery or a
       // fallback in the same or a later frame may already have filled.
       setOpenFailure(ev.reason);
       break;
+    }
     case 'Recovered':
       notifyInfo('Audio device back', deviceLabel(ev.status));
       break;
@@ -820,6 +846,20 @@ function applyDeviceEvent(ev: DeviceEvent, beforeReset: ClearToken | null): void
   }
 }
 
+/** The device in the last frame that named one: a frame without a status says it is still so. */
+let fedDevice: DeviceStatus | null = null;
+/** Losses the feed has told of: an open's reply that saw one pass may be older than it (`openWithRecovery`). */
+let losses = 0;
+
+/** The frame's word on the device. A device that an open's reply put on the screen and that died before the
+ * feed had sent it leaves a loss without a status: the feed had none before it and has none now. */
+function applyDeviceStatus(f: FeedFrame): void {
+  const lost = f.device.some((d) => d.type === 'Lost' || d.type === 'EngineFaulted');
+  if (lost) losses++;
+  if (f.status !== undefined) setDevice((fedDevice = f.status));
+  else if (lost && !fedDevice) setDevice(null);
+}
+
 const deviceWaiters: ((status: DeviceStatus) => void)[] = [];
 
 function setDevice(status: DeviceStatus | null): void {
@@ -835,6 +875,10 @@ function setDevice(status: DeviceStatus | null): void {
   if (!status) plain.clock = { ...plain.clock, frame: renderedFrame(), atMs: Date.now(), rate: 0 };
   plain.heardLag = status ? Math.max(0, status.alignFrames - status.inputFrames) : 0;
   setDeviceSignal(status);
+  if (status) {
+    noteRoute(status);
+    returnWatch = null; // any device that runs ends the wait for a lost one
+  }
   if (status) for (const resolve of deviceWaiters.splice(0)) resolve(status);
 }
 
@@ -862,6 +906,81 @@ function applyPeaks(lane: number, start: number, count: number, min: readonly nu
   p.version++;
   if (catchUp || !capturing(plain.state[lane])) plain.revision[lane]++;
 }
+
+// ── A take that hears nothing (`lane-state.ts` says it on the lane) ─────────────────────────────────
+
+/** The record tap below this (linear, -60 dBFS) is silence: under a soft guitar, over a converter's noise. */
+const TAKE_SILENCE = 0.001;
+const unheard = Array.from({ length: ENGINE_LANES }, () => createSignal(false));
+/** Per lane, the take in flight: which one (the state and its first frame, so each RETAKE pass is its own; null
+ * without one), the frame its silence counts from, whether it has had sound, whether the lane listened for AUTO
+ * REC, and what the signal says. */
+const hearing = Array.from({ length: ENGINE_LANES }, () => ({ take: null as string | null, from: 0, heard: false, auto: false, said: false }));
+
+/** Judge each capturing lane by the record tap, the signal the engine writes into a take: so an overdub is
+ * heard apart from the loop under it. The feed's level is the loudest since the frame before, so nothing
+ * played between two frames is missed. Silence is judged on a beat, sound on the frame that carries it, and
+ * the signal is written on a change only (invariant 6). */
+function judgeSilence(f: FeedFrame): void {
+  const beat = f.events.findLast((ev) => ev.type === 'Beat');
+  // Silence counts only while an input is live: a slot gone live late gets its whole bar to be heard.
+  const live = inputArmed().some(Boolean);
+  const bar = framesPerBar(bpm(), engineSampleRate(), meter().beats);
+  for (let i = 0; i < ENGINE_LANES; i++) {
+    const h = hearing[i];
+    const state = plain.state[i];
+    let silent = h.said;
+    if (!capturing(state) || plain.waiting[i]) {
+      h.take = null;
+      h.auto = lanes[i][0]().autoArmed;
+      silent = false;
+    } else {
+      const from = state === 'OVERDUBBING' ? plain.dubStart[i] : plain.takeStart[i];
+      const take = `${state} ${from}`;
+      if (take !== h.take) {
+        h.take = take;
+        h.from = from;
+        h.heard = h.auto && state === 'RECORDING'; // AUTO REC began it on a sound
+        h.auto = false;
+        silent = false;
+      }
+      // What a take held before a reset is not known here, so its silence counts from the reset.
+      if (!live || f.reset) h.from = Math.max(h.from, renderedFrame());
+      if (plain.recordLevel >= TAKE_SILENCE) h.heard = true;
+      // A take of one bar closes on the beat that would tell: it is told a beat before.
+      const due = state === 'RECORDING' && plain.takeFrames[i] > 0 ? Math.min(bar, plain.takeFrames[i] - bar / meter().beats) : bar;
+      if (h.heard || f.reset) silent = false;
+      else if (beat && beat.frame - h.from >= due) silent = true;
+    }
+    if (silent !== h.said) unheard[i][1]((h.said = silent));
+  }
+}
+
+/** A slot's input above this (linear, -34 dBFS) is somebody playing: over a pickup's hum and a quiet room. */
+const INPUT_PLAYED = 0.02;
+/** Feed frames of playing before it counts (about 0.2 s: a string, not a plug or a knock), and how long the
+ * word stands after the last of them. */
+const PLAYED_FRAMES = 12;
+const PLAYED_HOLD_MS = 6000;
+const played = [0, 1].map(() => ({ frames: 0, at: 0, said: false, signal: createSignal(false) }));
+
+/** Whether slot `s`'s input is being played, live or not: `SlotControls.tsx` says so beside a LIVE that is
+ * off. The device's own level, before the slot. Not while the tuner listens: tuning needs no LIVE. */
+function judgePlayed(now: number): void {
+  for (const s of [0, 1] as const) {
+    const p = played[s];
+    if (plain.tuner.on) p.frames = 0;
+    else if (plain.level[s] < INPUT_PLAYED) p.frames = Math.max(0, p.frames - 1);
+    else if (++p.frames >= PLAYED_FRAMES) {
+      p.frames = PLAYED_FRAMES;
+      p.at = now;
+    }
+    const said = p.at > 0 && !plain.tuner.on && now - p.at < PLAYED_HOLD_MS;
+    if (said !== p.said) p.signal[1]((p.said = said));
+  }
+}
+/** Slot `s`'s input is being played, or was in the last seconds (reactive). */
+export const inputPlayed = (s: 0 | 1): boolean => played[s].signal[0]();
 
 /**
  * One frame's scope columns into the mirror, oldest first. A batch the engine says it cannot splice
@@ -947,7 +1066,7 @@ function applyFrameNow(f: FeedFrame): void {
   // A slot's saved pick stays the one the player asked for, on any device: one the device lacks reads
   // auto there (the status says what each slot reads, `SlotControls.tsx` shows both), and a device that
   // has it again reads it again, as the device side keeps it.
-  if (f.status !== undefined) setDevice(f.status);
+  applyDeviceStatus(f);
   if (f.anchor) plain.clock = f.anchor;
   if (f.reset) adoptSettings(f.settings ?? []);
   // GO LIVE as the engine applied it (a page's first reset disarmed it first: `engineResync`).
@@ -981,6 +1100,8 @@ function applyFrameNow(f: FeedFrame): void {
     plain.clip[s] = f.meter?.clip[s] ?? false;
     if (plain.clip[s]) plain.clips[s]++;
   }
+  judgeSilence(f);
+  judgePlayed(performance.now());
   for (const p of f.peaks) applyPeaks(p.lane, p.start, p.count, p.min, p.max, f.catchUp);
   if (f.scope) applyScope(f.scope);
   // The chain per slot (unit contract §2): its report on change and on a reset frame (absent: unchanged);
@@ -1469,6 +1590,8 @@ export const engineLooper = {
   trackInfo: (i: number): TrackView => lanes[i][0](),
   /** Lane `i` waits behind a count-in the engine runs (reactive; the draw loop reads `countingValue`). */
   trackCounted: (i: number): boolean => counted[i][0](),
+  /** Lane `i`'s take in flight has had a whole bar with an input live and no sound yet (`judgeSilence`). */
+  takeUnheard: (i: number): boolean => unheard[i][0](),
   masterLengthFrames: masterFrames,
   /** MIC, reached here only by the native probes (the player sets a slot to Off and goes live): the
    * device input dry through a slot without a plugin, set outright and true once the host took it
@@ -1670,6 +1793,7 @@ export const engineSession: SessionSource = {
   stateOf: (i) => plain.state[i] ?? 'EMPTY',
   trackInfo: (i) => lanes[i][0](),
   revision: (i) => plain.revision[i] ?? 0,
+  takes: () => plain.takes,
   // A new engine since (a reset frame) voids it: its empty lanes are not the player's clear.
   clearToken: (): ClearToken | null => (plain.clear?.gen === plain.resets ? plain.clear : null),
   spendClear: (token) => {
@@ -1855,15 +1979,16 @@ function withSlotPicks(choice: DeviceChoice, picks: readonly [InputPick, InputPi
   };
 }
 
-/** The device the saved picks name. */
-function picked(edit?: DeviceEdit): DeviceChoice {
+/** The device the saved picks name; `route`: on these JACK endpoints, whatever a System default would take now.
+ * A side `route` leaves null is the saved pick's: a null request makes JACK choose, a microphone too. */
+function picked(edit?: DeviceEdit, route?: KeptRoute): DeviceChoice {
   const s = { ...readAudioDeviceSettings(), ...edit };
   const asio = !jackHost && usingAsio();
   return {
     request: {
       backend: jackHost ? 'Jack' : asio ? 'Asio' : 'Wasapi',
-      input: asio ? null : s.inputDeviceId || null,
-      output: asio ? null : s.outputDeviceId || null,
+      input: route?.input ?? (asio ? null : s.inputDeviceId || null),
+      output: route?.output ?? (asio ? null : s.outputDeviceId || null),
       inputChannels: [s.slotInputChannels[0], s.slotInputChannels[1]],
       buffer: s.bufferFrames,
       sampleRate: jackHost ? null : s.sampleRate,
@@ -1889,14 +2014,118 @@ function picked(edit?: DeviceEdit): DeviceChoice {
  * A device at another rate than the engine's while it holds audio is refused (`OpenError::RateChange`):
  * the loops cannot play there. The player confirms; declined, the picks go back to the device that runs
  * (which resolves); confirmed, the loops go to the recovery first (`switchDroppingLoops`).
+ *
+ * JACK, no device running since the last one was lost: only an endpoint picked in `edit` moves the player
+ * (`openWhileGone`).
  */
 export function openEngineDevice(edit?: DeviceEdit): Promise<DeviceStatus | null> {
+  const moves = edit?.inputDeviceId !== undefined || edit?.outputDeviceId !== undefined;
+  if (moves) returnWatch = null; // the player's own pick replaces the lost device, also before its turn comes
   // Resolve the patch inside the queue: a second gesture builds on the first only if it succeeded.
   return serialize(async () => {
     if (keptForTake()) return device();
+    if (jackHost && opened && lastRoute) {
+      if (!device()) return openWhileGone(lastRoute, edit, moves);
+      if (!edit) return device(); // Retry audio: the wait's own open came first
+    }
     const fallback = jackHost && !device() ? jackEndpointFallback() : undefined;
     return (await openPicked(undefined, fallback ? { ...fallback, ...edit } : edit)).status;
   });
+}
+
+/**
+ * Retry audio (no `edit`) or a pick while the device that ran on `route` is gone. A fallback nobody asked for
+ * would move the player to another output and reset the slots' input picks because the press came before the
+ * interface was back. So without a picked endpoint (`moves`) only `route` opens; until it is back the edit is
+ * saved for the open that comes. With one, the other side stays where it ran, and falls back only when it is
+ * gone, since nothing opens on it then.
+ */
+async function openWhileGone(route: JackRoute, edit: DeviceEdit | undefined, moves: boolean): Promise<DeviceStatus | null> {
+  const gone = await missingJackSides(route);
+  if (moves) {
+    const kept: KeptRoute = {
+      input: gone.input || edit?.inputDeviceId !== undefined ? null : route.input,
+      output: gone.output || edit?.outputDeviceId !== undefined ? null : route.output,
+    };
+    return (await openPicked(undefined, { ...jackEndpointFallback(), ...edit }, kept)).status;
+  }
+  if (!gone.input && !gone.output) return (await openPicked(undefined, edit, route)).status;
+  if (edit) commitDeviceEdit(edit);
+  const names = [...new Set([gone.input && route.input, gone.output && route.output])].filter(Boolean);
+  const [are, them] = names.length > 1 ? ['are', 'them'] : ['is', 'it'];
+  notifyNote(
+    `${names.join(' and ')} ${are} not back yet. Reconnect ${them}, or pick another device.`,
+    edit && 'Your change is saved for when the device opens again.',
+  );
+  return null;
+}
+
+/** The sides of a `JackRoute` an open keeps, null where it does not. */
+type KeptRoute = { [side in keyof JackRoute]: string | null };
+
+/** JACK: the endpoints that last ran. */
+let lastRoute: JackRoute | null = null;
+
+/** Keep where `status` ran, which a wait already on follows. JACK names an endpoint by its id. */
+function noteRoute(status: DeviceStatus): void {
+  if (!jackHost) return;
+  lastRoute = { input: status.inputOpen ? status.inputName : null, output: status.outputName };
+  if (lastRoute.input === null) returnWatch = null; // never waited for (`awaitReturn`)
+}
+
+/** The wait for a lost JACK device to come back (its own token), null when there is none. */
+let returnWatch: object | null = null;
+const RETURN_POLL_MS = 1000;
+/** Five minutes, counted in polls and not by the clock: a sleep in between must not use them up. */
+const RETURN_POLLS = 300;
+/** The longest pause between two failed opens, in polls. */
+const RETURN_BACKOFF_MAX = 8;
+
+/**
+ * JACK, a device lost: list the devices every second and open the saved picks again once the endpoints that
+ * last ran, and no others, were listed twice in a row (an interface's two sides appear one by one). The open
+ * takes its turn on the queue, so one the player starts goes first. PipeWire can list an endpoint well before
+ * its graph takes a client, so a failed open only makes the next one wait longer (1, 2, 4, then 8 polls), and
+ * failures that go on are told once. A device that runs ends the wait; so do an endpoint the player picks, a
+ * declined rate change and `RETURN_POLLS`; Retry audio is left then.
+ * False when there is nothing to wait for. A device that ran without an input is not waited for: JACK can
+ * only be asked for a default input, not for none, so it could come back on a microphone nobody chose.
+ */
+function awaitReturn(): boolean {
+  if (!jackHost || !lastRoute || lastRoute.input === null || device()) return false;
+  if (returnWatch) return true; // a `Lost` from the wait's own failed open keeps its count
+  const watch = (returnWatch = {});
+  const over = () => returnWatch !== watch;
+  let route = lastRoute;
+  let polls = 0;
+  let listed = 0;
+  let failedOpens = 0;
+  let pause = 0;
+  const reopen = () =>
+    serialize(async () => {
+      if (over() || device()) return;
+      const { status, declined } = await openPicked(undefined, undefined, route, true);
+      if (status) notifyInfo('Audio device back', deviceLabel(status));
+      if (status || declined || over()) return;
+      pause = Math.min(2 ** failedOpens++, RETURN_BACKOFF_MAX);
+      if (failedOpens === 2) {
+        notifyError('The audio device is back but does not open yet. BleepLoop keeps trying.', openFailure(), settingsAction('device'));
+      }
+    });
+  const poll = async () => {
+    if (over()) return;
+    polls++;
+    if (pause > 0) pause--;
+    route = lastRoute ?? route; // a pick that ran only until its open was answered
+    const gone = await missingJackSides(route);
+    listed = gone.input || gone.output ? 0 : listed + 1;
+    if (listed >= 2 && pause === 0 && !over()) await reopen();
+    if (over()) return;
+    if (polls >= RETURN_POLLS) returnWatch = null;
+    else setTimeout(() => void poll(), RETURN_POLL_MS);
+  };
+  setTimeout(() => void poll(), RETURN_POLL_MS);
+  return true;
 }
 
 /** A lane records, overdubs or waits to (a count-in, AUTO REC) on the device that runs: a reopen would end
@@ -1924,24 +2153,38 @@ function serialize<T>(op: () => Promise<T>): Promise<T> {
 }
 
 function openWithRecovery(request: DeviceRequest, force = false): Promise<DeviceStatus> {
-  function publish<T extends DeviceStatus | null>(status: T): T {
-    setDevice(status);
+  // The reply can come after the feed's word that its device died, and no later frame would correct it. The
+  // loss may also be of the device this open replaced, so after one the host says what runs.
+  async function publish<T extends DeviceStatus | null>(ask: () => Promise<T>): Promise<T> {
+    let heard = losses;
+    const status = await ask();
+    let runs: DeviceStatus | null = status;
+    while (heard !== losses) {
+      heard = losses;
+      runs = await platform.engine.status();
+    }
+    if (status) noteRoute(status); // it ran, if only for a moment: the player's pick stands
+    setDevice(runs);
     if (status) setEngineRate(status.sampleRate);
     return status;
   }
   return autosave.withDeviceOpen(
-    async () => publish(await platform.engine.open(request, force)),
+    () => publish(() => platform.engine.open(request, force)),
     loadSession,
-    force ? async () => publish(await platform.engine.status()) : undefined,
+    force ? () => publish(() => platform.engine.status()) : undefined,
   );
 }
 
 /** `openEngineDevice`'s open, inside the queue. `declined`: the player kept the device that runs.
- * `restore` (a driver switch's) puts the driver that ran back when a recovery save fails. */
-async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit): Promise<{ status: DeviceStatus | null; declined: boolean }> {
-  const wanted = picked(edit);
-  // Legacy callers already stored their picks. A pending edit has touched no preference.
-  const rollback = () => { if (edit === undefined) putBackPicks(wanted); };
+ * `restore` (a driver switch's) puts the driver that ran back when a recovery save fails. `route` as `picked`.
+ * `quiet`: the caller tells of a failure (the log has each). `status` is null too when the device died before
+ * the open was answered. */
+async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit, route?: KeptRoute, quiet = false): Promise<{ status: DeviceStatus | null; declined: boolean }> {
+  const wanted = picked(edit, route);
+  // Legacy callers already stored their picks. A pending edit has touched no preference, and neither has an open
+  // on the last `route`: what differs from the device that ran is a pick made while it was gone.
+  const rollback = () => { if (edit === undefined && !route) putBackPicks(wanted); };
+  let asked = false;
   try {
     let runs: Running;
     try {
@@ -1953,19 +2196,22 @@ async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit): Pro
         `${refused.device} runs at ${kHz(refused.to)}. Your loops were recorded at ${kHz(refused.from)} and ` +
         `cannot play there. They stay in recovery. To restore them, select a ${kHz(refused.from)} device in Audio Settings ` +
         `or restart BleepLoop at that rate.\n\nSwitch anyway?`;
-      if (!(await confirm({ title: 'Sample rate change', body: question, yes: 'Switch', no: 'Cancel' }))) {
+      const yes = await confirm({ title: 'Sample rate change', body: question, yes: 'Switch', no: 'Cancel' });
+      asked = true;
+      returnWatch = null; // answered either way: the wait would only ask again
+      if (!yes) {
         rollback();
         return { status: device(), declined: true };
       }
       runs = await switchDroppingLoops(wanted, rollback, restore);
     }
     if (edit && runs.request === wanted.request) commitDeviceEdit(edit);
-    setOpenFailure(null);
+    if (device()) setOpenFailure(null);
     opened = { request: runs.request, picks: runs.picks };
-    return { status: runs.status, declined: false };
+    return { status: device(), declined: false };
   } catch (err) {
     console.error('[engine] device open failed', err);
-    notifyError('Could not open the audio device. Pick another.', err, settingsAction('device'));
+    if (!quiet || asked) notifyError('Could not open the audio device. Pick another.', err, settingsAction('device'));
     setOpenFailure(errorText(err));
     // The device that ran keeps running, or the owner reopens it (`Owner::open`,
     // `src-tauri/src/engine_io/owner.rs`): its picks go back, saved and shown.
@@ -2048,7 +2294,8 @@ async function switchDroppingLoops(wanted: DeviceChoice, rollback: () => void, r
     console.error('[engine] the recovery save before a rate change failed', err);
     notifyError('Could not switch the audio device. Try again, or export the loops first.', 'The loops could not be saved to recovery first, so they stay here.');
     if (!opened) throw err;
-    const ran = opened;
+    // On JACK a channel picked while the device was gone is saved but not in what last opened.
+    const ran = jackHost ? withSlotPicks(opened, slotInputChannels()) : opened;
     rollback();
     await restore?.();
     return { ...ran, status: await openWithRecovery(ran.request) };

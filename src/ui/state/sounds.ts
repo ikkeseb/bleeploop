@@ -10,6 +10,7 @@ import { markUsed, readNames, readSound, storeSound, type SoundRow } from './sou
 import { readPlayingSounds } from './sound-tags';
 import { TRACK_COUNT, type SoundTag } from './looper-types';
 import { looper } from './audio';
+import { inputPlayed } from './engine-store';
 
 export { soundTracks } from './sound-tags';
 type Slot = 0 | 1;
@@ -42,15 +43,31 @@ export function forgetSelection(slot: Slot): void {
   selected[slot][1](null);
 }
 
+const takesInput = (slot: Slot) => chainShown() ? chainTakesInput(slot) : slotTakesInput(slot);
+/** Slot `slot`'s own input reaches a take: its source takes input and the slot is live. Reactive. */
+export const inputReachesTake = (slot: Slot): boolean => takesInput(slot) && inputArmed()[slot];
+/** Slot `slot` can sound in a take: through its live input, or as the slot that gets the notes when its
+ * source plays them. A legacy plugin whose kind the host does not know counts as both. The one rule for
+ * the names a take carries (below) and the lanes' silence warning (`lane-state.ts`). Reactive. */
+export function reachesTake(slot: Slot): boolean {
+  if (inputReachesTake(slot)) return true;
+  const plugin = chainShown() ? null : slotPlugins()[slot];
+  return activeSlot() === slot && (!takesInput(slot) || (!!plugin && plugin.isEffect == null));
+}
+
+/** The slot whose LIVE a take needs while neither reaches it: the one the player is heard on, else the active one. */
+export function slotToHear(): Slot {
+  const active = activeSlot();
+  const other = active === 0 ? 1 : 0;
+  return takesInput(other) && inputPlayed(other) && !inputPlayed(active) ? other : active;
+}
+
 // A label names the starting preset. An asterisk marks changes before the base take.
 // Inputs and the slot receiving notes can contribute to the same take.
 readPlayingSounds(() => {
-  const live = inputArmed();
   const tags: SoundTag[] = [];
   for (const slot of [0, 1] as const) {
-    const takesInput = chainShown() ? chainTakesInput(slot) : slotTakesInput(slot);
-    const notes = !takesInput || (!chainShown() && !!slotPlugins()[slot] && slotPlugins()[slot]?.isEffect == null);
-    if (!(takesInput && live[slot]) && !(notes && activeSlot() === slot)) continue;
+    if (!reachesTake(slot)) continue;
     const row = currentSound(slot);
     if (row) tags.push({ id: row.id, name: row.name, slot, ...(edited(slot) && { edited: true }) });
   }
@@ -76,20 +93,27 @@ function openLibrary(): Promise<void> {
   });
 }
 
+/** A plugin's tone changed by hand: flag it, and keep the original name as a link back to the saved
+ * starting point. A plugin reports what its own editor does (`watchSounds`), but need not echo a value set
+ * from outside, so a parameter drawer says it itself once the plugin has taken the value. */
+export function markSlotEdited(slot: Slot): void {
+  selected[slot][1]((choice) => choice && !choice.edited ? { ...choice, edited: true } : choice);
+}
+export function markUnitEdited(unit: UnitId): void {
+  for (const slot of [0, 1] as const) if (slotChain(slot).units.some((u) => u.id === unit)) markSlotEdited(slot);
+}
+
 export function watchSounds(slot: Slot): void {
   createEffect(() => {
     if (selected[slot][0]() && !currentSound(slot)) forgetSelection(slot);
   });
-  // Plugin editors can change a tone outside the slot's own controls. Flag reported
-  // changes and keep the original name as a link back to the saved starting point.
-  const mark = () => selected[slot][1]((choice) => choice && !choice.edited ? { ...choice, edited: true } : choice);
   if (platform.chain.available && platform.chain.caps.params) {
-    const changed = (id: UnitId) => { if (slotChain(slot).units.some((u) => u.id === id)) mark(); };
+    const changed = (id: UnitId) => { if (slotChain(slot).units.some((u) => u.id === id)) markSlotEdited(slot); };
     onCleanup(platform.chain.onParamChanged(({ unit }) => changed(unit)));
     onCleanup(platform.chain.onParamsChanged(changed));
   } else if (platform.pluginHost.available) {
-    onCleanup(platform.pluginHost.onParamChanged((e) => { if (e.slot === slot) mark(); }));
-    onCleanup(platform.pluginHost.onParamsChanged((s) => { if (s === slot) mark(); }));
+    onCleanup(platform.pluginHost.onParamChanged((e) => { if (e.slot === slot) markSlotEdited(slot); }));
+    onCleanup(platform.pluginHost.onParamsChanged((s) => { if (s === slot) markSlotEdited(slot); }));
   }
   if (slot === 0) {
     try {

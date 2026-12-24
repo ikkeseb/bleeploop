@@ -108,7 +108,8 @@ await probe(async ({ open }) => {
   }, editable);
   results.push({ name: 'The export asks the snapshot for the master and ships it as wet-engine',
     askedMaster: exported.askedMaster, masterKind: exported.masterKind, masterShape: exported.masterShape,
-    pass: JSON.stringify(exported.askedMaster) === '[true]' && exported.masterKind === 'wet-engine'
+    // The export asks once, with the master; recovery's own save of the loaded jam may fall inside a slow export.
+    pass: exported.askedMaster.filter(Boolean).length === 1 && exported.masterKind === 'wet-engine'
       && JSON.stringify(exported.masterShape) === JSON.stringify([MASTER, MASTER]) });
   // The engine cleared (every lane EMPTY) and the lane's volume moved: only the import brings it back.
   await emit({ events: [transport(0), laneEvent(0, lane('Empty'))] });

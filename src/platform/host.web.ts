@@ -693,7 +693,7 @@ const gateView = {
 };
 
 function emptyLaneInfo(): LaneInfo {
-  return { state: 'Empty', length: 0, armed: false, autoArmed: false, canUndo: false, canReverse: false, reversed: false, stopAt: null, fading: false, retakePass: 0, clearArmed: false, chained: false };
+  return { state: 'Empty', length: 0, armed: false, autoArmed: false, canUndo: false, canReverse: false, reversed: false, stopAt: null, fading: false, retakePass: 0, clearArmed: false, chained: false, next: false };
 }
 
 /** The take chain's mark (`SetChain`), as the engine applies it: only on a lane the scripted frames

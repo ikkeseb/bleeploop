@@ -47,8 +47,9 @@ said yet: the next jam's notes). None of § Next jam's checks was answered. (kep
 ## Next jam
 
 One evening on Linux, the EVO 4 and the guitar in its front jack, slot A on In 1. The build is an AppImage of
-`dev`, which an agent makes on the day (`scripts/linux-appimage.sh`): the last release lacks what is marked
-dev only. The first three matter most. After the jam, agents note what it tried under "Last play", drop what
+`dev` that GitHub makes (`gh workflow run build-exe.yml --ref dev -f linux_only=true`): one built on the owner's PC
+locks the released app out of the saved loops (`docs/VERIFY.md`, "An AppImage built on Arch"). The last release lacks
+what is marked dev only. The first three matter most. After the jam, agents note what it tried under "Last play", drop what
 it answered and refill this list from § Not heard yet: at most five, and the docs guard counts them.
 
 1. **The guitar through BleepLoop Amp, and takes on the click.** LIVE, then a first take, an overdub and a
@@ -102,6 +103,9 @@ settles.
 Guitar in, ASIO or JACK, a pedal where named: feel, latency, devices, drivers, plugins, MIDI hardware, and
 anything else that needs the interface or a real plugin.
 
+- Pull the interface's cable while a loop plays, count to five, put it back. Do the loops, LIVE and the guitar's sound come back without a press? (2026-12-24; Linux; machine: `audio-settings` guard)
+- Play with LIVE off. Does the line under LIVE show in time, and stay away when you only touch the strings? Press REC anyway: do you see NOTHING LIVE on the lane from where you stand? (2026-12-24; machine: `jam-keys`)
+- RETAKE, first round: press REC on an empty track in the middle of it. Does that track say NEXT at once, and is the round before it whole? (2026-12-24; machine: `tests/retake.rs`)
 - Turn GATE slowly down over a held note that it mutes. Does the note come in without a tick? (2026-12-24, dev only until heard)
 - Save an amp sound, restart, then pick it from a track. Do its settings and level come back on the real plugin? (2026-12-22)
 - Undo a dub mid-loop. Does the old layer come back at once without a click? (2026-12-21)

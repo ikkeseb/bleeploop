@@ -103,7 +103,8 @@ input, without the faces.*
   Later tracks start on the loop grid either way; a take recorded with the loops stopped gets the
   count-in too and starts every track from the top.
 - RETAKE keeps recording round the loop until you stop and keeps the last complete pass (the first
-  track needs FIXED).
+  track needs FIXED). REC on an empty track keeps it too, or the first pass once it is done, and records
+  there next.
 - END STOP makes STOP wait for the loop end; a second STOP press stops at once. FADE ends a song
   with a fade: every playing track fades out over 1, 2, 4 or 8 bars and stops on the bar line; the
   tracks keep their volumes, so PLAY ALL brings them back.

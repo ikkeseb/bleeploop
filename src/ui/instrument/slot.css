@@ -184,6 +184,10 @@
   color: var(--dub);
   white-space: nowrap;
 }
+/* the input is played and LIVE is off: nothing failed, so chrome's warm white in place of the fault's colour */
+.slot .pc__err.is-hint {
+  color: var(--engaged);
+}
 
 /* ---- the signal line: plates of one height on a fine line with small arrowheads ---- */
 .slot__chain {

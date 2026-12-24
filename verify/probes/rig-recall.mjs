@@ -881,7 +881,7 @@ await probe(async ({ browser, open }) => {
   r = await rigSettle();
   assert.deepEqual({ calls: r.calls, toasts: r.toasts }, { calls: [['open']], toasts: [] }, 'seen: no notice on the next page');
   await chainLaunch({ seed: V089, rig: { notice: { id: 8, forgotten: [], pluginsHeld: true }, hold: ['seen'] } });
-  r = await rigSettle({ recall: [/^\[rig-recall\] the last restore's crash marker could not be read/] });
+  r = await rigSettle({ recall: [/^\[rig-recall\] the crash marker could not be read or written/] });
   assert.deepEqual({ calls: r.calls.map(([name, x]) => (name === 'import' ? name : [name, x].filter((v) => v !== undefined).join(' '))), toasts: r.toasts, seenSaw: r.seenSaw },
     { calls: ['open', 'seen 8', 'import'], toasts: ['Could not restore the plugins this time. Restart BleepLoop to bring them back. x1'], seenSaw: 1 },
     'told once, though the import answers it again while seen is on its way');
@@ -902,6 +902,14 @@ await probe(async ({ browser, open }) => {
   assert.equal(raisedLogs.length, 1, `[rig-recall] lines: ${JSON.stringify(raisedLogs)}`);
   assert.match(raisedLogs[0], /^\[rig-recall\] the last launch stopped while restoring Fake Amp \(VST3\); its plugins are forgotten/);
   assert.deepEqual({ calls: r.calls, toasts: r.toasts, seenSaw: r.seenSaw }, { calls: [['open'], ['seen', 7]], toasts: [FORGOT], seenSaw: 1 }, 'a notice raised after the open: one toast, then seen');
+  // The same launch then cannot write its own crash marker: the second notice is shown too, forgotten names it
+  // still carries are not told again, and its words send the player to the disk.
+  await cp.evaluate((n) => window.__lf.native.rig.raise(n), { ...NOTICE, id: 9, pluginsHeld: true });
+  await cp.waitForTimeout(300);
+  r = await rigRead();
+  assert.deepEqual(r.toasts, [FORGOT, THIS_TIME], 'the plugins held back are told beside the forgotten ones');
+  assert.match(await cp.evaluate(() => window.__lf.notify.toasts().at(-1).detail), /still saved.*free some space/i);
+  assert.equal(chainApp.consumeConsoleErrors(/^\[rig-recall\] the crash marker could not be read or written/).length, 1);
 
   // H4, both. The notice raised while the open is held (the event reaches the page first), then the open's answer
   // carrying it too: still one toast, one log line, `seen` once.
@@ -1040,6 +1048,24 @@ await probe(async ({ browser, open }) => {
   }
   consumeRefused(false);
   assert.deepEqual({ gains: await gainsSent(), faders: await faderValues() }, { gains: [[1, 0.45], [1, 0.45]], faders: ['0.7', '0.45'] }, 'the fader stays on the gesture');
+
+  // H5, refused behind a newer one. The first level's batch (0.8) is refused partly while a newer level (0.3) already
+  // waits: the older one never goes again, or it would land last and the next take would record at it.
+  await chainLaunch({ seed: V089, rig: { status: 'present', volumes: [0.7, 0.6] }, sendDelay: 40 });
+  await rigSettle();
+  await cp.evaluate(async () => {
+    window.__refusePartly = ['SetMasterVolume'];
+    const { sendEngine } = await import('/src/platform/index.ts');
+    const { setSlotLevel } = await import('/src/ui/state/instrument.ts');
+    void sendEngine({ SetMasterVolume: 0.8 });
+    setSlotLevel(1, 0.8);
+    await new Promise((resolve) => setTimeout(resolve, 10)); // the batch is on its way
+    setSlotLevel(1, 0.3);
+  });
+  await cp.waitForTimeout(700);
+  await cp.evaluate(() => void (window.__refusePartly = null));
+  consumeRefused(false);
+  assert.deepEqual({ gains: await gainsSent(), faders: await faderValues() }, { gains: [[1, 0.8], [1, 0.3]], faders: ['0.7', '0.3'] }, 'the newest level is the last one the engine gets');
 
   // H6. The import refused (a failed write): one log line and one toast; stale (a replaced page, which the newer
   // page tells): one log line, nothing else.

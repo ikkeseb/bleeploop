@@ -17,9 +17,11 @@
  * - CLEAR ALL's two presses (the second names the confirm) send `ClearAll`; the engine's clear empties
  *   the recovery, and the key turns into ↶ UNDO, whose one press loads the cleared jam back (header and
  *   PCM), a loop committed too late for any poll to save included, which then saves again; after a second clear, a take dropped before it committed leaves the plain,
- *   disabled ✕ ALL, and a reload restores nothing.
+ *   disabled ✕ ALL, and a reload restores nothing;
+ * - on a full disk, CLEAR ALL of a jam whose newest loop no save holds still offers the UNDO: it loads the
+ *   last saved loops and a note says the newest is missing, also after a second clear before any save works.
  *
- * One console error (`[transport] import failed`) is expected from the malformed import.
+ * Expected console errors: `[transport] import failed` from the malformed import, and the full disk's failed saves.
  * Cannot see the native engine: the take, its PCM and every lane state are scripted (a synth reaching
  * the take is lf-engine `tests/sound.rs`), nor the Rust side of the bytes or Tauri IPC.
  * Run: pnpm probe first-session
@@ -275,6 +277,56 @@ await probe(async ({ open, browser }) => {
   });
   await emit(page, { events: [laneEvent(0, lane('Playing')), laneEvent(1, lane('Playing')), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }] });
   await waitSaved(page, true);
+  // ── A full disk: the newest loop reaches no save, and the clear still leaves the last saved jam ───
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    window.__diskWorks = () => void (IDBObjectStore.prototype.put = put);
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name !== 'recovery') return put.apply(this, args);
+      throw new DOMException('Injected storage quota failure', 'QuotaExceededError');
+    };
+  });
+  const savedJam = await page.evaluate(() => {
+    window.__savedJam = window.__lf.native.snapshotBytes;
+    return window.__lf.native.loadedSessions.length;
+  });
+  // Rounds 1 and 2 lose a loop played since the copy they come back to; round 3 clears that copy untouched.
+  for (const round of [1, 2, 3]) {
+    if (round === 3) await page.evaluate(() => void (window.__lf.native.snapshotBytes = window.__savedJam.slice(0)));
+    else await page.evaluate(async () => {
+      const { encodeSessionBytes, splitSessionBytes } = await import('/src/platform/engine-wire.ts');
+      const { header, pcm } = splitSessionBytes(window.__savedJam.slice(0));
+      window.__lf.native.snapshotBytes = encodeSessionBytes({ ...header, tracks: [...header.tracks, { ...header.tracks[0], index: 2 }] }, [...pcm, ...pcm.slice(0, 2)]).buffer;
+    });
+    // With their waveforms, as the engine sends a loaded or recorded loop: they mark the lanes changed.
+    const peaks = (lanes) => lanes.map((i) => ({ lane: i, start: 0, count: 1, min: [-0.4], max: [0.4] }));
+    await emit(page, {
+      events: [...[0, 1].map((i) => laneEvent(i, lane('Playing'))), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }],
+      peaks: peaks([0, 1]),
+    });
+    if (round < 3) {
+      // round 2's is a COPY: it closes no take, and no save holds it either
+      await emit(page, { events: [round === 1 ? laneEvent(2, lane('Recording')) : { Copied: { frame: 0, from: 1, to: 2, feedback: 1 } }] });
+      await emit(page, { events: [laneEvent(2, lane('Playing'))], peaks: peaks([2]) });
+    }
+    await clear(page);
+    await page.evaluate(() => (window.__lf.native.snapshotBytes = null));
+    await clearedByEngine();
+    await undo.waitFor({ timeout: 10_000 });
+    await undo.click();
+    await page.waitForFunction((n) => window.__lf.native.loadedSessions.length === n, savedJam + round, { timeout: 10000 });
+    assert.deepEqual((await loaded(page)).hashes, [...recorded.hashes, second, second], `clear ${round}: the last saved loops come back`);
+    await page.waitForFunction((n) => window.__lf.notify.toasts().some((t) => t.kind === 'note' && t.message.includes('newest loop') && t.count === n), Math.min(round, 2), { timeout: 5000 });
+  }
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => window.__lf.notify.toasts().find((t) => t.message.includes('newest loop')).count), 2, 'nothing was missing in round 3');
+  await page.evaluate(() => {
+    window.__diskWorks();
+    window.__lf.native.snapshotBytes = window.__savedJam;
+  });
+  await emit(page, { events: [...[0, 1].map((i) => laneEvent(i, lane('Playing'))), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }] });
+  await waitSaved(page, true);
+  importer.consumeConsoleErrors('[autosave] Jam autosave failed');
   // ── A new take drops the undo: the key is the plain ✕ ALL again ─────────────────────────────────
   await clear(page);
   await page.evaluate(() => (window.__lf.native.snapshotBytes = null));

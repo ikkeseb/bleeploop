@@ -231,11 +231,12 @@ fn a_copy_in_retakes_grace_skips_the_lane_the_handoff_records_to() {
 }
 
 #[test]
-fn a_copy_in_retakes_grace_with_only_the_handoffs_lane_empty_does_nothing_and_says_nothing() {
-    // `Looper::copy` finds no lane; `Action::Copy`'s NoFreeLane counts the handoff's lane as free, as it
-    // does a lane armed for its boundary, so neither way answers.
+fn a_copy_in_retakes_grace_with_only_the_handoffs_lane_empty_copies_nothing_and_a_pedal_hears_why() {
+    // The handoff's lane is taken, and the wait for it can last a whole pass: `Action::Copy` refuses as
+    // with no EMPTY lane at all.
     let (rig, edge, master) = copy_in_retakes_grace(2, 3, 4, &[Command::Copy(0), Command::ActionOn(0, Action::Copy)]);
     holds_the_input(&rig, 4, edge + master, master);
     assert_eq!(copies(&rig), 2, "only the two before the roll");
-    assert!(!rig.events.iter().any(|e| matches!(e, Event::Refused { .. })), "{:?}", rig.events);
+    let refused: Vec<_> = rig.events.iter().filter_map(|e| if let Event::Refused { lane, reason, .. } = *e { Some((lane, reason)) } else { None }).collect();
+    assert_eq!(refused, [(0, Refusal::NoFreeLane)]);
 }

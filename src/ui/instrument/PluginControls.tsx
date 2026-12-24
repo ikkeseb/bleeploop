@@ -1,4 +1,4 @@
-import { currentSound } from '../state/sounds';
+import { currentSound, markSlotEdited } from '../state/sounds';
 import { For, Show, createMemo, createSignal, onCleanup, onMount, type Accessor, type JSX } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { platform, type PluginDescriptor, type PluginParamDesc } from '../../platform';
@@ -325,6 +325,7 @@ export function PluginParams(props: { slot: 0 | 1 }) {
         if (!alive) return;
         try {
           await platform.pluginHost.setParameter(props.slot, id, value);
+          if (alive) markSlotEdited(props.slot);
         } catch (e) {
           console.error(`[PluginControls] setParameter refused (slot ${props.slot + 1}, param ${id})`, e);
           void snapBack(id, token);

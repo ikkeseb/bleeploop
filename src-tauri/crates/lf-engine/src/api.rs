@@ -657,6 +657,10 @@ pub struct LaneInfo {
     /// The lane is in the take chain ([`Command::SetChain`]): set while it is EMPTY, kept while its chain
     /// take records, dropped by its commit or a CLEAR.
     pub chained: bool,
+    /// The EMPTY lane whose REC approved a RETAKE and records from the seam once the pass in flight has
+    /// finished. Down as soon as that no longer holds (another lane's REC, a stop, a CLEAR, an input gap,
+    /// the device stopping).
+    pub next: bool,
 }
 
 /// A lane's mix as the engine applied it: its volume, mute, DUB FEEDBACK and pan (its target, not where a

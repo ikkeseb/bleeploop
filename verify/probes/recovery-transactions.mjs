@@ -164,5 +164,5 @@ await probe(async ({ open }) => {
   console.log(JSON.stringify(result, null, 2));
   assert.ok(result.every((entry) => entry.pass), JSON.stringify(result));
   // The timer's save the automatic case aborts is the one failure no caller sees: it reaches the release log.
-  assert.equal(consumeConsoleErrors('[autosave] Jam autosave failed Error: IndexedDB transaction failed').length, 1, 'the aborted automatic save is logged once');
+  assert.equal(consumeConsoleErrors('[autosave] Jam autosave failed Error: IndexedDB transaction aborted').length, 1, 'the aborted automatic save is logged once');
 });

@@ -4,7 +4,7 @@ import { framesPerBar } from '../state/quantize';
 import { registerLane, setGridBeats, setLaneFade, unregisterLane } from './waveform';
 import { anyTrackIn, masterBars, noEnterRepeat, volumeDb } from './shared';
 import { announceLooper, liveMsg, playStopGate, recDubGate, reverseGate, sentence, undoGate, why } from './gates';
-import { DATA_STATE, createLaneView, type LaneWord } from './lane-state';
+import { DATA_STATE, createLaneView, takeSilence, type LaneWord } from './lane-state';
 import { FxPanel } from './FxPanel';
 import { mixGesture } from './mix-gesture';
 import { Edit } from './Edit';
@@ -315,7 +315,7 @@ function TrackLane(props: {
   // "press to record"; the spoken 'record' action lives on the key's aria-label. A guitar-first install's empty
   // looper adds one start line on the selected lane (`startLine`), naming the key and the pedal, until
   // its first loop.
-  const { displayState, word, stopping, fading, muted, clearArmed, cue, chain, wellMsg, wellCount, startLine } =
+  const { displayState, word, stopping, fading, muted, clearArmed, cue, chain, silence, wellMsg, wellCount, startLine } =
     createLaneView(props.index);
   const fxSelected = () => props.fxTrack === props.index;
   const isEmpty = () => state() === 'EMPTY';
@@ -573,7 +573,7 @@ function TrackLane(props: {
         </Show>
         <div ref={remaining.el} class="lp-lane__remaining" aria-hidden="true" hidden><b /><span /></div>
         <Show when={wellMsg()}>
-          <div class="lp-lane__wellmsg" classList={{ 'is-waiting': waiting() && !cue(), 'is-cue': cue() !== '', 'is-next': cue() === '' && chain() === 'NEXT' }}>
+          <div class="lp-lane__wellmsg" classList={{ 'is-waiting': waiting() && !cue() && !silence(), 'is-cue': cue() !== '', 'is-next': cue() === '' && (chain() === 'NEXT' || silence() !== '') }}>
             <Show when={wellCount() > 0}>
               <span class="lp-lane__count" aria-hidden="true">
                 {wellCount()}
@@ -714,13 +714,14 @@ export function Looper(props: { returnFocus?: (el: HTMLElement | undefined) => v
     autoArmed: false,
     stopAt: null as number | null,
     fading: false,
+    silence: '',
   }));
   let prevHasMaster = false;
   let prevSelected = looper.selectedTrack();
   createEffect(() => {
     const cur = Array.from({ length: looper.trackCount }, (_, i) => {
       const t = looper.track(i)();
-      return { state: t.state, armed: t.armed, autoArmed: t.autoArmed, stopAt: t.stopAt, fading: t.fading === true };
+      return { state: t.state, armed: t.armed, autoArmed: t.autoArmed, stopAt: t.stopAt, fading: t.fading === true, silence: takeSilence(i) };
     });
     const masterNow = hasMaster();
     let msg = '';
@@ -747,6 +748,8 @@ export function Looper(props: { returnFocus?: (el: HTMLElement | undefined) => v
       else if (c.state === 'OVERDUBBING' && p.state !== 'OVERDUBBING') msg = `Overdubbing track ${i + 1}`;
       else if (c.state === 'PLAYING' && p.state === 'RECORDING') msg = `Track ${i + 1} take recorded`;
       else if (c.state === 'PLAYING' && p.state === 'OVERDUBBING') msg = `Track ${i + 1} overdub committed`;
+      // Said once, as it appears, and over the arm or the start it comes with.
+      if (c.silence && c.silence !== p.silence) msg = `Track ${i + 1}: ${c.silence}`;
     }
     if (masterNow && !prevHasMaster) msg = `Loop length set: ${masterLabel()}`;
     prevSnap = cur;

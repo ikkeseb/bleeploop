@@ -6,7 +6,8 @@
  *   snapshot). Committed audio that changed (a take, a layer landing, an undo: `committedAudio`) saves on
  *   the next poll, so a take survives an abrupt exit; a mix-only change waits for `QUIET_MS` without
  *   another change, so a fader drag costs one save.
- *   A failure retries a still-dirty jam with capped backoff.
+ *   A failure retries a still-dirty jam with capped backoff. The player hears of it once for each new
+ *   committed audio that fails, never for a mix, and once more when a save works again.
  * - Only the player's clear that emptied the looper empties the recovery (`SessionSource.clearToken`,
  *   spent by the deletion). A looper that went empty because it was replaced (another sample rate, a
  *   fault) keeps its last jam in recovery.
@@ -22,7 +23,7 @@
  *   so a cleared jam never comes back by itself at the next launch.
  * - A clear takes two presses, and the first saves what no save holds yet (`saveUnsaved`), so the undo has
  *   the loop recorded just before it. The clear itself never waits for that save. One that took a loop the
- *   save still missed offers no undo: an older jam would pass for the cleared one.
+ *   save still missed offers the last saved jam, and bringing it back says that the newest loop is missing.
  */
 import { createSignal } from 'solid-js';
 import { notifyError, notifyNote } from '../notify';
@@ -148,22 +149,35 @@ const unrestoredRates = new Set<number>();
 // A dropped-engine frame can carry a clear already being written on the recovery queue.
 const spentClears = new WeakSet<ClearToken>();
 
-/** Each loop the last save holds: its lane and the revision it had (`forgetJam`). Null until the first save
- * after a start or a restore: the recovery then holds what was loaded. */
+/** Each loop the last save holds: its lane and the revision it had (`holdForUndo`). Null until the first save
+ * after a start, a restore or an undone clear: the copy then holds what was loaded, and misses what the player
+ * has closed since (`takesAtLoad`, `SessionSource.takes`). */
 let savedLoops: Map<number, number> | null = null;
+let takesAtLoad = 0;
 /** `saveUnsaved` of the recovery that runs. */
 let saveDirty: (() => void) | null = null;
 
+/** A saved jam a clear deleted; `partial`: the clear took a loop this copy does not hold. */
+interface UndoCopy {
+  bytes: ArrayBuffer;
+  rate: number;
+  partial: boolean;
+}
+
 /** The saved jam the player's last clear-to-empty deleted, held for one undo; null when none. */
-let undoCopy: { bytes: ArrayBuffer; rate: number } | null = null;
+let undoCopy: UndoCopy | null = null;
+/** The copy an undo loaded, until a save holds the jam again: the clear deleted it from disk, so while
+ * saves fail (a full disk) a second clear has nothing else to come back to. */
+let broughtBack: UndoCopy | null = null;
 const [undoRate, setUndoRate] = createSignal<number | null>(null);
-function holdUndo(copy: { bytes: ArrayBuffer; rate: number } | null): void {
+function holdUndo(copy: UndoCopy | null): void {
   undoCopy = copy;
   setUndoRate(copy?.rate ?? null);
 }
 
 function spendClear(token: ClearToken): void {
   spentClears.add(token);
+  broughtBack = null;
   jam().spendClear(token);
 }
 
@@ -195,7 +209,7 @@ function openDatabase(): Promise<IDBDatabase> {
 function transactionDone(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error ?? new Error('IndexedDB transaction failed'));
+    // A failed request aborts its transaction, and only then does `tx.error` name why (a full disk).
     tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
   });
 }
@@ -206,6 +220,9 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
     request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed'));
   });
 }
+
+/** What the store holds is no recovery record: no retry reads it. */
+class InvalidRecord extends Error {}
 
 async function readRecord(key: string): Promise<RecoveryRecord | null> {
   const db = await openDatabase();
@@ -221,7 +238,7 @@ async function readRecord(key: string): Promise<RecoveryRecord | null> {
     !(record.bytes instanceof ArrayBuffer) ||
     (record.rate !== undefined && typeof record.rate !== 'number')
   ) {
-    throw new Error('Saved recovery data has an invalid shape');
+    throw new InvalidRecord('Saved recovery data has an invalid shape');
   }
   return record as RecoveryRecord;
 }
@@ -381,20 +398,32 @@ function inspectJam(): JamFingerprint {
   return { value, blank, committed, parts };
 }
 
+/**
+ * Keep what the clear `token` is about to delete for one undo, also when a save still missed a loop it took
+ * (`partial`): an older jam is worth more than none. A new take cleared before its first save deletes
+ * nothing: its unplayed predecessor comes back instead (`deleteJam`). A failed read throws, so nothing is
+ * deleted unheld and the clear is tried again.
+ */
+async function holdForUndo(token: ClearToken): Promise<void> {
+  const from = await latestRateNow();
+  if (unrestoredRates.has(token.rate)) return;
+  const record = await readRecord(elsewhere(from, token.rate) ? keptKey(token.rate) : LATEST).catch((error: unknown) => {
+    if (error instanceof InvalidRecord) return null;
+    throw error;
+  });
+  const bytes = record?.bytes ?? (broughtBack?.rate === token.rate ? broughtBack.bytes : null);
+  const whole = savedLoops
+    ? token.loops.every(({ lane, revision }) => savedLoops!.get(lane) === revision)
+    : jam().takes() === takesAtLoad;
+  holdUndo(bytes && { bytes, rate: token.rate, partial: !whole });
+}
+
 /** Nothing is committed. The player's clear that emptied the looper deletes the jam at the rate it emptied,
  * once (its device may have stopped since); a looper that was replaced keeps it. */
 async function forgetJam(): Promise<void> {
   const token = jam().clearToken();
   if (token) {
-    // Keep what this clear deletes for one undo, if it holds every loop the clear took. A new take cleared
-    // before its first save deletes nothing: its unplayed predecessor comes back instead (`deleteJam`).
-    const from = await latestRateNow();
-    if (!unrestoredRates.has(token.rate)) {
-      const key = elsewhere(from, token.rate) ? keptKey(token.rate) : LATEST;
-      const whole = !savedLoops || token.loops.every(({ lane, revision }) => savedLoops!.get(lane) === revision);
-      const record = whole ? await readRecord(key).catch(() => null) : null;
-      holdUndo(record && { bytes: record.bytes, rate: token.rate });
-    }
+    await holdForUndo(token);
     const recover = await deleteJam(token.rate);
     spendClear(token);
     if (recover && jam().sampleRate() === token.rate) await restoreAt(token.rate, jam().loadSession);
@@ -453,6 +482,7 @@ async function saveSnapshot(committed: StemSnapshot, compareRestored = false): P
   const bytes = await encodeRecovery({ snapshot: committed, meta: { bpm, bars }, base: exportBase(), ...(latest ? { latest } : {}) });
   if (bytes) await saveLatest(bytes, rate);
   else unrestoredRates.delete(rate); // `LATEST` already holds it.
+  broughtBack = null;
   failedRestoreFingerprint = '';
 }
 
@@ -487,12 +517,14 @@ async function restoreLatestImpl(rebuilt?: SessionSource, startup = false): Prom
       failedRestoreFingerprint = '';
       return { restored: false, keptAt: !saved && elsewhere(latestRate, rate) ? latestRate : null };
     }
+    const takes = from.takes();
     // The import takes the archive's buffer; a kept jam's is written again as the latest (`promote`).
     await importSession(saved === kept ? new Uint8Array(saved.bytes) : saved.bytes, from);
     if (saved === kept) await promote(kept, rate, latest);
     unrestoredRates.delete(rate);
     restoredUnchecked = true;
     savedLoops = null;
+    takesAtLoad = takes;
     failedRestoreFingerprint = '';
     console.info(`[autosave] restored local recovery from ${new Date(saved.savedAt).toISOString()}`);
     return { restored: true, keptAt: null };
@@ -522,6 +554,7 @@ function loopsDropped(rate: number, clear: ClearToken | null): void {
   void serialized(async () => {
     try {
       if (clear?.rate === rate && !spentClears.has(clear)) {
+        await holdForUndo(clear);
         await deleteJam(rate);
         spendClear(clear);
       }
@@ -606,6 +639,12 @@ function reportFailure(log: string, toast: string, error: unknown): void {
   notifyError(toast, error);
 }
 
+/** Whether a save failed for want of room: an export to the same disk would fail too. */
+function outOfSpace(error: unknown): boolean {
+  if (!(error instanceof Error || error instanceof DOMException)) return false;
+  return error.name === 'QuotaExceededError' || /quota|(disk|database).*full|no space|not enough space/i.test(error.message);
+}
+
 const kHz = (rate: number) => `${rate / 1000} kHz`;
 
 /** The latest jam is at another rate than the device's: it stays, and the player hears why. */
@@ -638,6 +677,10 @@ function start(from: SessionSource): () => void {
   let audio = '';
   /** Unsaved committed audio skips the quiet window, including on retries. */
   let urgent = false;
+  /** The committed audio that needs no word about a failed save: a save holds it, or its failure was told. */
+  let settledAudio = '';
+  /** A failed save was told, and none has worked since. */
+  let toldFailure = false;
 
   readyPromise = serialized(() => restoreLatestImpl(undefined, true))
     .then(({ restored, keptAt }) => {
@@ -665,17 +708,37 @@ function start(from: SessionSource): () => void {
 
       const save = (current: JamFingerprint): void => {
         saving = true;
+        const currentAudio = committedAudio(current.parts);
         void serialized(() => persistCurrent(current))
           .then((persisted) => {
             saved = persisted;
             urgent = false;
             retryDelay = 0;
             retryAt = 0;
+            settledAudio = currentAudio;
+            // Not after a clear, whose "save" is a deletion: the next loop's save tells it then.
+            if (toldFailure && current.committed && inspectJam().committed) {
+              toldFailure = false;
+              notifyNote('The loops are saved again.');
+            }
           })
           .catch((error) => {
-            // Retry a fresh snapshot after backoff. Report the first failure of the streak once.
-            if (retryDelay === 0) {
-              reportFailure('Jam autosave failed', 'Could not save the loops for recovery. Export them to keep them.', error);
+            // Retry a fresh snapshot after backoff. A take or layer that fails is told once, a clear
+            // once a streak; a mix change reaches the log alone.
+            if (current.committed && currentAudio !== settledAudio) {
+              settledAudio = currentAudio;
+              toldFailure = true;
+              reportFailure(
+                'Jam autosave failed',
+                outOfSpace(error)
+                  ? 'Could not save the loops for recovery. Free some space on the disk to keep them.'
+                  : 'Could not save the loops for recovery. Export them to keep them.',
+                error,
+              );
+            } else if (retryDelay === 0 && !current.committed) {
+              reportFailure('Jam recovery clear failed', 'Could not clear the saved loops. Trying again.', error);
+            } else if (retryDelay === 0) {
+              console.error('[autosave] Jam autosave failed', error);
             }
             retryDelay = retryDelay === 0 ? RETRY_MS : Math.min(retryDelay * 2, MAX_RETRY_MS);
             retryAt = performance.now() + retryDelay;
@@ -742,9 +805,14 @@ async function undoClearImpl(): Promise<void> {
   const copy = undoCopy;
   if (!copy || copy.rate !== jam().sampleRate() || !inspectJam().blank) return;
   try {
+    const takes = jam().takes();
     // The import takes the buffer it is handed: give it a copy, so a failed load keeps the undo.
     await importSession(copy.bytes.slice(0), jam());
+    savedLoops = null;
+    takesAtLoad = takes;
     if (undoCopy === copy) holdUndo(null);
+    broughtBack = copy;
+    if (copy.partial) notifyNote('Brought back the last saved loops. The newest loop is missing: it was not saved in time.');
   } catch (error) {
     reportFailure('Bringing back the cleared jam failed', 'Could not bring back the cleared loops.', error);
   }

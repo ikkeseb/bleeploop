@@ -117,7 +117,8 @@
           "fading": false,
           "retakePass": 0,
           "clearArmed": true,
-          "chained": false
+          "chained": false,
+          "next": false
         }
       }
     },
@@ -137,7 +138,8 @@
           "fading": false,
           "retakePass": 2,
           "clearArmed": false,
-          "chained": true
+          "chained": true,
+          "next": false
         }
       }
     },
@@ -157,7 +159,8 @@
           "fading": true,
           "retakePass": 0,
           "clearArmed": false,
-          "chained": false
+          "chained": false,
+          "next": true
         }
       }
     },
@@ -365,7 +368,8 @@
               "fading": false,
               "retakePass": 0,
               "clearArmed": false,
-              "chained": false
+              "chained": false,
+              "next": false
             }
           }
         },
@@ -385,7 +389,8 @@
               "fading": false,
               "retakePass": 0,
               "clearArmed": false,
-              "chained": false
+              "chained": false,
+              "next": false
             }
           }
         },
@@ -405,7 +410,8 @@
               "fading": false,
               "retakePass": 0,
               "clearArmed": false,
-              "chained": false
+              "chained": false,
+              "next": false
             }
           }
         },
@@ -425,7 +431,8 @@
               "fading": false,
               "retakePass": 0,
               "clearArmed": false,
-              "chained": false
+              "chained": false,
+              "next": false
             }
           }
         },
@@ -445,7 +452,8 @@
               "fading": false,
               "retakePass": 0,
               "clearArmed": false,
-              "chained": false
+              "chained": false,
+              "next": false
             }
           }
         },
