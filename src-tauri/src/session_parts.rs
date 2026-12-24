@@ -8,7 +8,7 @@
 //! A jam is parked here from its first part to its last, under an id of its own, so an autosave and an
 //! export are read side by side. **When a parked jam is let go:** with its last part, at the first part
 //! that does not fit it (out of order, asked twice, too long), and, for a page that reloaded, threw or
-//! stopped asking, once no part has moved for `IDLE` (looked at every `IDLE`, so within a minute). Until
+//! stopped asking, once no part has moved for `IDLE` (looked at every `IDLE`, so within ten minutes). Until
 //! then at most `MOST` are parked each way: one more pushes out the one that has waited longest.
 
 use std::collections::BTreeMap;
@@ -20,8 +20,9 @@ use tauri::ipc::{InvokeBody, Request, Response};
 
 /// The largest part, either way (`SESSION_PART_BYTES` in `src/platform/host.tauri.ts` for a load's).
 const PART_BYTES: usize = 4 << 20;
-/// The page asks for its next part within a frame or two; a page held this long has given up.
-const IDLE: Duration = Duration::from_secs(30);
+/// The page asks for its next part within a frame or two, but the question before the app closes holds the
+/// whole page, an export in hand with it, until the player answers.
+const IDLE: Duration = Duration::from_secs(300);
 /// More than the page has in hand at once (an autosave beside an export).
 const MOST: usize = 4;
 
@@ -196,6 +197,9 @@ impl LoadPart {
         let InvokeBody::Raw(bytes) = request.body() else {
             return Err("engine_load_session takes the session's bytes as the raw request body".to_string());
         };
+        if bytes.len() > PART_BYTES {
+            return Err(format!("engine_load_session takes at most {PART_BYTES} bytes a part"));
+        }
         let number = |key: &str| {
             let value = request.headers().get(key)?;
             Some(value.to_str().ok().and_then(|v| v.parse::<u64>().ok()).ok_or_else(|| format!("engine_load_session: a bad {key} header")))
