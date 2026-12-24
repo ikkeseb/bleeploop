@@ -149,9 +149,11 @@ const unrestoredRates = new Set<number>();
 // A dropped-engine frame can carry a clear already being written on the recovery queue.
 const spentClears = new WeakSet<ClearToken>();
 
-/** Each loop the last save holds: its lane and the revision it had (`forgetJam`). Null until the first save
- * after a start or a restore: the recovery then holds what was loaded. */
+/** Each loop the last save holds: its lane and the revision it had (`holdForUndo`). Null until the first save
+ * after a start, a restore or an undone clear: the copy then holds what was loaded, and misses what the player
+ * has closed since (`takesAtLoad`, `SessionSource.takes`). */
 let savedLoops: Map<number, number> | null = null;
+let takesAtLoad = 0;
 /** `saveUnsaved` of the recovery that runs. */
 let saveDirty: (() => void) | null = null;
 
@@ -410,7 +412,9 @@ async function holdForUndo(token: ClearToken): Promise<void> {
     throw error;
   });
   const bytes = record?.bytes ?? (broughtBack?.rate === token.rate ? broughtBack.bytes : null);
-  const whole = !savedLoops || token.loops.every(({ lane, revision }) => savedLoops!.get(lane) === revision);
+  const whole = savedLoops
+    ? token.loops.every(({ lane, revision }) => savedLoops!.get(lane) === revision)
+    : jam().takes() === takesAtLoad;
   holdUndo(bytes && { bytes, rate: token.rate, partial: !whole });
 }
 
@@ -513,12 +517,14 @@ async function restoreLatestImpl(rebuilt?: SessionSource, startup = false): Prom
       failedRestoreFingerprint = '';
       return { restored: false, keptAt: !saved && elsewhere(latestRate, rate) ? latestRate : null };
     }
+    const takes = from.takes();
     // The import takes the archive's buffer; a kept jam's is written again as the latest (`promote`).
     await importSession(saved === kept ? new Uint8Array(saved.bytes) : saved.bytes, from);
     if (saved === kept) await promote(kept, rate, latest);
     unrestoredRates.delete(rate);
     restoredUnchecked = true;
     savedLoops = null;
+    takesAtLoad = takes;
     failedRestoreFingerprint = '';
     console.info(`[autosave] restored local recovery from ${new Date(saved.savedAt).toISOString()}`);
     return { restored: true, keptAt: null };
@@ -799,8 +805,11 @@ async function undoClearImpl(): Promise<void> {
   const copy = undoCopy;
   if (!copy || copy.rate !== jam().sampleRate() || !inspectJam().blank) return;
   try {
+    const takes = jam().takes();
     // The import takes the buffer it is handed: give it a copy, so a failed load keeps the undo.
     await importSession(copy.bytes.slice(0), jam());
+    savedLoops = null;
+    takesAtLoad = takes;
     if (undoCopy === copy) holdUndo(null);
     broughtBack = copy;
     if (copy.partial) notifyNote('Brought back the last saved loops. The newest loop is missing: it was not saved in time.');

@@ -290,17 +290,24 @@ await probe(async ({ open, browser }) => {
     window.__savedJam = window.__lf.native.snapshotBytes;
     return window.__lf.native.loadedSessions.length;
   });
-  for (const round of [1, 2]) {
-    await page.evaluate(async () => {
+  // Rounds 1 and 2 lose a loop played since the copy they come back to; round 3 clears that copy untouched.
+  for (const round of [1, 2, 3]) {
+    if (round === 3) await page.evaluate(() => void (window.__lf.native.snapshotBytes = window.__savedJam.slice(0)));
+    else await page.evaluate(async () => {
       const { encodeSessionBytes, splitSessionBytes } = await import('/src/platform/engine-wire.ts');
       const { header, pcm } = splitSessionBytes(window.__savedJam.slice(0));
       window.__lf.native.snapshotBytes = encodeSessionBytes({ ...header, tracks: [...header.tracks, { ...header.tracks[0], index: 2 }] }, [...pcm, ...pcm.slice(0, 2)]).buffer;
     });
     // With their waveforms, as the engine sends a loaded or recorded loop: they mark the lanes changed.
+    const peaks = (lanes) => lanes.map((i) => ({ lane: i, start: 0, count: 1, min: [-0.4], max: [0.4] }));
     await emit(page, {
-      events: [...[0, 1, 2].map((i) => laneEvent(i, lane('Playing'))), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }],
-      peaks: [0, 1, 2].map((i) => ({ lane: i, start: 0, count: 1, min: [-0.4], max: [0.4] })),
+      events: [...[0, 1].map((i) => laneEvent(i, lane('Playing'))), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }],
+      peaks: peaks([0, 1]),
     });
+    if (round < 3) {
+      await emit(page, { events: [laneEvent(2, lane('Recording'))] });
+      await emit(page, { events: [laneEvent(2, lane('Playing'))], peaks: peaks([2]) });
+    }
     await clear(page);
     await page.evaluate(() => (window.__lf.native.snapshotBytes = null));
     await clearedByEngine();
@@ -308,8 +315,10 @@ await probe(async ({ open, browser }) => {
     await undo.click();
     await page.waitForFunction((n) => window.__lf.native.loadedSessions.length === n, savedJam + round, { timeout: 10000 });
     assert.deepEqual((await loaded(page)).hashes, [...recorded.hashes, second, second], `clear ${round}: the last saved loops come back`);
-    await page.waitForFunction((n) => window.__lf.notify.toasts().some((t) => t.kind === 'note' && t.message.includes('newest loop') && t.count === n), round, { timeout: 5000 });
+    await page.waitForFunction((n) => window.__lf.notify.toasts().some((t) => t.kind === 'note' && t.message.includes('newest loop') && t.count === n), Math.min(round, 2), { timeout: 5000 });
   }
+  await page.waitForTimeout(300);
+  assert.equal(await page.evaluate(() => window.__lf.notify.toasts().find((t) => t.message.includes('newest loop')).count), 2, 'nothing was missing in round 3');
   await page.evaluate(() => {
     window.__diskWorks();
     window.__lf.native.snapshotBytes = window.__savedJam;

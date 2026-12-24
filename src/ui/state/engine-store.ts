@@ -465,6 +465,8 @@ const plain = {
    * records nor overdubs, and the end of a take or layer. Still while a layer sums, whose snapshot is
    * the loop before it (`engineSession.revision`). */
   revision: Array.from({ length: ENGINE_LANES }, () => 0),
+  /** Takes and layers closed on this page (`engineSession.takes`). */
+  takes: 0,
   /** Reset frames applied: the engine this view follows (a new one: another rate, a fault; or a new
    * subscriber, a WebView reload). */
   resets: 0,
@@ -659,7 +661,10 @@ function applyLane(lane: number, frame: number, info: LaneInfo): void {
     plain.opening[lane] = openingSpan(bpm(), engineSampleRate(), meter().beats);
     plain.span[lane] = 0;
   }
-  if (capturing(prev) && !capturing(next)) plain.revision[lane]++;
+  if (capturing(prev) && !capturing(next)) {
+    plain.revision[lane]++;
+    if (next !== 'EMPTY') plain.takes++;
+  }
   // By the event's own frame, so a close that reaches the page late (a catch-up) is as old as it is.
   if (prev === 'RECORDING' && !plain.waiting[lane] && next === 'PLAYING') plain.closedAt[lane] = plain.clock.rate > 0 ? heardAtMs(frame) : 0;
   else if (next !== 'PLAYING' && next !== 'OVERDUBBING') plain.closedAt[lane] = 0;
@@ -1767,6 +1772,7 @@ export const engineSession: SessionSource = {
   stateOf: (i) => plain.state[i] ?? 'EMPTY',
   trackInfo: (i) => lanes[i][0](),
   revision: (i) => plain.revision[i] ?? 0,
+  takes: () => plain.takes,
   // A new engine since (a reset frame) voids it: its empty lanes are not the player's clear.
   clearToken: (): ClearToken | null => (plain.clear?.gen === plain.resets ? plain.clear : null),
   spendClear: (token) => {

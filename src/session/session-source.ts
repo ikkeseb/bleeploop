@@ -17,6 +17,9 @@ export interface SessionSource {
    * the loop without the layer in flight), so saves land during a dub; it holds still while a take
    * records too. */
   revision(i: number): number;
+  /** How many takes and layers the player has closed on this page. A load closes none, though it moves every
+   * `revision`: it tells what was loaded from what was played since. */
+  takes(): number;
   /**
    * The player's clear that emptied the looper (CLEAR ALL, or the CLEAR of the last loop), while it still
    * stands: only it lets an empty looper delete the recovery (`autosave.ts`), once (`spendClear`).
