@@ -31,7 +31,7 @@ use lf_rig::marker::MarkerRead;
 use lf_rig::{AddFail, AddOk, AddState, Disposition, Notice, Place, PlateState, PlateView, PluginRecord, PluginRefView, Retry, RigRecord, RigStatus, SlotRecord, UnitBody, UnitId, UnitRecord, Version1, IMPORT_STALE, SAVE_QUIET, SETTLE};
 
 use super::chain::{PluginRef, UnitSpec, WireParams};
-use super::chain_cmds::{Added, Chains, Scan};
+use super::chain_cmds::{Added, Chains, LoadTone, Scan};
 use super::feed::FeedThread;
 use super::plugins::EngineSlot;
 use super::rig::host::{AppHost, Loader};
@@ -2445,11 +2445,13 @@ const GUITAR: f32 = 0.1;
 const OLD: f32 = 0.05;
 const NEW: f32 = 0.025;
 
-/// U14's launch with slot A live on a steady guitar: `amp` halves it, any other plugin quarters it.
-fn u14_live(folder: &Folder, amp: &PluginRef, fails: Option<PluginRef>) -> (Launch, Arc<FakeLoader>) {
+/// U14's launch with slot A live on a steady guitar: `amp` halves it, any other plugin quarters it, `latency`
+/// frames late.
+fn u14_live(folder: &Folder, amp: &PluginRef, latency: i64, fails: Option<PluginRef>) -> (Launch, Arc<FakeLoader>) {
     let old = amp.clone();
     let loader = FakeLoader::new(move |p| FakePluginConfig {
         gain: if *p == old { 0.5 } else { 0.25 },
+        latency: if *p == old { 0 } else { latency },
         fail_load: (Some(p) == fails.as_ref()).then(|| "it would not start".to_string()),
         ..u14_plugin()
     });
@@ -2477,7 +2479,7 @@ fn between(heard: &[f32]) -> (usize, f32, f32) {
 fn u14_a_pick_under_the_players_hands_is_one_crossfade() {
     let folder = Folder::new("u14-seamless");
     let (amp, other) = (plugin("amp"), plugin("other"));
-    let (mut launch, _) = u14_live(&folder, &amp, None);
+    let (mut launch, _) = u14_live(&folder, &amp, 0, None);
     let mut echo = saved_reverb(11);
     (echo.spec.kind, echo.spec.params) = (UnitKind::Echo, Some(WireParams(vec![(ECHO_LEVEL, 0.0)])));
     let recall = launch.recall(vec![launch.saved_plugin(10, &other), echo]);
@@ -2490,6 +2492,34 @@ fn u14_a_pick_under_the_players_hands_is_one_crossfade() {
     launch.quit();
 }
 
+/// U14: a take refuses a pick. One that begins in the exchange's own block, past that check, keeps the old
+/// chain whole to its end, though of all the messages it only holds the new amp's (its latency is an edit).
+#[test]
+fn u14_a_take_never_hears_half_an_exchange() {
+    let folder = Folder::new("u14-take");
+    let (amp, other) = (plugin("amp"), plugin("other"));
+    let (mut launch, loader) = u14_live(&folder, &amp, 64, None);
+    for command in [Command::SetMetronome(false), Command::SetBpm(240.0), Command::SetFixedLength(false), Command::RecDub(0)] {
+        launch.send(command);
+    }
+    launch.run_until("the take runs", |l| lock(&l.host.core.ends).as_ref().is_some_and(|e| e.overview.lane(0).frames > 0));
+    let sound = launch.saved_plugin(10, &other);
+    let recall = launch.recall(vec![sound.clone()]);
+    launch.run_until("the recall answers", |_| recall.is_finished());
+    assert_eq!(recall.join().expect("the recall ends"), Err("Finish the take first.".to_string()));
+
+    let open = |format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>| SharedLoader(loader.clone()).open(format, plugin, unit, sink, tone, None);
+    launch.chains.stage(&launch.host, &launch.slots, Some(&launch.tones), 0, 10, sound.spec, LoadTone::Stored, Arc::new(|_| {}), &open).expect("prepared");
+    launch.heard.clear();
+    launch.chains.exchange(&launch.host, 0, &[1, 2], &[10]).expect("sent").expect("ready");
+    launch.render(40);
+    let (_, lo, hi) = between(&launch.heard);
+    assert!(lo > OLD - 0.001 && hi < OLD + 0.001, "the take hears the old sound alone: {lo}..{hi}");
+    launch.send(Command::RecDub(0));
+    launch.run_until("the sound follows the take", |l| l.plates(0) == [10] && l.applied(0) == [10]);
+    launch.quit();
+}
+
 /// U14: the sound's second unit fails to load after its first one did. The old chain never left: it sounds
 /// without a gap, its settings on disk are as they were, no plugin's slot default moved, and the sound left
 /// no file.
@@ -2497,7 +2527,7 @@ fn u14_a_pick_under_the_players_hands_is_one_crossfade() {
 fn u14_a_sound_that_fails_to_load_leaves_the_old_one_playing() {
     let folder = Folder::new("u14-fails");
     let (amp, other, broken) = (plugin("amp"), plugin("other"), plugin("broken"));
-    let (mut launch, loader) = u14_live(&folder, &amp, Some(broken.clone()));
+    let (mut launch, loader) = u14_live(&folder, &amp, 0, Some(broken.clone()));
     let recall = launch.recall_at(vec![launch.saved_plugin(10, &other), launch.saved_plugin(11, &broken)], 0.2);
     launch.run_until("the recall answers", |_| recall.is_finished());
     let why = recall.join().expect("the recall ends").expect_err("the sound does not load");
