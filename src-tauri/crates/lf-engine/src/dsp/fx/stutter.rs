@@ -14,7 +14,7 @@
 use std::sync::Arc;
 
 use super::{clamp_index, division_beats, Ctl, FxState, FxTiming, DIVISIONS, RAMP};
-use crate::dsp::buffer_source::{AudioBuffer, LoopSource, PlaybackState};
+use crate::dsp::buffer_source::{AudioBuffer, LoopSource};
 use crate::dsp::crossfade::CrossFade;
 use crate::dsp::param::{AudioParam, QUANTUM};
 
@@ -109,14 +109,12 @@ impl StutterFx {
         // The param's summing junction: every connected source's non-silent output.
         self.control_sum.fill(0.0);
         let mut any = false;
-        for s in self.sources.iter_mut() {
-            if matches!(s.state(), PlaybackState::Scheduled | PlaybackState::Playing) {
-                s.process(quantum_start);
-                if !s.silent() {
-                    any = true;
-                    for (sum, &v) in self.control_sum.iter_mut().zip(&s.output()[0]) {
-                        *sum += v;
-                    }
+        for s in self.sources.iter_mut().filter(|s| s.active()) {
+            s.process(quantum_start);
+            if !s.silent() {
+                any = true;
+                for (sum, &v) in self.control_sum.iter_mut().zip(&s.output()[0]) {
+                    *sum += v;
                 }
             }
         }

@@ -1,9 +1,7 @@
 //! Buffer playback: Blink's AudioBufferSourceNode as the app plays it, a whole buffer looping forward from
 //! an offset ([`LoopSource`]), and Tone's looped-table `Noise` ([`Noise`]) on top of it.
 //!
-//! [`LoopSource`] ports `modules/webaudio/audio_buffer_source_handler.cc` and the scheduling of
-//! `audio_scheduled_source_handler.cc` (plus `TimeToSampleFrame` from
-//! `platform/audio/audio_utilities.cc`) at Chromium 153.0.8010.12: a start frame rounded up, a
+//! [`LoopSource`] ports `modules/webaudio/audio_buffer_source_handler.cc` at Chromium 153.0.8010.12: a start frame rounded up, a
 //! sub-frame start carried into the read index, an offset rounded to a frame when `playbackRate` is at
 //! its default (else read at a fractional index with linear interpolation), and a rate fixed at the start
 //! (the buffer's rate over the context's, times `playbackRate`). One call renders one quantum. Not ported:
@@ -28,6 +26,7 @@ use std::sync::Arc;
 
 use super::gain::GainNode;
 use super::param::{self, time_to_sample_frame, Rounding, Timeline, Units, QUANTUM};
+use super::schedule::Schedule;
 
 /// Channels a source renders (the noise tables are stereo).
 pub const MAX_CHANNELS: usize = 2;
@@ -72,21 +71,11 @@ impl AudioBuffer {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlaybackState {
-    Unscheduled,
-    Scheduled,
-    Playing,
-    Finished,
-}
-
 /// Blink's AudioBufferSourceNode over one looping buffer.
 pub struct LoopSource {
     sample_rate: f32,
     buffer: Arc<AudioBuffer>,
-    state: PlaybackState,
-    start_time: f64,
-    end_time: Option<f64>,
+    schedule: Schedule,
     /// Buffer frames per output frame.
     rate: f64,
     virtual_read_index: f64,
@@ -99,9 +88,7 @@ impl LoopSource {
         LoopSource {
             sample_rate,
             buffer,
-            state: PlaybackState::Unscheduled,
-            start_time: 0.0,
-            end_time: None,
+            schedule: Schedule::new(sample_rate),
             rate: 1.0,
             virtual_read_index: 0.0,
             out: [[0.0; QUANTUM]; MAX_CHANNELS],
@@ -109,32 +96,27 @@ impl LoopSource {
         }
     }
 
-    pub fn state(&self) -> PlaybackState {
-        self.state
+    /// Whether the source waits for its start or sounds.
+    pub fn active(&self) -> bool {
+        self.schedule.active()
     }
 
     /// A new node (`start(when, offset)`): play from `offset` seconds into the buffer at `playback_rate`,
     /// over and over.
     pub fn start(&mut self, when: f64, offset: f64, playback_rate: f32, frame: u64) {
-        debug_assert!(when >= 0.0 && offset >= 0.0 && playback_rate > 0.0, "times >= 0, forward");
+        debug_assert!(offset >= 0.0 && playback_rate > 0.0, "forward, from inside the buffer");
         let buffer_rate = self.buffer.sample_rate() as f64;
         let offset = offset.clamp(0.0, self.buffer.duration());
         self.rate = buffer_rate / self.sample_rate as f64 * playback_rate as f64;
         self.virtual_read_index =
             if playback_rate == 1.0 { time_to_sample_frame(offset, buffer_rate, Rounding::Nearest) as f64 } else { offset * buffer_rate };
-        self.start_time = when.max(param::context_time(frame, self.sample_rate as f64));
-        self.end_time = None;
-        self.state = PlaybackState::Scheduled;
+        self.schedule.start(when, frame);
         self.silent = true;
     }
 
     /// `stop(when)`: the last call wins until the source has stopped.
     pub fn stop(&mut self, when: f64) {
-        if self.state == PlaybackState::Unscheduled || when < 0.0 {
-            debug_assert!(false, "stop after start, at a time >= 0");
-            return;
-        }
-        self.end_time = Some(when.max(0.0));
+        self.schedule.stop(when);
     }
 
     /// The last rendered quantum, one slot per buffer channel.
@@ -147,78 +129,25 @@ impl LoopSource {
         self.silent
     }
 
-    fn zero(&mut self) {
-        for c in self.out.iter_mut() {
-            c.fill(0.0);
-        }
-        self.silent = true;
-    }
-
-    fn finish(&mut self) {
-        self.state = PlaybackState::Finished;
-    }
-
     /// Render the quantum at `quantum_start`.
     pub fn process(&mut self, quantum_start: u64) {
-        let (offset, frames, start_time_offset) = self.update_scheduling_info(quantum_start);
-        if frames == 0 {
-            self.zero();
-            return;
+        let (frames, start_offset) = self.schedule.update(quantum_start);
+        self.silent = frames.is_empty();
+        for out in self.out.iter_mut() {
+            out.fill(0.0);
         }
-        self.render(offset..offset + frames, start_time_offset);
-        self.silent = false;
-    }
-
-    /// Blink's `UpdateSchedulingInfo`: where in this quantum the source sounds.
-    fn update_scheduling_info(&mut self, quantum_start: u64) -> (usize, usize, f64) {
-        let sample_rate = self.sample_rate as f64;
-        let quantum_end = quantum_start + QUANTUM as u64;
-        let start_frame = time_to_sample_frame(self.start_time, sample_rate, Rounding::Up);
-        let end_frame = self.end_time.map(|t| time_to_sample_frame(t, sample_rate, Rounding::Up));
-        if end_frame.is_some_and(|e| e <= quantum_start) {
-            self.finish();
+        if !self.silent {
+            self.render(frames, start_offset);
         }
-        if matches!(self.state, PlaybackState::Unscheduled | PlaybackState::Finished) || start_frame >= quantum_end {
-            self.zero();
-            return (0, 0, 0.0);
-        }
-        let mut start_frame_offset = 0.0;
-        if self.state == PlaybackState::Scheduled {
-            self.state = PlaybackState::Playing;
-            start_frame_offset = self.start_time * sample_rate - start_frame as f64;
-        }
-        let quantum_frame_offset = (start_frame.saturating_sub(quantum_start) as usize).min(QUANTUM);
-        let mut frames = QUANTUM - quantum_frame_offset;
-        if frames == 0 {
-            self.zero();
-            return (quantum_frame_offset, 0, start_frame_offset);
-        }
-        for c in self.out.iter_mut() {
-            c[..quantum_frame_offset].fill(0.0);
-        }
-        if let Some(end_frame) = end_frame {
-            if end_frame >= quantum_start && end_frame <= quantum_end {
-                if end_frame < quantum_end {
-                    let zero_start = (end_frame - quantum_start) as usize;
-                    let to_zero = QUANTUM - zero_start;
-                    frames = frames.saturating_sub(to_zero);
-                    for c in self.out.iter_mut() {
-                        c[zero_start..].fill(0.0);
-                    }
-                }
-                self.finish();
-            }
-        }
-        (quantum_frame_offset, frames, start_frame_offset)
     }
 
     /// Blink's `RenderFromBuffer` into `frames` of the quantum.
-    fn render(&mut self, frames: Range<usize>, start_time_offset: f64) {
+    fn render(&mut self, frames: Range<usize>, start_offset: f64) {
         let length = self.buffer.len();
         let (end, rate) = (length as f64, self.rate);
         let mut read = self.virtual_read_index;
-        if start_time_offset < 0.0 {
-            read += (start_time_offset * rate).abs();
+        if start_offset < 0.0 {
+            read += (start_offset * rate).abs();
         }
         if read >= end {
             read %= end;
@@ -273,11 +202,6 @@ impl NoiseSource {
         }
     }
 
-    /// Whether the node waits for its start or sounds.
-    fn active(&self) -> bool {
-        matches!(self.source.state(), PlaybackState::Scheduled | PlaybackState::Playing)
-    }
-
     /// Tone's `start(time, offset)` on a freshly built node; `now` is Tone's current time.
     fn start(&mut self, time: f64, offset: f64, now: f64, frame: u64) {
         self.gain.reset(0.0, frame);
@@ -294,7 +218,7 @@ impl NoiseSource {
         g.cancel_scheduled_values(self.start_time + 1.0 / rate, frame);
         g.cancel_and_hold_at_time(time, frame);
         g.set_value_at_time(0.0, time, frame);
-        if self.active() {
+        if self.source.active() {
             // Tone's timeout stops the native source on a clock tick after the stop time; the first
             // quantum boundary past it renders the same, the gain being zero from the stop time.
             let quantum = QUANTUM as f64;
@@ -386,7 +310,7 @@ impl Noise {
         let slot = self
             .sources
             .iter()
-            .position(|s| !s.active())
+            .position(|s| !s.source.active())
             .unwrap_or_else(|| (self.current.map_or(0, |c| c + 1)) % NOISE_POOL);
         let offset = random * (self.buffer.duration() - 0.001);
         self.sources[slot].start(time, offset, now, frame);
@@ -406,7 +330,7 @@ impl Noise {
         for c in self.out.iter_mut() {
             c.fill(0.0);
         }
-        for s in self.sources.iter_mut().filter(|s| s.active()) {
+        for s in self.sources.iter_mut().filter(|s| s.source.active()) {
             s.source.process(quantum_start);
             let input = (!s.source.silent()).then(|| s.source.output());
             if !s.gain.process(quantum_start, input, gated) {
@@ -477,7 +401,7 @@ mod tests {
         let out = render(&mut s, 2);
         assert_eq!(out[50], 50.0);
         assert!(out[51..].iter().all(|&x| x == 0.0));
-        assert_eq!(s.state(), PlaybackState::Finished);
+        assert!(!s.active());
     }
 
     #[test]

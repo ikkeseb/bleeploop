@@ -3,8 +3,7 @@
 //!
 //! [`PeriodicWave`] ports `modules/webaudio/periodic_wave.cc` and [`Oscillator`] ports
 //! `modules/webaudio/oscillator_handler.cc` with its x86 kernels
-//! (`modules/webaudio/cpu/x86/oscillator_kernel_sse2.cc`) and the scheduling of
-//! `audio_scheduled_source_handler.cc`, at Chromium 153.0.8010.12. A wave is one table per third of an
+//! (`modules/webaudio/cpu/x86/oscillator_kernel_sse2.cc`), at Chromium 153.0.8010.12. A wave is one table per third of an
 //! octave (36 at 44.1 and 48 kHz), each with the partials that stay below Nyquist for its pitch range,
 //! all normalized by the first table's peak. The oscillator reads two neighbouring tables per frame
 //! (picked by the frequency, one `log2f` each) and blends them; frequency and detune are a-rate, a
@@ -47,7 +46,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::gain::GainNode;
-use super::param::{self, time_to_sample_frame, AudioParam, Rounding, Timeline, Units, QUANTUM};
+use super::param::{self, AudioParam, Timeline, Units, QUANTUM};
+use super::schedule::Schedule;
 use super::signal::connect_signal;
 
 const Q: usize = QUANTUM;
@@ -281,83 +281,6 @@ impl Fft {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlaybackState {
-    Unscheduled,
-    Scheduled,
-    Playing,
-    Finished,
-}
-
-/// The start/stop scheduling of Blink's `AudioScheduledSourceHandler`.
-struct Schedule {
-    sample_rate: f32,
-    state: PlaybackState,
-    start_time: f64,
-    end_time: Option<f64>,
-}
-
-impl Schedule {
-    /// Whether [`Schedule::update`] will render frames in the quantum at `quantum_start` (only then
-    /// does Blink's `Process` go on to read the params, pulling what is connected to them).
-    fn renders(&self, quantum_start: u64) -> bool {
-        if matches!(self.state, PlaybackState::Unscheduled | PlaybackState::Finished) {
-            return false;
-        }
-        let sample_rate = self.sample_rate as f64;
-        let quantum_end = quantum_start + Q as u64;
-        let start_frame = time_to_sample_frame(self.start_time, sample_rate, Rounding::Up);
-        let end_frame = self.end_time.map(|t| time_to_sample_frame(t, sample_rate, Rounding::Up));
-        if end_frame.is_some_and(|e| e <= quantum_start) || start_frame >= quantum_end {
-            return false;
-        }
-        let offset = (start_frame.saturating_sub(quantum_start) as usize).min(Q);
-        let mut frames = Q - offset;
-        if let Some(end_frame) = end_frame.filter(|&e| e < quantum_end) {
-            frames = frames.saturating_sub(Q - (end_frame - quantum_start) as usize);
-        }
-        frames > 0
-    }
-
-    /// `UpdateSchedulingInfo`: the frame offset the source starts at in this quantum, the frames it
-    /// renders, and the sub-frame start offset on its first quantum. Zeroes the frames of `out` it
-    /// does not render.
-    fn update(&mut self, quantum_start: u64, out: &mut [f32; Q]) -> (usize, usize, f64) {
-        let sample_rate = self.sample_rate as f64;
-        let quantum_end = quantum_start + Q as u64;
-        let start_frame = time_to_sample_frame(self.start_time, sample_rate, Rounding::Up);
-        let end_frame = self.end_time.map(|t| time_to_sample_frame(t, sample_rate, Rounding::Up));
-        if end_frame.is_some_and(|e| e <= quantum_start) {
-            self.state = PlaybackState::Finished;
-        }
-        if matches!(self.state, PlaybackState::Unscheduled | PlaybackState::Finished) || start_frame >= quantum_end {
-            return (0, 0, 0.0);
-        }
-        let mut start_frame_offset = 0.0;
-        if self.state == PlaybackState::Scheduled {
-            self.state = PlaybackState::Playing;
-            start_frame_offset = self.start_time * sample_rate - start_frame as f64;
-        }
-        let offset = (start_frame.saturating_sub(quantum_start) as usize).min(Q);
-        let mut frames = Q - offset;
-        if frames == 0 {
-            return (offset, 0, start_frame_offset);
-        }
-        out[..offset].fill(0.0);
-        if let Some(end_frame) = end_frame {
-            if end_frame >= quantum_start && end_frame <= quantum_end {
-                if end_frame < quantum_end {
-                    let zero_start = (end_frame - quantum_start) as usize;
-                    frames = frames.saturating_sub(Q - zero_start);
-                    out[zero_start..].fill(0.0);
-                }
-                self.state = PlaybackState::Finished;
-            }
-        }
-        (offset, frames, start_frame_offset)
-    }
-}
-
 /// Blink's OscillatorNode with a signal connected into its frequency and its detune. One call to
 /// [`Oscillator::process`] renders one quantum.
 pub struct Oscillator {
@@ -385,7 +308,7 @@ impl Oscillator {
             nyquist,
             frequency: AudioParam::new(sample_rate as f64, 440.0, -nyquist, nyquist),
             detune: AudioParam::new(sample_rate as f64, 0.0, -detune_limit, detune_limit),
-            schedule: Schedule { sample_rate, state: PlaybackState::Unscheduled, start_time: 0.0, end_time: None },
+            schedule: Schedule::new(sample_rate),
             virtual_read_index: 0.0,
             phase_increments: [0.0; Q],
             detune_values: [0.0; Q],
@@ -408,41 +331,9 @@ impl Oscillator {
         self.frequency.reset();
         self.detune.reset();
         self.connect_signals(frame);
-        self.schedule.state = PlaybackState::Unscheduled;
-        self.schedule.start_time = 0.0;
-        self.schedule.end_time = None;
+        self.schedule.reset();
         self.virtual_read_index = 0.0;
         self.silent = true;
-    }
-
-    pub fn state(&self) -> PlaybackState {
-        self.schedule.state
-    }
-
-    /// `start(when)`, once.
-    pub fn start(&mut self, when: f64, frame: u64) {
-        if self.schedule.state != PlaybackState::Unscheduled || when < 0.0 {
-            debug_assert!(false, "start once, at a time >= 0");
-            return;
-        }
-        self.schedule.start_time = when.max(param::context_time(frame, self.schedule.sample_rate as f64));
-        self.schedule.state = PlaybackState::Scheduled;
-    }
-
-    /// `stop(when)`: the last call wins until the source has stopped.
-    pub fn stop(&mut self, when: f64) {
-        if self.schedule.state == PlaybackState::Unscheduled || when < 0.0 {
-            debug_assert!(false, "stop after start, at a time >= 0");
-            return;
-        }
-        self.schedule.end_time = Some(when.max(0.0));
-    }
-
-    /// Withdraw a stop that has not been reached yet (Tone's cancelled stop timeout).
-    fn cancel_stop(&mut self) {
-        if self.schedule.state != PlaybackState::Finished {
-            self.schedule.end_time = None;
-        }
     }
 
     /// The last rendered quantum.
@@ -458,20 +349,18 @@ impl Oscillator {
     /// Render the quantum at `quantum_start`; `frequency` and `detune` are the signals connected to
     /// the params. An unscheduled or finished oscillator propagates silence.
     pub fn process(&mut self, quantum_start: u64, frequency: &[f32; Q], detune: &[f32; Q]) {
-        if matches!(self.schedule.state, PlaybackState::Unscheduled | PlaybackState::Finished) {
-            self.silence();
-            return;
-        }
-        let (offset, frames, start_frame_offset) = self.schedule.update(quantum_start, &mut self.out);
-        if frames == 0 {
+        let (frames, start_offset) = self.schedule.update(quantum_start);
+        if frames.is_empty() {
             self.silence();
             return;
         }
         self.calculate_phase_increments(quantum_start, frequency, detune);
         // A start just past a frame boundary begins on the next frame. Blink also moves the read index by
         // the fraction times the k-rate frequency, which it leaves at 0 for an a-rate node.
-        let skip = usize::from(start_frame_offset > 0.0);
-        let out = &mut self.out[offset + skip..offset + frames];
+        let skip = usize::from(start_offset > 0.0);
+        self.out[..frames.start].fill(0.0);
+        self.out[frames.end..].fill(0.0);
+        let out = &mut self.out[frames.start + skip..frames.end];
         self.virtual_read_index = process_a_rate(&self.wave, out, self.virtual_read_index, &self.phase_increments);
         self.silent = false;
     }
@@ -682,12 +571,12 @@ impl OneShotOscillator {
     }
 
     fn free(&self) -> bool {
-        matches!(self.osc.state(), PlaybackState::Unscheduled | PlaybackState::Finished)
+        !self.osc.schedule.active()
     }
 
     /// Whether this node reads its frequency and detune in the quantum at `q`.
     fn renders(&self, q: u64) -> bool {
-        self.osc.schedule.renders(q)
+        !self.osc.schedule.frames(q).is_empty()
     }
 
     /// `start(time)`: `_startGain` then the native start.
@@ -695,14 +584,14 @@ impl OneShotOscillator {
         debug_assert!(self.start_time == -1.0, "Source cannot be started more than once");
         self.start_time = time.max(current_time);
         self.gain.gain.set_value_at_time(1.0, time, frame);
-        self.osc.start(time, frame);
+        self.osc.schedule.start(time, frame);
     }
 
     /// `cancelStop`: drop the stop envelope; the stop timeout has not fired yet.
     fn cancel_stop(&mut self, sample_time: f64, frame: u64) {
         debug_assert!(self.start_time != -1.0, "Source is not started");
         self.gain.gain.cancel_scheduled_values(self.start_time + sample_time, frame);
-        self.osc.cancel_stop();
+        self.osc.schedule.cancel_stop();
     }
 
     /// `stop(time)` = `_stopGain` with no fade out: hold, then zero, at `time`.
@@ -710,7 +599,7 @@ impl OneShotOscillator {
         self.cancel_stop(sample_time, frame);
         self.gain.gain.cancel_and_hold_at_time(time, frame);
         self.gain.gain.set_value_at_time(0.0, time, frame);
-        self.osc.stop(time);
+        self.osc.schedule.stop(time);
     }
 
     fn process(&mut self, q: u64, frequency: &[f32; Q], detune: &[f32; Q]) -> Option<&[f32; Q]> {
@@ -883,7 +772,7 @@ mod tests {
         let rate = 48000.0f32;
         let wave = Arc::new(PeriodicWave::basic(OscillatorType::Sine, rate));
         let mut osc = Oscillator::new(wave, rate, 0);
-        osc.start(0.0, 0);
+        osc.schedule.start(0.0, 0);
         let v = render(&mut osc, 440.0, 8);
         for (n, &x) in v.iter().enumerate() {
             let want = (2.0 * std::f64::consts::PI * 440.0 * n as f64 / rate as f64).sin();
@@ -908,12 +797,12 @@ mod tests {
         let rate = 48000.0f32;
         let wave = Arc::new(PeriodicWave::basic(OscillatorType::Square, rate));
         let mut osc = Oscillator::new(wave, rate, 0);
-        osc.start(10.0 / rate as f64, 0);
-        osc.stop(200.0 / rate as f64);
+        osc.schedule.start(10.0 / rate as f64, 0);
+        osc.schedule.stop(200.0 / rate as f64);
         let v = render(&mut osc, 1000.0, 3);
         assert!(v[..10].iter().all(|&x| x == 0.0));
         assert!(v[10..200].iter().any(|&x| x != 0.0));
         assert!(v[200..].iter().all(|&x| x == 0.0));
-        assert_eq!(osc.state(), PlaybackState::Finished);
+        assert!(!osc.schedule.active());
     }
 }
