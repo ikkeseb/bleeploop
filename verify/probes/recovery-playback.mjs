@@ -60,18 +60,20 @@ await probe(async ({ open }) => {
         previous = now;
       }, 5);
       const start = performance.now();
+      const from = Date.now();
       await lf.autosave.flush();
+      const to = Date.now();
       const elapsed = performance.now() - start;
       await new Promise((r) => setTimeout(r, 100));
       clearInterval(timer);
       observer.disconnect();
-      results.push({ count, seconds: bars * 2, elapsedMs: elapsed, maxTickGapMs: maxTickGap, longTasksMs: longTasks });
+      results.push({ count, seconds: bars * 2, from, to, elapsedMs: elapsed, maxTickGapMs: maxTickGap, longTasksMs: longTasks });
     }
     return results;
   });
   console.log(JSON.stringify({ results, saves: saves.at.length }));
   assert.equal(results.length, 2);
-  assert.equal(saves.at.length, 2, 'each flush wrote its jam, once, in the session worker');
+  assert.deepEqual(results.map(({ from, to }) => saves.at.filter((t) => t >= from && t <= to).length), [1, 1], 'each flush wrote its jam, once, in the session worker');
   for (const result of results) {
     // The local performance bound, with headroom for scheduling jitter. The old full-size synchronous
     // encoder blocked the dev PC for 257 ms (a planted one, 313 ms); worker runs were below 80 ms.

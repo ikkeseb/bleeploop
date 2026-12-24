@@ -287,6 +287,7 @@ await probe(async ({ open, browser }) => {
   });
   // Rounds 1 and 2 lose a loop played since the copy they come back to; round 3 clears that copy untouched.
   for (const round of [1, 2, 3]) {
+    const refused = saves.at.length;
     if (round === 3) await page.evaluate(() => void (window.__lf.native.snapshotBytes = window.__savedJam.slice(0)));
     else await page.evaluate(async () => {
       const { encodeSessionBytes, splitSessionBytes } = await import('/src/platform/engine-wire.ts');
@@ -312,10 +313,10 @@ await probe(async ({ open, browser }) => {
     await page.waitForFunction((n) => window.__lf.native.loadedSessions.length === n, savedJam + round, { timeout: 10000 });
     assert.deepEqual((await loaded(page)).hashes, [...recorded.hashes, second, second], `clear ${round}: the last saved loops come back`);
     await page.waitForFunction((n) => window.__lf.notify.toasts().some((t) => t.kind === 'note' && t.message.includes('newest loop') && t.count === n), Math.min(round, 2), { timeout: 5000 });
+    assert.ok(saves.at.length > refused, `round ${round}: its save was refused`);
   }
   await page.waitForTimeout(300);
   assert.equal(await page.evaluate(() => window.__lf.notify.toasts().find((t) => t.message.includes('newest loop')).count), 2, 'nothing was missing in round 3');
-  assert.ok(saves.at.length >= 3, `each round's save was refused (${saves.at.length})`);
   saves.fault = () => '';
   await page.evaluate(() => void (window.__lf.native.snapshotBytes = window.__savedJam));
   await emit(page, { events: [...[0, 1].map((i) => laneEvent(i, lane('Playing'))), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }] });
