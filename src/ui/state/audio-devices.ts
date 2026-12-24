@@ -183,6 +183,35 @@ export function jackEndpointFallback(): DeviceEdit | undefined {
   };
 }
 
+/** The JACK endpoints a device ran on, by id (a System default as the device it took). `input` null: it ran
+ * without one. */
+export interface JackRoute {
+  input: string | null;
+  output: string;
+}
+
+/**
+ * The endpoints of `route` JACK does not list now, each once; a list that cannot be read has none. Asked
+ * every second while a lost device is waited for, so a failed read neither toasts nor logs (a stopped server
+ * fails each one), and the shown lists change only when their content did: an open select keeps its options.
+ */
+export async function missingJackEndpoints(route: JackRoute): Promise<string[]> {
+  const inputs = await platform.pluginHost.listInputDevices().catch(() => null);
+  const outputs = await platform.pluginHost.listOutputDevices().catch(() => null);
+  if (inputs) {
+    inputsKnown = true;
+    if (JSON.stringify(inputs) !== JSON.stringify(inputDevices())) setInputDevices(inputs);
+  }
+  if (outputs) {
+    outputsKnown = true;
+    if (JSON.stringify(outputs) !== JSON.stringify(outputDevices())) setOutputDevices(outputs);
+  }
+  const missing = new Set<string>();
+  if (route.input !== null && !inputs?.some((d) => d.id === route.input)) missing.add(route.input);
+  if (!outputs?.some((d) => d.id === route.output)) missing.add(route.output);
+  return [...missing];
+}
+
 const [lastDeviceEdit, setLastDeviceEdit] = createSignal<DeviceEdit>();
 export { lastDeviceEdit };
 
