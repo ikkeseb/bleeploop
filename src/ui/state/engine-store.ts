@@ -470,6 +470,8 @@ const plain = {
   /** Reset frames applied: the engine this view follows (a new one: another rate, a fault; or a new
    * subscriber, a WebView reload). */
   resets: 0,
+  /** The engine the last reset frame showed (`FeedFrame.engine`). */
+  engine: 0,
   /** Per lane: a `Cleared` took its loop and its own `Lane` event has not arrived yet (a feed tick may
    * split them). */
   clearing: Array.from({ length: ENGINE_LANES }, () => false),
@@ -1055,6 +1057,7 @@ function applyFrameNow(f: FeedFrame): void {
     dropScope();
     dropUnitMeters();
     plain.resets++;
+    plain.engine = f.engine ?? 0;
     setFeedResets(plain.resets);
     plain.clearing.fill(false);
     plain.counting = false;
@@ -1721,6 +1724,7 @@ async function exportSnapshot(options: { master?: boolean } = {}): Promise<StemS
   return {
     ...(master ? { master } : {}),
     ...(header.masterError !== undefined ? { masterError: header.masterError } : {}),
+    engine: header.engine,
     sampleRate: header.rate,
     masterLengthFrames: header.masterLengthFrames,
     bpm: header.bpm,
@@ -1809,6 +1813,7 @@ export const engineSession: SessionSource = {
   trackPan: (i) => mixes[i][0]().pan,
   fxState: (i) => mixes[i][0]().fx,
   masterFramesValue: () => plain.master,
+  engine: () => plain.engine,
   exportSnapshot,
   async loadSession(payload) {
     if (!plain.state.every((s) => s === 'EMPTY')) {

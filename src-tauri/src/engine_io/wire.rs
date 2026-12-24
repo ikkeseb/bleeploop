@@ -648,6 +648,10 @@ pub struct FeedFrame {
     /// carries every lane, the transport and the selected lane (a lane or transport a new engine has
     /// not reported yet is at its default: EMPTY, no master), and each lane's last `Mix` the host kept.
     pub reset: bool,
+    /// Reset frames only (absent otherwise): the engine this state is of (`Core::engine_gen`), as a
+    /// snapshot's header numbers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<u64>,
     /// The end of a hold or withhold without a reset: ordered missed events and changed peaks.
     /// Absent on ordinary frames and resets.
     #[serde(default, rename = "catchUp", skip_serializing_if = "std::ops::Not::not")]
@@ -1130,7 +1134,7 @@ mod tests {
         let ott = WireUnitMeter::from(UnitMeter { unit: 4, out: [0.5, 0.25], bands: Some([band(1.0), band(2.0), band(3.0)]) });
         let plugin = WireUnitMeter::from(UnitMeter { unit: 9, out: [f32::NAN, f32::INFINITY], bands: None });
         let frame = FeedFrame {
-            seq: 3, reset: false, catch_up: false, events: Vec::new(), device: Vec::new(), status: None, anchor: None, meter: None,
+            seq: 3, reset: false, engine: None, catch_up: false, events: Vec::new(), device: Vec::new(), status: None, anchor: None, meter: None,
             live: None, chains: None, unit_meters: Some(vec![ott, plugin]), peaks: Vec::new(), scope: None, tuner: None, settings: None,
         };
         // As the IPC sends it: text.
@@ -1161,7 +1165,7 @@ mod tests {
         assert!(unpitched.get("hz").is_some_and(Value::is_null), "no pitch is a null, never a missing hz: {unpitched}");
         assert!(same(&unpitched, &serde_json::json!({ "hz": null, "level": -71.2 })), "{unpitched}");
         let frame = FeedFrame {
-            seq: 0, reset: false, catch_up: false, events: Vec::new(), device: Vec::new(), status: None, anchor: None, meter: None,
+            seq: 0, reset: false, engine: None, catch_up: false, events: Vec::new(), device: Vec::new(), status: None, anchor: None, meter: None,
             live: None, chains: None, unit_meters: None, peaks: Vec::new(), scope: None, tuner: None, settings: None,
         };
         let json = serde_json::to_value(&frame).unwrap();

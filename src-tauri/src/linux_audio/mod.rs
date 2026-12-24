@@ -1129,6 +1129,9 @@ mod tests {
         let size = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
         let header: Value = serde_json::from_slice(&bytes[4..4 + size]).unwrap();
         assert_eq!(header["tracks"][0]["frames"], 32_000);
+        // Recovery saves nothing whose engine is not the one its page shows.
+        let shown = feed::Feed::new(host.clone()).tick(true).unwrap();
+        assert_eq!(header["engine"], json!(shown.engine.unwrap()));
         let samples: Vec<_> = bytes[4 + size..]
             .chunks_exact(4)
             .map(|s| f32::from_le_bytes(s.try_into().unwrap()))
