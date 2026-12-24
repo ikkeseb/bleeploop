@@ -1,9 +1,9 @@
 /**
- * Main-thread continuity during real recovery writes (`src/session/autosave.ts`, the encode in its
- * worker): measures the worst setInterval tick gap and any long-task duration while `autosave.flush()`
+ * Main-thread continuity during real recovery writes (`src/session/autosave.ts`, the encode and the write
+ * in its worker): measures the worst setInterval tick gap and any long-task duration while `autosave.flush()`
  * snapshots, encodes and writes a 1-track 1-bar and a 5-track 30-bar session, on the web engine fake
  * (`src/platform/host.web.ts`) whose snapshot answers those loops. Every run requires each flush to
- * complete its recovery write and prints the timings; `--perf` also holds the worst tick gap under
+ * write its jam from the worker (`verify/harness/jam-saves.ts`) and prints the timings; `--perf` also holds the worst tick gap under
  * 100 ms, a local performance bound: a shared CI runner's descheduling is indistinguishable from the
  * app blocking. That the encode stays off the main thread at all is `verify/probes/recovery-worker.mjs`,
  * in CI.
@@ -14,6 +14,7 @@
  * Run: pnpm probe recovery-playback [--perf]
  */
 import assert from 'node:assert/strict';
+import { watchJamSaves } from '../harness/jam-saves.ts';
 import { flag, probe } from '../harness/probe.ts';
 
 const perf = flag('perf');
@@ -22,6 +23,7 @@ await probe(async ({ open }) => {
   const { page } = await open({ viewport: { width: 1280, height: 820 }, init: (p) => p.addInitScript(() => void (window.__lfEngineFake = true)) });
   await page.waitForFunction(() => window.__lf.native.opened.length >= 1, undefined, { timeout: 10000 });
   await page.evaluate(() => window.__lf.autosave.ready());
+  const saves = await watchJamSaves(page);
   const results = await page.evaluate(async () => {
     const lf = window.__lf;
     lf.autosave.start()(); // Boot started it: only the measured flush writes.
@@ -57,26 +59,20 @@ await probe(async ({ open }) => {
         maxTickGap = Math.max(maxTickGap, now - previous);
         previous = now;
       }, 5);
-      let puts = 0;
-      const put = IDBObjectStore.prototype.put;
-      IDBObjectStore.prototype.put = function (...args) {
-        if (this.name === 'recovery') puts++;
-        return put.apply(this, args);
-      };
       const start = performance.now();
-      await lf.autosave.flush().finally(() => (IDBObjectStore.prototype.put = put));
+      await lf.autosave.flush();
       const elapsed = performance.now() - start;
       await new Promise((r) => setTimeout(r, 100));
       clearInterval(timer);
       observer.disconnect();
-      results.push({ count, seconds: bars * 2, elapsedMs: elapsed, maxTickGapMs: maxTickGap, longTasksMs: longTasks, puts });
+      results.push({ count, seconds: bars * 2, elapsedMs: elapsed, maxTickGapMs: maxTickGap, longTasksMs: longTasks });
     }
     return results;
   });
-  console.log(JSON.stringify(results));
+  console.log(JSON.stringify({ results, saves: saves.at.length }));
   assert.equal(results.length, 2);
+  assert.equal(saves.at.length, 2, 'each flush wrote its jam, once, in the session worker');
   for (const result of results) {
-    assert.ok(result.puts >= 1, 'the flush wrote the jam');
     // The local performance bound, with headroom for scheduling jitter. The old full-size synchronous
     // encoder blocked the dev PC for 257 ms (a planted one, 313 ms); worker runs were below 80 ms.
     if (perf) assert.ok(result.maxTickGapMs < 100, `Recovery blocked controls for ${result.maxTickGapMs} ms`);

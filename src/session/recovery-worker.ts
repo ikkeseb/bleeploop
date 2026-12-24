@@ -1,8 +1,10 @@
-// The session worker: every heavy pure step of a session file (WAV encode and decode, the zip's build and
-// parse, its CRCs) runs here, off the UI thread, for the export, the import and recovery. The client side
-// is `recovery-encode.ts`; the steps themselves stay pure modules the Node guards import.
+// The session worker: every heavy step of a session file runs here, off the UI thread. The pure ones (WAV
+// encode and decode, the zip's build and parse, its CRCs) serve the export, the import and recovery, and stay
+// modules the Node guards import; recovery's saves are also written here (`recovery-store.ts`). The client
+// side is `recovery-encode.ts`.
 import type { TimeSignature } from '../platform';
 import { readSessionArchive } from './archive-read.ts';
+import { saveLatest, type SavePlan } from './recovery-store';
 import { prepareStemArchive, snapshotBars, type StemSnapshot } from './stem-archive';
 import { parseZip } from './unzip.ts';
 import { encodeWav } from './wav.ts';
@@ -15,6 +17,8 @@ export interface RecoveryEncodeRequest {
   /** The saved recovery archive: the answer is `{ holds: true }`, nothing encoded, when it already holds
    * `snapshot` (`latestHolds`). */
   latest?: ArrayBuffer;
+  /** Write the archive as the latest jam and answer `{ saved: true }`: its bytes never leave the worker. */
+  save?: SavePlan;
 }
 
 export type SessionWorkerRequest =
@@ -26,7 +30,10 @@ export type RecoveryEncodeResult =
   | { bytes: Uint8Array<ArrayBuffer> }
   | { holds: true }
   | { read: ReturnType<typeof readSessionArchive> }
-  | { error: string };
+  /** The archive to save is ready, and written once the client answers. */
+  | { packed: true }
+  | { saved: true }
+  | { error: string; name: string };
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
@@ -94,13 +101,22 @@ function run(data: SessionWorkerRequest): { result: RecoveryEncodeResult; transf
 }
 
 const worker = self as unknown as DedicatedWorkerGlobalScope;
-worker.onmessage = ({ data }: MessageEvent<SessionWorkerRequest>) => {
+worker.onmessage = async ({ data }: MessageEvent<SessionWorkerRequest>) => {
   try {
     const { result, transfer } = run(data);
-    worker.postMessage(result, transfer);
+    if (data.job !== 'recovery' || !data.save || !('bytes' in result)) {
+      worker.postMessage(result, transfer);
+      return;
+    }
+    // The client ends a worker that packs for too long. Nothing is written before it has stopped that clock:
+    // a write cut short could land unseen, and the retry would then move the new jam over a kept one.
+    worker.postMessage({ packed: true } satisfies RecoveryEncodeResult);
+    await new Promise((go) => { worker.onmessage = go; });
+    await saveLatest(result.bytes, data.snapshot.sampleRate, data.save);
+    worker.postMessage({ saved: true } satisfies RecoveryEncodeResult);
   } catch (error) {
-    worker.postMessage({
-      error: error instanceof Error ? error.message : String(error),
-    } satisfies RecoveryEncodeResult);
+    // The name too: it tells a full disk from other failures (autosave's `outOfSpace`).
+    const { message, name } = error instanceof Error || error instanceof DOMException ? error : new Error(String(error));
+    worker.postMessage({ error: message, name } satisfies RecoveryEncodeResult);
   }
 };

@@ -29,6 +29,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
+import { watchJamSaves } from '../harness/jam-saves.ts';
 import { probe } from '../harness/probe.ts';
 import { parseZip } from '../../src/session/unzip.ts';
 import { decodeWav } from '../../src/session/wav.ts';
@@ -278,14 +279,8 @@ await probe(async ({ open, browser }) => {
   await emit(page, { events: [laneEvent(0, lane('Playing')), laneEvent(1, lane('Playing')), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }] });
   await waitSaved(page, true);
   // ── A full disk: the newest loop reaches no save, and the clear still leaves the last saved jam ───
-  await page.evaluate(() => {
-    const put = IDBObjectStore.prototype.put;
-    window.__diskWorks = () => void (IDBObjectStore.prototype.put = put);
-    IDBObjectStore.prototype.put = function (...args) {
-      if (this.name !== 'recovery') return put.apply(this, args);
-      throw new DOMException('Injected storage quota failure', 'QuotaExceededError');
-    };
-  });
+  const saves = await watchJamSaves(page);
+  saves.fault = () => 'quota';
   const savedJam = await page.evaluate(() => {
     window.__savedJam = window.__lf.native.snapshotBytes;
     return window.__lf.native.loadedSessions.length;
@@ -320,10 +315,9 @@ await probe(async ({ open, browser }) => {
   }
   await page.waitForTimeout(300);
   assert.equal(await page.evaluate(() => window.__lf.notify.toasts().find((t) => t.message.includes('newest loop')).count), 2, 'nothing was missing in round 3');
-  await page.evaluate(() => {
-    window.__diskWorks();
-    window.__lf.native.snapshotBytes = window.__savedJam;
-  });
+  assert.ok(saves.at.length >= 3, `each round's save was refused (${saves.at.length})`);
+  saves.fault = () => '';
+  await page.evaluate(() => void (window.__lf.native.snapshotBytes = window.__savedJam));
   await emit(page, { events: [...[0, 1].map((i) => laneEvent(i, lane('Playing'))), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }] });
   await waitSaved(page, true);
   importer.consumeConsoleErrors('[autosave] Jam autosave failed');

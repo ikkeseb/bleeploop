@@ -12,11 +12,12 @@
  * - the layer's commit is the next save, with the layer in it, as soon;
  * - a fader move alone waits the quiet window (2 s) before its save.
  *
- * Counts every write to the recovery's `latest` slot (`src/session/autosave.ts`). Cannot see the native
- * engine or the save's cost on the rig.
+ * Counts every save of the jam as the session worker writes it (`verify/harness/jam-saves.ts`). Cannot see
+ * the native engine or the save's cost on the rig.
  * Run: pnpm probe engine-dub-save
  */
 import assert from 'node:assert/strict';
+import { watchJamSaves } from '../harness/jam-saves.ts';
 import { probe } from '../harness/probe.ts';
 
 const RATE = 48000;
@@ -49,24 +50,14 @@ await probe(async ({ browser, open }) => {
   const context = await browser.newContext({ viewport: { width: 1600, height: 900 } });
   const { page } = await open({
     context,
-    init: (p) =>
-      p.addInitScript(() => {
-        window.__lfEngineFake = true;
-        // Every write to the recovery's latest slot, and when.
-        window.__latestPuts = [];
-        const put = IDBObjectStore.prototype.put;
-        IDBObjectStore.prototype.put = function (value, key) {
-          if (this.name === 'recovery' && value?.key === 'latest') window.__latestPuts.push(performance.now());
-          return put.call(this, value, key);
-        };
-      }),
+    init: (p) => p.addInitScript(() => void (window.__lfEngineFake = true)),
   });
+  const saves = await watchJamSaves(page);
   await page.waitForFunction(() => window.__lf.native.opened.length === 1, undefined, { timeout: 10000 });
   await page.evaluate(() => window.__lf.autosave.ready());
   let seq = 0;
   const emit = (frame) => page.evaluate((f) => window.__lf.native.emit(f), { seq: ++seq, reset: false, events: [], ...frame });
-  const now = () => page.evaluate(() => performance.now());
-  const puts = () => page.evaluate(() => window.__latestPuts.slice());
+  const savesSince = (t) => saves.at.filter((at) => at > t);
   /** The snapshot the engine answers: lane 0 holding `seed`'s loop in `state`; its signature. */
   const snapshot = (seed, state) =>
     page.evaluate(
@@ -119,7 +110,7 @@ await probe(async ({ browser, open }) => {
   }
   const take = await snapshot(0, 'Playing');
   await emit({ events: [{ Transport: { frame: 0, master: MASTER, bpm: 120, locked: true } }, laneEvent(0, lane('Playing'))], peaks: [peaks(0, 94, 0)] });
-  const committedAt = await now();
+  const committedAt = Date.now();
   await page.waitForTimeout(300);
   await snapshot(0, 'Overdubbing'); // the engine hands the loop before the layer while it sums
   await emit({ events: [laneEvent(0, lane('Overdubbing', { canUndo: true }))] });
@@ -132,7 +123,7 @@ await probe(async ({ browser, open }) => {
     await emit(frame);
     await page.waitForTimeout(100);
   }
-  const duringDub = (await puts()).filter((at) => at > committedAt);
+  const duringDub = savesSince(committedAt);
   console.log(`saves during the dub: ${duringDub.map((at) => `+${Math.round(at - committedAt)} ms`).join(', ') || 'none'}`);
   assert.equal(duringDub.length, 1, 'one save while the dub runs, not none and not one per waveform update');
   assert.ok(duringDub[0] - committedAt < 1500, 'within one poll of the take committing, no quiet window');
@@ -144,26 +135,26 @@ await probe(async ({ browser, open }) => {
   // The layer commits: the next save holds it.
   const layered = await snapshot(1, 'Playing');
   await emit({ events: [laneEvent(0, lane('Playing', { canUndo: true }))], peaks: [peaks(0, 94, 999)] });
-  const layerAt = await now();
-  for (let t0 = Date.now(); (await puts()).filter((at) => at > layerAt).length === 0; await page.waitForTimeout(100)) {
+  const layerAt = Date.now();
+  for (let t0 = Date.now(); savesSince(layerAt).length === 0; await page.waitForTimeout(100)) {
     assert.ok(Date.now() - t0 < 8000, 'the layer is saved within 8 s of its commit');
   }
-  const layerSaved = (await puts()).filter((at) => at > layerAt)[0] - layerAt;
+  const layerSaved = savesSince(layerAt)[0] - layerAt;
   console.log(`layer saved +${Math.round(layerSaved)} ms after its commit`);
   assert.ok(layerSaved < 1500, 'the layer is saved within one poll of its commit');
   await page.waitForTimeout(500);
   assert.deepEqual((await latestStems())[0].head, layered.map((x) => Math.fround(x)), 'the committed layer is in the save');
-  assert.equal((await puts()).filter((at) => at > committedAt).length, 2, 'two commits, two saves');
+  assert.equal(savesSince(committedAt).length, 2, 'two commits, two saves');
 
   // A fader move alone (the fake applies the command and reports the mix): no save inside the quiet
   // window, then one.
   await page.evaluate(() => window.__lf.looper.setVolume(0, 0.5));
-  const faderAt = await now();
+  const faderAt = Date.now();
   await page.waitForTimeout(1500);
-  assert.equal((await puts()).filter((at) => at > faderAt).length, 0, 'a fader move alone waits the quiet window');
-  for (let t0 = Date.now(); (await puts()).filter((at) => at > faderAt).length === 0; await page.waitForTimeout(100)) {
+  assert.equal(savesSince(faderAt).length, 0, 'a fader move alone waits the quiet window');
+  for (let t0 = Date.now(); savesSince(faderAt).length === 0; await page.waitForTimeout(100)) {
     assert.ok(Date.now() - t0 < 5000, 'the fader move is saved after the quiet window');
   }
-  console.log(`fader move saved +${Math.round((await puts()).filter((at) => at > faderAt)[0] - faderAt)} ms after it`);
+  console.log(`fader move saved +${Math.round(savesSince(faderAt)[0] - faderAt)} ms after it`);
   await context.close();
 });
