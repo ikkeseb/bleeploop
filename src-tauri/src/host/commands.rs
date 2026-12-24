@@ -490,8 +490,7 @@ pub async fn plugin_open_editor(slot: u8, frontend_epoch: u32, app: tauri::AppHa
     }
     #[cfg(target_os = "linux")]
     {
-        // The editor window opens centred on the BleepLoop window's monitor (`editor_window_linux.rs`).
-        super::editor_window::set_placement(main_window_monitor(&app));
+        place_editor_windows(&app);
         linux_blocking(app, "plugin_open_editor", move |slots, state| slots.open_editor(state, frontend_epoch, slot)).await
     }
     #[cfg(not(any(windows, target_os = "linux")))]
@@ -499,6 +498,12 @@ pub async fn plugin_open_editor(slot: u8, frontend_epoch: u32, app: tauri::AppHa
         let _ = (frontend_epoch, app);
         Err(format!("plugin_open_editor is Windows-only (slot={slot})"))
     }
+}
+/// The next editor window opens centred on the BleepLoop window's monitor (`editor_window_linux.rs`): asked
+/// before every open, a slot's and a chain unit's (`chain_open_editor`) alike.
+#[cfg(target_os = "linux")]
+pub(crate) fn place_editor_windows(app: &tauri::AppHandle) {
+    super::editor_window::set_placement(main_window_monitor(app));
 }
 /// The monitor the main window is on, as the toolkit reports it; `None` when it cannot be read.
 #[cfg(target_os = "linux")]
