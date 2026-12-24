@@ -28,7 +28,7 @@
 //!
 //! Ported from Chromium (Blink), Copyright The Chromium Authors, BSD-3-Clause.
 
-use super::param::{time_to_sample_frame, AudioParam, Rate, Rounding, ToneParam, Units, QUANTUM};
+use super::param::{time_to_sample_frame, AudioParam, Rounding, ToneParam, Units, QUANTUM};
 
 const Q: usize = QUANTUM;
 
@@ -176,7 +176,7 @@ impl DelayNode {
     /// Tone's `new Delay({ delayTime, maxDelay })`.
     pub fn new(sample_rate: f32, delay_time: f64, max_delay: f64, frame: u64) -> Self {
         // Tone's range check takes the larger of the two; the native node is built with maxDelay.
-        let native = AudioParam::new(sample_rate as f64, 0.0, 0.0, max_delay as f32, Rate::A);
+        let native = AudioParam::new(sample_rate as f64, 0.0, 0.0, max_delay as f32);
         let param = ToneParam::new(native, Units::Time, Some(delay_time), frame).with_range(Some(0.0), Some(max_delay.max(delay_time)));
         DelayNode { delay: Delay::new(max_delay, sample_rate), delay_time: param, times: [0.0; Q], out: [0.0; Q] }
     }

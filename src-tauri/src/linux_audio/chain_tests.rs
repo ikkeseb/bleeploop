@@ -2467,7 +2467,7 @@ fn instrument_plugin_the_scan_tags_an_instrument_seats_at_the_head_and_hears_the
     assert!(quiet < 1e-6, "no note, no sound: {quiet}");
     // Slot gain and master volume are unity; the master limiter (Blink's compressor, threshold -1 dB,
     // ratio 20, hard knee) passes a level this far under its threshold unreduced but always applies
-    // Blink's makeup gain, (1 / curve(1))^0.6 (`dsp/compressor.rs` `latch`): curve(1) is -1 + 1/20 dB.
+    // Blink's makeup gain, (1 / curve(1))^0.6 (`dsp/compressor.rs`): curve(1) is -1 + 1/20 dB.
     let makeup = 10f32.powf((1.0 - 1.0 / 20.0) / 20.0 * 0.6);
     let expected = TONE * makeup;
     assert!((heard - expected).abs() < 0.01 * expected, "the held key plays its level through the master: {heard}, expected {expected}");

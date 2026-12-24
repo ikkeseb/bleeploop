@@ -23,7 +23,7 @@
 use super::{clamp_index, division_beats, Ctl, FxParam, FxState, FxTiming, DIVISIONS, MAX_FEEDBACK, RAMP};
 use crate::dsp::crossfade::CrossFade;
 use crate::dsp::delay::DelayNode;
-use crate::dsp::param::{AudioParam, Rate, ToneParam, Units, QUANTUM};
+use crate::dsp::param::{AudioParam, ToneParam, Units, QUANTUM};
 
 pub struct DelayFx {
     bypassed: bool,
@@ -51,7 +51,7 @@ impl DelayFx {
         let mut dry_wet = CrossFade::new(sample_rate, 0.5, frame);
         dry_wet.fade.set_value_at_time(0.0, 0.0, frame);
         // FeedbackEffect: the feedback Gain (normalRange).
-        let gain = AudioParam::new(rate, 1.0, f32::MIN, f32::MAX, Rate::A);
+        let gain = AudioParam::new(rate, 1.0, f32::MIN, f32::MAX);
         let feedback_gain = ToneParam::new(gain, Units::NormalRange, Some(feedback), frame);
         // FeedbackDelay: `new Delay({ delayTime, maxDelay })`.
         let delay = DelayNode::new(sample_rate, delay_seconds, max_delay, frame);
@@ -70,21 +70,9 @@ impl DelayFx {
         }
     }
 
-    pub fn is_bypassed(&self) -> bool {
-        self.bypassed
-    }
-
     pub fn set_bypass(&mut self, bypassed: bool, ctl: Ctl) {
         self.bypassed = bypassed;
         self.dry_wet.fade.ramp_to(if bypassed { 0.0 } else { self.mix }, RAMP, ctl.now, ctl.frame);
-    }
-
-    pub fn get_param(&self, param: FxParam) -> f64 {
-        match param {
-            FxParam::Time => self.time as f64,
-            FxParam::Feedback => self.feedback,
-            _ => self.mix,
-        }
     }
 
     pub fn set_param(&mut self, param: FxParam, value: f64, ctl: Ctl) {
@@ -132,12 +120,7 @@ impl DelayFx {
         self.dry_wet.begin_quantum(quantum_start);
         self.delay.begin_quantum(quantum_start, None);
         // The feedback GainNode: a-rate values while automated, else its one value.
-        let gain = &mut self.feedback_gain.native;
-        if gain.has_sample_accurate_values(quantum_start) {
-            gain.calculate_sample_accurate_values(quantum_start, &mut self.feedback_values, None);
-        } else {
-            self.feedback_values.fill(gain.value(quantum_start));
-        }
+        self.feedback_gain.native.fill(quantum_start, &mut self.feedback_values, None);
     }
 
     /// `fade`: a fading lane's gain on these frames, which the feedback takes as well.

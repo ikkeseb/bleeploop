@@ -5,31 +5,27 @@
 //! `platform/audio/audio_utilities.cc` and `third_party/fdlibm/ieee754.cc`, at Chromium 153.0.8010.12.
 //! Ported from Chromium (Blink), Copyright The Chromium Authors, BSD-3-Clause.
 //!
-//! The kernel, as Blink runs it: a stereo-linked peak detector on the undelayed input, a static curve
-//! (linear to the threshold, a knee, then the ratio), an envelope that attacks at a rate set by the
+//! The kernel, as Blink runs it at those params, which never change: a stereo-linked peak detector on the
+//! undelayed input, a static curve (linear to the threshold, then the ratio), an envelope that attacks at a rate set by the
 //! largest compression step seen so far and releases along an adaptive polynomial, a sine warp on the
 //! gain, the "makeup" post-gain Blink always applies, and a fixed 6 ms pre-delay on the audio path
 //! (the lookahead). It is also Blink's start-up transient: the detector starts at 0 and the gain at 1,
 //! so the first milliseconds dip before the detector settles; the reference renders have it.
 //!
-//! Control rates, anchored to the absolute frame so any block size renders the same bits: parameters
-//! change only at a render-quantum boundary (a multiple of [`QUANTUM`], where Blink's handler reads its
-//! k-rate params), and the envelope's target and rate are recomputed at every multiple of [`DIVISION`]
-//! (Blink's 32-frame divisions, which start at each quantum's start).
+//! Anchored to the absolute frame so any block size renders the same bits: the envelope's target and rate
+//! are recomputed at every multiple of [`DIVISION`] (Blink's 32-frame divisions, which start at each
+//! render quantum's start).
 //!
-//! Dropped: the reduction meter (nothing reads it) and the mono-input upmix (the engine's master is
-//! stereo). Not reproduced: Blink's audio thread runs with the CPU's flush-to-zero on, so every denormal
+//! Dropped: the reduction meter (nothing reads it), the mono-input upmix (the engine's master is
+//! stereo), other params and with them Blink's soft knee. Not reproduced: Blink's audio thread runs with the CPU's flush-to-zero on, so every denormal
 //! intermediate flushes; here only the state is flushed at each division's end (Blink's fallback
 //! `FlushDenormalFloatToZero`). The gain and detector live far above the denormal range in practice.
 
 // Blink's release-polynomial literals stay digit for digit as it writes them.
 #![allow(clippy::excessive_precision)]
 
-use super::param;
 use crate::grid::Frame;
 
-/// Frames per Web Audio render quantum ([`param::QUANTUM`]): where parameter changes land.
-pub const QUANTUM: Frame = param::QUANTUM as Frame;
 /// Frames per envelope division (`kNumberOfDivisionFrames`).
 pub const DIVISION: Frame = 32;
 
@@ -38,7 +34,6 @@ const MASK: usize = MAX_PRE_DELAY - 1;
 /// The lookahead Blink sets on every quantum (`kPreDelay`, seconds).
 const PRE_DELAY: f32 = 0.006;
 const SAT_RELEASE_TIME: f32 = 0.0025;
-const UNINITIALIZED: f32 = -1.0;
 const PI_OVER_TWO: f32 = std::f32::consts::FRAC_PI_2;
 
 // The adaptive release polynomial's coefficients, evaluated in f32 in Blink's order.
@@ -62,20 +57,11 @@ const E_BASE: f32 = -0.042_416_883_008_123_074 * RELEASE_ZONE1 + 0.111_569_382_7
     - 0.097_646_763_252_658_72 * RELEASE_ZONE3
     + 0.028_494_263_462_021_576 * RELEASE_ZONE4;
 
-/// The node's AudioParams, as the f32 values Blink reads (dB, dB, ratio, seconds, seconds).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Params {
-    pub threshold: f32,
-    pub knee: f32,
-    pub ratio: f32,
-    pub attack: f32,
-    pub release: f32,
-}
-
-impl Params {
-    /// `makeMasterLimiter`: a hard-knee −1 dB limiter.
-    pub const MASTER_LIMITER: Params = Params { threshold: -1.0, knee: 0.0, ratio: 20.0, attack: 0.003, release: 0.05 };
-}
+/// `makeMasterLimiter`'s params, as the f32 values Blink reads: dB, ratio, seconds, seconds (the knee is 0).
+pub const THRESHOLD_DB: f32 = -1.0;
+const RATIO: f32 = 20.0;
+const ATTACK: f32 = 0.003;
+const RELEASE: f32 = 0.05;
 
 fn db_to_linear(db: f32) -> f32 {
     10f32.powf(0.05 * db)
@@ -106,106 +92,12 @@ fn fdlibm_powf(x: f32, y: f32) -> f32 {
     (x as f64).powf(y as f64) as f32
 }
 
-/// The static curve (`UpdateStaticCurveParameters` and the functions it caches for).
-struct Curve {
-    ratio: f32,
-    slope: f32,
-    linear_threshold: f32,
-    db_threshold: f32,
-    db_knee: f32,
-    knee_threshold: f32,
-    db_knee_threshold: f32,
-    db_yknee_threshold: f32,
-    k: f32,
-}
-
-impl Curve {
-    fn new() -> Self {
-        let u = UNINITIALIZED;
-        Curve {
-            ratio: u,
-            slope: u,
-            linear_threshold: u,
-            db_threshold: u,
-            db_knee: u,
-            knee_threshold: u,
-            db_knee_threshold: u,
-            db_yknee_threshold: u,
-            k: u,
-        }
-    }
-
-    fn knee_curve(&self, x: f32, k: f32) -> f32 {
-        if x < self.linear_threshold {
-            return x;
-        }
-        self.linear_threshold + (1.0 - ((-k * (x - self.linear_threshold)) as f64).exp() as f32) / k
-    }
-
-    fn saturate(&self, x: f32, k: f32) -> f32 {
-        if x < self.knee_threshold {
-            return self.knee_curve(x, k);
-        }
-        let db_x = linear_to_db(x);
-        let db_y = self.db_yknee_threshold + self.slope * (db_x - self.db_knee_threshold);
-        db_to_linear(db_y)
-    }
-
-    /// The knee's k whose dB slope at the knee's end is `desired_slope`: 15 bisection steps on a
-    /// geometric mean, as Blink does it.
-    fn k_at_slope(&self, desired_slope: f32) -> f32 {
-        let db_x = self.db_threshold + self.db_knee;
-        let x = db_to_linear(db_x);
-        // `SlopeAt` is 1 below the threshold (Blink's `x < threshold`, so a NaN `x` takes the other branch).
-        let linear = x < self.linear_threshold;
-        let (mut x2, mut db_x2) = (1.0f32, 0.0f32);
-        if !linear {
-            x2 = (x as f64 * 1.001) as f32;
-            db_x2 = linear_to_db(x2);
-        }
-        let (mut min_k, mut max_k, mut k) = (0.1f32, 10000.0f32, 5.0f32);
-        let mut slope = 1.0f32;
-        for _ in 0..15 {
-            if !linear {
-                let db_y = linear_to_db(self.knee_curve(x, k));
-                let db_y2 = linear_to_db(self.knee_curve(x2, k));
-                slope = (db_y2 - db_y) / (db_x2 - db_x);
-            }
-            if slope < desired_slope {
-                max_k = k;
-            } else {
-                min_k = k;
-            }
-            k = (min_k * max_k).sqrt();
-        }
-        k
-    }
-
-    fn update(&mut self, db_threshold: f32, db_knee: f32, ratio: f32) -> f32 {
-        if db_threshold != self.db_threshold || db_knee != self.db_knee || ratio != self.ratio {
-            self.db_threshold = db_threshold;
-            self.linear_threshold = db_to_linear(db_threshold);
-            self.db_knee = db_knee;
-            self.ratio = ratio;
-            self.slope = 1.0 / ratio;
-            let k = self.k_at_slope(1.0 / ratio);
-            self.db_knee_threshold = db_threshold + db_knee;
-            self.knee_threshold = db_to_linear(self.db_knee_threshold);
-            self.db_yknee_threshold = linear_to_db(self.knee_curve(self.knee_threshold, k));
-            self.k = k;
-        }
-        self.k
-    }
-}
-
-/// A stereo-linked DynamicsCompressorNode. All memory is allocated in [`Compressor::new`].
+/// The stereo-linked DynamicsCompressorNode at the master limiter's params. All memory is allocated in
+/// [`Compressor::master_limiter`].
 pub struct Compressor {
-    sample_rate: f32,
-    params: Params,
-    pending: Option<Params>,
-    curve: Curve,
-    // Per quantum: derived from the params.
-    k: f32,
+    /// The threshold as a level, and that level read back in dB.
+    linear_threshold: f32,
+    db_y_threshold: f32,
     linear_post_gain: f32,
     attack_frames: f32,
     sat_release_frames: f32,
@@ -224,21 +116,19 @@ pub struct Compressor {
 }
 
 impl Compressor {
-    /// A compressor in Blink's reset state with `params` in force. The first frame it renders should be
-    /// a quantum boundary, as a Web Audio node's is.
-    pub fn new(sample_rate: f32, params: Params) -> Self {
+    /// The master limiter at `sample_rate`, in Blink's reset state.
+    pub fn master_limiter(sample_rate: f32) -> Self {
         // SetPreDelayTime: the float product, truncated.
         let pre_delay_frames = ((PRE_DELAY * sample_rate) as u32).min(MAX_PRE_DELAY as u32 - 1) as usize;
+        let linear_threshold = db_to_linear(THRESHOLD_DB);
+        let release_frames = sample_rate * RELEASE;
         let mut c = Compressor {
-            sample_rate,
-            params,
-            pending: None,
-            curve: Curve::new(),
-            k: 0.0,
+            linear_threshold,
+            db_y_threshold: linear_to_db(linear_threshold),
             linear_post_gain: 0.0,
-            attack_frames: 0.0,
-            sat_release_frames: 0.0,
-            release: [0.0; 5],
+            attack_frames: ATTACK * sample_rate,
+            sat_release_frames: SAT_RELEASE_TIME * sample_rate,
+            release: [A_BASE, B_BASE, C_BASE, D_BASE, E_BASE].map(|base| release_frames * base),
             scaled_desired_gain: 0.0,
             envelope_rate: 0.0,
             detector_average: 0.0,
@@ -249,25 +139,12 @@ impl Compressor {
             read: 0,
             write: pre_delay_frames,
         };
-        c.latch(params);
+        // Makeup gain with Blink's "empirical/perceptual tuning".
+        c.linear_post_gain = fdlibm_powf(1.0 / c.saturate(1.0), 0.6);
         // A render that starts off a division boundary still has an envelope to follow. Recomputing it
         // at the next boundary from the same state gives the same values.
         c.start_division();
         c
-    }
-
-    /// The master limiter at `sample_rate`.
-    pub fn master_limiter(sample_rate: f32) -> Self {
-        Compressor::new(sample_rate, Params::MASTER_LIMITER)
-    }
-
-    /// New params take effect at the next quantum boundary, as a k-rate AudioParam change does.
-    pub fn set_params(&mut self, params: Params) {
-        self.pending = Some(params);
-    }
-
-    pub fn params(&self) -> Params {
-        self.params
     }
 
     /// The pre-delay: the output is the input this many frames late (`LatencyTime` in frames).
@@ -281,30 +158,18 @@ impl Compressor {
         for (i, (l, r)) in left.iter_mut().zip(right.iter_mut()).enumerate() {
             let f = frame + i as Frame;
             if f.rem_euclid(DIVISION) == 0 {
-                if f.rem_euclid(QUANTUM) == 0 {
-                    if let Some(p) = self.pending.take() {
-                        self.latch(p);
-                    }
-                }
                 self.start_division();
             }
             (*l, *r) = self.tick(*l, *r);
         }
     }
 
-    /// The per-quantum work in `DynamicsCompressor::Process` before its division loop. Every value is a
-    /// function of the params alone, so it runs only when they change.
-    fn latch(&mut self, p: Params) {
-        self.params = p;
-        let sample_rate = self.sample_rate;
-        let k = self.curve.update(p.threshold, p.knee, p.ratio);
-        self.k = k;
-        // Makeup gain with Blink's "empirical/perceptual tuning".
-        self.linear_post_gain = fdlibm_powf(1.0 / self.curve.saturate(1.0, k), 0.6);
-        self.attack_frames = p.attack.max(0.001) * sample_rate;
-        let release_frames = sample_rate * p.release;
-        self.sat_release_frames = SAT_RELEASE_TIME * sample_rate;
-        self.release = [A_BASE, B_BASE, C_BASE, D_BASE, E_BASE].map(|base| release_frames * base);
+    /// The static curve (`Saturate` with no knee): linear to the threshold, then the ratio, in dB.
+    fn saturate(&self, x: f32) -> f32 {
+        if x < self.linear_threshold {
+            return x;
+        }
+        db_to_linear(self.db_y_threshold + 1.0 / RATIO * (linear_to_db(x) - THRESHOLD_DB))
     }
 
     /// The envelope's target and slew rate for the next division, from the detector as it stands.
@@ -354,7 +219,6 @@ impl Compressor {
 
     /// One frame of the division loop.
     fn tick(&mut self, left: f32, right: f32) -> (f32, f32) {
-        let k = self.k;
         let (w, rd) = (self.write, self.read);
         self.pre_delay[0][w] = left;
         self.pre_delay[1][w] = right;
@@ -367,7 +231,7 @@ impl Compressor {
             }
         }
 
-        let shaped_input = self.curve.saturate(abs_input, k);
+        let shaped_input = self.saturate(abs_input);
         let attenuation = if abs_input <= 0.0001 { 1.0 } else { shaped_input / abs_input };
         let db_attenuation = (-linear_to_db(attenuation)).max(2.0);
         let db_per_frame = db_attenuation / self.sat_release_frames;

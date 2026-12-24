@@ -4,8 +4,8 @@
 //! What Tone builds: `fade` → GainToAudio (a WaveShaperNode with a 1024-point curve of `|x|·2 − 1`)
 //! → a StereoPannerNode's `pan`; the panner pans a constant 1 (Tone's looped 128-frame buffer of ones,
 //! channelCount 1) and a ChannelSplitter sends its left gain into `a`'s GainNode gain and its right
-//! gain into `b`'s. Both gains are Tone Gains built at 0, so each reads 0 plus the panner's output. The
-//! shaper is a [`WaveShaper`]; this module ports the mono branch of
+//! gain into `b`'s. Both gains are Tone Gains built at 0, so each is the panner's output, as the
+//! pan is the shaper's. The shaper is a [`WaveShaper`]; this module ports the mono branch of
 //! `StereoPanner::PanWithSampleAccurateValues` from `platform/audio/stereo_panner.cc` (`pan_gains`)
 //! and the GainNodes' sample-accurate product from `gain_handler.cc`, at Chromium 153.0.8010.12.
 //!
@@ -21,8 +21,8 @@
 //! Ported from Chromium (Blink), Copyright The Chromium Authors, BSD-3-Clause.
 
 use super::fdlibm;
-use super::param::{AudioParam, Rate, ToneParam, Units, QUANTUM};
-use super::signal::{connect_signal, Signal, WaveShaper};
+use super::param::{Units, QUANTUM};
+use super::signal::{Signal, WaveShaper};
 
 /// The StereoPanner's gains for one pan value: a constant 1 panned equal-power, left and right.
 pub(crate) fn pan_gains(pan: f32) -> (f32, f32) {
@@ -35,13 +35,6 @@ pub(crate) fn pan_gains(pan: f32) -> (f32, f32) {
 pub struct CrossFade {
     pub fade: Signal,
     gain_to_audio: WaveShaper,
-    pan: AudioParam,
-    a: ToneParam,
-    b: ToneParam,
-    shaped: [f32; QUANTUM],
-    pan_values: [f32; QUANTUM],
-    left: [f32; QUANTUM],
-    right: [f32; QUANTUM],
     gain_a: [f32; QUANTUM],
     gain_b: [f32; QUANTUM],
 }
@@ -49,29 +42,9 @@ pub struct CrossFade {
 impl CrossFade {
     /// `new CrossFade({ fade })`, built while `frame` renders.
     pub fn new(sample_rate: f32, fade: f64, frame: u64) -> Self {
-        let rate = sample_rate as f64;
-        let gain = |frame| {
-            let native = AudioParam::new(rate, 1.0, f32::MIN, f32::MAX, Rate::A);
-            let mut p = ToneParam::new(native, Units::Gain, Some(0.0), frame);
-            // The splitter connects with Tone's plain `connect`: the Gain's schedule stays.
-            p.native.set_connected(true);
-            p
-        };
-        let a = gain(frame);
-        let b = gain(frame);
-        let fade = Signal::new(sample_rate, Units::NormalRange, fade, frame);
-        let mut pan = AudioParam::new(rate, 0.0, -1.0, 1.0, Rate::A);
-        connect_signal(&mut pan, frame);
         CrossFade {
-            fade,
+            fade: Signal::new(sample_rate, Units::NormalRange, fade, frame),
             gain_to_audio: WaveShaper::gain_to_audio(),
-            pan,
-            a,
-            b,
-            shaped: [0.0; QUANTUM],
-            pan_values: [0.0; QUANTUM],
-            left: [0.0; QUANTUM],
-            right: [0.0; QUANTUM],
             gain_a: [0.0; QUANTUM],
             gain_b: [0.0; QUANTUM],
         }
@@ -88,22 +61,22 @@ impl CrossFade {
         let fade = self.fade.process(quantum_start, fade_input);
         if fade.iter().all(|&v| v == fade[0]) {
             // A fade holding still (every quantum but a ramp's) shapes and pans one value.
-            self.shaped.fill(self.gain_to_audio.shape(fade[0]));
+            let (a, b) = pan_gains(self.gain_to_audio.shape(fade[0]));
+            self.gain_a.fill(a);
+            self.gain_b.fill(b);
         } else {
-            self.gain_to_audio.process(fade, &mut self.shaped);
-        }
-        self.pan.calculate_sample_accurate_values(quantum_start, &mut self.pan_values, Some(&self.shaped));
-        if self.pan_values.iter().all(|&v| v == self.pan_values[0]) {
-            let (l, r) = pan_gains(self.pan_values[0]);
-            self.left.fill(l);
-            self.right.fill(r);
-        } else {
-            for ((l, r), &p) in self.left.iter_mut().zip(self.right.iter_mut()).zip(&self.pan_values) {
-                (*l, *r) = pan_gains(p);
+            // The curve is flat around fade 0: a slow fade there pans one value for whole quanta.
+            let mut pan = self.gain_to_audio.shape(fade[0]);
+            let mut gains = pan_gains(pan);
+            for ((a, b), &fade) in self.gain_a.iter_mut().zip(self.gain_b.iter_mut()).zip(fade) {
+                let next = self.gain_to_audio.shape(fade);
+                if next != pan {
+                    pan = next;
+                    gains = pan_gains(pan);
+                }
+                (*a, *b) = gains;
             }
         }
-        self.a.native.calculate_sample_accurate_values(quantum_start, &mut self.gain_a, Some(&self.left));
-        self.b.native.calculate_sample_accurate_values(quantum_start, &mut self.gain_b, Some(&self.right));
     }
 
     /// Mix frames `at..at + out.len()` of the current quantum: `a·gain_a + b·gain_b`. A missing input

@@ -1,5 +1,5 @@
 //! ADSR envelopes: Tone.js 15.1.22's `component/envelope/Envelope.js` ([`Envelope`]),
-//! `AmplitudeEnvelope.js` ([`AmplitudeEnvelope`]) and `FrequencyEnvelope.js` ([`FrequencyEnvelope`]).
+//! `AmplitudeEnvelope.js` ([`Envelope::apply`]) and `FrequencyEnvelope.js` ([`FrequencyEnvelope`]).
 //!
 //! An envelope is a Tone Signal (a constant source) whose offset Tone schedules: the attack from the
 //! envelope's current value (a partial attack takes the time left at the full attack's rate), up to
@@ -11,19 +11,19 @@
 //! frequency envelope maps it through a `Pow` (a WaveShaper of `|x|^exponent`, 8192 points) and a
 //! `Scale` from `baseFrequency` to `baseFrequency * 2^octaves`.
 //! Deliberately not ported: array curves and the named shapes built from them (cosine, bounce,
-//! ripple, sine, step); no production synth sets one. Tone's `asArray` (an offline render) neither.
+//! ripple, sine, step), and a linear decay or release; no production synth sets one. Tone's `asArray` (an offline render) neither.
 //!
 //! Scheduling and rendering never allocate. Every call takes the frame being rendered, for Blink's
 //! context time (`dsp::param`).
 
 use super::fdlibm;
-use super::gain::ParamGain;
+use super::gain::modulate;
 use super::param::{Units, QUANTUM};
 use super::signal::{Scale, Signal, WaveShaper};
 
 const Q: usize = QUANTUM;
 
-/// An envelope segment's shape.
+/// The attack's shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Curve {
     Linear,
@@ -38,14 +38,12 @@ pub struct Adsr {
     pub sustain: f64,
     pub release: f64,
     pub attack_curve: Curve,
-    pub decay_curve: Curve,
-    pub release_curve: Curve,
 }
 
 impl Adsr {
     /// Tone's Envelope defaults: linear attack, exponential decay and release.
     pub const fn new(attack: f64, decay: f64, sustain: f64, release: f64) -> Self {
-        Adsr { attack, decay, sustain, release, attack_curve: Curve::Linear, decay_curve: Curve::Exponential, release_curve: Curve::Exponential }
+        Adsr { attack, decay, sustain, release, attack_curve: Curve::Linear }
     }
 }
 
@@ -94,11 +92,7 @@ impl Envelope {
         if decay != 0.0 && sustain < 1.0 {
             let decay_value = velocity * sustain;
             let decay_start = time + attack;
-            if self.adsr.decay_curve == Curve::Linear {
-                sig.linear_ramp_to_value_at_time(decay_value, decay + decay_start, frame);
-            } else {
-                sig.exponential_approach_value_at_time(decay_value, decay_start, decay, frame);
-            }
+            sig.exponential_approach_value_at_time(decay_value, decay_start, decay, frame);
         }
     }
 
@@ -110,8 +104,6 @@ impl Envelope {
             let sig = &mut self.signal.param;
             if release < self.sample_time {
                 sig.set_value_at_time(0.0, time, frame);
-            } else if self.adsr.release_curve == Curve::Linear {
-                sig.linear_ramp_to(0.0, release, time, frame);
             } else {
                 sig.target_ramp_to(0.0, release, time, frame);
             }
@@ -127,35 +119,11 @@ impl Envelope {
     pub fn process(&mut self, q: u64) -> &[f32; Q] {
         self.signal.process(q, None)
     }
-}
 
-/// Tone's `AmplitudeEnvelope`: the envelope drives a gain (0 plus the envelope).
-pub struct AmplitudeEnvelope {
-    pub envelope: Envelope,
-    gain: ParamGain,
-}
-
-impl AmplitudeEnvelope {
-    pub fn new(adsr: Adsr, sample_rate: f32, frame: u64) -> Self {
-        AmplitudeEnvelope { envelope: Envelope::new(adsr, sample_rate, frame), gain: ParamGain::new(sample_rate, 0.0, true, frame) }
-    }
-
-    pub fn reset(&mut self, frame: u64) {
-        self.envelope.reset(frame);
-        self.gain.reset(0.0, true, frame);
-    }
-
-    /// Render the quantum at `q`: `input` (`None` when silent) times the envelope. The envelope runs
-    /// every quantum.
-    pub fn process(&mut self, q: u64, input: Option<&[f32; Q]>, out: &mut [f32; Q]) -> bool {
-        let env = self.envelope.process(q);
-        self.gain.process(q, input, Some(env), out)
-    }
-
-    /// [`AmplitudeEnvelope::process`] on several channels.
-    pub fn process_channels(&mut self, q: u64, input: Option<&[[f32; Q]]>, out: &mut [[f32; Q]]) -> bool {
-        let env = self.envelope.process(q);
-        self.gain.process_channels(q, input, Some(env), out)
+    /// Tone's `AmplitudeEnvelope`: render the quantum at `q` of `input` (`None` when silent) times the
+    /// envelope, one slot per channel. The envelope runs every quantum.
+    pub fn apply(&mut self, q: u64, input: Option<&[[f32; Q]]>, out: &mut [[f32; Q]]) -> bool {
+        modulate(input, Some(self.process(q)), out)
     }
 }
 
