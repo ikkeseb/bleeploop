@@ -140,7 +140,31 @@ await probe(async ({ open }) => {
     }
     await saved.click();
     await closed();
+    const undo = page.locator('.toast').getByRole('button', { name: 'UNDO', exact: true });
     if (chain) {
+      const plays = (kinds) => page.waitForFunction((want) => {
+        const now = window.__lf.native.chain.chains()[0].units;
+        return now.map((u) => u.kind).join() === want && now.every((u) => u.state === 'seated');
+      }, kinds);
+      // The unsaved REVERB is one UNDO away, and a second saved sound clicked by mistake does not push it out.
+      await undo.click();
+      await plays('reverb');
+      await show();
+      await saved.click();
+      await closed();
+      await plays('synth,echo,plugin');
+      await show();
+      await saved.click();
+      await closed();
+      await show();
+      await library.getByRole('button', { name: /UNDO.*REVERB/ }).click();
+      await closed();
+      await plays('reverb');
+      await show();
+      assert.equal(await library.getByRole('button', { name: /UNDO/ }).count(), 0, 'nothing unsaved was replaced by the UNDO');
+      await saved.click();
+      await closed();
+      await plays('synth,echo,plugin');
       const restored = await units();
       console.log('Restored chain:', restored);
       assert.deepEqual(restored, [['synth', 1, false], ['echo', null, true], ['plugin', null, false]]);
@@ -166,8 +190,18 @@ await probe(async ({ open }) => {
       await page.waitForFunction(() => document.querySelector('.slot--a .plate__name').textContent.trim() === 'After dark *', undefined, { timeout: 3000 })
         .catch(() => {});
       assert.equal(await label(), 'After dark *', 'a knob turned in the drawer marks the saved sound as changed');
-      // A name typed into the open menu is a search, spaces included: it adds nothing.
+      // The edit is unsaved too: loading the saved one over it leaves the edit one UNDO away, still marked.
       await page.keyboard.press('Escape');
+      await page.locator('.slot--a [data-kind="echo"] .plate__lamp').click();
+      await page.waitForFunction(() => !window.__lf.native.chain.chains()[0].units[1].bypass);
+      await show();
+      await saved.click();
+      await closed();
+      assert.deepEqual([await label(), (await units())[1]], ['After dark', ['echo', null, true]]);
+      await undo.last().click();
+      await page.waitForFunction(() => document.querySelector('.slot--a .plate__name').textContent.trim() === 'After dark *');
+      assert.deepEqual((await units())[1], ['echo', null, false], 'the edit is back');
+      // A name typed into the open menu is a search, spaces included: it adds nothing.
       await show();
       await page.keyboard.type('fake amp');
       assert.equal((await units()).length, 3, 'a typed name adds nothing to the chain');
@@ -196,5 +230,10 @@ await probe(async ({ open }) => {
     await page.locator('.lp-lane').first().locator('.lp-lane__sound').filter({ hasText: 'After dark' }).click();
     await page.waitForFunction(() => window.loads.length >= 4);
     assert.deepEqual(await page.evaluate(() => window.loads.slice(2)), restored, 'track recalled the original tone');
+    await undo.last().click();
+    await page.waitForFunction(async () => {
+      const { slotIds, slotPlugins } = await import('/src/ui/state/instrument.ts');
+      return !slotPlugins()[0] && slotIds()[0] === 'lead';
+    });
   }
 });

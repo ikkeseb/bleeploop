@@ -15,7 +15,8 @@
  *   Otherwise (the fixed slots) each `plugins` tone is stored under its slot and plugin, and a slot that
  *   holds that plugin now is reloaded in place so the load applies it, keeping its level and GO LIVE,
  *   unless the player picked another plugin for it, or loaded it again, while the import ran; a slot that
- *   holds another plugin or none is left alone (`restoreSlotTones`). On either path a toast names the plugin
+ *   holds another plugin or none is left alone (`restoreSlotTones`). On either path the sound a tone
+ *   replaces is kept first, one UNDO away, or the tone is left out (`keepFirst`), and a toast names the plugin
  *   to load or add, or explains why the Linux host cannot restore its tone (`linuxCannotRestore`).
  */
 import { jackHost, platform, type PluginFormat, type PluginRef, type ToneImport, type UnitId } from '../../platform';
@@ -25,6 +26,7 @@ import { slotInputChannels } from './audio-devices';
 import { chainsSeen, slotChain, unitGeneration } from './chain';
 import { activeSlot, slotPlugins } from './instrument-slots';
 import { reloadPlugin, slotLevel, slotSourceGeneration } from './instrument';
+import { beforeImportedTones, type ImportedTone } from './sounds';
 
 /** A slot's tone as a session carries it: the plugin it belongs to and the tone file's bytes. */
 export interface SlotTone {
@@ -138,6 +140,18 @@ export async function restoreSessionTones(tones: SessionTones): Promise<void> {
   }
 }
 
+/** The sound in `slot` kept before a tone replaces `name`'s settings there (`beforeImportedTones`), or null,
+ * told, when it cannot be kept and the tone must stay out. */
+async function keepFirst(slot: 0 | 1, name: string): Promise<((took: readonly ImportedTone[]) => void) | null> {
+  try {
+    return await beforeImportedTones(slot);
+  } catch (e) {
+    console.error(`[slot-tones] slot ${slotLetter(slot)}: the sound there could not be kept, so the session's tone for ${name} was left out`, e);
+    notifyError(`Kept your settings for ${name} in slot ${slotLetter(slot)}. The session's were left out: yours could not be saved first.`, e);
+    return null;
+  }
+}
+
 /** One (slot, plugin identity): what "the first wins the slot file" and the left-out toasts group by. */
 const groupKey = (t: SlotTone): string => JSON.stringify([t.slot, t.plugin.format, t.plugin.path, t.plugin.id]);
 
@@ -204,11 +218,17 @@ async function restoreUnitTones(tones: readonly (SlotTone & { unit?: UnitId })[]
   }
 
   const reloaded = new Set<number>();
+  // Per slot, what its sound was kept for before the first reload there, and the tones its units took.
+  const kept = new Map<0 | 1, { done: Awaited<ReturnType<typeof keepFirst>>; took: ImportedTone[] }>();
   // In archive order.
   for (const p of parked) {
     const unit = placed.get(p);
     if (unit === undefined) continue;
-    const letter = slotLetter(p.tone.slot);
+    const { slot } = p.tone;
+    if (!kept.has(slot)) kept.set(slot, { done: await keepFirst(slot, p.name), took: [] });
+    const before = kept.get(slot)!;
+    if (!before.done) continue;
+    const letter = slotLetter(slot);
     const where = `slot ${letter}, unit ${unit}`;
     const failed = `Could not apply the session's settings for ${p.name} in slot ${letter}. Set it up again by hand.`;
     let answer: 'reloaded' | 'moved' | 'failed';
@@ -219,13 +239,17 @@ async function restoreUnitTones(tones: readonly (SlotTone & { unit?: UnitId })[]
       notifyError(failed, e);
       continue;
     }
-    if (answer === 'reloaded') reloaded.add(p.token);
-    else if (answer === 'moved') console.info(`[slot-tones] ${where}: ${p.name} changed before it took the session's tone; dropped`);
+    if (answer === 'reloaded') {
+      reloaded.add(p.token);
+      before.took.push({ unit, plugin: p.name, tone: p.tone.bytes });
+    } else if (answer === 'moved') console.info(`[slot-tones] ${where}: ${p.name} changed before it took the session's tone; dropped`);
     else {
       console.error(`[slot-tones] ${where}: ${p.name} did not come back after taking the session's tone`);
       notifyError(failed);
     }
   }
+
+  for (const { done, took } of kept.values()) done?.(took);
 
   // More instances in the session than this rig holds: per slot and plugin, the tones no unit took.
   const over = new Map<string, { tone: SlotTone; name: string; had: number; left: number; held: Set<UnitId> }>();
@@ -291,7 +315,9 @@ async function restoreSlotTones(tones: readonly SlotTone[]): Promise<void> {
       notifyNote(linuxCannotRestore(letter, stored.name, stored) ?? `This session used ${stored.name} in slot ${letter}. Load it there to hear the session's tone.`);
       continue;
     }
-    const reload = await reloadPlugin(tone.slot, tone.plugin, since, token);
+    const done = await keepFirst(tone.slot, stored.name);
+    const reload = done ? await reloadPlugin(tone.slot, tone.plugin, since, token) : 'moved';
+    if (reload === 'reloaded') done?.([{ plugin: stored.name, tone: tone.bytes }]);
     if (reload === 'failed') {
       console.error(`[slot-tones] slot ${letter}: ${stored.name} did not come back after taking the session's tone`);
     }

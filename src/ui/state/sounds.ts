@@ -1,12 +1,12 @@
 import { createEffect, createSignal, onCleanup } from 'solid-js';
 import { notifyError, notifyNote } from '../../notify';
-import { activeSlot, slotLevel, slotPlugins, slotTakesInput } from './instrument';
+import { activeSlot, slotLevel, slotOff, slotPlugins, slotTakesInput, slotUnset } from './instrument';
 import { inputArmed } from './native-io';
 import { platform, type UnitId } from '../../platform';
 import { chainShown, chainTakesInput, slotChain } from './chain';
 import { applyChainSound, captureChainSound, chainDetail, chainKey } from './sound-chain';
 import { applyFixedSound, captureFixedSound, fixedDetail, fixedKey } from './sound-fixed';
-import { markUsed, readNames, readSound, storeSound, type SoundRow } from './sound-store';
+import { markUsed, readNames, readSound, storeSound, type Sound, type SoundRow } from './sound-store';
 import { readPlayingSounds } from './sound-tags';
 import { TRACK_COUNT, type SoundTag } from './looper-types';
 import { looper } from './audio';
@@ -141,7 +141,6 @@ async function operate(work: () => Promise<void>): Promise<boolean> {
   setBusy(true);
   setError(null);
   try {
-    await openLibrary();
     await work();
     return true;
   } catch (e) {
@@ -155,15 +154,19 @@ async function operate(work: () => Promise<void>): Promise<boolean> {
   }
 }
 
+const capture = (slot: Slot): Promise<Sound> => chainShown() ? captureChainSound(slot) : captureFixedSound(slot);
+const detailOf = (sound: Sound): string => sound.kind === 'chain' ? chainDetail(sound) : fixedDetail(sound);
+
 export const saveSound = (slot: Slot, name: string) => operate(async () => {
+  await openLibrary();
   name = name.trim();
   if (!name || name.length > 24 || /\p{Cc}/u.test(name)) throw new Error('Use a name up to 24 characters.');
   if (sounds().some((s) => s.name.toLowerCase() === name.toLowerCase())) throw new Error('That name is taken. Pick a different name.');
   const key = sourceKey(slot);
-  const sound = chainShown() ? await captureChainSound(slot) : await captureFixedSound(slot);
+  if (!key && !chainShown()) throw new Error('Pick an available instrument or plugin first.');
+  const sound = await capture(slot);
   if (sound.kind === 'chain' && !sound.units.length) throw new Error('Add an instrument or effect first.');
-  const detail = sound.kind === 'chain' ? chainDetail(sound) : fixedDetail(sound);
-  const row = { id: crypto.randomUUID(), name, detail, used: Date.now() };
+  const row = { id: crypto.randomUUID(), name, detail: detailOf(sound), used: Date.now() };
   try {
     await storeSound(row, sound);
   } catch (e) {
@@ -174,18 +177,103 @@ export const saveSound = (slot: Slot, name: string) => operate(async () => {
   else setSounds((list) => [row, ...list]);
 });
 
-export const recallSound = (slot: Slot, id: string) => operate(async () => {
-  const saved = sounds().find((s) => s.id === id);
-  const sound = saved && await readSound(id);
-  if (!saved || !sound) throw new Error('This sound is not in My sounds on this computer.');
+/** What slot A or B played before a saved sound or an imported tone took its place, while My sounds holds no
+ * copy of it: `row` is the saved sound it was an edit of. One per slot, in memory until the app closes. Only
+ * another unsaved sound takes its place, so a second click on a saved one never costs the player the first. */
+type Replaced = { sound: Sound; row: SoundRow | null };
+const replaced = [0, 1].map(() => createSignal<Replaced | null>(null));
+/** What UNDO would bring back in `slot`, in words, or null. Reactive. */
+export function replacedDetail(slot: Slot): string | null {
+  const old = replaced[slot][0]();
+  return old && (old.row ? `${old.row.name} *` : detailOf(old.sound));
+}
+
+/** The sound in `slot` as it plays now, or null where nothing is lost with it: an empty slot, or a saved
+ * sound nobody changed. Rejects when it cannot be kept, and then nothing may take its place. */
+async function unsavedSound(slot: Slot): Promise<Replaced | null> {
+  const row = currentSound(slot);
+  const empty = chainShown() ? slotChain(slot).units.length === 0 : slotOff()[slot] || slotUnset()[slot];
+  if (empty || (row && !edited(slot))) return null;
+  return { sound: await capture(slot), row };
+}
+
+function offerUndo(slot: Slot, message: string): void {
+  notifyNote(message, 'UNDO is also at the top of My sounds until you quit.', { label: 'UNDO', run: () => void undoReplaced(slot) });
+}
+
+/** Swap `slot`'s sound for `sound`, answering the one it replaced (`unsavedSound`). */
+async function exchange(slot: Slot, sound: Sound): Promise<Replaced | null> {
   for (let i = 0; i < TRACK_COUNT; i++) {
     const { state } = looper.track(i)();
     if (state === 'RECORDING' || state === 'OVERDUBBING') throw new Error('Finish the take before changing sounds.');
   }
+  const old = await unsavedSound(slot);
   if (sound.kind === 'chain') await applyChainSound(slot, sound);
   else if (sound.kind === 'fixed') await applyFixedSound(slot, sound);
   else throw new Error('This sound needs a different version of BleepLoop.');
+  return old;
+}
+
+export const recallSound = (slot: Slot, id: string) => operate(async () => {
+  await openLibrary();
+  const saved = sounds().find((s) => s.id === id);
+  const sound = saved && await readSound(id);
+  if (!saved || !sound) throw new Error('This sound is not in My sounds on this computer.');
+  const old = await exchange(slot, sound);
   const row = { ...saved, used: Date.now() };
   select(slot, row);
+  if (old) {
+    replaced[slot][1](old);
+    offerUndo(slot, `${row.name} replaced a sound you had not saved in slot ${slot === 0 ? 'A' : 'B'}.`);
+  }
   await markUsed(row).catch(() => notifyNote('Sound loaded. Could not save the new order.'));
 });
+
+/** UNDO: `slot` plays what it played before the last replacement, marked as the edit it was. What it plays
+ * now takes that place if it is unsaved, so UNDO again redoes. */
+export const undoReplaced = (slot: Slot) => operate(async () => {
+  const back = replaced[slot][0]();
+  if (!back) return;
+  const old = await exchange(slot, back.sound);
+  replaced[slot][1](old);
+  const key = sourceKey(slot);
+  selected[slot][1](back.row && key ? { key, settings: settingsKey(slot), edited: true, row: back.row } : null);
+});
+
+/** One plugin's settings as an import put them in: `unit` with the chain drawn. */
+export interface ImportedTone {
+  unit?: UnitId;
+  plugin: string;
+  tone: Uint8Array;
+}
+
+/** An imported session's settings are about to replace a plugin's in `slot` (`slot-tones.ts`). Answers what to
+ * call with the ones that did: settings that differ from the player's put the sound that was there one UNDO
+ * away. Rejects when that sound cannot be kept first. */
+export async function beforeImportedTones(slot: Slot): Promise<(took: readonly ImportedTone[]) => void> {
+  const row = currentSound(slot);
+  const saved = row && !edited(slot);
+  const ids = slotChain(slot).units.map((u) => u.id);
+  const sound = await capture(slot);
+  const had = (unit?: UnitId): Uint8Array | undefined => {
+    if (sound.kind === 'fixed') return 'bytes' in sound ? sound.bytes : undefined;
+    const u = unit === undefined ? undefined : sound.units[ids.indexOf(unit)];
+    return u?.kind === 'plugin' ? u.tone : undefined;
+  };
+  return (took) => {
+    const other = took.filter(({ unit, tone }) => {
+      const mine = had(unit);
+      return mine?.length !== tone.length || mine.some((b, i) => b !== tone[i]);
+    });
+    if (!other.length) return;
+    markSlotEdited(slot);
+    const plugins = [...new Set(other.map((t) => t.plugin))].join(' and ');
+    const message = `This session's settings for ${plugins} replaced yours in slot ${slot === 0 ? 'A' : 'B'}.`;
+    if (saved) {
+      notifyNote(message, `Yours are in My sounds as ${row.name}.`, { label: 'UNDO', run: () => void recallSound(slot, row.id) });
+      return;
+    }
+    replaced[slot][1]({ sound, row });
+    offerUndo(slot, message);
+  };
+}

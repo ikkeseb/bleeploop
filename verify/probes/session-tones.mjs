@@ -404,8 +404,8 @@ await probe(async ({ open }) => {
 
   assert.deepEqual(
     out.afterFirst.calls,
-    ['import 0 amp state 0', 'unload 0', 'load 0 amp', 'import 1 syn state 1', 'unload 1', 'load 1 syn'],
-    'each tone goes to the host, and a slot holding its plugin reloads through the normal path',
+    ['import 0 amp state 0', 'take 0', 'unload 0', 'load 0 amp', 'import 1 syn state 1', 'take 1', 'unload 1', 'load 1 syn'],
+    'each tone goes to the host, and a slot holding its plugin reloads through the normal path, its own tone taken first',
   );
   assert.deepEqual(out.afterFirst.slots, ['amp', 'syn']);
   assert.deepEqual(out.afterFirst.live, [true, false], 'slot A is live again after its reload');
@@ -431,7 +431,7 @@ await probe(async ({ open }) => {
 
   assert.deepEqual(
     out.afterSecond.calls,
-    ['import 0 amp state 0', 'unload 0', 'load 0 amp', 'import 1 syn state 1'],
+    ['import 0 amp state 0', 'take 0', 'unload 0', 'load 0 amp', 'import 1 syn state 1'],
     'an empty slot B is left alone: nothing loads there',
   );
   assert.deepEqual(out.afterSecond.slots, ['amp', null]);
@@ -922,6 +922,26 @@ await probe(async ({ open }) => {
       const v2 = makeZip(entries);
       out.e = { plugins: json.plugins.map((p) => [p.slot, p.id]), ...(await importOf(v2)), after: await live(0x208, 0x301) };
 
+      // i) UNDO on that import's toast: the slot plays the settings it had, its chain in the same order. A sound
+      // that cannot be kept is not replaced: the import leaves the player's settings alone and says so.
+      const kinds = () => slotChain(0).units.map((u) => [u.kind, u.state]);
+      const order = kinds();
+      const back = toasts().find((t) => t.action?.label === 'UNDO');
+      back.action.run();
+      await until('the old sound back', () => !slotChain(0).units.some((u) => u.id === 0x208) && kinds().length === order.length && kinds().every(([, state]) => state === 'seated'));
+      const amp = () => slotChain(0).units.find((u) => u.kind === 'plugin').id;
+      const takeTone = chain.takeTone;
+      out.i = { order, undone: kinds(), tone: hex(await takeTone(amp())) };
+      chain.takeTone = async () => null;
+      try {
+        out.i.refused = (await importOf(v2)).toasts;
+      } finally {
+        chain.takeTone = takeTone;
+      }
+      out.i.kept = hex(await takeTone(amp()));
+      await remove(0, amp());
+      await add(0, 0x208, { kind: 'plugin', plugin: AMP });
+
       // h) A chain host without tones: today's per-slot path over `plugins`, the chain untouched.
       await setTone(0, 0x208, AMP, tones.lead);
       const caps = chain.caps;
@@ -956,7 +976,8 @@ await probe(async ({ open }) => {
   assert.deepEqual(reloads(back.a), [0x201, 0x203, 0x301], 'a) through a reload of each');
   assert.deepEqual(forgets(back.a), [], 'a) every token taken, none to drop');
   assert.deepEqual(back.a.ids, [[0x201, 0x202, 0x203], [0x301]], 'a) the rig is never swapped');
-  assert.deepEqual(back.a.toasts, [], 'a) no toast');
+  const REPLACED = "This session's settings for Fake Amp replaced yours in slot A.";
+  assert.deepEqual(back.a.toasts, [REPLACED], 'a) one toast for the slot whose settings differed, none for the one that already had them');
   // a2) pass 1 before pass 2
   assert.deepEqual(back.a2.ids[0], [0x202, 0x203, 0x204], 'a2) 0x203 is the first Fake Amp in chain order');
   assert.deepEqual(back.a2.after, { 0x203: CLEAN, 0x204: CRUNCH }, 'a2) 0x203 keeps its own tone, and the replaced unit\'s tone goes to the other');
@@ -969,17 +990,17 @@ await probe(async ({ open }) => {
   assert.deepEqual(back.c.after, { 0x205: CRUNCH }, 'c) the one Fake Amp takes the first instance\'s tone');
   assert.equal(forgets(back.c).length, 1, 'c) the other token is dropped');
   assert.ok(!back.c.calls.some((c) => c[0] === 'reload' && c[3] === forgets(back.c)[0]), 'c) and it is not the one reloaded');
-  assert.deepEqual(back.c.toasts, ['Slot A: this session had 2 instances of Fake Amp, and this rig holds 1. The settings of 1 were left out.'], 'c) one toast says what was left out');
+  assert.deepEqual(back.c.toasts, [REPLACED, 'Slot A: this session had 2 instances of Fake Amp, and this rig holds 1. The settings of 1 were left out.'], 'c) a toast says what was left out');
   // g) moved
   assert.deepEqual(back.g.after, { 0x205: CRUNCH, 0x207: LEADED }, 'g) the re-added unit keeps its tone (moved); the other still takes its own');
   assert.deepEqual(reloads(back.g), [0x205, 0x207, 0x301], 'g) both reloads were asked');
   assert.equal(forgets(back.g).length, 1, 'g) the moved token is dropped');
-  assert.deepEqual(back.g.toasts, [], 'g) no toast');
+  assert.deepEqual(back.g.toasts, [REPLACED], 'g) no toast for the unit that moved');
   assert.deepEqual(back.g.ids, [[0x202, 0x205, 0x207], [0x301]], 'g) nothing else disturbed');
   // f) a reload that fails
   assert.deepEqual(reloads(back.f), [0x205, 0x207, 0x301], 'f) every reload was asked');
-  assert.deepEqual(back.f.toasts, ['Could not apply the session\'s settings for Fake Amp in slot A. Set it up again by hand.'], 'f) one toast names the plugin and slot whose reload failed');
-  assert.deepEqual(back.f.kinds, ['error'], 'f) as an error');
+  assert.deepEqual(back.f.toasts, ['Could not apply the session\'s settings for Fake Amp in slot A. Set it up again by hand.', REPLACED], 'f) one toast names the plugin and slot whose reload failed');
+  assert.deepEqual(back.f.kinds, ['error', 'note'], 'f) as an error');
   assert.deepEqual(back.f.after, { 0x205: CRUNCH, 0x207: LEADED, 0x301: LOOKED }, 'f) the failed unit keeps its old tone; the others take theirs');
   assert.deepEqual(forgets(back.f), [back.f.calls.find((c) => c[0] === 'reload' && c[1] === 0x207)[3]], 'f) the failed reload\'s token is dropped, and only it');
   assert.deepEqual(back.f.ids, [[0x202, 0x205, 0x207], [0x301]], 'f) nothing else disturbed');
@@ -993,6 +1014,12 @@ await probe(async ({ open }) => {
   assert.deepEqual(back.e.plugins, [['A', 'fake.amp'], ['B', 'fake.lookahead']]);
   assert.deepEqual(parks(back.e).map((c) => c.length), [3, 3], 'e) the list\'s tones are parked with no unit hint');
   assert.deepEqual(back.e.after, { 0x208: CRUNCH, 0x301: LOOKED }, 'e) the slot\'s one Fake Amp gets the list\'s tone');
+  // i) the way back
+  assert.deepEqual(back.i.undone, back.i.order, 'i) UNDO brings the same chain back');
+  assert.equal(back.i.tone, LEADED, 'i) with the settings the import replaced');
+  assert.equal(back.i.refused[0], "Kept your settings for Fake Amp in slot A. The session's were left out: yours could not be saved first.", 'i) nothing is replaced that cannot come back');
+  assert.equal(back.i.kept, LEADED, 'i) and the settings stay');
+  assert.equal(importErrors(/\[slot-tones\] slot [AB]: the sound there could not be kept/).length, 2, 'i) each slot logged once');
   // h) a chain host without tones
   assert.deepEqual(back.h.slotImports, [[0, 'fake.amp'], [1, 'fake.lookahead']], 'h) chain tones off: today\'s per-slot import over the plugins list');
   assert.deepEqual(parks(back.h), [], 'h) and nothing reaches the chain host\'s importTone');

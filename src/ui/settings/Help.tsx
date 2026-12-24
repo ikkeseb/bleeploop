@@ -270,6 +270,10 @@ function Manual(props: { hidden: boolean }) {
             Cleared all tracks? Press <strong>↶ UNDO</strong> in place of <strong>✕ ALL</strong> before starting a take, importing or quitting.
             This restores the loops and their mix as they were at your first press.
           </p>
+          <p>
+            Lost an unsaved sound to a saved one or to an imported session? Press <strong>UNDO</strong> in the note, or <strong>↶ UNDO</strong> at the
+            top of My sounds until you quit.
+          </p>
         </section>
       </div>
 

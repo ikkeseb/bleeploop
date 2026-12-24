@@ -507,7 +507,10 @@ implement it for plugins (`host/clap_engine.rs`, `vst3_engine.rs`, `vst2_engine.
   not sent), with one toast saying how many were left out. Tones left over because the session had more
   instances of a plugin in a slot than the rig holds get one toast per slot and plugin; every token no
   reload took (`moved`, `failed`, unassigned) is forgotten; a reload that fails or throws leaves its unit on
-  its old settings and gets one error toast per unit (`moved`, the player's own change, stays silent). On
+  its old settings and gets one error toast per unit (`moved`, the player's own change, stays silent). Before a
+  slot's first reload its whole sound is taken (`state/sounds.ts` `beforeImportedTones`): where a tone differed
+  from the player's, one toast per slot offers it back with UNDO; a sound that cannot be taken keeps its place,
+  told, and the session's tone stays out. On
   Linux, a tone left without a match because it names a VST2 or a Windows installation says so instead. Otherwise (the fixed slots) today's per-slot
   import reads `plugins`. `pnpm probe session-tones` holds it on the chain fake; the JACK chain host's take,
   import and reload per unit, `src-tauri/src/linux_audio/chain_tests.rs`.
