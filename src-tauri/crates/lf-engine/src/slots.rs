@@ -789,18 +789,16 @@ fn process_for(unit: &mut dyn UnitProcessor, cx: &UnitCx, input: [&[f32]; 2], ev
     or[k..].fill(0.0);
 }
 
-/// Render `chain`'s seats (physical order) over frames `a..b` of a render call: each unit
+/// Render seats `seats` (the chain, physical order) over frames `a..b` of a render call: each unit
 /// called once on its slice, then each seat's crossfades frame by frame, its output left in its `out`,
 /// the chain's in `tail`. `to_bus` falls to the frame a leaving source head is gone.
 #[allow(clippy::too_many_arguments)]
-fn run_chain(chain: &mut Chain, gated: [&[f32]; 2], zeros: &[f32], events: &[SlotEvent], cx: &UnitCx, (a, b): (usize, usize), n: u32, to_bus: &mut usize, errors: &mut u64) {
+fn run_chain(seats: &mut [Seat], gated: [&[f32]; 2], zeros: &[f32], dry: &mut [Vec<f32>; 2], tail: &mut [Vec<f32>; 2], events: &[SlotEvent], cx: &UnitCx, (a, b): (usize, usize), n: u32, to_bus: &mut usize, errors: &mut u64) {
     // A move's reorder on a call's first frame leaves nothing before it: no unit is called for no frames.
     if a == b {
         return;
     }
-    let Chain { seats, len, dry, tail, .. } = chain;
-    let seats_len = *len;
-    let seats = &mut seats[..seats_len];
+    let seats_len = seats.len();
     for k in 0..seats_len {
         let (before, rest) = seats.split_at_mut(k);
         let seat = &mut rest[0];
@@ -1099,14 +1097,11 @@ impl Chain {
         seats[q..].rotate_right(1);
     }
 
-    /// Frame `j` of the last render call as the chain gives it on, (heard, onto the bus): its output at
-    /// `dip` (a move's), a source's dry side beside it while `j` is short of `to_bus`, after its gain.
-    #[inline]
-    fn finished(&mut self, j: usize, to_bus: usize, dip: f32, coef: f64) -> ([f32; 2], [f32; 2]) {
-        let mut y = [self.tail[0][j], self.tail[1][j]];
-        if dip != 1.0 {
-            y = y.map(|v| v * dip);
-        }
+    /// Frame `j` of the last render call as the chain gives it on, (heard, onto the bus): its output, a
+    /// source's dry side beside it while `j` is short of `to_bus`, after its gain.
+    #[inline(always)]
+    fn finished(&mut self, j: usize, to_bus: usize, coef: f64) -> ([f32; 2], [f32; 2]) {
+        let y = [self.tail[0][j], self.tail[1][j]];
         let dry = if j < to_bus { [self.dry[0][j], self.dry[1][j]] } else { [0.0; 2] };
         self.gain = crate::glide(self.gain, self.gain_target, coef);
         let g = self.gain;
@@ -1125,7 +1120,7 @@ impl Slot {
 
     /// Every seat in use, a leaving chain's included.
     fn seated(&self) -> impl Iterator<Item = &Seat> {
-        self.chains().into_iter().flat_map(|c| &c.seats[..c.len])
+        self.chain.seats[..self.chain.len].iter().chain(&self.leaving.seats[..self.leaving.len])
     }
 
     /// Units the slot holds: every seat's, and those of a message taken from its ring.
@@ -2553,40 +2548,48 @@ impl Rack {
                 (Some(_), Some(at)) if at < frame + m as Frame => (at - frame).max(0) as usize,
                 _ => m,
             };
-            let cx = self_cx(&self.clock, frame);
+            let (cx, c) = (self_cx(&self.clock, frame), &mut s.chain);
             let first = s.events.iter().take_while(|e| (e.offset as usize) < split).count();
-            run_chain(&mut s.chain, gated, zeros, &s.events[..first], &cx, (0, split), fade_frames, &mut to_bus, &mut self.protocol_errors);
+            run_chain(&mut c.seats[..c.len], gated, zeros, &mut c.dry, &mut c.tail, &s.events[..first], &cx, (0, split), fade_frames, &mut to_bus, &mut self.protocol_errors);
             if split < m {
                 if let Some((id, to)) = s.reorder.take() {
-                    s.chain.reorder(id, to);
-                    let summary = s.chain.summary();
+                    c.reorder(id, to);
+                    let summary = c.summary();
                     Slot::reordered(&mut s.owed, &s.end, summary, id, frame + split as Frame, &mut self.protocol_errors);
                 }
                 for e in s.events[first..].iter_mut() {
                     e.offset -= split as u32;
                 }
-                run_chain(&mut s.chain, gated, zeros, &s.events[first..], &self_cx(&self.clock, frame + split as Frame), (split, m), fade_frames, &mut to_bus, &mut self.protocol_errors);
+                run_chain(&mut c.seats[..c.len], gated, zeros, &mut c.dry, &mut c.tail, &s.events[first..], &self_cx(&self.clock, frame + split as Frame), (split, m), fade_frames, &mut to_bus, &mut self.protocol_errors);
             }
             // An exchange's leaving chain, over the frames it is still heard: on the same input and events.
             let left = s.exchange.map_or(0, |x| m.min((x.run + fade_frames - x.fade) as usize));
             let left_to_bus = if s.leaving.source_head() { left } else { 0 };
             if left > 0 {
+                let c = &mut s.leaving;
                 let first = s.events.iter().take_while(|e| (e.offset as usize) < left).count();
-                run_chain(&mut s.leaving, gated, zeros, &s.events[..first], &cx, (0, left), fade_frames, &mut { left_to_bus }, &mut self.protocol_errors);
+                run_chain(&mut c.seats[..c.len], gated, zeros, &mut c.dry, &mut c.tail, &s.events[..first], &cx, (0, left), fade_frames, &mut { left_to_bus }, &mut self.protocol_errors);
             }
             s.events.clear();
             for seat in s.chain.seats.iter_mut() {
                 seat.sent = 0;
             }
-            let dipping = s.dip.is_some();
+            if s.dip.is_some() {
+                for j in 0..m {
+                    let g = dip_gain(s.dip, frame + j as Frame, fade_frames as Frame);
+                    if g != 1.0 {
+                        s.chain.tail[0][j] *= g;
+                        s.chain.tail[1][j] *= g;
+                    }
+                }
+            }
             let len = s.line.len();
             let (d, dw) = ((delay - s.chain.line_latency).clamp(0, (len - 1) as Frame) as usize, s.dw);
             for j in 0..m {
-                let dip = if dipping { dip_gain(s.dip, frame + j as Frame, fade_frames as Frame) } else { 1.0 };
-                let (mut heard, mut onto_bus) = s.chain.finished(j, to_bus, dip, self.gain_coef);
+                let (mut heard, mut onto_bus) = s.chain.finished(j, to_bus, self.gain_coef);
                 if let Some(x) = s.exchange.as_mut().filter(|_| j < left) {
                     // The two finished sounds, each on its own way: what is heard and recorded is the mix.
-                    let (old, old_bus) = s.leaving.finished(j, left_to_bus, 1.0, self.gain_coef);
+                    let (old, old_bus) = s.leaving.finished(j, left_to_bus, self.gain_coef);
                     for c in 0..2 {
                         heard[c] = crossfade(old[c], heard[c], x.fade, fade_frames);
                         onto_bus[c] = crossfade(old_bus[c], onto_bus[c], x.fade, fade_frames);
