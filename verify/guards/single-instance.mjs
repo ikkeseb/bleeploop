@@ -35,7 +35,7 @@ function check(name, fn) {
 
 const CRATE = 'tauri-plugin-single-instance';
 /** What must leave `run()` before the lock. */
-const CHILDREN = ['--probe-engine-spike', '--probe-engine', '--probe-share', '--probe-share-child', '--scan-one'];
+const CHILDREN = ['--probe-engine', '--scan-one'];
 const RELEASE_CFG = '#[cfg(all(windows, not(debug_assertions)))]';
 const REFUSED =
   /if let single_instance::Claim::Exit = single_instance::first_launch\(&context\.config\(\)\.identifier\) \{\s*std::process::exit\(0\);\s*\}/;

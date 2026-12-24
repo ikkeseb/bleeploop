@@ -238,10 +238,8 @@ machine (WASAPI-shared, no ASIO) absolute latency is high and its report cannot 
 
 ### Measured premise
 
-Measured before any engine code (the premise spike: `pnpm native:spike`, `app.exe
---probe-engine-spike` and `--probe-share`, `src-tauri/src/host/engine_spike.rs`,
-`src-tauri/src/share_probe.rs`), then on the engine's own open path (`app.exe --probe-engine asio 128
---lag`). Rig: the dev PC, Scarlett 2i2 3rd gen at 44.1 kHz, a cable from line out R into input 2; a
+Measured before any engine code by a premise spike (`pnpm native:spike`; the tool is in git history),
+then on the engine's own open path (`app.exe --probe-engine asio 128 --lag`). Rig: the dev PC, Scarlett 2i2 3rd gen at 44.1 kHz, a cable from line out R into input 2; a
 64-frame chirp played out and captured on one frame counter, cross-correlated offline. A virtual cable
 cannot stand in: it measures Windows' buffering, not the driver's report.
 
@@ -262,8 +260,9 @@ both, before and after the change:
 
 - **L1, the rig protocol:** the alignment, spread and drift bars above at 64/128/256 (no trim).
 - **L2, a physical loopback measurement:** play the click out, capture it through the working
-  guitar input, cross-correlate scheduled against heard: the premise spike, and `pnpm
-  native:engine-loopback` for a take in the running app (baseline: `docs/VERIFY.md`).
+  guitar input, cross-correlate scheduled against heard: `pnpm native:engine-loopback`, a take in the
+  running app (baseline: `docs/VERIFY.md`). The round trip heard through a plugin has no tool of its
+  own any more.
 
 ## Decided: native MIDI (D22)
 

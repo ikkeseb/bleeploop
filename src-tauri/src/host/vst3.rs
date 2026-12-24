@@ -1,7 +1,5 @@
-// The Windows-only fixtures reach `sum_to_mono` and `Instant` through `super::*`.
-#[cfg_attr(not(windows), allow(unused_imports))]
 use super::{
-    checked_plugin_channels, checked_plugin_params, pair_from, pair_into, sum_to_mono, ParamEvent, MAX_EVENTS_PER_BLOCK,
+    checked_plugin_channels, checked_plugin_params, pair_from, pair_into, ParamEvent, MAX_EVENTS_PER_BLOCK,
 };
 use super::super::editor_window::{
     client_size, create_host_window, drain_after_editor_teardown, set_client_size, show_host_window_front,
@@ -20,8 +18,6 @@ use std::sync::atomic::{
     Ordering::{Acquire, Relaxed, Release},
 };
 use std::sync::{Arc, Mutex};
-#[cfg_attr(not(windows), allow(unused_imports))]
-use std::time::Instant;
 
 use lf_engine::SlotEventKind;
 use rtrb::{Consumer, Producer};
@@ -1374,9 +1370,8 @@ unsafe fn activate_component(
     };
     // Re-query the ACTUAL output channel count AFTER setBusArrangements too (mirror the input
     // side): the negotiated output arrangement can differ from the pre-arrangement getBusInfo.
-    // out_channels drives the per-block buffer alloc, ProcessData numChannels, and the
-    // sum_to_mono divisor — sizing them to a stale count desyncs the wet mono gain (or, if the
-    // negotiated count grew, reads past the buffer). No-op for a stereo plugin whose default
+    // out_channels drives the per-block buffer alloc and ProcessData numChannels — sizing them to
+    // a stale count reads past the buffer if the negotiated count grew. No-op for a stereo plugin whose default
     // already equals the negotiated output (Surge/Petrucci). (Bug-hunt 2026-06-21, #7.)
     let out_channels = {
         let mut bi: BusInfo = std::mem::zeroed();
@@ -1502,14 +1497,6 @@ mod module_lock_tests {
 // Engine mode: this format's unit and owner (`engine_slot.rs`).
 #[path = "vst3_engine.rs"]
 pub(super) mod engine;
-
-// DEV Stage 1 premise spike (`docs/ARCHITECTURE.md` § Measured premise): the VST3 load + process sequence,
-// copied into one native device callback. A child here to reach the private load items.
-#[cfg(all(windows, debug_assertions))]
-#[path = "engine_spike.rs"]
-mod engine_spike;
-#[cfg(all(windows, debug_assertions))]
-pub(crate) use engine_spike::run as engine_spike_run;
 
 /// Audit B5: `restartComponent`'s whole body is `RestartFlags::raise`, so a plugin calling it from
 /// its own worker thread must touch nothing but atomics there — no log (a lock + allocation), no

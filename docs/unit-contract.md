@@ -424,7 +424,7 @@ implement it for plugins (`host/clap_engine.rs`, `vst3_engine.rs`, `vst2_engine.
 
 - **Always two channels; mono is the same samples twice.** No width flag travels with a signal.
 - **A mono plugin:** the adapter feeds a one-channel input the pair's mean and copies a one-channel output
-  to both sides; a stereo side takes the pair as it is. `sum_to_mono` (`host/clap.rs` and its twins) goes.
+  to both sides; a stereo side takes the pair as it is.
   The host asks each format for stereo first and takes what the plugin grants.
 - **A slot's input is one channel or a pair.** A mono pick is that channel on both sides at unity, no pan
   law. The device side always hands the engine a pair per slot (`Engine::process_inputs` takes

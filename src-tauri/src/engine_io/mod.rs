@@ -137,8 +137,9 @@
 //!   nothing: no reading from old input. The engine breaks the tap's epoch where it can see the input
 //!   break; where only the device side can (a slot's capture channel changed, a device started), the
 //!   owner says so (`Core::break_tuner`), with the first device frame surely read from the new input.
-//! - **cpal is pinned at `=0.18.1`:** the callback order the Stage 1 A1 run proved is read from
-//!   asio-sys 0.3.0; 0.18.2 moves to asio-sys 0.4.0 and windows 0.62 and needs its own A1 rerun.
+//! - **cpal is pinned at `=0.18.1`:** the callback order the premise run proved (`docs/ARCHITECTURE.md`
+//!   § Measured premise) is read from asio-sys 0.3.0; 0.18.2 moves to asio-sys 0.4.0 and windows 0.62 and
+//!   needs it proved again (`duplex_faults` counts a callback out of step).
 //!
 //! # Tests
 //!

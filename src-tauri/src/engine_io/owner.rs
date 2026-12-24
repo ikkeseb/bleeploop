@@ -166,7 +166,7 @@ pub(crate) fn swap_engine(core: &Core, engine: Engine, handle: EngineHandle, con
 }
 
 /// WASAPI join: the ring's capacity and the fill it holds. The capacity holds the capture that runs
-/// before the output opens (the Stage 1 spike measured ~300 ms; the prime drops it) without a drop. The
+/// before the output opens (the premise runs measured ~300 ms; the prime drops it) without a drop. The
 /// setpoint follows the pipe's rule (the largest push plus the largest pull plus ~3 ms:
 /// `pipes::PipeConfig::setpoint`) for WASAPI shared mode's 10 ms periods on both sides; a device with
 /// longer periods starves the join (`join_starves`).

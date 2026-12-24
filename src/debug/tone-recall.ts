@@ -44,24 +44,14 @@ import { toasts } from '../notify';
 import { confirmNativeClose, platform, type PluginDescriptor, type PluginInfo } from '../platform';
 import { clock, looper, master, session } from '../ui/state/audio';
 import { engineDevice } from '../ui/state/engine-store';
+import { allEmpty, check, lane, logger, sleep, untilEvery } from './probe-kit';
 
 const TAG = '[tone]';
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-const log = (...args: unknown[]) => console.error(TAG, ...args);
+const log = logger(TAG);
 /** The native owner saves a tone this long after the last change (`tone::SAVE_QUIET`). */
 const SAVE_QUIET_MS = 2000;
 
-async function until(label: string, predicate: () => boolean | Promise<boolean>, seconds: number): Promise<void> {
-  for (let i = 0; i < seconds * 10; i++) {
-    if (await predicate()) return;
-    await sleep(100);
-  }
-  throw Error(`timed out after ${seconds} s waiting for ${label}`);
-}
-
-function check(ok: boolean, what: string): void {
-  if (!ok) throw Error(what);
-}
+const until = untilEvery(100);
 
 /** One slot's probed parameter: its id, minimum, range and default, and the value it holds. */
 interface Probed {
@@ -173,9 +163,6 @@ async function loaded(): Promise<(string | null)[]> {
   for (const { slot, descriptor } of await platform.pluginHost.listLoaded()) host[slot] = pluginDescriptorKey(descriptor);
   return host;
 }
-
-const lane = (i: number) => looper.track(i)();
-const allEmpty = () => Array.from({ length: looper.trackCount }, (_, i) => lane(i).state).every((s) => s === 'EMPTY');
 
 async function clearJam(): Promise<void> {
   looper.clearAll();

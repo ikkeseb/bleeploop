@@ -83,6 +83,7 @@ import { platform, type DeviceStatus, type PluginDescriptor } from '../platform'
 import { clock, looper, master, session } from '../ui/state/audio';
 import { engineDevice, engineFade, engineInputSends, onEngineEvent, setEngineInputChannel, trimLane } from '../ui/state/engine-store';
 import { pickDevice, probeRate } from './engine-smoke';
+import { allEmpty, check, lane, sleep } from './probe-kit';
 
 const TAG = '[engine-loopback]';
 const BPM = 120;
@@ -98,7 +99,6 @@ const FLOOR_FACTOR = 20;
  * detector's sensitivity (a sound past 30 % of the click before it moved the onset). */
 const STRAY_FAIL = 0.3;
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const log = (msg: string) => console.error(`${TAG} ${msg}`);
 const toMs = (frames: number, rate: number) => (frames / rate) * 1000;
 const signed = (x: number, digits = 2) => `${x >= 0 ? '+' : ''}${x.toFixed(digits)}`;
@@ -106,13 +106,6 @@ const median = (xs: readonly number[]) => {
   const s = [...xs].sort((a, b) => a - b);
   return s.length ? (s[(s.length - 1) >> 1] + s[s.length >> 1]) / 2 : NaN;
 };
-
-function check(ok: boolean, what: string): void {
-  if (!ok) throw Error(what);
-}
-
-const lane = (i: number) => looper.track(i)();
-const allEmpty = () => Array.from({ length: looper.trackCount }, (_, i) => lane(i).state).every((s) => s === 'EMPTY');
 
 // ── The input guard: a clipping input means the loop through the cable runs away ─────────────────────
 

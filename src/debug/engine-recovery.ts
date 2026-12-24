@@ -25,25 +25,12 @@ import { parseZip } from '../session/unzip';
 import { platform } from '../platform';
 import { clock, looper, session } from '../ui/state/audio';
 import { engineDevice } from '../ui/state/engine-store';
+import { allEmpty, check, lane, logger, sleep, untilEvery } from './probe-kit';
 
 const TAG = '[engine-recovery]';
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-const log = (...args: unknown[]) => console.error(TAG, ...args);
+const log = logger(TAG);
 
-async function until(label: string, predicate: () => boolean | Promise<boolean>, seconds: number): Promise<void> {
-  for (let i = 0; i < seconds * 10; i++) {
-    if (await predicate()) return;
-    await sleep(100);
-  }
-  throw Error(`timed out after ${seconds} s waiting for ${label}`);
-}
-
-function check(ok: boolean, what: string): void {
-  if (!ok) throw Error(what);
-}
-
-const lane = (i: number) => looper.track(i)();
-const allEmpty = () => Array.from({ length: looper.trackCount }, (_, i) => lane(i).state).every((s) => s === 'EMPTY');
+const until = untilEvery(100);
 
 /** What survives a round trip: each lane's length, PCM sum and mix. */
 async function measure(): Promise<string> {

@@ -172,10 +172,9 @@ cache (plugin-scan.json beside the release log dir) last saw them (an unchanged 
 nothing; a remembered failure is retried when its binary changes or by the picker's rescan button = `plugin_scan`
 `force`), and for every VST3 factory that declares `kClassesDiscardable`, which is never cached and
 gets a child on every scan. Delete that file to force a cold scan from outside the app. Pipe retention is capped at 1 MiB
-stdout / 64 KiB stderr, and each child process tree sits in a kill-on-close Job Object. DEV probes on
-the debug `app.exe`, each exiting before Tauri starts: `--probe-engine` (`pnpm native:engine`, the
-device side on the rig: `engine_io/probe.rs`), `--probe-engine-spike` and `--probe-share` (`pnpm
-native:spike`: the premise numbers in `docs/ARCHITECTURE.md` § Measured premise).
+stdout / 64 KiB stderr, and each child process tree sits in a kill-on-close Job Object. The DEV probe on
+the debug `app.exe`, exiting before Tauri starts: `--probe-engine` (`pnpm native:engine`, the
+device side on the rig: `engine_io/probe.rs`).
 A dev start that names a build path from an old checkout location (a moved or renamed clone) →
 `rm -rf src-tauri/target/debug/build`.
 (Driving and grepping a running `tauri dev`, and stopping it: `docs/VERIFY.md`.)

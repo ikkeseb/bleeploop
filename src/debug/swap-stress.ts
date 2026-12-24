@@ -14,9 +14,9 @@
 import { availablePlugins, clearPlugin, selectPlugin } from '../ui/state/instrument';
 import { nativeHostReady, slotPlugins } from '../ui/state/instrument-slots';
 import { platform, type PluginDescriptor } from '../platform';
+import { logger, sleep } from './probe-kit';
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-const log = (...args: unknown[]) => console.error('[swap]', ...args);
+const log = logger('[swap]');
 const STEP_TIMEOUT_MS = 30000;
 
 class StepTimeout extends Error {}
