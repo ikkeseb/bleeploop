@@ -46,6 +46,7 @@ impl Roll {
         self.rig.press(Command::RecDub(1));
         assert!(self.rig.state(0) == LaneState::Recording && self.rig.state(1) == LaneState::Empty, "pass {p} runs on");
         assert_eq!(self.rig.end_frame(), self.pass_start(p + 1), "to its own edge");
+        assert_eq!(next_lanes(&self.rig), [1], "lane 1 says it is next");
         self.rig.advance_to(self.pass_start(p + 1) + self.len / 4);
         assert!(self.rig.state(0) == LaneState::Playing && self.rig.master() == self.len && self.rig.rejected() == 0, "pass {p} commits");
         assert_eq!(mismatches(&self.rig.pcm(0), self.pass_start(p)), 0, "the whole pass {p} is kept");
@@ -53,7 +54,13 @@ impl Roll {
         let take = mono(self.rig.engine.looper().take_pcm(1));
         assert_eq!(take.len() as Frame, self.len / 4);
         assert_eq!(mismatches(&take, self.pass_start(p + 1)), 0, "seamless: no frame lost at the handoff");
+        assert!(next_lanes(&self.rig).is_empty(), "its turn has come");
     }
+}
+
+/// The lanes the feed says record next.
+fn next_lanes(rig: &Rig) -> Vec<usize> {
+    (0..5).filter(|&i| rig.lane(i).next).collect()
 }
 
 /// FIXED `bars` + RETAKE on lane 0. Pass p captures [start + (p-1)L, start + pL).
@@ -310,6 +317,7 @@ fn i_rec_on_another_lane_in_pass_1_keeps_that_pass_and_records_next() {
     rig.advance_to(s1 + master / 4);
     for lane in [2, 2, 3] {
         rig.press(Command::ActionOn(lane, Action::RecDub));
+        assert_eq!(next_lanes(&rig), [lane as usize], "the last press wins");
         rig.advance(2400);
     }
     assert!(!rig.events.iter().any(|e| matches!(e, Event::Refused { .. })), "no press in the wait is refused");
@@ -327,6 +335,8 @@ fn i_a_pass_damaged_while_it_finishes_is_rejected_and_nothing_records_next() {
     r.rig.press(Command::RecDub(1));
     r.rig.advance(2400);
     r.rig.gap();
+    r.rig.advance(256);
+    assert!(next_lanes(&r.rig).is_empty() && r.rig.state(0) == LaneState::Recording, "the turn is lost with the pass");
     r.rig.advance_to(r.pass_start(2) + r.len / 4);
     assert_eq!(r.rig.rejected(), 1, "the take is rejected as any damaged take");
     assert!(r.rig.window().is_none() && r.rig.master() == 0 && !r.rig.locked());
@@ -365,6 +375,7 @@ fn i_ending_the_wait_leaves_no_lane_to_record() {
             3 => r.rig.punch_out(),
             _ => r.rig.press(Command::Action(Action::Release(0))),
         }
+        assert!(next_lanes(&r.rig).is_empty(), "case {what}: the wait is over");
         r.rig.advance_to(r.pass_start(2) + r.len / 2);
         assert!(r.rig.window().is_none() && r.rig.state(1) == LaneState::Empty, "case {what}: nothing records next");
         let held = if what == 1 { LaneState::Empty } else if what == 0 || what == 2 { LaneState::Stopped } else { LaneState::Playing };

@@ -131,9 +131,13 @@ function otherCapturing(except = -1): boolean {
   return false;
 }
 
-/** A rolling RETAKE opens the EMPTY lanes' REC as its approve-and-record-next gesture. */
-function retakeRolling(): boolean {
-  for (let j = 0; j < looper.trackCount; j++) if (looper.track(j)().retakePass > 0) return true;
+/** A rolling RETAKE opens the EMPTY lanes' REC as its approve-and-record-next gesture; while the approved
+ * pass finishes, REC on another EMPTY lane takes the turn over from the one that is next. */
+function retakeOpensEmpty(): boolean {
+  for (let j = 0; j < looper.trackCount; j++) {
+    const t = looper.track(j)();
+    if (t.retakePass > 0 || t.next) return true;
+  }
   return false;
 }
 
@@ -154,7 +158,7 @@ export function recDubGate(i: number): Gate {
   if (ending) return ending;
   if (t.state === 'STOPPED') return REFUSAL.playFirst;
   if (t.state === 'PLAYING' && t.reversed) return REFUSAL.reversed;
-  if (otherCapturing(i) && !(t.state === 'EMPTY' && retakeRolling())) {
+  if (otherCapturing(i) && !(t.state === 'EMPTY' && retakeOpensEmpty())) {
     return REFUSAL.otherRecording;
   }
   return OK;
@@ -201,7 +205,10 @@ export function reverseGate(i: number): Gate {
  * lane to copy it to. (Its last refusal, a restart pending, has no sign in the feed: the engine names it.) */
 export function copyGate(i: number): Gate {
   if (!looper.track(i)().canReverse) return REFUSAL.noCopy;
-  for (let j = 0; j < looper.trackCount; j++) if (looper.track(j)().state === 'EMPTY') return OK;
+  for (let j = 0; j < looper.trackCount; j++) {
+    const t = looper.track(j)();
+    if (t.state === 'EMPTY' && !t.next) return OK; // a lane that records next is taken
+  }
   return REFUSAL.noFreeLane;
 }
 

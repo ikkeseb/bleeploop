@@ -337,6 +337,7 @@ struct LaneInfoDef {
     retake_pass: u32,
     clear_armed: bool,
     chained: bool,
+    next: bool,
 }
 
 #[derive(Serialize, Deserialize)]

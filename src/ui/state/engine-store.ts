@@ -116,6 +116,8 @@ interface TrackView {
   /** The lane is in the take chain, as the engine holds it (`LaneInfo.chained`): set while EMPTY, kept
    * while its chain take records. */
   readonly chained: boolean;
+  /** The lane records next, when the approved RETAKE's pass has finished (`LaneInfo.next`). */
+  readonly next: boolean;
 }
 
 const TRACK_STATE: Record<LaneState, TrackState> = {
@@ -139,6 +141,7 @@ const EMPTY_INFO: LaneInfo = {
   retakePass: 0,
   clearArmed: false,
   chained: false,
+  next: false,
 };
 
 function trackView(info: LaneInfo): TrackView {
@@ -155,6 +158,7 @@ function trackView(info: LaneInfo): TrackView {
     retakePass: info.retakePass,
     clearArmed: info.clearArmed,
     chained: info.chained,
+    next: info.next,
   };
 }
 
@@ -171,7 +175,8 @@ function sameTrack(a: TrackView, b: TrackView): boolean {
     a.fading === b.fading &&
     a.retakePass === b.retakePass &&
     a.clearArmed === b.clearArmed &&
-    a.chained === b.chained
+    a.chained === b.chained &&
+    a.next === b.next
   );
 }
 
@@ -642,7 +647,9 @@ function applyLane(lane: number, frame: number, info: LaneInfo): void {
   const prev = plain.state[lane];
   const next = TRACK_STATE[info.state];
   const waiting = info.armed || info.autoArmed;
-  if (next === 'RECORDING' && !waiting && (prev !== 'RECORDING' || plain.waiting[lane] || info.retakePass !== plain.retakePass[lane])) {
+  // An approved roll's last pass records on with its number gone (0): the same take, not a new one.
+  const newPass = info.retakePass > 0 && info.retakePass !== plain.retakePass[lane];
+  if (next === 'RECORDING' && !waiting && (prev !== 'RECORDING' || plain.waiting[lane] || newPass)) {
     takeStarted(lane);
     // Pin the length at the start of the pass, even if FIXED changes for the next take.
     plain.takeFrames[lane] = plain.master === 0 && fixedLength()

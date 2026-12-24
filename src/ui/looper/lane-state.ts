@@ -62,7 +62,8 @@ interface LaneView {
   /** The well's message: the cue, else the pending stop, the take's silence, the armed wait, the AUTO REC
    * listen or the take chain's word; else ''. */
   wellMsg: Accessor<string>;
-  /** The take chain on this chained EMPTY lane while FIXED is on (the engine's `configure_end`): 'RETAKE'
+  /** What this EMPTY lane waits for. 'NEXT' when an approved RETAKE hands it the recording (the engine's
+   * `LaneInfo.next`); else the take chain on it while FIXED is on (the engine's `configure_end`): 'RETAKE'
    * while RETAKE is on and 'NOFIT' while FIXED's bars do not fit the loop (a take would not hand off), else
    * 'NEXT' while a chain take records and this lane records after it, else 'CHAIN'; null when the lane is
    * not chained, not EMPTY, or FIXED is off. */
@@ -154,6 +155,7 @@ export function createLaneView(i: number): LaneView {
   // stop press on the chain's take clears that lane's mark (`stop_capture`), so NEXT goes with it.
   const chain = createMemo((): ReturnType<LaneView['chain']> => {
     const t = track();
+    if (t.state === 'EMPTY' && t.next) return 'NEXT';
     if (t.state !== 'EMPTY' || !t.chained || !looper.fixedLengthEnabled()) return null;
     if (looper.retakeEnabled()) return 'RETAKE';
     if (!looper.chainFits()) return 'NOFIT';

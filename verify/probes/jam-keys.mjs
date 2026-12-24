@@ -23,7 +23,8 @@
  * - FEED → DOM: an AUTO REC arm reads LISTENING, "WAITING FOR INPUT", with the sensitivity on the AUTO REC
  *   key still live: the focused key steps it by keys (`SetAutoSensitivity`) and drives no looper action (AUTO
  *   sends the engine's AUTO REC toggle, and the button shows the `Toggled` the fake answers); a rolling RETAKE first take reads TAKE 3, and an EMPTY lane's core stays
- *   pressable as the approve gesture (while a plain take records, it is refused); `TakeRejected` and
+ *   pressable as the approve gesture (while a plain take records, it is refused); the approved pass counts
+ *   its bars on as it finishes while the next lane reads NEXT; `TakeRejected` and
  *   `PassDropped` each reach the player (a toast naming the lane) and the release log (one console.error).
  * - A TAKE THAT HEARS NOTHING says so on its lane while it runs: with nothing live and no instrument to play,
  *   from the REC press on, beside the count-in's numeral, gone at once when the slot goes live; with an input
@@ -157,6 +158,25 @@ await probe(async ({ open }) => {
   await emit({ events: [laneEvent(0, lane('Recording', { retakePass: 3 }))] });
   assert.equal((await lanes.nth(0).locator('.lp-lane__state').textContent()).trim(), 'TAKE 3', 'a rolling first take shows its pass');
   assert.equal(await core(1).isDisabled(), false, 'an EMPTY lane offers REC as the approve gesture while a take rolls');
+
+  // Approved by REC on lane 2 in pass 3 of a 4-bar loop: the lane records on with its pass number gone.
+  // The count goes on from where it was, lane 2 says it is next, and another EMPTY lane may take over.
+  const well = (i) => lanes.nth(i).locator('.lp-lane__wellmsg');
+  const remaining = async () => (await lanes.nth(0).locator('.lp-lane__remaining b').textContent()).trim();
+  const inPass = 2.1 * BAR;
+  const retake = (on) => ({ Toggled: { frame: 0, toggle: 'Retake', on } });
+  await emit({ events: [transport(4 * BAR, true), retake(true), laneEvent(0, lane('Recording', { retakePass: 2 }), 4 * BAR), laneEvent(0, lane('Recording', { retakePass: 3 }), 8 * BAR)], anchor: anchorAt(8 * BAR + inPass) });
+  await page.waitForFunction(() => document.querySelector('.lp-lane .lp-lane__remaining b')?.textContent?.trim() === '2', undefined, { timeout: 1500 });
+  await emit({ events: [laneEvent(0, lane('Recording'), 8 * BAR + inPass), laneEvent(1, lane('Empty', { next: true }))], anchor: anchorAt(8 * BAR + inPass) });
+  await page.waitForTimeout(200);
+  assert.equal(await remaining(), '2', 'the finishing pass counts on, it does not start over');
+  assert.equal((await well(1).textContent()).trim(), 'NEXT', 'the lane that records next says so');
+  assert.equal(await well(1).evaluate((el) => el.classList.contains('is-next')), true, 'NEXT wears its cue');
+  assert.equal(await core(2).isDisabled(), false, 'another EMPTY lane can take the turn over');
+  await emit({ events: [laneEvent(1, lane('Empty'))] });
+  assert.equal(await page.locator('.lp-lane__wellmsg.is-next').count(), 0, 'NEXT goes with the turn');
+  assert.equal(await core(1).isDisabled(), true, 'with nothing handed on, the take is a plain one');
+  await emit({ events: [laneEvent(0, lane('Empty')), retake(false), transport(0, false)] });
 
   // ── FEED → DOM: a rejected take and a dropped pass reach the player and the release log ────────────
   await emit({

@@ -231,8 +231,13 @@ struct Recorder {
     finishing_kept: bool,
     /// Earliest input gap start overlapping this window (the current pass for a roll).
     first_gap: Option<Frame>,
-    /// RETAKE: the lane whose REC approved the roll records next, from its pass edge.
+    /// RETAKE: the lane whose REC approved the roll records next, from its pass edge. While the pass in
+    /// flight still finishes, REC on another EMPTY lane takes it over, and whatever keeps that lane from
+    /// recording clears it at once: the feed's NEXT is this ([`LaneInfo::next`]).
     handoff: Option<usize>,
+    /// A stop on the finishing pass closed it before the edge the handoff waited for: the next lane then
+    /// arms for the loop's own boundary, since that end may lie behind the press or inside the loop.
+    cut: bool,
     /// A chain take: a FIXED take with no RETAKE roll on a chained lane (`configure_end`). Its window
     /// closing on its own hands the recorder to the next chained EMPTY lane (`finish_capture`); a stop
     /// press or a punch-out clears it, ending the chain there.
@@ -267,6 +272,7 @@ impl Recorder {
             finishing_kept: false,
             first_gap: None,
             handoff: None,
+            cut: false,
             chain: false,
             first_pos: 0,
             summed: 0,
@@ -680,6 +686,7 @@ impl Looper {
             retake_pass: rolling.map_or(0, |r| r.pass),
             clear_armed: self.clear_armed.is_some_and(|(lane, _)| lane == i),
             chained: t.chained,
+            next: t.state == LaneState::Empty && self.rec.is_some_and(|r| r.handoff == Some(i)),
         }
     }
 
@@ -922,14 +929,16 @@ impl Looper {
         match self.lanes[i].state {
             LaneState::Empty => {
                 // RETAKE: REC on another lane approves the rolling take; this lane records from its pass
-                // end. With nothing kept yet the press is ignored, like any second recorder.
-                if let Some(rec) = self.rec.filter(|r| r.roll.is_some() && !self.lanes[r.lane].armed) {
-                    if self.retake_plan(cx, &rec) != RetakeStop::StopNow {
+                // end. With nothing kept yet the pass in flight finishes first, and until it has, the
+                // last lane pressed is the one that records next.
+                match self.rec {
+                    Some(rec) if self.opens_empty(&rec) => {
                         self.rec.as_mut().unwrap().handoff = Some(i);
-                        self.stop_capture(cx, rec.lane);
+                        if rec.roll.is_some() {
+                            self.stop_capture(cx, rec.lane);
+                        }
                     }
-                } else {
-                    self.start_recording(cx, i, None);
+                    _ => self.start_recording(cx, i, None),
                 }
             }
             LaneState::Recording | LaneState::Overdubbing => self.stop_capture(cx, i),
@@ -976,6 +985,8 @@ impl Looper {
                 }
                 if let Some(rec) = self.rec.as_mut() {
                     rec.stop_playback = true;
+                    // The lane lands STOPPED, so nothing is handed on (`finish_capture`).
+                    rec.handoff = None;
                 }
                 self.stop_capture(cx, i);
             }
@@ -1144,8 +1155,7 @@ impl Looper {
         if wait != Applied::Done {
             return wait;
         }
-        let (recorder, handoff) = self.rec.map_or((None, None), |r| (Some(r.lane), r.handoff));
-        let Some(j) = (0..TRACK_COUNT).find(|&k| self.lanes[k].state == LaneState::Empty && Some(k) != recorder && Some(k) != handoff) else {
+        let Some(j) = self.free_lane() else {
             return Applied::Done;
         };
         let offset = (self.sample_rate as Frame * WIDE_MS + 500) / 1000;
@@ -1175,6 +1185,13 @@ impl Looper {
         let kind = JobKind::LaneCopy { src: src.live, dst: dst.live, from: i, to: j, resume, feedback: src.feedback, shift };
         self.push_job(cx.now, cx.now, j, kind, Visit { lo: 0, span: self.master, off: 0, modulus: self.master });
         Applied::Done
+    }
+
+    /// The lane a COPY fills: the first EMPTY one no RETAKE handoff records on next (the recorder's own is
+    /// never EMPTY).
+    fn free_lane(&self) -> Option<usize> {
+        let next = self.rec.and_then(|r| r.handoff);
+        (0..TRACK_COUNT).find(|&k| self.lanes[k].state == LaneState::Empty && Some(k) != next)
     }
 
     pub fn clear(&mut self, cx: &mut Cx, i: usize) -> Applied {
@@ -1389,7 +1406,7 @@ impl Looper {
             Action::Copy | Action::CopyWide => {
                 if !self.lanes[i].committed() {
                     refuse(cx, Refusal::NoCopy);
-                } else if self.lanes.iter().all(|t| t.state != LaneState::Empty) {
+                } else if self.free_lane().is_none() {
                     refuse(cx, Refusal::NoFreeLane);
                 } else if self.restart_pending() {
                     refuse(cx, Refusal::OtherRecording);
@@ -1410,6 +1427,11 @@ impl Looper {
                 if self.capturing(i) {
                     self.clear_armed = None;
                     return self.rec_dub(cx, i);
+                }
+                // Let go before its lane's turn came: a held lane records only while it is held.
+                if let Some(rec) = self.rec.as_mut().filter(|r| r.handoff == Some(i)) {
+                    self.clear_armed = None;
+                    rec.handoff = None;
                 }
             }
             Action::FadeAll => return self.fade_all(cx, i),
@@ -1436,11 +1458,17 @@ impl Looper {
             return Err(Refusal::Reversed);
         }
         let other = (0..TRACK_COUNT).any(|j| j != i && self.capturing(j));
-        let rolling = self.rec.is_some_and(|r| r.roll.is_some() && !self.lanes[r.lane].armed);
-        if other && !(t.state == LaneState::Empty && rolling) {
+        let open = self.rec.is_some_and(|r| self.opens_empty(&r));
+        if other && !(t.state == LaneState::Empty && open) {
             return Err(Refusal::OtherRecording);
         }
         Ok(())
+    }
+
+    /// Whether REC on an EMPTY lane is taken while `rec` captures: a rolling RETAKE it approves, or an
+    /// approved one whose handoff it takes over.
+    fn opens_empty(&self, rec: &Recorder) -> bool {
+        rec.handoff.is_some() || (rec.roll.is_some() && !self.lanes[rec.lane].armed)
     }
 
     // ── Takes ──────────────────────────────────────────────────────────────────────────────────────
@@ -1573,7 +1601,11 @@ impl Looper {
         let mut end = cx.now + rec.align;
         let mut bar_plan = true;
         if let Some(roll) = rec.roll {
-            let plan = self.retake_plan(cx, &rec);
+            let plan = match self.retake_plan(cx, &rec) {
+                // Approved by another lane's REC with nothing kept yet: this pass is the one to keep.
+                RetakeStop::StopNow if rec.handoff.is_some() => RetakeStop::FinishPass,
+                plan => plan,
+            };
             rec.roll = None;
             match plan {
                 RetakeStop::KeepLast => {
@@ -1584,6 +1616,9 @@ impl Looper {
                     end = rec.end.unwrap();
                     bar_plan = false; // it ends on its own pass edge
                     rec.finishing_kept = roll.kept;
+                    if rec.first_gap.is_some() {
+                        rec.handoff = None; // already damaged: it will be rejected, and hand nothing on
+                    }
                 }
                 RetakeStop::StopNow => {}
             }
@@ -1605,6 +1640,9 @@ impl Looper {
             }
         }
         let end = rec.end.map_or(end, |e| e.min(end));
+        if rec.handoff.is_some() && rec.end != Some(end) {
+            rec.cut = true;
+        }
         rec.end = Some(end);
         self.rec = Some(rec);
         if end <= cx.now {
@@ -1644,7 +1682,7 @@ impl Looper {
             return;
         }
         if let (Some(next), Some(seam)) = (rec.handoff, seam) {
-            self.start_recording(cx, next, Some(seam));
+            self.start_recording(cx, next, (!rec.cut).then_some(seam));
         } else if let (true, Some(seam)) = (rec.chain, seam) {
             // The chain: the next chained EMPTY lane in lane order from this one records from the seam,
             // its downbeat the boundary this lane starts to play from, and the selection follows it so a
@@ -2586,6 +2624,7 @@ impl Looper {
             for (from, to) in gap {
                 if rec.hit((from, to)) {
                     rec.first_gap = Some(rec.first_gap.map_or(from, |old| old.min(from)));
+                    rec.handoff = None; // a pass finishing for another lane is lost now, its turn with it
                 }
             }
         }
