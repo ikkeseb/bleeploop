@@ -35,16 +35,17 @@
 //! trigger, after the envelope's attack; a live context maps two hits inside one render quantum to one
 //! time. Time and frame rules are [`super::poly`]'s.
 
+use std::slice::{from_mut, from_ref};
 use std::sync::Arc;
 
 use super::poly::midi_to_freq;
 use super::voice::Synth;
 use crate::dsp::biquad::FilterType;
 use crate::dsp::buffer_source::{AudioBuffer, Noise, MAX_CHANNELS};
-use crate::dsp::envelope::{Adsr, AmplitudeEnvelope, Curve, Envelope};
+use crate::dsp::envelope::{Adsr, Curve, Envelope};
 use crate::dsp::fdlibm;
 use crate::dsp::filter::Filter;
-use crate::dsp::gain::{GainNode, ParamGain};
+use crate::dsp::gain::{modulate, GainNode};
 use crate::dsp::oscillator::{OscillatorType, PeriodicWave, ToneOscillator};
 use crate::dsp::param::{self, Units, QUANTUM};
 use crate::dsp::rng::Mulberry32;
@@ -96,7 +97,7 @@ impl MembraneSynth {
 /// Tone's `NoiseSynth`.
 pub struct NoiseSynth {
     pub noise: Noise,
-    pub envelope: AmplitudeEnvelope,
+    pub envelope: Envelope,
     /// The Instrument's output `Volume` (dB).
     pub volume: GainNode,
     channels: usize,
@@ -110,7 +111,7 @@ impl NoiseSynth {
         NoiseSynth {
             channels: table.number_of_channels(),
             noise: Noise::new(sample_rate, table, frame),
-            envelope: AmplitudeEnvelope::new(envelope, sample_rate, frame),
+            envelope: Envelope::new(envelope, sample_rate, frame),
             volume: GainNode::new(sample_rate as f64, volume_db, Units::Decibels, frame),
             env_out: [[0.0; Q]; MAX_CHANNELS],
             out: [[0.0; Q]; MAX_CHANNELS],
@@ -120,14 +121,14 @@ impl NoiseSynth {
     /// `triggerAttackRelease(duration, time, velocity)`; `random` is the start's `Math.random` draw
     /// and `now` Tone's current time.
     pub fn trigger_attack_release(&mut self, duration: f64, time: f64, velocity: f64, random: f64, now: f64, frame: u64) {
-        let adsr = self.envelope.envelope.adsr;
-        self.envelope.envelope.trigger_attack(time, velocity, frame);
+        let adsr = self.envelope.adsr;
+        self.envelope.trigger_attack(time, velocity, frame);
         self.noise.start(time, random, now, frame);
         if adsr.sustain == 0.0 {
             self.noise.stop(time + adsr.attack + adsr.decay, now, frame);
         }
         let release = time + duration;
-        self.envelope.envelope.trigger_release(release, frame);
+        self.envelope.trigger_release(release, frame);
         self.noise.stop(release + adsr.release, now, frame);
     }
 
@@ -136,7 +137,7 @@ impl NoiseSynth {
         let c = self.channels;
         self.noise.process(q);
         let input = (!self.noise.silent()).then(|| self.noise.output());
-        let silent = self.envelope.process_channels(q, input, &mut self.env_out[..c]);
+        let silent = self.envelope.apply(q, input, &mut self.env_out[..c]);
         let silent = self.volume.process(q, (!silent).then_some(&self.env_out[..c]), &mut self.out[..c]);
         (!silent).then_some(&self.out[..c])
     }
@@ -152,8 +153,6 @@ struct FmOscillator {
     /// Multiplies: frequency × harmonicity (the modulator's frequency), × modulationIndex.
     harmonicity: GainNode,
     modulation_index: GainNode,
-    /// A Gain at 0 whose gain the modulator drives.
-    modulation_node: ParamGain,
     harmonic: [[f32; Q]; 1],
     indexed: [[f32; Q]; 1],
     modulator_out: [f32; Q],
@@ -175,8 +174,6 @@ impl FmOscillator {
             modulator: ToneOscillator::new(Arc::clone(square), sample_rate, frame),
             harmonicity: multiply(harmonicity),
             modulation_index: multiply(modulation_index),
-            // A plain connect: the gain's schedule stays 0 at 0 and the modulator sums in.
-            modulation_node: ParamGain::new(sample_rate, 0.0, false, frame),
             harmonic: [[0.0; Q]],
             indexed: [[0.0; Q]],
             modulator_out: [0.0; Q],
@@ -198,12 +195,12 @@ impl FmOscillator {
 
     /// Render the quantum at `q` at `frequency`; `None` when silent.
     fn process(&mut self, q: u64, frequency: &[f32; Q], detune: &[f32; Q]) -> Option<&[f32; Q]> {
-        let f = std::slice::from_ref(frequency);
+        let f = from_ref(frequency);
         self.harmonicity.process(q, Some(f), &mut self.harmonic);
         self.modulation_index.process(q, Some(f), &mut self.indexed);
         let modulator_silent = self.modulator.process(q, &self.harmonic[0], detune, &mut self.modulator_out);
         let gain_input = (!modulator_silent).then_some(&self.modulator_out);
-        self.modulation_node.process(q, Some(&self.indexed[0]), gain_input, &mut self.modulated);
+        modulate(Some(&self.indexed), gain_input, from_mut(&mut self.modulated));
         for ((c, &f), &m) in self.carrier_frequency.iter_mut().zip(frequency).zip(&self.modulated) {
             *c = f + m;
         }
@@ -236,8 +233,6 @@ pub struct MetalSynth {
     /// `_filterFreqScaler`: the envelope to the highpass cutoff.
     scale: Scale,
     pub envelope: Envelope,
-    /// `_amplitude`: a Gain at 0 driven by the envelope.
-    amplitude: ParamGain,
     /// The Instrument's output `Volume` (dB).
     pub volume: GainNode,
     partial: [[f32; Q]; 1],
@@ -270,8 +265,6 @@ impl MetalSynth {
             highpass,
             scale,
             envelope: Envelope::new(Adsr::new(options.attack, options.decay, 0.0, options.release), sample_rate, frame),
-            // `envelope.connect(_amplitude.gain)`: connectSignal into a Param.
-            amplitude: ParamGain::new(sample_rate, 0.0, true, frame),
             volume: GainNode::new(rate, options.volume_db, Units::Decibels, frame),
             partial: [[0.0; Q]],
             sum: [0.0; Q],
@@ -306,7 +299,7 @@ impl MetalSynth {
         let d = self.detune.process(q, None);
         self.sum.fill(0.0);
         for (mult, osc) in self.multipliers.iter_mut().zip(self.oscillators.iter_mut()) {
-            mult.process(q, Some(std::slice::from_ref(f)), &mut self.partial);
+            mult.process(q, Some(from_ref(f)), &mut self.partial);
             if let Some(x) = osc.process(q, &self.partial[0], d) {
                 for (s, &v) in self.sum.iter_mut().zip(x) {
                     *s += v;
@@ -317,8 +310,8 @@ impl MetalSynth {
         let cutoff = self.scale.process(q, Some(env));
         self.highpass.begin_quantum_driven(q, Some(cutoff));
         self.highpass.process(0, &self.sum, &mut self.filtered);
-        let silent = self.amplitude.process(q, Some(&self.filtered), Some(env), &mut self.amp_out);
-        let silent = self.volume.process(q, (!silent).then_some(std::slice::from_ref(&self.amp_out)), &mut self.out);
+        let silent = modulate(Some(from_ref(&self.filtered)), Some(env), from_mut(&mut self.amp_out));
+        let silent = self.volume.process(q, (!silent).then_some(from_ref(&self.amp_out)), &mut self.out);
         (!silent).then_some(&self.out[0])
     }
 }

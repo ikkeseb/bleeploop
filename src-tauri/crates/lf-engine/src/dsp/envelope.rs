@@ -1,5 +1,5 @@
 //! ADSR envelopes: Tone.js 15.1.22's `component/envelope/Envelope.js` ([`Envelope`]),
-//! `AmplitudeEnvelope.js` ([`AmplitudeEnvelope`]) and `FrequencyEnvelope.js` ([`FrequencyEnvelope`]).
+//! `AmplitudeEnvelope.js` ([`Envelope::apply`]) and `FrequencyEnvelope.js` ([`FrequencyEnvelope`]).
 //!
 //! An envelope is a Tone Signal (a constant source) whose offset Tone schedules: the attack from the
 //! envelope's current value (a partial attack takes the time left at the full attack's rate), up to
@@ -17,7 +17,7 @@
 //! context time (`dsp::param`).
 
 use super::fdlibm;
-use super::gain::ParamGain;
+use super::gain::modulate;
 use super::param::{Units, QUANTUM};
 use super::signal::{Scale, Signal, WaveShaper};
 
@@ -119,35 +119,11 @@ impl Envelope {
     pub fn process(&mut self, q: u64) -> &[f32; Q] {
         self.signal.process(q, None)
     }
-}
 
-/// Tone's `AmplitudeEnvelope`: the envelope drives a gain (0 plus the envelope).
-pub struct AmplitudeEnvelope {
-    pub envelope: Envelope,
-    gain: ParamGain,
-}
-
-impl AmplitudeEnvelope {
-    pub fn new(adsr: Adsr, sample_rate: f32, frame: u64) -> Self {
-        AmplitudeEnvelope { envelope: Envelope::new(adsr, sample_rate, frame), gain: ParamGain::new(sample_rate, 0.0, true, frame) }
-    }
-
-    pub fn reset(&mut self, frame: u64) {
-        self.envelope.reset(frame);
-        self.gain.reset(0.0, true, frame);
-    }
-
-    /// Render the quantum at `q`: `input` (`None` when silent) times the envelope. The envelope runs
-    /// every quantum.
-    pub fn process(&mut self, q: u64, input: Option<&[f32; Q]>, out: &mut [f32; Q]) -> bool {
-        let env = self.envelope.process(q);
-        self.gain.process(q, input, Some(env), out)
-    }
-
-    /// [`AmplitudeEnvelope::process`] on several channels.
-    pub fn process_channels(&mut self, q: u64, input: Option<&[[f32; Q]]>, out: &mut [[f32; Q]]) -> bool {
-        let env = self.envelope.process(q);
-        self.gain.process_channels(q, input, Some(env), out)
+    /// Tone's `AmplitudeEnvelope`: render the quantum at `q` of `input` (`None` when silent) times the
+    /// envelope, one slot per channel. The envelope runs every quantum.
+    pub fn apply(&mut self, q: u64, input: Option<&[[f32; Q]]>, out: &mut [[f32; Q]]) -> bool {
+        modulate(input, Some(self.process(q)), out)
     }
 }
 
