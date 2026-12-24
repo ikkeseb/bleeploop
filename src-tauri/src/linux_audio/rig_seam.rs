@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use lf_engine::{Command, TimedCommand, SLOT_COUNT};
 
-use super::rig::{BlockClock, SeedTaken};
-use super::{lock, EngineHost, Run};
+use super::{lock, Run};
+use crate::engine_io::rig::{BlockClock, SeedTaken};
+use crate::engine_io::EngineHost;
 
 impl EngineHost {
     /// The rig restore's seed (D1, D2): each slot's level from `volumes` (A, B) as a `SetSlotGain`, but
@@ -49,10 +50,10 @@ impl EngineHost {
     /// interval after a fault). Read under `run`, then `ends` (the documented order), so the generation
     /// is the running device's engine's.
     pub(crate) fn device(&self) -> Option<u64> {
-        let run = lock(&self.core.run);
+        let run = lock(&self.core.jack.run);
         let runs = run.device.as_ref().is_some_and(|device| device.fault().is_none());
         #[cfg(test)]
-        let runs = runs || self.core.test_device.load(Acquire);
+        let runs = runs || self.core.jack.test.device.load(Acquire);
         let ends = lock(&self.core.ends);
         (runs && ends.is_some()).then(|| self.core.engine_gen.load(Acquire))
     }
@@ -120,7 +121,7 @@ impl EngineHost {
             return BlockClock::Runs(device.stamp_by(by));
         }
         #[cfg(test)]
-        if let Some(frame) = *lock(&self.core.test_anchor) {
+        if let Some(frame) = *lock(&self.core.jack.test.anchor) {
             return BlockClock::Runs(Some(frame));
         }
         if let Some(engine) = run.idle.as_mut() {
@@ -137,7 +138,7 @@ impl EngineHost {
     /// `run`, waited for until `by` at most: `None` past it.
     fn run_by(&self, by: Instant) -> Option<MutexGuard<'_, Run>> {
         loop {
-            match self.core.run.try_lock() {
+            match self.core.jack.run.try_lock() {
                 Ok(run) => return Some(run),
                 Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
                 Err(TryLockError::WouldBlock) if Instant::now() >= by => return None,
@@ -149,6 +150,6 @@ impl EngineHost {
     /// Test-only: count a device as running while an engine exists ([`EngineHost::device`]).
     #[cfg(test)]
     pub(super) fn set_test_device(&self, runs: bool) {
-        self.core.test_device.store(runs, std::sync::atomic::Ordering::Release);
+        self.core.jack.test.device.store(runs, std::sync::atomic::Ordering::Release);
     }
 }

@@ -1616,7 +1616,7 @@ impl Chains {
     /// (`EngineHost::remove_unit_keeping_tone`): a plugin unit it ends keeps `unit-<id>.tone` for the next
     /// launch's restore under its id, and the slot's file stays as it was; one already leaving (the
     /// player's removal, a source replacement) or whose removal is refused keeps its own end.
-    pub(super) fn unload_all(&self, host: &EngineHost) {
+    pub(crate) fn unload_all(&self, host: &EngineHost) {
         host.set_closing();
         let mut ids = BTreeSet::new();
         {
@@ -1658,7 +1658,7 @@ impl Chains {
     /// After `host.shutdown()`: drain `registry`, `pending_reloads` and `gone` atomically (marking
     /// `gone.joined` so any late command knows device teardown already ran), signal stop to every
     /// remaining owner and join their threads.
-    pub(super) fn join_all(&self) {
+    pub(crate) fn join_all(&self) {
         let mut entries = Vec::new();
         {
             let mut reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());

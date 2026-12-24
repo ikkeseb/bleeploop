@@ -97,7 +97,7 @@
 //! [`Rig::close`], which then has nothing to write.
 
 mod disk;
-pub(super) mod host;
+pub(crate) mod host;
 pub mod recall;
 #[cfg(all(test, windows))]
 mod host_tests;

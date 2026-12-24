@@ -1,90 +1,43 @@
-//! JACK owns the engine while the graph runs. The host keeps the rings and moves the same engine
-//! between devices of the same sample rate, so closing or changing a route preserves the loops.
-//! Session bytes, feed frames, note ownership and persisted engine settings share the Windows code.
+//! The JACK device side of the native engine (briefing: `engine_io/mod.rs`): JACK owns the engine while the
+//! graph runs. The host keeps the rings and moves the same engine between devices of the same sample rate,
+//! so closing or changing a route preserves the loops. The state its threads share, the feed, the session
+//! bytes and the chain host are `engine_io`'s; here are the device ([`device`]), JACK's transitions, its page
+//! input ([`input`]) and its commands ([`ipc`]).
 
-#[path = "../engine_io/builtins.rs"]
-mod builtins;
-// The Windows app's chain host (its model, install table, command gate, unit owners and `chain_*`
-// commands), included like the files below: each resolves `super::Core` and `super::EngineHost` to this
-// host's, which carries the members they read. It is the slot host of every Linux build, which registers
-// the `chain_*` commands; Windows registers them in debug builds alone. The rig record's entries in
-// the two shared files (`rig_view`, `add_as_host`, `Forgot`) serve JACK's rig too (`rig_seam.rs`);
-// the Windows legacy exclusion's `chain_units_exist` JACK never calls.
-#[allow(dead_code)]
-#[path = "../engine_io/chain.rs"]
-pub(crate) mod chain;
-#[allow(dead_code)]
-#[path = "../engine_io/chain_cmds.rs"]
-pub(crate) mod chain_cmds;
 #[cfg(test)]
 mod chain_tests;
-#[path = "chain_mode.rs"]
-mod mode;
-#[path = "../engine_io/unit_host.rs"]
-pub(crate) mod unit_host;
 mod device;
-pub(crate) use device::{in_rt_callback, list_inputs, list_outputs};
-#[path = "../engine_io/ends.rs"]
-mod ends;
-#[path = "../engine_io/feed.rs"]
-#[allow(dead_code)] // Folder-dialog feed holds are Windows-only.
-mod feed;
 mod input;
 pub(crate) mod ipc;
+#[path = "chain_mode.rs"]
+pub(crate) mod mode;
 #[cfg(test)]
 mod plugin_tests;
-/// What the shared chain host reads of the Windows app's legacy plugin slots (`engine_io/plugins.rs`): its
-/// adds refuse beside a loaded one. Linux has none, so its table is always empty.
-pub(crate) mod plugins {
-    pub(crate) enum EngineSlot {
-        Empty,
-    }
-}
-// The Windows app's rig record (`engine_io/rig/`, its briefing there) over JACK's `EngineApp`
-// (`chain_mode.rs`): its engine seam is `rig_seam.rs`. Its `rig_*` commands are registered as the
-// `chain_*` ones are.
-#[path = "../engine_io/rig/mod.rs"]
-pub(crate) mod rig;
 mod rig_seam;
 #[cfg(test)]
 mod rig_tests;
-#[allow(dead_code)] // Shared MIDI parsing and hardware-owner routes; JACK currently takes page notes.
-#[path = "../engine_io/midi/parse.rs"]
-mod parse;
-#[allow(dead_code)]
-#[path = "../engine_io/midi/queue.rs"]
-mod queue;
-#[allow(dead_code)]
-#[path = "../engine_io/midi/router.rs"]
-mod router;
-#[path = "../engine_io/session.rs"]
-mod session;
-#[path = "../engine_io/settings.rs"]
-mod settings;
-#[path = "../engine_io/midi/ui_route.rs"]
-mod ui_route;
-#[path = "../engine_io/wire.rs"]
-mod wire;
+
+pub(crate) use device::{in_rt_callback, list_inputs, list_outputs};
 
 use lf_engine::{scope::ScopeBin, tuner::TunerFrame};
 use lf_engine::{
     Command, Engine, EngineConfig, EngineHandle, Event, LaneState, SlotPort, TimedCommand, UnitMeter,
     SLOT_COUNT, TRACK_COUNT,
 };
-use serde::{Deserialize, Serialize};
 use std::sync::atomic::{
-    AtomicBool, AtomicI64, AtomicU32, AtomicU64,
+    AtomicBool,
     Ordering::{Acquire, Relaxed, Release},
 };
 use std::mem::ManuallyDrop;
-use std::sync::{Arc, LockResult, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::Manager;
 
-use device::{Device, DeviceRequest, DeviceStatus, Prepared};
-use ends::{Ends, FeedDrain};
-use feed::FeedThread;
-use settings::Settings;
+use device::{Device, Prepared};
 
+use crate::engine_io::ends::{Ends, FeedDrain};
+use crate::engine_io::feed::FeedThread;
+use crate::engine_io::settings::Settings;
+use crate::engine_io::{chain_cmds, rig, unit_host, AudioBackend, Core, DeviceEvent, DeviceRequest, DeviceStatus, EngineHost, InputPick, OpenError};
 use crate::host::tone::ToneStore;
 
 pub(crate) struct App {
@@ -112,7 +65,7 @@ pub(crate) fn shutdown(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<App>() else { return };
     // Once per process: an update's install runs it before the exit (`update.rs`), and an install that
     // failed after it leaves the app to a later exit, which has nothing left to close.
-    if state.host.core.exiting.load(Acquire) {
+    if state.host.core.jack.exiting.load(Acquire) {
         return;
     }
     exit_app(&state, mode::SHUTDOWN_WAIT);
@@ -135,7 +88,7 @@ fn exit_app(state: &App, bound: std::time::Duration) -> bool {
 /// and touches nothing the worker may hold (`device_op` above all, which the worker's device close holds
 /// while JACK joins a stuck callback): the process exits around it.
 fn exit_bounded(host: &EngineHost, bound: std::time::Duration, exit: impl FnOnce() + Send + 'static) -> bool {
-    host.core.exiting.store(true, Release);
+    host.core.jack.exiting.store(true, Release);
     let (done, waited) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new().name("lf-engine-shutdown".into()).spawn(move || {
         exit();
@@ -185,66 +138,46 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct EngineHost {
-    core: Arc<Core>,
+impl Default for EngineHost {
+    fn default() -> EngineHost {
+        EngineHost { core: Arc::new(Core::new()) }
+    }
 }
 
-// Only open, close, fault teardown and channel changes take device_op. The controls and feed
-// keep reading the previous device while a silent candidate negotiates with JACK. Lock order
-// in a transition is device_op → session_busy (only across a rate change) → run, then the shared
-// chain host's order, ports → settings → ends → stash → state (`unit_host.rs`).
-// No audio callback takes these locks.
-pub(crate) struct Core {
-    device_op: Mutex<()>,
+/// JACK's part of [`Core`].
+///
+/// Only open, close, fault teardown and channel changes take `op`. The controls and feed keep reading the
+/// previous device while a silent candidate negotiates with JACK. Lock order in a transition is `op` →
+/// `session_busy` (only across a rate change) → `run`, then the shared chain host's order, ports →
+/// settings → ends → stash → state (`unit_host.rs`). No audio callback takes these locks.
+#[derive(Default)]
+pub(crate) struct Jack {
+    op: Mutex<()>,
     exiting: AtomicBool,
     run: Mutex<Run>,
-    settings: Mutex<Settings>,
-    ends: Mutex<Option<Ends>>,
-    session_busy: Mutex<(u64, usize)>,
-    master_render: Mutex<()>,
-    engine_gen: AtomicU64,
-    tuner_fence: AtomicI64,
-    tuner_breaks: AtomicU64,
-    // The shared chain host's members, under the names `unit_host.rs` reads (`engine_io::Core` documents
-    // each). The ports are `None` until an engine exists.
-    ports: [Mutex<Option<SlotPort>>; SLOT_COUNT],
-    state: Mutex<unit_host::HostState>,
-    stash: Mutex<chain::Stash>,
-    /// The engine's terms for the chain units, published with every port held (0 before an engine).
-    rate: AtomicU32,
-    max_block: AtomicU32,
-    closing: AtomicBool,
-    chain_protocol_errors: AtomicU64,
-    gate_dropped: AtomicU64,
-    /// The feed's completed drains (`EngineHost::drain_feed_taps`), each bumped under `settings` at its
-    /// end: the rig's close waits for its passes (`rig_seam.rs` `EngineHost::feed_passes`,
-    /// `rig/writer.rs` `wait_published`).
-    feed_passes: AtomicU64,
-    counters: Counters,
-    /// Test-only: a device counts as running (`EngineHost::device`) while an engine exists, as no unit
-    /// test opens a JACK device.
     #[cfg(test)]
-    test_device: AtomicBool,
-    /// Test-only: the test renders the engine as a callback would, so nothing is applied idle, unfaded.
-    #[cfg(test)]
-    test_renders: AtomicBool,
-    /// Test-only: called once by `retire_engine` after the handoff, before it takes `settings`, where a
-    /// test sends through the real path into the window.
-    #[cfg(test)]
-    before_retire_locks: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    /// Test-only: run at each [`FeedAt`] (outside this lock), where a test holds a feed pass against the
-    /// rig's close.
-    #[cfg(test)]
-    feed_hook: Mutex<Option<Arc<dyn Fn(FeedAt) + Send + Sync>>>,
-    /// Test-only: a fake device's block clock, which `EngineHost::feed_anchor` and
-    /// `EngineHost::block_clock` read while no JACK device is open: the frame of the block whose
-    /// callback entered last.
-    #[cfg(test)]
-    test_anchor: Mutex<Option<i64>>,
+    test: TestHooks,
 }
 
-/// Test-only: where [`Core::feed_hook`] runs.
+#[cfg(test)]
+#[derive(Default)]
+struct TestHooks {
+    /// A device counts as running (`EngineHost::device`) while an engine exists, as no unit test opens a
+    /// JACK device.
+    device: AtomicBool,
+    /// The test renders the engine as a callback would, so nothing is applied idle, unfaded.
+    renders: AtomicBool,
+    /// Called once by `retire_engine` after the handoff, before it takes `settings`, where a test sends
+    /// through the real path into the window.
+    before_retire_locks: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Run at each [`FeedAt`] (outside this lock), where a test holds a feed pass against the rig's close.
+    feed: Mutex<Option<Arc<dyn Fn(FeedAt) + Send + Sync>>>,
+    /// A fake device's block clock, which `EngineHost::feed_anchor` and `EngineHost::block_clock` read
+    /// while no JACK device is open: the frame of the block whose callback entered last.
+    anchor: Mutex<Option<i64>>,
+}
+
+/// Test-only: where [`TestHooks::feed`] runs.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum FeedAt {
@@ -258,80 +191,24 @@ pub(super) enum FeedAt {
     Clock,
 }
 
-impl Default for Core {
-    fn default() -> Core {
-        Core {
-            device_op: Mutex::default(),
-            exiting: AtomicBool::default(),
-            run: Mutex::default(),
-            settings: Mutex::default(),
-            ends: Mutex::default(),
-            session_busy: Mutex::default(),
-            master_render: Mutex::default(),
-            engine_gen: AtomicU64::default(),
-            tuner_fence: AtomicI64::default(),
-            tuner_breaks: AtomicU64::default(),
-            ports: Default::default(),
-            state: Mutex::new(unit_host::HostState::new()),
-            stash: Mutex::new(chain::Stash::new()),
-            rate: AtomicU32::default(),
-            max_block: AtomicU32::default(),
-            closing: AtomicBool::default(),
-            chain_protocol_errors: AtomicU64::default(),
-            gate_dropped: AtomicU64::default(),
-            feed_passes: AtomicU64::default(),
-            counters: Counters::default(),
-            #[cfg(test)]
-            test_device: AtomicBool::default(),
-            #[cfg(test)]
-            test_renders: AtomicBool::default(),
-            #[cfg(test)]
-            before_retire_locks: Mutex::default(),
-            #[cfg(test)]
-            feed_hook: Mutex::default(),
-            #[cfg(test)]
-            test_anchor: Mutex::default(),
-        }
-    }
-}
-
-/// The two of the Windows device counters (`engine_io::IoCounters`) the chain host bumps.
-#[derive(Default)]
-struct Counters {
-    commands_full: AtomicU64,
-    panics: AtomicU64,
-}
-
-/// Who takes `settings` or `ends` (`engine_io::LockSite`): the names the shared chain host passes. JACK
-/// times no lock wait, so every site locks alike.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum LockSite {
-    Settings,
-    Ends,
-}
-
-/// Take `mutex` for `site`, as `engine_io::lock_at` does in a release build.
-fn lock_at<T>(mutex: &Mutex<T>, _site: LockSite) -> LockResult<MutexGuard<'_, T>> {
-    mutex.lock()
-}
-
 impl Core {
-    fn rate(&self) -> Option<u32> {
+    /// The rate of the engine there is, `None` with none (`Core::rate` outlives a faulted engine's ends).
+    fn engine_rate(&self) -> Option<u32> {
         lock(&self.ends).as_ref().map(|e| e.rate)
     }
 
     /// Test-only: run the test's feed hook at `at`.
     #[cfg(test)]
     fn feed_at(&self, at: FeedAt) {
-        let hook = lock(&self.feed_hook).clone();
+        let hook = lock(&self.jack.test.feed).clone();
         if let Some(hook) = hook {
             hook(at);
         }
     }
 
     /// While no device runs, apply the ports' messages on the idle engine at once (`unit_host::service_if_idle`).
-    fn service_slots_if_idle(&self) {
-        self.service_idle_locked(&mut lock(&self.run));
+    pub(crate) fn service_slots_if_idle(&self) {
+        self.service_idle_locked(&mut lock(&self.jack.run));
     }
 
     /// [`Core::service_slots_if_idle`] under the caller's `run` (`publish_if_idle` holds it). An engine
@@ -341,7 +218,7 @@ impl Core {
             return;
         }
         #[cfg(test)]
-        if self.test_renders.load(Acquire) {
+        if self.jack.test.renders.load(Acquire) {
             return;
         }
         let Some(engine) = run.idle.as_mut() else { return };
@@ -378,7 +255,7 @@ impl Core {
             **port = None;
         }
         #[cfg(test)]
-        if let Some(hook) = lock(&self.before_retire_locks).take() {
+        if let Some(hook) = lock(&self.jack.test.before_retire_locks).take() {
             hook();
         }
         {
@@ -410,7 +287,7 @@ impl Core {
 
     /// The shutdown's: evict the engine a close kept (`retire_engine`) and withdraw the chain units' terms.
     fn retire_idle(&self) {
-        let mut run = lock(&self.run);
+        let mut run = lock(&self.jack.run);
         let engine = run.idle.take();
         run.frame = 0;
         self.retire_engine(&mut run, engine);
@@ -428,29 +305,6 @@ struct Run {
     frame: i64,
     events: Vec<DeviceEvent>,
     input: input::Input,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) enum DeviceEvent {
-    EngineFaulted,
-    Lost { backend: String, reason: String },
-}
-
-#[derive(Serialize)]
-pub(crate) enum OpenError {
-    RateChange {
-        device: String,
-        from: u32,
-        to: u32,
-    },
-    #[serde(untagged)]
-    Failed(String),
-}
-
-impl From<String> for OpenError {
-    fn from(message: String) -> Self {
-        Self::Failed(message)
-    }
 }
 
 fn engine_ends(handle: EngineHandle, rate: u32) -> (Ends, [SlotPort; SLOT_COUNT]) {
@@ -480,13 +334,13 @@ impl EngineHost {
         force: bool,
         prepare: impl FnOnce(&DeviceRequest) -> Result<Prepared, String>,
     ) -> Result<DeviceStatus, OpenError> {
-        let _op = lock(&self.core.device_op);
-        if self.core.exiting.load(Acquire) {
+        let _op = lock(&self.core.jack.op);
+        if self.core.jack.exiting.load(Acquire) {
             return Err("the app is closing".to_string().into());
         }
         self.retire_fault();
         {
-            let mut run = lock(&self.core.run);
+            let mut run = lock(&self.core.jack.run);
             if let Some(device) = run.device.as_ref().filter(|d| {
                 run.request
                     .as_ref()
@@ -504,13 +358,13 @@ impl EngineHost {
         // exclude a load between the rate refusal check and the handoff. Same-rate opens retain
         // the port, so snapshot and import can continue throughout their negotiation.
         let rate = route.rate();
-        let replacing = self.core.rate().is_some_and(|old| old != rate);
+        let replacing = self.core.engine_rate().is_some_and(|old| old != rate);
         let _session = replacing.then(|| lock(&self.core.session_busy));
         if replacing && !force {
             self.check_rate(rate)?;
         }
         let previous = {
-            let run = lock(&self.core.run);
+            let run = lock(&self.core.jack.run);
             run.device.as_ref().and(run.request.clone())
         };
         // The server's quantum is global. A rate refusal must precede the setter. When the
@@ -527,11 +381,11 @@ impl EngineHost {
             route.settle()?;
             self.install(route, request).map_err(OpenError::from)
         })();
-        if switched.is_err() && lock(&self.core.run).device.is_none() {
+        if switched.is_err() && lock(&self.core.jack.run).device.is_none() {
             if let Some(old) = previous {
                 let restored = (|| -> Result<(), String> {
                     let mut rollback = Prepared::new(&old)?;
-                    if self.core.rate().is_some_and(|rate| rate != rollback.rate()) {
+                    if self.core.engine_rate().is_some_and(|rate| rate != rollback.rate()) {
                         return Err("the previous JACK route changed sample rate".into());
                     }
                     rollback.request_buffer(old.buffer)?;
@@ -540,8 +394,8 @@ impl EngineHost {
                 })();
                 if let Err(why) = restored {
                     log::warn!("JACK could not restore the previous route: {why}");
-                    lock(&self.core.run).events.push(DeviceEvent::Lost {
-                        backend: "Jack".into(),
+                    lock(&self.core.jack.run).events.push(DeviceEvent::Lost {
+                        backend: AudioBackend::Jack,
                         reason: why,
                     });
                 }
@@ -569,8 +423,8 @@ impl EngineHost {
     fn install(&self, route: Prepared, request: DeviceRequest) -> Result<DeviceStatus, String> {
         let rate = route.rate();
         let retained = {
-            let mut run = lock(&self.core.run);
-            if self.core.rate() == Some(rate) {
+            let mut run = lock(&self.core.jack.run);
+            if self.core.engine_rate() == Some(rate) {
                 run.idle.take().map(|e| (e, run.frame))
             } else {
                 None
@@ -580,7 +434,7 @@ impl EngineHost {
             match route.start(engine, frame) {
                 Ok(device) => device,
                 Err((why, engine)) => {
-                    lock(&self.core.run).idle = Some(engine);
+                    lock(&self.core.jack.run).idle = Some(engine);
                     return Err(why);
                 }
             }
@@ -590,7 +444,7 @@ impl EngineHost {
             self.new_engine(rate, |_, engine| route.start(engine, 0).map_err(|(why, _)| why))?
         };
         let status = device.status();
-        let mut run = lock(&self.core.run);
+        let mut run = lock(&self.core.jack.run);
         run.device = Some(device);
         run.request = Some(request);
         Ok(status)
@@ -615,7 +469,7 @@ impl EngineHost {
         let max_block = config.max_block;
         let (engine, handle) = Engine::new(config);
         let (mut ends, new_ports) = engine_ends(handle, rate);
-        let mut run = lock(&self.core.run);
+        let mut run = lock(&self.core.jack.run);
         // Lock order: run → ports → settings (`Core`).
         let mut ports = self.core.ports.each_ref().map(lock);
         let mut settings = lock(&self.core.settings);
@@ -694,13 +548,13 @@ impl EngineHost {
     // The caller owns device_op. During jack_client_close the old rings stay reachable,
     // and once it joins, session jobs can be serviced on the stopped engine.
     fn stop_device(&self, reason: Option<&str>) {
-        let device = lock(&self.core.run).device.take();
+        let device = lock(&self.core.jack.run).device.take();
         let Some(device) = device else {
             return;
         };
         let (mut engine, frame, faulted) = device.stop();
         if faulted {
-            let mut run = lock(&self.core.run);
+            let mut run = lock(&self.core.jack.run);
             run.events.push(DeviceEvent::EngineFaulted);
             run.idle = None;
             run.frame = 0;
@@ -710,28 +564,28 @@ impl EngineHost {
             return;
         }
         engine.punch_out();
-        let mut run = lock(&self.core.run);
+        let mut run = lock(&self.core.jack.run);
         run.frame = frame;
         run.idle = Some(engine);
         self.core.tuner_fence.store(frame, Relaxed);
         self.core.tuner_breaks.fetch_add(1, Release);
         if let Some(why) = reason {
             run.events.push(DeviceEvent::Lost {
-                backend: "Jack".into(),
+                backend: AudioBackend::Jack,
                 reason: why.into(),
             });
         }
     }
 
     fn close(&self) {
-        let _op = lock(&self.core.device_op);
+        let _op = lock(&self.core.jack.op);
         self.stop_device(None);
     }
 
-    fn set_channel(&self, slot: usize, channel: Option<device::InputPick>) -> Result<(), String> {
-        let _op = lock(&self.core.device_op);
+    fn set_channel(&self, slot: usize, channel: Option<InputPick>) -> Result<(), String> {
+        let _op = lock(&self.core.jack.op);
         self.retire_fault();
-        let mut run = lock(&self.core.run);
+        let mut run = lock(&self.core.jack.run);
         let device = run.device.as_mut().ok_or("no JACK device is open")?;
         device.set_channel(slot, channel)?;
         if let Some(request) = &mut run.request {
@@ -740,20 +594,20 @@ impl EngineHost {
         Ok(())
     }
 
-    fn status(&self) -> Option<DeviceStatus> {
+    pub(crate) fn status(&self) -> Option<DeviceStatus> {
         self.poll_fault();
-        lock(&self.core.run)
+        lock(&self.core.jack.run)
             .device
             .as_ref()
             .filter(|d| d.fault().is_none())
             .map(Device::status)
     }
 
-    fn feed_anchor(&self) -> Option<(i64, f64, u32)> {
-        let run = lock(&self.core.run);
+    pub(crate) fn feed_anchor(&self) -> Option<(i64, f64, u32)> {
+        let run = lock(&self.core.jack.run);
         #[cfg(test)]
         if run.device.is_none() {
-            return lock(&self.core.test_anchor).map(|frame| (frame, 0.0, self.core.rate.load(Relaxed)));
+            return lock(&self.core.jack.test.anchor).map(|frame| (frame, 0.0, self.core.rate.load(Relaxed)));
         }
         let device = run.device.as_ref()?;
         let (frame, at_ms) = device.anchor()?;
@@ -763,22 +617,22 @@ impl EngineHost {
     // Health polling never waits behind an open. Its owner checks again after prepare, and
     // stop_device always inspects the callback's outcome after it joins.
     fn poll_fault(&self) {
-        if let Ok(_op) = self.core.device_op.try_lock() {
+        if let Ok(_op) = self.core.jack.op.try_lock() {
             self.retire_fault();
         }
     }
 
     fn retire_fault(&self) {
-        let reason = lock(&self.core.run).device.as_ref().and_then(Device::fault);
+        let reason = lock(&self.core.jack.run).device.as_ref().and_then(Device::fault);
         if let Some(reason) = reason {
             log::warn!("JACK device lost: {reason}");
             self.stop_device(Some(reason));
         }
     }
 
-    fn publish_if_idle(&self) {
+    pub(crate) fn publish_if_idle(&self) {
         self.poll_fault();
-        let mut run = lock(&self.core.run);
+        let mut run = lock(&self.core.jack.run);
         run.input.drain(self);
         // The chain units' port messages too, under this guard (R5: `run` is never taken twice).
         self.core.service_idle_locked(&mut run);
@@ -787,24 +641,24 @@ impl EngineHost {
         }
     }
 
-    fn service_session_if_idle(&self) {
+    pub(crate) fn service_session_if_idle(&self) {
         self.poll_fault();
-        if let Some(engine) = lock(&self.core.run).idle.as_mut() {
+        if let Some(engine) = lock(&self.core.jack.run).idle.as_mut() {
             engine.service_session_idle();
         }
     }
 
-    fn settings(&self) -> Vec<Command> {
+    pub(crate) fn settings(&self) -> Vec<Command> {
         lock(&self.core.settings).replay().collect()
     }
-    fn mixes(&self) -> Vec<Event> {
+    pub(crate) fn mixes(&self) -> Vec<Event> {
         lock(&self.core.settings).mixes().collect()
     }
-    fn take_device_events(&self) -> Vec<DeviceEvent> {
-        std::mem::take(&mut lock(&self.core.run).events)
+    pub(crate) fn take_device_events(&self) -> Vec<DeviceEvent> {
+        std::mem::take(&mut lock(&self.core.jack.run).events)
     }
-    fn take_meter(&self) -> ([[f32; 2]; SLOT_COUNT], [bool; SLOT_COUNT]) {
-        lock(&self.core.run)
+    pub(crate) fn take_meter(&self) -> ([[f32; 2]; SLOT_COUNT], [bool; SLOT_COUNT]) {
+        lock(&self.core.jack.run)
             .device
             .as_ref()
             .map(Device::meter)
@@ -849,7 +703,7 @@ impl EngineHost {
         Ok(())
     }
 
-    fn drain_feed_taps(
+    pub(crate) fn drain_feed_taps(
         &self,
         out: &mut Vec<Event>,
         columns: Option<&mut Vec<ScopeBin>>,
@@ -993,13 +847,13 @@ mod tests {
             played > 1.0,
             "the loop must remain audible with its input silenced: {played}"
         );
-        lock(&host.core.run).idle = Some(Box::new(engine));
+        lock(&host.core.jack.run).idle = Some(Box::new(engine));
         let bytes = host.snapshot(false).unwrap();
         let size = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
         let header: Value = serde_json::from_slice(&bytes[4..4 + size]).unwrap();
         assert_eq!(header["tracks"][0]["frames"], 32_000);
         // Recovery saves nothing whose engine is not the one its page shows.
-        let shown = feed::Feed::new(host.clone()).tick(true).unwrap();
+        let shown = crate::engine_io::feed::Feed::new(host.clone()).tick(true).unwrap();
         assert_eq!(header["engine"], json!(shown.engine.unwrap()));
         let samples: Vec<_> = bytes[4 + size..]
             .chunks_exact(4)
@@ -1033,7 +887,7 @@ mod tests {
         let (mut engine, handle) = Engine::new(config);
         *lock(&host.core.ends) = Some(engine_ends(handle, 16_000).0);
         let epoch = {
-            let mut run = lock(&host.core.run);
+            let mut run = lock(&host.core.jack.run);
             let epoch = run
                 .input
                 .subscribe(&host, 1.0, Channel::new(|_| Ok(())), true);
@@ -1052,7 +906,7 @@ mod tests {
             input_frames: 0,
         };
         engine.process(&cx, &[0.0; 128], &mut [0.0; 128], &mut [0.0; 128]);
-        lock(&host.core.run).idle = Some(Box::new(engine));
+        lock(&host.core.jack.run).idle = Some(Box::new(engine));
 
         let req: DeviceRequest = serde_json::from_value(json!({"backend":"Jack","inputChannels":[0,0]})).unwrap();
         let (started, preparing) = mpsc::sync_channel(0);
@@ -1085,7 +939,7 @@ mod tests {
                     json!([{"input":{"note":{"owner":"key:A","note":60,"velocity":0,"on":false}}}]),
                 )
                 .unwrap();
-                let result = lock(&play_host.core.run)
+                let result = lock(&play_host.core.jack.run)
                     .input
                     .send(&play_host, epoch, release, false)
                     .unwrap();

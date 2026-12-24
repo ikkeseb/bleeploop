@@ -14,31 +14,31 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use lf_engine::{UnitId, SLOT_COUNT};
 
-use super::chain_cmds::Chains;
-use super::plugins::EngineSlot;
-use super::rig::host::{AppHost, AppLoader};
-use super::rig::{self, Rig};
-use super::EngineHost;
+use crate::engine_io::chain_cmds::Chains;
+use crate::engine_io::plugins::EngineSlot;
+use crate::engine_io::rig::host::{AppHost, AppLoader};
+use crate::engine_io::rig::{self, Rig};
+use crate::engine_io::EngineHost;
 use crate::host::tone::ToneStore;
 
 static APP: OnceLock<EngineApp> = OnceLock::new();
 
 /// The exit's bound, the Windows app's (`engine_io/mode.rs`): `linux_audio::shutdown` waits this long for
 /// its worker, and a second rig close as long for the first.
-pub(super) const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+pub(crate) const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 
 /// The chain host's handles, for the `chain_*` commands.
 pub(crate) struct EngineApp {
     host: EngineHost,
     /// The Windows app's run exclusion with its legacy slots: always empty here. Shared with the rig's
     /// restore host, as are `chains` and `tones`.
-    pub(super) slots: Arc<Mutex<[EngineSlot; SLOT_COUNT]>>,
-    pub(super) chains: Arc<Chains>,
+    pub(crate) slots: Arc<Mutex<[EngineSlot; SLOT_COUNT]>>,
+    pub(crate) chains: Arc<Chains>,
     /// `None` without an app-local data folder: plugins then load at their defaults and keep nothing.
-    pub(super) tones: Option<ToneStore>,
+    pub(crate) tones: Option<ToneStore>,
     /// The chains' rig record (`engine_io/rig`): opened by the page's `rig_open`, closed first at the exit
     /// (`linux_audio::exit_in_order`).
-    pub(super) rig: Arc<Rig>,
+    pub(crate) rig: Arc<Rig>,
 }
 
 impl EngineApp {
@@ -46,7 +46,7 @@ impl EngineApp {
     /// call is ignored. `data`: the app-local data folder, where the scan's cache and the player's plugin
     /// folders live ([`scan_in`]) and the rig record with them (`rig::files`). `app`: where a
     /// restored plugin's window events go (`AppLoader`).
-    pub(super) fn setup(app: &tauri::AppHandle, host: EngineHost, tones: Option<ToneStore>, data: Option<PathBuf>) {
+    pub(crate) fn setup(app: &tauri::AppHandle, host: EngineHost, tones: Option<ToneStore>, data: Option<PathBuf>) {
         let slots = Arc::new(Mutex::new(std::array::from_fn(|_| EngineSlot::Empty)));
         let chains = Arc::new(Chains::new().with_scan({
             let data = data.clone();
@@ -61,21 +61,21 @@ impl EngineApp {
         }
     }
 
-    pub(super) fn host(&self) -> Result<EngineHost, String> {
+    pub(crate) fn host(&self) -> Result<EngineHost, String> {
         Ok(self.host.clone())
     }
 
     /// JACK's "MIDI host" is the page's input router (`input::Input`, under `run`): JACK runs no native
     /// MIDI, the page's notes and picks come through `input_send`. Always there, so never the error the
     /// Windows app answers when native MIDI does not run.
-    pub(super) fn with_midi<R>(&self, f: impl FnOnce(&MidiHost) -> R) -> Result<R, String> {
+    pub(crate) fn with_midi<R>(&self, f: impl FnOnce(&MidiHost) -> R) -> Result<R, String> {
         Ok(f(&MidiHost { host: self.host.clone() }))
     }
 }
 
 /// What `EngineApp::with_midi` hands a call: the page's input router, reached under `run`.
 pub(crate) struct MidiHost {
-    pub(super) host: EngineHost,
+    pub(crate) host: EngineHost,
 }
 
 impl MidiHost {
@@ -86,7 +86,7 @@ impl MidiHost {
     /// thread, after `add_as_host` returned), so it adds no edge to the lock order. A forget may wait
     /// behind a device op that holds `run` (a JACK open), delaying that add's answer.
     pub(crate) fn forget_picks(&self, slot: Option<u8>, unit: UnitId) {
-        super::lock(&self.host.core.run).input.forget_picks(slot, unit);
+        super::lock(&self.host.core.jack.run).input.forget_picks(slot, unit);
     }
 }
 

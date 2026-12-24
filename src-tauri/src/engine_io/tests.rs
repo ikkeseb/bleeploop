@@ -16,7 +16,7 @@ use super::owner::Request;
 use super::{DeviceEvent, DeviceRequest, DeviceStatus, EngineHost, HostConfig, InputPick, OpenError, LOAD_BINS};
 use InputPick::{Mono, Pair};
 use crate::asio_startup::{AsioStartupStatus, AsioStatusReport};
-use crate::audio_output::AudioBackend;
+use crate::engine_io::AudioBackend;
 
 /// The longest any wait here takes: the fake plays faster than real time, so a wait that runs this long
 /// is a failure, not a slow machine.

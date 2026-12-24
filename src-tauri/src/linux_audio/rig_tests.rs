@@ -30,15 +30,15 @@ use lf_engine::{Command, Engine, InputSendParam, Instrument, NoteTarget, Process
 use lf_rig::marker::MarkerRead;
 use lf_rig::{AddFail, AddOk, AddState, Disposition, Notice, Place, PlateState, PlateView, PluginRecord, PluginRefView, Retry, RigRecord, RigStatus, SlotRecord, UnitBody, UnitId, UnitRecord, Version1, IMPORT_STALE, SAVE_QUIET, SETTLE};
 
-use super::chain::{PluginRef, UnitSpec, WireParams};
-use super::builtins::Builtins;
-use super::chain_cmds::{Added, Chains, Scan};
-use super::feed::FeedThread;
-use super::plugins::EngineSlot;
-use super::rig::host::{AppHost, Loader};
-use super::rig::recall::{Recall, RecallUnit};
-use super::rig::{files, RestoreHost, Rig, RigModel, SeedTaken};
-use super::unit_host::{BuiltinFactory, Params, Terms, Unit, UnitHost, BEFORE_EXCHANGE};
+use crate::engine_io::chain::{PluginRef, UnitSpec, WireParams};
+use crate::engine_io::builtins::Builtins;
+use crate::engine_io::chain_cmds::{Added, Chains, Scan};
+use crate::engine_io::feed::FeedThread;
+use crate::engine_io::plugins::EngineSlot;
+use crate::engine_io::rig::host::{AppHost, Loader};
+use crate::engine_io::rig::recall::{Recall, RecallUnit};
+use crate::engine_io::rig::{files, RestoreHost, Rig, RigModel, SeedTaken};
+use crate::engine_io::unit_host::{BuiltinFactory, Params, Terms, Unit, UnitHost, BEFORE_EXCHANGE};
 use super::{exit_app, exit_in_order, lock, App, DeviceEvent, EngineHost, FeedAt};
 use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneIdentity, ToneKey, ToneStore};
@@ -391,7 +391,7 @@ impl Launch {
 
     /// The idle engine faults as a callback's would (`stop_device`'s faulted branch): no engine is left.
     pub(super) fn fault(&self) {
-        let mut run = lock(&self.host.core.run);
+        let mut run = lock(&self.host.core.jack.run);
         run.events.push(DeviceEvent::EngineFaulted);
         let engine = run.idle.take();
         run.frame = 0;
@@ -405,7 +405,7 @@ impl Launch {
     }
 
     fn has_engine(&self) -> bool {
-        lock(&self.host.core.run).idle.is_some()
+        lock(&self.host.core.jack.run).idle.is_some()
     }
 
     /// One feed pass by hand: the idle service, then the drain (`Feed::tick`'s order).
@@ -433,7 +433,7 @@ impl Launch {
         let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
         for _ in 0..blocks {
             {
-                let mut run = lock(&self.host.core.run);
+                let mut run = lock(&self.host.core.jack.run);
                 let engine = run.idle.as_mut().expect("an idle engine");
                 let cx = ProcessContext { frame: self.frame, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
                 engine.process_inputs(&cx, [[&input, &input], [&silent, &silent]], &mut l, &mut r);
@@ -567,7 +567,7 @@ impl Launch {
 
     /// [`Launch::exit`] with a feed thread of its own, as the app's runs.
     fn quit(self) {
-        self.host.core.test_renders.store(false, SeqCst);
+        self.host.core.jack.test.renders.store(false, SeqCst);
         let feed = FeedThread::spawn(self.host.clone()).expect("the feed thread");
         self.exit(feed);
     }
@@ -706,7 +706,7 @@ fn applied_edit_in_the_ring(folder: &Folder) -> Launch {
 /// into the model whether close waited for it or not.
 fn drains_wait_for_close(host: &EngineHost) {
     let read = AtomicBool::new(false);
-    *lock(&host.core.feed_hook) = Some(Arc::new(move |at| match at {
+    *lock(&host.core.jack.test.feed) = Some(Arc::new(move |at| match at {
         FeedAt::Read => read.store(true, SeqCst),
         FeedAt::Start => {
             let until = Instant::now() + Duration::from_secs(1);
@@ -777,7 +777,7 @@ fn u4_a_drain_under_way_when_close_reads_the_pass_count_is_in_that_count() {
     let host = EngineHost::default();
     let (at_end, read) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (end, seen) = (at_end.clone(), read.clone());
-    *lock(&host.core.feed_hook) = Some(Arc::new(move |at| match at {
+    *lock(&host.core.jack.test.feed) = Some(Arc::new(move |at| match at {
         // The drain, under `settings`, waits for the read to begin, then a little longer, so the read
         // waits on the lock (a read that took no lock has its answer by then).
         FeedAt::End => {
@@ -824,7 +824,7 @@ fn u4_the_exit_returns_at_its_bound_while_a_step_holds_the_device_lock() {
     let (held, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (holder, holds, finished) = (host.clone(), held.clone(), done.clone());
     std::thread::spawn(move || {
-        let _op = lock(&holder.core.device_op);
+        let _op = lock(&holder.core.jack.op);
         holds.store(true, SeqCst);
         std::thread::sleep(Duration::from_secs(3));
         finished.store(true, SeqCst);
@@ -839,7 +839,7 @@ fn u4_the_exit_returns_at_its_bound_while_a_step_holds_the_device_lock() {
     let took = began.elapsed();
     assert!(!in_time, "the device close outlasts the bound");
     assert!(took < Duration::from_millis(1500), "the exit returned {took:?} after it began, past its 1 s bound");
-    assert!(host.core.exiting.load(Acquire), "the host is marked exiting");
+    assert!(host.core.jack.exiting.load(Acquire), "the host is marked exiting");
     // The process would exit around the worker; the test waits for the lock to go.
     let until = Instant::now() + PATIENCE;
     while !done.load(SeqCst) {
@@ -893,7 +893,7 @@ const CLOCK_READS: u64 = 10;
 
 impl FakeJack {
     fn start(launch: &Launch, seen: &Arc<CloseSeen>) -> FakeJack {
-        let mut engine = lock(&launch.host.core.run).idle.take().expect("an idle engine");
+        let mut engine = lock(&launch.host.core.jack.run).idle.take().expect("an idle engine");
         let (stop, blocks) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
         let (halt, count, core, seen) = (stop.clone(), blocks.clone(), launch.host.core.clone(), seen.clone());
         let mut frame = launch.frame;
@@ -908,7 +908,7 @@ impl FakeJack {
                     // time): its baseline is the stamp before this entry.
                     seen.hold_until(|| seen.clocks.load(SeqCst) >= 2 || halt.load(SeqCst));
                 }
-                *lock(&core.test_anchor) = Some(frame);
+                *lock(&core.jack.test.anchor) = Some(frame);
                 if armed && !held {
                     held = true;
                     let at = seen.clocks.load(SeqCst);
@@ -939,8 +939,8 @@ impl FakeJack {
     fn stop(self) {
         self.stop.store(true, SeqCst);
         let engine = self.join.join().expect("the fake device's thread");
-        *lock(&self.host.core.test_anchor) = None;
-        lock(&self.host.core.run).idle = Some(engine);
+        *lock(&self.host.core.jack.test.anchor) = None;
+        lock(&self.host.core.jack.run).idle = Some(engine);
     }
 
     /// The device's stop as `stop_device` makes it at a device switch, its callback's join long: the
@@ -951,12 +951,12 @@ impl FakeJack {
     fn stop_joining(self, seen: &Arc<CloseSeen>) -> std::thread::JoinHandle<()> {
         self.stop.store(true, SeqCst);
         let engine = self.join.join().expect("the fake device's thread");
-        *lock(&self.host.core.test_anchor) = None;
+        *lock(&self.host.core.jack.test.anchor) = None;
         let (host, seen) = (self.host, seen.clone());
         let from = seen.clocks.load(SeqCst);
         std::thread::spawn(move || {
             seen.hold_until(|| (seen.clocks.load(SeqCst) >= from + 5 && seen.held.load(SeqCst) > 0) || seen.closed.load(SeqCst));
-            lock(&host.core.run).idle = Some(engine);
+            lock(&host.core.jack.run).idle = Some(engine);
         })
     }
 }
@@ -986,7 +986,7 @@ impl CloseSeen {
     fn install(host: &EngineHost) -> Arc<CloseSeen> {
         let seen = Arc::new(CloseSeen::default());
         let hook = seen.clone();
-        *lock(&host.core.feed_hook) = Some(Arc::new(move |at| match at {
+        *lock(&host.core.jack.test.feed) = Some(Arc::new(move |at| match at {
             FeedAt::Read => {
                 hook.reads.fetch_add(1, SeqCst);
             }
@@ -1102,15 +1102,15 @@ fn u4_close_gives_up_its_clock_read_at_its_deadline_while_run_is_held() {
     let launch = Launch::new(&folder);
     launch.engine_at(RATE);
     assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
-    let engine = lock(&launch.host.core.run).idle.take().expect("an idle engine");
+    let engine = lock(&launch.host.core.jack.run).idle.take().expect("an idle engine");
     let (held, stalled) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
     let clocks = AtomicU64::new(0);
     let (host, flag, stall) = (launch.host.clone(), held.clone(), stalled.clone());
-    *lock(&launch.host.core.feed_hook) = Some(Arc::new(move |at| {
+    *lock(&launch.host.core.jack.test.feed) = Some(Arc::new(move |at| {
         if at == FeedAt::Clock && clocks.fetch_add(1, SeqCst) == 1 {
             let (host, holds) = (host.clone(), flag.clone());
             *lock(&stall) = Some(std::thread::spawn(move || {
-                let _run = lock(&host.core.run);
+                let _run = lock(&host.core.jack.run);
                 holds.store(true, SeqCst);
                 std::thread::sleep(Duration::from_secs(3));
             }));
@@ -1130,8 +1130,8 @@ fn u4_close_gives_up_its_clock_read_at_its_deadline_while_run_is_held() {
     assert!(took < Duration::from_millis(1100), "close took {took:?} while `run` was held 3 s");
     let stall = lock(&stalled).take().expect("the stall");
     stall.join().expect("the stall's thread");
-    *lock(&launch.host.core.feed_hook) = None;
-    lock(&launch.host.core.run).idle = Some(engine);
+    *lock(&launch.host.core.jack.test.feed) = None;
+    lock(&launch.host.core.jack.run).idle = Some(engine);
     feed.stop();
     launch.quit();
 }
@@ -1571,7 +1571,7 @@ fn u7_the_restore_seats_reverb_and_ott_at_their_places_and_holds_the_vst2_at_its
             assert_eq!(launch.plates(1), [5, 6, 7], "launch {launch_no}: the yielded source's failed plate stays");
             let source = lock(&launch.host.core.state).model.find_plate(7).map(|(_, p)| (p.state, p.error.clone()));
             assert!(
-                source.as_ref().is_some_and(|(state, why)| *state == super::chain::PlateState::Failed && why.as_deref().is_some_and(|w| w.contains("never replaces"))),
+                source.as_ref().is_some_and(|(state, why)| *state == crate::engine_io::chain::PlateState::Failed && why.as_deref().is_some_and(|w| w.contains("never replaces"))),
                 "launch {launch_no}: it reads why it yielded: {source:?}"
             );
         } else {
@@ -1665,10 +1665,10 @@ fn u7_a_restored_effect_that_comes_up_a_source_heads_its_slot_and_the_record_wri
 /// first plate that counts as applied (seated, leaving, reloading, or failed and parked) reads a source,
 /// as the feed's snapshot carries it.
 fn go_live_hidden(launch: &Launch, slot: usize) -> Option<String> {
-    use super::chain::PlateState as Wire;
+    use crate::engine_io::chain::PlateState as Wire;
     let chains = lock(&launch.host.core.state).model.snapshot().chains;
     let units = &chains[slot].units;
-    let applied = |u: &&super::chain::UnitState| {
+    let applied = |u: &&crate::engine_io::chain::UnitState| {
         matches!(u.state, Wire::Seated | Wire::Leaving) || u.reloading || (u.state == Wire::Failed && u.parked)
     };
     units.iter().find(applied).filter(|u| u.source).map(|head| format!("the applied head {} reads a source: {:?}", head.id, units))
@@ -1734,7 +1734,7 @@ fn u7_a_restored_effect_whose_restart_reactivates_it_as_a_source_behind_an_echo_
     }
     let plate = |l: &Launch| lock(&l.host.core.state).model.find_plate(6).map(|(_, p)| (p.state, p.parked, p.error.clone()));
     let placement = |why: &Option<String>| why.as_deref().is_some_and(|w| w.contains("(Placement)"));
-    let held = |l: &Launch| plate(l).is_some_and(|(state, parked, why)| state == super::chain::PlateState::Failed && parked && placement(&why));
+    let held = |l: &Launch| plate(l).is_some_and(|(state, parked, why)| state == crate::engine_io::chain::PlateState::Failed && parked && placement(&why));
     let deadline = Instant::now() + PATIENCE;
     while !held(&launch) {
         launch.step();
@@ -1764,9 +1764,9 @@ fn u7_a_restored_effect_whose_restart_reactivates_it_as_a_source_behind_an_echo_
         sample(&launch, "after the rebuild");
     }
     let after = plate(&launch);
-    assert!(after.as_ref().is_some_and(|(state, _, why)| *state == super::chain::PlateState::Failed && placement(why)), "still held after the rebuild: {after:?}");
+    assert!(after.as_ref().is_some_and(|(state, _, why)| *state == crate::engine_io::chain::PlateState::Failed && placement(why)), "still held after the rebuild: {after:?}");
     assert_eq!(launch.plates(0), [8, 6]);
-    let seats: Vec<UnitId> = lock(&launch.host.core.run).idle.as_ref().map(|e| e.chain(0).map(|s| s.unit).collect()).unwrap_or_default();
+    let seats: Vec<UnitId> = lock(&launch.host.core.jack.run).idle.as_ref().map(|e| e.chain(0).map(|s| s.unit).collect()).unwrap_or_default();
     assert_eq!(seats, [8], "the new engine seats only the ECHO");
     assert_eq!(folder.ids(0), [8, 6], "the record still keeps it");
     assert_eq!(unit_tone(), saved, "and its tone");
@@ -2021,7 +2021,7 @@ fn u10_an_add_refused_before_its_load_as_the_app_closes_leaves_no_marker() {
         assert_eq!(folder.marker(), MarkerRead::Names(vec![1]), "the marker names P before its load");
         launch.engine_at(OTHER);
         let release = gate.clone();
-        *lock(&launch.host.core.feed_hook) = Some(Arc::new(move |at| {
+        *lock(&launch.host.core.jack.test.feed) = Some(Arc::new(move |at| {
             if at == FeedAt::Read {
                 release.open();
             }
@@ -2030,7 +2030,7 @@ fn u10_an_add_refused_before_its_load_as_the_app_closes_leaves_no_marker() {
         assert!(!folder.marker_file(), "no marker for a load that never started: {:?}", folder.marker());
         assert!(folder.tone_files(1), "P's tone stays");
         assert_eq!(folder.ids(0), [1], "P stays in the record");
-        *lock(&launch.host.core.feed_hook) = None;
+        *lock(&launch.host.core.jack.test.feed) = None;
         launch.quit();
     }
     let loader = FakeLoader::new(|_| FakePluginConfig::default());
@@ -2064,7 +2064,7 @@ fn u10_a_load_its_owner_refuses_before_any_plugin_code_as_the_app_closes_leaves_
         assert_eq!(folder.marker(), MarkerRead::Names(vec![1]), "the marker names P before its load");
         launch.fault();
         let release = opened.clone();
-        *lock(&launch.host.core.feed_hook) = Some(Arc::new(move |at| {
+        *lock(&launch.host.core.jack.test.feed) = Some(Arc::new(move |at| {
             if at == FeedAt::Read {
                 release.open();
             }
@@ -2073,7 +2073,7 @@ fn u10_a_load_its_owner_refuses_before_any_plugin_code_as_the_app_closes_leaves_
         assert!(!folder.marker_file(), "no marker for a load no plugin code ran for: {:?}", folder.marker());
         assert!(folder.tone_files(1), "P's tone stays");
         assert_eq!(folder.ids(0), [1], "P stays in the record");
-        *lock(&launch.host.core.feed_hook) = None;
+        *lock(&launch.host.core.jack.test.feed) = None;
         launch.quit();
         assert!(loader.of(&p).iter().all(|l| lock(&l.restored).is_empty()), "no plugin code ran");
     }
@@ -2106,7 +2106,7 @@ fn u10_close_cancels_a_load_at_its_owners_gate_before_any_plugin_code() {
     assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
     launch.run_until("P's loader is called", |_| opened.entered());
     let release = opened.clone();
-    *lock(&launch.host.core.feed_hook) = Some(Arc::new(move |at| {
+    *lock(&launch.host.core.jack.test.feed) = Some(Arc::new(move |at| {
         if at == FeedAt::Read {
             release.open();
         }
@@ -2121,7 +2121,7 @@ fn u10_close_cancels_a_load_at_its_owners_gate_before_any_plugin_code() {
     }
     assert!(!ran(), "none of P's code ran after close cancelled its load");
     assert!(folder.tone_files(1), "P's tone stays");
-    *lock(&launch.host.core.feed_hook) = None;
+    *lock(&launch.host.core.jack.test.feed) = None;
     launch.quit();
 }
 
@@ -2468,7 +2468,7 @@ fn u14_live(folder: &Folder, amp: &PluginRef, latency: i64, fails: Option<Plugin
     launch.input = GUITAR;
     launch.render(400);
     launch.heard.clear();
-    launch.host.core.test_renders.store(true, SeqCst);
+    launch.host.core.jack.test.renders.store(true, SeqCst);
     (launch, loader)
 }
 
@@ -2651,7 +2651,7 @@ fn u14_a_crash_or_a_quit_while_the_new_amp_loads_restores_the_old_chain() {
     launch.tick_rig(); // a tick between the two chains writes the old one
     let left = folder.as_left("u14-left");
     let release = gate.clone();
-    *lock(&launch.host.core.feed_hook) = Some(Arc::new(move |at| {
+    *lock(&launch.host.core.jack.test.feed) = Some(Arc::new(move |at| {
         if at == FeedAt::Read {
             release.open();
         }

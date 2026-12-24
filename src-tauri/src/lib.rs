@@ -7,20 +7,15 @@ mod audio_input;
 // Native audio output devices, the backend type and the ASIO driver cache the engine opens from.
 #[cfg(windows)]
 mod audio_output;
-// The native engine's device side (briefing: `engine_io/mod.rs`): engine mode
-// (`engine_io::mode`) runs it; a DEV probe drives it too.
-#[cfg(windows)]
+// The native engine's host (briefing: `engine_io/mod.rs`): engine mode (`engine_io::mode`) runs it; a DEV
+// probe drives it too.
+// JACK opens no device owner, MIDI port, Share output or legacy slot: what is theirs alone goes unused there
+// (the Windows build judges it).
+#[cfg_attr(target_os = "linux", allow(dead_code, unused_imports))]
 mod engine_io;
+// JACK's device, its transitions and its page input over `engine_io`'s host.
 #[cfg(target_os = "linux")]
 mod linux_audio;
-// The shared plugin owners (`host/unit_owner.rs`, `clap_engine.rs`, `vst3_engine.rs`) reach the chain host
-// as `crate::engine_io::{unit_host, chain, chain_cmds}`: on Linux the shared chain modules as
-// `linux_audio` includes them; the rig record's commands as `engine_io::rig`.
-#[cfg(target_os = "linux")]
-mod engine_io {
-    #[allow(unused_imports)]
-    pub(crate) use crate::linux_audio::{chain, chain_cmds, rig, unit_host};
-}
 // DEV: the loopback chirp analysis of the engine probe's lag phase.
 #[cfg(all(windows, debug_assertions))]
 mod chirp_lag;

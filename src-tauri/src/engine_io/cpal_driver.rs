@@ -33,7 +33,7 @@ use super::share::{ShareOutput, ShareTap};
 #[cfg(feature = "asio")]
 use super::transition;
 use super::{Core, DeviceRequest, IoCounters};
-use crate::audio_output::AudioBackend;
+use crate::engine_io::AudioBackend;
 
 pub(crate) struct CpalDriver {
     /// ASIO: open the driver at another block size before each run (`preopen`). Off only for the

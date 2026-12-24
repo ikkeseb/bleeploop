@@ -6,12 +6,9 @@ use tauri::{
     State,
 };
 
-use super::{
-    device::{DeviceRequest, DeviceStatus, InputPick},
-    lock,
-    wire::{FeedFrame, InputItem},
-    App, OpenError,
-};
+use super::{lock, App};
+use crate::engine_io::wire::{FeedFrame, InputItem};
+use crate::engine_io::{DeviceRequest, DeviceStatus, InputPick, OpenError};
 use crate::session_parts::{self, LoadPart, ParkedSnapshot};
 
 async fn blocking<T: Send + 'static>(
@@ -74,7 +71,7 @@ pub(crate) async fn midi_subscribe(
     origin: f64,
     channel: Channel<Value>,
 ) -> Result<u64, String> {
-    let mut run = lock(&state.host.core.run);
+    let mut run = lock(&state.host.core.jack.run);
     let active = run.device.is_some();
     Ok(run.input.subscribe(&state.host, origin, channel, active))
 }
@@ -85,7 +82,7 @@ pub(crate) async fn input_send(
     epoch: u64,
     items: Vec<InputItem>,
 ) -> Result<Option<&'static str>, String> {
-    let mut run = lock(&state.host.core.run);
+    let mut run = lock(&state.host.core.jack.run);
     let running = run.device.as_ref().is_some_and(|d| d.fault().is_none());
     run.input.send(&state.host, epoch, items, running)
 }

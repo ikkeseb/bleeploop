@@ -26,7 +26,7 @@ use super::driver::{Driver, Endpoints, Mirror, Spec, StartError, Streams, Wiring
 use super::pipes::{self, PipeConfig};
 use super::{transition, unit_host, BlockLoad, Core, DeviceEvent, DeviceRequest, DeviceStatus, Ends, HostConfig, InputPick, IoDiag, OpenError, Rt};
 use crate::asio_startup::AsioStatusReport;
-use crate::audio_output::AudioBackend;
+use crate::engine_io::AudioBackend;
 
 /// How often the owner looks at the latches between requests.
 const POLL: Duration = Duration::from_millis(20);

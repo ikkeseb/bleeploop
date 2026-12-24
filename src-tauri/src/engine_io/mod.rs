@@ -150,46 +150,76 @@
 //! routing with no port open (`midi_mode`), the wire fixtures (`wire.rs`: the engine's and MIDI's). Code only a device or a real plugin can run is compile-checked (`--features
 //! asio` too); on the rig, `pnpm native:engine` runs `probe.rs`'s bar.
 
-mod builtins;
+pub(crate) mod builtins;
+#[cfg(windows)]
 mod callback;
 pub(crate) mod chain;
-// Its commands are registered in DEV builds only (`lib.rs`); release keeps the host for shutdown.
-#[cfg_attr(not(debug_assertions), allow(dead_code))]
+// On Windows its commands are registered in DEV builds only (`lib.rs`); release keeps the host for shutdown.
+#[cfg_attr(all(windows, not(debug_assertions)), allow(dead_code))]
 pub mod chain_cmds;
+#[cfg(windows)]
 mod cpal_driver;
+#[cfg(windows)]
 mod driver;
-mod ends;
-use ends::{Ends, FeedDrain};
-#[cfg(test)]
+pub(crate) mod ends;
+#[cfg(all(test, windows))]
 mod fake_driver;
-mod feed;
-mod fpu;
+pub(crate) mod feed;
+pub(crate) mod fpu;
+#[cfg(windows)]
 pub mod frame_clock;
+#[cfg(windows)]
 pub mod midi;
+/// JACK opens no MIDI port: its page input (`linux_audio/input.rs`) runs over the shared router and queue.
+#[cfg(target_os = "linux")]
+pub(crate) mod midi {
+    pub(crate) mod parse;
+    pub(crate) mod queue;
+    pub(crate) mod router;
+    pub(crate) mod ui_route;
+}
+#[cfg(windows)]
 pub mod midi_mode;
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 pub mod midi_bench;
+#[cfg(windows)]
 pub mod mode;
+#[cfg(target_os = "linux")]
+pub(crate) use crate::linux_audio::mode;
+#[cfg(windows)]
 mod owner;
+#[cfg(windows)]
 pub(crate) mod pipes;
+#[cfg(windows)]
 mod plugins;
-// Its commands are registered in DEV builds only (`lib.rs`); release keeps the close for shutdown.
-#[cfg_attr(not(debug_assertions), allow(dead_code))]
+/// What the chain host reads of the legacy plugin slots: its adds refuse beside a loaded one. Linux has
+/// none, so its table is always empty.
+#[cfg(target_os = "linux")]
+pub(crate) mod plugins {
+    pub(crate) enum EngineSlot {
+        Empty,
+    }
+}
+// On Windows its commands are registered in DEV builds only (`lib.rs`); release keeps the close for shutdown.
+#[cfg_attr(all(windows, not(debug_assertions)), allow(dead_code))]
 pub mod rig;
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 pub(crate) mod probe;
 mod session;
-mod settings;
+pub(crate) mod settings;
+#[cfg(windows)]
 pub mod share;
+#[cfg(windows)]
 pub mod slot_host;
-#[cfg(debug_assertions)]
+#[cfg(all(windows, debug_assertions))]
 pub(crate) mod tone;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) mod test_rig;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod chain_tests;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests;
+#[cfg(windows)]
 mod transition;
 pub(crate) mod unit_host;
 pub(crate) use unit_host::drain;
@@ -207,16 +237,40 @@ use lf_engine::tuner::TunerFrame;
 use lf_engine::{Command, Engine, Event, LaneState, Overview, SlotPort, TimedCommand, UnitMeter, SLOT_COUNT, TRACK_COUNT};
 use serde::{Deserialize, Serialize};
 
-use crate::audio_output::AudioBackend;
+#[cfg(windows)]
 use callback::{Tap, TapEnd, MAX_DEVICE_BLOCK};
+#[cfg(windows)]
 pub(crate) use callback::in_rt_callback;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) use callback::RtSection;
+#[cfg(windows)]
 use driver::Driver;
+use ends::{Ends, FeedDrain};
+#[cfg(windows)]
 use owner::{OwnerLink, Request};
 
+#[cfg(windows)]
 pub use frame_clock::FrameClock;
+#[cfg(windows)]
 pub use slot_host::SlotHost;
+
+/// The device backend a request asks for and a running device reports; on the wire its name.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum AudioBackend {
+    #[cfg(windows)]
+    Wasapi,
+    #[cfg(windows)]
+    Asio,
+    #[cfg(target_os = "linux")]
+    Jack,
+}
+
+#[cfg(windows)]
+impl AudioBackend {
+    pub fn is_asio(self) -> bool {
+        self == Self::Asio
+    }
+}
 
 /// What the host is built with.
 #[derive(Clone, Copy, Debug)]
@@ -301,6 +355,11 @@ pub struct DeviceStatus {
     /// Input plus output latency in frames (`ProcessContext::align_frames`), and its input side.
     pub align_frames: Frame,
     pub input_frames: Frame,
+    /// The JACK server's xruns, and the frames its clock skipped, since this device opened.
+    #[cfg(target_os = "linux")]
+    pub xruns: u64,
+    #[cfg(target_os = "linux")]
+    pub missing_frames: u64,
 }
 
 /// What happened to the device on its own (`EngineHost::take_device_events`; the feed carries them).
@@ -581,20 +640,26 @@ pub(crate) struct Rt {
     /// A panic was caught under the lock: the engine stays silent until the owner replaces it
     /// (`Core::fault` tells the owner).
     pub(crate) faulted: bool,
+    #[cfg(windows)]
     /// ASIO: this cycle's input, each slot's pair (its left and right channel), copied by the input
     /// callback for the output callback, and each side's cycle count (equal after a whole cycle).
     pub(crate) handoff: [[Vec<f32>; 2]; SLOT_COUNT],
+    #[cfg(windows)]
     pub(crate) handoff_len: usize,
+    #[cfg(windows)]
     pub(crate) in_cycles: u64,
+    #[cfg(windows)]
     pub(crate) out_cycles: u64,
+    #[cfg(windows)]
     /// Share output's tap, and the handoff it arrives on while streams run (`None` without an owner).
     pub(crate) tap: Option<Box<dyn Tap>>,
+    #[cfg(windows)]
     pub(crate) taps: Option<TapEnd>,
     /// DEV: the probe's lag phase (`probe::LagRig`), set while no device runs.
-    #[cfg(debug_assertions)]
+    #[cfg(all(windows, debug_assertions))]
     pub(crate) lag: Option<Box<probe::LagRig>>,
     /// DEV: the probe's loopback tone (`tone::ToneRig`), set while no device runs.
-    #[cfg(debug_assertions)]
+    #[cfg(all(windows, debug_assertions))]
     pub(crate) tone: Option<Box<tone::ToneRig>>,
 }
 
@@ -612,12 +677,12 @@ pub(crate) enum LockSite {
 
 /// Take `mutex` for `site`: DEV builds time the wait (`midi_bench`'s lock waits); release builds lock.
 fn lock_at<T>(mutex: &Mutex<T>, site: LockSite) -> LockResult<MutexGuard<'_, T>> {
-    #[cfg(debug_assertions)]
+    #[cfg(all(windows, debug_assertions))]
     let began = std::time::Instant::now();
     let guard = mutex.lock();
-    #[cfg(debug_assertions)]
+    #[cfg(all(windows, debug_assertions))]
     midi_bench::LOCK_WAITS.record(site, began.elapsed());
-    #[cfg(not(debug_assertions))]
+    #[cfg(not(all(windows, debug_assertions)))]
     let _ = site;
     guard
 }
@@ -660,18 +725,23 @@ pub(crate) struct Core {
     /// The engine's sample rate (0 before the first device opens).
     pub(crate) rate: AtomicU32,
     pub(crate) max_block: AtomicU32,
+    #[cfg(windows)]
     pub(crate) clock: FrameClock,
     pub(crate) counters: IoCounters,
     /// The device frame the next output callback renders from: only the output callback writes it,
     /// and it carries over a switch, so the loops resume in place.
     pub(crate) frame: AtomicI64,
+    #[cfg(windows)]
     /// The alignment the output callback last rendered with (`DeviceStatus`).
     pub(crate) align_frames: AtomicI64,
+    #[cfg(windows)]
     pub(crate) input_frames: AtomicI64,
+    #[cfg(windows)]
     /// The input meter since the feed last took it, per slot: both sides' peaks in one word (f32 bits,
     /// the left low, `callback::meter`), so a callback's pair and a take never split, and whether a
     /// sample on either reached full scale.
     pub(crate) meter_peak: [AtomicU64; SLOT_COUNT],
+    #[cfg(windows)]
     pub(crate) meter_clip: [AtomicBool; SLOT_COUNT],
     /// The tuner's input broke where the engine cannot see it (`Core::break_tuner`): raised by the owner
     /// once `tuner_fence` holds the first device frame surely read from the new input. The feed resets
@@ -685,22 +755,28 @@ pub(crate) struct Core {
     /// with its own lane pool, so a second waits here.
     pub(crate) master_render: Mutex<()>,
     /// Session jobs this host has handed to an engine: a test waits on it for a job to be enqueued.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(crate) session_sent: AtomicU64,
+    #[cfg(windows)]
     /// The engine's own counters, mirrored each callback so `EngineHost::diag` never takes the lock
     /// (a reader holding it would make the callback miss).
     pub(crate) engine_diag: EngineDiag,
+    #[cfg(windows)]
     /// The device that runs (the owner writes it).
     pub(crate) device: Mutex<Option<DeviceStatus>>,
     pub(crate) device_events: Mutex<Vec<DeviceEvent>>,
+    #[cfg(windows)]
     /// The device owner (`None` for a core without one: the test device).
     pub(crate) owner: Mutex<Option<OwnerLink>>,
     /// The input path's part in an engine rebuild (`EngineHost::set_rebuild_hook`).
     pub(crate) rebuild_hook: Mutex<Option<Arc<dyn RebuildHook>>>,
     /// DEV: the probe's tone run, once it set one. The output callback logs its long and late callbacks
     /// there outside the engine lock (`tone::SlowLog`: atomics, no lock).
-    #[cfg(debug_assertions)]
+    #[cfg(all(windows, debug_assertions))]
     pub(crate) tone: std::sync::OnceLock<Arc<tone::Shared>>,
+    /// JACK's transitions, its device and its page input (`linux_audio`), which documents the lock order.
+    #[cfg(target_os = "linux")]
+    pub(crate) jack: crate::linux_audio::Jack,
 }
 
 /// What an engine rebuild tells the input path: native MIDI's one queue (`midi`), whose commands were
@@ -727,6 +803,7 @@ pub trait RebuildHook: Send + Sync {
 
 impl Core {
     /// The input meter since the last take (`EngineHost::take_meter`): each slot's pair in one swap.
+    #[cfg(windows)]
     pub(crate) fn take_meter(&self) -> ([[f32; 2]; SLOT_COUNT], [bool; SLOT_COUNT]) {
         let peak = self.meter_peak.each_ref().map(|p| {
             let word = p.swap(0, Relaxed);
@@ -740,15 +817,21 @@ impl Core {
             rt: Mutex::new(Rt {
                 engine: None,
                 faulted: false,
+                #[cfg(windows)]
                 handoff: std::array::from_fn(|_| [vec![0.0; MAX_DEVICE_BLOCK], vec![0.0; MAX_DEVICE_BLOCK]]),
+                #[cfg(windows)]
                 handoff_len: 0,
+                #[cfg(windows)]
                 in_cycles: 0,
+                #[cfg(windows)]
                 out_cycles: 0,
+                #[cfg(windows)]
                 tap: None,
+                #[cfg(windows)]
                 taps: None,
-                #[cfg(debug_assertions)]
+                #[cfg(all(windows, debug_assertions))]
                 lag: None,
-                #[cfg(debug_assertions)]
+                #[cfg(all(windows, debug_assertions))]
                 tone: None,
             }),
             ends: Mutex::new(None),
@@ -765,26 +848,36 @@ impl Core {
             running: AtomicBool::new(false),
             rate: AtomicU32::new(0),
             max_block: AtomicU32::new(0),
+            #[cfg(windows)]
             clock: FrameClock::new(),
             counters: IoCounters::default(),
             frame: AtomicI64::new(0),
+            #[cfg(windows)]
             align_frames: AtomicI64::new(0),
+            #[cfg(windows)]
             input_frames: AtomicI64::new(0),
+            #[cfg(windows)]
             meter_peak: [const { AtomicU64::new(0) }; SLOT_COUNT],
+            #[cfg(windows)]
             meter_clip: [const { AtomicBool::new(false) }; SLOT_COUNT],
             tuner_breaks: AtomicU64::new(0),
             tuner_fence: AtomicI64::new(0),
             session_busy: Mutex::new((0, 0)),
             master_render: Mutex::new(()),
-            #[cfg(test)]
+            #[cfg(all(test, windows))]
             session_sent: AtomicU64::new(0),
+            #[cfg(windows)]
             engine_diag: EngineDiag::default(),
+            #[cfg(windows)]
             device: Mutex::new(None),
             device_events: Mutex::new(Vec::new()),
+            #[cfg(windows)]
             owner: Mutex::new(None),
             rebuild_hook: Mutex::new(None),
-            #[cfg(debug_assertions)]
+            #[cfg(all(windows, debug_assertions))]
             tone: std::sync::OnceLock::new(),
+            #[cfg(target_os = "linux")]
+            jack: Default::default(),
         }
     }
 
@@ -847,6 +940,7 @@ impl Core {
     /// While no device runs nothing services the slots' ports: do it here, under the engine lock (a
     /// chain unit's wait, `unit_host::service_if_idle`). A unit that panics here faults the engine as a
     /// callback panic does (the owner replaces it); a faulted engine is left to that.
+    #[cfg(windows)]
     pub(crate) fn service_slots_if_idle(&self) {
         if self.running.load(Acquire) {
             return;
@@ -864,6 +958,7 @@ impl Core {
     }
 
     /// A plain copy of the counters (`EngineHost::diag`; the owner's glitch watch reads it too).
+    #[cfg(windows)]
     pub(crate) fn diag(&self) -> IoDiag {
         let c = &self.counters;
         IoDiag {
@@ -936,6 +1031,7 @@ impl EngineDiag {
 }
 
 /// The running device, with the alignment the callback renders with now.
+#[cfg(windows)]
 fn status(core: &Core) -> Option<DeviceStatus> {
     let mut status = core.device.lock().ok()?.clone()?;
     status.align_frames = core.align_frames.load(Relaxed);
@@ -944,13 +1040,17 @@ fn status(core: &Core) -> Option<DeviceStatus> {
 }
 
 /// How long a caller waits for the owner: an open builds an engine and starts a device.
+#[cfg(windows)]
 const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(windows)]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// A driver switch: a close, the new driver's probe (its own 15-second deadline) and a reopen.
+#[cfg(windows)]
 const SWITCH_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// MMCSS "Pro Audio" for the calling thread: every engine, join and share callback calls it once, on
 /// its first entry (cpal's `realtime` feature stays off: `Cargo.toml`). False when Windows refused.
+#[cfg(windows)]
 pub(crate) fn promote_pro_audio() -> bool {
     use windows::core::w;
     use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
@@ -967,6 +1067,7 @@ pub struct EngineHost {
     pub(crate) core: Arc<Core>,
 }
 
+#[cfg(windows)]
 impl EngineHost {
     fn feed_anchor(&self) -> Option<(Frame, f64, u32)> {
         self.core.clock.anchor()

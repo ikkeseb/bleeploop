@@ -16,7 +16,7 @@ use super::fake_driver::{Fake, FakeDriver};
 use super::test_rig::{start_take, stop_take, TestDevice, PATIENCE};
 use super::unit_host::{Activated, Back, BuiltinFactory, Op, OpState, Params, Removal, Spec, SubmitError, Terms, Unit, GATE_DEADLINE};
 use super::{DeviceRequest, EngineHost, HostConfig};
-use crate::audio_output::AudioBackend;
+use crate::engine_io::AudioBackend;
 
 fn ok_op(res: Result<Op, (Unit, SubmitError)>) -> Op {
     res.unwrap_or_else(|(_, e)| panic!("submit failed: {e:?}"))

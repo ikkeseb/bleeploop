@@ -77,9 +77,9 @@ use lf_engine::grid::Frame;
 use lf_engine::{Command, Event, InputSend, InputSendParam, Instrument, LaneInfo, LaneState, NoteTarget, TimedCommand, SLOT_COUNT, TRACK_COUNT};
 
 use super::tone::{Facts, Shared, ToneRig};
-use super::{BlockLoad, DeviceRequest, DeviceStatus, EngineHost, HostConfig, InputPick, IoDiag};
+use super::{AudioBackend, BlockLoad, DeviceRequest, DeviceStatus, EngineHost, HostConfig, InputPick, IoDiag};
 use crate::chirp_lag::{chirp, find_arrival, median, slope, spread, CHIRP_LEN};
-use crate::audio_output::{asio_available, AudioBackend};
+use crate::audio_output::asio_available;
 use crate::host::engine_slot::{self, EngineSlotEvent, EngineSlotHandle, EventSink, PluginFormat};
 
 /// How long a swap plays before the probe looks again, and a switch without `--hold`.

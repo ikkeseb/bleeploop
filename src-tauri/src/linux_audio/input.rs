@@ -3,13 +3,11 @@ use lf_engine::{Command, TimedCommand};
 use serde_json::{json, Value};
 use tauri::ipc::Channel;
 
-use super::wire::{InputEvent, InputItem, WireCommand};
-use super::EngineHost;
-use super::{
-    queue::{Fold, Out, Queue, Refused},
-    router::{Owner, Router},
-    ui_route::{ui_route, UiRoute},
-};
+use crate::engine_io::midi::queue::{Fold, Out, Queue, Refused};
+use crate::engine_io::midi::router::{Owner, Router};
+use crate::engine_io::midi::ui_route::{ui_route, UiRoute};
+use crate::engine_io::wire::{InputEvent, InputItem, WireCommand};
+use crate::engine_io::EngineHost;
 
 #[derive(Default)]
 pub(super) struct Input {

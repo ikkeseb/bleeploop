@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::callback::{Capture, DuplexInput, JoinInput, Render, Run, Side, Tap};
 use super::pipes::{PullPipe, PushEnd};
 use super::{Core, DeviceRequest};
-use crate::audio_output::AudioBackend;
+use crate::engine_io::AudioBackend;
 
 /// A device resolved for opening: what the owner builds the engine and the bodies for.
 #[derive(Clone, Debug)]
