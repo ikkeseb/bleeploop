@@ -414,7 +414,7 @@ await probe(async ({ open }) => {
         const nums = [r('.lp-lane__count'), r('.lp-lane__remaining:not([hidden]) b')].filter(Boolean);
         return {
           inside: cue.left >= well.left && cue.right <= well.right && cue.top >= well.top && cue.bottom <= well.bottom,
-          oneRow: cue.height < 40 || innerWidth < 1000,
+          oneRow: cue.height < 40,
           shown: getComputedStyle(el.querySelector('.lp-lane__wellmsg')).clipPath === 'none',
           nums: nums.length,
           clear: nums.every((n) => n.right <= cue.left + 1 || n.left >= cue.right - 1),
@@ -499,9 +499,32 @@ await probe(async ({ open }) => {
   for (const at of [13, 14, 15]) await beat(at * BAR + 100, 0);
   assert.equal(await said(1), '', 'a normal take never shows it');
 
+  // Each RETAKE round is judged by itself: a cable that falls out in round 2 is told in round 2.
+  await emit({ events: [laneEvent(1, lane('Empty')), laneEvent(2, lane('Recording', { retakePass: 1 }), 16 * BAR)], anchor: anchorAt(16 * BAR), ...tap(0.2) });
+  for (const at of [17, 18]) await beat(at * BAR + 100, 0);
+  assert.equal(await said(2), '', 'round 1 was heard');
+  await emit({ events: [laneEvent(2, lane('Recording', { retakePass: 2 }), 20 * BAR)], anchor: anchorAt(20 * BAR), ...tap(0) });
+  await beat(21 * BAR + 100, 0);
+  assert.match(await said(2), /^NOTHING HEARD/, 'a silent round after a heard one says so');
+
+  // The keys play the synth in slot B, slot A's input stays live and silent: a rest is nobody's fault.
+  const activate = (slot) => page.getByRole('button', { name: `Activate slot ${slot}`, exact: true }).click();
+  await activate('B');
+  assert.equal(await said(2), '', 'a synth player beside a live input is not sent to the guitar');
+  await activate('A');
+  await emit({ events: [laneEvent(2, lane('Empty'))], anchor: anchorAt(22 * BAR), ...tap(0) });
+
   // A later take waiting for the loop: the line shows beside the loop's own countdown.
   await emit({ events: [laneEvent(1, lane('Empty')), laneEvent(2, lane('Recording', { armed: true }))], anchor: anchorAt(16 * BAR) });
   await page.getByRole('button', { name: 'Live input for slot A', exact: true }).click();
   await page.waitForFunction(() => document.querySelectorAll('.lp-lane')[2].querySelector('.lp-lane__cue')?.textContent.startsWith('NOTHING LIVE'), undefined, { timeout: 1000 });
   await fits(2, 'waiting');
+
+  // Heard on slot B's input while A is the active slot: both lines name B.
+  await page.getByRole('combobox', { name: 'Source for slot B', exact: true }).selectOption('off');
+  await activate('A');
+  await page.waitForTimeout(6500); // slot A's own playing is forgotten by then
+  for (let n = 0; n < 14; n++) await emit({ meter: { peak: [0, 0.1], clip: [false, false] } });
+  assert.deepEqual([await hint.count(), await page.locator('.slot--b .pc__err.is-hint').count()], [0, 1], 'the line stands under the LIVE of the input that is played');
+  assert.equal(await said(2), 'NOTHING LIVE · PRESS LIVE ON B', 'and the lane names the same slot');
 });

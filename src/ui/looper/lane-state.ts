@@ -3,7 +3,7 @@ import { clock, looper, type TrackState } from '../state/audio';
 import { engineDevice, engineSlotInputChannels } from '../state/engine-store';
 import { activeSlot, startLineOwed } from '../state/instrument-slots';
 import { slotLetter } from '../state/slot-tones';
-import { inputReachesTake, reachesTake } from '../state/sounds';
+import { inputReachesTake, reachesTake, slotToHear } from '../state/sounds';
 import { samePick } from '../../platform';
 import { laneCue, refusalText } from './gates';
 
@@ -93,12 +93,13 @@ function inputName(slot: 0 | 1): string {
 export function takeSilence(i: number): string {
   const t = looper.track(i)();
   if ((t.state !== 'RECORDING' && t.state !== 'OVERDUBBING') || t.autoArmed || t.stopAt !== null || t.fading) return '';
-  // The slot that gets the notes always takes input here: a source that plays them would reach the take.
-  if (!reachesTake(0) && !reachesTake(1)) return `NOTHING LIVE · PRESS LIVE ON ${slotLetter(activeSlot())}`;
+  if (!reachesTake(0) && !reachesTake(1)) return `NOTHING LIVE · PRESS LIVE ON ${slotLetter(slotToHear())}`;
   if (!looper.takeUnheard(i)) return '';
   const active = activeSlot();
-  const slot = inputReachesTake(active) ? active : active === 0 ? 1 : 0;
-  // With no live input a silent take is a synth nobody has played yet.
+  const heard = inputReachesTake(active);
+  // The active slot plays notes: a silent bar is a synth nobody has played yet, live input beside it or not.
+  if (!heard && reachesTake(active)) return '';
+  const slot = heard ? active : active === 0 ? 1 : 0;
   return inputReachesTake(slot) ? `NOTHING HEARD · CHECK ${inputName(slot)} ON ${slotLetter(slot)}` : '';
 }
 

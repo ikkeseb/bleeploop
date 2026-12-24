@@ -10,6 +10,7 @@ import { markUsed, readNames, readSound, storeSound, type SoundRow } from './sou
 import { readPlayingSounds } from './sound-tags';
 import { TRACK_COUNT, type SoundTag } from './looper-types';
 import { looper } from './audio';
+import { inputPlayed } from './engine-store';
 
 export { soundTracks } from './sound-tags';
 type Slot = 0 | 1;
@@ -52,6 +53,13 @@ export function reachesTake(slot: Slot): boolean {
   if (inputReachesTake(slot)) return true;
   const plugin = chainShown() ? null : slotPlugins()[slot];
   return activeSlot() === slot && (!takesInput(slot) || (!!plugin && plugin.isEffect == null));
+}
+
+/** The slot whose LIVE a take needs while neither reaches it: the one the player is heard on, else the active one. */
+export function slotToHear(): Slot {
+  const active = activeSlot();
+  const other = active === 0 ? 1 : 0;
+  return takesInput(other) && inputPlayed(other) && !inputPlayed(active) ? other : active;
 }
 
 // A label names the starting preset. An asterisk marks changes before the base take.

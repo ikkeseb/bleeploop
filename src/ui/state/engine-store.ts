@@ -887,47 +887,46 @@ function applyPeaks(lane: number, start: number, count: number, min: readonly nu
 
 /** The record tap below this (linear, -60 dBFS) is silence: under a soft guitar, over a converter's noise. */
 const TAKE_SILENCE = 0.001;
-/** The least silence that counts as unheard: a bar at a fast tempo is only a breath. */
-const UNHEARD_SECONDS = 2;
 const unheard = Array.from({ length: ENGINE_LANES }, () => createSignal(false));
-/** Per lane, the take in flight: which one (the state and an overdub's first frame; null without one), the
- * frame its silence counts from, whether it has had sound, and whether the lane listened for AUTO REC. */
-const hearing = Array.from({ length: ENGINE_LANES }, () => ({ take: null as string | null, from: 0, heard: false, auto: false }));
+/** Per lane, the take in flight: which one (the state and its first frame, so each RETAKE pass is its own; null
+ * without one), the frame its silence counts from, whether it has had sound, whether the lane listened for AUTO
+ * REC, and what the signal says. */
+const hearing = Array.from({ length: ENGINE_LANES }, () => ({ take: null as string | null, from: 0, heard: false, auto: false, said: false }));
 
 /** Judge each capturing lane by the record tap, the signal the engine writes into a take: so an overdub is
  * heard apart from the loop under it. The feed's level is the loudest since the frame before, so nothing
  * played between two frames is missed. Silence is judged on a beat, sound on the frame that carries it, and
- * the signal is written on a change only (invariant 6). A RETAKE's passes are one take here: the first
- * sound proves the way in. */
+ * the signal is written on a change only (invariant 6). */
 function judgeSilence(f: FeedFrame): void {
   const beat = f.events.findLast((ev) => ev.type === 'Beat');
   // Silence counts only while an input is live: a slot gone live late gets its whole bar to be heard.
   const live = inputArmed().some(Boolean);
-  const enough = Math.max(framesPerBar(bpm(), engineSampleRate(), meter().beats), UNHEARD_SECONDS * engineSampleRate());
+  const bar = framesPerBar(bpm(), engineSampleRate(), meter().beats);
   for (let i = 0; i < ENGINE_LANES; i++) {
     const h = hearing[i];
     const state = plain.state[i];
-    const setUnheard = unheard[i][1];
+    let silent = h.said;
     if (!capturing(state) || plain.waiting[i]) {
       h.take = null;
       h.auto = lanes[i][0]().autoArmed;
-      setUnheard(false);
-      continue;
+      silent = false;
+    } else {
+      const from = state === 'OVERDUBBING' ? plain.dubStart[i] : plain.takeStart[i];
+      const take = `${state} ${from}`;
+      if (take !== h.take) {
+        h.take = take;
+        h.from = from;
+        h.heard = h.auto && state === 'RECORDING'; // AUTO REC began it on a sound
+        h.auto = false;
+        silent = false;
+      }
+      // What a take held before a reset is not known here, so its silence counts from the reset.
+      if (!live || f.reset) h.from = Math.max(h.from, renderedFrame());
+      if (plain.recordLevel >= TAKE_SILENCE) h.heard = true;
+      if (h.heard || f.reset) silent = false;
+      else if (beat && beat.frame - h.from >= bar) silent = true;
     }
-    const dub = state === 'OVERDUBBING';
-    const take = dub ? `dub ${plain.dubStart[i]}` : 'rec';
-    if (take !== h.take) {
-      h.take = take;
-      h.from = dub ? plain.dubStart[i] : plain.takeStart[i];
-      h.heard = h.auto && !dub; // AUTO REC began it on a sound
-      h.auto = false;
-      setUnheard(false);
-    }
-    // What a take held before a reset is not known here, so its silence counts from the reset.
-    if (!live || f.reset) h.from = Math.max(h.from, renderedFrame());
-    if (plain.recordLevel >= TAKE_SILENCE) h.heard = true;
-    if (h.heard || f.reset) setUnheard(false);
-    else if (beat && beat.frame - h.from >= enough) setUnheard(true);
+    if (silent !== h.said) unheard[i][1]((h.said = silent));
   }
 }
 
@@ -937,7 +936,7 @@ const INPUT_PLAYED = 0.02;
  * word stands after the last of them. */
 const PLAYED_FRAMES = 12;
 const PLAYED_HOLD_MS = 6000;
-const played = [0, 1].map(() => ({ frames: 0, at: 0, signal: createSignal(false) }));
+const played = [0, 1].map(() => ({ frames: 0, at: 0, said: false, signal: createSignal(false) }));
 
 /** Whether slot `s`'s input is being played, live or not: `SlotControls.tsx` says so beside a LIVE that is
  * off. The device's own level, before the slot. Not while the tuner listens: tuning needs no LIVE. */
@@ -950,7 +949,8 @@ function judgePlayed(now: number): void {
       p.frames = PLAYED_FRAMES;
       p.at = now;
     }
-    p.signal[1](p.at > 0 && !plain.tuner.on && now - p.at < PLAYED_HOLD_MS);
+    const said = p.at > 0 && !plain.tuner.on && now - p.at < PLAYED_HOLD_MS;
+    if (said !== p.said) p.signal[1]((p.said = said));
   }
 }
 /** Slot `s`'s input is being played, or was in the last seconds (reactive). */
