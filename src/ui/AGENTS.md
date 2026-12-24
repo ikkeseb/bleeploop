@@ -180,3 +180,9 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   the ask through later Transports until its echo, a refusal or the player's own pick ends it. Read
   from source, not reproduced. Next check: a meter-picker case with a non-reset Transport between the
   reset and the asked meter's echo, and one whose `SetMeter` the fake refuses.
+- **A take after an engine fault may overwrite the saved jam (from reading, never seen).** The engine faults and
+  is built again empty, the page stalls for over a bar, and a new take plays before the page hears of the
+  fault: autosave could then save the new engine's snapshot as the old jam's next state. Next check: in
+  `verify/probes/engine-recovery-keep.mjs` `fault`, let the fake answer a snapshot of the new take alone before the
+  frame that carries the fault, and see whether the old jam is kept. A mend probably needs the engine's
+  generation in the snapshot.
