@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use lf_engine::{Command, NoteTarget, UnitId, UnitKind};
 
 use super::chain::{PluginRef, UnitSpec};
-use super::chain_cmds::Added;
+use super::chain_cmds::{Added, LoadTone};
 use super::chain_tests::{Rig, BLOCK, OTHER};
 use super::unit_host::UnitHost;
 use crate::host::engine_slot::{EngineSlotEvent, EventSink, PluginFormat};
@@ -248,6 +248,37 @@ fn amp_clap_round_trip() {
     let reload_delta = delta(&driven, &recalled);
     assert!(reload_delta < 0.00001, "the restored tone renders like the saved one: {reload_delta}");
     rig.unload(AGAIN);
+    rig.shutdown();
+}
+
+/// D29's exemption (`chain_cmds::binds_window`): a second amp prepared beside the first plays from the exchange
+/// on with no silent block, its window opens once the first is gone, and so does a third's beside it.
+#[test]
+#[ignore = "needs LF_AMP_CLAP and DISPLAY (a private Xvfb): docs/VERIFY.md § Linux plugin hosting"]
+fn a_second_amp_takes_over_and_opens_its_editor() {
+    let path = std::fs::canonicalize(std::env::var("LF_AMP_CLAP").expect("LF_AMP_CLAP names the built plugin")).unwrap();
+    let (path, id, tones) = (path.to_str().unwrap(), "dev.bleeploop.amp", TempDir::new("amp-exchange"));
+    let mut rig = Rig::live();
+    let sine = |frame: i64| DRY * (std::f32::consts::TAU * 2.0 * (frame % BLOCK as i64) as f32 / BLOCK as f32).sin();
+    let quietest = |out: Vec<f32>| out.chunks(BLOCK).map(|b| b.iter().fold(0.0f32, |m, x| m.max(x.abs()))).fold(f32::INFINITY, f32::min);
+    rig.load(UNIT, PluginFormat::Clap, path, id, Some(tones.store()));
+    rig.render_input(128, sine);
+    for (unit, out) in [(AGAIN, &[UNIT][..]), (AGAIN + 1, &[])] {
+        let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(PluginRef { format: "clap".into(), path: path.into(), id: id.into() }), params: None, bypass: false };
+        let open = |format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
+            unit_owner::load_unit(format, plugin.path.clone(), plugin.id.clone(), unit, 0, sink, tone)
+        };
+        rig.chains.stage(&rig.host, &rig.slots, Some(tones.store()), 0, unit, spec, LoadTone::Stored, Arc::new(|_| {}), &open).expect("a second amp loads");
+        assert!(rig.plate(unit).is_none(), "prepared, and not in the chain");
+        let removed = rig.chains.exchange(&rig.host, 0, out, &[unit]).expect("the exchange").expect("ready");
+        let quiet = quietest(rig.render_input(128, sine));
+        assert!(quiet > 0.001, "a silent block: {quiet}");
+        rig.until("the amp plays", |r| r.seated(unit));
+        let taken = rig.chains.taken_out(&rig.host, removed).expect("the old one left");
+        rig.chains.wait_departed(&rig.host, &taken);
+        rig.chains.open_editor(&rig.host, (&rig.doc, rig.epoch), unit).expect("its editor opens");
+        rig.run_for(Duration::from_millis(200));
+    }
     rig.shutdown();
 }
 

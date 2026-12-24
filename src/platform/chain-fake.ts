@@ -33,7 +33,7 @@
 
  * Pure of DOM and Solid: a Node guard can import it (no timer starts at module load).
  */
-import type { ChainCaps, ChainHost, PluginDescriptor, PluginParamDesc } from './host';
+import type { ChainCaps, ChainHost, PluginDescriptor, PluginParamDesc, RecallUnit } from './host';
 import { FULL_CHAIN_CAPS, JACK_CHAIN_CAPS } from './host.ts'; // explicit .ts: Node guards import this file
 import {
   MAX_UNITS,
@@ -599,9 +599,12 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
   function frame(extra: Partial<FeedFrame>): FeedFrame {
     return { seq: 0, reset: false, catchUp: false, events: [], device: [], anchor: null, meter: deps.meter(), peaks: [], scope: null, tuner: null, ...extra };
   }
+  /** A recall whose sound is ready changes the chain in one frame. */
+  let exchanging = false;
   /** Answer a change now: one `chains` frame (and the batch's `Toggled`), to the feed's subscribers. */
   function emitChains(): void {
     scheduled = false;
+    if (exchanging) return;
     const events = pendingEvents;
     pendingEvents = [];
     seq++;
@@ -913,15 +916,25 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
         emitChains();
       });
     },
-    // The native transaction (`engine_io/rig/recall.rs`) in the fake's terms: the sound whole, or the old
-    // units back under their ids with their tones, and every slot default as it was.
-    async recall(slot, units) {
-      fake.calls.push(['recall', slot, structuredClone(units)]);
+    // The native transaction (`engine_io/rig/recall.rs`) in the fake's terms: the sound ready beside the old one
+    // and then whole in one frame, or the old units with their tones, and every slot default as it was. A
+    // plugin file the old chain holds loads once that one left (D29), with the slot `quiet`.
+    async recall(slot, units, level, quiet) {
+      fake.calls.push(['recall', slot, structuredClone(units), level, quiet]);
       guard();
       if (held[slot].length > 0 || chains[slot].some((u) => u.state.state !== 'seated' || u.reloading)) {
         refuse('Wait for the chain to settle or remove failed units first.');
       }
       for (const u of units) if (u.spec.kind === 'plugin') parkedTone(u.toneToken ?? 0, u.spec.plugin);
+      const late = ({ spec }: RecallUnit) => spec.kind === 'plugin' && spec.plugin.id !== 'dev.bleeploop.amp' &&
+        chains[slot].some(({ state }) => state.kind === 'plugin' && state.plugin.path === spec.plugin.path);
+      if (!quiet && units.some(late)) return false;
+      const changed = (name: string) => `${name} no longer works the same way.`;
+      for (const u of units.filter((o) => !late(o))) {
+        const answer = activate(u.id, u.spec.kind, u.spec.kind === 'plugin' ? u.spec.plugin : null);
+        if ('error' in answer) refuse(answer.error);
+        else if (answer.source !== u.source) refuse(changed(newState(u.id, u.spec).name));
+      }
       const defaults = new Map(slotTones);
       const old = chains[slot].map(({ state, tone }) => ({ state: structuredClone(state), tone }));
       const clear = async () => {
@@ -932,12 +945,14 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
         while (find(id)?.state.state === 'waiting') await new Promise((resolve) => setTimeout(resolve, 10));
         return find(id) ?? refuse(`unit ${id} left its chain`);
       };
+      exchanging = !units.some(late);
       try {
         await clear();
         for (const [i, u] of units.entries()) {
           const { state } = await seat(u.id, u.spec, i, u.toneToken);
-          if (state.source !== u.source) refuse(`${state.name} no longer works the same way.`);
+          if (state.source !== u.source) refuse(changed(state.name));
         }
+        return true;
       } catch (error) {
         await clear();
         slotTones.clear();
@@ -948,6 +963,9 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
           (await seat(id, spec, i)).tone = tone;
         }
         throw error;
+      } finally {
+        exchanging = false;
+        emitChains();
       }
     },
     async reload(unit, plugin, since, toneToken) {

@@ -327,6 +327,20 @@ pub(crate) struct Table {
     /// replaces the slot's source ([`SubmitError::SourceTaken`]). A row's token leaves at its
     /// release.
     host_adds: BTreeSet<InstallToken>,
+    /// The installs a recall prepares ahead ([`At::Staged`]), each until [`EngineHost::exchange`] puts it in
+    /// its chain or its removal ends it. Such a row reserves its id and serves its owner as any other; it has
+    /// no plate yet, so the feed and the rig record do not show it.
+    staged: BTreeMap<InstallToken, Staged>,
+}
+
+/// What an install without a plate has reported so far ([`Table::staged`]).
+#[derive(Default)]
+struct Staged {
+    bypassed: bool,
+    activated: Option<Activated>,
+    params: Option<Params>,
+    /// Its box, activated at these terms and submitted as `Op`: waiting for the exchange.
+    unit: Option<(Unit, Terms, Op)>,
 }
 
 /// How long a claim on a full port ([`Table::port_claimed_ahead`]) stands without its owner's retry:
@@ -351,6 +365,7 @@ impl Table {
             reload_promoted: BTreeSet::new(),
             port_claims: VecDeque::new(),
             host_adds: BTreeSet::new(),
+            staged: BTreeMap::new(),
         }
     }
 
@@ -433,6 +448,28 @@ impl Table {
                 return t;
             }
         }
+    }
+
+    /// The staged install under `id`, if one stands.
+    fn staged_for(&self, id: UnitId) -> Option<InstallToken> {
+        self.staged.keys().copied().find(|&t| self.row(t).is_some_and(|r| r.id == id && !r.id_freed))
+    }
+
+    /// Take a staged install's box back to its owner, which activates it again and submits it again.
+    fn return_staged(&mut self, token: InstallToken) -> bool {
+        let Some(staged) = self.staged.get_mut(&token) else { return false };
+        let (Some((unit, ..)), bypassed) = (staged.unit.take(), staged.bypassed) else { return false };
+        self.post_back(token, Back::Evicted { unit, bypassed });
+        true
+    }
+
+    /// End a staged install: its owner tears the plugin down and undoes the files its load wrote.
+    fn unstage(&mut self, token: InstallToken) {
+        let Some(staged) = self.staged.remove(&token) else { return };
+        if let Some(row) = self.row_mut(token) {
+            row.leave = Leave::Done;
+        }
+        self.post_back(token, staged.unit.map_or(Back::Dismissed, |(unit, ..)| Back::Removed(unit)));
     }
 
     pub(crate) fn mint_legacy_owner(&mut self) -> u64 {
@@ -1035,6 +1072,9 @@ impl Table {
         self.reload_predecessor.remove(&token);
         self.applied.remove(&token);
         self.host_adds.remove(&token);
+        if let Some((unit, ..)) = self.staged.remove(&token).and_then(|s| s.unit) {
+            std::mem::forget(unit);
+        }
         let pos = self.rows.iter().position(|r| r.token == token)?;
         let row = &mut self.rows[pos];
         row.released = true;
@@ -1614,7 +1654,10 @@ impl UnitHost {
             return;
         }
         let is_reload = row.is_reload;
-        state.model.set_activated(self.slot, self.id, is_reload, a);
+        match state.table.staged.get_mut(&self.install) {
+            Some(staged) => staged.activated = Some(a),
+            None => state.model.set_activated(self.slot, self.id, is_reload, a),
+        }
     }
 
     /// A built-in's params as its build clamped them.
@@ -1624,7 +1667,10 @@ impl UnitHost {
         if row.superseded || row.released || row.abandoned || row.is_reload {
             return;
         }
-        state.model.set_committed(self.slot, self.id, params);
+        match state.table.staged.get_mut(&self.install) {
+            Some(staged) => staged.params = Some(params),
+            None => state.model.set_committed(self.slot, self.id, params),
+        }
     }
 
     /// Hand `unit`, activated at `terms`, to the engine. The index, `replaces` (a head source over a
@@ -1636,6 +1682,9 @@ impl UnitHost {
     /// its owner retries, another push on the slot is refused as a full port when it would take a place
     /// the claim needs (never the shutdown's removals), so a later edit never leaves it without room,
     /// whether or not the add's command still waits.
+    ///
+    /// A staged install ([`Table::staged`]) passes the same checks of its row and its terms, and its box waits
+    /// there for [`EngineHost::exchange`]; the op it answers is the one the exchange sends.
     pub fn submit(&self, unit: Unit, terms: Terms) -> Result<Op, (Unit, SubmitError)> {
         self.submit_inner(unit, terms, None)
     }
@@ -1650,7 +1699,7 @@ impl UnitHost {
     fn submit_inner(&self, unit: Unit, terms: Terms, deadline: Option<Instant>) -> Result<Op, (Unit, SubmitError)> {
         let mut port_guard = self.core.ports[self.slot].lock().unwrap_or_else(|e| e.into_inner());
         let mut state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
-        let res = self.submit_locked(&mut port_guard, &mut state, unit, terms, deadline);
+        let res = self.submit_locked(&mut port_guard, &mut state, unit, terms, deadline, None);
         match &res {
             Err((_, SubmitError::PortFull)) => state.table.claim_port(self.install),
             _ => state.table.release_port_claim(self.install),
@@ -1665,6 +1714,7 @@ impl UnitHost {
         unit: Unit,
         terms: Terms,
         deadline: Option<Instant>,
+        staged_op: Option<Op>,
     ) -> Result<Op, (Unit, SubmitError)> {
         if let Some(port) = port_guard.as_mut() {
             state.reap_port(self.slot, port);
@@ -1697,6 +1747,13 @@ impl UnitHost {
             return Err((unit, SubmitError::Removing));
         }
         let is_reload = row.is_reload;
+        if state.table.staged.contains_key(&self.install) {
+            let op = state.model.mint_op(self.install, cur_terms.generation, self.slot);
+            if let Some(staged) = state.table.staged.get_mut(&self.install) {
+                staged.unit = Some((unit, terms, op));
+            }
+            return Ok(op);
+        }
 
         let Some((_, plate)) = state.model.find_plate(self.id) else {
             return Err((unit, SubmitError::Superseded));
@@ -1825,7 +1882,7 @@ impl UnitHost {
                 self.core.gate_dropped.fetch_add(n, Relaxed);
             }
         }
-        let op = state.model.mint_op(self.install, cur_terms.generation, self.slot);
+        let op = staged_op.unwrap_or_else(|| state.model.mint_op(self.install, cur_terms.generation, self.slot));
         state.table.mark_queued(self.install, cur_terms.generation, op.n());
         if let Some((_, plate)) = state.model.find_plate_mut(self.id) {
             // Submitting in time meets the reseat deadline; a submit held past it keeps its gate.
@@ -1971,6 +2028,7 @@ impl UnitHost {
         if let Some(port) = port_guard.as_mut() {
             state.reap_port(self.slot, port);
         }
+        state.table.return_staged(self.install);
         let row = state.table.row_mut(self.install)?;
         if let Some(back) = row.mailbox.pop_front() {
             return Some(back);
@@ -1981,10 +2039,16 @@ impl UnitHost {
         None
     }
 
-    /// The slot holds a held message (the model's state).
+    /// The slot holds a held message (the model's state), or this install waits for its exchange.
     pub fn held(&self) -> bool {
         let state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.model.slot_held(self.slot)
+        state.model.slot_held(self.slot) || state.table.staged.contains_key(&self.install)
+    }
+
+    /// The plugin asks for a restart: take its staged box back, so it restarts before the exchange and not
+    /// under the player's hands after it. False when it is not staged.
+    pub fn return_staged(&self) -> bool {
+        self.core.state.lock().unwrap_or_else(|e| e.into_inner()).table.return_staged(self.install)
     }
 
     /// The owner keeps the unit out (a refused reseat): the plate reads `failed` and `parked`, the seat
@@ -2259,6 +2323,8 @@ pub trait BuiltinFactory: Send + Sync {
 pub(crate) enum At<'a> {
     Index(usize),
     Place(&'a lf_rig::Place),
+    /// No plate yet: a recall's install, prepared beside the chain that plays ([`EngineHost::exchange`]).
+    Staged,
 }
 
 /// What [`EngineHost::host_unit`] reserved.
@@ -2287,6 +2353,107 @@ impl EngineHost {
     /// ([`SubmitError::SourceTaken`]).
     pub(crate) fn host_unit(&self, slot: usize, id: UnitId, spec: Spec, place: &lf_rig::Place, bypassed: bool) -> Result<HostMint, String> {
         self.reserve(slot, id, spec, At::Place(place), bypassed)
+    }
+
+    /// A recall's reservation ([`At::Staged`]): the id and the install, with no plate.
+    pub(crate) fn stage_unit(&self, slot: usize, id: UnitId, spec: Spec, bypassed: bool) -> Result<HostMint, String> {
+        self.reserve(slot, id, spec, At::Staged, bypassed)
+    }
+
+    /// What the staged unit `id` reported when it was activated.
+    pub(crate) fn staged(&self, id: UnitId) -> Option<Activated> {
+        let state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.table.staged_for(id).and_then(|t| state.table.staged[&t].activated.clone())
+    }
+
+    /// Exchange the units `out` of `slot` for the staged ones `into`, added at its end in order: every message
+    /// enters the port under one hold of its lock, so the engine takes them in one block and crossfades old
+    /// into new (in two blocks in a row, should one begin between two of the messages). Answers each removal. `None`: a unit is not ready at the engine's terms (its owner activates
+    /// it again), and nothing changed; ask again.
+    ///
+    /// A take that begins in the block the messages reach holds only an edit of the chain's latency or role
+    /// (`Rack::service`), and what waits behind it. So such a message goes first where there is one: the take
+    /// keeps the whole old chain, never half an exchange. (Not where a full chain has no seat to spare for it.)
+    pub(crate) fn exchange(&self, slot: usize, out: &[UnitId], into: &[UnitId]) -> Result<Option<Vec<(UnitId, Removal)>>, String> {
+        let mut port_guard = self.core.ports[slot].lock().unwrap_or_else(|e| e.into_inner());
+        let mut state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
+        let state = &mut *state;
+        if self.core.closing.load(Acquire) {
+            return Err("the host is closing".to_string());
+        }
+        if let Some(port) = port_guard.as_mut() {
+            state.reap_port(slot, port);
+        }
+        let now = port_guard.as_ref().map(|_| Terms {
+            generation: self.core.engine_gen.load(Acquire),
+            rate: self.core.rate.load(Relaxed),
+            max_block: self.core.max_block.load(Relaxed) as usize,
+        });
+        let mut staged = Vec::new();
+        let mut latency: Frame = 0;
+        for &id in into {
+            let token = state.table.staged_for(id).ok_or_else(|| format!("unit {id} did not stay loaded"))?;
+            let Staged { activated, unit, .. } = &state.table.staged[&token];
+            let Some(((_, terms, _), now)) = unit.as_ref().zip(now) else { return Ok(None) };
+            if *terms != now {
+                state.table.return_staged(token);
+                return Ok(None);
+            }
+            let (source, frames) = activated.as_ref().map_or((false, 0), |a| (a.source, a.latency.max(0)));
+            latency = latency.saturating_add(frames);
+            staged.push((id, token, source || frames != 0));
+        }
+        if latency > lf_engine::max_chain_latency(self.core.rate.load(Relaxed)) {
+            return Err(super::chain_cmds::refusal_reason(SeatRefusal::Latency));
+        }
+        if let Some(id) = out.iter().find(|&&id| state.model.find_plate(id).is_none_or(|(s, _)| s != slot)) {
+            return Err(format!("unit {id} not found"));
+        }
+        // The port's places: all of the exchange, or none of it.
+        if state.model.queued(slot) + out.len() + into.len() > PORT_PLACES {
+            return Ok(None);
+        }
+        // Last first, behind the edit a take holds.
+        let mut out: Vec<(UnitId, bool)> = out.iter().rev().map(|&id| (id, state.model.edits_alignment(id))).collect();
+        out.sort_by_key(|&(_, edit)| !edit);
+        let spare = state.model.active_seat_count(slot) < MAX_UNITS;
+        // Every plate before any message: an install's index counts the ones ahead of it.
+        let mut boxes = Vec::new();
+        for (id, token, edit) in staged {
+            let (Some(spec), Some(entry)) = (state.table.row(token).map(|r| r.spec.clone()), state.table.staged.remove(&token)) else { continue };
+            state.model.add_plate(slot, id, &spec, usize::MAX, entry.bypassed, token);
+            if let Some(a) = entry.activated {
+                state.model.set_activated(slot, id, false, a);
+            }
+            if let Some(params) = entry.params {
+                state.model.set_committed(slot, id, params);
+            }
+            boxes.extend(entry.unit.map(|unit| (id, token, edit, unit)));
+        }
+        if spare && !out.iter().any(|&(_, edit)| edit) {
+            if let Some(first) = boxes.iter().position(|&(_, _, edit, _)| edit) {
+                self.board(&mut port_guard, state, slot, boxes.remove(first));
+            }
+        }
+        let mut removed = Ok(Vec::new());
+        for (id, _) in out {
+            let removal = remove_locked(&self.core, &mut port_guard, state, slot, id, true);
+            removed = removed.and_then(|mut done: Vec<_>| removal.map(|r| { done.push((id, r)); done }));
+        }
+        for unit in boxes {
+            self.board(&mut port_guard, state, slot, unit);
+        }
+        removed.map(Some)
+    }
+
+    /// Send one unit of an exchange. A refusal goes to its owner, which submits it again and reads the
+    /// answer there, as for any add.
+    fn board(&self, port: &mut Option<SlotPort>, state: &mut HostState, slot: usize, unit: (UnitId, InstallToken, bool, (Unit, Terms, Op))) {
+        let (id, token, _, (unit, terms, op)) = unit;
+        let host = UnitHost::new(self.core.clone(), slot, id, token);
+        if let Err((unit, _)) = host.submit_locked(port, state, unit, terms, None, Some(op)) {
+            state.table.post_back(token, Back::Evicted { unit, bypassed: false });
+        }
     }
 
     fn reserve(&self, slot: usize, id: UnitId, spec: Spec, at: At<'_>, bypassed: bool) -> Result<HostMint, String> {
@@ -2326,7 +2493,8 @@ impl EngineHost {
         if state.table.is_id_reserved(id) || state.model.has_live_plate(id) || state.model.has_pending_remove(id) {
             return Err(format!("unit id {id} is already reserved"));
         }
-        if !is_legacy && state.model.active_seat_count(slot) >= MAX_UNITS {
+        let staged = matches!(at, At::Staged);
+        if !is_legacy && !staged && state.model.active_seat_count(slot) >= MAX_UNITS {
             let may_replace_source = state.model.has_head_source_plate(slot)
                 && matches!(spec, Spec::Plugin(_) | Spec::Builtin { kind: UnitKind::Synth, .. });
             if !may_replace_source {
@@ -2346,8 +2514,13 @@ impl EngineHost {
                 state.table.host_adds.insert(token);
                 state.model.host_place(slot, id, place)
             }
+            At::Staged => 0,
         };
-        state.model.add_plate(slot, id, &spec, at, bypassed, token);
+        if staged {
+            state.table.staged.insert(token, Staged { bypassed, ..Default::default() });
+        } else {
+            state.model.add_plate(slot, id, &spec, at, bypassed, token);
+        }
         state.table.insert(Row {
             token,
             id,
@@ -2441,7 +2614,11 @@ impl EngineHost {
 
     fn remove(&self, id: UnitId, keep_tone: bool) -> Result<Removal, String> {
         let slot = {
-            let state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(staged) = state.table.staged_for(id) {
+                state.table.unstage(staged);
+                return Ok(Removal::Plate);
+            }
             state
                 .model
                 .find_plate(id)

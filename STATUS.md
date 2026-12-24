@@ -56,8 +56,8 @@ it answered and refill this list from § Not heard yet: at most five, and the do
    FIXED 4. Does the guitar feel immediate, is the tone one you want to play, and does every take keep its
    attacks and endings on the click? Hold a chord across the loop's boundary: is there a click as it wraps?
 2. **Two saved sounds, switched while a loop plays.** Save a clean and a lead sound on the amp and pick one, then
-   the other. Is it the right sound each time, does the loop go on untouched, and is the short silence in the
-   guitar (0.1 to 0.3 s measured) fine? Then open the amp's window. (dev only until heard)
+   the other while you play. The guitar should stay all the way through the change: do you hear a gap, a click or
+   a jump in level? Is it the right sound each time? Then open the amp's window. (dev only until heard)
 3. **Close and reopen.** With loops playing, turn a knob on the amp and close the app at once. Are the loops, the
    amp and that last turn back at the next start?
 4. **A take with something heavy starting beside it,** stopped just past a bar line. Does the take stay, with no

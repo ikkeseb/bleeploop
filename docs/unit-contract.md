@@ -80,7 +80,10 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
 - **D29 follows the unit.** The editor affinity is per plugin FILE (`instrument.ts` `editorAffinity`);
   each plugin unit has its own owner thread, so a file's editor belongs to the unit loaded first, in either
   slot; a second instance in the SAME chain is refused its editor (its parameters work). An add waits, 2 s at
-  most, for a leaving instance of its file, so the one that takes its place owns the editor. `unordered` and
+  most, for a leaving instance of its file, so the one that takes its place owns the editor. A recalled sound
+  loads beside the chain it replaces, but a plugin file that chain holds loads only once the old instance has
+  ended, with the slot's live input off. BleepLoop Amp is exempt on Linux: its windows share nothing
+  (`chain_cmds.rs` `binds_window`, the rule's one home). `unordered` and
   `orphaned` apply per unit as per slot today; `instrument-controls.mjs` gains each case.
 - **Changes:** `MAX_UNITS = 8` beside `SLOT_COUNT` (`api.rs`); `EngineSlot` (`engine_io/plugins.rs`) and
   the holder and eviction tokens (`engine_io/slot_host.rs`) per unit; `tone.rs`; `rig-recall.ts`.
@@ -104,9 +107,11 @@ interface ChainHost {
   /** Reserve, build, hand over at `at`; settles on the engine's answer. */
   add(slot: 0 | 1, unit: UnitId, spec: UnitSpec, at: number, toneToken?: number): Promise<'seated' | 'waiting'>;
   remove(unit: UnitId): Promise<void>;
-  /** A saved sound for the slot's whole chain, as one native transaction (`engine_io/rig/recall.rs`): it plays
-   *  whole, or the old chain is back under its ids with its tones and no slot default moved. */
-  recall(slot: 0 | 1, units: { id: UnitId; spec: UnitSpec; source: boolean; toneToken?: number }[]): Promise<void>;
+  /** A saved sound for the slot's whole chain, as one native transaction (`engine_io/rig/recall.rs`): prepared
+   *  beside the old one, then exchanged in one block at `level`. It plays whole, or the old chain is back under
+   *  its ids with its tones and no slot default moved. False: nothing changed, call again with the slot's live
+   *  input off (`quiet`, D29). */
+  recall(slot: 0 | 1, units: { id: UnitId; spec: UnitSpec; source: boolean; toneToken?: number }[], level: number, quiet: boolean): Promise<boolean>;
   /** A fresh instance under the same id, place and bypass (§3's replace of itself), if `unit` is still
    *  `plugin` and was not re-added since `since` (a `chains` frame); the load applies `toneToken`. */
   reload(unit: UnitId, plugin: PluginRef, since: number, toneToken: number): Promise<'reloaded' | 'moved' | 'failed'>;

@@ -607,6 +607,11 @@ impl Model {
         self.slots[slot].plates.iter().filter(|p| !p.is_failed_add()).count()
     }
 
+    /// Whether removing `id` changes its chain's latency or role in the engine: an edit a take holds.
+    pub(crate) fn edits_alignment(&self, id: UnitId) -> bool {
+        self.find_plate(id).is_some_and(|(_, p)| p.seated_in_engine && (p.engine_latency != 0 || p.seated_source == Some(true)))
+    }
+
     /// Whether `slot` currently has a head source (seated or pending install, not pending remove).
     pub(crate) fn head_source_id(&self, slot: usize, exclude: Option<UnitId>) -> Option<UnitId> {
         let projected = self.slots[slot].projected();

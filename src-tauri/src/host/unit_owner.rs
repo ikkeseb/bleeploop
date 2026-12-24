@@ -423,7 +423,11 @@ fn apply_pending_restart<U>(host: &UnitHost, seat: &mut Seat<U>, pending_restart
             }
         },
         Seat::Installing { .. } => {
-            // Op in flight: remember the restart and withdraw once seated.
+            // Staged for an exchange: the box comes back, and the next turn activates it again. Else the op
+            // is in flight: remember the restart and withdraw once seated.
+            if host.return_staged() {
+                *pending_restart = None;
+            }
         }
         Seat::Withdrawing { .. } => {
             // Already withdrawing: the upcoming `Back::Withdrawn` will reactivate with latest state.
@@ -1614,6 +1618,8 @@ pub(crate) mod test_support {
         /// events) it writes this level on both channels, else silence (velocity ignored). `None`: it
         /// passes its input through.
         pub(crate) note_level: Option<f32>,
+        /// What the unit makes of its input while it is no note source.
+        pub(crate) gain: f32,
         /// When set, the plugin lists parameter 1 and takes the owner's edits at its next `process`, as a real
         /// one does: the last value taken lands here.
         pub(crate) edited: Option<Arc<Mutex<Option<f64>>>>,
@@ -1640,6 +1646,7 @@ pub(crate) mod test_support {
                 fail_load: None,
                 restart: None,
                 note_level: None,
+                gain: 1.0,
                 edited: None,
             }
         }
@@ -1649,6 +1656,7 @@ pub(crate) mod test_support {
         source: bool,
         latency: Frame,
         note_level: Option<f32>,
+        gain: f32,
         /// The keys held, one bit each (no allocation on the audio path).
         held: u128,
         /// The owner's edits and where they land ([`FakePluginConfig::edited`]).
@@ -1679,7 +1687,7 @@ pub(crate) mod test_support {
             }
             let Some(level) = self.note_level else {
                 for (o, i) in out.into_iter().zip(input) {
-                    o.copy_from_slice(i);
+                    o.iter_mut().zip(i).for_each(|(o, i)| *o = i * self.gain);
                 }
                 return;
             };
@@ -1840,7 +1848,7 @@ pub(crate) mod test_support {
                     return Err(why.clone());
                 }
                 let rate = setup.slot.rate().unwrap_or(0);
-                let unit = Box::new(FakePluginUnit { source: cfg.source, latency: cfg.latency, note_level: cfg.note_level, held: 0, edits: cfg.edited.clone().map(|taken| (setup.params, taken)) });
+                let unit = Box::new(FakePluginUnit { source: cfg.source, latency: cfg.latency, note_level: cfg.note_level, gain: cfg.gain, held: 0, edits: cfg.edited.clone().map(|taken| (setup.params, taken)) });
                 let name = cfg.name.clone();
                 Ok(Loaded { plugin: FakeOwnedPlugin { cfg }, unit, name, rate, tone: refused.then_some(ToneRestore::Failed) })
             });

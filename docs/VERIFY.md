@@ -491,6 +491,9 @@ The real-host test scans, loads, drives and recalls it on the Linux chain:
 LF_AMP_CLAP="<dir>/BleepLoop Amp.clap" cargo test --lib --no-default-features linux_audio::plugin_tests::amp_clap_round_trip -- --ignored --nocapture --test-threads=1
 ```
 
+With `DISPLAY` naming a private Xvfb, `plugin_tests::a_second_amp_takes_over_and_opens_its_editor` run the same
+way takes one amp over by a second and opens its window (D29's exemption).
+
 The DSP's tests are `lf-engine`'s `tests/amp.rs`.
 
 ## Linux AppImage
