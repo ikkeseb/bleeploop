@@ -2,7 +2,8 @@
  * pnpm probe named-sounds
  * Drive My sounds and a note slot's take label while the other slot is live.
  * Reload through IndexedDB, refuse a changed plugin before
- * touching the slot, restore the original bytes, open the recalled amp's editor, and roll back a half-loaded chain. Scripted feed
+ * touching the slot, restore the original bytes, open the recalled amp's editor, and roll back a half-loaded chain. An unsaved
+ * sound a saved one replaced comes back by UNDO, from the note and from the library, its LIVE with it. Scripted feed
  * and host replies only: no native plugin, real audio, or on-disk desktop upgrade.
  */
 import assert from 'node:assert/strict';
