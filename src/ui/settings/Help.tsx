@@ -270,10 +270,6 @@ function Manual(props: { hidden: boolean }) {
             Cleared all tracks? Press <strong>↶ UNDO</strong> in place of <strong>✕ ALL</strong> before starting a take, importing or quitting.
             This restores the loops and their mix as they were at your first press.
           </p>
-          <p>
-            Lost an unsaved sound to a saved one or to an imported session? Press <strong>UNDO</strong> in the note, or <strong>↶ UNDO</strong> at the
-            top of My sounds until you quit.
-          </p>
         </section>
       </div>
 
@@ -417,6 +413,7 @@ function ChainGuitar() {
       <li>A plate's round lamp switches it on or bypasses it, and Remove in its menu takes it out. A plate that failed to load has a try again arrow in the lamp's place: it keeps its sound. On a plugin's plate the window icon (or Editor in its menu) opens the plugin's own window, and its name opens its first parameters. A built-in effect's name opens its own panel: drag it anywhere, and resize it from its lower right corner</li>
       <li>ECHO, REVERB and RING MOD add their sound to what reaches them and pass the dry sound on untouched. OTT evens out loud and quiet in three bands: <span class="help__note">DEPTH</span> sets how hard it works, <span class="help__note">TIME</span> how fast it lets go, <span class="help__note">UP</span> how much it lifts the quiet parts and <span class="help__note">DOWN</span> how much it tames the loud ones. What a chain does is heard as you play and recorded into the loop</li>
       <li>Each slot's volume sets its level after its chain</li>
+      <li>My sounds, behind the <span class="help__note">+</span>, saves a slot's whole chain. A saved sound or an imported session that takes the place of one you had not saved leaves it under <span class="help__note">↶ UNDO</span> at the top of My sounds until you quit</li>
     </ul>
   );
 }
