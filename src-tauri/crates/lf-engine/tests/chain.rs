@@ -1,6 +1,7 @@
 //! N units per slot (`docs/unit-contract.md` §9 E2): a chain's order, a move and its dip, the bypass,
 //! the edits held for a take, the lifecycle (install at an index, a source's replacement, removal
-//! anywhere, a withdrawn seat, a park, an eviction), the latency sums, and a proptest of edit scripts.
+//! anywhere, a withdrawn seat, a park, an eviction), the latency sums, a proptest of edit scripts, and an
+//! exchange of the whole chain.
 //! Every scenario renders through the rig (`tests/common`), so every `process` runs under
 //! `assert_no_alloc`, and those the contract asks it of at block sizes 1, 32, 64, 127, 128, 480 and
 //! 1024, against values computed frame by frame (so bit-identical across them).

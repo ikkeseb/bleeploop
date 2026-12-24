@@ -1,9 +1,9 @@
-//! OWNS: the slots' chains inside the callback: the units the host installs, moves, withdraws,
-//! takes back and exchanges a chain at a time through each slot's [`SlotPort`] (each under its [`UnitId`], each message answered once by an
-//! [`Event::Seat`], each applied chain sent as an [`Event::Chain`]), their crossfades, their bypass, the
-//! notes a slot holds, the live flag and gain, and where a slot's output goes. The processors themselves
-//! are the host's (`src-tauri/src/host`, which implements [`UnitProcessor`] for CLAP, VST3 and VST2) or a
-//! test's.
+//! OWNS: the slots' chains inside the callback: the units the host installs, moves, withdraws, takes back
+//! and exchanges a chain at a time through each slot's [`SlotPort`] (each under its [`UnitId`], each
+//! message answered once by an [`Event::Seat`], each applied chain sent as an [`Event::Chain`]), their
+//! crossfades, their bypass, the notes a slot holds, the live flag and gain, and where a slot's output
+//! goes. The processors themselves are the host's (`src-tauri/src/host`, which implements
+//! [`UnitProcessor`] for CLAP, VST3 and VST2) or a test's.
 //!
 //! Every signal here is a stereo pair, planar: a slot's input is one channel or a pair as the device
 //! side picked it (a mono pick is that channel on both sides), and every unit takes and gives two
@@ -72,39 +72,36 @@
 //! **An edit that moves the alignment waits for the take** (`docs/unit-contract.md` §7): an install, a
 //! removal, a replacement or a reseat that changes its chain's latency sum or its role (input-fed ↔
 //! source, a zero-latency source included), and an exchange always (its sound and its level are the
-//! take's), is judged at a block start, and while a capture holds the
-//! alignment it stays in its port, the slot's later messages behind it, answered `Waiting` once; it
-//! resolves at the first block start after with one second [`Event::Seat`] (`Applied` on its frame,
-//! ahead of its [`Event::Chain`], or `Refused`). A move, a
-//! bypass, a withdrawal and any other edit that changes neither apply at once. A take that starts while an
-//! exchange runs records what is heard. So the latched alignment and
-//! every chain's own sum hold for a whole capture, and the alignment changes on an edit's own frame: a
-//! leaving seat's latency counts nowhere from its removal on, and only its own crossfade records off it.
+//! take's), is judged at a block start, and while a capture holds the alignment it stays in its port, the
+//! slot's later messages behind it, answered `Waiting` once; it resolves at the first block start after
+//! with one second [`Event::Seat`] (`Applied` on its frame, ahead of its [`Event::Chain`], or `Refused`).
+//! A move, a bypass, a withdrawal and any other edit that changes neither apply at once. A take that
+//! starts while an exchange runs records what is heard. So the latched alignment and every chain's own sum
+//! hold for a whole capture, and the alignment changes on an edit's own frame: a leaving seat's latency
+//! counts nowhere from its removal on, and only its own crossfade records off it.
 //!
 //! Each chain has its own instance of the input OTT (`dsp::ott`, stereo, its detectors linked) on its
-//! output, after its gain and before that output splits into the wet signal, the bus and the
-//! record lines: an effect chain's, a source chain's and an empty live slot's dry input alike, so what
-//! is heard and what is recorded are the same processed signal. A source chain's input fading out of
-//! the wet over its head's install or removal does not pass it. The instance of the chain
-//! the host sees always runs (off and settled, bit-transparent); an exchange starts the new chain's from
-//! the old one's state. Every instance takes the engine's one OTT setting on the same frame
-//! ([`Rack::set_ott`]).
+//! output, after its gain and before that output splits into the wet signal, the bus and the record lines:
+//! an effect chain's, a source chain's and an empty live slot's dry input alike, so what is heard and what
+//! is recorded are the same processed signal. A source chain's input fading out of the wet over its head's
+//! install or removal does not pass it. The instance of the chain the host sees always runs (off and
+//! settled, bit-transparent); an exchange starts the new chain's from the old one's state. Every instance
+//! takes the engine's one OTT setting on the same frame ([`Rack::set_ott`]).
 //!
-//! Lifecycle never stops the audio, and nothing here drops a unit. A message leaves its ring only once
-//! its answer and its chain have their places among those the slot owes the event ring and once the return
+//! Lifecycle never stops the audio, and nothing here drops a unit. A message leaves its ring only once its
+//! answer and its chain have their places among those the slot owes the event ring and once the return
 //! ring has a place for each unit it brings beside every unit the slot holds: a full ring keeps the
 //! message waiting, in order (a bypass command too, in the engine's table), and nothing owed is ever
-//! dropped or folded; the slots take turns at the event ring. A slot takes no message while a move's reorder, a
-//! replacement's crossfade, a withdrawal or a leaving source is under way (at most the fade's frames), nor
-//! while an exchange is (its latency sum and two fades).
-//! With no device running the ports are serviced at once, without fades, and one silent frame of
-//! `process` carries a leaving unit's release. An eviction hands back every seat with its bypass and
-//! every message's units its ring has room for (the host reads its returns and evicts again for the rest); a
-//! refused unit goes straight back with its reason, never started or stopped. A unit's methods run
-//! only while the slot holds it (a seat of either chain, or the message taken from its ring), so a panic the
-//! callback's guard catches unwinds past no unit held as a local. A call whose output holds a NaN or an
-//! infinity is silenced, counted, so nothing downstream (the mix, the input sends, the limiter, a
-//! capture) ever sees it.
+//! dropped or folded; the slots take turns at the event ring. A slot takes no message while a move's
+//! reorder, a replacement's crossfade, a withdrawal or a leaving source is under way (at most the fade's
+//! frames), nor while an exchange is (its latency sum and two fades). With no device running the ports are
+//! serviced at once, without fades, and one silent frame of `process` carries a leaving unit's release. An
+//! eviction hands back every seat with its bypass and every message's units its ring has room for (the
+//! host reads its returns and evicts again for the rest); a refused unit goes straight back with its
+//! reason, never started or stopped. A unit's methods run only while the slot holds it (a seat of either
+//! chain, or the message taken from its ring), so a panic the callback's guard catches unwinds past no
+//! unit held as a local. A call whose output holds a NaN or an infinity is silenced, counted, so nothing
+//! downstream (the mix, the input sends, the limiter, a capture) ever sees it.
 //!
 //! The engine renders the slots once per range, not per chunk: from where they stopped up to the next
 //! frame a slot command waits for (a note, the target, a slot's live flag or gain, the OTT's switch or
@@ -212,8 +209,8 @@ pub enum Left {
     /// [`crate::Engine::evict_slots`] took a seated unit.
     Evicted,
     /// [`crate::Engine::evict_slots`] took a unit whose message (an install, an exchange) was still in the
-    /// ring or the taken place, never applied because it had no place for its answer (one with reply room applies in `evict`'s idle
-    /// service first and leaves as [`Left::Evicted`], with its predecessor as [`Left::Replaced`]).
+    /// ring or the taken place, never applied because it had no place for its answer (one with reply room
+    /// applies in `evict`'s idle service first and leaves as [`Left::Evicted`], with its predecessor as [`Left::Replaced`]).
     Unsent,
     /// Its install or its exchange was refused (the unit never started or stopped).
     Refused(SeatRefusal),
