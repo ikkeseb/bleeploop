@@ -75,6 +75,10 @@ const init = (p) =>
     window.__lfEngineFakeRate = Number(localStorage.getItem('probe.rate') ?? 48000);
     // Set by the page before: this launch's restore waits in the engine for `__releaseLoad()`.
     if (localStorage.getItem('probe.holdLoad')) window.__lfLoadHold = new Promise((resolve) => (window.__releaseLoad = resolve));
+    // While a probe sets `__holdPolls`, no interval of the page runs, autosave's poll among them: the player
+    // does something before the next poll, however slow the machine is.
+    const every = window.setInterval.bind(window);
+    window.setInterval = (run, ...rest) => every((...args) => window.__holdPolls || run(...args), ...rest);
     /** A Float32Array's identity: its length and an FNV-1a hash of its bits. */
     const sig = (pcm) => {
       const bits = new Uint32Array(pcm.buffer, pcm.byteOffset, pcm.length);
@@ -254,6 +258,9 @@ async function saved(page, stems, what) {
     assert.ok(Date.now() - t0 < 15000, `${what}: autosave saved the jam within 15 s (latest: ${JSON.stringify(latest)})`);
   }
 }
+
+/** Hold autosave's poll (`init`): what follows happens before it sees the change. */
+const holdPolls = (page, hold) => page.evaluate((on) => (window.__holdPolls = on), hold);
 
 /** Let autosave see the change, wait out its quiet window, then flush as the close guard does. */
 async function settle(page) {
