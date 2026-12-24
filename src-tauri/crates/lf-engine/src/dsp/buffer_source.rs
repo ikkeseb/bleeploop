@@ -143,18 +143,21 @@ impl LoopSource {
 
     /// Blink's `RenderFromBuffer` into `frames` of the quantum.
     fn render(&mut self, frames: Range<usize>, start_offset: f64) {
-        let length = self.buffer.len();
-        let (end, rate) = (length as f64, self.rate);
+        let (length, rate) = (self.buffer.len(), self.rate);
+        // Blink's loop end: the duration in seconds back in frames, at some rates (45000 Hz) a hair off
+        // the length, and then every read is interpolated.
+        let end = self.buffer.duration() * self.buffer.sample_rate() as f64;
         let mut read = self.virtual_read_index;
+        if read >= end {
+            read = 0.0;
+        }
+        // After the wrap, as Blink has it: a start this carries past the end reads on from the last frame.
         if start_offset < 0.0 {
             read += (start_offset * rate).abs();
         }
-        if read >= end {
-            read %= end;
-        }
-        if rate == 1.0 && read == read.floor() {
+        if rate == 1.0 && read == read.floor() && end == end.floor() {
             // Frame for frame: whole runs up to the buffer's end.
-            let (mut at, mut from) = (frames.start, read as usize);
+            let (mut at, mut from) = (frames.start, read as usize % length);
             while at < frames.end {
                 let n = (frames.end - at).min(length - from);
                 for (c, out) in self.out[..self.buffer.number_of_channels()].iter_mut().enumerate() {
@@ -168,11 +171,18 @@ impl LoopSource {
         }
         for k in frames {
             let i = read as usize;
-            let next = if i + 1 < length { i + 1 } else { 0 };
             let factor = read - i as f64;
+            let next = if (i as f64) < end && (i + 1) as f64 >= end { (read + 1.0 - end) as usize } else { i + 1 };
+            let (i, next) = (i.min(length - 1), next.min(length - 1));
             for (c, out) in self.out[..self.buffer.number_of_channels()].iter_mut().enumerate() {
                 let source = self.buffer.channel(c);
-                out[k] = ((1.0 - factor) * source[i] as f64 + factor * source[next] as f64) as f32;
+                out[k] = if i == next && i >= 1 {
+                    // Past the last frame: its slope carried on.
+                    let (s1, s2) = (source[i - 1] as f64, source[i] as f64);
+                    s2 + (s2 - s1) * factor
+                } else {
+                    (1.0 - factor) * source[i] as f64 + factor * source[next] as f64
+                } as f32;
             }
             read += rate;
             if read >= end {
@@ -391,6 +401,27 @@ mod tests {
         // Frame 101 is 0.75 frames after the start, 0.375 frames into the buffer at half rate.
         assert_eq!(out[101], 0.375);
         assert_eq!(out[102], 0.875);
+    }
+
+    #[test]
+    fn a_start_carried_past_the_loop_end_reads_the_last_frame_before_it_wraps() {
+        let mut s = LoopSource::new(RATE, ramp(RATE, 1000));
+        s.start(100.25 / RATE as f64, 999.5 / RATE as f64, 2.0, 0);
+        let out = render(&mut s, 1);
+        // 1.5 buffer frames are skipped: 1001, then 1003.
+        assert!((out[101] - 999.0).abs() < 0.01, "{}", out[101]);
+        assert!((out[102] - 3.0).abs() < 0.01, "{}", out[102]);
+    }
+
+    #[test]
+    fn a_loop_end_off_the_length_plays_the_last_frame_twice() {
+        // 220500 / 45000 * 45000 is a hair over 220500 in f64.
+        let rate = 45000.0;
+        let mut s = LoopSource::new(rate, ramp(rate, 220500));
+        s.start(0.0, 220499.0 / rate as f64, 1.0, 0);
+        let out = render(&mut s, 1);
+        assert_eq!(out[..2], [220499.0; 2]);
+        assert!((out[2] - 1.0).abs() < 0.01, "{}", out[2]);
     }
 
     #[test]
