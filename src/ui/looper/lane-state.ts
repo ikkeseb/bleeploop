@@ -1,6 +1,10 @@
 import { createMemo, type Accessor } from 'solid-js';
 import { clock, looper, type TrackState } from '../state/audio';
-import { startLineOwed } from '../state/instrument-slots';
+import { engineDevice, engineSlotInputChannels } from '../state/engine-store';
+import { activeSlot, startLineOwed } from '../state/instrument-slots';
+import { slotLetter } from '../state/slot-tones';
+import { inputReachesTake, reachesTake } from '../state/sounds';
+import { samePick } from '../../platform';
 import { laneCue, refusalText } from './gates';
 
 /**
@@ -53,8 +57,10 @@ interface LaneView {
   /** A refused press's reason on this lane (gates.ts `refuseOnLane`), while the cue lasts, or CLEAR's arm
    * on it (`clearArmed`); else ''. */
   cue: Accessor<string>;
-  /** The well's message: the cue, else the pending stop, the armed wait, the AUTO REC listen or the take
-   * chain's word; else ''. */
+  /** Why the lane's take hears nothing (`takeSilence`), while it does; else ''. */
+  silence: Accessor<string>;
+  /** The well's message: the cue, else the pending stop, the take's silence, the armed wait, the AUTO REC
+   * listen or the take chain's word; else ''. */
   wellMsg: Accessor<string>;
   /** The take chain on this chained EMPTY lane while FIXED is on (the engine's `configure_end`): 'RETAKE'
    * while RETAKE is on and 'NOFIT' while FIXED's bars do not fit the loop (a take would not hand off), else
@@ -65,6 +71,34 @@ interface LaneView {
   wellCount: Accessor<number>;
   /** The empty looper's start line (the looper lanes' only; the stage view has no keys to name). */
   startLine: Accessor<boolean>;
+}
+
+/** The channel slot `slot` reads, as its own control names it (`SlotControls.tsx` `InputPick`): what the device
+ * reads for the pick, or the pick itself while no device says. */
+function inputName(slot: 0 | 1): string {
+  const pick = engineSlotInputChannels()[slot];
+  const d = engineDevice();
+  const asked = d?.inputRequests?.[slot];
+  const read = d?.inputOpen && asked !== undefined && samePick(asked, pick) ? d.inputChannels?.[slot] : undefined;
+  const p = read ?? pick;
+  return p === null ? 'THE INPUT' : `IN ${Array.isArray(p) ? `${p[0] + 1}+${p[1] + 1}` : p + 1}`;
+}
+
+/**
+ * Why lane `i`'s take hears nothing, with where to look; '' while it hears, or while the lane does not
+ * capture. Certain from the REC press on while neither slot can reach a take, and measured once a take has
+ * had a silent bar (`takeUnheard`). AUTO REC's listen and a pending stop keep their own words. Reactive.
+ */
+export function takeSilence(i: number): string {
+  const t = looper.track(i)();
+  if ((t.state !== 'RECORDING' && t.state !== 'OVERDUBBING') || t.autoArmed || t.stopAt !== null || t.fading) return '';
+  // The slot that gets the notes always takes input here: a source that plays them would reach the take.
+  if (!reachesTake(0) && !reachesTake(1)) return `NOTHING LIVE · PRESS LIVE ON ${slotLetter(activeSlot())}`;
+  if (!looper.takeUnheard(i)) return '';
+  const active = activeSlot();
+  const slot = inputReachesTake(active) ? active : active === 0 ? 1 : 0;
+  // With no live input a silent take is a synth nobody has played yet.
+  return inputReachesTake(slot) ? `NOTHING HEARD · CHECK ${inputName(slot)} ON ${slotLetter(slot)}` : '';
 }
 
 /** The shared view of lane `i`. */
@@ -135,10 +169,13 @@ export function createLaneView(i: number): LaneView {
     }
     return 'CHAIN';
   });
+  const silence = createMemo(() => takeSilence(i));
   const wellMsg = () => {
     if (cue()) return cue();
     if (fading()) return 'FADING OUT';
     if (stopping()) return 'STOPPING AT LOOP END';
+    // Over the wait's words but beside the numeral (`wellCount`): the count still has to be read.
+    if (silence()) return silence();
     if (displayState() === 'ARMED') return countedIn() ? 'COUNT-IN' : 'WAITING FOR DOWNBEAT';
     if (displayState() === 'LISTENING') return 'WAITING FOR INPUT';
     const c = chain();
@@ -163,5 +200,5 @@ export function createLaneView(i: number): LaneView {
       wellMsg() === '' &&
       Array.from({ length: looper.trackCount }, (_, j) => looper.track(j)().state === 'EMPTY').every(Boolean),
   );
-  return { displayState, word, stopping, fading, muted, clearArmed, cue, chain, wellMsg, wellCount, startLine };
+  return { displayState, word, stopping, fading, muted, clearArmed, cue, chain, silence, wellMsg, wellCount, startLine };
 }

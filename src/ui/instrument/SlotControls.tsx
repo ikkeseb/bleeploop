@@ -2,6 +2,7 @@ import { chainShown } from '../state/chain';
 import { For, Show, createEffect, createMemo, onCleanup } from 'solid-js';
 import {
   SLOT_GAIN_MAX,
+  activeSlot,
   setSlotLevel,
   slotIds,
   slotLevel,
@@ -15,7 +16,8 @@ import { SYNTHS } from '../state/instruments';
 import { volumeDb } from '../looper/shared';
 import { dragTravel, sideways } from '../transport/value-drag';
 import { registerCardMeter, unregisterCardMeter } from '../looper/waveform';
-import { engineDevice, engineSlotInputChannels, setEngineSlotInputChannel } from '../state/engine-store';
+import { engineDevice, engineSlotInputChannels, inputPlayed, setEngineSlotInputChannel } from '../state/engine-store';
+import { reachesTake } from '../state/sounds';
 import { samePick, type InputPick as Pick, type ReadPick } from '../../platform';
 import { clearLiveError, liveBusy, liveError, toggleLive } from './live';
 import { slotLetter } from '../state/slot-tones';
@@ -97,6 +99,9 @@ export function InputPick(props: { slot: 0 | 1 }) {
 export function LiveButton(props: { slot: 0 | 1 }) {
   const slot = props.slot;
   const live = () => inputArmed()[slot];
+  // He plays and nothing can hear it: say so here, never switch LIVE on for him (a microphone may howl). On one
+  // slot, the active one, and only while neither slot can reach a take: a synth player's room is no guitar.
+  const unheard = () => activeSlot() === slot && inputPlayed(slot) && !reachesTake(0) && !reachesTake(1);
   onCleanup(() => clearLiveError(slot));
   return (
     <>
@@ -116,10 +121,12 @@ export function LiveButton(props: { slot: 0 | 1 }) {
         <span class="k-led" aria-hidden="true" />
         LIVE
       </button>
-      <Show when={liveError(slot)}>
-        <span class="pc__err" title={liveError(slot) ?? ''}>
-          {liveError(slot)}
-        </span>
+      <Show when={liveError(slot) ?? (unheard() && 'You are playing, but LIVE is off')}>
+        {(text) => (
+          <span class="pc__err" classList={{ 'is-hint': !liveError(slot) }} title={text()}>
+            {text()}
+          </span>
+        )}
       </Show>
     </>
   );

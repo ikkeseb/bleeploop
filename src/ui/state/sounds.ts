@@ -42,15 +42,24 @@ export function forgetSelection(slot: Slot): void {
   selected[slot][1](null);
 }
 
+const takesInput = (slot: Slot) => chainShown() ? chainTakesInput(slot) : slotTakesInput(slot);
+/** Slot `slot`'s own input reaches a take: its source takes input and the slot is live. Reactive. */
+export const inputReachesTake = (slot: Slot): boolean => takesInput(slot) && inputArmed()[slot];
+/** Slot `slot` can sound in a take: through its live input, or as the slot that gets the notes when its
+ * source plays them. A legacy plugin whose kind the host does not know counts as both. The one rule for
+ * the names a take carries (below) and the lanes' silence warning (`lane-state.ts`). Reactive. */
+export function reachesTake(slot: Slot): boolean {
+  if (inputReachesTake(slot)) return true;
+  const plugin = chainShown() ? null : slotPlugins()[slot];
+  return activeSlot() === slot && (!takesInput(slot) || (!!plugin && plugin.isEffect == null));
+}
+
 // A label names the starting preset. An asterisk marks changes before the base take.
 // Inputs and the slot receiving notes can contribute to the same take.
 readPlayingSounds(() => {
-  const live = inputArmed();
   const tags: SoundTag[] = [];
   for (const slot of [0, 1] as const) {
-    const takesInput = chainShown() ? chainTakesInput(slot) : slotTakesInput(slot);
-    const notes = !takesInput || (!chainShown() && !!slotPlugins()[slot] && slotPlugins()[slot]?.isEffect == null);
-    if (!(takesInput && live[slot]) && !(notes && activeSlot() === slot)) continue;
+    if (!reachesTake(slot)) continue;
     const row = currentSound(slot);
     if (row) tags.push({ id: row.id, name: row.name, slot, ...(edited(slot) && { edited: true }) });
   }

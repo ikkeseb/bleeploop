@@ -25,6 +25,11 @@
  *   sends the engine's AUTO REC toggle, and the button shows the `Toggled` the fake answers); a rolling RETAKE first take reads TAKE 3, and an EMPTY lane's core stays
  *   pressable as the approve gesture (while a plain take records, it is refused); `TakeRejected` and
  *   `PassDropped` each reach the player (a toast naming the lane) and the release log (one console.error).
+ * - A TAKE THAT HEARS NOTHING says so on its lane while it runs: with nothing live and no instrument to play,
+ *   from the REC press on, beside the count-in's numeral, gone at once when the slot goes live; with an input
+ *   live, after a silent bar of the record tap, naming the input as the slot's control does, gone with the
+ *   first sound for the rest of the take, an overdub judged apart. A take with sound, a synth nobody has
+ *   played yet and an AUTO REC listen never show it. Played before any take, the word stands under LIVE. The lines fit the well at 1440, 1366 and 960.
  * - EXPORT (`src/session/export.ts`): while a lane overdubs, the Export button is disabled and a wet export
  *   refuses ("Finish the active recording"), while a recovery snapshot (`includeMaster: false`) still builds.
  *
@@ -361,4 +366,122 @@ await probe(async ({ open }) => {
   assert.deepEqual(await sentAtLeast(2), [{ SelectTrack: L }, { RecDub: L }], 'REC/DUB on the armed lane selects it before its press');
   await emit(disarmAnswer);
   await shows(IDLE, "the engine's answer to that press drops the arm");
+
+  // ── A TAKE THAT HEARS NOTHING ─────────────────────────────────────────────────────────────────────
+  const said = (i) => page.evaluate((l) => document.querySelectorAll('.lp-lane')[l].querySelector('.lp-lane__cue')?.textContent ?? '', i);
+  const spoken = () => page.locator('.lp__sr-status').textContent();
+  const tap = (record) => ({ meter: { peak: [0, 0], clip: [false, false], record } });
+  /** A beat at `at` with the record tap at `record` since the frame before. */
+  const beat = (at, record, countLeft = 0) =>
+    emit({ events: [{ Beat: { frame: at, beatInBar: 0, countLeft, clicked: false } }], anchor: anchorAt(at), ...tap(record) });
+  const fresh = (...events) =>
+    emit({
+      reset: true,
+      settings: [],
+      events: [...[0, 1, 2, 3, 4].map((i) => laneEvent(i, lane('Empty'))), transport(0, false), { Selected: { frame: 0, lane: 0 } }, ...events],
+      anchor: anchorAt(0),
+      ...tap(0),
+    });
+  /** The visible line lies inside its well, on one row, clear of the count beside it. */
+  const fits = async (i, what) => {
+    for (const [width, height] of [[960, 600], [1366, 768], [1440, 900]]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(150);
+      const g = await page.evaluate((l) => {
+        const el = document.querySelectorAll('.lp-lane')[l];
+        const r = (q) => el.querySelector(q)?.getBoundingClientRect();
+        const [well, cue] = [r('.lp-lane__well'), r('.lp-lane__cue')];
+        const nums = [r('.lp-lane__count'), r('.lp-lane__remaining:not([hidden]) b')].filter(Boolean);
+        return {
+          inside: cue.left >= well.left && cue.right <= well.right && cue.top >= well.top && cue.bottom <= well.bottom,
+          oneRow: cue.height < 40 || innerWidth < 1000,
+          shown: getComputedStyle(el.querySelector('.lp-lane__wellmsg')).clipPath === 'none',
+          nums: nums.length,
+          clear: nums.every((n) => n.right <= cue.left + 1 || n.left >= cue.right - 1),
+        };
+      }, i);
+      console.log('silence line', what, width, JSON.stringify(g));
+      if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/${what}-${width}.png` });
+      assert.ok(g.inside && g.oneRow && g.shown && g.clear, `${what} fits the well at ${width}: ${JSON.stringify(g)}`);
+      if (what !== 'unheard') assert.equal(g.nums, 1, `${what}: the count stays beside it at ${width}`);
+    }
+  };
+
+  // A synth in the slot that gets the notes, nothing live: silent bars are nobody's fault.
+  await fresh();
+  await emit({ events: [laneEvent(0, lane('Recording'))], anchor: anchorAt(0) });
+  for (const at of [BAR, 2 * BAR, 3 * BAR]) await beat(at, 0);
+  assert.equal(await said(0), '', 'a synth not played yet is no silent take');
+
+  // Slot A Off takes the input dry: nothing live, so nothing can reach the take.
+  await page.getByRole('combobox', { name: 'Source for slot A', exact: true }).selectOption('off');
+  await fresh();
+  await emit({ events: [laneEvent(0, lane('Recording', { autoArmed: true }))] });
+  assert.equal(await said(0), 'WAITING FOR INPUT', 'AUTO REC keeps its own words');
+  await fresh();
+  assert.equal(await said(0), '', 'an idle lane says nothing');
+
+  // He plays before any take, and LIVE is off: the word stands under LIVE. A pickup's hum is no playing.
+  const hint = page.locator('.slot--a .pc__err.is-hint');
+  const strum = async (peak) => { for (let n = 0; n < 14; n++) await emit({ meter: { peak: [peak, 0], clip: [false, false] } }); };
+  await strum(0.005);
+  assert.equal(await hint.count(), 0, 'hum says nothing');
+  await strum(0.1);
+  assert.equal(await hint.innerText(), 'You are playing, but LIVE is off', 'played with LIVE off');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/live-off.png` });
+  const liveKey = page.getByRole('button', { name: 'Live input for slot A', exact: true });
+  await liveKey.click();
+  await hint.waitFor({ state: 'detached', timeout: 1000 });
+  await liveKey.click();
+  await page.waitForFunction(() => document.querySelector('.slot--a .slot__live').getAttribute('aria-pressed') === 'false');
+  await emit({ events: [laneEvent(0, lane('Recording', { armed: true })), { Beat: { frame: 0, beatInBar: 0, countLeft: 4, clicked: true } }], anchor: anchorAt(0) });
+  const NOTHING_LIVE = 'NOTHING LIVE · PRESS LIVE ON A';
+  assert.equal(await said(0), NOTHING_LIVE, 'nothing live says so from the REC press');
+  assert.equal(await spoken(), `Track 1: ${NOTHING_LIVE}`, 'a screen reader hears it');
+  assert.equal(await lanes.nth(0).locator('.lp-lane__count').textContent(), '4', 'the count-in keeps its numeral');
+  await fits(0, 'count-in');
+  await blur();
+  await page.keyboard.press('b');
+  await page.waitForFunction(() => document.querySelector('.sv-msg')?.textContent !== '' && document.querySelector('.sv-count')?.textContent === '4', undefined, { timeout: 5000 });
+  const stage = await page.locator('.sv-msg').evaluate((el) => ({ text: el.textContent, whole: el.scrollWidth <= el.clientWidth }));
+  assert.deepEqual(stage, { text: `1 · ${NOTHING_LIVE}`, whole: true }, 'the stage view says it whole, under its numeral');
+  await page.keyboard.press('Escape');
+  await emit({ events: [{ Refused: { frame: 0, lane: 0, reason: 'PlayFirst' } }] });
+  assert.match(await said(0), /play first/, 'a refusal outranks it');
+  await page.waitForFunction(() => !document.querySelector('.lp-lane__wellmsg.is-cue'), undefined, { timeout: 5000 });
+  await emit({ events: [laneEvent(0, lane('Recording'), BAR)], anchor: anchorAt(BAR), ...tap(0) });
+  assert.equal(await said(0), NOTHING_LIVE, 'and it stands while the take records');
+  await beat(4 * BAR, 0);
+  await page.getByRole('button', { name: 'Live input for slot A', exact: true }).click();
+  await page.waitForFunction(() => !document.querySelector('.lp-lane__cue'), undefined, { timeout: 1000 });
+
+  // Live, and still silent: a whole bar from there, then the line, naming the input as its control does.
+  await beat(4 * BAR + RATE, 0);
+  assert.equal(await said(0), '', 'less than a bar live is not judged yet');
+  await beat(5 * BAR + RATE, 0.0005);
+  const input = (await page.locator('.slot__inval').first().textContent()).split('·').at(-1).trim().toUpperCase();
+  assert.equal(await said(0), `NOTHING HEARD · CHECK ${input} ON A`, 'a silent bar says so, and where to look');
+  await fits(0, 'unheard');
+  await emit(tap(0.004)); // a soft guitar, -48 dBFS
+  assert.equal(await said(0), '', 'the first sound takes it away');
+  for (const at of [7, 8, 9]) await beat(at * BAR, 0);
+  assert.equal(await said(0), '', 'and it never comes back in that take');
+
+  // An overdub is judged by what goes into it, not by the loop under it; a played one shows nothing.
+  await emit({ events: [transport(MASTER, true), laneEvent(0, looping('Playing'))], anchor: anchorAt(10 * BAR), ...tap(0.5) });
+  await emit({ events: [laneEvent(0, looping('Overdubbing'), 10 * BAR)], anchor: anchorAt(10 * BAR), ...tap(0), peaks: [{ lane: 0, start: 0, count: 1, min: [-0.5], max: [0.5] }] });
+  await beat(11 * BAR + 100, 0);
+  assert.match(await said(0), /^NOTHING HEARD/, 'a silent overdub over a sounding loop says so');
+  await emit({ events: [laneEvent(0, looping('Playing'))], ...tap(0) });
+  assert.equal(await said(0), '', 'the closed overdub says nothing');
+  await emit({ events: [laneEvent(1, lane('Recording'), 12 * BAR)], anchor: anchorAt(12 * BAR), ...tap(0) });
+  await emit(tap(0.2));
+  for (const at of [13, 14, 15]) await beat(at * BAR + 100, 0);
+  assert.equal(await said(1), '', 'a normal take never shows it');
+
+  // A later take waiting for the loop: the line shows beside the loop's own countdown.
+  await emit({ events: [laneEvent(1, lane('Empty')), laneEvent(2, lane('Recording', { armed: true }))], anchor: anchorAt(16 * BAR) });
+  await page.getByRole('button', { name: 'Live input for slot A', exact: true }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.lp-lane')[2].querySelector('.lp-lane__cue')?.textContent.startsWith('NOTHING LIVE'), undefined, { timeout: 1000 });
+  await fits(2, 'waiting');
 });
