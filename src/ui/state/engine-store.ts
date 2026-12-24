@@ -2064,7 +2064,8 @@ async function openWhileGone(ran: KeptRoute, edit: DeviceEdit | undefined): Prom
   }
   if (!gone.input && !gone.output) {
     const { status, declined } = await openPicked(undefined, edit, route);
-    if (moves && !status && !declined) awaitReturn(); // the pick did not open: what it would have replaced still may
+    // The pick did not open: what it would have replaced still may. Nor did the launch's, listed a moment ago.
+    if ((moves || !opened) && !status && !declined) awaitReturn();
     return status;
   }
   if (edit) commitDeviceEdit(edit);
