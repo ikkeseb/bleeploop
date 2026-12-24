@@ -458,9 +458,12 @@ async function lostPage(saved = { inputDeviceId: EVO, outputDeviceId: EVO }, the
   const p = {
     engine, devices, confirmSeam, requests: [], asked: 0,
     runs: null, // what the host says runs, asked when an open crossed a loss
-    lists: { in: there, out: there },
+    lists: there && { in: there, out: there }, // null: no server answers
     listing: async () => {},
-    open: async (r) => ({ ...status, inputName: r.input ?? EVO, outputName: r.output ?? EVO }),
+    open: async (r) => {
+      if (!p.lists) throw new Error('The JACK server is not running');
+      return { ...status, inputName: r.input ?? EVO, outputName: r.output ?? EVO };
+    },
     saved: () => stored.readAudioDeviceSettings(),
     /** How often he was told: toasts of one text merge into one with a count. */
     said: (text) => toasts().filter((t) => t.message.includes(text)).reduce((n, t) => n + t.count, 0),
@@ -726,12 +729,21 @@ await lossCase('failed opens back off, are told once and do not end the wait', u
   assert.deepEqual(picksOf(p.saved()), { ...PICKS, slotInputChannels: [1, [2, 3]] });
   assert.equal(p.said('Audio device back'), 1);
 });
-await lossCase('the wait goes on after five minutes, slower', undefined, async (p) => {
+await lossCase('the wait goes on after five minutes, but what never opened is tried again only on a replug', undefined, async (p) => {
   await p.lose();
+  p.back();
+  const works = p.open;
+  p.open = async () => { throw new Error('busy'); };
   await p.seconds(330);
+  const tried = p.requests.length;
+  await p.seconds(200);
+  assert.equal(p.requests.length, tried);
+  p.lists = { in: [HDMI], out: [HDMI] };
+  await p.seconds(10);
+  p.open = works;
   p.back();
   await p.seconds(10);
-  assert.equal(p.requests.length, 1);
+  assert.equal(p.requests.length, tried + 1);
   assert.ok(p.engine.engineDevice());
 });
 await lossCase('a loss names the track whose recording it ended', undefined, async (p) => {
@@ -759,6 +771,14 @@ await lossCase('a launch without it: a picked input stands, and opens with the o
   assert.deepEqual(p.requests.map((r) => [r.input, r.output]), [[HDMI, EVO]]);
   assert.deepEqual([p.saved().inputDeviceId, p.saved().outputDeviceId], [HDMI, EVO]);
 }, [HDMI]);
+await lossCase('a launch on System default before JACK is up opens once it lists an output', { inputDeviceId: '', outputDeviceId: '' }, async (p) => {
+  await p.seconds(20);
+  assert.equal(p.requests.length, 0, 'opened on no listing');
+  assert.equal(p.said('is back'), 0);
+  p.back();
+  await p.seconds(2);
+  assert.deepEqual(p.requests.map((r) => [r.input, r.output]), [[null, null]]);
+}, null);
 await lossCase('a launch on System default waits for nothing', { inputDeviceId: '', outputDeviceId: '' }, async (p) => {
   assert.ok(p.engine.engineDevice());
 }, [HDMI]);

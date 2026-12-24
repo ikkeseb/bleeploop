@@ -173,11 +173,11 @@ export function createLaneView(i: number): LaneView {
     return 'CHAIN';
   });
   // Without a device no key here does anything: the selected lane says so for as long as it lasts.
-  const silence = createMemo(() =>
-    !engineDevice() && engineOpenFailure() && looper.selectedTrack() === i ? 'NO AUDIO DEVICE' : takeSilence(i),
-  );
+  const noDevice = () => !engineDevice() && engineOpenFailure() !== null && looper.selectedTrack() === i;
+  const silence = createMemo(() => (noDevice() ? 'NO AUDIO DEVICE' : takeSilence(i)));
   const wellMsg = () => {
     if (cue()) return cue();
+    if (noDevice()) return silence(); // a fade or a stop waits too
     if (fading()) return 'FADING OUT';
     if (stopping()) return 'STOPPING AT LOOP END';
     // Over the wait's words but beside the numeral (`wellCount`): the count still has to be read.

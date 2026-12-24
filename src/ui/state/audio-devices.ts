@@ -186,11 +186,12 @@ export interface KeptRoute {
 }
 
 /**
- * Which sides of `route` JACK does not list now; a list that cannot be read has none. Asked every second
+ * Which sides of `route` JACK does not list now, and whether it lists no output at all (`all`: a System default
+ * has nothing to open either); a list that cannot be read has none. Asked every second
  * while a lost device is waited for, so a failed read neither toasts nor logs (a stopped server fails each
  * one), and the shown lists change only when their content did: an open select keeps its options.
  */
-export async function missingJackSides(route: KeptRoute): Promise<{ input: boolean; output: boolean }> {
+export async function missingJackSides(route: KeptRoute): Promise<{ input: boolean; output: boolean; all: boolean }> {
   const inputs = await platform.pluginHost.listInputDevices().catch(() => null);
   const outputs = await platform.pluginHost.listOutputDevices().catch(() => null);
   // An unread list proves no pick gone (`jackPicksMissing`).
@@ -201,6 +202,7 @@ export async function missingJackSides(route: KeptRoute): Promise<{ input: boole
   return {
     input: route.input !== null && !inputs?.some((d) => d.id === route.input),
     output: route.output !== null && !outputs?.some((d) => d.id === route.output),
+    all: !outputs?.length,
   };
 }
 

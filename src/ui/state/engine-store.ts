@@ -1845,6 +1845,7 @@ const TAP_MAX_HISTORY = 8;
 let tapTimes: number[] = [];
 
 function tap(now?: number): number {
+  if (!device()) return bpm(); // nor does a tap count towards the tempo of a later one (`setBpm`)
   const t = now ?? performance.now();
   const last = tapTimes[tapTimes.length - 1];
   if (last !== undefined && t - last > TAP_RESET_MS) {
@@ -2099,7 +2100,8 @@ function noteRoute(status: DeviceStatus): void {
 /** The wait for a JACK device to come (its own token), null when there is none. */
 let returnWatch: object | null = null;
 const RETURN_POLL_MS = 1000;
-/** After five minutes of polls the wait goes on, slower: the player was told BleepLoop picks the device up. */
+/** After five minutes of polls the wait goes on, since the player was told BleepLoop picks the device up, but
+ * slower, and what is listed and does not open is tried again only when it has been away. */
 const RETURN_POLLS = 300;
 const RETURN_SLOW_MS = 5000;
 /** The longest pause between two failed opens, in polls. */
@@ -2142,8 +2144,9 @@ function awaitReturn(): boolean {
     if (pause > 0) pause--;
     route = lastRoute ?? route; // a pick since
     const gone = await missingJackSides(route);
-    listed = gone.input || gone.output ? 0 : listed + 1;
-    if (listed >= 2 && pause === 0 && !over()) await reopen();
+    listed = gone.input || gone.output || gone.all ? 0 : listed + 1;
+    if (listed === 0) pause = 0;
+    if (listed >= 2 && pause === 0 && (listed === 2 || polls < RETURN_POLLS) && !over()) await reopen();
     if (over()) return;
     setTimeout(() => void poll(), polls < RETURN_POLLS ? RETURN_POLL_MS : RETURN_SLOW_MS);
   };
