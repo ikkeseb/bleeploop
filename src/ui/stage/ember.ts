@@ -828,8 +828,8 @@ function createEmber(): ViewDraw {
     if (!wakes) {
       const span = SPANS[wakeSteps];
       // Drawn turned to a beat before the head (`wakeSteps`), so each runs from 0 to `span`.
-      const lit = (color: string): CanvasGradient => wake(c, color, 0, span, 0.55, 0.3);
-      wakes = { ice: lit(ice), ember: lit(amber), ghost: lit(pal.faint) };
+      // No helper closure: one that captures `c` costs every frame an allocation.
+      wakes = { ice: wake(c, ice, 0, span, 0.55, 0.3), ember: wake(c, amber, 0, span, 0.55, 0.3), ghost: wake(c, pal.faint, 0, span, 0.55, 0.3) };
     }
 
     const still = feed.reduced;

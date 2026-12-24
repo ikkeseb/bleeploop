@@ -291,8 +291,8 @@ function createOrbit(): ViewDraw {
     }
     if (!wakes) {
       const span = beats > 0 ? TAU / beats : TAU / 16;
-      const lit = (color: string): CanvasGradient => wake(c, color, -span, span, 0.6, 0.35); // up to the playhead
-      wakes = { play: lit(pal.play), dub: lit(pal.dub), faint: lit(pal.faint) };
+      // Up to the playhead. No helper closure: one that captures `c` costs every frame an allocation.
+      wakes = { play: wake(c, pal.play, -span, span, 0.6, 0.35), dub: wake(c, pal.dub, -span, span, 0.6, 0.35), faint: wake(c, pal.faint, -span, span, 0.6, 0.35) };
     }
 
     const still = feed.reduced;
