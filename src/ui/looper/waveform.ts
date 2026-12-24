@@ -286,6 +286,10 @@ export function drawPhaseDial(el: SVGCircleElement, circumference: number): () =
 /** A level at or above this (linear; −1 dBFS) reads hot: the command bar's meter turns red. */
 const HOT = 0.89;
 
+/** Frames since the record meter's aria text was last written; at `ARIA_FRAMES` it is written again. */
+const ARIA_FRAMES = 10;
+let ariaTick = 0;
+
 /**
  * The command-bar record-level meter rides the loop too: `--lvl` (0..1 over −60..0 dBFS, so a quiet
  * guitar and the AUTO threshold both land somewhere readable) on one element, `is-hot` above −1 dB,
@@ -297,7 +301,6 @@ const HOT = 0.89;
 export function drawInputMeter(el: HTMLElement): () => void {
   let last = -1;
   let wasHot = false;
-  let ariaTick = 0;
   return ride(() => {
     const raw = looper.recordLevel();
     // Match the cyan tick's precision. A small change can take the level across it.
@@ -311,7 +314,7 @@ export function drawInputMeter(el: HTMLElement): () => void {
       wasHot = hot;
       el.classList.toggle('is-hot', hot);
     }
-    if (++ariaTick >= 10) {
+    if (++ariaTick >= ARIA_FRAMES) {
       ariaTick = 0;
       el.setAttribute('aria-valuenow', lvl.toFixed(2));
       const db = Math.round(METER_FLOOR_DB + -METER_FLOOR_DB * lvl);
@@ -1380,10 +1383,11 @@ let covered = false;
  * Stop drawing the lanes and the command bar's riders while a full-window layer covers them. The loop runs
  * on for what a later frame could not make up: the loop as an overdub begins (`keepBase`) and the slot
  * cards' held peaks and clips. The first frame after `on` goes false draws what moved meanwhile: every
- * dirty tracker still holds what is on the canvas.
+ * dirty tracker still holds what is on the canvas. It writes the record meter's aria text too.
  */
 export function coverLanes(on: boolean): void {
   covered = on;
+  if (!on) ariaTick = ARIA_FRAMES;
 }
 
 /** The single rAF loop: draw every registered lane, then schedule the next frame. */
@@ -1397,7 +1401,11 @@ function frame(now: number): void {
       }
       lane.seen = state;
     }
-    if (covered) continue;
+    if (covered) {
+      // Another loop may land on the old length at another tempo: its grid is counted again.
+      if (looper.masterFramesValue() !== lane.lastMasterFrames) lane.gridMaster = lane.lastMasterFrames = -1;
+      continue;
+    }
     drawRemaining(lane);
     const sizeChanged = lane.resized && syncSize(lane);
     lane.resized = false;

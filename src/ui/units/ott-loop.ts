@@ -49,7 +49,7 @@ export function ottGeometry(W: number, H: number) {
 }
 
 /** Draw an OTT plate's miniature (three band bars, `--g0`..`--g2` in dB) for `unit` while it is mounted. */
-export const addOttMini = createDrawLoop<{ el: HTMLElement; unit: number; drawn: number }>('unit-draw:ott', (minis) => {
+export const addOttMini = createDrawLoop<{ el: HTMLElement; unit: number; drawn: number }>('unit-draw:ott-mini', (minis) => {
   for (const mini of minis) {
     const v = unitMeters.get(mini.unit);
     const version = v ? v.version : 0;
