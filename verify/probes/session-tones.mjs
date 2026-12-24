@@ -404,7 +404,7 @@ await probe(async ({ open }) => {
 
   assert.deepEqual(
     out.afterFirst.calls,
-    ['import 0 amp state 0', 'take 0', 'unload 0', 'load 0 amp', 'import 1 syn state 1', 'take 1', 'unload 1', 'load 1 syn'],
+    ['take 0', 'import 0 amp state 0', 'unload 0', 'load 0 amp', 'take 1', 'import 1 syn state 1', 'unload 1', 'load 1 syn'],
     'each tone goes to the host, and a slot holding its plugin reloads through the normal path, its own tone taken first',
   );
   assert.deepEqual(out.afterFirst.slots, ['amp', 'syn']);
@@ -431,7 +431,7 @@ await probe(async ({ open }) => {
 
   assert.deepEqual(
     out.afterSecond.calls,
-    ['import 0 amp state 0', 'take 0', 'unload 0', 'load 0 amp', 'import 1 syn state 1'],
+    ['take 0', 'import 0 amp state 0', 'unload 0', 'load 0 amp', 'import 1 syn state 1'],
     'an empty slot B is left alone: nothing loads there',
   );
   assert.deepEqual(out.afterSecond.slots, ['amp', null]);

@@ -26,7 +26,8 @@ import { slotInputChannels } from './audio-devices';
 import { chainsSeen, slotChain, unitGeneration } from './chain';
 import { activeSlot, slotPlugins } from './instrument-slots';
 import { reloadPlugin, slotLevel, slotSourceGeneration } from './instrument';
-import { beforeImportedTones, type ImportedTone } from './sounds';
+import { samePluginDescriptor } from './plugin-descriptor';
+import { beforeImportedTones, withSoundsHeld, type ImportedTone } from './sounds';
 
 /** A slot's tone as a session carries it: the plugin it belongs to and the tone file's bytes. */
 export interface SlotTone {
@@ -132,12 +133,10 @@ export async function takeChainRig(): Promise<{ slots: [RigSlotInput, RigSlotInp
  * today's per-slot import over `plugins` (`restoreSlotTones`): the fixed slots. Both paths say on Linux why a
  * tone of a VST2 or of a Windows installation cannot come back (`linuxCannotRestore`).
  */
-export async function restoreSessionTones(tones: SessionTones): Promise<void> {
-  if (platform.chain.available && platform.chain.caps.tones) {
-    await restoreUnitTones(tones.units.length > 0 ? tones.units : tones.slots);
-  } else {
-    await restoreSlotTones(tones.slots);
-  }
+export function restoreSessionTones(tones: SessionTones): Promise<void> {
+  return withSoundsHeld(() => platform.chain.available && platform.chain.caps.tones
+    ? restoreUnitTones(tones.units.length > 0 ? tones.units : tones.slots)
+    : restoreSlotTones(tones.slots));
 }
 
 /** The sound in `slot` kept before a tone replaces `name`'s settings there (`beforeImportedTones`), or null,
@@ -302,6 +301,10 @@ async function restoreSlotTones(tones: readonly SlotTone[]): Promise<void> {
     const letter = slotLetter(tone.slot);
     // Which instance the slot holds before the host looks: a reload runs only for that one.
     const since = slotSourceGeneration(tone.slot);
+    // Before the host stores the session's tone: that already takes the place of the plugin's own file.
+    const mine = slotPlugins()[tone.slot];
+    const done = mine && samePluginDescriptor(mine, tone.plugin) ? await keepFirst(tone.slot, mine.name) : undefined;
+    if (done === null) continue;
     let stored: ToneImport;
     try {
       stored = await platform.pluginHost.importTone(tone.slot, tone.bytes, tone.plugin);
@@ -315,9 +318,9 @@ async function restoreSlotTones(tones: readonly SlotTone[]): Promise<void> {
       notifyNote(linuxCannotRestore(letter, stored.name, stored) ?? `This session used ${stored.name} in slot ${letter}. Load it there to hear the session's tone.`);
       continue;
     }
-    const done = await keepFirst(tone.slot, stored.name);
-    const reload = done ? await reloadPlugin(tone.slot, tone.plugin, since, token) : 'moved';
-    if (reload === 'reloaded') done?.([{ plugin: stored.name, tone: tone.bytes }]);
+    const reload = await reloadPlugin(tone.slot, tone.plugin, since, token);
+    // A reload that failed left the slot without its plugin, and the host with the session's tone for it.
+    if (reload !== 'moved') done?.([{ plugin: stored.name, tone: tone.bytes }]);
     if (reload === 'failed') {
       console.error(`[slot-tones] slot ${letter}: ${stored.name} did not come back after taking the session's tone`);
     }

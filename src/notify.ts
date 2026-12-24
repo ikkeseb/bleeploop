@@ -158,19 +158,20 @@ export function notifyInfo(message: string, detail?: unknown, action?: ToastActi
 }
 
 /** A neutral note: something the player should know or do that is neither a failure nor a finished
- * action (a kept recovery, an update on offer). Same store, dedupe and lifetime; no ✓, no "Done". */
-export function notifyNote(message: string, detail?: unknown, action?: ToastAction): void {
-  push('note', message, detail, action);
+ * action (a kept recovery, an update on offer). Same store, dedupe and lifetime; no ✓, no "Done". Answers
+ * the toast's id, for a caller that takes it down once it is no longer true (`dismissToast`). */
+export function notifyNote(message: string, detail?: unknown, action?: ToastAction): number {
+  return push('note', message, detail, action);
 }
 
-function push(kind: Toast['kind'], message: string, detail: unknown, action?: ToastAction): void {
+function push(kind: Toast['kind'], message: string, detail: unknown, action?: ToastAction): number {
   const text = serializeDetail(detail);
   const current = toasts();
   const existing = current.find((t) => t.message === message && t.kind === kind);
   if (existing) {
     repeats.get(existing.id)?.((r) => ({ count: r.count + 1, detail: text }));
     arm(existing.id); // reset the linger window on repeat
-    return;
+    return existing.id;
   }
   const [repeat, setRepeat] = createSignal<Repeat>({ count: 1, detail: text });
   const toast: Toast = {
@@ -198,6 +199,7 @@ function push(kind: Toast['kind'], message: string, detail: unknown, action?: To
   }
   setToasts(next);
   arm(toast.id);
+  return toast.id;
 }
 
 /** Dismiss a toast by id (user click / keyboard, or the auto-dismiss timer). Clears its timer too, so
