@@ -82,7 +82,7 @@ use std::time::Instant;
 
 use assert_no_alloc::assert_no_alloc;
 use common::{code, violation_count, Opts, Rig};
-use lf_engine::dsp::compressor::{Compressor, Params};
+use lf_engine::dsp::compressor::{Compressor, THRESHOLD_DB};
 use lf_engine::dsp::fx::{FxKind, FxParam, MAX_FEEDBACK};
 use lf_engine::dsp::ott::{MonoOtt, Setting, StereoOtt};
 use lf_engine::dsp::synth::{Bass, PolyKind, PolySynth};
@@ -195,7 +195,7 @@ fn five_lanes_one_overdubbing_and_the_click_cost_under_a_tenth_of_the_block() {
 fn the_master_cost_at_64_and_128_frames() {
     let loud = |f: Frame| 0.8 * (f as f32 * std::f32::consts::TAU * 220.0 / RATE).sin();
     let square = |f: Frame| if (f as f32 * 220.0 / RATE).fract() < 0.5 { 1.0f32 } else { -1.0 };
-    let threshold = 10f32.powf(Params::MASTER_LIMITER.threshold / 20.0);
+    let threshold = 10f32.powf(THRESHOLD_DB / 20.0);
     let row = |name: &str, block: usize, mut times: Vec<f64>| {
         let period = block as f64 / 48000.0;
         let mean = times.iter().sum::<f64>() / times.len() as f64;
