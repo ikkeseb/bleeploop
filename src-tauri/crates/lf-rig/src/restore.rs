@@ -669,6 +669,13 @@ impl Restore {
         self.notice = Some(Notice { id: self.notices, forgotten, plugins_held });
     }
 
+    /// The crash marker cannot be written (a full disk): what is held back stays in the record, and the
+    /// page says so. The names of a notice the page has not confirmed go along, or this one would hide them.
+    fn tell_marker_unwritten(&mut self) {
+        let forgotten = self.notice.take().map(|n| n.forgotten).unwrap_or_default();
+        self.tell(forgotten, true);
+    }
+
     fn plugin_units(&self) -> impl Iterator<Item = &UnitRecord> {
         self.plan.units.iter().flatten().filter(|u| matches!(u.body, UnitBody::Plugin(_)))
     }
@@ -737,12 +744,14 @@ impl Restore {
             }
             Await::FirstMarker(_) => {
                 self.stop("the crash marker could not be written");
+                self.tell_marker_unwritten();
                 out.push(log("could not write the crash marker; nothing restored or placed this launch"));
             }
             Await::LoadMarker { ids, .. } if ok => self.marker = Some(ids),
             Await::LoadMarker { id, .. } => {
                 self.withdraw(id);
                 self.stop("the crash marker could not be written");
+                self.tell_marker_unwritten();
                 out.push(log("could not write the crash marker; the rest is not restored this launch"));
             }
             Await::Remove if ok => {

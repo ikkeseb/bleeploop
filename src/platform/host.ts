@@ -512,7 +512,8 @@ export interface RigNotice {
   id: number;
   /** The display names of the plugin units the crash marker named, now forgotten. */
   forgotten: string[];
-  /** The crash marker could not be read: no plugin was restored this launch (built-ins were). */
+  /** The crash marker could not be read (no plugin was restored this launch, built-ins were) or could not be
+   * written (nothing more was restored from there on). What was held back stays in the record. */
   pluginsHeld: boolean;
 }
 

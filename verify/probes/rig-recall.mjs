@@ -881,7 +881,7 @@ await probe(async ({ browser, open }) => {
   r = await rigSettle();
   assert.deepEqual({ calls: r.calls, toasts: r.toasts }, { calls: [['open']], toasts: [] }, 'seen: no notice on the next page');
   await chainLaunch({ seed: V089, rig: { notice: { id: 8, forgotten: [], pluginsHeld: true }, hold: ['seen'] } });
-  r = await rigSettle({ recall: [/^\[rig-recall\] the last restore's crash marker could not be read/] });
+  r = await rigSettle({ recall: [/^\[rig-recall\] the crash marker could not be read or written/] });
   assert.deepEqual({ calls: r.calls.map(([name, x]) => (name === 'import' ? name : [name, x].filter((v) => v !== undefined).join(' '))), toasts: r.toasts, seenSaw: r.seenSaw },
     { calls: ['open', 'seen 8', 'import'], toasts: ['Could not restore the plugins this time. Restart BleepLoop to bring them back. x1'], seenSaw: 1 },
     'told once, though the import answers it again while seen is on its way');
@@ -902,6 +902,14 @@ await probe(async ({ browser, open }) => {
   assert.equal(raisedLogs.length, 1, `[rig-recall] lines: ${JSON.stringify(raisedLogs)}`);
   assert.match(raisedLogs[0], /^\[rig-recall\] the last launch stopped while restoring Fake Amp \(VST3\); its plugins are forgotten/);
   assert.deepEqual({ calls: r.calls, toasts: r.toasts, seenSaw: r.seenSaw }, { calls: [['open'], ['seen', 7]], toasts: [FORGOT], seenSaw: 1 }, 'a notice raised after the open: one toast, then seen');
+  // The same launch then cannot write its own crash marker: the second notice is shown too, forgotten names it
+  // still carries are not told again, and its words send the player to the disk.
+  await cp.evaluate((n) => window.__lf.native.rig.raise(n), { ...NOTICE, id: 9, pluginsHeld: true });
+  await cp.waitForTimeout(300);
+  r = await rigRead();
+  assert.deepEqual(r.toasts, [FORGOT, THIS_TIME], 'the plugins held back are told beside the forgotten ones');
+  assert.match(await cp.evaluate(() => window.__lf.notify.toasts().at(-1).detail), /still saved.*free some space/i);
+  assert.equal(chainApp.consumeConsoleErrors(/^\[rig-recall\] the crash marker could not be read or written/).length, 1);
 
   // H4, both. The notice raised while the open is held (the event reaches the page first), then the open's answer
   // carrying it too: still one toast, one log line, `seen` once.

@@ -294,8 +294,11 @@ const RIG_TOASTS = {
   unreadable: 'Could not restore the plugins. A newer BleepLoop saved them, or their file is damaged.',
 } as const;
 
-/** Whether this page showed a rig notice: one toast per page (a reload's page shows it again until `seen`). */
-let noticeShown = false;
+/** The newest rig notice this page took (native's ids rise), and which of its two toasts the page showed: each
+ * once per page (a reload's page shows them again until `seen`). A launch can raise both, one after the other. */
+let noticeTaken = 0;
+let forgottenShown = false;
+let heldShown = false;
 
 function tellForgotten(forgotten: readonly string[]): void {
   const names = forgotten.join(', ');
@@ -304,16 +307,19 @@ function tellForgotten(forgotten: readonly string[]): void {
 }
 
 /** Tell the player what the restore forgot or held back (an answer's `notice`, or one `rig:notice` carried),
- * once per page whichever brings it first, then confirm it to native (`seen`), which answers it to every open
+ * each once per page whichever brings it first, then confirm it to native (`seen`), which answers it to every open
  * until then. */
 function tellNotice(notice: RigNotice | null): void {
-  if (notice === null || noticeShown) return;
-  noticeShown = true;
-  if (notice.forgotten.length > 0) {
+  if (notice === null || notice.id <= noticeTaken) return;
+  noticeTaken = notice.id;
+  if (notice.forgotten.length > 0 && !forgottenShown) {
+    forgottenShown = true;
     tellForgotten(notice.forgotten);
-  } else if (notice.pluginsHeld) {
-    console.error("[rig-recall] the last restore's crash marker could not be read; no plugin restored this launch");
-    notifyError(RIG_TOASTS.thisTime, 'What the last launch was loading could not be read.');
+  }
+  if (notice.pluginsHeld && !heldShown) {
+    heldShown = true;
+    console.error('[rig-recall] the crash marker could not be read or written; plugins held back this launch');
+    notifyError(RIG_TOASTS.thisTime, 'They are still saved. If the disk is full, free some space before you restart.');
   }
   platform.rig.seen(notice.id).catch((e: unknown) => {
     console.error('[rig-recall] could not confirm the rig notice; the next page shows it again', e);
