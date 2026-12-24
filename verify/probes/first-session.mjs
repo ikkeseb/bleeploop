@@ -296,7 +296,11 @@ await probe(async ({ open, browser }) => {
       const { header, pcm } = splitSessionBytes(window.__savedJam.slice(0));
       window.__lf.native.snapshotBytes = encodeSessionBytes({ ...header, tracks: [...header.tracks, { ...header.tracks[0], index: 2 }] }, [...pcm, ...pcm.slice(0, 2)]).buffer;
     });
-    await emit(page, { events: [...[0, 1, 2].map((i) => laneEvent(i, lane('Playing'))), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }] });
+    // With their waveforms, as the engine sends a loaded or recorded loop: they mark the lanes changed.
+    await emit(page, {
+      events: [...[0, 1, 2].map((i) => laneEvent(i, lane('Playing'))), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }],
+      peaks: [0, 1, 2].map((i) => ({ lane: i, start: 0, count: 1, min: [-0.4], max: [0.4] })),
+    });
     await clear(page);
     await page.evaluate(() => (window.__lf.native.snapshotBytes = null));
     await clearedByEngine();
