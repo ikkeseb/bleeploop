@@ -39,7 +39,7 @@ use crate::engine_io::rig::host::{AppHost, Loader};
 use crate::engine_io::rig::recall::{Recall, RecallUnit};
 use crate::engine_io::rig::{files, RestoreHost, Rig, RigModel, SeedTaken};
 use crate::engine_io::unit_host::{BuiltinFactory, Params, Terms, Unit, UnitHost, BEFORE_EXCHANGE};
-use super::{exit_app, exit_in_order, lock, App, DeviceEvent, EngineHost, FeedAt};
+use super::{exit_app, exit_in_order, lock, App, EngineHost, FeedAt};
 use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneIdentity, ToneKey, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit_gated, FakePluginConfig};
@@ -382,8 +382,8 @@ impl Launch {
     /// A new engine at `rate` through the device open's handoff; it stays idle (no device).
     pub(super) fn engine_at(&self, rate: u32) {
         self.host
-            .new_engine(rate, |run, engine| {
-                run.idle = Some(engine);
+            .new_engine(rate, |engine| {
+                self.host.core.park(Some(engine));
                 Ok(())
             })
             .expect("the new engine starts");
@@ -391,11 +391,8 @@ impl Launch {
 
     /// The idle engine faults as a callback's would (`stop_device`'s faulted branch): no engine is left.
     pub(super) fn fault(&self) {
-        let mut run = lock(&self.host.core.jack.run);
-        run.events.push(DeviceEvent::EngineFaulted);
-        let engine = run.idle.take();
-        run.frame = 0;
-        self.host.core.retire_engine(&mut run, engine);
+        self.host.core.latch_fault(&mut lock(&self.host.core.rt));
+        self.host.core.retire_latched(&mut lock(&self.host.core.jack.run));
     }
 
     /// From now on a device counts as running while an engine exists (`EngineHost::device`); `false` is a
@@ -405,7 +402,7 @@ impl Launch {
     }
 
     fn has_engine(&self) -> bool {
-        lock(&self.host.core.jack.run).idle.is_some()
+        lock(&self.host.core.rt).engine.is_some()
     }
 
     /// One feed pass by hand: the idle service, then the drain (`Feed::tick`'s order).
@@ -433,8 +430,8 @@ impl Launch {
         let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
         for _ in 0..blocks {
             {
-                let mut run = lock(&self.host.core.jack.run);
-                let engine = run.idle.as_mut().expect("an idle engine");
+                let mut rt = lock(&self.host.core.rt);
+                let engine = rt.engine.as_mut().expect("an idle engine");
                 let cx = ProcessContext { frame: self.frame, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
                 engine.process_inputs(&cx, [[&input, &input], [&silent, &silent]], &mut l, &mut r);
             }
@@ -872,7 +869,7 @@ fn fill_event_ring(launch: &mut Launch) {
 const PERIOD: usize = 4096;
 const PERIOD_WAIT: Duration = Duration::from_millis(85);
 
-/// A JACK device as the exit meets it, with no JACK: the idle engine taken out of `run.idle`, as a
+/// A JACK device as the exit meets it, with no JACK: the idle engine taken out of `Core::rt`, as a
 /// device's callback owns it (no feed tick serves it then: `publish_if_idle`), and rendered a [`PERIOD`]
 /// every [`PERIOD_WAIT`] on a thread of its own, the block clock stamped at each callback's entry
 /// (`Core::test_anchor`, which `EngineHost::block_clock` reads), then the block rendered. Once its
@@ -884,7 +881,7 @@ struct FakeJack {
     host: EngineHost,
     stop: Arc<AtomicBool>,
     blocks: Arc<AtomicU64>,
-    join: std::thread::JoinHandle<Box<Engine>>,
+    join: std::thread::JoinHandle<Engine>,
 }
 
 /// Close's reads of the clock a held render waits for ([`FakeJack`]): a close that stopped waiting for
@@ -893,7 +890,7 @@ const CLOCK_READS: u64 = 10;
 
 impl FakeJack {
     fn start(launch: &Launch, seen: &Arc<CloseSeen>) -> FakeJack {
-        let mut engine = lock(&launch.host.core.jack.run).idle.take().expect("an idle engine");
+        let mut engine = lock(&launch.host.core.rt).engine.take().expect("an idle engine");
         let (stop, blocks) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
         let (halt, count, core, seen) = (stop.clone(), blocks.clone(), launch.host.core.clone(), seen.clone());
         let mut frame = launch.frame;
@@ -935,17 +932,17 @@ impl FakeJack {
         }
     }
 
-    /// The device closes: its engine goes back to `run.idle`, its clock stops.
+    /// The device closes: its engine goes back to `Core::rt`, its clock stops.
     fn stop(self) {
         self.stop.store(true, SeqCst);
         let engine = self.join.join().expect("the fake device's thread");
         *lock(&self.host.core.jack.test.anchor) = None;
-        lock(&self.host.core.jack.run).idle = Some(engine);
+        lock(&self.host.core.rt).engine = Some(engine);
     }
 
     /// The device's stop as `stop_device` makes it at a device switch, its callback's join long: the
     /// clock stops and the engine leaves with the callback (no device, no idle engine), and comes back to
-    /// `run.idle` only once close read the clock five times while it was away and a feed tick is held at
+    /// `Core::rt` only once close read the clock five times while it was away and a feed tick is held at
     /// its drain ([`CloseSeen`]), its `publish_if_idle` done with no engine; or once close ended. The
     /// thread answered puts it back.
     fn stop_joining(self, seen: &Arc<CloseSeen>) -> std::thread::JoinHandle<()> {
@@ -956,7 +953,7 @@ impl FakeJack {
         let from = seen.clocks.load(SeqCst);
         std::thread::spawn(move || {
             seen.hold_until(|| (seen.clocks.load(SeqCst) >= from + 5 && seen.held.load(SeqCst) > 0) || seen.closed.load(SeqCst));
-            lock(&host.core.jack.run).idle = Some(engine);
+            lock(&host.core.rt).engine = Some(engine);
         })
     }
 }
@@ -1102,7 +1099,7 @@ fn u4_close_gives_up_its_clock_read_at_its_deadline_while_run_is_held() {
     let launch = Launch::new(&folder);
     launch.engine_at(RATE);
     assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
-    let engine = lock(&launch.host.core.jack.run).idle.take().expect("an idle engine");
+    let engine = lock(&launch.host.core.rt).engine.take().expect("an idle engine");
     let (held, stalled) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
     let clocks = AtomicU64::new(0);
     let (host, flag, stall) = (launch.host.clone(), held.clone(), stalled.clone());
@@ -1131,7 +1128,7 @@ fn u4_close_gives_up_its_clock_read_at_its_deadline_while_run_is_held() {
     let stall = lock(&stalled).take().expect("the stall");
     stall.join().expect("the stall's thread");
     *lock(&launch.host.core.jack.test.feed) = None;
-    lock(&launch.host.core.jack.run).idle = Some(engine);
+    lock(&launch.host.core.rt).engine = Some(engine);
     feed.stop();
     launch.quit();
 }
@@ -1766,7 +1763,7 @@ fn u7_a_restored_effect_whose_restart_reactivates_it_as_a_source_behind_an_echo_
     let after = plate(&launch);
     assert!(after.as_ref().is_some_and(|(state, _, why)| *state == crate::engine_io::chain::PlateState::Failed && placement(why)), "still held after the rebuild: {after:?}");
     assert_eq!(launch.plates(0), [8, 6]);
-    let seats: Vec<UnitId> = lock(&launch.host.core.jack.run).idle.as_ref().map(|e| e.chain(0).map(|s| s.unit).collect()).unwrap_or_default();
+    let seats: Vec<UnitId> = lock(&launch.host.core.rt).engine.as_ref().map(|e| e.chain(0).map(|s| s.unit).collect()).unwrap_or_default();
     assert_eq!(seats, [8], "the new engine seats only the ECHO");
     assert_eq!(folder.ids(0), [8, 6], "the record still keeps it");
     assert_eq!(unit_tone(), saved, "and its tone");

@@ -87,8 +87,8 @@ impl Rig {
     /// A new engine at `rate` through the device open's handoff; it stays idle (no device).
     pub(super) fn engine_at(&self, rate: u32) {
         self.host
-            .new_engine(rate, |run, engine| {
-                run.idle = Some(engine);
+            .new_engine(rate, |engine| {
+                self.host.core.park(Some(engine));
                 Ok(())
             })
             .expect("the new engine starts");
@@ -96,11 +96,8 @@ impl Rig {
 
     /// The idle engine faults as a callback's would (`stop_device`'s faulted branch): no engine is left.
     fn fault(&self) {
-        let mut run = lock(&self.host.core.jack.run);
-        run.events.push(DeviceEvent::EngineFaulted);
-        let engine = run.idle.take();
-        run.frame = 0;
-        self.host.core.retire_engine(&mut run, engine);
+        self.host.core.latch_fault(&mut lock(&self.host.core.rt));
+        self.host.core.retire_latched(&mut lock(&self.host.core.jack.run));
     }
 
     /// What the feed thread's idle pass does to the slots: apply their ports' messages.
@@ -125,8 +122,8 @@ impl Rig {
         let mut peak = 0.0f32;
         for _ in 0..blocks {
             {
-                let mut run = lock(&self.host.core.jack.run);
-                let engine = run.idle.as_mut().expect("an idle engine");
+                let mut rt = lock(&self.host.core.rt);
+                let engine = rt.engine.as_mut().expect("an idle engine");
                 let cx = ProcessContext { frame: self.frame, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
                 engine.process_inputs(&cx, [[&silent, &silent], [&silent, &silent]], &mut l, &mut r);
             }
@@ -179,8 +176,8 @@ impl Rig {
 
     /// Slot 0's seats in the idle engine, in engine order, with their bypass (none without an engine).
     fn seats(&self) -> Vec<(UnitId, bool)> {
-        let run = lock(&self.host.core.jack.run);
-        run.idle.as_ref().map(|e| e.chain(0).map(|s| (s.unit, s.bypassed)).collect()).unwrap_or_default()
+        let rt = lock(&self.host.core.rt);
+        rt.engine.as_ref().map(|e| e.chain(0).map(|s| (s.unit, s.bypassed)).collect()).unwrap_or_default()
     }
 
     fn seat_ids(&self) -> Vec<UnitId> {
@@ -390,8 +387,8 @@ fn move_past_a_reseating_unit_acked_before_it_returns_keeps_engine_order() {
 fn move_past_a_reseating_unit_queued_when_it_returns_keeps_engine_order() {
     let (rig, hold, exited) = a_seated_b_reseating();
     let op = {
-        // No idle pass while `run` is held: the move and B's install wait on the port, in that order.
-        let _run = lock(&rig.host.core.jack.run);
+        // No idle pass while `rt` is held: the move and B's install wait on the port, in that order.
+        let _rt = lock(&rig.host.core.rt);
         let op = rig.host.move_unit(10, 1).expect("the move is queued");
         hold.release();
         wait_for("B's install queues behind the move", || lock(&rig.host.core.state).model.has_pending_install(0, 20));
@@ -491,7 +488,7 @@ fn removal_after_a_fault_takes_the_plate_with_no_engine() {
     let exited = Arc::new(AtomicBool::new(false));
     assert_eq!(rig.add(10, 0, exits(&exited)), Ok(Added::Seated));
     rig.fault();
-    assert!(lock(&rig.host.core.jack.run).idle.is_none());
+    assert!(lock(&rig.host.core.rt).engine.is_none());
     assert_eq!(rig.plates(), [10], "the plate outlives the engine");
     assert_eq!(rig.remove(10), Ok(()));
     assert!(rig.plates().is_empty());
@@ -521,15 +518,15 @@ fn refused_install_drained_after_its_id_is_re_added_leaves_the_replacement() {
 
     let exited = Arc::new(AtomicBool::new(false));
     let added = {
-        // No idle pass while `run` is held: the replacement's install stays pending through the drain.
-        let run = lock(&rig.host.core.jack.run);
+        // No idle pass while `rt` is held: the replacement's install stays pending through the drain.
+        let rt = lock(&rig.host.core.rt);
         std::thread::scope(|s| {
             let add = s.spawn(|| rig.add(10, 0, exits(&exited)));
             wait_for("the replacement's install queues behind the refused one", || queued() == 2);
             rig.tick();
             assert_eq!(queued(), 1, "the old refusal settled its own install");
             assert!(lock(&rig.host.core.state).model.has_pending_install(0, 10), "the replacement is still pending");
-            drop(run);
+            drop(rt);
             add.join().unwrap()
         })
     };
@@ -559,8 +556,8 @@ fn engineless_interval_past_the_reseat_deadline_keeps_plates_and_held_commands()
 
     // Its removal stops the panicky echo during the idle pass: the engine is faulted there.
     let removed = rig.remove(30);
-    assert!(lock(&rig.host.core.jack.run).idle.is_none(), "the idle engine's panic left no engine (remove: {removed:?})");
-    assert!(lock(&rig.host.core.jack.run).events.contains(&DeviceEvent::EngineFaulted));
+    assert!(lock(&rig.host.core.rt).engine.is_none(), "the idle engine's panic left no engine (remove: {removed:?})");
+    assert!(lock(&rig.host.core.device_events).contains(&DeviceEvent::EngineFaulted));
     assert!(lock(&rig.host.core.state).gate.has(10), "the unapplied bypass is held");
 
     lock(&rig.host.core.state).model.advance_clock(Duration::from_secs(20));
@@ -637,9 +634,9 @@ fn shutdown_with_a_retained_engine_and_a_held_unload_joins_every_owner() {
     rig.chains.unload_all(&rig.host);
     let held = lock(&rig.host.core.state).model.slot_held(0);
     rig.host.close();
-    assert!(lock(&rig.host.core.jack.run).idle.is_some(), "the close kept the engine");
+    assert!(lock(&rig.host.core.rt).engine.is_some(), "the close kept the engine");
     rig.host.core.retire_idle();
-    assert!(lock(&rig.host.core.jack.run).idle.is_none(), "the shutdown evicted it");
+    assert!(lock(&rig.host.core.rt).engine.is_none(), "the shutdown evicted it");
     rig.chains.join_all();
     let took = started.elapsed();
     assert!(held, "the take held the latent unit's removal");
@@ -688,7 +685,7 @@ fn fault_window_before_the_ends_go_lets_no_unit_command_into_the_old_ring() {
         drop(settings);
         fault.join().unwrap();
     });
-    assert!(lock(&rig.host.core.jack.run).idle.is_none());
+    assert!(lock(&rig.host.core.rt).engine.is_none());
     rig.engine_at(RATE);
     hold.release();
     rig.until("both reseat", |r| r.seated(10) && r.seated(20));
@@ -830,7 +827,7 @@ fn kind_toggle_sent_while_a_fault_retires_the_engine_reaches_the_next_one() {
     assert!(quiet, "the gate is empty, no echo reseats, the plugin does");
     assert_eq!(sent, Ok(()));
     assert_eq!(after, before.map(|n| n + 1), "the gate let the toggle into the old ring");
-    assert!(lock(&rig.host.core.jack.run).idle.is_none());
+    assert!(lock(&rig.host.core.rt).engine.is_none());
     assert!(lock(&rig.host.core.state).gate.holds_kind_toggle(), "the retirement kept the toggle for the next engine");
     rig.engine_at(RATE);
     assert_eq!(rig.add_echo(20, 1, 0.5), Ok(Added::Seated));
@@ -1178,8 +1175,8 @@ fn r_a_c_seated_b_reseating() -> (Rig, Arc<Hold>, [Arc<AtomicBool>; 4]) {
 fn move_behind_a_queued_removal_keeps_its_target_past_a_reseating_unit() {
     let (rig, hold, exited) = r_a_c_seated_b_reseating();
     let (removal, mv) = {
-        // No idle pass while `run` is held: the removal and the move wait on the port, in that order.
-        let _run = lock(&rig.host.core.jack.run);
+        // No idle pass while `rt` is held: the removal and the move wait on the port, in that order.
+        let _rt = lock(&rig.host.core.rt);
         let unit_host::Removal::Sent(removal) = rig.host.remove_unit(5).expect("the removal is queued") else {
             panic!("R is seated: its removal is sent")
         };
@@ -2204,7 +2201,7 @@ fn submit_latent(u: &UnitHost, latency: Frame) -> Result<unit_host::Op, unit_hos
 
 /// What slot 0's chain sums to in the idle engine.
 fn engine_chain_latency(rig: &Rig) -> Frame {
-    lock(&rig.host.core.jack.run).idle.as_ref().map_or(0, |e| e.chain(0).map(|s| Frame::from(s.latency)).sum())
+    lock(&rig.host.core.rt).engine.as_ref().map_or(0, |e| e.chain(0).map(|s| Frame::from(s.latency)).sum())
 }
 
 /// The host judges the engine's `Latency` at submit by the engine's own comparison (`Rack::judge`:
@@ -2863,8 +2860,8 @@ impl Rig {
             let frame = self.frame;
             let x: [f32; BLOCK] = std::array::from_fn(|i| input(frame + i as i64));
             {
-                let mut run = lock(&self.host.core.jack.run);
-                let engine = run.idle.as_mut().expect("an idle engine");
+                let mut rt = lock(&self.host.core.rt);
+                let engine = rt.engine.as_mut().expect("an idle engine");
                 let cx = ProcessContext { frame, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
                 engine.process_inputs(&cx, [[&x, &x], [&silent, &silent]], &mut l, &mut r);
             }
@@ -3040,7 +3037,7 @@ fn page_params_bypass_and_kind_toggle_reach_a_seated_ott() {
 #[test]
 fn the_chain_pages_send_off_turns_all_four_legacy_sends_off() {
     let mut rig = Rig::new();
-    let sends = |rig: &Rig| lock(&rig.host.core.jack.run).idle.as_ref().expect("an idle engine").toggles();
+    let sends = |rig: &Rig| lock(&rig.host.core.rt).engine.as_ref().expect("an idle engine").toggles();
     for send in InputSend::ALL {
         rig.send_now(Command::SetInputSend(send, true));
     }

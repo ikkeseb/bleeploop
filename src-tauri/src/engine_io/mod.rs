@@ -10,35 +10,40 @@
 //! panic latches a fault and plays silence until the owner replaces the engine, the `Mutex` is never
 //! poisoned, and nothing unwinds into asio-sys's `extern "C"` bufferSwitch.
 //!
+//! **On Linux** the same host runs over JACK: `linux_audio` holds the device, whose callback owns the engine
+//! outright, JACK's transitions (on the caller's thread, one at a time under `Jack::op`: no owner thread) and
+//! its page input. The modules marked W below are Windows' alone, and so are the rules about ASIO, WASAPI,
+//! Share output, MIDI ports and the owner.
+//!
 //! # Module map
 //!
 //! | Module | Owns |
 //! |---|---|
 //! | this file | [`EngineHost`] and the state its threads share ([`Core`]) |
-//! | `owner` | the device owner thread: every transition, one at a time, and the fallback on a loss |
-//! | `transition` | the owner's decisions as pure functions (the kernel), with their table tests |
-//! | `callback` | the callback bodies (ASIO and WASAPI, input and output) and a run's shared state |
-//! | `driver` | the seam the owner opens streams through; `cpal_driver` is the real one, `fake_driver` (tests) the hardware-free one |
-//! | `slot_host` | [`SlotHost`]: a legacy plugin slot's install/remove/eviction handshake, an adapter over `unit_host`'s table |
+//! | `owner` | W: the device owner thread: every transition, one at a time, and the fallback on a loss |
+//! | `transition` | W: the owner's decisions as pure functions (the kernel), with their table tests |
+//! | `callback` | W: the callback bodies (ASIO and WASAPI, input and output) and a run's shared state |
+//! | `driver` | W: the seam the owner opens streams through; `cpal_driver` is the real one, `fake_driver` (tests) the hardware-free one |
+//! | `slot_host` | W: [`SlotHost`]: a legacy plugin slot's install/remove/eviction handshake, an adapter over `unit_host`'s table |
 //! | `unit_host` | the chain units' handshake with the engine: the table of installs (one row per `UnitHost`, its install token and mailbox), each port message as an op settled from the slot's `Event::Seat`s, the gate that holds a reseating unit's commands and the kind toggles (`Toggle::Units`) behind or before them, in one send order, a rebuild's handoff of every row |
 //! | `chain` | the model of the slots' chains as the engine applied them, and its wire shapes: what the feed's `chains` carries |
 //! | `builtins` | the chain host's built-in factory: ECHO, REVERB, RING MOD, OTT and SYNTH from `lf_engine::units` at the engine's rate, their params applied and answered as the engine would (a SYNTH with no pick plays Lead) |
 //! | `chain_cmds` | the chain host (`Chains`): the `chain_*` Tauri commands, the per-slot call order, the unit owners and their join at shutdown, the run's exclusion with legacy plugin slots, editor affinity, tone tokens, `chain:*` window events |
 //! | `fpu` | the float mode every audio callback runs in: flush-to-zero and denormals-are-zero |
-//! | `frame_clock` | [`FrameClock`]: the callback's (time, frame) stamp, whether a device runs, the feed's anchor; DEV, the stamps' history a frame turns into time through |
-//! | `pipes` | [`pipes::PullPipe`]: frames pushed on one clock, pulled resampled on another (the WASAPI join, Share output) |
+//! | `frame_clock` | W: [`FrameClock`]: the callback's (time, frame) stamp, whether a device runs, the feed's anchor; DEV, the stamps' history a frame turns into time through |
+//! | `pipes` | W: [`pipes::PullPipe`]: frames pushed on one clock, pulled resampled on another (the WASAPI join, Share output) |
 //! | `feed` | the feed: what the UI reads back (events, device, status, anchor, meter, waveforms, the scope's columns), on its own thread |
-//! | `mode` | engine mode: the managed host, the tone store's folder, native MIDI's start and stop, the `engine_*` Tauri commands, shutdown on exit |
-//! | `midi_mode` | native MIDI's Tauri commands: the UI's one ordered input path (`input_send`: its engine commands, through native MIDI's routing, and its note input), the document's subscription and input epoch (`midi_subscribe`), the learn UI's `midi_*` calls |
+//! | `mode` | W; Linux: `linux_audio/chain_mode.rs`, `ipc.rs`: engine mode: the managed host, the tone store's folder, native MIDI's start and stop, the `engine_*` Tauri commands, shutdown on exit |
+//! | `midi_mode` | W: native MIDI's Tauri commands: the UI's one ordered input path (`input_send`: its engine commands, through native MIDI's routing, and its note input), the document's subscription and input epoch (`midi_subscribe`), the learn UI's `midi_*` calls |
 //! | `rig` | chain mode's rig record on disk (`Rig`, one per process): its files and lock, the page's handover (`rig_*`), the writer's tick and the close at shutdown; its rules are `crates/lf-rig` |
-//! | `plugins` | engine mode's plugin slots: the `plugin_*` commands routed to the engine slot owners, and tone recall's (`host/tone.rs`) |
+//! | `plugins` | W: engine mode's plugin slots: the `plugin_*` commands routed to the engine slot owners, and tone recall's (`host/tone.rs`) |
 //! | `session` | a session's bytes to and from the engine: the snapshot the UI saves (an export's with the wet master, rendered offline from the snapshot, its lanes' mix and the kept master volume and mute), the load it imports (each lane with its mix) |
 //! | `settings` | the last value of every setting, replayed into each new engine; a lane's mix as the engine applied it (its `Event::Mix`) |
-//! | `share` | Share output: the master without the click (the engine's Share mix) mirrored to a WASAPI endpoint while ASIO plays |
-//! | `midi` | native MIDI, the app's only MIDI path: ports and hot-plug, parse, MIDI learn and its stored bindings, the one note router for every note source, the ordered input queue into [`EngineHost::send`] and its part in a rebuild ([`RebuildHook`]) |
-//! | `midi_bench` | DEV: the MIDI latency benchmark (a loopback sender, arrival stamps, the applied-note record's report) and the `settings`/`ends` lock waits, each run only when an environment variable asks |
-//! | `probe` | DEV: `app.exe --probe-engine`, the device side on real hardware (soak, switches, plugin swaps) |
-//! | `tone` | DEV: the probe's loopback tone (`--tone`): its hook in the output callback, the detector, the long and late callbacks' log |
+//! | `share` | W: Share output: the master without the click (the engine's Share mix) mirrored to a WASAPI endpoint while ASIO plays |
+//! | `midi` | W but its parser, queue and router: native MIDI, the app's only MIDI path: ports and hot-plug, parse, MIDI learn and its stored bindings, the one note router for every note source, the ordered input queue into [`EngineHost::send`] and its part in a rebuild ([`RebuildHook`]) |
+//! | `midi_bench` | W: DEV: the MIDI latency benchmark (a loopback sender, arrival stamps, the applied-note record's report) and the `settings`/`ends` lock waits, each run only when an environment variable asks |
+//! | `probe` | W: DEV: `app.exe --probe-engine`, the device side on real hardware (soak, switches, plugin swaps) |
+//! | `tone` | W: DEV: the probe's loopback tone (`--tone`): its hook in the output callback, the detector, the long and late callbacks' log |
 //! | `wire` | the JSON wire to the UI: the serde mirror of the engine's commands and events, the feed frame |
 //!
 //! # Rules
@@ -689,7 +694,8 @@ fn lock_at<T>(mutex: &Mutex<T>, site: LockSite) -> LockResult<MutexGuard<'_, T>>
 
 /// State shared by the device owner, the callbacks, the slot hosts and the command threads.
 pub(crate) struct Core {
-    /// The callback only `try_lock`s it.
+    /// The callback only `try_lock`s it (Windows). JACK's callback owns the engine it plays and takes no
+    /// lock: `rt` holds it only while no device does (`linux_audio`, `Core::take_idle` and `Core::park`).
     pub(crate) rt: Mutex<Rt>,
     pub(crate) ends: Mutex<Option<Ends>>,
     /// The last value of every setting, replayed into each new engine; a lane's mix as the engine
@@ -720,7 +726,8 @@ pub(crate) struct Core {
     pub(crate) fault: AtomicBool,
     /// A device callback runs or is about to: the owner sets it just before the streams start and
     /// clears it just after they drop. While it is false, a slot host may take the engine lock itself
-    /// (`SlotHost`); while it is true, it waits for the callback to service its port.
+    /// (`SlotHost`); while it is true, it waits for the callback to service its port. On JACK it is up
+    /// from before the engine leaves `rt` for a device until after it is back.
     pub(crate) running: AtomicBool,
     /// The engine's sample rate (0 before the first device opens).
     pub(crate) rate: AtomicU32,
@@ -947,20 +954,30 @@ impl Core {
     /// While no device runs nothing services the slots' ports: do it here, under the engine lock (a
     /// chain unit's wait, `unit_host::service_if_idle`). A unit that panics here faults the engine as a
     /// callback panic does (the owner replaces it); a faulted engine is left to that.
-    #[cfg(windows)]
     pub(crate) fn service_slots_if_idle(&self) {
+        #[cfg(all(test, target_os = "linux"))]
+        if self.jack.test_renders() {
+            return;
+        }
         if self.running.load(Acquire) {
             return;
         }
-        let mut rt = self.rt.lock().unwrap_or_else(|e| e.into_inner());
-        if self.running.load(Acquire) || rt.faulted {
+        let mut guard = self.rt.lock().unwrap_or_else(|e| e.into_inner());
+        if self.running.load(Acquire) || guard.faulted {
             return;
         }
-        let rt = &mut *rt;
+        let rt = &mut *guard;
         let Some(engine) = rt.engine.as_mut() else { return };
-        if catch_unwind(AssertUnwindSafe(|| engine.service_slots_idle())).is_err() {
-            self.counters.panics.fetch_add(1, Relaxed);
-            self.latch_fault(rt);
+        if catch_unwind(AssertUnwindSafe(|| engine.service_slots_idle())).is_ok() {
+            return;
+        }
+        self.counters.panics.fetch_add(1, Relaxed);
+        self.latch_fault(rt);
+        // JACK has no owner thread to replace it: whoever met the panic leaves no engine.
+        #[cfg(target_os = "linux")]
+        {
+            drop(guard);
+            self.retire_latched(&mut crate::linux_audio::lock(&self.jack.run));
         }
     }
 
@@ -1179,15 +1196,14 @@ impl EngineHost {
     pub fn status(&self) -> Option<DeviceStatus> {
         status(&self.core)
     }
+}
 
+impl EngineHost {
     /// What happened to the device on its own since the last call, oldest first.
     pub fn take_device_events(&self) -> Vec<DeviceEvent> {
         self.core.device_events.lock().map(|mut events| std::mem::take(&mut *events)).unwrap_or_default()
     }
 
-}
-
-impl EngineHost {
     /// Queue a command for the engine. A setting the ring takes is also kept and replayed into every new
     /// engine (`settings`), as is one sent before the first open, so it is not lost; a lane's mix is kept
     /// once the engine reports it applied (`Event::Mix`). Err when the ring is full (counted; the setting
@@ -1425,8 +1441,9 @@ impl EngineHost {
     /// With no device running nothing renders, so nothing offers again what the full event ring refused at
     /// the stop (`Engine::publish_idle`): do it here, under the engine lock, as a slot host services its
     /// port (`SlotHost::service_if_idle`). The feed calls it every tick, before it drains.
-    #[cfg(windows)]
     pub(crate) fn publish_if_idle(&self) {
+        #[cfg(target_os = "linux")]
+        self.jack_tick();
         if self.core.running.load(Acquire) {
             return;
         }

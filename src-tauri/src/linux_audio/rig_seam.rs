@@ -2,10 +2,10 @@
 //! clock close's wait reads (`block_clock`; the Windows writer reads `feed_anchor`).
 
 use std::sync::atomic::Ordering::Acquire;
-use std::sync::{MutexGuard, TryLockError};
+use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
-use super::{lock, Run};
+use super::lock;
 use crate::engine_io::rig::BlockClock;
 use crate::engine_io::EngineHost;
 
@@ -36,7 +36,7 @@ impl EngineHost {
     pub(crate) fn block_clock(&self, by: Instant) -> BlockClock {
         #[cfg(test)]
         self.core.feed_at(super::FeedAt::Clock);
-        let Some(mut run) = self.run_by(by) else {
+        let Some(run) = lock_by(&self.core.jack.run, by) else {
             return BlockClock::Unread;
         };
         if let Some(device) = run.device.as_ref() {
@@ -46,7 +46,10 @@ impl EngineHost {
         if let Some(frame) = *lock(&self.core.jack.test.anchor) {
             return BlockClock::Runs(Some(frame));
         }
-        if let Some(engine) = run.idle.as_mut() {
+        let Some(mut rt) = lock_by(&self.core.rt, by) else {
+            return BlockClock::Unread;
+        };
+        if let Some(engine) = rt.engine.as_mut().filter(|_| !self.core.running.load(Acquire)) {
             engine.publish_idle();
             return BlockClock::Idle;
         }
@@ -57,21 +60,21 @@ impl EngineHost {
         }
     }
 
-    /// `run`, waited for until `by` at most: `None` past it.
-    fn run_by(&self, by: Instant) -> Option<MutexGuard<'_, Run>> {
-        loop {
-            match self.core.jack.run.try_lock() {
-                Ok(run) => return Some(run),
-                Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
-                Err(TryLockError::WouldBlock) if Instant::now() >= by => return None,
-                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_micros(200)),
-            }
-        }
-    }
-
     /// Test-only: count a device as running while an engine exists ([`EngineHost::device`]).
     #[cfg(test)]
     pub(super) fn set_test_device(&self, runs: bool) {
         self.core.jack.test.device.store(runs, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// `mutex`, waited for until `by` at most: `None` past it.
+fn lock_by<T>(mutex: &Mutex<T>, by: Instant) -> Option<MutexGuard<'_, T>> {
+    loop {
+        match mutex.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() >= by => return None,
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_micros(200)),
+        }
     }
 }

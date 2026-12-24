@@ -1,7 +1,7 @@
 # src-tauri/: native host briefing (Windows + Linux / Rust)
 
 Everything Rust/native lives here: the native audio engine (`crates/lf-engine`) and its device side
-(`src/engine_io`; on Linux the JACK host, `src/linux_audio`), the CLAP/VST3/VST2 plugin host, the ASIO tier, plugin editor windows. The root
+(`src/engine_io`, on both systems; on Linux its device is JACK, `src/linux_audio`), the CLAP/VST3/VST2 plugin host, the ASIO tier, plugin editor windows. The root
 `AGENTS.md` routes here: read this before any work in this subtree (`CLAUDE.md` beside it is a
 one-line adapter). It holds the router-level gotchas and operational bits; the engine's rules live in
 its two briefings (the crate doc of `crates/lf-engine/src/lib.rs`, the module doc of
@@ -110,7 +110,7 @@ child leads a process group its guard kills (no Job Object), and no ASIO, Share 
   `plugin_tone_take` / `plugin_tone_import` (raw bytes both ways) and `plugin_tone_forget`.
   On Windows the `chain_*` commands stay off for players until chains reach them: registered in DEV
   only (`engine_io/chain_cmds.rs`, behind the DEV flag `lf.chainNative`). On Linux they are the slot host of
-  every build, the same commands over the Linux `Core`
+  every build, the same commands over the same `Core`
   (`linux_audio/chain_mode.rs`: every built-in and CLAP/VST3 plugins, effects and instruments; the shared
   rig record, whose restore holds what JACK cannot seat, a VST2).
   Windows DEV and every Linux build register
@@ -188,7 +188,7 @@ A dev start that names a build path from an old checkout location (a moved or re
 All in `src-tauri/src/host/`. The known-fragile area: read this whole section before any plugin or
 plugin-GUI work.
 - **The Linux plugin host supports CLAP and VST3, a chain per slot** (`linux_audio/chain_mode.rs`); the shared owners reach
-  the chain host as `crate::engine_io::unit_host` through a seam in `lib.rs`. A `#[cfg(windows)]` edit here must keep the Linux build green (`cargo check`
+  the chain host as `crate::engine_io::unit_host` on both systems (`engine_io` compiles on Linux too, its Windows-only modules gated). A `#[cfg(windows)]` edit here must keep the Linux build green (`cargo check`
   on Linux; the Windows half cross-checks from Linux too: `docs/VERIFY.md` § Linux plugin hosting).
   Linux loads a VST3 binary from `Contents/x86_64-linux/` with `dlopen` and `ModuleEntry`/`ModuleExit`.
 - **Every WebView document gets a `frontendEpoch` from `host_init`** (one atomic step, never 0), and

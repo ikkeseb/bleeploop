@@ -131,7 +131,7 @@ fn exit_in_order(host: &EngineHost, chain: Option<(&rig::Rig, &chain_cmds::Chain
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -146,14 +146,22 @@ impl Default for EngineHost {
 /// Only open, close, fault teardown and channel changes take `op`. The controls and feed keep reading the
 /// previous device while a silent candidate negotiates with JACK. Lock order in a transition is `op` →
 /// `session_busy` (only across a rate change) → `run`, then the shared chain host's order, ports →
-/// settings → ends → stash → state (`unit_host.rs`). No audio callback takes these locks.
+/// settings → ends → stash → state (`unit_host.rs`). `Core::rt` holds the engine while it is idle and is
+/// taken last, or alone. No audio callback takes these locks.
 #[derive(Default)]
 pub(crate) struct Jack {
     op: Mutex<()>,
     exiting: AtomicBool,
-    run: Mutex<Run>,
+    pub(crate) run: Mutex<Run>,
     #[cfg(test)]
     test: TestHooks,
+}
+
+#[cfg(test)]
+impl Jack {
+    pub(crate) fn test_renders(&self) -> bool {
+        self.test.renders.load(Acquire)
+    }
 }
 
 #[cfg(test)]
@@ -203,31 +211,49 @@ impl Core {
         }
     }
 
-    /// While no device runs, apply the ports' messages on the idle engine at once (`unit_host::service_if_idle`).
-    pub(crate) fn service_slots_if_idle(&self) {
-        self.service_idle_locked(&mut lock(&self.jack.run));
+    /// Take the idle engine out for a device, or for a rebuild, with the frame it stopped at: `running` goes
+    /// up first, so nobody services it or the slots' ports until [`Core::park`] puts one back. One that
+    /// faulted while idle is retired instead. Under the caller's `run`, as every hand-over is.
+    fn take_idle(&self, run: &mut Run) -> Option<(Box<Engine>, i64)> {
+        loop {
+            self.retire_latched(run);
+            let mut rt = lock(&self.rt);
+            if rt.faulted {
+                continue;
+            }
+            // `running` is read again under this lock before anyone touches the engine.
+            self.running.store(rt.engine.is_some(), Release);
+            return rt.engine.take().map(|engine| (Box::new(engine), self.frame.load(Relaxed)));
+        }
     }
 
-    /// [`Core::service_slots_if_idle`] under the caller's `run` (`publish_if_idle` holds it). An engine
-    /// that panics there is faulted as a callback's would be: its units go back to their owners.
-    fn service_idle_locked(&self, run: &mut Run) {
-        if run.device.is_some() {
-            return;
-        }
-        #[cfg(test)]
-        if self.jack.test.renders.load(Acquire) {
-            return;
-        }
-        let Some(engine) = run.idle.as_mut() else { return };
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| engine.service_slots_idle())).is_ok() {
-            return;
-        }
-        log::error!("[plugin_host] the idle engine panicked while it serviced its slots");
-        self.counters.panics.fetch_add(1, Relaxed);
-        let engine = run.idle.take();
-        run.events.push(DeviceEvent::EngineFaulted);
-        run.frame = 0;
+    /// The device is gone (or never started): its engine is idle again, and `running` goes down after it.
+    fn park(&self, engine: Option<Box<Engine>>) {
+        let mut rt = lock(&self.rt);
+        rt.engine = engine.map(|engine| *engine);
+        self.running.store(false, Release);
+    }
+
+    /// Retire an engine that panicked while idle (`Core::latch_fault`), as a callback's fault does: its
+    /// units go back to their owners.
+    pub(crate) fn retire_latched(&self, run: &mut Run) {
+        let engine = {
+            let mut rt = lock(&self.rt);
+            if !rt.faulted {
+                return;
+            }
+            rt.faulted = false;
+            self.fault.store(false, Relaxed);
+            rt.engine.take().map(Box::new)
+        };
+        log::error!("[plugin_host] the idle engine panicked");
+        self.device_event(DeviceEvent::EngineFaulted);
+        self.frame.store(0, Relaxed);
         self.retire_engine(run, engine);
+    }
+
+    fn device_event(&self, event: DeviceEvent) {
+        lock(&self.device_events).push(event);
     }
 
     /// Leave no engine: a fault's (`stop_device`, the idle service's panic) or the shutdown's. Every unit
@@ -285,9 +311,10 @@ impl Core {
     /// The shutdown's: evict the engine a close kept (`retire_engine`) and withdraw the chain units' terms.
     fn retire_idle(&self) {
         let mut run = lock(&self.jack.run);
-        let engine = run.idle.take();
-        run.frame = 0;
+        let engine = self.take_idle(&mut run).map(|(engine, _)| engine);
         self.retire_engine(&mut run, engine);
+        self.park(None);
+        self.frame.store(0, Relaxed);
         drop(run);
         self.rate.store(0, Relaxed);
         self.max_block.store(0, Relaxed);
@@ -295,12 +322,9 @@ impl Core {
 }
 
 #[derive(Default)]
-struct Run {
+pub(crate) struct Run {
     device: Option<Device>,
     request: Option<DeviceRequest>,
-    idle: Option<Box<Engine>>,
-    frame: i64,
-    events: Vec<DeviceEvent>,
     input: input::Input,
 }
 
@@ -391,7 +415,7 @@ impl EngineHost {
                 })();
                 if let Err(why) = restored {
                     log::warn!("JACK could not restore the previous route: {why}");
-                    lock(&self.core.jack.run).events.push(DeviceEvent::Lost {
+                    self.core.device_event(DeviceEvent::Lost {
                         backend: AudioBackend::Jack,
                         reason: why,
                     });
@@ -422,7 +446,7 @@ impl EngineHost {
         let retained = {
             let mut run = lock(&self.core.jack.run);
             if self.core.engine_rate() == Some(rate) {
-                run.idle.take().map(|e| (e, run.frame))
+                self.core.take_idle(&mut run)
             } else {
                 None
             }
@@ -431,14 +455,14 @@ impl EngineHost {
             match route.start(engine, frame) {
                 Ok(device) => device,
                 Err((why, engine)) => {
-                    lock(&self.core.jack.run).idle = Some(engine);
+                    self.core.park(Some(engine));
                     return Err(why);
                 }
             }
         } else {
             // start only validates the ready route and submits the engine; every graph wait
             // and the old client's close completed before this short handoff.
-            self.new_engine(rate, |_, engine| route.start(engine, 0).map_err(|(why, _)| why))?
+            self.new_engine(rate, |engine| route.start(engine, 0).map_err(|(why, _)| why))?
         };
         let status = device.status();
         let mut run = lock(&self.core.jack.run);
@@ -448,7 +472,7 @@ impl EngineHost {
     }
 
     /// A new engine at `rate` in place of the idle one (if any), which `start` takes over (a device's
-    /// start; a test keeps it in `run.idle`). The settings replay is in its ring before `start`, so it
+    /// start; a test parks it). The settings replay is in its ring before `start`, so it
     /// applies ahead of the first callback, and a failed `start` publishes nothing: the idle engine
     /// stays. Then the replaced engine's units go back to their owners, who re-activate them at the
     /// new terms.
@@ -459,7 +483,7 @@ impl EngineHost {
     /// generation. The gate becomes the old engine's unapplied unit commands, the gate as it was, then
     /// the page's queued ones (R4). The old ring is not popped: its unit events reached the model in the
     /// handoff (peeked), and the settings memory refuses its mixes once it follows the new generation.
-    fn new_engine<D>(&self, rate: u32, start: impl FnOnce(&mut Run, Box<Engine>) -> Result<D, String>) -> Result<D, String> {
+    fn new_engine<D>(&self, rate: u32, start: impl FnOnce(Box<Engine>) -> Result<D, String>) -> Result<D, String> {
         // Pool allocation is off the run lock. A snapshot of the previous session still has
         // its retained engine here until this candidate takes over.
         let config = EngineConfig::new(rate);
@@ -480,11 +504,13 @@ impl EngineHost {
                 .map_err(|_| "settings exceed the engine command ring".to_string())?;
             ends.pushed += 1;
         }
-        let old = run.idle.take();
-        let started = match start(&mut run, Box::new(engine)) {
+        let old = self.core.take_idle(&mut run).map(|(engine, _)| engine);
+        // Up before a first engine reaches a device too; a failed start parks the old one, which clears it.
+        self.core.running.store(true, Release);
+        let started = match start(Box::new(engine)) {
             Ok(started) => started,
             Err(why) => {
-                run.idle = old;
+                self.core.park(old);
                 return Err(why);
             }
         };
@@ -531,7 +557,7 @@ impl EngineHost {
         }
         drop(settings);
         drop(ports);
-        run.frame = 0;
+        self.core.frame.store(0, Relaxed);
         run.input.resend(self, fold);
         drop(run);
         if let Some(old) = old {
@@ -552,22 +578,21 @@ impl EngineHost {
         let (mut engine, frame, faulted) = device.stop();
         if faulted {
             let mut run = lock(&self.core.jack.run);
-            run.events.push(DeviceEvent::EngineFaulted);
-            run.idle = None;
-            run.frame = 0;
+            self.core.device_event(DeviceEvent::EngineFaulted);
+            self.core.frame.store(0, Relaxed);
             // Never drop a plugin unit with the engine: it goes back to its owner (or leaks). The page's
             // queue is left as it is: the next engine's install rebuilds it.
             self.core.retire_engine(&mut run, Some(engine));
+            self.core.park(None);
             return;
         }
         engine.punch_out();
-        let mut run = lock(&self.core.jack.run);
-        run.frame = frame;
-        run.idle = Some(engine);
+        self.core.frame.store(frame, Relaxed);
+        self.core.park(Some(engine));
         self.core.tuner_fence.store(frame, Relaxed);
         self.core.tuner_breaks.fetch_add(1, Release);
         if let Some(why) = reason {
-            run.events.push(DeviceEvent::Lost {
+            self.core.device_event(DeviceEvent::Lost {
                 backend: AudioBackend::Jack,
                 reason: why.into(),
             });
@@ -613,7 +638,7 @@ impl EngineHost {
 
     // Health polling never waits behind an open. Its owner checks again after prepare, and
     // stop_device always inspects the callback's outcome after it joins.
-    fn poll_fault(&self) {
+    pub(crate) fn poll_fault(&self) {
         if let Ok(_op) = self.core.jack.op.try_lock() {
             self.retire_fault();
         }
@@ -627,27 +652,14 @@ impl EngineHost {
         }
     }
 
-    pub(crate) fn publish_if_idle(&self) {
+    /// JACK's part of the feed's idle pass (`EngineHost::publish_if_idle`): what its owner and MIDI threads do
+    /// on Windows, then the slots' ports.
+    pub(crate) fn jack_tick(&self) {
         self.poll_fault();
-        let mut run = lock(&self.core.jack.run);
-        run.input.drain(self);
-        // The chain units' port messages too, under this guard (R5: `run` is never taken twice).
-        self.core.service_idle_locked(&mut run);
-        if let Some(engine) = run.idle.as_mut() {
-            engine.publish_idle();
-        }
+        lock(&self.core.jack.run).input.drain(self);
+        self.core.service_slots_if_idle();
     }
 
-    pub(crate) fn service_session_if_idle(&self) {
-        self.poll_fault();
-        if let Some(engine) = lock(&self.core.jack.run).idle.as_mut() {
-            engine.service_session_idle();
-        }
-    }
-
-    pub(crate) fn take_device_events(&self) -> Vec<DeviceEvent> {
-        std::mem::take(&mut lock(&self.core.jack.run).events)
-    }
     pub(crate) fn take_meter(&self) -> ([[f32; 2]; SLOT_COUNT], [bool; SLOT_COUNT]) {
         lock(&self.core.jack.run)
             .device
@@ -736,7 +748,7 @@ mod tests {
             played > 1.0,
             "the loop must remain audible with its input silenced: {played}"
         );
-        lock(&host.core.jack.run).idle = Some(Box::new(engine));
+        lock(&host.core.rt).engine = Some(engine);
         let bytes = host.snapshot(false).unwrap();
         let size = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
         let header: Value = serde_json::from_slice(&bytes[4..4 + size]).unwrap();
@@ -795,7 +807,7 @@ mod tests {
             input_frames: 0,
         };
         engine.process(&cx, &[0.0; 128], &mut [0.0; 128], &mut [0.0; 128]);
-        lock(&host.core.jack.run).idle = Some(Box::new(engine));
+        lock(&host.core.rt).engine = Some(engine);
 
         let req: DeviceRequest = serde_json::from_value(json!({"backend":"Jack","inputChannels":[0,0]})).unwrap();
         let (started, preparing) = mpsc::sync_channel(0);

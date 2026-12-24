@@ -1,4 +1,4 @@
-//! OWNS: the JACK host's side of the shared chain commands (`engine_io/chain_cmds.rs`), included there as
+//! OWNS: the JACK host's side of the shared chain commands (`engine_io/chain_cmds.rs`), which reach it as
 //! `mode`: the one `EngineApp` the `chain_*` wrappers reach through `engine()`, set once per process, as
 //! the Windows app's is in engine mode (`engine_io/mode.rs`).
 //!
