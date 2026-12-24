@@ -125,6 +125,9 @@ export function SoundLibrary(props: {
       setNaming(false);
       search.focus();
     }
+    // The chain menu opens with its first source focused. A name typed there is a search: left on the source, its
+    // first Space would add that source to the chain.
+    if (e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.altKey && !e.metaKey && !(e.target instanceof HTMLInputElement)) search.focus();
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     const items = [...e.currentTarget.querySelectorAll<HTMLElement>('input, button:not(:disabled)')];
     const index = items.indexOf(document.activeElement as HTMLElement);

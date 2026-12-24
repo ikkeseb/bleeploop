@@ -166,6 +166,12 @@ await probe(async ({ open }) => {
       await page.waitForFunction(() => document.querySelector('.slot--a .plate__name').textContent.trim() === 'After dark *', undefined, { timeout: 3000 })
         .catch(() => {});
       assert.equal(await label(), 'After dark *', 'a knob turned in the drawer marks the saved sound as changed');
+      // A name typed into the open menu is a search, spaces included: it adds nothing.
+      await page.keyboard.press('Escape');
+      await show();
+      await page.keyboard.type('fake amp');
+      assert.equal((await units()).length, 3, 'a typed name adds nothing to the chain');
+      assert.equal(await library.getByRole('searchbox').inputValue(), 'fake amp');
       continue;
     }
     const restored = await page.evaluate(() => window.loads);
