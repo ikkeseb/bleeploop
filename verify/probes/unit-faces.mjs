@@ -12,14 +12,14 @@
  *   the last step sent even through one-by-one late reports (an unchanged snapshot answers nothing), a wheel event normalizes `deltaMode` and sends
  *   once, and every read-out stays on the feed once let go; FEEDBACK (0 to 95 %) and LEVEL by the keyboard
  *   and a drag, a knob following the hand only while the drag holds it (a release or a lost capture hands it
- *   back to the feed and returns pointer-only focus to the frame so Space/Enter drive the looper), Shift
+ *   back to the feed), Shift
  *   pressed or released on the way moving nothing by itself; a sideways scroll passes by; the power
  *   switch is the unit's bypass, and the face shows it; scripted `unitMeters` frames light the tape and OUT
  *   and the trace slides toward the past, and a frame without the unit clears both traces and both ladders;
  *   a right-only pulse and the silence after it, both between two draws, are drawn on R and its ladder alone,
  *   dissimilar L and R each on its own half; scaled up while silent, the glass is drawn again at a larger
  *   backing size; a beats-only meter change redraws the silent ruler; closing the last face cancels its rAF;
- *   TIME's printed positions take a press while keeping TIME focus, never focusing inside aria-hidden;
+ *   TIME's printed positions take a press and leave the keys to the looper, never focusing inside aria-hidden;
  * - the REVERB face: a press on its plate's name opens it under the plate with no strap; LEVEL by the keyboard,
  *   a drag and a double press sends `SetUnitParam` and reads the feed's value (50 % the default); the power
  *   switch is the unit's bypass, and the face shows it; scripted `unitMeters` frames light the glass, L above
@@ -31,7 +31,7 @@
  * - the move: a drag on the face's panel moves it by the pointer's way with no strap, nothing is sent and
  *   the face stays open, its size not pinned (nor by a nudge), and a narrow-reflowed face keeps its fit on
  *   release without storing it; it keeps its place per kind (closed and opened again, it opens there; the
- *   OTT's face keeps its own home); a move released near home lands home; with the face focused the arrows
+ *   OTT's face keeps its own home); a move released near home lands home; with the face focused Shift+arrows
  *   nudge it and Home sends it home; the OTT's face moves the same way; each move check starts from home;
  * - the resize: a corner drag scales the face (its width by the corner's way), shrunk past its base size the
  *   narrow face takes over at the base size and never goes under it, grown it stops at the window; a small
@@ -44,7 +44,8 @@
  *   window too short for the face under its plate or a scrolled plate above the margin detaches it, fitted
  *   to the window, every control in reach; a focused knob keeps its focus across the reflow;
  * - free-standing: no backdrop, a press beside the face reaches the looper (a lane's record key) and the
- *   transport keys play with the face focused or after a knob drag, the face open; it closes by its close,
+ *   transport keys, the arrows with them, play with the face focused, while the mouse holds a knob and after
+ *   it lets go, the face open; it closes by its close,
  *   Escape in it (returning focus to the plate, the slot's fold button when folded, or a surviving chain
  *   control on feed removal) or its name again, never an Escape elsewhere; the OTT's and the ECHO's open at
  *   once, the last touched on top, no strap; the face at home follows its plate through a reorder; overlays:
@@ -1030,7 +1031,7 @@ await probe(async ({ open }) => {
         assert.equal(await echoFace().count(), 1, 'still open');
         assert.equal((await kept()).echo?.size, null, 'a move keeps the size as it was (none set)');
         await echoFace().focus();
-        await page.keyboard.press('ArrowLeft');
+        await page.keyboard.press('Shift+ArrowLeft');
         await settle();
         assert.equal((await kept()).echo?.size, null, 'and so does a nudge');
       });
@@ -1052,7 +1053,7 @@ await probe(async ({ open }) => {
         assert.equal(await page.locator('.uface-tie').count(), 0, 'no strap at home');
         await closeFace();
       });
-      await check('the move: released near home it lands home; the arrows nudge, Home sends it home', async () => {
+      await check('the move: released near home it lands home; Shift+arrows nudge, Home sends it home', async () => {
         await atHome('echo');
         const home = await echoFace().boundingBox();
         const p = await panelPoint('.echo');
@@ -1063,11 +1064,11 @@ await probe(async ({ open }) => {
         assert.ok(Math.abs(snapped.x - home.x) < 1 && Math.abs(snapped.y - home.y) < 1 && (await kept()).echo?.at === null, 'snapped back home');
         assert.equal(await page.locator('.uface-tie').count(), 0, 'no strap');
         await echoFace().focus();
-        await page.keyboard.press('ArrowRight');
+        await page.keyboard.press('Shift+ArrowRight');
         await page.keyboard.press('Shift+ArrowDown');
         await settle();
         const nudged = await echoFace().boundingBox();
-        assert.ok(Math.abs(nudged.x - home.x - 8) < 1 && Math.abs(nudged.y - home.y - 40) < 1, `nudged 8 right, 40 down: ${nudged.x - home.x}, ${nudged.y - home.y}`);
+        assert.ok(Math.abs(nudged.x - home.x - 8) < 1 && Math.abs(nudged.y - home.y - 8) < 1, `nudged 8 right, 8 down: ${nudged.x - home.x}, ${nudged.y - home.y}`);
         assert.ok((await kept()).echo?.at !== null, 'moved off home');
         await page.keyboard.press('Home');
         await settle();
@@ -1092,7 +1093,7 @@ await probe(async ({ open }) => {
         await settle();
         assert.ok(await page.locator('.echo').evaluate((e) => e.classList.contains('uface--narrow')), 'premise: narrow at home again');
         const h0 = await echoFace().boundingBox();
-        await page.keyboard.press('ArrowUp');
+        await page.keyboard.press('Shift+ArrowUp');
         await settle();
         const b2 = await echoFace().boundingBox();
         assert.ok(await page.locator('.echo').evaluate((e) => e.classList.contains('uface--narrow')), 'stays narrow after nudge');
@@ -1311,39 +1312,50 @@ await probe(async ({ open }) => {
         assert.ok((await sent()).slice(n).some((c) => c.RecDub === 4), `the press reached the looper: ${JSON.stringify((await sent()).slice(n))}`);
         assert.equal(await echoFace().count(), 1, 'the face stays open');
       });
-      await check('free-standing: after a knob drag (or lost capture), Space and Enter drive the looper; a Tab-focused slider keeps its focus', async () => {
+      await check('free-standing: during and after a knob drag Space, Enter and the arrows drive the looper; a Tab-focused slider keeps its keys', async () => {
         await atHome('echo');
         const level = page.getByRole('slider', { name: 'ECHO level' });
         const lb = await level.boundingBox();
-        await drag(lb.x + lb.width / 2, lb.y + lb.height / 2, 0, -24, 4);
+        const at = { x: lb.x + lb.width / 2, y: lb.y + lb.height / 2 };
+        const place = await echoFace().boundingBox();
+        /** What each key sends: a looper action's name, or `param` for a turned knob. */
+        const press = async (...keys) => {
+          const n = (await sent()).length;
+          for (const key of keys) await page.keyboard.press(key);
+          await settle();
+          return (await sent()).slice(n).flatMap((c) => c.Action ?? (c.SetUnitParam ? 'param' : []));
+        };
+        const looperKeys = ['Space', 'Enter', 'ArrowDown', 'PageUp'];
+        await drag(at.x, at.y, 0, -24, 4);
+        const after = await press(...looperKeys);
+        await page.mouse.move(at.x, at.y);
+        await page.mouse.down();
+        await page.mouse.move(at.x, at.y - 12, { steps: 3 });
+        await settle();
+        const during = await press(...looperKeys);
         const n1 = (await sent()).length;
-        await page.keyboard.press('Space');
+        await page.mouse.move(at.x, at.y - 40, { steps: 3 });
         await settle();
-        assert.ok((await sent()).slice(n1).some((c) => c.Action === 'RecDub'), 'Space after knob drag sends RecDub');
-        const n2 = (await sent()).length;
-        await page.keyboard.press('Enter');
+        const turned = (await sent()).slice(n1).some((c) => c.SetUnitParam?.[1] === 'echoLevel');
+        await page.mouse.up();
         await settle();
-        assert.ok((await sent()).slice(n2).some((c) => c.Action === 'PlayStop'), 'Enter after knob drag sends PlayStop');
-        // lost pointer capture on TIME knob also returns pointer-only focus to the frame
-        const time = page.getByRole('slider', { name: 'ECHO time' });
-        const tb = await time.boundingBox();
+        const looped = ['RecDub', 'PlayStop', 'NextTrack', 'PrevTrack'];
+        assert.deepEqual({ after, during }, { after: looped, during: looped }, `the looper keys after a knob drag sent ${after}; during a hold ${during}`);
+        assert.ok(turned, 'the hold still turns the knob after the keys');
+        assert.deepEqual(await echoFace().boundingBox(), place, 'the arrows leave the face where it stands');
+        // TIME's own pointer code follows the same rule
+        const tb = await page.getByRole('slider', { name: 'ECHO time' }).boundingBox();
         await page.mouse.move(tb.x + tb.width / 2, tb.y + tb.height / 2);
         await page.mouse.down();
         await page.mouse.move(tb.x + tb.width / 2, tb.y + tb.height / 2 - 40, { steps: 3 });
-        await time.evaluate((el) => el.dispatchEvent(new PointerEvent('lostpointercapture', { pointerId: 1, bubbles: false })));
-        // before the button is released, so a pointer-up cannot stand in for the capture-loss handler
-        assert.equal(await page.evaluate(() => document.activeElement?.classList.contains('uface')), true, 'the capture lost: focus on the frame while the button is still down');
+        await settle();
+        assert.deepEqual(await press(...looperKeys), looped, 'the looper keys while the mouse holds TIME');
         await page.mouse.up();
         await settle();
-        const n3 = (await sent()).length;
-        await page.keyboard.press('Space');
-        await settle();
-        assert.ok((await sent()).slice(n3).some((c) => c.Action === 'RecDub'), 'Space after lostpointercapture sends RecDub');
-        // a keyboard user's focus on a slider stays
+        // a keyboard user's slider keeps its focus and its keys
         const fb = page.getByRole('slider', { name: 'ECHO feedback' });
         await fb.focus();
-        await page.keyboard.press('ArrowUp');
-        await settle();
+        assert.deepEqual(await press('ArrowUp', 'PageDown'), ['param', 'param'], 'a focused slider turns by its arrows and Page keys');
         assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'ECHO feedback', 'keyboard slider focus preserved');
         assert.equal(await echoFace().count(), 1, 'the face stays open');
       });
@@ -1642,7 +1654,7 @@ await probe(async ({ open }) => {
         await page.waitForTimeout(200);
         await closeFace();
       });
-      await check('TIME’s printed positions are pressed by the pointer, keep TIME focus, and are never focused inside aria-hidden', async () => {
+      await check('TIME’s printed positions are pressed by the pointer, leave the keys to the looper, and are never focused inside aria-hidden', async () => {
         await atHome('echo');
         const time = page.getByRole('slider', { name: 'ECHO time' });
         await time.focus();
@@ -1651,14 +1663,15 @@ await probe(async ({ open }) => {
         const f = await page.evaluate(() => ({
           inHidden: document.activeElement?.closest('[aria-hidden="true"]') != null,
           focusable: [...document.querySelectorAll('.echo__st')].some((e) => e.tabIndex >= -1 && (e.tagName === 'BUTTON' || e.hasAttribute('tabindex'))),
-          activeLabel: document.activeElement?.getAttribute('aria-label'),
+          onFrame: document.activeElement?.classList.contains('uface'),
         }));
-        assert.deepEqual(f, { inHidden: false, focusable: false, activeLabel: 'ECHO time' }, 'TIME slider keeps focus; nothing focused inside hidden print');
+        assert.deepEqual(f, { inHidden: false, focusable: false, onFrame: true }, 'the frame has the keys; nothing focused inside hidden print');
         assert.equal(await time.getAttribute('aria-valuetext'), '1/4, 500 ms', 'the press took');
+        await time.focus();
         await page.keyboard.press('ArrowDown');
         await settle();
-        assert.equal(await time.getAttribute('aria-valuetext'), '1/8., 375 ms', 'ArrowDown still steers TIME');
-        // pointer click when TIME did not have focus returns focus to the frame so Space drives the looper;
+        assert.equal(await time.getAttribute('aria-valuetext'), '1/8., 375 ms', 'a focused TIME is steered by its arrows');
+        // a click on a division leaves Space to the looper;
         // double-click on a division key never resets to 1/8; vertical drag from a key scrubs divisions;
         // explicit click under holdApply past 500 ms still sends its choice
         await echoFace().focus();
