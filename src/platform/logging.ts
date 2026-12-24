@@ -23,9 +23,17 @@ let inPipe = false;
 /** Hard cap on a forwarded message so a huge object dump can't bloat the log file. */
 const MAX_LEN = 4000;
 
+/** An error's words and its stack. Chromium's stack opens with the message; WebKit's holds the frames alone, so
+ * there the message goes first (Linux). */
+function errorText(e: Error): string {
+  const why = String(e);
+  if (!e.stack) return why;
+  return e.stack.startsWith(why) ? e.stack : `${why}\n${e.stack}`;
+}
+
 /** Serialize one console/error argument to a string without throwing. */
 function serializeArg(arg: unknown): string {
-  if (arg instanceof Error) return arg.stack ?? String(arg);
+  if (arg instanceof Error) return errorText(arg);
   if (typeof arg === 'string') return arg;
   try {
     // Prefer a String() coercion (cheap, keeps primitives readable); fall back to JSON for plain
@@ -75,7 +83,7 @@ export function tauriInstallFrontendLogPipe(): void {
     if (inPipe) return;
     inPipe = true;
     try {
-      const detail = e.error instanceof Error ? (e.error.stack ?? String(e.error)) : e.message;
+      const detail = e.error instanceof Error ? errorText(e.error) : e.message;
       forward(['[window.error]', detail]);
     } catch {
       // The pipe must never throw (listener throws are already contained by the event loop, but keep
@@ -104,9 +112,7 @@ export function tauriInstallFrontendLogPipe(): void {
     if (inPipe) return;
     inPipe = true;
     try {
-      const r = e.reason;
-      const detail = r instanceof Error ? (r.stack ?? String(r)) : serializeArg(r);
-      forward(['[unhandledrejection]', detail]);
+      forward(['[unhandledrejection]', serializeArg(e.reason)]);
     } catch {
       // The pipe must never throw (see the console.error wrapper above) — inPipe still resets in finally.
     } finally {

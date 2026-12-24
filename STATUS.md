@@ -47,8 +47,9 @@ said yet: the next jam's notes). None of § Next jam's checks was answered. (kep
 ## Next jam
 
 One evening on Linux, the EVO 4 and the guitar in its front jack, slot A on In 1. The build is an AppImage of
-`dev`, which an agent makes on the day (`scripts/linux-appimage.sh`): the last release lacks what is marked
-dev only. The first three matter most. After the jam, agents note what it tried under "Last play", drop what
+`dev` that GitHub makes (`gh workflow run build-exe.yml --ref dev -f linux_only=true`): one built on the owner's PC
+locks the released app out of the saved loops (`docs/VERIFY.md`, "An AppImage built on Arch"). The last release lacks
+what is marked dev only. The first three matter most. After the jam, agents note what it tried under "Last play", drop what
 it answered and refill this list from § Not heard yet: at most five, and the docs guard counts them.
 
 1. **The guitar through BleepLoop Amp, and takes on the click.** LIVE, then a first take, an overdub and a
