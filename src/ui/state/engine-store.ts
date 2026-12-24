@@ -96,29 +96,8 @@ import type { StoredSend } from './rig-record';
  * only from the engine's `Tuner` event and set off by every reset frame before its events.
  */
 
-/** A lane's public shape, filled from the feed's `LaneInfo`. */
-interface TrackView {
-  readonly state: TrackState;
-  readonly lengthFrames: number;
-  readonly armed: boolean;
-  readonly autoArmed: boolean;
-  readonly canUndo: boolean;
-  readonly canReverse: boolean;
-  readonly reversed: boolean;
-  /** The frame of a pending stop, at the loop end or where a fade ends (the UI tests only for
-   * null). */
-  readonly stopAt: number | null;
-  /** FADE: the lane fades out and stops at `stopAt`. */
-  readonly fading: boolean;
-  readonly retakePass: number;
-  /** CLEAR is armed on this lane, as the engine holds it (`LaneInfo.clearArmed`): the CLR pill reads SURE?. */
-  readonly clearArmed: boolean;
-  /** The lane is in the take chain, as the engine holds it (`LaneInfo.chained`): set while EMPTY, kept
-   * while its chain take records. */
-  readonly chained: boolean;
-  /** The lane records next, when the approved RETAKE's pass has finished (`LaneInfo.next`). */
-  readonly next: boolean;
-}
+/** A lane's public shape: the feed's `LaneInfo`, its state by the UI's name and its length in frames. */
+type TrackView = Readonly<Omit<LaneInfo, 'state' | 'length'> & { state: TrackState; lengthFrames: number }>;
 
 const TRACK_STATE: Record<LaneState, TrackState> = {
   Empty: 'EMPTY',
@@ -144,40 +123,13 @@ const EMPTY_INFO: LaneInfo = {
   next: false,
 };
 
-function trackView(info: LaneInfo): TrackView {
-  return {
-    state: TRACK_STATE[info.state],
-    lengthFrames: info.length,
-    armed: info.armed,
-    autoArmed: info.autoArmed,
-    canUndo: info.canUndo,
-    canReverse: info.canReverse,
-    reversed: info.reversed,
-    stopAt: info.stopAt,
-    fading: info.fading,
-    retakePass: info.retakePass,
-    clearArmed: info.clearArmed,
-    chained: info.chained,
-    next: info.next,
-  };
+function trackView({ state, length, ...info }: LaneInfo): TrackView {
+  return { ...info, state: TRACK_STATE[state], lengthFrames: length };
 }
 
+/** Every field alike: a frame that repeats a lane writes no signal (invariant 6). */
 function sameTrack(a: TrackView, b: TrackView): boolean {
-  return (
-    a.state === b.state &&
-    a.lengthFrames === b.lengthFrames &&
-    a.armed === b.armed &&
-    a.autoArmed === b.autoArmed &&
-    a.canUndo === b.canUndo &&
-    a.canReverse === b.canReverse &&
-    a.reversed === b.reversed &&
-    a.stopAt === b.stopAt &&
-    a.fading === b.fading &&
-    a.retakePass === b.retakePass &&
-    a.clearArmed === b.clearArmed &&
-    a.chained === b.chained &&
-    a.next === b.next
-  );
+  return (Object.keys(a) as (keyof TrackView)[]).every((key) => a[key] === b[key]);
 }
 
 const lanes = Array.from({ length: ENGINE_LANES }, () => createSignal<TrackView>(trackView(EMPTY_INFO), { equals: sameTrack }));

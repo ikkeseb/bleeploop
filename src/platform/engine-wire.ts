@@ -426,7 +426,7 @@ export interface DeviceStatus {
   inputRequests?: [InputPick, InputPick];
 }
 
-/** Rust `lf_engine::LaneInfo` (the TS `TrackPublic`). */
+/** Rust `lf_engine::LaneInfo`; the UI reads it as `engine-store.ts` `TrackView`. */
 export interface LaneInfo {
   state: LaneState;
   length: Frame;
@@ -435,7 +435,7 @@ export interface LaneInfo {
   canUndo: boolean;
   canReverse: boolean;
   reversed: boolean;
-  /** A pending stop: at the loop end (END STOP), or where a fade ends. */
+  /** The frame of a pending stop: at the loop end (END STOP), or where a fade ends. The UI tests only for null. */
   stopAt: Frame | null;
   /** FADE: the lane fades out and stops at `stopAt`. */
   fading: boolean;
