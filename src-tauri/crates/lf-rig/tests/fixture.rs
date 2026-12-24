@@ -18,6 +18,11 @@ fn fixture_record() -> Value {
     fixture().get("record").cloned().expect("the fixture has a record")
 }
 
+/// The record in `v`, by the reader the store and the import use.
+fn read(v: &Value) -> RigRecord {
+    RigRecord::read(v.to_string().as_bytes()).expect("a v1 record")
+}
+
 /// `v` with every number as an f64, so `1` and `1.0` (JS writes the first, serde the second for an
 /// f64) compare equal; object keys compare in any order.
 fn as_values(v: &Value) -> Value {
@@ -32,7 +37,7 @@ fn as_values(v: &Value) -> Value {
 #[test]
 fn round_trip_holds_the_fixture() {
     let json = fixture_record();
-    let record: RigRecord = serde_json::from_value(json.clone()).expect("the fixture's record parses");
+    let record = read(&json);
 
     // What it parsed into, so a field read into the wrong place cannot pass as a round trip.
     let [a, b] = &record.slots;
@@ -61,7 +66,7 @@ fn round_trip_holds_the_fixture() {
 
     let back = serde_json::to_value(&record).expect("the record serializes");
     assert_eq!(as_values(&back), as_values(&json));
-    let again: RigRecord = serde_json::from_value(back).expect("its own output parses");
+    let again = read(&back);
     assert_eq!(again, record);
 }
 
@@ -74,7 +79,7 @@ fn round_trip_keeps_a_value_exact() {
     assert_ne!(EXACT, 1.0);
     let gain = |v: &Value| v["slots"][1]["units"][0]["params"]["gainPiano"].as_f64();
 
-    let record: RigRecord = serde_json::from_str(&fixture_record().to_string()).expect("the fixture's record parses");
+    let record = read(&fixture_record());
     let back = serde_json::to_value(&record).expect("the record serializes");
     assert_eq!(gain(&back), Some(EXACT));
     let text = serde_json::to_string(&record).expect("the record serializes");
@@ -88,10 +93,10 @@ fn round_trip_keeps_field_presence() {
     let written = fixture().get("written").and_then(Value::as_array).cloned().expect("the fixture has written records");
     assert!(!written.is_empty());
     for json in written {
-        let record: RigRecord = serde_json::from_value(json.clone()).expect("a written record parses");
+        let record = read(&json);
         let back = serde_json::to_value(&record).expect("the record serializes");
         assert_eq!(as_values(&back), as_values(&json));
-        let again: RigRecord = serde_json::from_value(back).expect("its own output parses");
+        let again = read(&back);
         assert_eq!(again, record);
     }
 }

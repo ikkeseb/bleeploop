@@ -2160,7 +2160,7 @@ fn u11_a_second_rig_on_the_folder_is_unavailable_until_the_first_is_gone() {
 /// head with the OTT.
 fn upgraded() -> RigRecord {
     let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../verify/fixtures/rig-record.json")).expect("the fixture is JSON");
-    serde_json::from_value(fixture["record"].clone()).expect("the fixture's record")
+    RigRecord::read(fixture["record"].to_string().as_bytes()).expect("the fixture's record")
 }
 
 /// U12: `rig_import` of the upgrade's text. `absent`, then a stale page's import refused (nothing

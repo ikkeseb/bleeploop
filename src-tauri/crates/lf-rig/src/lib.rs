@@ -18,7 +18,7 @@
 //! | [`record`] | The record as stored: `lf.rig` v1's JSON unchanged ([`RigRecord`]) |
 //! | [`view`] | The chain model as the rig reads it ([`RigView`], [`PlateView`]) |
 //! | [`add`] | An add's answer as the restore sees it ([`AddOk`], [`AddFail`]) and where it goes ([`Place`]) |
-//! | [`answer`] | The handover's IPC shapes ([`RigAnswer`], [`RigImport`], [`NoticeId`]) |
+//! | [`answer`] | The handover's IPC shapes ([`RigAnswer`], [`NoticeId`]) |
 //! | [`plan`] | What the restore holds per record unit ([`Plan`], [`Disposition`]): filled by the restore, read by the projection; the id rule both judge by ([`Plan::fate`]) |
 //! | [`project`](mod@project) | The record as a projection of the model ([`project()`]), a change's kind ([`Change`]), the import ([`import()`]) |
 //! | [`store`] | The record's file over a [`Disk`]: the lock, the commit criterion, the writer's pace ([`Store`]) |
@@ -41,7 +41,7 @@ pub mod store;
 pub mod view;
 
 pub use add::{AddFail, AddOk, AddState, Place, Retry};
-pub use answer::{Notice, NoticeId, RigAnswer, RigImport, RigStatus, IMPORT_STALE};
+pub use answer::{Notice, NoticeId, RigAnswer, RigStatus, IMPORT_STALE};
 pub use marker::{Loads, MarkerRead, SETTLE};
 pub use place::{HeadRole, Match, Role};
 pub use plan::{Disposition, Fate, Plan};
