@@ -880,15 +880,11 @@ fn process_set_target(
 
 // ── Tone's layer ────────────────────────────────────────────────────────────────────────────────
 
-/// Tone's EPSILON comparisons (`core/util/Math.js`: `GT`, `GTE`, `LT`, `EQ`).
+/// Tone's EPSILON comparisons (`core/util/Math.js`: `GT`, `LT`, `EQ`).
 const EPSILON: f64 = 1e-6;
 
 pub(crate) fn gt(a: f64, b: f64) -> bool {
     a > b + EPSILON
-}
-
-pub(crate) fn gte(a: f64, b: f64) -> bool {
-    gt(a, b) || eq(a, b)
 }
 
 pub(crate) fn lt(a: f64, b: f64) -> bool {
