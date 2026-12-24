@@ -28,7 +28,11 @@ import type { SessionSource } from './session-source';
  */
 export async function importSession(bytes: Uint8Array | ArrayBuffer, source: SessionSource): Promise<SessionTones> {
   const owned = bytes instanceof ArrayBuffer ? bytes : bytes.slice().buffer;
-  const { payload, tones, unitTones, skippedKinds } = await readArchiveInWorker(owned, source.sampleRate(), TIME_SIGNATURES);
+  return loadRead(await readArchiveInWorker(owned, source.sampleRate(), TIME_SIGNATURES), source);
+}
+
+/** `importSession`'s second half: load an archive the worker has read, at `source`'s rate. */
+export async function loadRead({ payload, tones, unitTones, skippedKinds }: Awaited<ReturnType<typeof readArchiveInWorker>>, source: SessionSource): Promise<SessionTones> {
   // The meter is one of the offered list, as the reader returned it: by identity again past the worker's
   // copy (a 4/4 load names no meter, `engine-store.ts` `loadSession`).
   const { meter } = payload;
