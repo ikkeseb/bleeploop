@@ -103,6 +103,22 @@ async function empty(dir: string): Promise<void> {
   await Promise.all(entries.map((entry) => rm(join(dir, entry), { recursive: true, force: true })));
 }
 
+/** Playwright takes the promise an async predicate returns for a yes, so such a wait passes at once whatever
+ * it answers. Here it waits for the answer. */
+function awaitAsyncPredicates(page: Page): void {
+  const wait = page.waitForFunction.bind(page) as (...args: unknown[]) => Promise<unknown>;
+  const waitForFunction = async (fn: unknown, arg?: unknown, options?: { timeout?: number }): Promise<unknown> => {
+    if (typeof fn !== 'function' || fn.constructor.name !== 'AsyncFunction') return wait(fn, arg, options);
+    const deadline = Date.now() + (options?.timeout ?? 10_000);
+    while (!(await page.evaluate(fn as (arg: unknown) => Promise<unknown>, arg))) {
+      if (Date.now() > deadline) throw new Error(`waited in vain for ${String(fn)}, argument ${JSON.stringify(arg)}`);
+      await page.waitForTimeout(50);
+    }
+    return undefined;
+  };
+  Object.assign(page, { waitForFunction });
+}
+
 export async function probe(body: (p: Probe) => Promise<unknown>, options: ProbeOptions = {}): Promise<void> {
   const name = basename(process.argv[1] ?? 'probe', '.mjs');
   const opened: { app: AppPage; allowPageErrors: boolean }[] = [];
@@ -116,6 +132,7 @@ export async function probe(body: (p: Probe) => Promise<unknown>, options: Probe
     const open = async (o: OpenOptions = {}): Promise<AppPage> => {
       const page = o.context ? await o.context.newPage() : await b.newPage(o.viewport ? { viewport: o.viewport } : {});
       if (o.context && o.viewport) await page.setViewportSize(o.viewport);
+      awaitAsyncPredicates(page);
       const consoleErrors: string[] = [];
       const consumeConsoleErrors = (pattern: RegExp | string): string[] => {
         const taken: string[] = [];

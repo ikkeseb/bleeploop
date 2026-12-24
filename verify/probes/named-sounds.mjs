@@ -180,6 +180,16 @@ await probe(async ({ open }) => {
       await closed();
       await plays('reverb');
       await live(true);
+      // LIVE the player switched off stays off.
+      await page.locator('.slot--a .slot__live').click();
+      await live(false);
+      await show();
+      await saved.click();
+      await closed();
+      await undo.click();
+      await plays('reverb');
+      await page.waitForFunction(async () => !(await import('/src/ui/state/sounds.ts')).soundBusy());
+      await live(false);
       await show();
       assert.equal(await library.getByRole('button', { name: /UNDO/ }).count(), 0, 'nothing unsaved was replaced by the UNDO');
       await saved.click();

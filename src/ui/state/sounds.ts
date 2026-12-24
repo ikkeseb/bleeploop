@@ -191,10 +191,9 @@ export const saveSound = (slot: Slot, name: string) => operate(async () => {
 });
 
 /** What slot A or B played before a saved sound or an imported tone took its place, while My sounds holds no
- * copy of it: `row` is the saved sound it was an edit of, `live` whether it played the input. One per slot, in
- * memory until the app closes. Only another unsaved sound takes its place, so a second click on a saved one
- * never costs the player the first. */
-type Replaced = { sound: Sound; row: SoundRow | null; live: boolean };
+ * copy of it: `row` is the saved sound it was an edit of. One per slot, in memory until the app closes. Only
+ * another unsaved sound takes its place, so a second click on a saved one never costs the player the first. */
+type Replaced = { sound: Sound; row: SoundRow | null };
 const replaced = [0, 1].map(() => createSignal<Replaced | null>(null));
 /** What UNDO would bring back in `slot`, in words, or null. Reactive. */
 export function replacedDetail(slot: Slot): string | null {
@@ -209,8 +208,7 @@ async function unsavedSound(slot: Slot): Promise<Replaced | null> {
   // A fixed slot's Off stays set under a plugin.
   const empty = chainShown() ? slotChain(slot).units.length === 0 : !slotPlugins()[slot] && (slotOff()[slot] || slotUnset()[slot]);
   if (empty || (row && !edited(slot))) return null;
-  const live = inputArmed()[slot];
-  return { sound: await capture(slot), row, live };
+  return { sound: await capture(slot), row };
 }
 
 /** Each slot's note about its last replacement: a newer one, or its UNDO, takes it down. */
@@ -223,6 +221,9 @@ function tellReplaced(slot: Slot, message = '', detail = '', undo?: ToastAction[
 const offerUndo = (slot: Slot, message: string): void =>
   tellReplaced(slot, message, 'UNDO is also at the top of My sounds until you quit.', () => void undoReplaced(slot));
 
+/** Each slot's LIVE as the player last had it: a sound that takes no input switches it off. */
+const liveChoice = [false, false];
+
 /** Swap `slot`'s sound for `sound`, answering the one it replaced (`unsavedSound`). */
 async function exchange(slot: Slot, sound: Sound): Promise<Replaced | null> {
   for (let i = 0; i < TRACK_COUNT; i++) {
@@ -230,6 +231,7 @@ async function exchange(slot: Slot, sound: Sound): Promise<Replaced | null> {
     if (state === 'RECORDING' || state === 'OVERDUBBING') throw new Error('Finish the take before changing sounds.');
   }
   const choice = selected[slot][0]();
+  if (takesInput(slot)) liveChoice[slot] = inputArmed()[slot];
   const old = await unsavedSound(slot);
   try {
     if (sound.kind === 'chain') await applyChainSound(slot, sound);
@@ -264,8 +266,7 @@ export const recallSound = (slot: Slot, id: string) => operate(async () => {
 export const undoReplaced = (slot: Slot) => operate(async () => {
   const back = replaced[slot][0]();
   if (!back) return;
-  // LIVE went off with a sound that takes no input, not by the player's hand.
-  const resume = back.live && !takesInput(slot);
+  const resume = !takesInput(slot) && liveChoice[slot];
   const old = await exchange(slot, back.sound);
   replaced[slot][1](old);
   tellReplaced(slot);
@@ -288,7 +289,6 @@ export async function beforeImportedTones(slot: Slot): Promise<(took: readonly I
   const choice = selected[slot][0]();
   const row = currentSound(slot);
   const saved = row && !edited(slot);
-  const live = inputArmed()[slot];
   const ids = slotChain(slot).units.map((u) => u.id);
   const sound = await capture(slot);
   const had = (unit?: UnitId): Uint8Array | undefined => {
@@ -312,7 +312,7 @@ export async function beforeImportedTones(slot: Slot): Promise<(took: readonly I
       tellReplaced(slot, message, `Yours are in My sounds as ${row.name}.`, () => void recallSound(slot, row.id));
       return;
     }
-    replaced[slot][1]({ sound, row, live });
+    replaced[slot][1]({ sound, row });
     offerUndo(slot, message);
   };
 }

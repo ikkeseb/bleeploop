@@ -990,7 +990,7 @@ await probe(async ({ open }) => {
   assert.deepEqual(back.c.after, { 0x205: CRUNCH }, 'c) the one Fake Amp takes the first instance\'s tone');
   assert.equal(forgets(back.c).length, 1, 'c) the other token is dropped');
   assert.ok(!back.c.calls.some((c) => c[0] === 'reload' && c[3] === forgets(back.c)[0]), 'c) and it is not the one reloaded');
-  assert.deepEqual(back.c.toasts, [REPLACED, 'Slot A: this session had 2 instances of Fake Amp, and this rig holds 1. The settings of 1 were left out.'], 'c) a toast says what was left out');
+  assert.deepEqual(back.c.toasts, ['Slot A: this session had 2 instances of Fake Amp, and this rig holds 1. The settings of 1 were left out.', REPLACED], 'c) a toast says what was left out');
   // g) moved
   assert.deepEqual(back.g.after, { 0x205: CRUNCH, 0x207: LEADED }, 'g) the re-added unit keeps its tone (moved); the other still takes its own');
   assert.deepEqual(reloads(back.g), [0x205, 0x207, 0x301], 'g) both reloads were asked');
