@@ -319,7 +319,7 @@ function Manual(props: { hidden: boolean }) {
           <li><span class="help__note">END STOP</span> on: a track's stop and ■ ALL wait for the end of the loop; it never delays a recording or overdub. While tracks wait, ■ ALL reads <span class="help__note">■ NOW</span>, and a second stop lands right away</li>
           <li><span class="help__note">FADE</span> fades every playing track out over the bars on its key (1, 2, 4 or 8: drag or scroll on the key) and stops them on the first bar line after; press it again while <span class="help__note">FADING</span> to stop now. Volumes never move, so ▶ ALL brings the tracks back</li>
           <li>Press <span class="help__note">✕ ALL</span> then <span class="help__note">CONFIRM</span> to clear every track and unlock the tempo and time signature</li>
-          <li>After ✕ ALL or a <span class="help__note">CLR</span> that empties the last track, look for <span class="help__note">↶ UNDO</span> in place of ✕ ALL. It restores the loops and their mix as they were at your first press. Use it before you start a take, import a session or close the app</li>
+          <li>After ✕ ALL or a <span class="help__note">CLR</span> that empties the last track, look for <span class="help__note">↶ UNDO</span> in place of ✕ ALL. It restores the loops and their mix as they were at your first press; a loop that could not be saved stays gone, and a note says so. Use it before you start a take, import a session or close the app</li>
         </ul>
       </ManualTopic>
 

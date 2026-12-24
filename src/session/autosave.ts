@@ -22,7 +22,7 @@
  *   so a cleared jam never comes back by itself at the next launch.
  * - A clear takes two presses, and the first saves what no save holds yet (`saveUnsaved`), so the undo has
  *   the loop recorded just before it. The clear itself never waits for that save. One that took a loop the
- *   save still missed offers no undo: an older jam would pass for the cleared one.
+ *   save still missed offers the last saved jam, and bringing it back says that the newest loop is missing.
  */
 import { createSignal } from 'solid-js';
 import { notifyError, notifyNote } from '../notify';
@@ -154,16 +154,27 @@ let savedLoops: Map<number, number> | null = null;
 /** `saveUnsaved` of the recovery that runs. */
 let saveDirty: (() => void) | null = null;
 
+/** A saved jam a clear deleted; `partial`: the clear took a loop this copy does not hold. */
+interface UndoCopy {
+  bytes: ArrayBuffer;
+  rate: number;
+  partial: boolean;
+}
+
 /** The saved jam the player's last clear-to-empty deleted, held for one undo; null when none. */
-let undoCopy: { bytes: ArrayBuffer; rate: number } | null = null;
+let undoCopy: UndoCopy | null = null;
+/** The copy an undo loaded, until a save holds the jam again: the clear deleted it from disk, so while
+ * saves fail (a full disk) a second clear has nothing else to come back to. */
+let broughtBack: UndoCopy | null = null;
 const [undoRate, setUndoRate] = createSignal<number | null>(null);
-function holdUndo(copy: { bytes: ArrayBuffer; rate: number } | null): void {
+function holdUndo(copy: UndoCopy | null): void {
   undoCopy = copy;
   setUndoRate(copy?.rate ?? null);
 }
 
 function spendClear(token: ClearToken): void {
   spentClears.add(token);
+  broughtBack = null;
   jam().spendClear(token);
 }
 
@@ -207,6 +218,9 @@ function requestResult<T>(request: IDBRequest<T>): Promise<T> {
   });
 }
 
+/** What the store holds is no recovery record: no retry reads it. */
+class InvalidRecord extends Error {}
+
 async function readRecord(key: string): Promise<RecoveryRecord | null> {
   const db = await openDatabase();
   const tx = db.transaction(STORE, 'readonly');
@@ -221,7 +235,7 @@ async function readRecord(key: string): Promise<RecoveryRecord | null> {
     !(record.bytes instanceof ArrayBuffer) ||
     (record.rate !== undefined && typeof record.rate !== 'number')
   ) {
-    throw new Error('Saved recovery data has an invalid shape');
+    throw new InvalidRecord('Saved recovery data has an invalid shape');
   }
   return record as RecoveryRecord;
 }
@@ -381,20 +395,30 @@ function inspectJam(): JamFingerprint {
   return { value, blank, committed, parts };
 }
 
+/**
+ * Keep what the clear `token` is about to delete for one undo, also when a save still missed a loop it took
+ * (`partial`): an older jam is worth more than none. A new take cleared before its first save deletes
+ * nothing: its unplayed predecessor comes back instead (`deleteJam`). A failed read throws, so nothing is
+ * deleted unheld and the clear is tried again.
+ */
+async function holdForUndo(token: ClearToken): Promise<void> {
+  const from = await latestRateNow();
+  if (unrestoredRates.has(token.rate)) return;
+  const record = await readRecord(elsewhere(from, token.rate) ? keptKey(token.rate) : LATEST).catch((error: unknown) => {
+    if (error instanceof InvalidRecord) return null;
+    throw error;
+  });
+  const bytes = record?.bytes ?? (broughtBack?.rate === token.rate ? broughtBack.bytes : null);
+  const whole = !savedLoops || token.loops.every(({ lane, revision }) => savedLoops!.get(lane) === revision);
+  holdUndo(bytes && { bytes, rate: token.rate, partial: !whole });
+}
+
 /** Nothing is committed. The player's clear that emptied the looper deletes the jam at the rate it emptied,
  * once (its device may have stopped since); a looper that was replaced keeps it. */
 async function forgetJam(): Promise<void> {
   const token = jam().clearToken();
   if (token) {
-    // Keep what this clear deletes for one undo, if it holds every loop the clear took. A new take cleared
-    // before its first save deletes nothing: its unplayed predecessor comes back instead (`deleteJam`).
-    const from = await latestRateNow();
-    if (!unrestoredRates.has(token.rate)) {
-      const key = elsewhere(from, token.rate) ? keptKey(token.rate) : LATEST;
-      const whole = !savedLoops || token.loops.every(({ lane, revision }) => savedLoops!.get(lane) === revision);
-      const record = whole ? await readRecord(key).catch(() => null) : null;
-      holdUndo(record && { bytes: record.bytes, rate: token.rate });
-    }
+    await holdForUndo(token);
     const recover = await deleteJam(token.rate);
     spendClear(token);
     if (recover && jam().sampleRate() === token.rate) await restoreAt(token.rate, jam().loadSession);
@@ -453,6 +477,7 @@ async function saveSnapshot(committed: StemSnapshot, compareRestored = false): P
   const bytes = await encodeRecovery({ snapshot: committed, meta: { bpm, bars }, base: exportBase(), ...(latest ? { latest } : {}) });
   if (bytes) await saveLatest(bytes, rate);
   else unrestoredRates.delete(rate); // `LATEST` already holds it.
+  broughtBack = null;
   failedRestoreFingerprint = '';
 }
 
@@ -522,6 +547,7 @@ function loopsDropped(rate: number, clear: ClearToken | null): void {
   void serialized(async () => {
     try {
       if (clear?.rate === rate && !spentClears.has(clear)) {
+        await holdForUndo(clear);
         await deleteJam(rate);
         spendClear(clear);
       }
@@ -745,6 +771,8 @@ async function undoClearImpl(): Promise<void> {
     // The import takes the buffer it is handed: give it a copy, so a failed load keeps the undo.
     await importSession(copy.bytes.slice(0), jam());
     if (undoCopy === copy) holdUndo(null);
+    broughtBack = copy;
+    if (copy.partial) notifyNote('Brought back the last saved loops. The newest loop is missing: it was not saved in time.');
   } catch (error) {
     reportFailure('Bringing back the cleared jam failed', 'Could not bring back the cleared loops.', error);
   }
