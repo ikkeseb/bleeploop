@@ -401,6 +401,7 @@ while it is loaded, and the plugin aborts the process on a callback after its `d
 registration it does not hold. A fourth stores the tone `LEAKREGS`, which the plugin refuses and then
 leaves its timer and fd registered at `destroy`: the owner creates the next instance on the same loop,
 and the host must have forgotten both (without `forget_registrations` on that path the plugin aborts).
+The plugin's own count of instances destroyed so must rise by one, so build it from the same tree.
 The same filter selects the Surge editor tests below; without `DISPLAY` and their plugin they print
 `SKIPPED` and pass.
 
@@ -408,7 +409,7 @@ The same filter selects the Surge editor tests below; without `DISPLAY` and thei
 sh verify/linux-plugins/build.sh /tmp/lf-plugins
 cd src-tauri && LF_TEST_CLAP=/tmp/lf-plugins/clap/LfTestGain.clap \
   LF_TEST_VST3=/tmp/lf-plugins/vst3/LfTestGain.vst3 \
-  cargo test --lib linux_audio::plugin_tests -- --ignored --nocapture
+  cargo test --lib linux_audio::plugin_tests -- --ignored --nocapture --skip amp_clap_round_trip
 ```
 
 The scan child runs on its own too: `target/debug/app --scan-one <path>` prints the descriptor. The

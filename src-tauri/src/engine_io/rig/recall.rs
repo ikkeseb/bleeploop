@@ -217,6 +217,8 @@ impl Recall<'_> {
         let _slot = self.chains.begin_recall(slot)?;
         self.check(units)?;
         self.wait_restored()?;
+        // Again: the scan in `check` and the wait may take seconds, and nothing is changed yet.
+        current_document(doc.0, doc.1)?;
         // The old plugins that play without their stored settings, which their load could not restore.
         let mut toneless = BTreeSet::new();
         for unit in self.settled(slot)?.iter().filter(|u| u.kind == UnitKind::Plugin) {

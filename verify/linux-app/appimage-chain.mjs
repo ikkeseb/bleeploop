@@ -638,9 +638,12 @@ const LABEL = /^BleepLoop \d+\.\d+\.\d+\S* · ([0-9a-f]{7,}|unknown)(-dirty)?$/;
 /** The release identity every binary a run drives must show (P0 here, the baseline and the candidate in the
  * migration): the page at the bundled origin `tauri://localhost`, no `window.__lf`, Help → About naming a
  * version and a commit (`commit`, when given), and Copy diagnostics' "<label> (release build)" for the Linux
- * app. Answers the page, the texts and each part. */
+ * app. Answers the page, the texts and each part; `page.chain` is what the slot row draws: true for a chain's
+ * `+`, false for the one-plugin seats' source picker (no global tells the two apart in every build). */
 async function releaseIdentity(commit) {
-  const page = await wd.exec('return { origin: location.origin, lf: typeof window.__lf, internals: typeof window.__TAURI_INTERNALS__, chain: "__LF_JACK__" in window, title: document.title }');
+  const row = await until("a chain's + or a source picker", () => wd.exec(`const drawn = (css) => [...document.querySelectorAll(css)].some((e) => e.getClientRects().length > 0);
+    return drawn('.slot .unit-add') ? 'chain' : drawn('.slot [aria-label^="Source for slot "]') ? 'legacy' : null`), 15000);
+  const page = { ...await wd.exec('return { origin: location.origin, lf: typeof window.__lf, internals: typeof window.__TAURI_INTERNALS__, title: document.title }'), chain: row === 'chain' };
   const { label, copied } = await buildLabel();
   const shape = LABEL.exec(label);
   const parts = {
@@ -690,7 +693,7 @@ try {
       const { page, label, copied, parts } = await releaseIdentity(expectCommit);
       record('P0.origin', 'the page is at the bundled origin tauri://localhost', parts.origin, `origin ${page.origin}`);
       record('P0.no-lf', 'window.__lf is undefined (no DEV hook)', parts.noLf, `typeof window.__lf ${page.lf}`);
-      record('P0.chain', 'the chain switch reached the page', page.chain && page.internals === 'object', JSON.stringify(page));
+      record('P0.chain', 'the page draws the chain', page.chain && page.internals === 'object', JSON.stringify(page));
       record('P0.about', `Help → About names a version and a commit${expectCommit ? ` (${expectCommit})` : ''}`, parts.about, JSON.stringify(label));
       record('P0.diagnostics', 'Copy diagnostics names the release build of the Linux app', parts.diagnostics, JSON.stringify(copied.split('\n').slice(0, 3)));
       record('P0.log', "the release log has the app's start and its plugin scan", appRan, JSON.stringify(current.lines.filter((l) => /BleepLoop v|\[scan\]/.test(l))));

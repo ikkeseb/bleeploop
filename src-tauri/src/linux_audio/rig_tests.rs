@@ -343,10 +343,16 @@ impl Launch {
     }
 
     pub(super) fn with(folder: &Folder, scan: Scan, loader: Arc<FakeLoader>) -> Launch {
+        Launch::with_chains(folder, Chains::new(), scan, loader)
+    }
+
+    /// [`Launch::with`] over `chains`: `scan` is the restore's, the player's is the chain host's own
+    /// (`Chains::with_scan`; `Chains::new` has none).
+    fn with_chains(folder: &Folder, chains: Chains, scan: Scan, loader: Arc<FakeLoader>) -> Launch {
         let one = lock(&ONE_LAUNCH);
         let host = EngineHost::default();
         let slots = Arc::new(Mutex::new(std::array::from_fn(|_| EngineSlot::Empty)));
-        let chains = Arc::new(Chains::new());
+        let chains = Arc::new(chains);
         let tones = ToneStore::new(folder.0.join("tones"));
         let mut restore = AppHost::new(host.clone(), chains.clone(), slots.clone(), Some(tones.clone()), Some(folder.0.clone()), Box::new(SharedLoader(loader.clone())));
         restore.found = Some(scan);
@@ -359,10 +365,14 @@ impl Launch {
 
     /// A launch whose engine runs at [`RATE`] with a device, as after the page's first device open.
     fn running(folder: &Folder, scan: Scan, loader: Arc<FakeLoader>) -> Launch {
-        let launch = Launch::with(folder, scan, loader);
-        launch.engine_at(RATE);
-        launch.device_runs(true);
-        launch
+        Launch::with(folder, scan, loader).on_a_device()
+    }
+
+    /// Its engine runs at [`RATE`] with a device.
+    fn on_a_device(self) -> Launch {
+        self.engine_at(RATE);
+        self.device_runs(true);
+        self
     }
 
     /// A new engine at `rate` through the device open's handoff; it stays idle (no device).
@@ -2388,10 +2398,14 @@ fn loads_of(loader: &FakeLoader, plugin: &PluginRef) -> Vec<(Option<UnitId>, Opt
 /// U14's start: slot A plays `amp` 1, whose settings moved from the slot's default to [`OLD_TONE`], and ECHO
 /// 2, its level moved to 0.35 inside the writer's quiet.
 fn u14_launch(folder: &Folder, amp: &PluginRef, loader: Arc<FakeLoader>) -> Launch {
+    u14_launch_over(folder, amp, loader, Chains::new())
+}
+
+fn u14_launch_over(folder: &Folder, amp: &PluginRef, loader: Arc<FakeLoader>, chains: Chains) -> Launch {
     folder.write(&empty_record());
     let default = Tone { identity: amp.clone(), name: "a default".into(), state: DEFAULT_TONE.to_vec() };
     std::fs::write(folder.0.join("tones").join(amp.file_name(0)), encode_tone(&default)).expect("write the slot's default");
-    let mut launch = Launch::running(folder, scan_of(vec![found(amp, Some(true))]), loader);
+    let mut launch = Launch::with_chains(folder, chains, scan_of(vec![found(amp, Some(true))]), loader).on_a_device();
     assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
     assert_eq!(launch.add_plugin(0, 1, amp, 0), Ok(Added::Seated));
     assert_eq!(launch.add_echo(0, 2, 1, 0.5), Ok(Added::Seated));
@@ -2440,6 +2454,47 @@ fn u14_a_sound_that_fails_half_way_leaves_the_old_chain_and_every_default() {
     assert!(!folder.tone_files(10) && !folder.tone_files(11));
     launch.quit();
     assert_eq!(folder.ids(0), [1, 2]);
+}
+
+/// U14: a sound whose plugin the scan does not find, or finds under another id, is refused before anything is
+/// built or taken out: no load starts, the old chain plays on, its tone files and the parked tone stay. The
+/// same recall goes through once the scan finds the plugin.
+#[test]
+fn u14_a_sound_whose_plugin_the_scan_does_not_find_is_refused_and_changes_nothing() {
+    let (amp, other) = (plugin("amp"), plugin("other"));
+    let mismatched = PluginDescriptor { id: "test.mismatched".into(), ..found(&other, Some(true)) };
+    for (case, answered) in [("absent", None), ("another id", Some(mismatched))] {
+        let folder = Folder::new("u14-unscanned");
+        let scan = Arc::new(Mutex::new(vec![found(&amp, Some(true))]));
+        lock(&scan).extend(answered);
+        let answers = scan.clone();
+        let chains = Chains::new().with_scan(Box::new(move |_: &[String]| Ok(lock(&answers).clone())));
+        let loader = FakeLoader::new(|_| u14_plugin());
+        let mut launch = u14_launch_over(&folder, &amp, loader.clone(), chains);
+        let sound = vec![saved_reverb(10), launch.saved_plugin(11, &other)];
+        let token = sound[1].tone_token.expect("a parked tone");
+        let files = || [ToneIdentity::unit_file_name(1), ToneIdentity::unit_pin_name(1), amp.file_name(0)].map(|f| std::fs::read(folder.0.join("tones").join(f)).ok());
+        let before = files();
+
+        let recall = launch.recall(sound.clone());
+        launch.run_until("the refused recall answers", |_| recall.is_finished());
+        let why = recall.join().expect("the recall ends");
+        assert_eq!(why, Err("the plugin is not in this launch's plugin scan".to_string()), "{case}");
+        assert!(loader.of(&other).is_empty(), "{case}: the sound's plugin never loads");
+        assert_eq!(loader.of(&amp).len(), 1, "{case}: the old amp was never taken out and loaded again");
+        assert_eq!((launch.plates(0), launch.applied(0), folder.ids(0)), (vec![1, 2], vec![1, 2], vec![1, 2]), "{case}: the old chain plays on");
+        assert_eq!(launch.model_param(2, ECHO_LEVEL), Some(0.35), "{case}");
+        assert_eq!(files(), before, "{case}: the old amp's tone files as before");
+        assert!(launch.chains.tone_parked(token, &other), "{case}: the sound's tone is still parked");
+
+        *lock(&scan) = vec![found(&amp, Some(true)), found(&other, Some(true))];
+        let recall = launch.recall(sound);
+        launch.run_until("the next recall answers", |_| recall.is_finished());
+        assert_eq!(recall.join().expect("the recall ends"), Ok(()), "{case}");
+        assert_eq!(launch.applied(0), [10, 11], "{case}: the sound plays");
+        assert_eq!(loads_of(&loader, &other), [(Some(11), Some(SAVED_TONE.to_vec()))], "{case}: with its settings");
+        launch.quit();
+    }
 }
 
 /// U14: the app dies while the sound's amp loads, the old units already out. The next launch restores the

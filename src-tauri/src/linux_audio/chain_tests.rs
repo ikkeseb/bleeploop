@@ -27,7 +27,7 @@ use super::unit_host::{self, Admit, BuiltinFactory, OpState, Params, Terms, Unit
 use super::wire::{InputEvent, InputItem, WireCommand};
 use super::{lock, DeviceEvent, EngineHost};
 use crate::host::engine_slot::{EventSink, PluginFormat};
-use crate::host::tone::{decode as decode_tone, encode as encode_tone, Tone, ToneBinding, ToneStore};
+use crate::host::tone::{decode as decode_tone, encode as encode_tone, TempDir, Tone, ToneBinding, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit, FakePluginConfig};
 use crate::host::unit_owner::{Answer, UnitOwner};
 use crate::host::{PluginDescriptor, PluginHostState};
@@ -2475,6 +2475,68 @@ fn instrument_plugin_the_scan_tags_an_instrument_seats_at_the_head_and_hears_the
     assert!(exited.load(SeqCst));
 }
 
+/// The player's add and reload of a plugin the scan does not find, or finds under another id, are refused
+/// before anything is built: no load starts, the chain, its tone files and the parked tones stay as they
+/// were, and each edit goes through once the scan finds its plugin.
+#[test]
+fn add_and_reload_of_a_plugin_the_scan_does_not_find_are_refused_and_change_nothing() {
+    for (case, other_id) in [("absent", None), ("another id", Some("test.other"))] {
+        let tones = TempDir::new("jack-unscanned");
+        let store = tones.store();
+        let scan = Arc::new(Mutex::new(vec![scanned(10, Some(true))]));
+        let answers = scan.clone();
+        let rig = Rig::with_chains(Chains::new().with_scan(Box::new(move |_: &[String]| Ok(lock(&answers).clone()))));
+        let doc = (&rig.doc, rig.epoch);
+        let exited: [Arc<AtomicBool>; 3] = std::array::from_fn(|_| Arc::new(AtomicBool::new(false)));
+        let opens = Arc::new(AtomicUsize::new(0));
+        let opener = |exited: &Arc<AtomicBool>| {
+            let (opens, cfg) = (opens.clone(), FakePluginConfig { adopt_tone: true, ..exits(exited) });
+            move |_: PluginFormat, _: &PluginRef, host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
+                opens.fetch_add(1, SeqCst);
+                spawn_fake_unit(host, sink, tone, cfg.clone())
+            }
+        };
+        let (old, new) = (plugin_spec(10).plugin.expect("a plugin spec"), plugin_spec(20).plugin.expect("a plugin spec"));
+        let added = rig.chains.add(&rig.host, doc, &rig.slots, Some(store), 0, 10, plugin_spec(10), 0, None, Arc::new(|_| {}), &opener(&exited[0]));
+        assert_eq!(added, Ok(Added::Seated));
+        let rev = lock(&rig.host.core.state).model.snapshot().rev;
+        rig.host.chain_told(rev, 1);
+        let bytes = |plugin: &PluginRef, state: &[u8]| encode_tone(&Tone { identity: plugin.clone(), name: "FakePlugin".into(), state: state.to_vec() });
+        let imported = rig.chains.tone_import(&rig.host, doc, Some(store), 0, &bytes(&old, b"fresh"), &old, Some(10)).expect("the tone imports");
+        let old_token = imported.token.expect("a token for the seated unit");
+        let named = rig.chains.park_named(doc, Some(store), 0, &bytes(&new, b"named"), &new).expect("the named tone parks");
+        let new_token = named.token.expect("a token for the add");
+        rig.tick();
+
+        let reload = || rig.chains.reload(&rig.host, doc, Some(store), 10, old.clone(), 1, old_token, Arc::new(|_| {}), &opener(&exited[1]));
+        let add = || rig.chains.add(&rig.host, doc, &rig.slots, Some(store), 0, 20, plugin_spec(20), 1, Some(new_token), Arc::new(|_| {}), &opener(&exited[2]));
+        let files = || ["unit-10.tone", "unit-10.pin", "unit-20.tone", "unit-20.pin"].map(|f| std::fs::read(tones.0.join(f)).ok());
+        let before = files();
+        let found = |id| other_id.map(|other: &str| PluginDescriptor { id: other.into(), ..scanned(id, Some(true)) });
+        *lock(&scan) = [found(10), found(20)].into_iter().flatten().collect();
+        let refused = "the plugin is not in this launch's plugin scan";
+        assert_eq!(reload(), Err(refused.to_string()), "{case}: the reload");
+        assert_eq!(add(), Err(refused.to_string()), "{case}: the add");
+        assert_eq!(opens.load(SeqCst), 1, "{case}: only the old unit's load ever ran");
+        assert_eq!((rig.plates(), rig.seat_ids()), (vec![10], vec![10]), "{case}: the old chain plays on");
+        assert!(rig.seated(10) && !exited[0].load(SeqCst), "{case}: the old instance stays");
+        assert_eq!(files(), before, "{case}: every tone file as before");
+        assert!(rig.chains.tone_parked(old_token, &old) && rig.chains.tone_parked(new_token, &new), "{case}: both tones still parked");
+
+        *lock(&scan) = vec![scanned(10, Some(true)), scanned(20, Some(true))];
+        assert_eq!(reload(), Ok(Reloaded::Reloaded), "{case}: the next reload");
+        rig.until("the fresh instance seats", |r| r.seated(10) && !r.plate(10).is_some_and(|p| p.reloading));
+        assert_eq!(add(), Ok(Added::Seated), "{case}: the next add");
+        rig.until("both seated", |r| r.seated(10) && r.seated(20));
+        assert_eq!(rig.seat_ids(), [10, 20], "{case}");
+        for (unit, state) in [(10, b"fresh"), (20, b"named")] {
+            let taken = rig.chains.tone_take(&rig.host, doc, unit).expect("the unit answers a take");
+            assert_eq!(decode_tone(&taken).expect("the take decodes").state, state, "{case}: unit {unit} plays its parked tone");
+        }
+        finish(rig, &exited);
+    }
+}
+
 /// A second source in a slot replaces the seated one at the head, as `UnitHost::submit` sends it on
 /// Windows (`replaces` the head source): one source left, the SYNTH's plate gone. A note held across the
 /// replacement goes with the SYNTH on the frame the replacement applies (the new head never got it, so it
@@ -2792,7 +2854,7 @@ impl Rig {
     }
 
     /// Render `blocks` blocks with `input(frame)` in both channels of slot 0's input (slot 1's silent);
-    /// answers the master's left channel.
+    /// answers the master's left channel. Both channels' samples must be finite.
     pub(super) fn render_input(&mut self, blocks: usize, input: impl Fn(i64) -> f32) -> Vec<f32> {
         let silent = [0.0f32; BLOCK];
         let (mut l, mut r) = ([0.0; BLOCK], [0.0; BLOCK]);
@@ -2806,6 +2868,7 @@ impl Rig {
                 let cx = ProcessContext { frame, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
                 engine.process_inputs(&cx, [[&x, &x], [&silent, &silent]], &mut l, &mut r);
             }
+            assert!(l.iter().chain(&r).all(|s| s.is_finite()), "a sample that is not finite in the block at frame {frame}");
             out.extend_from_slice(&l);
             self.frame += BLOCK as i64;
         }

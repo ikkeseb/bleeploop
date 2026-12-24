@@ -892,9 +892,10 @@ impl Chains {
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<Added, String> {
-        current_document(doc.0, doc.1)?;
         #[cfg(target_os = "linux")]
         self.admits(&spec)?;
+        // After the scan, which may take seconds: the page may have been replaced meanwhile.
+        current_document(doc.0, doc.1)?;
         match self.add_unit(host, slots, tones, slot, unit, spec, at, tone_token, sink, open) {
             Ok(AddOk { state: AddState::Waiting, .. }) => Ok(Added::Waiting),
             // `Matched` is the host add's answer (D9), never the player's.
@@ -1704,9 +1705,10 @@ impl Chains {
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<Reloaded, String> {
-        current_document(doc.0, doc.1)?;
         #[cfg(target_os = "linux")]
         self.admits(&UnitSpec { kind: UnitKind::Plugin, plugin: Some(plugin.clone()), params: None, bypass: false })?;
+        // After the scan, as in [`Self::add`].
+        current_document(doc.0, doc.1)?;
         self.sweep(Some(host));
         let format = check_plugin_format(&plugin)?;
 
@@ -2429,7 +2431,8 @@ pub(super) fn chain_units_exist(host: &EngineHost) -> bool {
 }
 
 /// A request from a replaced WebView document is refused: its `frontendEpoch` is no longer the one
-/// `host_init` last answered. Checked at entry only; a call already running finishes.
+/// `host_init` last answered. Checked before a call changes anything (after JACK's scan of a player's
+/// plugin, [`Chains::admits`]); a call past it finishes.
 pub(super) fn current_document(state: &PluginHostState, frontend_epoch: u32) -> Result<(), String> {
     let current = state.frontend_epoch.load(Relaxed);
     if frontend_epoch == current {

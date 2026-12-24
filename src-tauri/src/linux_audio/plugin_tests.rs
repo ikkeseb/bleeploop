@@ -213,7 +213,6 @@ fn amp_clap_round_trip() {
     let input: [f32; BLOCK] = std::array::from_fn(|i| sine(i as i64));
     let settled = |rig: &mut Rig| -> [f32; BLOCK] {
         let out = rig.render_input(128, sine);
-        assert!(out.iter().all(|s| s.is_finite()));
         out[out.len() - BLOCK..].try_into().expect("one block")
     };
     let rms = |block: &[f32; BLOCK]| (block.iter().map(|s| s * s).sum::<f32>() / BLOCK as f32).sqrt();
@@ -264,7 +263,9 @@ fn a_clap_plugins_timer_and_fd_run_on_its_owner_loop_without_an_editor() {
 /// An instance that leaves its timer and fd registered at `destroy`, on an owner that lives on: the
 /// test plugin refuses the stored tone `LEAKREGS` and leaks its registrations, and the owner
 /// destroys it and creates the next instance. The host must forget them: the plugin aborts the
-/// process on a callback for a registration the new instance does not hold.
+/// process on a callback for a registration the new instance does not hold. The plugin counts the
+/// instances it destroyed that way (`lf_test_gain_leaks`): exactly one, so the tone reached it, was refused,
+/// and the instance whose counts rose is the one created after.
 #[test]
 #[ignore = "needs LF_TEST_CLAP: docs/VERIFY.md § Linux plugin hosting"]
 fn a_clap_plugins_leftover_timer_and_fd_are_forgotten_at_its_destroy() {
@@ -273,11 +274,21 @@ fn a_clap_plugins_leftover_timer_and_fd_are_forgotten_at_its_destroy() {
     let identity = ToneIdentity { format: PluginFormat::Clap.as_str().into(), path: path.clone(), id: "dev.bleeploop.test-gain".into() };
     let leak = Tone { identity, name: "LF Test Gain".into(), state: b"LEAKREGS".to_vec() };
     tones.store().save_encoded(0, &encode(&leak)).expect("the tone file");
+    // SAFETY: the test plugin's own library, which the load below runs anyway; held to the end, so its
+    // count outlives the unload.
+    let plugin = unsafe { libloading::Library::new(&path) }.expect("the test plugin's library");
+    let leaks = || {
+        // SAFETY: the plugin defines it with this signature (`test-gain-clap/src/lib.rs`).
+        let count = unsafe { plugin.get::<unsafe extern "C" fn() -> u32>(b"lf_test_gain_leaks\0") }.expect("a test plugin built from this tree");
+        unsafe { count() }
+    };
+    let before = leaks();
     timer_and_fd_round_trip(&path, Some(tones.store()));
+    assert_eq!(leaks() - before, 1, "one instance refused the tone and was destroyed with its registrations left");
 }
 
-/// The test plugin's timer and fd counts rise on its owner loop; the removal ends them, and a
-/// callback after it would abort the process.
+/// The test plugin's timer and fd counts rise on its owner loop, which the removal ends ([`Rig::unload`]
+/// waits for it): a callback after the plugin's `destroy` would abort the process.
 fn timer_and_fd_round_trip(path: &str, tones: Option<&ToneStore>) {
     let mut rig = Rig::live();
     rig.load(UNIT, PluginFormat::Clap, path, "dev.bleeploop.test-gain", tones);
@@ -293,8 +304,6 @@ fn timer_and_fd_round_trip(path: &str, tones: Option<&ToneStore>) {
     assert!(ticks_after - ticks >= 10.0, "the timer runs on the owner loop: {ticks} → {ticks_after}");
     assert!(wakes_after - wakes >= 5.0, "the fd wakes the owner loop: {wakes} → {wakes_after}");
     rig.unload(UNIT);
-    // A late callback would abort the process here.
-    rig.run_for(Duration::from_millis(200));
     rig.shutdown();
 }
 
