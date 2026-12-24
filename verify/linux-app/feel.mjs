@@ -318,6 +318,10 @@ async function soundChange() {
     const floor = 0.1 * Math.min(was, is);
     let first = -1, last = -1;
     for (let i = 0; i < g.length; i++) if (t(i) > 0 && t(i) < pick.done - pick.at + 600 && g[i][1] < floor) { if (first < 0) first = i; last = i; }
+    // How far the guitar leaves the span between the two sounds' own levels while it changes, in dB.
+    const during = g.filter((_, i) => t(i) > 0 && t(i) < pick.done - pick.at + 600).map((p) => p[1]);
+    const above = Math.max(0, 20 * Math.log10(Math.max(...during) / Math.max(was, is)));
+    const below = Math.max(0, 20 * Math.log10(Math.min(was, is) / Math.max(1e-6, Math.min(...during))));
     let settled = Math.max(last, 0);
     while (settled < g.length - 5 && !(Math.abs(g[settled][1] / is - 1) < 0.15 && Math.abs(g[settled + 4][1] / is - 1) < 0.15)) settled++;
     const calls = {};
@@ -332,11 +336,11 @@ async function soundChange() {
       phase = Math.max(phase, (turn / (2 * Math.PI * hz)) * 1000);
       least = Math.min(least, Math.hypot(...a) / Math.hypot(...b));
     }
-    return { name: pick.name, was, is, wait: t(settled), silence: first < 0 ? 0 : t(last) - t(first), starts: first < 0 ? null : t(first), pageDone: pick.done - pick.at, calls, loopsMovedMs: phase, loopsLowestPct: 100 * least };
+    return { name: pick.name, was, is, wait: t(settled), silence: first < 0 ? 0 : t(last) - t(first), starts: first < 0 ? null : t(first), above, below, pageDone: pick.done - pick.at, calls, loopsMovedMs: phase, loopsLowestPct: 100 * least };
   });
   const names = [...new Set(rows.flatMap((r) => Object.keys(r.calls)))];
   result.sound = {
-    pickedToHeard: stat(rows.map((r) => r.wait), 0), guitarSilent: stat(rows.map((r) => r.silence), 0), silenceStartsAfter: stat(rows.map((r) => r.starts), 0), menuClosed: stat(rows.map((r) => r.pageDone), 0),
+    pickedToHeard: stat(rows.map((r) => r.wait), 0), guitarSilent: stat(rows.map((r) => r.silence), 0), silenceStartsAfter: stat(rows.map((r) => r.starts), 0), aboveBothDb: stat(rows.map((r) => r.above)), belowBothDb: stat(rows.map((r) => r.below)), menuClosed: stat(rows.map((r) => r.pageDone), 0),
     // Each native call of a change: when its first went out and its last was answered, after the pick.
     steps: Object.fromEntries(names.map((n) => [n, stat(rows.map((r) => r.calls[n]), 0)]).sort((a, b) => a[1].median - b[1].median)), loopsMovedMs: stat(rows.map((r) => r.loopsMovedMs), 3), loopsLowestPct: stat(rows.map((r) => r.loopsLowestPct)),
     missedFrames: after.missingFrames - before.missingFrames, graphSkippedFrames: h.skipped,
