@@ -1,6 +1,7 @@
 //! OWNS: a session's bytes between the UI and the engine:
-//! [`EngineHost::snapshot`] (what `engine_snapshot` answers, for export and crash recovery)
-//! and [`EngineHost::load_session`] (what `engine_load_session` takes, for import and recovery). The PCM
+//! [`EngineHost::snapshot`] (what `engine_snapshot` takes, for export and crash recovery)
+//! and [`EngineHost::load_session`] (what `engine_load_session` gives, for import and recovery); the
+//! bytes cross in parts (`src-tauri/src/session_parts.rs`). The PCM
 //! crosses to the UI once per save; the engine side is `lf_engine::session` (a budgeted copy out, a
 //! swap in: nothing allocates, frees or waits on the audio thread). Buffers are built and freed here, on
 //! the calling thread, never the audio thread's.

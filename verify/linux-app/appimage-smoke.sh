@@ -30,7 +30,7 @@ DISPLAY=":$(cat "$dir/display")"
 export DISPLAY HOME="$home" GDK_BACKEND=x11 LIBGL_ALWAYS_SOFTWARE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1
 export XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" XDG_CACHE_HOME="$home/.cache" XDG_STATE_HOME="$home/.local/state"
 # The player's launch: no chain switch inherited from the caller's shell, so the chain runs as for every player.
-unset CLAP_PATH VST3_PATH BLEEPLOOP_TEST_CHAIN
+unset CLAP_PATH VST3_PATH
 if [ -n "$plugins" ]; then
   export CLAP_PATH="$plugins/clap" VST3_PATH="$plugins/vst3"
 fi

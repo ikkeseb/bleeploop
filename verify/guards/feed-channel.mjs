@@ -1,8 +1,10 @@
-// verify/guards/feed-channel.mjs — retired feed Channels release their registered callbacks,
-// even when a missing message index prevents Tauri's ordinary end-of-channel cleanup.
+// verify/guards/feed-channel.mjs — the native engine's IPC as the real platform host speaks it: retired
+// feed Channels release their registered callbacks, even when a missing message index prevents Tauri's
+// ordinary end-of-channel cleanup, and a session crosses whole, both ways, in small bodies one at a time.
 // Runs the real platform host and its installed Channel under the module hooks, with scripted
 // native replies and a fake clock. Covers watchdog replacement, unsubscribe and subscribe failure;
-// cannot see WebView2, garbage collection or Tauri's native map of unfetched large payloads.
+// cannot see WebView2, garbage collection, Tauri's native map of unfetched large payloads or the native
+// side of a session's parts (`src-tauri/src/session_parts.rs` tests that).
 // Run: node verify/guards/feed-channel.mjs
 
 import assert from 'node:assert/strict';
@@ -28,6 +30,7 @@ const acks = [];
 let nextId = 1;
 let stuck = false;
 let feedReply = () => Promise.resolve();
+let sessionReply = null;
 const internals = {
   transformCallback(callback) {
     const id = nextId++;
@@ -37,7 +40,8 @@ const internals = {
   unregisterCallback(id) {
     callbacks.delete(id);
   },
-  invoke(command, args) {
+  invoke(command, args, options) {
+    if (sessionReply) return sessionReply(command, args, options);
     if (command === 'engine_feed') {
       // Keep only the public id: the harness must not hold the Channel alive itself.
       subscriptions.push(args.channel.id);
@@ -143,6 +147,64 @@ await check('missing Tauri internals make retirement a no-op', () => {
     window.__TAURI_INTERNALS__ = internals;
     internals.unregisterCallback(current);
   }
+});
+
+// A session's parts: a scripted native side that refuses a second body while one is out.
+const PART = 4 * 1024 * 1024;
+const jam = Uint8Array.from({ length: 2 * PART + 7 }, (_, i) => Math.imul(i, 2654435761) >>> 24);
+async function session(answer, run) {
+  let out = false;
+  sessionReply = async (...call) => {
+    assert.equal(out, false, 'a part was sent before the one before it was answered');
+    out = true;
+    await settle();
+    out = false;
+    return answer(...call);
+  };
+  try {
+    return await run(tauriPlatform.engine);
+  } finally {
+    sessionReply = null;
+  }
+}
+const parts = (command, args) => {
+  if (command === 'engine_snapshot') return { id: 5, total: jam.length };
+  assert.deepEqual([command, args.id], ['engine_snapshot_part', 5]);
+  return jam.slice(args.offset, args.offset + PART).buffer;
+};
+await check('a snapshot larger than one part comes back byte for byte', async () => {
+  const bytes = await session(parts, (engine) => engine.snapshot(false));
+  assert.ok(Buffer.from(jam).equals(Buffer.from(bytes)));
+});
+await check('a snapshot that fails halfway is an error, never a short jam', async () => {
+  const halfway = (then) => (command, args) => (args.offset > 0 ? then(args) : parts(command, args));
+  const gone = halfway(() => Promise.reject(new Error('let go')));
+  await assert.rejects(session(gone, (engine) => engine.snapshot(false)), /let go/);
+  await assert.rejects(session(halfway(() => new ArrayBuffer(0)), (engine) => engine.snapshot(false)), /came back empty/);
+  await assert.rejects(session(halfway(() => new ArrayBuffer(2 * PART)), (engine) => engine.snapshot(false)), RangeError);
+});
+await check('a load goes in small parts under the id its first part was given', async () => {
+  const sent = [];
+  const take = (command, body, { headers }) => {
+    assert.equal(command, 'engine_load_session');
+    sent.push({ body, headers });
+    return Number(headers.offset) + body.length < jam.length ? 9 : null;
+  };
+  await session(take, (engine) => engine.loadSession(jam));
+  const total = String(jam.length);
+  assert.deepEqual(sent.map((s) => s.headers), [
+    { offset: '0', total },
+    { offset: String(PART), total, id: '9' },
+    { offset: String(2 * PART), total, id: '9' },
+  ]);
+  assert.ok(sent.every((s) => s.body.length <= PART));
+  assert.ok(Buffer.concat(sent.map((s) => s.body)).equals(Buffer.from(jam)));
+});
+await check('a load refused at a part is an error and sends no more', async () => {
+  let calls = 0;
+  const refuse = () => (++calls === 2 ? Promise.reject(new Error('refused')) : 9);
+  await assert.rejects(session(refuse, (engine) => engine.loadSession(jam)), /refused/);
+  assert.equal(calls, 2);
 });
 
 mock.timers.reset();

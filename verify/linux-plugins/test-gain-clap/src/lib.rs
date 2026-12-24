@@ -20,7 +20,8 @@
 //!
 //! One misbehaviour on purpose: a stored state of the 8 bytes `LEAKREGS` is refused, and the instance
 //! that refused it leaves its timer and fd registered at `destroy` (its socket pair stays open, a byte
-//! pending): what a host must forget itself, since the next instance shares its run loop.
+//! pending): what a host must forget itself, since the next instance shares its run loop. The export
+//! `lf_test_gain_leaks` counts the instances destroyed so.
 //!
 //! **Editor** (`editor.rs`): `clap.gui`, API `x11`, embedded only (a floating request is refused), a
 //! fixed 300 × 80 child of the host's window, black with a white bar GAIN / 2 of its width. A
@@ -54,6 +55,14 @@ mod tone;
 static LIVE: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// The state that is refused and makes its instance leak its registrations.
 const LEAK_STATE: &[u8; 8] = b"LEAKREGS";
+/// The instances destroyed with their registrations left, in this process.
+static LEAKS: AtomicU32 = AtomicU32::new(0);
+
+/// [`LEAKS`], for the host's test.
+#[no_mangle]
+pub extern "C" fn lf_test_gain_leaks() -> u32 {
+    LEAKS.load(Ordering::SeqCst)
+}
 
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::{clap_event_header, clap_event_param_value, clap_input_events, clap_output_events, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE};
@@ -216,6 +225,7 @@ unsafe extern "C" fn destroy(plugin: *const clap_plugin) {
         editor::drop_editor(me);
         let pair = me.pair.lock().unwrap().take();
         if me.leak.load(Ordering::Relaxed) {
+            LEAKS.fetch_add(1, Ordering::SeqCst);
             // Left registered, the read end readable: only the host's own forgetting keeps either
             // from calling the instance that comes next.
             if let Some((read, mut write)) = pair {

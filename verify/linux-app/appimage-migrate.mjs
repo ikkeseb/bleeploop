@@ -2,7 +2,7 @@
 // BASELINE is a legacy release AppImage (one built before the chain took the ordinary profile), APP the
 // candidate; both run as staged copies on one private profile, driven only through WebDriver at
 // `tauri://localhost` (no DEV hook, no localStorage written by the runner):
-//   M0  the baseline on a fresh profile, BLEEPLOOP_TEST_CHAIN=0 (the baseline is legacy anyway): the release identity both binaries must show
+//   M0  the baseline on a fresh profile, BLEEPLOOP_TEST_CHAIN=0 (a baseline old enough is legacy anyway; builds since the switch went ignore it and are no baseline): the release identity both binaries must show
 //       (`releaseIdentity`: About, Copy diagnostics' "(release build)") and the transport levels the sound
 //       checks assume (master 50 %, click 0);
 //   M1  the legacy setup built through the baseline's own UI: slot A's picker → LF Test Gain (CLAP), its own
@@ -204,7 +204,7 @@ export async function migrate(api) {
   await step('M0', 'the baseline', async () => {
     const id = await api.releaseIdentity();
     log(`BASELINE build label: ${id.label}`);
-    record('M0.identity', 'the baseline: the release identity (tauri://localhost, no __lf, About, Copy diagnostics\' "(release build)"), no chain switch',
+    record('M0.identity', 'the baseline: the release identity (tauri://localhost, no __lf, About, Copy diagnostics\' "(release build)"), the one-plugin seats drawn',
       id.ok && !id.page.chain, id.detail);
     const levels = await api.transportLevels();
     record('M0.levels', 'the master at 50 % and the click at 0 through the transport\'s own knobs', levels.masterOk && levels.clickOk, `${levels.master}; ${levels.click}`);
@@ -303,7 +303,7 @@ export async function migrate(api) {
     log(`candidate build label: ${id.label}`);
     record('C.identity', `the candidate: the release identity (tauri://localhost, no __lf, About${api.expectCommit ? ` naming ${api.expectCommit}` : ''}, Copy diagnostics' "(release build)")`,
       id.ok, `${id.detail}; APP sha256 ${app.sha256}`);
-    record('C.chain', 'the chain switch reached the candidate\'s page', page.chain, json(page));
+    record('C.chain', 'the candidate\'s page draws the chain', page.chain, json(page));
     const shape = (r) => {
       const [a, b] = r?.slots ?? [];
       const [g, e] = a?.units ?? [];

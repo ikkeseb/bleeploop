@@ -1,5 +1,5 @@
 //! The rig record on the JACK chain profile: its engine seam (`rig_seam.rs`), its restore host
-//! (`rig_host.rs`) and its place in the exit (`exit_in_order`), on the JACK host as `chain_tests.rs`
+//! (`engine_io/rig/host.rs`) and its place in the exit (`exit_in_order`), on the JACK host as `chain_tests.rs`
 //! drives it: an idle engine serviced and rendered by hand (no device; [`EngineHost::device`] counts one
 //! as running only once a test says so), a new engine only through the real handoff
 //! (`EngineHost::new_engine`), a fault only through `Core::retire_engine`, fake plugin owners
@@ -28,18 +28,17 @@ use std::time::{Duration, Instant};
 
 use lf_engine::{Command, Engine, InputSendParam, Instrument, NoteTarget, ProcessContext, TimedCommand, UnitKind, UnitParam, SLOT_COUNT};
 use lf_rig::marker::MarkerRead;
-use lf_rig::{AddFail, AddOk, AddState, Disposition, Notice, Place, PlateState, PlateView, PluginRecord, PluginRefView, RigRecord, RigStatus, SlotRecord, UnitBody, UnitId, UnitRecord, Version1, IMPORT_STALE, SAVE_QUIET, SETTLE};
+use lf_rig::{AddFail, AddOk, AddState, Disposition, Notice, Place, PlateState, PlateView, PluginRecord, PluginRefView, Retry, RigRecord, RigStatus, SlotRecord, UnitBody, UnitId, UnitRecord, Version1, IMPORT_STALE, SAVE_QUIET, SETTLE};
 
 use super::chain::{PluginRef, UnitSpec, WireParams};
-use super::chain_cmds::{Added, Chains};
+use super::chain_cmds::{Added, Chains, Scan};
 use super::feed::FeedThread;
 use super::plugins::EngineSlot;
 use super::rig::host::{AppHost, Loader};
 use super::rig::recall::{Recall, RecallUnit};
 use super::rig::{files, RestoreHost, Rig, RigModel, SeedTaken};
-use super::rig_host::{JackRestore, Scan};
 use super::unit_host::UnitHost;
-use super::{exit_app, exit_in_order, lock, App, Core, DeviceEvent, EngineHost, FeedAt};
+use super::{exit_app, exit_in_order, lock, App, DeviceEvent, EngineHost, FeedAt};
 use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneIdentity, ToneKey, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit_gated, FakePluginConfig};
@@ -321,14 +320,13 @@ impl Gate {
 /// restore host and rig on `folder`, as `chain_mode::EngineApp::setup` wires them.
 pub(super) struct Launch {
     pub(super) rig: Arc<Rig>,
-    pub(super) restore: Arc<JackRestore>,
+    pub(super) restore: Arc<AppHost>,
     pub(super) host: EngineHost,
     pub(super) chains: Arc<Chains>,
     pub(super) slots: Arc<Mutex<[EngineSlot; SLOT_COUNT]>>,
     pub(super) tones: ToneStore,
     /// The restore's loads (the plugin scenarios read it).
     pub(super) loader: Arc<FakeLoader>,
-    dir: PathBuf,
     doc: PluginHostState,
     epoch: u32,
     frame: i64,
@@ -345,30 +343,36 @@ impl Launch {
     }
 
     pub(super) fn with(folder: &Folder, scan: Scan, loader: Arc<FakeLoader>) -> Launch {
+        Launch::with_chains(folder, Chains::new(), scan, loader)
+    }
+
+    /// [`Launch::with`] over `chains`: `scan` is the restore's, the player's is the chain host's own
+    /// (`Chains::with_scan`; `Chains::new` has none).
+    fn with_chains(folder: &Folder, chains: Chains, scan: Scan, loader: Arc<FakeLoader>) -> Launch {
         let one = lock(&ONE_LAUNCH);
-        let host = EngineHost { core: Arc::new(Core::for_chain()) };
+        let host = EngineHost::default();
         let slots = Arc::new(Mutex::new(std::array::from_fn(|_| EngineSlot::Empty)));
-        let chains = Arc::new(Chains::new());
+        let chains = Arc::new(chains);
         let tones = ToneStore::new(folder.0.join("tones"));
-        let app = AppHost::new(host.clone(), chains.clone(), slots.clone(), Some(tones.clone()), Some(folder.0.clone()), Box::new(SharedLoader(loader.clone())));
-        let restore = Arc::new(JackRestore::new(app, scan));
+        let mut restore = AppHost::new(host.clone(), chains.clone(), slots.clone(), Some(tones.clone()), Some(folder.0.clone()), Box::new(SharedLoader(loader.clone())));
+        restore.found = Some(scan);
+        let restore = Arc::new(restore);
         let rig = Arc::new(Rig::with_restore(Some(folder.0.clone()), files(), restore.clone()));
         let doc = PluginHostState::default();
         let epoch = doc.begin_frontend_session();
-        Launch { rig, restore, host, chains, slots, tones, loader, dir: folder.0.clone(), doc, epoch, frame: 0, skew: Mutex::default(), _one: one }
+        Launch { rig, restore, host, chains, slots, tones, loader, doc, epoch, frame: 0, skew: Mutex::default(), _one: one }
     }
 
     /// A launch whose engine runs at [`RATE`] with a device, as after the page's first device open.
     fn running(folder: &Folder, scan: Scan, loader: Arc<FakeLoader>) -> Launch {
-        let launch = Launch::with(folder, scan, loader);
-        launch.engine_at(RATE);
-        launch.device_runs(true);
-        launch
+        Launch::with(folder, scan, loader).on_a_device()
     }
 
-    /// The shared host this launch's restore host wraps, unwrapped: the JACK guard's control.
-    fn unwrapped(&self) -> AppHost {
-        AppHost::new(self.host.clone(), self.chains.clone(), self.slots.clone(), Some(self.tones.clone()), Some(self.dir.clone()), Box::new(SharedLoader(self.loader.clone())))
+    /// Its engine runs at [`RATE`] with a device.
+    fn on_a_device(self) -> Launch {
+        self.engine_at(RATE);
+        self.device_runs(true);
+        self
     }
 
     /// A new engine at `rate` through the device open's handoff; it stays idle (no device).
@@ -503,7 +507,7 @@ impl Launch {
         }
     }
 
-    /// The player's add of an ECHO at `level` (`chain_add`'s path, past `Guarded`'s rule, which seats it).
+    /// The player's add of an ECHO at `level` (`chain_add`'s path).
     pub(super) fn add_echo(&self, slot: usize, id: UnitId, at: usize, level: f64) -> Result<Added, String> {
         let spec = UnitSpec { kind: UnitKind::Echo, plugin: None, params: Some(WireParams(vec![(ECHO_LEVEL, level)])), bypass: false };
         let open = |_: PluginFormat, _: &PluginRef, _: UnitHost, _: EventSink, _: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
@@ -512,7 +516,7 @@ impl Launch {
         self.chains.add(&self.host, (&self.doc, self.epoch), &self.slots, None, slot, id, spec, at, None, Arc::new(|_| {}), &open)
     }
 
-    /// The player's add of `plugin` (`chain_add`'s path, past `Guarded`'s rule and scan), loaded by this
+    /// The player's add of `plugin` (`chain_add`'s path, with no scan), loaded by this
     /// launch's fake loader with this launch's tone store.
     fn add_plugin(&self, slot: usize, id: UnitId, plugin: &PluginRef, at: usize) -> Result<Added, String> {
         let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(plugin.clone()), params: None, bypass: false };
@@ -553,7 +557,7 @@ impl Launch {
 
     /// The exit as the app runs it, with the real feed thread stopped in its place.
     pub(super) fn exit(&self, feed: FeedThread) {
-        exit_in_order(&self.host, Some((&self.rig, &self.chains)), || feed.stop(), || {});
+        exit_in_order(&self.host, Some((&self.rig, &self.chains)), || feed.stop());
     }
 
     /// [`Launch::exit`] with a feed thread of its own, as the app's runs.
@@ -764,7 +768,7 @@ fn u4_control_a_close_after_the_unload_writes_an_empty_record() {
 /// without `settings` returned the count before that drain's.
 #[test]
 fn u4_a_drain_under_way_when_close_reads_the_pass_count_is_in_that_count() {
-    let host = EngineHost { core: Arc::new(Core::for_chain()) };
+    let host = EngineHost::default();
     let (at_end, read) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (end, seen) = (at_end.clone(), read.clone());
     *lock(&host.core.feed_hook) = Some(Arc::new(move |at| match at {
@@ -798,7 +802,7 @@ fn u4_a_drain_under_way_when_close_reads_the_pass_count_is_in_that_count() {
 }
 
 /// The exit's bound, through every statement `shutdown` runs past its state lookup (`exit_app`, over an
-/// app state of the JACK host's own: its feed, its legacy slots): while another thread holds
+/// app state of the JACK host's own: its feed): while another thread holds
 /// `device_op` past the bound, as a plugin stuck in its process callback holds `jack_client_close` and
 /// the device close above it, the exit's device close waits and is left to the process exit: the exit
 /// returns at the bound and touches nothing the worker holds. Control (red first): the handler's own
@@ -806,11 +810,10 @@ fn u4_a_drain_under_way_when_close_reads_the_pass_count_is_in_that_count() {
 /// close put back after `exit_bounded` in `exit_app`).
 #[test]
 fn u4_the_exit_returns_at_its_bound_while_a_step_holds_the_device_lock() {
-    let host = EngineHost { core: Arc::new(Core::for_chain()) };
+    let host = EngineHost::default();
     let state = App {
         host: host.clone(),
         feed: Arc::new(FeedThread::spawn(host.clone()).expect("the feed thread")),
-        plugins: Arc::new(super::plugins::Slots::new(host.clone(), None)),
     };
     let (held, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (holder, holds, finished) = (host.clone(), held.clone(), done.clone());
@@ -1050,7 +1053,7 @@ fn u4_the_exit_keeps_an_edit_the_engine_owes_a_full_ring_at_a_jack_period() {
         seen.closed.store(true, SeqCst);
         feed.stop();
         jack.stop();
-    }, || {});
+    });
     assert_eq!(folder.ids(0), [10]);
     assert_eq!(folder.param(10, ECHO_LEVEL), Some(0.3), "the edit the engine owed is in the record");
 }
@@ -1076,7 +1079,7 @@ fn u4_the_exit_keeps_an_edit_the_engine_owes_while_a_device_stop_joins_its_callb
         seen.closed.store(true, SeqCst);
         back.join().expect("the engine back");
         feed.stop();
-    }, || {});
+    });
     assert_eq!(folder.ids(0), [10]);
     assert_eq!(folder.param(10, ECHO_LEVEL), Some(0.3), "the edit the engine owed is in the record");
 }
@@ -1393,7 +1396,7 @@ fn u5_a_rebuild_while_the_add_waits_for_the_slot_lock_holds_it_until_the_new_eng
     launch.rig.after_add_gate(add.hook());
     let checked = Arc::new(AtomicBool::new(false));
     let passed = checked.clone();
-    launch.restore.shared().after_engine_check(Arc::new(move || passed.store(true, SeqCst)));
+    launch.restore.after_engine_check(Arc::new(move || passed.store(true, SeqCst)));
     assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
     launch.run_until("ECHO 1's add passed its start gate", |_| add.entered());
     let q = plugin("player");
@@ -1489,8 +1492,7 @@ fn u6_a_close_with_no_engine_keeps_every_unit() {
 // ── U7: what the JACK chain seats ────────────────────────────────────────────────────────────────────
 
 /// U7's plugins: an instrument the scan tags so, an audio effect, an "effect" that activates with no
-/// audio input (a source), and a VST2 effect (a `.dll`, a path the shared host takes: only the JACK rule
-/// refuses it).
+/// audio input (a source), and a VST2 effect (a `.dll`, which the chain refuses on Linux).
 struct U7 {
     instrument: PluginRef,
     effect: PluginRef,
@@ -1594,26 +1596,21 @@ fn u7_a_source_behind_the_restored_instrument_answers_source_taken_through_the_r
     launch.quit();
 }
 
-/// U7's control: the shared host the JACK restore host wraps, unwrapped, adds what the wrapper refuses
-/// before any load. The wrapper refuses the VST2 before the mint, nothing loaded, and passes REVERB, OTT
-/// and the SYNTH (each seats); the unwrapped host loads and seats the VST2.
+/// U7's typed answers: the restore's add refuses the VST2 before the mint, nothing loaded, and seats a
+/// REVERB, an OTT and a SYNTH.
 #[test]
-fn u7_control_the_unwrapped_host_adds_what_the_wrapper_refuses() {
-    let folder = Folder::new("u7-control");
+fn u7_the_restore_refuses_the_vst2_before_the_mint_and_seats_the_built_ins() {
+    let folder = Folder::new("u7-vst2");
     let u7 = U7::new();
     let (launch, loader) = u7.launch(&folder);
     let vst2 = plugin_unit(4, &u7.vst2);
-    assert!(matches!(launch.restore.add(0, 4, &vst2, &Place::End), Err(AddFail::Host { token: None, .. })), "the wrapper refuses the VST2 before the mint");
+    assert!(matches!(launch.restore.add(0, 4, &vst2, &Place::End), Err(AddFail::Host { token: None, retry: Retry::Launch, .. })), "the VST2 is refused before the mint, for a later launch");
     assert!(launch.plates(0).is_empty());
     assert!(lock(&loader.loads).is_empty(), "nothing loaded");
     for (slot, unit) in [(0, reverb_unit(3, 0.8)), (0, ott_unit(8, 0.25, false)), (1, builtin(1, UnitKind::Synth))] {
         let added = launch.restore.add(slot, unit.id, &unit, &Place::End);
-        assert!(matches!(added, Ok(AddOk { state: AddState::Seated, .. })), "the wrapper passes unit {}: {added:?}", unit.id);
+        assert!(matches!(added, Ok(AddOk { state: AddState::Seated, .. })), "unit {} seats: {added:?}", unit.id);
     }
-    let shared = launch.unwrapped();
-    let added = shared.add(0, 4, &vst2, &Place::End);
-    assert!(matches!(added, Ok(AddOk { state: AddState::Seated, .. })), "the VST2 seats: {added:?}");
-    assert_eq!(lock(&loader.loads).iter().map(|l| l.plugin.clone()).collect::<Vec<_>>(), [u7.vst2.id.clone()]);
     launch.quit();
 }
 
@@ -2401,10 +2398,14 @@ fn loads_of(loader: &FakeLoader, plugin: &PluginRef) -> Vec<(Option<UnitId>, Opt
 /// U14's start: slot A plays `amp` 1, whose settings moved from the slot's default to [`OLD_TONE`], and ECHO
 /// 2, its level moved to 0.35 inside the writer's quiet.
 fn u14_launch(folder: &Folder, amp: &PluginRef, loader: Arc<FakeLoader>) -> Launch {
+    u14_launch_over(folder, amp, loader, Chains::new())
+}
+
+fn u14_launch_over(folder: &Folder, amp: &PluginRef, loader: Arc<FakeLoader>, chains: Chains) -> Launch {
     folder.write(&empty_record());
     let default = Tone { identity: amp.clone(), name: "a default".into(), state: DEFAULT_TONE.to_vec() };
     std::fs::write(folder.0.join("tones").join(amp.file_name(0)), encode_tone(&default)).expect("write the slot's default");
-    let mut launch = Launch::running(folder, scan_of(vec![found(amp, Some(true))]), loader);
+    let mut launch = Launch::with_chains(folder, chains, scan_of(vec![found(amp, Some(true))]), loader).on_a_device();
     assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
     assert_eq!(launch.add_plugin(0, 1, amp, 0), Ok(Added::Seated));
     assert_eq!(launch.add_echo(0, 2, 1, 0.5), Ok(Added::Seated));
@@ -2453,6 +2454,47 @@ fn u14_a_sound_that_fails_half_way_leaves_the_old_chain_and_every_default() {
     assert!(!folder.tone_files(10) && !folder.tone_files(11));
     launch.quit();
     assert_eq!(folder.ids(0), [1, 2]);
+}
+
+/// U14: a sound whose plugin the scan does not find, or finds under another id, is refused before anything is
+/// built or taken out: no load starts, the old chain plays on, its tone files and the parked tone stay. The
+/// same recall goes through once the scan finds the plugin.
+#[test]
+fn u14_a_sound_whose_plugin_the_scan_does_not_find_is_refused_and_changes_nothing() {
+    let (amp, other) = (plugin("amp"), plugin("other"));
+    let mismatched = PluginDescriptor { id: "test.mismatched".into(), ..found(&other, Some(true)) };
+    for (case, answered) in [("absent", None), ("another id", Some(mismatched))] {
+        let folder = Folder::new("u14-unscanned");
+        let scan = Arc::new(Mutex::new(vec![found(&amp, Some(true))]));
+        lock(&scan).extend(answered);
+        let answers = scan.clone();
+        let chains = Chains::new().with_scan(Box::new(move |_: &[String]| Ok(lock(&answers).clone())));
+        let loader = FakeLoader::new(|_| u14_plugin());
+        let mut launch = u14_launch_over(&folder, &amp, loader.clone(), chains);
+        let sound = vec![saved_reverb(10), launch.saved_plugin(11, &other)];
+        let token = sound[1].tone_token.expect("a parked tone");
+        let files = || [ToneIdentity::unit_file_name(1), ToneIdentity::unit_pin_name(1), amp.file_name(0)].map(|f| std::fs::read(folder.0.join("tones").join(f)).ok());
+        let before = files();
+
+        let recall = launch.recall(sound.clone());
+        launch.run_until("the refused recall answers", |_| recall.is_finished());
+        let why = recall.join().expect("the recall ends");
+        assert_eq!(why, Err("the plugin is not in this launch's plugin scan".to_string()), "{case}");
+        assert!(loader.of(&other).is_empty(), "{case}: the sound's plugin never loads");
+        assert_eq!(loader.of(&amp).len(), 1, "{case}: the old amp was never taken out and loaded again");
+        assert_eq!((launch.plates(0), launch.applied(0), folder.ids(0)), (vec![1, 2], vec![1, 2], vec![1, 2]), "{case}: the old chain plays on");
+        assert_eq!(launch.model_param(2, ECHO_LEVEL), Some(0.35), "{case}");
+        assert_eq!(files(), before, "{case}: the old amp's tone files as before");
+        assert!(launch.chains.tone_parked(token, &other), "{case}: the sound's tone is still parked");
+
+        *lock(&scan) = vec![found(&amp, Some(true)), found(&other, Some(true))];
+        let recall = launch.recall(sound);
+        launch.run_until("the next recall answers", |_| recall.is_finished());
+        assert_eq!(recall.join().expect("the recall ends"), Ok(()), "{case}");
+        assert_eq!(launch.applied(0), [10, 11], "{case}: the sound plays");
+        assert_eq!(loads_of(&loader, &other), [(Some(11), Some(SAVED_TONE.to_vec()))], "{case}: with its settings");
+        launch.quit();
+    }
 }
 
 /// U14: the app dies while the sound's amp loads, the old units already out. The next launch restores the

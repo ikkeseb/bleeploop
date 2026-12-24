@@ -895,7 +895,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
         );
     }
 
-    // Linux titles a unit's editor window with its plugin's name, as a slot's (`engine_slot::serve`).
+    // Linux titles a unit's editor window with its plugin's name (Windows keeps its fixed title).
     #[cfg(target_os = "linux")]
     super::super::editor_window::set_editor_title(&name);
     publish_param_ids(&param_ids, &plugin.params().unwrap_or_default());
@@ -1573,6 +1573,7 @@ pub(crate) mod test_support {
     use lf_engine::{SlotEvent, SlotEventKind, UnitCx, UnitInfo, UnitKind, UnitParam, UnitProcessor};
 
     use super::{serve_unit, spawn_owner, spawn_thread, Answer, EventSink, LoadFail, LoadGate, Loaded, OwnedPlugin, PluginFormat, Reported, Setup, Terms, ToneBinding, ToneRestore, UnitCtx, UnitHost, UnitOwner};
+    #[cfg(windows)]
     use crate::engine_io::SlotHost;
     use crate::host::engine_slot::Editor;
     use crate::host::ParamDesc;
@@ -1725,6 +1726,7 @@ pub(crate) mod test_support {
             asked.then(|| "the test asked for a restart".to_string())
         }
 
+        #[cfg(windows)]
         fn reinstall(&mut self, _unit: Box<Self::Unit>, _slot: &SlotHost) -> Result<(), (Box<Self::Unit>, String)> {
             unreachable!("reinstall is legacy-only")
         }

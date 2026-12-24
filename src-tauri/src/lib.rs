@@ -13,14 +13,11 @@ mod audio_output;
 mod engine_io;
 #[cfg(target_os = "linux")]
 mod linux_audio;
-// The shared plugin owners (`host/engine_slot.rs`, `clap_engine.rs`, `vst3_engine.rs`, `unit_owner.rs`)
-// reach a slot's engine handshake as `crate::engine_io::SlotHost` and the chain host as
-// `engine_io::{unit_host, chain, chain_cmds}`: on Linux the JACK host's slot (`linux_audio/plugins.rs`)
-// and the shared chain modules as `linux_audio` includes them; the rig record's commands as
-// `engine_io::rig`.
+// The shared plugin owners (`host/unit_owner.rs`, `clap_engine.rs`, `vst3_engine.rs`) reach the chain host
+// as `crate::engine_io::{unit_host, chain, chain_cmds}`: on Linux the shared chain modules as
+// `linux_audio` includes them; the rig record's commands as `engine_io::rig`.
 #[cfg(target_os = "linux")]
 mod engine_io {
-    pub(crate) use crate::linux_audio::plugins::SlotHost;
     #[allow(unused_imports)]
     pub(crate) use crate::linux_audio::{chain, chain_cmds, rig, unit_host};
 }
@@ -29,6 +26,8 @@ mod engine_io {
 mod chirp_lag;
 // A session export's .zip, written in parts into the player's Downloads folder.
 mod export_save;
+// A session's bytes between the page and the engine host, in parts: both hosts' snapshot and load.
+mod session_parts;
 // One running app, in release builds (`single_instance.rs`): `run()` is its one caller.
 #[cfg(windows)]
 #[cfg_attr(debug_assertions, allow(dead_code))]
@@ -301,17 +300,9 @@ pub fn run() {
     } else {
         builder
     };
-    // The page's chain marker, in every Linux build unless the chain's switch turns it off (`chain_enabled`:
-    // `BLEEPLOOP_TEST_CHAIN=0`, the legacy one-plugin seats).
-    // The chain shares the ordinary profile (the identifier selects native app data, WebKit storage and the
-    // autosave): its first launch upgrades the legacy setup in place, and the legacy keys stay (unit-contract §6).
-    // The release AppImage's chain and that upgrade are driven by `verify/linux-app/appimage-chain.mjs`.
-    #[cfg(target_os = "linux")]
-    let builder = if linux_audio::chain_enabled() {
-        builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_TEST_CHAIN__', {value:true});")
-    } else {
-        builder
-    };
+    // The Linux chain shares the ordinary profile (the identifier selects native app data, WebKit storage and
+    // the autosave): its first launch upgrades the legacy setup in place, and the legacy keys stay
+    // (unit-contract §6). `verify/linux-app/appimage-chain.mjs` drives the release AppImage's chain and that upgrade.
     builder
         // Shared host state: the WebView document epoch (`host_init`).
         .manage(host::PluginHostState::default())
@@ -378,6 +369,7 @@ pub fn run() {
             app_open_log_dir,
             app_confirm_close,
             export_save::export_save_part,
+            session_parts::engine_snapshot_part,
             update::app_update_check,
             update::app_update_download,
             update::app_update_install,
@@ -388,16 +380,26 @@ pub fn run() {
             host::plugin_folders,
             host::plugin_folder_add,
             host::plugin_folder_remove,
+            #[cfg(windows)]
             host::plugin_load,
+            #[cfg(windows)]
             host::plugin_unload,
+            #[cfg(windows)]
             host::plugin_list_loaded,
+            #[cfg(windows)]
             host::plugin_set_param,
+            #[cfg(windows)]
             host::plugin_list_params,
             // Tone recall (host/tone.rs): a session export's and import's tones.
+            #[cfg(windows)]
             host::plugin_tone_take,
+            #[cfg(windows)]
             host::plugin_tone_import,
+            #[cfg(windows)]
             host::plugin_tone_forget,
+            #[cfg(windows)]
             host::plugin_open_editor,
+            #[cfg(windows)]
             host::plugin_close_editor,
             // Device pickers (native devices; the engine opens them).
             host::plugin_list_input_devices,
@@ -449,9 +451,8 @@ pub fn run() {
             engine_io::mode::engine_snapshot,
             #[cfg(windows)]
             engine_io::mode::engine_load_session,
-            // The ChainHost: DEV only on Windows (lf.chainNative); on JACK every build registers them and
-            // they refuse only under BLEEPLOOP_TEST_CHAIN=0 (`engine_io` is the shim above, `linux_audio`'s
-            // chain host).
+            // The ChainHost: DEV only on Windows (lf.chainNative); on JACK every build registers them
+            // (`engine_io` is the shim above, `linux_audio`'s chain host).
             #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_add,
             #[cfg(any(debug_assertions, target_os = "linux"))]
