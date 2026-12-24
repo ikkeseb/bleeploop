@@ -1861,8 +1861,12 @@ impl Rack {
                     // Unheard until its latency has run through it and its filters, gates and detectors are
                     // awake; at once when nothing sounds.
                     let run = new.latency() as u32 + n;
-                    s.exchange = Some(if engaged || !fade { Exchange { run: 0, fade: n } } else { Exchange { run, fade: 0 } });
-                    s.edit = s.edit.max((run + n) as Frame);
+                    if engaged || !fade {
+                        s.exchange = Some(Exchange { run: 0, fade: n });
+                    } else {
+                        s.exchange = Some(Exchange { run, fade: 0 });
+                        s.edit = s.edit.max((run + n) as Frame);
+                    }
                     if self.target == Some(i) && new.len > 0 {
                         new.seats[0].take_wheels(self.wheels, &cx);
                     }
@@ -2619,7 +2623,7 @@ impl Rack {
             }
             s.finish(fade_frames, Left::Removed, &mut self.protocol_errors);
             if s.exchange.is_some_and(|x| x.fade == fade_frames) {
-                s.end_exchange(&self_cx(&self.clock, frame + m as Frame), zeros, fade_frames, &mut self.protocol_errors);
+                s.end_exchange(&self_cx(&self.clock, frame + left as Frame), zeros, fade_frames, &mut self.protocol_errors);
             }
         }
         for (r, (&l, &rr)) in record.iter_mut().zip(al_l.iter().zip(al_r.iter())) {

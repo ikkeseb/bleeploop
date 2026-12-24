@@ -2830,9 +2830,12 @@ fn an_exchanged_source_is_released_once_and_every_unit_comes_back_once() {
             "idle" => rig.engine.service_slots_idle(),
             _ => rig.advance(600),
         }
-        rig.engine.evict_slots();
         let mut kept = Vec::new();
-        assert_eq!(take_returned(&mut rig, 0, &mut kept), vec![(1, 1, false, Left::Removed), (2, 2, false, Left::Evicted)], "{what}");
+        let mut back = if end == "evicted" { vec![] } else { take_returned(&mut rig, 0, &mut kept) };
+        assert_eq!(back.len(), (end != "evicted") as usize, "{what}: the old unit back before any eviction");
+        rig.engine.evict_slots();
+        back.extend(take_returned(&mut rig, 0, &mut kept));
+        assert_eq!(back, vec![(1, 1, false, Left::Removed), (2, 2, false, Left::Evicted)], "{what}");
         assert_eq!(notes(&po).iter().map(|n| n.1).collect::<Vec<_>>(), vec![ON60, OFF60], "{what}: released once");
         assert_eq!((notes(&pn), po.stops(), pn.stops()), (vec![], 1, 1), "{what}: the new unit holds nothing, each stopped once");
     }
