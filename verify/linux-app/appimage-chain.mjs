@@ -19,7 +19,8 @@
 // sound, an exact level within 1e-4 relative (a waveform's direct pulse and its echo repeat each); every check
 // is recorded and the run goes on. Two launches on one private profile:
 //   P0  a release build at the bundled origin: `tauri://localhost`, no `window.__lf`, Help → About's build
-//       label, Copy diagnostics' "(release build)", the release log's start and scan lines;
+//       label, Copy diagnostics' "(release build)", the release log's start and scan lines, and the app's
+//       answer to the kernel's realtime limit;
 //   P1  RING MOD and ECHO from slot A's `+` menu, set by their faces' knobs, then ECHO dragged ahead: the
 //       plates' order, and the sink against `checkSignal`'s prediction for each order;
 //   P2  LF Test Gain (CLAP) added behind them: the same waveform at half, then the built-ins' lamps off and
@@ -97,7 +98,7 @@ const CONTROLS = baselineArg ? MIGRATE_CONTROLS : {
 };
 assert(control === undefined || CONTROLS[control], `Unknown control ${control}; one of ${Object.keys(CONTROLS).join(', ')}`);
 /** Every check id each mode reports; a missing or an unexpected one fails the run (RUN.complete). */
-const PLAIN = ['APP.appimage', 'L.session-launch-1', 'L.page-launch-1', 'P0.origin', 'P0.no-lf', 'P0.chain', 'P0.about', 'P0.diagnostics', 'P0.log',
+const PLAIN = ['APP.appimage', 'L.session-launch-1', 'L.page-launch-1', 'P0.origin', 'P0.no-lf', 'P0.chain', 'P0.about', 'P0.diagnostics', 'P0.log', 'P0.rt-limit',
   'SETUP.live', 'SETUP.master', 'SETUP.click', 'P1.dry-pulse', 'P1.dry.ch1', 'P1.dry.ch2', 'P1.knobs', 'P1.added', 'P1.ring-echo.ch1', 'P1.ring-echo.ch2',
   'P1.dragged', 'P1.echo-ring.ch1', 'P1.echo-ring.ch2', 'P2.added', 'P2.wave.ch1', 'P2.wave.ch2', 'P2.pulse', 'P3.keyboard', 'P3.head', 'P3.sounds',
   'P3.pitch', 'P3.swings', 'P3.release', 'P3.keys', 'P4.head', 'P4.dc', 'P4.release', 'P5.head', 'P5.fixed', 'P5.live', 'P5.lane', 'P5.length',
@@ -694,6 +695,11 @@ try {
       record('P0.about', `Help → About names a version and a commit${expectCommit ? ` (${expectCommit})` : ''}`, parts.about, JSON.stringify(label));
       record('P0.diagnostics', 'Copy diagnostics names the release build of the Linux app', parts.diagnostics, JSON.stringify(copied.split('\n').slice(0, 3)));
       record('P0.log', "the release log has the app's start and its plugin scan", appRan, JSON.stringify(current.lines.filter((l) => /BleepLoop v|\[scan\]/.test(l))));
+      // What RealtimeKit asks of an app on a player's PC; the whole run then lives under it (`rt_limit_linux.rs`).
+      execFileSync('prlimit', [`--pid=${current.pid}`, '--rttime=200000:200000']);
+      await sleep(500);
+      const limit = execFileSync('prlimit', [`--pid=${current.pid}`, '--rttime', '--noheadings', '--raw', '--output=SOFT,HARD'], { encoding: 'utf8' }).trim();
+      record('P0.rt-limit', 'the kernel warns a busy realtime thread before it kills the app', limit === '100000 200000', `soft and hard ${limit} us`);
     });
     // The levels the checks assume, set as a player sets them: the master to 50 %, the click to 0, and
     // slot A's input live (a fresh profile starts with LIVE off).

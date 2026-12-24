@@ -126,7 +126,8 @@ child leads a process group its guard kills (no Job Object), and no ASIO, Share 
   log or an error string).
   `engine_snapshot`, `engine_snapshot_part` and `engine_load_session` move a session in parts of 4 MiB at most
   (`session_parts.rs`): **no IPC body may carry a whole jam**, since WebKitGTK receives a body on a realtime
-  thread and the kernel kills the app when that thread runs 200 ms unbroken.
+  thread and the kernel kills the app when that thread runs 200 ms unbroken. For whatever else keeps a realtime
+  thread that busy, `rt_limit_linux.rs` has the kernel warn first and rests the thread (the feed's thread keeps it so).
   `plugin_folder_add` takes its path from the native dialog alone; `plugin_folder_remove` takes one
   only to match a stored entry, and `plugin_scan_paths` (rig recall's scan of the saved plugins at
   launch) its paths only to match bundles the scan's own walk finds. Native MIDI's commands (`engine_io/midi_mode.rs`) ship in release and
