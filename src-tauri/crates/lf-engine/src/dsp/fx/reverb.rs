@@ -20,7 +20,7 @@
 use super::{Ctl, FxState, RAMP};
 use crate::dsp::convolver::Convolver;
 use crate::dsp::crossfade::CrossFade;
-use crate::dsp::param::{AudioParam, Rate, ToneParam, Units, QUANTUM};
+use crate::dsp::param::{AudioParam, ToneParam, Units, QUANTUM};
 
 /// The bus reverb's decay and pre-delay in seconds: the values the UI built Tone's `Reverb` with
 /// (`makeReverbBus`) when Tone rendered the FX; the engine owns them now.
@@ -38,7 +38,7 @@ pub struct ReverbSendFx {
 
 impl ReverbSendFx {
     pub fn new(sample_rate: f32, ctl: Ctl) -> Self {
-        let native = AudioParam::new(sample_rate as f64, 1.0, f32::MIN, f32::MAX, Rate::A);
+        let native = AudioParam::new(sample_rate as f64, 1.0, f32::MIN, f32::MAX);
         ReverbSendFx {
             bypassed: true,
             amount: 0.3,
@@ -70,15 +70,7 @@ impl ReverbSendFx {
     }
 
     pub(super) fn begin_quantum(&mut self, quantum_start: u64) {
-        let gain = &mut self.send.native;
-        if gain.has_sample_accurate_values(quantum_start) {
-            gain.calculate_sample_accurate_values(quantum_start, &mut self.values, None);
-            self.silent = false;
-        } else {
-            let g = gain.value(quantum_start);
-            self.values.fill(g);
-            self.silent = g == 0.0;
-        }
+        self.silent = self.send.native.fill(quantum_start, &mut self.values, None) == Some(0.0);
     }
 
     pub(super) fn process(&mut self, at: usize, input: &[f32], send: &mut [f32]) {

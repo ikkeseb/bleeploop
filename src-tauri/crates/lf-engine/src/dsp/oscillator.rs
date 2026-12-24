@@ -47,7 +47,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::gain::GainNode;
-use super::param::{self, time_to_sample_frame, AudioParam, Rate, Rounding, Timeline, Units, QUANTUM};
+use super::param::{self, time_to_sample_frame, AudioParam, Rounding, Timeline, Units, QUANTUM};
 use super::signal::connect_signal;
 
 const Q: usize = QUANTUM;
@@ -383,8 +383,8 @@ impl Oscillator {
         let mut osc = Oscillator {
             wave,
             nyquist,
-            frequency: AudioParam::new(sample_rate as f64, 440.0, -nyquist, nyquist, Rate::A),
-            detune: AudioParam::new(sample_rate as f64, 0.0, -detune_limit, detune_limit, Rate::A),
+            frequency: AudioParam::new(sample_rate as f64, 440.0, -nyquist, nyquist),
+            detune: AudioParam::new(sample_rate as f64, 0.0, -detune_limit, detune_limit),
             schedule: Schedule { sample_rate, state: PlaybackState::Unscheduled, start_time: 0.0, end_time: None },
             virtual_read_index: 0.0,
             phase_increments: [0.0; Q],

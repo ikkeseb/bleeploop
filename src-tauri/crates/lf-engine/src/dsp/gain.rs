@@ -7,7 +7,7 @@
 //!
 //! Ported from Chromium (Blink), Copyright The Chromium Authors, BSD-3-Clause.
 
-use super::param::{AudioParam, Rate, ToneParam, Units, QUANTUM};
+use super::param::{AudioParam, ToneParam, Units, QUANTUM};
 
 pub struct GainNode {
     pub gain: ToneParam,
@@ -20,7 +20,7 @@ pub struct GainNode {
 impl GainNode {
     /// Tone's `new Gain({ gain, units })`; `frame` is the frame being rendered when it is built.
     pub fn new(sample_rate: f64, gain: f64, units: Units, frame: u64) -> Self {
-        let native = AudioParam::new(sample_rate, 1.0, f32::MIN, f32::MAX, Rate::A);
+        let native = AudioParam::new(sample_rate, 1.0, f32::MIN, f32::MAX);
         GainNode { gain: ToneParam::new(native, units, Some(gain), frame), sample_rate, values: [0.0; QUANTUM], last_non_silent_time: 0.0 }
     }
 
@@ -51,8 +51,7 @@ impl GainNode {
 
     fn render(&mut self, quantum_start: u64, input: Option<&[[f32; QUANTUM]]>, out: &mut [[f32; QUANTUM]]) -> bool {
         let param = &mut self.gain.native;
-        let sample_accurate = param.has_sample_accurate_values(quantum_start);
-        if sample_accurate && param.rate() == Rate::A {
+        if param.has_sample_accurate_values(quantum_start) {
             param.calculate_sample_accurate_values(quantum_start, &mut self.values, None);
             let Some(input) = input else {
                 zero(out);
@@ -65,7 +64,7 @@ impl GainNode {
             }
             return false;
         }
-        let gain = if sample_accurate { param.final_value(quantum_start, None) } else { param.value(quantum_start) };
+        let gain = param.value(quantum_start);
         match input {
             Some(input) if gain != 0.0 => {
                 for (o, i) in out.iter_mut().zip(input) {
@@ -104,7 +103,7 @@ impl ParamGain {
     /// Tone's `new Gain({ gain })` with a signal connected to its gain (`connectSignal` when
     /// `zeroed`, which cancels the schedule and sets 0 at 0; a plain connect otherwise).
     pub fn new(sample_rate: f32, gain: f64, zeroed: bool, frame: u64) -> Self {
-        let native = AudioParam::new(sample_rate as f64, 1.0, f32::MIN, f32::MAX, Rate::A);
+        let native = AudioParam::new(sample_rate as f64, 1.0, f32::MIN, f32::MAX);
         let mut p = ParamGain { gain: ToneParam::new(native, Units::Gain, Some(gain), frame), values: [0.0; QUANTUM] };
         p.connect(zeroed, frame);
         p

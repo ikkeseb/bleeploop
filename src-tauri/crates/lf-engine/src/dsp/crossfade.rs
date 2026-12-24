@@ -21,7 +21,7 @@
 //! Ported from Chromium (Blink), Copyright The Chromium Authors, BSD-3-Clause.
 
 use super::fdlibm;
-use super::param::{AudioParam, Rate, ToneParam, Units, QUANTUM};
+use super::param::{AudioParam, ToneParam, Units, QUANTUM};
 use super::signal::{connect_signal, Signal, WaveShaper};
 
 /// The StereoPanner's gains for one pan value: a constant 1 panned equal-power, left and right.
@@ -51,7 +51,7 @@ impl CrossFade {
     pub fn new(sample_rate: f32, fade: f64, frame: u64) -> Self {
         let rate = sample_rate as f64;
         let gain = |frame| {
-            let native = AudioParam::new(rate, 1.0, f32::MIN, f32::MAX, Rate::A);
+            let native = AudioParam::new(rate, 1.0, f32::MIN, f32::MAX);
             let mut p = ToneParam::new(native, Units::Gain, Some(0.0), frame);
             // The splitter connects with Tone's plain `connect`: the Gain's schedule stays.
             p.native.set_connected(true);
@@ -60,7 +60,7 @@ impl CrossFade {
         let a = gain(frame);
         let b = gain(frame);
         let fade = Signal::new(sample_rate, Units::NormalRange, fade, frame);
-        let mut pan = AudioParam::new(rate, 0.0, -1.0, 1.0, Rate::A);
+        let mut pan = AudioParam::new(rate, 0.0, -1.0, 1.0);
         connect_signal(&mut pan, frame);
         CrossFade {
             fade,

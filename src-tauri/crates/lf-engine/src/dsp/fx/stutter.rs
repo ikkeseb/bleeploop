@@ -16,7 +16,7 @@ use std::sync::Arc;
 use super::{clamp_index, division_beats, Ctl, FxState, FxTiming, DIVISIONS, RAMP};
 use crate::dsp::buffer_source::{AudioBuffer, LoopSource, PlaybackState};
 use crate::dsp::crossfade::CrossFade;
-use crate::dsp::param::{AudioParam, Rate, QUANTUM};
+use crate::dsp::param::{AudioParam, QUANTUM};
 
 /// `gateBuffer`: one second of control signal, ones for the first `floor(rate / 2)` frames.
 pub fn gate_buffer(sample_rate: f32) -> Arc<AudioBuffer> {
@@ -45,7 +45,7 @@ pub struct StutterFx {
 
 impl StutterFx {
     pub fn new(sample_rate: f32, ctl: Ctl) -> Self {
-        let mut gate = AudioParam::new(sample_rate as f64, 1.0, f32::MIN, f32::MAX, Rate::A);
+        let mut gate = AudioParam::new(sample_rate as f64, 1.0, f32::MIN, f32::MAX);
         gate.set_value(0.0, ctl.frame);
         gate.set_value_at_time(0.0, ctl.context_time(sample_rate), ctl.frame);
         let buffer = gate_buffer(sample_rate);
