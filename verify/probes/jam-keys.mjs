@@ -507,6 +507,15 @@ await probe(async ({ open }) => {
   await beat(21 * BAR + 100, 0);
   assert.match(await said(2), /^NOTHING HEARD/, 'a silent round after a heard one says so');
 
+  // A take of one bar (here a RETAKE round over a loop of one) has no beat after it: it is told on its last beat.
+  await emit({ events: [laneEvent(2, lane('Empty')), transport(BAR, true), retake(true)], anchor: anchorAt(24 * BAR), ...tap(0) });
+  await emit({ events: [laneEvent(2, lane('Recording', { retakePass: 1 }), 24 * BAR)], anchor: anchorAt(24 * BAR), ...tap(0) });
+  await beat(24 * BAR + BAR / 2, 0);
+  assert.equal(await said(2), '', 'half a bar is no silence');
+  await beat(24 * BAR + (3 * BAR) / 4, 0);
+  assert.match(await said(2), /^NOTHING HEARD/, 'a one-bar take says so before it closes');
+  await emit({ events: [transport(MASTER, true), retake(false)], anchor: anchorAt(25 * BAR), ...tap(0) });
+
   // The keys play the synth in slot B, slot A's input stays live and silent: a rest is nobody's fault.
   const activate = (slot) => page.getByRole('button', { name: `Activate slot ${slot}`, exact: true }).click();
   await activate('B');

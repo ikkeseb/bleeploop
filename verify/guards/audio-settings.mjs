@@ -687,6 +687,19 @@ for (const [who, reopen] of [['the wait', (p) => p.seconds(2)], ['Retry audio', 
     assert.deepEqual(picksOf(p.saved()), { ...PICKS, slotInputChannels: [1, [2, 3]] });
   });
 }
+await lossCase('another sample rate, a yes whose open then fails: asked once, told once, and Retry audio is left', undefined, async (p) => {
+  p.confirmSeam.answer = () => { p.asked++; return true; };
+  p.open = async () => {
+    if (p.asked > 0) throw new Error('JACK declined the buffer');
+    throw { RateChange: { device: 'JACK', from: 48000, to: 44100 } };
+  };
+  await p.lose();
+  p.back();
+  await p.seconds(4);
+  assert.equal(p.said('Could not open'), 1);
+  await p.seconds(20);
+  assert.equal(p.asked, 1);
+});
 await lossCase('failed opens back off, are told once and do not end the wait', undefined, async (p) => {
   await p.lose();
   await p.engine.setEngineSlotInputChannel(0, 1);

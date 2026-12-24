@@ -305,7 +305,8 @@ await probe(async ({ open, browser }) => {
       peaks: peaks([0, 1]),
     });
     if (round < 3) {
-      await emit(page, { events: [laneEvent(2, lane('Recording'))] });
+      // round 2's is a COPY: it closes no take, and no save holds it either
+      await emit(page, { events: [round === 1 ? laneEvent(2, lane('Recording')) : { Copied: { frame: 0, from: 1, to: 2, feedback: 1 } }] });
       await emit(page, { events: [laneEvent(2, lane('Playing'))], peaks: peaks([2]) });
     }
     await clear(page);

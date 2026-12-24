@@ -17,7 +17,7 @@ export interface SessionSource {
    * the loop without the layer in flight), so saves land during a dub; it holds still while a take
    * records too. */
   revision(i: number): number;
-  /** How many takes and layers the player has closed on this page. A load closes none, though it moves every
+  /** How many takes, layers and copies the player has made on this page. A load makes none, though it moves every
    * `revision`: it tells what was loaded from what was played since. */
   takes(): number;
   /**

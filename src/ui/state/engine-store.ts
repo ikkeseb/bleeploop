@@ -465,7 +465,7 @@ const plain = {
    * records nor overdubs, and the end of a take or layer. Still while a layer sums, whose snapshot is
    * the loop before it (`engineSession.revision`). */
   revision: Array.from({ length: ENGINE_LANES }, () => 0),
-  /** Takes and layers closed on this page (`engineSession.takes`). */
+  /** Takes, layers and copies made on this page (`engineSession.takes`). */
   takes: 0,
   /** Reset frames applied: the engine this view follows (a new one: another rate, a fault; or a new
    * subscriber, a WebView reload). */
@@ -743,6 +743,7 @@ function applyEvent(ev: EngineEvent): void {
     // they replace is over.
     case 'Copied':
       copyTags(ev.from, ev.to);
+      plain.takes++; // a loop no save holds yet, as a take is
       cancelOverlays(ev.to);
       break;
     case 'Cleared':
@@ -946,8 +947,10 @@ function judgeSilence(f: FeedFrame): void {
       // What a take held before a reset is not known here, so its silence counts from the reset.
       if (!live || f.reset) h.from = Math.max(h.from, renderedFrame());
       if (plain.recordLevel >= TAKE_SILENCE) h.heard = true;
+      // A take of one bar closes on the beat that would tell: it is told a beat before.
+      const due = state === 'RECORDING' && plain.takeFrames[i] > 0 ? Math.min(bar, plain.takeFrames[i] - bar / meter().beats) : bar;
       if (h.heard || f.reset) silent = false;
-      else if (beat && beat.frame - h.from >= bar) silent = true;
+      else if (beat && beat.frame - h.from >= due) silent = true;
     }
     if (silent !== h.said) unheard[i][1]((h.said = silent));
   }
@@ -2181,6 +2184,7 @@ async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit, rout
   // Legacy callers already stored their picks. A pending edit has touched no preference, and neither has an open
   // on the last `route`: what differs from the device that ran is a pick made while it was gone.
   const rollback = () => { if (edit === undefined && !route) putBackPicks(wanted); };
+  let asked = false;
   try {
     let runs: Running;
     try {
@@ -2192,9 +2196,11 @@ async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit, rout
         `${refused.device} runs at ${kHz(refused.to)}. Your loops were recorded at ${kHz(refused.from)} and ` +
         `cannot play there. They stay in recovery. To restore them, select a ${kHz(refused.from)} device in Audio Settings ` +
         `or restart BleepLoop at that rate.\n\nSwitch anyway?`;
-      if (!(await confirm({ title: 'Sample rate change', body: question, yes: 'Switch', no: 'Cancel' }))) {
+      const yes = await confirm({ title: 'Sample rate change', body: question, yes: 'Switch', no: 'Cancel' });
+      asked = true;
+      returnWatch = null; // answered either way: the wait would only ask again
+      if (!yes) {
         rollback();
-        returnWatch = null; // asked and answered: the wait would only ask again
         return { status: device(), declined: true };
       }
       runs = await switchDroppingLoops(wanted, rollback, restore);
@@ -2205,7 +2211,7 @@ async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit, rout
     return { status: device(), declined: false };
   } catch (err) {
     console.error('[engine] device open failed', err);
-    if (!quiet) notifyError('Could not open the audio device. Pick another.', err, settingsAction('device'));
+    if (!quiet || asked) notifyError('Could not open the audio device. Pick another.', err, settingsAction('device'));
     setOpenFailure(errorText(err));
     // The device that ran keeps running, or the owner reopens it (`Owner::open`,
     // `src-tauri/src/engine_io/owner.rs`): its picks go back, saved and shown.
