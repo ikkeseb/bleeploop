@@ -101,7 +101,8 @@ export function installTransportKeys(opts: TransportKeysOptions): TransportKeys 
     //   focus targets, not controls, so the play path stays live behind an open popover. Help's tab
     //   panels are tabindex=0: one reached by Tab keeps the keys to scroll, a clicked one is blurred.
     // The arrows and PageUp/PageDown lose nothing to this: every widget that binds them (sliders, the
-    // divider) keeps them above, and a focused popover never scrolled by key (its scroller is a child).
+    // divider) keeps them above, a focused pedal face binds only Shift+arrow (its nudge), and a focused
+    // popover never scrolled by key (its scroller is a child).
     const el = document.activeElement as HTMLElement | null;
     if (el && el !== document.body) {
       const tag = el.tagName;

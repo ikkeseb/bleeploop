@@ -160,8 +160,8 @@ export function UnitFace(props: {
     if (e.target !== frame || e.altKey || e.ctrlKey || e.metaKey) return;
     const b = box();
     const base = faces()[props.kind] ?? EMPTY;
-    const step = e.shiftKey ? 40 : 8;
-    const nudge = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
+    // Plain arrows are the looper's (transport-keys.ts): they pick the track with a face open.
+    const nudge = e.shiftKey ? { ArrowLeft: [-8, 0], ArrowRight: [8, 0], ArrowUp: [0, -8], ArrowDown: [0, 8] }[e.key] : undefined;
     if (nudge) {
       setFitHold(keepSize(b));
       commit({ at: { x: b.left + nudge[0], y: b.top + nudge[1] }, size: base.size });
@@ -194,7 +194,7 @@ export function UnitFace(props: {
         classList={{ 'uface--byp': !powered(), 'uface--narrow': box().narrow, 'uface--moving': moving() }}
         role="dialog"
         aria-label={`${props.name}, slot ${props.slotLetter()}`}
-        aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown + - Home Escape"
+        aria-keyshortcuts="Shift+ArrowLeft Shift+ArrowRight Shift+ArrowUp Shift+ArrowDown + - Home Escape"
         id={`${props.kind}-face-${id()}`}
         tabindex={-1}
         style={{
@@ -359,26 +359,23 @@ export function FaceKnob(props: { def: KnobDef; narrow: () => boolean; unit: () 
     setUnitParam(props.unit().id, k.param, x);
     return x;
   };
-  let drag: { id: number; from: number; travel: ReturnType<typeof dragTravel>; el: HTMLElement } | null = null;
-  const letGo = (returnToFrame = false) => {
-    const el = drag?.el;
+  let drag: { id: number; from: number; travel: ReturnType<typeof dragTravel> } | null = null;
+  const letGo = () => {
     drag = null;
     setHeld(null);
-    if (returnToFrame && el && document.activeElement === el) {
-      el.closest<HTMLElement>('.uface')?.focus({ preventScroll: true });
-    }
   };
   createEffect(() => {
-    if (!enabled()) letGo(true);
+    if (!enabled()) letGo();
   });
-  onCleanup(() => letGo(false));
+  onCleanup(letGo);
   const onDown = (e: PointerEvent) => {
-    if (drag || !enabled() || e.button !== 0) return;
+    // The press focuses the frame, not the knob, so the looper's keys work during the hold and after it.
     e.preventDefault();
     const el = e.currentTarget as HTMLElement;
-    el.focus({ preventScroll: true });
+    el.closest<HTMLElement>('.uface')?.focus({ preventScroll: true });
+    if (drag || !enabled() || e.button !== 0) return;
     el.setPointerCapture(e.pointerId);
-    drag = { id: e.pointerId, from: log ? travel() : value(), travel: dragTravel(-e.clientY), el };
+    drag = { id: e.pointerId, from: log ? travel() : value(), travel: dragTravel(-e.clientY) };
     setHeld(value());
   };
   const onMove = (e: PointerEvent) => {
@@ -387,7 +384,7 @@ export function FaceKnob(props: { def: KnobDef; narrow: () => boolean; unit: () 
     setHeld(send(log ? fromTravel(drag.from + d) : drag.from + d * (max - min)));
   };
   const onUp = (e: PointerEvent) => {
-    if (drag?.id === e.pointerId) letGo(true);
+    if (drag?.id === e.pointerId) letGo();
   };
   const onKey = (e: KeyboardEvent) => {
     if (!enabled()) return;

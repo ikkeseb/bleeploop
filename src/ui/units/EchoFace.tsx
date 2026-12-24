@@ -147,37 +147,33 @@ function TimeBank(props: { unit: () => UnitState; narrow: boolean; step: number;
   };
   const length = (p: number) => ms(stepSeconds(props.tempo, p));
   let lastDownOnKey = false;
-  let drag: { id: number; y: number; from: number; el: HTMLElement; last: number | null; moved: boolean; fromKey: boolean; hadFocus: boolean } | null = null;
-  const letGo = (returnToFrame = false) => {
-    const el = drag?.el;
+  let drag: { id: number; y: number; from: number; last: number | null; moved: boolean } | null = null;
+  const letGo = () => {
     drag = null;
     setHeld(null);
-    if (returnToFrame && el && document.activeElement === el) {
-      el.closest<HTMLElement>('.uface')?.focus({ preventScroll: true });
-    }
   };
   createEffect(() => {
-    if (!enabled()) letGo(true);
+    if (!enabled()) letGo();
   });
-  onCleanup(() => letGo(false));
+  onCleanup(letGo);
   const onDown = (e: PointerEvent) => {
-    if (drag || !enabled() || e.button !== 0) return;
-    // Direct press on a division key selects it immediately; pointer-only focus returns to the frame unless
-    // TIME already had keyboard focus, and vertical motion scrubs divisions like a rotary step control.
-    const keyEl = (e.target as HTMLElement).closest<HTMLElement>('.echo__st');
-    lastDownOnKey = keyEl != null;
+    // The press focuses the frame, as a knob's does (`UnitFace.tsx` `FaceKnob`).
     e.preventDefault();
     const el = e.currentTarget as HTMLElement;
-    const hadFocus = document.activeElement === el;
-    el.focus({ preventScroll: true });
+    el.closest<HTMLElement>('.uface')?.focus({ preventScroll: true });
+    if (drag || !enabled() || e.button !== 0) return;
+    // Direct press on a division key selects it immediately, and vertical motion scrubs divisions like a
+    // rotary step control.
+    const keyEl = (e.target as HTMLElement).closest<HTMLElement>('.echo__st');
+    lastDownOnKey = keyEl != null;
     el.setPointerCapture(e.pointerId);
     if (keyEl) {
       const idx = Number(keyEl.dataset.step);
       const start = Number.isInteger(idx) ? send(idx, true) : committed();
-      drag = { id: e.pointerId, y: e.clientY, from: start, el, last: Number.isInteger(idx) ? start : null, moved: false, fromKey: true, hadFocus };
+      drag = { id: e.pointerId, y: e.clientY, from: start, last: Number.isInteger(idx) ? start : null, moved: false };
       return;
     }
-    drag = { id: e.pointerId, y: e.clientY, from: committed(), el, last: null, moved: false, fromKey: false, hadFocus };
+    drag = { id: e.pointerId, y: e.clientY, from: committed(), last: null, moved: false };
     setHeld(drag.from);
   };
   const onMove = (e: PointerEvent) => {
@@ -188,7 +184,7 @@ function TimeBank(props: { unit: () => UnitState; narrow: boolean; step: number;
     if (p !== held()) setHeld(send(p));
   };
   const onUp = (e: PointerEvent) => {
-    if (drag?.id === e.pointerId) letGo(drag.moved || !drag.fromKey || !drag.hadFocus);
+    if (drag?.id === e.pointerId) letGo();
   };
   const onKey = (e: KeyboardEvent) => {
     if (!enabled()) return;
