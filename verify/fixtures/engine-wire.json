@@ -286,6 +286,7 @@
     {
       "seq": 0,
       "reset": true,
+      "engine": 2,
       "live": [true, false],
       "chains": [
         {
@@ -590,6 +591,7 @@
   ],
   "snapshotHeaders": [
     {
+      "engine": 2,
       "rate": 48000,
       "masterLengthFrames": 96000,
       "bpm": 120,
@@ -638,6 +640,7 @@
       "master": { "frames": 96000 }
     },
     {
+      "engine": 2,
       "rate": 44100,
       "masterLengthFrames": 88200,
       "bpm": 60,

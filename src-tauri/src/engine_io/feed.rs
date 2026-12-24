@@ -466,7 +466,7 @@ impl Feed {
         self.sent = Some(Instant::now());
         let seq = self.seq;
         self.seq += 1;
-        let frame = FeedFrame { seq, reset, catch_up, events, device, status, anchor, meter, live, chains, unit_meters, peaks, scope, tuner, settings };
+        let frame = FeedFrame { seq, reset, engine: self.gen.filter(|_| reset), catch_up, events, device, status, anchor, meter, live, chains, unit_meters, peaks, scope, tuner, settings };
         if frame.chains.is_some() {
             self.chains_sent = Some((chain_rev.rev, chain_rev.chains));
             self.host.chain_told(chain_rev.rev, seq);

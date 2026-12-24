@@ -37,6 +37,9 @@ export interface SessionSource {
   trackPan(i: number): number;
   fxState(i: number): readonly FxState[];
   masterFramesValue(): number;
+  /** The engine the lanes show. A snapshot can come from a newer one: an engine that faulted is replaced
+   * before the feed says so, and a pedal may have recorded in it by then. */
+  engine(): number;
   /** Copies of the committed lanes' PCM with their mix as the engine applied it where the snapshot
    * pinned them, each with the state it had as it was read, and the grid they were read on; with
    * `master` (an export's, never a recovery's), the engine's wet master of them with that mix too, or its
