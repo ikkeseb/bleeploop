@@ -263,7 +263,8 @@ export interface EngineFake extends EngineHost {
    * `open()` answers is `window.__lfEngineFakeRate` (48 kHz unless an init script or a probe sets it).
    */
   refusal: { device: string; from: number; to: number } | null;
-  /** What `snapshot()` answers (a probe sets it; null answers an empty engine). A track without its
+  /** What `snapshot()` answers (a probe sets it; null answers an empty engine). An `open()` at another
+   * rate empties it: the engine built there holds no loops, whatever the feed still shows. A track without its
    * `mix` gets the lane's as the fake's commands and events left it (`fakeMixes`), read when asked; a
    * probe that scripts one keeps it. Asked with the master, the fake adds its stand-in (`fakeMaster`) to
    * these stems, or `masterError` when set. */
@@ -957,6 +958,8 @@ function engineForced(): boolean {
 
 const engineSubscribers = new Set<(frame: FeedFrame) => void>();
 let fakeStatus: DeviceStatus | null = null;
+/** The rate the fake's engine was built at, kept while its device is closed; null before the first open. */
+let builtRate: number | null = null;
 const fakeRate = () => (globalThis as { __lfEngineFakeRate?: number }).__lfEngineFakeRate ?? 48000;
 
 // ── The fake's native MIDI and input: recorded, never run but a SYNTH pick ─────────────────────────────
@@ -1185,6 +1188,10 @@ export const webEngineFake: EngineFake = {
     webEngineFake.opened.push(request);
     webEngineFake.forced.push(force);
     if (webEngineFake.refusal && !force) throw { RateChange: { ...webEngineFake.refusal } };
+    // Emptied before the open answers, as native does: a save polled before the probe's next frame must not
+    // read the departed engine's loops and count them as held by the new one.
+    if (builtRate !== null && builtRate !== fakeRate()) webEngineFake.snapshotBytes = null;
+    builtRate = fakeRate();
     // Auto (null) reads input 2, as the engine picks it; so does a pick the fake's inputs lack, either
     // side of a pair (the engine opens it as auto).
     const picks = request.inputChannels.map((p) => (p === null || lacksPick(p) ? 1 : Array.isArray(p) ? ([p[0], p[1]] as [number, number]) : p));

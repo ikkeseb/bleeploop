@@ -74,6 +74,10 @@ const init = (p) =>
     window.__lfEngineFakeRate = Number(localStorage.getItem('probe.rate') ?? 48000);
     // Set by the page before: this launch's restore waits in the engine for `__releaseLoad()`.
     if (localStorage.getItem('probe.holdLoad')) window.__lfLoadHold = new Promise((resolve) => (window.__releaseLoad = resolve));
+    // While a probe sets `__holdPolls`, no interval of the page runs, autosave's poll among them: the player
+    // does something before the next poll, however slow the machine is.
+    const every = window.setInterval.bind(window);
+    window.setInterval = (run, ...rest) => every((...args) => window.__holdPolls || run(...args), ...rest);
     /** A Float32Array's identity: its length and an FNV-1a hash of its bits. */
     const sig = (pcm) => {
       const bits = new Uint32Array(pcm.buffer, pcm.byteOffset, pcm.length);
@@ -254,6 +258,9 @@ async function saved(page, stems, what) {
   }
 }
 
+/** Hold autosave's poll (`init`): what follows happens before it sees the change. */
+const holdPolls = (page, hold) => page.evaluate((on) => (window.__holdPolls = on), hold);
+
 /** Let autosave see the change, wait out its quiet window, then flush as the close guard does. */
 async function settle(page) {
   await page.waitForTimeout(3200);
@@ -305,6 +312,8 @@ async function returnToRate({ browser, open }, recordAtOtherRate, refuseLoad = f
     otherJam = null;
   }
   if (refuseLoad) {
+    // The feed still shows the other jam when the open answers, so a poll from then on would save the take.
+    if (refuseLoad === 'clear') await holdPolls(page, true);
     await page.evaluate((mode) => {
       const native = window.__lf.native;
       const open = native.open;
@@ -354,6 +363,7 @@ async function returnToRate({ browser, open }, recordAtOtherRate, refuseLoad = f
     }
     await current.evaluate(() => (window.__lf.native.snapshotBytes = null));
     await clearLanes(current);
+    await holdPolls(current, false);
     await current.evaluate(() => window.__lf.autosave.flush());
     assert.deepEqual((await loaded(current))?.sigs, original, 'clearing the new take restores the original jam');
     await saveAnotherLane(current, original);
@@ -540,6 +550,7 @@ async function failedClearOpen({ browser, open }, asio) {
   const original = await commitJam(page, 48000, 24);
   await page.evaluate(() => window.__lf.autosave.flush());
   await page.evaluate(() => (window.__lf.native.snapshotBytes = null));
+  await holdPolls(page, true); // the open meets the clear first, and no poll retries it before the checks
   await clearLanes(page);
   const attempt = await page.evaluate(async (asio) => {
     const { native, platform } = window.__lf;
@@ -568,6 +579,7 @@ async function failedClearOpen({ browser, open }, asio) {
   assert.deepEqual((await slot(page, 'latest'))?.stems, original, 'a rejected delete left the archive intact');
   await page.locator('.toast__msg', { hasText: 'Could not clear the saved loops before opening the audio device.' }).waitFor();
   assert.ok(consumeConsoleErrors('injected clear failure').length > 0);
+  await holdPolls(page, false);
   await page.evaluate(() => window.__lf.autosave.flush());
   assert.equal(await slot(page, 'latest'), null, 'the clear can retry once storage works');
   await context.close();
