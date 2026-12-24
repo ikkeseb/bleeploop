@@ -417,6 +417,11 @@ const plain = {
    * records nor overdubs, and the end of a take or layer. Still while a layer sums, whose snapshot is
    * the loop before it (`engineSession.revision`). */
   revision: Array.from({ length: ENGINE_LANES }, () => 0),
+  /** Moved by everything a save of the jam would hold (`engineSession.changes`): each `revision`, a lane that
+   * comes to hold a loop, stops, plays or lets go of it, its loop's length and orientation, a `Mix`, the
+   * grid, and the sounds a copy or a load names. Moved per event, never judged against a value: a change
+   * and its undoing inside one frame still tell that a snapshot may have pinned what lay between. */
+  changes: 0,
   /** Takes, layers and copies made on this page (`engineSession.takes`). */
   takes: 0,
   /** Reset frames applied: the engine this view follows (a new one: another rate, a fault; or a new
@@ -434,6 +439,13 @@ const plain = {
 const capturing = (s: TrackState) => s === 'RECORDING' || s === 'OVERDUBBING';
 /** The lane holds a committed loop (overdubbing included; a take in flight has none yet). */
 const holdsLoop = (s: TrackState) => s === 'PLAYING' || s === 'STOPPED' || s === 'OVERDUBBING';
+/** `s` as a save holds it: a take in flight is no loop yet, a dub the loop it plays. */
+const savedAs = (s: TrackState): TrackState => (s === 'RECORDING' ? 'EMPTY' : s === 'OVERDUBBING' ? 'PLAYING' : s);
+/** Lane `lane`'s committed loop may have changed. */
+function revise(lane: number): void {
+  plain.revision[lane]++;
+  plain.changes++;
+}
 /** A `Cleared` in the frame being applied took a loop (`noteClear`). */
 let tookLoop = false;
 
@@ -614,9 +626,11 @@ function applyLane(lane: number, frame: number, info: LaneInfo): void {
     plain.span[lane] = 0;
   }
   if (capturing(prev) && !capturing(next)) {
-    plain.revision[lane]++;
+    revise(lane);
     if (next !== 'EMPTY') plain.takes++;
   }
+  const was = lanes[lane][0]();
+  if (savedAs(prev) !== savedAs(next) || (holdsLoop(next) && (was.lengthFrames !== info.length || was.reversed !== info.reversed))) plain.changes++;
   // By the event's own frame, so a close that reaches the page late (a catch-up) is as old as it is.
   if (prev === 'RECORDING' && !plain.waiting[lane] && next === 'PLAYING') plain.closedAt[lane] = plain.clock.rate > 0 ? heardAtMs(frame) : 0;
   else if (next !== 'PLAYING' && next !== 'OVERDUBBING') plain.closedAt[lane] = 0;
@@ -646,6 +660,7 @@ function applyEvent(ev: EngineEvent): void {
       applyLane(ev.lane, ev.frame, ev.info);
       break;
     case 'Transport':
+      plain.changes++;
       plain.master = ev.master;
       setMasterFrames(ev.master);
       setBpmSignal(ev.bpm);
@@ -696,6 +711,7 @@ function applyEvent(ev: EngineEvent): void {
     case 'Copied':
       copyTags(ev.from, ev.to);
       plain.takes++; // a loop no save holds yet, as a take is
+      plain.changes++; // its sounds; the loop and its mix come with their own events
       cancelOverlays(ev.to);
       break;
     case 'Cleared':
@@ -859,7 +875,7 @@ function applyPeaks(lane: number, start: number, count: number, min: readonly nu
   p.max.set(max, start);
   p.count = count;
   p.version++;
-  if (catchUp || !capturing(plain.state[lane])) plain.revision[lane]++;
+  if (catchUp || !capturing(plain.state[lane])) revise(lane);
 }
 
 // ── A take that hears nothing (`lane-state.ts` says it on the lane) ─────────────────────────────────
@@ -1003,7 +1019,7 @@ function applyFrameNow(f: FeedFrame): void {
       p.count = 0;
       p.version++;
     }
-    for (let i = 0; i < ENGINE_LANES; i++) plain.revision[i]++;
+    for (let i = 0; i < ENGINE_LANES; i++) revise(i);
     dropScope();
     dropUnitMeters();
     plain.resets++;
@@ -1142,6 +1158,7 @@ function adoptMix(lane: number, mix: LaneMix | MixView): void {
     fx: mix.fx.map((s) => ({ bypassed: s.bypassed, params: { ...s.params } })),
   });
   plain.muted[lane] = mix.muted;
+  plain.changes++;
 }
 
 /** A mix control's key among its lane's overlays: the volume, DUB FEEDBACK, the pan, effect `k`'s bypass
@@ -1722,6 +1739,7 @@ async function loadSession(payload: LoadSessionPayload): Promise<void> {
   // A one-channel track goes as it is: the engine plays it on both sides.
   await platform.engine.loadSession(encodeSessionBytes(header, tracks.flatMap((t) => t.pcm)));
   loadTags(tracks);
+  plain.changes++;
   // The engine applied the mix with the loops, and each loaded lane's `Mix` shows it; a control's pending
   // gesture is over (a refused load changes nothing).
   for (let i = 0; i < ENGINE_LANES; i++) cancelOverlays(i);
@@ -1732,6 +1750,7 @@ export const engineSession: SessionSource = {
   trackCount: ENGINE_LANES,
   stateOf: (i) => plain.state[i] ?? 'EMPTY',
   trackInfo: (i) => lanes[i][0](),
+  changes: () => plain.changes,
   revision: (i) => plain.revision[i] ?? 0,
   takes: () => plain.takes,
   // A new engine since (a reset frame) voids it: its empty lanes are not the player's clear.
@@ -1739,11 +1758,6 @@ export const engineSession: SessionSource = {
   spendClear: (token) => {
     if (plain.clear === token) plain.clear = null;
   },
-  trackVolume: (i) => mixes[i][0]().volume,
-  trackMuted: (i) => mixes[i][0]().muted,
-  trackDubFeedback: (i) => mixes[i][0]().dubFeedback,
-  trackPan: (i) => mixes[i][0]().pan,
-  fxState: (i) => mixes[i][0]().fx,
   masterFramesValue: () => plain.master,
   exportSnapshot,
   async loadSession(payload) {

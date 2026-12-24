@@ -46,7 +46,8 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 /** `latest` holds `snapshot`: the stems to the byte, and the session but for when it was written, every
- * number as an f32 holds it (autosave's `mixPart`). Anything unreadable answers no: a needless save costs
+ * number as an f32 holds it (a snapshot carries an FX param as it was sent, or as the engine's f32 prints).
+ * Anything unreadable answers no: a needless save costs
  * less than a lost take. */
 function latestHolds(snapshot: StemSnapshot, latest: ArrayBuffer): boolean {
   try {

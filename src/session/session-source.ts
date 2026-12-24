@@ -1,4 +1,3 @@
-import type { FxState } from '../ui/state/fx-metadata';
 import type { LoadSessionPayload, TrackState } from '../ui/state/looper-types';
 import type { StemSnapshot } from './stem-archive';
 
@@ -12,10 +11,13 @@ export interface SessionSource {
   readonly trackCount: number;
   stateOf(i: number): TrackState;
   trackInfo(i: number): { readonly lengthFrames: number };
-  /** Changes whenever lane `i`'s committed loop may have changed: recovery's dirty check, which waits
-   * for it to hold still. While the lane overdubs it moves only when a layer commits (the snapshot holds
-   * the loop without the layer in flight), so saves land during a dub; it holds still while a take
-   * records too. */
+  /** Moves with everything a save would hold: a committed loop, the state, length or orientation it has, its
+   * mix, its sounds, the grid. Recovery reads it before it takes a snapshot, so what changes after stays
+   * unsaved. It may move with nothing changed; it never holds still through a change. A layer or a take in
+   * flight moves nothing until it commits (the snapshot holds the loop without it), so saves land during both. */
+  changes(): number;
+  /** Changes whenever lane `i`'s committed loop may have changed (its audio alone), and holds still like
+   * `changes` while the lane captures. */
   revision(i: number): number;
   /** How many takes, layers and copies the player has made on this page. A load makes none, though it moves every
    * `revision`: it tells what was loaded from what was played since. */
@@ -29,13 +31,6 @@ export interface SessionSource {
   clearToken(): ClearToken | null;
   /** The recovery deleted the jam `token` let it delete. */
   spendClear(token: ClearToken): void;
-  /** Lane `i`'s mix as the engine applied it (the feed's), never a control's pending gesture: its volume,
-   * mute, DUB FEEDBACK (0..1), pan (-1..1) and effects. */
-  trackVolume(i: number): number;
-  trackMuted(i: number): boolean;
-  trackDubFeedback(i: number): number;
-  trackPan(i: number): number;
-  fxState(i: number): readonly FxState[];
   masterFramesValue(): number;
   /** Copies of the committed lanes' PCM with their mix as the engine applied it where the snapshot
    * pinned them, each with the state it had as it was read, and the grid they were read on; with
