@@ -612,7 +612,7 @@ The UI is built against `src/platform/host.web.ts` first. The fake models the ch
 ## Still to measure
 
 - **Memory at an export and the worst callback** with stereo lanes: measured (`tests/perf.rs`, the
-  five-lane 60 s export): about 737 MB of the engine's own buffers held at the render's peak (live pool,
+  five-lane 60 s export; the render's own peak, `tests/export_memory.rs`): about 737 MB of the engine's own buffers held at the render's peak (live pool,
   snapshot, load, render engine), before the WAVs and the zip. The timings there were taken on a busy PC
   (Stage 3 read 50.8 % against its 50 % bar): a quiet rerun settles them.
 - **The lane FX per channel** (the pitch shifter above all) and two SYNTH banks: E1's and E3's perf bars;
