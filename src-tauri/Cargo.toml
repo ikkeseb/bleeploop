@@ -42,7 +42,7 @@ tauri-build = { version = "2.6.2", features = [] }
 clap-sys = "=0.5.0"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-# The ignored editor tests (`linux_audio/plugins.rs`) click a plugin's editor on a private Xvfb.
+# The ignored editor tests (`linux_audio/plugin_tests.rs`) click a plugin's editor on a private Xvfb.
 x11rb = { version = "0.14", default-features = false, features = ["xtest"] }
 
 [dependencies]

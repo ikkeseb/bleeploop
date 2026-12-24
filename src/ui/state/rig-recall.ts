@@ -15,8 +15,7 @@
  *   (`missingPlugins`, drawn by `InstrumentSlot.tsx`) until the record forgets or replaces it.
  * - **Chain** (on Windows DEV only until activation, on Linux every build's; `docs/unit-contract.md` §1, §6): the
  *   rig record, its writer, the restore and the crash marker are the native host's (`engine_io/rig/`, its rules
- *   `src-tauri/crates/lf-rig`), on Windows (`lf.chainNative`) and on the JACK chain (off only under
- *   `BLEEPLOOP_TEST_CHAIN=0`) alike.
+ *   `src-tauri/crates/lf-rig`), on Windows (`lf.chainNative`) and on the JACK chain alike.
  *   The page hands over the legacy keys' upgrade once (`openRig`, `importRig`; the record's shape and the
  *   upgrade: `rig-record.ts`) and never reads or writes a chain record itself. What the restore forgot or held
  *   back reaches the page in an answer or, raised after the open answered, as native's `rig:notice` event, which

@@ -421,7 +421,7 @@ async function startDriver(tag, env) {
 }
 
 /** One launch of `binary` (the staged APP unless given) through a driver of its own: `automation` puts
- * TAURI_WEBVIEW_AUTOMATION on it, `chain` false BLEEPLOOP_TEST_CHAIN=0 (the legacy seats); the page counts as loaded once `ready` shows
+ * TAURI_WEBVIEW_AUTOMATION on it, `chain` false BLEEPLOOP_TEST_CHAIN=0 (an older baseline's one-plugin seats; builds since ignore it); the page counts as loaded once `ready` shows
  * (slot A's `+` bay: the chain's line). */
 async function launchApp(tag, { automation = true, binary = app.path, chain = true, ready = '.slot--a .unit-add' } = {}) {
   const env = { ...rig.env, BLEEPLOOP_RIG_APP: binary, BLEEPLOOP_RIG_DIR: dir, ...(chain ? {} : { BLEEPLOOP_TEST_CHAIN: '0' }),

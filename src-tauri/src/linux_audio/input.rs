@@ -122,29 +122,24 @@ impl Input {
                 {
                     // The chain: what the page sends a seated unit on Windows passes (a built-in's
                     // params, a SYNTH's levels, bypass, the lamp, and each kind's IN FX row: one arm per kind).
-                    if host.core.chain
-                        && (matches!(
-                            c,
-                            Command::SetUnitBypass(..)
-                                | Command::SetUnitParam(_, lf_engine::UnitParam::Send(_), _)
-                                | Command::SetUnitParam(_, lf_engine::UnitParam::Gain(_), _)
-                                | Command::Action(lf_engine::Action::ToggleUnit(_))
-                                | Command::ActionOn(_, lf_engine::Action::ToggleUnit(_))
-                        ) || c.kind_toggle().is_some_and(|k| {
-                            matches!(
-                                k,
-                                lf_engine::UnitKind::Echo
-                                    | lf_engine::UnitKind::Reverb
-                                    | lf_engine::UnitKind::Ring
-                                    | lf_engine::UnitKind::Ott
-                            )
-                        }))
-                    {
+                    if matches!(
+                        c,
+                        Command::SetUnitBypass(..)
+                            | Command::SetUnitParam(_, lf_engine::UnitParam::Send(_), _)
+                            | Command::SetUnitParam(_, lf_engine::UnitParam::Gain(_), _)
+                            | Command::Action(lf_engine::Action::ToggleUnit(_))
+                            | Command::ActionOn(_, lf_engine::Action::ToggleUnit(_))
+                    ) || c.kind_toggle().is_some_and(|k| {
+                        matches!(
+                            k,
+                            lf_engine::UnitKind::Echo
+                                | lf_engine::UnitKind::Reverb
+                                | lf_engine::UnitKind::Ring
+                                | lf_engine::UnitKind::Ott
+                        )
+                    }) {
                         continue;
                     }
-                    return Err("plug-in chains are unavailable on JACK".into())
-                }
-                InputItem::Input(InputEvent::PickSynth { .. }) if !host.core.chain => {
                     return Err("plug-in chains are unavailable on JACK".into())
                 }
                 _ => {}

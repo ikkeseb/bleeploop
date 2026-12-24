@@ -68,8 +68,8 @@ session format and feed consumed by the desktop controls. A graph buffer prefere
 other clients, so the initial setting follows the server. JACK graph xruns and skipped callback
 frames are counted separately. A discontinuity in this client's frame clock invalidates an
 overlapping capture. A graph-only xrun invalidates a take when a live slot could have supplied
-external samples. A frame-contiguous built-in synth can still finish its take. Its CLAP/VST3 slots
-meet the shared plugin owners (`src-tauri/src/host/`) in `linux_audio/plugins.rs`; it opens no MIDI
+external samples. A frame-contiguous built-in synth can still finish its take. Its CLAP/VST3 plugins
+are chain units on the shared chain host (`engine_io/chain_cmds.rs`, `linux_audio/chain_mode.rs`); it opens no MIDI
 input.
 
 ## Audio architecture

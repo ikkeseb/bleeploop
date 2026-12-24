@@ -248,7 +248,7 @@ impl Recall<'_> {
         Ok(())
     }
 
-    /// What `units` alone can be refused for, and the engine.
+    /// What `units` alone can be refused for (by the host's own rules, as `chain_add` asks them), and the engine.
     fn check(&self, units: &[RecallUnit]) -> Result<(), String> {
         if units.len() > MAX_UNITS {
             return Err(format!("a chain seats at most {MAX_UNITS} units"));
@@ -431,10 +431,6 @@ pub async fn chain_recall(slot: u8, units: Vec<RecallUnit>, frontend_epoch: u32,
     blocking("chain_recall", move |engine_app| {
         use tauri::Manager;
         let host = engine_app.host()?;
-        // By the host profile's own rules (JACK's: a plugin its scan knows), as `chain_add` asks them.
-        for unit in &units {
-            engine_app.chains.admits(&unit.spec)?;
-        }
         let loader = AppLoader { app: app.clone() };
         let recall = Recall {
             rig: &engine_app.rig,

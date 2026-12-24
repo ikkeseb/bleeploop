@@ -37,6 +37,10 @@ use crate::host::tone::{Saved, ToneBinding, ToneKey, ToneStore, ToneTokens};
 use crate::host::unit_owner::{self, Answer, ExitLatch, FailClass, LoadFail, UnitOwner};
 use crate::host::{ParamDesc, PluginHostState};
 
+/// The plugin scan JACK's adds read: `paths` in, the bundles found (`mode::scan_in` in the app, a list in a test).
+#[cfg(target_os = "linux")]
+pub(crate) type Scan = Box<dyn Fn(&[String]) -> Result<Vec<crate::host::PluginDescriptor>, String> + Send + Sync>;
+
 // The tests run on the Windows device fake (`engine_io::test_rig`).
 #[cfg(all(test, windows))]
 #[path = "chain_cmds_tests.rs"]
@@ -437,6 +441,10 @@ struct GoneState {
 /// latch.
 pub(crate) struct Chains {
     factory: Arc<dyn BuiltinFactory>,
+    /// The scan a player's plugin must be in on JACK ([`Chains::admits`]); `None` only in tests, whose
+    /// fakes are in none.
+    #[cfg(target_os = "linux")]
+    scan: Option<Scan>,
     registry: Mutex<BTreeMap<UnitId, Arc<Entry>>>,
     gone: Mutex<GoneState>,
     pending_reloads: Mutex<Vec<PendingReload>>,
@@ -494,6 +502,8 @@ impl Chains {
     pub(crate) fn with_factory(factory: Arc<dyn BuiltinFactory>) -> Self {
         Chains {
             factory,
+            #[cfg(target_os = "linux")]
+            scan: None,
             registry: Mutex::new(BTreeMap::new()),
             gone: Mutex::new(GoneState::default()),
             pending_reloads: Mutex::new(Vec::new()),
@@ -631,10 +641,27 @@ impl Chains {
         Ok(())
     }
 
-    /// Whether this host can seat a unit of `spec` at all, asked before a recall changes anything. The JACK
-    /// profile adds its own rules (`mode::Guarded::admits`).
+    /// The production state on JACK: a player's plugin must be in `scan`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_scan(self, scan: Scan) -> Self {
+        Chains { scan: Some(scan), ..self }
+    }
+
+    /// Whether this host can seat a unit of `spec` at all, asked before a recall changes anything. On JACK a
+    /// plugin must also be one the scan reads at its path now (from its cache where the binary is unchanged,
+    /// else in a scan child), of any role: no foreign code runs in the app for a bundle no scan child loaded
+    /// first. The rig's restore adds past this ([`Self::add_as_host`]): it scans for itself.
     pub(crate) fn admits(&self, spec: &UnitSpec) -> Result<(), String> {
-        spec.plugin.as_ref().map_or(Ok(()), |plugin| check_plugin_format(plugin).map(drop))
+        let Some(plugin) = &spec.plugin else { return Ok(()) };
+        check_plugin_format(plugin)?;
+        #[cfg(target_os = "linux")]
+        if let Some(scan) = &self.scan {
+            let found = scan(std::slice::from_ref(&plugin.path))?;
+            if !found.iter().any(|p| p.path == plugin.path && p.format == plugin.format && p.id == plugin.id) {
+                return Err("the plugin is not in this launch's plugin scan".to_string());
+            }
+        }
+        Ok(())
     }
 
     /// Whether a tone of `plugin` is parked under `token`.
@@ -866,6 +893,8 @@ impl Chains {
         open: Open<'_, E>,
     ) -> Result<Added, String> {
         current_document(doc.0, doc.1)?;
+        #[cfg(target_os = "linux")]
+        self.admits(&spec)?;
         match self.add_unit(host, slots, tones, slot, unit, spec, at, tone_token, sink, open) {
             Ok(AddOk { state: AddState::Waiting, .. }) => Ok(Added::Waiting),
             // `Matched` is the host add's answer (D9), never the player's.
@@ -1676,6 +1705,8 @@ impl Chains {
         open: Open<'_, E>,
     ) -> Result<Reloaded, String> {
         current_document(doc.0, doc.1)?;
+        #[cfg(target_os = "linux")]
+        self.admits(&UnitSpec { kind: UnitKind::Plugin, plugin: Some(plugin.clone()), params: None, bypass: false })?;
         self.sweep(Some(host));
         let format = check_plugin_format(&plugin)?;
 
@@ -2382,6 +2413,11 @@ fn check_plugin_format(plugin: &PluginRef) -> Result<PluginFormat, String> {
             format.as_str()
         ));
     }
+    // Refused before the mint: a VST2 in a restored record is held at its place, with no failed plate.
+    #[cfg(target_os = "linux")]
+    if format == PluginFormat::Vst2 {
+        return Err("the JACK chain supports CLAP and VST3 plugins, not VST2".to_string());
+    }
     Ok(format)
 }
 
@@ -2923,8 +2959,7 @@ pub async fn chain_add(
 ) -> Result<Added, String> {
     blocking(app, "chain_add", move |app, state| {
         let host = app.host()?;
-        // The main window's handle (a floating CLAP editor's transient parent); Linux passes none, as its
-        // slot path does (`linux_audio/plugins.rs`).
+        // The main window's handle (a floating CLAP editor's transient parent); Linux passes none.
         #[cfg(windows)]
         let parent = window.hwnd().map(|h| h.0 as usize).unwrap_or(0);
         #[cfg(not(windows))]
@@ -2999,8 +3034,7 @@ pub async fn chain_reload(
 ) -> Result<Reloaded, String> {
     blocking(app, "chain_reload", move |app, state| {
         let host = app.host()?;
-        // The main window's handle (a floating CLAP editor's transient parent); Linux passes none, as its
-        // slot path does (`linux_audio/plugins.rs`).
+        // The main window's handle (a floating CLAP editor's transient parent); Linux passes none.
         #[cfg(windows)]
         let parent = window.hwnd().map(|h| h.0 as usize).unwrap_or(0);
         #[cfg(not(windows))]
