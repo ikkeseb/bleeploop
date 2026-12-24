@@ -915,6 +915,13 @@ impl Core {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).table.legacy_unit_id(slot)
     }
 
+    /// A feed's drain ends, still under `settings` (`Core::feed_passes`).
+    fn feed_passed(&self) {
+        #[cfg(all(test, target_os = "linux"))]
+        self.feed_at(crate::linux_audio::FeedAt::End);
+        self.feed_passes.fetch_add(1, Release);
+    }
+
     /// The tuner's input breaks here, unseen by the engine (a slot's capture channel changed, a device
     /// starts): from device frame `fence` on, the tap carries only the new input. The feed's pitch
     /// analysis starts over and skips the frames before it (`feed.rs`).
@@ -1178,6 +1185,9 @@ impl EngineHost {
         self.core.device_events.lock().map(|mut events| std::mem::take(&mut *events)).unwrap_or_default()
     }
 
+}
+
+impl EngineHost {
     /// Queue a command for the engine. A setting the ring takes is also kept and replayed into every new
     /// engine (`settings`), as is one sent before the first open, so it is not lost; a lane's mix is kept
     /// once the engine reports it applied (`Event::Mix`). Err when the ring is full (counted; the setting
@@ -1197,14 +1207,14 @@ impl EngineHost {
     /// [`EngineHost::send_all`], and where its last command went: the engine generation, that engine's
     /// overview and the ring's count through the command (`Ends::pushed`); `None` with no engine.
     fn push_all(&self, commands: impl IntoIterator<Item = TimedCommand>) -> Result<Option<(u64, Arc<Overview>, u64)>, String> {
-        let mut settings = lock_at(&self.core.settings, LockSite::SettingsSend).map_err(|_| "engine settings poisoned".to_string())?;
+        let mut settings = lock_at(&self.core.settings, LockSite::SettingsSend).unwrap_or_else(|e| e.into_inner());
         self.push_locked(&mut settings, commands)
     }
 
     /// [`EngineHost::push_all`]'s body, under `settings` (held by the caller, which may decide what to
     /// send under it: [`EngineHost::seed`]); takes `ends`, then `state` per command.
     fn push_locked(&self, settings: &mut settings::Settings, commands: impl IntoIterator<Item = TimedCommand>) -> Result<Option<(u64, Arc<Overview>, u64)>, String> {
-        let mut ends = lock_at(&self.core.ends, LockSite::EndsSend).map_err(|_| "engine ends poisoned".to_string())?;
+        let mut ends = lock_at(&self.core.ends, LockSite::EndsSend).unwrap_or_else(|e| e.into_inner());
         let mut refused = false;
         let mut mark = None;
         for command in commands {
@@ -1258,6 +1268,7 @@ impl EngineHost {
     /// it waits in the ring, perhaps more than a block's take behind a GO LIVE, and applied when a device
     /// starts it would ramp from the old gain through the emptied slot. Err when the ring refused it or
     /// the gate did not close in time.
+    #[cfg(windows)]
     pub(crate) fn silence_slot(&self, slot: u8, timeout: Duration) -> Result<(), String> {
         let mark = self.push_all([TimedCommand { frame: None, command: Command::SetSlotLive(slot, false) }])?;
         let deadline = Instant::now() + timeout;
@@ -1299,7 +1310,7 @@ impl EngineHost {
     /// the next engine replays it). `Err` when the ring refused it or took part of it: a part it took
     /// is kept (its levels then count as held, the same values), and the caller sends it again.
     pub(crate) fn seed(&self, volumes: [f64; 2]) -> Result<Option<(u64, u64)>, String> {
-        let mut settings = lock_at(&self.core.settings, LockSite::SettingsSend).map_err(|_| "engine settings poisoned".to_string())?;
+        let mut settings = lock_at(&self.core.settings, LockSite::SettingsSend).unwrap_or_else(|e| e.into_inner());
         let mut held = [false; SLOT_COUNT];
         for command in settings.replay() {
             if let Command::SetSlotGain(slot, _) = command {
@@ -1317,6 +1328,7 @@ impl EngineHost {
 
     /// The running engine's generation (`Core::engine_gen`), `None` while no device runs or no engine
     /// exists. Read under `ends`, which a rebuild raises the generation under.
+    #[cfg(windows)]
     pub(crate) fn device(&self) -> Option<u64> {
         let ends = lock_at(&self.core.ends, LockSite::Ends).ok()?;
         (self.core.running.load(Acquire) && ends.is_some()).then(|| self.core.engine_gen.load(Acquire))
@@ -1334,7 +1346,7 @@ impl EngineHost {
         let deadline = Instant::now() + within;
         loop {
             {
-                let Ok(ends) = lock_at(&self.core.ends, LockSite::Ends) else { return rig::SeedTaken::Pending };
+                let ends = lock_at(&self.core.ends, LockSite::Ends).unwrap_or_else(|e| e.into_inner());
                 let gen = self.core.engine_gen.load(Acquire);
                 if let Some(ends) = ends.as_ref() {
                     match *mark {
@@ -1363,6 +1375,7 @@ impl EngineHost {
     /// (`SlotHost::service_if_idle`). False when a device started meanwhile (the caller waits on the
     /// engine's answer instead). A faulted engine, none, or another than the one that took the live-off
     /// is or was replaced, and the new one replays the live-off before its first block.
+    #[cfg(windows)]
     fn close_slot_idle(&self, slot: u8, live_off: Option<(&Arc<Overview>, u64)>) -> bool {
         let mut rt = self.core.rt.lock().unwrap_or_else(|e| e.into_inner());
         // The owner raises `running` under this lock: a device may have started while this waited.
@@ -1384,19 +1397,21 @@ impl EngineHost {
 
     /// The kept settings, in replay order (a reset frame hands them to the UI).
     pub(crate) fn settings(&self) -> Vec<lf_engine::Command> {
-        lock_at(&self.core.settings, LockSite::Settings).map(|s| s.replay().collect()).unwrap_or_default()
+        lock_at(&self.core.settings, LockSite::Settings).unwrap_or_else(|e| e.into_inner()).replay().collect()
     }
 
     /// The feed's completed drains (`Core::feed_passes`), read under `settings`, so no drain is midway:
     /// the count moves next by a drain that takes every event the engine published before this call.
     pub(crate) fn feed_passes(&self) -> u64 {
+        #[cfg(all(test, target_os = "linux"))]
+        self.core.feed_at(crate::linux_audio::FeedAt::Read);
         let _settings = lock_at(&self.core.settings, LockSite::Settings);
         self.core.feed_passes.load(Acquire)
     }
 
     /// Each lane's mix as the engine last reported it (`Event::Mix`), for the lanes it has reported.
     pub(crate) fn mixes(&self) -> Vec<Event> {
-        lock_at(&self.core.settings, LockSite::Settings).map(|s| s.mixes().collect()).unwrap_or_default()
+        lock_at(&self.core.settings, LockSite::Settings).unwrap_or_else(|e| e.into_inner()).mixes().collect()
     }
 
     /// Move the engine's events into `out`, as `drain_events`; with the generation of the engine they
@@ -1410,6 +1425,7 @@ impl EngineHost {
     /// With no device running nothing renders, so nothing offers again what the full event ring refused at
     /// the stop (`Engine::publish_idle`): do it here, under the engine lock, as a slot host services its
     /// port (`SlotHost::service_if_idle`). The feed calls it every tick, before it drains.
+    #[cfg(windows)]
     pub(crate) fn publish_if_idle(&self) {
         if self.core.running.load(Acquire) {
             return;
@@ -1446,11 +1462,10 @@ impl EngineHost {
         tuner: Option<&mut Vec<TunerFrame>>,
         unit_meters: Option<&mut Vec<UnitMeter>>,
     ) -> FeedDrain {
+        #[cfg(all(test, target_os = "linux"))]
+        self.core.feed_at(crate::linux_audio::FeedAt::Start);
         let mut settings = lock_at(&self.core.settings, LockSite::SettingsFeed).unwrap_or_else(|e| e.into_inner());
-        let Ok(mut ends) = lock_at(&self.core.ends, LockSite::EndsFeed) else {
-            let gen = self.core.engine_gen.load(Acquire);
-            return FeedDrain { gen, overview: None, scope_bin: 0, rate: 0, chains: self.core.chain_snapshot_for(gen), stash_lost: false };
-        };
+        let mut ends = lock_at(&self.core.ends, LockSite::EndsFeed).unwrap_or_else(|e| e.into_inner());
         let gen = self.core.engine_gen.load(Acquire);
         let mut stash_lost = false;
         {
@@ -1465,7 +1480,7 @@ impl EngineHost {
         }
         let Some(ends) = ends.as_mut() else {
             // No engine: nothing is left to drain, and the pass is complete.
-            self.core.feed_passes.fetch_add(1, Release);
+            self.core.feed_passed();
             return FeedDrain { gen, overview: None, scope_bin: 0, rate: 0, chains: self.core.chain_snapshot_for(gen), stash_lost };
         };
         let chains = {
@@ -1498,8 +1513,8 @@ impl EngineHost {
                 unit_meters.push(meter);
             }
         }
-        // Still under `settings`: the pass is complete (`Core::feed_passes`).
-        self.core.feed_passes.fetch_add(1, Release);
+        // Still under `settings`: the pass is complete.
+        self.core.feed_passed();
         FeedDrain { gen, overview: Some(ends.overview.clone()), scope_bin, rate: ends.rate, chains, stash_lost }
     }
 
@@ -1510,6 +1525,10 @@ impl EngineHost {
         self.drain_feed(out);
     }
 
+}
+
+#[cfg(windows)]
+impl EngineHost {
     /// The input meter since the last call, per slot: each side's linear peak (a mono pick's twice), and
     /// whether a sample on either reached full scale.
     pub fn take_meter(&self) -> ([[f32; 2]; SLOT_COUNT], [bool; SLOT_COUNT]) {

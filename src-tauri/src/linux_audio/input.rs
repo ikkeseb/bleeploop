@@ -72,7 +72,7 @@ impl Input {
     }
 
     pub(super) fn drain(&mut self, host: &EngineHost) {
-        self.queue.drain(&mut |command| host.send(command));
+        self.queue.drain(&mut |command| host.send(command).map_err(drop));
     }
 
     /// A chain add or removal may have changed a slot's seated SYNTH: the router forgets the picks

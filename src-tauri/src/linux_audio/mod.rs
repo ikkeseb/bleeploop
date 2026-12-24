@@ -19,10 +19,8 @@ mod rig_tests;
 
 pub(crate) use device::{in_rt_callback, list_inputs, list_outputs};
 
-use lf_engine::{scope::ScopeBin, tuner::TunerFrame};
 use lf_engine::{
-    Command, Engine, EngineConfig, EngineHandle, Event, LaneState, SlotPort, TimedCommand, UnitMeter,
-    SLOT_COUNT, TRACK_COUNT,
+    Engine, EngineConfig, EngineHandle, LaneState, SlotPort, TimedCommand, SLOT_COUNT, TRACK_COUNT,
 };
 use std::sync::atomic::{
     AtomicBool,
@@ -34,9 +32,8 @@ use tauri::Manager;
 
 use device::{Device, Prepared};
 
-use crate::engine_io::ends::{Ends, FeedDrain};
+use crate::engine_io::ends::Ends;
 use crate::engine_io::feed::FeedThread;
-use crate::engine_io::settings::Settings;
 use crate::engine_io::{chain_cmds, rig, unit_host, AudioBackend, Core, DeviceEvent, DeviceRequest, DeviceStatus, EngineHost, InputPick, OpenError};
 use crate::host::tone::ToneStore;
 
@@ -180,7 +177,7 @@ struct TestHooks {
 /// Test-only: where [`TestHooks::feed`] runs.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FeedAt {
+pub(crate) enum FeedAt {
     /// The rig's close reads the pass count (`EngineHost::feed_passes`), before it takes `settings`.
     Read,
     /// A drain (`EngineHost::drain_feed_taps`) begins, before it takes `settings`.
@@ -199,7 +196,7 @@ impl Core {
 
     /// Test-only: run the test's feed hook at `at`.
     #[cfg(test)]
-    fn feed_at(&self, at: FeedAt) {
+    pub(crate) fn feed_at(&self, at: FeedAt) {
         let hook = lock(&self.jack.test.feed).clone();
         if let Some(hook) = hook {
             hook(at);
@@ -648,12 +645,6 @@ impl EngineHost {
         }
     }
 
-    pub(crate) fn settings(&self) -> Vec<Command> {
-        lock(&self.core.settings).replay().collect()
-    }
-    pub(crate) fn mixes(&self) -> Vec<Event> {
-        lock(&self.core.settings).mixes().collect()
-    }
     pub(crate) fn take_device_events(&self) -> Vec<DeviceEvent> {
         std::mem::take(&mut lock(&self.core.jack.run).events)
     }
@@ -663,108 +654,6 @@ impl EngineHost {
             .as_ref()
             .map(Device::meter)
             .unwrap_or_default()
-    }
-
-    fn send(&self, cmd: TimedCommand) -> Result<(), ()> {
-        self.send_locked(&mut lock(&self.core.settings), cmd)
-    }
-
-    /// [`EngineHost::send`]'s body, under the caller's `settings` (which may decide what to send under
-    /// it: the rig's seed, `rig_seam.rs`); takes `ends`, then `state`.
-    fn send_locked(&self, settings: &mut Settings, cmd: TimedCommand) -> Result<(), ()> {
-        let mut ends = lock(&self.core.ends);
-        if let Some(ends) = ends.as_mut() {
-            // The gate, as `engine_io::EngineHost::push_locked`: a held entry that may
-            // go now takes the ring first (a ring it fills refuses this command), and a unit command or a
-            // kind toggle the gate holds or drops takes no ring slot. `state` is held past the push.
-            let mut state = lock(&self.core.state);
-            if !state.gate.is_empty() && unit_host::flush_gate_locked(&self.core, settings, ends, &mut state) {
-                self.core.counters.commands_full.fetch_add(1, Relaxed);
-                return Err(());
-            }
-            match unit_host::admit(&self.core, &mut state, cmd) {
-                unit_host::Admit::Pass => {}
-                unit_host::Admit::Held | unit_host::Admit::Dropped => return Ok(()),
-            }
-            ends.commands.push(cmd).map_err(|_| {
-                self.core.counters.commands_full.fetch_add(1, Relaxed);
-            })?;
-            ends.pushed += 1;
-            settings.record(&cmd.command);
-            settings.pushed(&cmd.command);
-        } else if !settings.record(&cmd.command)
-            && !matches!(
-                cmd.command,
-                Command::NoteOff(_) | Command::AllNotesOff | Command::Press
-            )
-        {
-            return Err(());
-        }
-        Ok(())
-    }
-
-    pub(crate) fn drain_feed_taps(
-        &self,
-        out: &mut Vec<Event>,
-        columns: Option<&mut Vec<ScopeBin>>,
-        tuner: Option<&mut Vec<TunerFrame>>,
-        meters: Option<&mut Vec<UnitMeter>>,
-    ) -> FeedDrain {
-        #[cfg(test)]
-        self.core.feed_at(FeedAt::Start);
-        let mut settings = lock(&self.core.settings);
-        let mut ends = lock(&self.core.ends);
-        let gen = self.core.engine_gen.load(Acquire);
-        let mut stash_lost = false;
-        // The Windows feed's drain (`engine_io::EngineHost::drain_feed_taps`): what a stale drain
-        // stashed first, then the ring, its unit events into the model; the gate's flush; the
-        // model's snapshot of this generation.
-        {
-            let mut stash = lock(&self.core.stash);
-            stash.mark_feed_drain(std::time::Instant::now());
-            if stash.generation == gen {
-                stash_lost = std::mem::take(&mut stash.lost);
-                out.extend(stash.events.drain(..));
-            } else {
-                stash.reset(gen);
-            }
-        }
-        let chains = {
-            let mut state = lock(&self.core.state);
-            if let Some(e) = ends.as_mut() {
-                unit_host::drain(&mut settings, &mut state, &mut e.events, gen, &self.core.chain_protocol_errors, |event| out.push(event));
-                unit_host::flush_gate_locked(&self.core, &mut settings, e, &mut state);
-            }
-            state.model.snapshot_for(gen)
-        };
-        let mut batch = FeedDrain { gen, overview: None, rate: 0, scope_bin: 0, chains, stash_lost };
-        if let Some(e) = ends.as_mut() {
-            batch.overview = Some(e.overview.clone());
-            batch.rate = e.rate;
-            batch.scope_bin = e.scope_bin;
-            if let Some(columns) = columns {
-                while let Ok(column) = e.scope.pop() {
-                    columns.push(column);
-                }
-            }
-            if let Some(tuner) = tuner {
-                while let Ok(frame) = e.tuner.pop() {
-                    if tuner.len() < tuner.capacity() {
-                        tuner.push(frame);
-                    }
-                }
-            }
-            if let Some(meters) = meters {
-                while let Ok(meter) = e.unit_meters.pop() {
-                    meters.push(meter);
-                }
-            }
-        }
-        #[cfg(test)]
-        self.core.feed_at(FeedAt::End);
-        // Still under `settings`: the pass is complete (`Core::feed_passes`), with or without an engine.
-        self.core.feed_passes.fetch_add(1, Release);
-        batch
     }
 }
 
