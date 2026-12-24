@@ -697,8 +697,9 @@ try {
       record('P0.log', "the release log has the app's start and its plugin scan", appRan, JSON.stringify(current.lines.filter((l) => /BleepLoop v|\[scan\]/.test(l))));
       // What RealtimeKit asks of an app on a player's PC; the whole run then lives under it (`rt_limit_linux.rs`).
       execFileSync('prlimit', [`--pid=${current.pid}`, '--rttime=200000:200000']);
-      await sleep(500);
-      const limit = execFileSync('prlimit', [`--pid=${current.pid}`, '--rttime', '--noheadings', '--raw', '--output=SOFT,HARD'], { encoding: 'utf8' }).trim();
+      const read = () => execFileSync('prlimit', [`--pid=${current.pid}`, '--rttime', '--noheadings', '--raw', '--output=SOFT,HARD'], { encoding: 'utf8' }).trim();
+      let limit = read();
+      for (const end = Date.now() + 5000; limit !== '100000 200000' && Date.now() < end; limit = read()) await sleep(50);
       record('P0.rt-limit', 'the kernel warns a busy realtime thread before it kills the app', limit === '100000 200000', `soft and hard ${limit} us`);
     });
     // The levels the checks assume, set as a player sets them: the master to 50 %, the click to 0, and

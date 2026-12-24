@@ -1,12 +1,14 @@
 //! OWNS: living with the kernel's limit on realtime threads (RLIMIT_RTTIME). A realtime thread that runs
 //! that long without a sleep gets a warning (SIGXCPU) at the soft limit, and at the hard one the kernel
 //! kills the whole app. On a player's PC the app gets a hard limit of 200 ms on its way to realtime
-//! priority (RealtimeKit asks for it), with the soft one set equal, so the warning never comes: the app was
-//! killed in the middle of a full jam's autosave, by WebKit's thread and not the audio's (2026-12-24).
+//! priority (WebKit sets it, since RealtimeKit asks for it), with the soft one set equal, so the warning never
+//! comes: the app was killed in the middle of a full jam's autosave, by WebKit's thread and not the audio's.
 //!
 //! [`keep`] holds the soft limit below the hard one, and the warning lets the thread that ran too long sleep
 //! once, which starts its count again. The thread keeps its priority. The audio thread is covered too: 100 ms
-//! without a sleep is dozens of missed blocks already, and the rest costs it a tenth of a millisecond.
+//! without a sleep is dozens of missed blocks already, and the rest costs it a tenth of a millisecond. The
+//! kernel hands the warning to the thread that ran too long unless that thread blocks it; in the release
+//! AppImage WebKit's two and PipeWire's data loop all take it (2026-12-24).
 
 use std::sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed};
 
@@ -49,8 +51,8 @@ extern "C" fn rest(_signal: c_int) {
 }
 
 /// Keep the warning ahead of the kill, and log the threads that had one. Every tick of the feed's thread, off
-/// the audio path: the limit arrives after the start, with WebKit's or the audio device's first realtime
-/// thread, and each may set it, or WebKit its own handler, again.
+/// the audio path: the limit arrives after the start, with WebKit's first realtime thread, and WebKit puts in a
+/// handler of its own.
 pub(crate) fn keep() {
     let Some((now, wanted)) = limits() else { return };
     // SAFETY: both structs outlive their calls, and `rest` stays for the life of the process. The handler goes
