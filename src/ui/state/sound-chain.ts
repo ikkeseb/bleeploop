@@ -167,9 +167,20 @@ async function recall(slot: Slot, sound: ChainSound): Promise<void> {
   };
   setReplacingChain(true);
   let asked = false;
+  let watch: ReturnType<typeof setInterval> | undefined;
   try {
     const units = await park(slot, sound, tokens);
     if (stamp(slot) !== before) throw new Error('The chain changed. Try again.');
+    const ids = units.map((u) => u.id).join();
+    const landed = () => chainKey(slot) !== '' && slotChain(slot).units.map((u) => u.id).join() === ids;
+    // The knob is the sound's as the new chain shows, and the player's from there on: the host answers only
+    // once the old plugins have closed, which can take seconds.
+    let levelled = false;
+    const level = () => {
+      if (!levelled) setSlotLevel(slot, sound.level);
+      levelled = true;
+    };
+    watch = setInterval(() => { if (landed()) level(); }, 25);
     asked = true;
     if (!await platform.chain.recall(slot, units, sound.level, !wasLive)) {
       // This sound loads only once the old one has left: an empty chain must not reach the live input.
@@ -178,9 +189,8 @@ async function recall(slot: Slot, sound: ChainSound): Promise<void> {
       await mute();
       await platform.chain.recall(slot, units, sound.level, true);
     }
-    const ids = units.map((u) => u.id).join();
-    await waitFor(() => chainKey(slot) !== '' && slotChain(slot).units.map((u) => u.id).join() === ids);
-    setSlotLevel(slot, sound.level);
+    await waitFor(landed);
+    level();
     if (sound.units[0]?.source) setActiveSlot(slot);
     if (!chainTakesInput(slot) && inputArmed()[slot]) await disarmInputInternal(slot);
     resume();
@@ -201,6 +211,7 @@ async function recall(slot: Slot, sound: ChainSound): Promise<void> {
     if (asked && back && !said.includes(TAKE_FIRST)) throw new Error('Could not load this sound. The one you had is back.', { cause: error });
     throw error;
   } finally {
+    clearInterval(watch);
     setReplacingChain(false);
     if (muted) holdEngineLive(slot, false);
   }
