@@ -168,7 +168,8 @@ export async function refreshAndPruneDevices(): Promise<void> {
   }
 }
 
-/** A settings gesture changes only these fields. JACK opens against the last accepted picks before saving it. */
+/** A settings gesture changes only these fields. JACK opens against the last accepted picks before
+ * saving it; while the device is gone, an edit that picks no endpoint is saved for the next open. */
 export type DeviceEdit = Partial<Pick<AudioDeviceSettings, 'bufferFrames' | 'inputDeviceId' | 'outputDeviceId' | 'inputChannel' | 'slotInputChannels'>>;
 
 /** Resolve vanished JACK endpoints inside the open queue, against the latest accepted picks. */
@@ -191,25 +192,22 @@ export interface JackRoute {
 }
 
 /**
- * The endpoints of `route` JACK does not list now, each once; a list that cannot be read has none. Asked
- * every second while a lost device is waited for, so a failed read neither toasts nor logs (a stopped server
- * fails each one), and the shown lists change only when their content did: an open select keeps its options.
+ * Which sides of `route` JACK does not list now; a list that cannot be read has none. Asked every second
+ * while a lost device is waited for, so a failed read neither toasts nor logs (a stopped server fails each
+ * one), and the shown lists change only when their content did: an open select keeps its options.
  */
-export async function missingJackEndpoints(route: JackRoute): Promise<string[]> {
+export async function missingJackSides(route: JackRoute): Promise<{ input: boolean; output: boolean }> {
   const inputs = await platform.pluginHost.listInputDevices().catch(() => null);
   const outputs = await platform.pluginHost.listOutputDevices().catch(() => null);
-  if (inputs) {
-    inputsKnown = true;
-    if (JSON.stringify(inputs) !== JSON.stringify(inputDevices())) setInputDevices(inputs);
-  }
-  if (outputs) {
-    outputsKnown = true;
-    if (JSON.stringify(outputs) !== JSON.stringify(outputDevices())) setOutputDevices(outputs);
-  }
-  const missing = new Set<string>();
-  if (route.input !== null && !inputs?.some((d) => d.id === route.input)) missing.add(route.input);
-  if (!outputs?.some((d) => d.id === route.output)) missing.add(route.output);
-  return [...missing];
+  // An unread list proves no pick gone (`jackEndpointFallback`).
+  inputsKnown = inputs !== null;
+  outputsKnown = outputs !== null;
+  if (inputs && JSON.stringify(inputs) !== JSON.stringify(inputDevices())) setInputDevices(inputs);
+  if (outputs && JSON.stringify(outputs) !== JSON.stringify(outputDevices())) setOutputDevices(outputs);
+  return {
+    input: route.input !== null && !inputs?.some((d) => d.id === route.input),
+    output: !outputs?.some((d) => d.id === route.output),
+  };
 }
 
 const [lastDeviceEdit, setLastDeviceEdit] = createSignal<DeviceEdit>();

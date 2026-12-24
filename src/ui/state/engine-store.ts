@@ -42,7 +42,7 @@ import { readAudioDeviceSettings, writeAudioDeviceSettings, type AudioDeviceSett
 import {
   commitDeviceEdit,
   jackEndpointFallback,
-  missingJackEndpoints,
+  missingJackSides,
   type JackRoute,
   type DeviceEdit,
   saveSlotInputChannels,
@@ -794,19 +794,24 @@ function protectDepartedJam(rate: number, beforeReset: ClearToken | null): void 
 
 function applyDeviceEvent(ev: DeviceEvent, beforeReset: ClearToken | null): void {
   switch (ev.type) {
-    case 'Lost':
+    case 'Lost': {
       console.error(`[engine] ${ev.backend} device lost: ${ev.reason}`);
-      notifyError(
-        awaitReturn()
-          ? 'The audio device is gone. Your loops are still here. Reconnect it and BleepLoop picks it up.'
-          : 'Could not reach the audio device. Reconnect it and pick it again, or restart BleepLoop.',
-        ev.reason,
-        settingsAction('device'),
-      );
+      const told = returnWatch !== null; // one of the wait's own opens failed: the same loss
+      const waits = awaitReturn();
+      if (!told) {
+        notifyError(
+          waits
+            ? 'The audio device is gone. Your loops are still here. Reconnect it and BleepLoop picks it up.'
+            : 'Could not reach the audio device. Reconnect it and pick it again, or restart BleepLoop.',
+          ev.reason,
+          settingsAction('device'),
+        );
+      }
       // Kept as why no device runs; every reader gates it on the device status, which a recovery or a
       // fallback in the same or a later frame may already have filled.
       setOpenFailure(ev.reason);
       break;
+    }
     case 'Recovered':
       notifyInfo('Audio device back', deviceLabel(ev.status));
       break;
@@ -840,6 +845,20 @@ function applyDeviceEvent(ev: DeviceEvent, beforeReset: ClearToken | null): void
   }
 }
 
+/** The device in the last frame that named one: a frame without a status says it is still so. */
+let fedDevice: DeviceStatus | null = null;
+/** Losses the feed has told of: an open's reply that saw one pass may be older than it (`openWithRecovery`). */
+let losses = 0;
+
+/** The frame's word on the device. A device that an open's reply put on the screen and that died before the
+ * feed had sent it leaves a loss without a status: the feed had none before it and has none now. */
+function applyDeviceStatus(f: FeedFrame): void {
+  const lost = f.device.some((d) => d.type === 'Lost' || d.type === 'EngineFaulted');
+  if (lost) losses++;
+  if (f.status !== undefined) setDevice((fedDevice = f.status));
+  else if (lost && !fedDevice) setDevice(null);
+}
+
 const deviceWaiters: ((status: DeviceStatus) => void)[] = [];
 
 function setDevice(status: DeviceStatus | null): void {
@@ -855,10 +874,9 @@ function setDevice(status: DeviceStatus | null): void {
   if (!status) plain.clock = { ...plain.clock, frame: renderedFrame(), atMs: Date.now(), rate: 0 };
   plain.heardLag = status ? Math.max(0, status.alignFrames - status.inputFrames) : 0;
   setDeviceSignal(status);
-  if (status && jackHost) {
-    // JACK names an endpoint by its id. Any device that runs ends the wait for a lost one.
-    lastRoute = { input: status.inputOpen ? status.inputName : null, output: status.outputName };
-    returnWatch = null;
+  if (status) {
+    noteRoute(status);
+    returnWatch = null; // any device that runs ends the wait for a lost one
   }
   if (status) for (const resolve of deviceWaiters.splice(0)) resolve(status);
 }
@@ -1045,7 +1063,7 @@ function applyFrameNow(f: FeedFrame): void {
   // A slot's saved pick stays the one the player asked for, on any device: one the device lacks reads
   // auto there (the status says what each slot reads, `SlotControls.tsx` shows both), and a device that
   // has it again reads it again, as the device side keeps it.
-  if (f.status !== undefined) setDevice(f.status);
+  applyDeviceStatus(f);
   if (f.anchor) plain.clock = f.anchor;
   if (f.reset) adoptSettings(f.settings ?? []);
   // GO LIVE as the engine applied it (a page's first reset disarmed it first: `engineResync`).
@@ -1958,15 +1976,16 @@ function withSlotPicks(choice: DeviceChoice, picks: readonly [InputPick, InputPi
   };
 }
 
-/** The device the saved picks name; `route`: on these JACK endpoints, whatever a System default would take now. */
-function picked(edit?: DeviceEdit, route?: JackRoute): DeviceChoice {
+/** The device the saved picks name; `route`: on these JACK endpoints, whatever a System default would take now.
+ * A side `route` leaves null is the saved pick's: a null request makes JACK choose, a microphone too. */
+function picked(edit?: DeviceEdit, route?: KeptRoute): DeviceChoice {
   const s = { ...readAudioDeviceSettings(), ...edit };
   const asio = !jackHost && usingAsio();
   return {
     request: {
       backend: jackHost ? 'Jack' : asio ? 'Asio' : 'Wasapi',
-      input: route ? route.input : asio ? null : s.inputDeviceId || null,
-      output: route ? route.output : asio ? null : s.outputDeviceId || null,
+      input: route?.input ?? (asio ? null : s.inputDeviceId || null),
+      output: route?.output ?? (asio ? null : s.outputDeviceId || null),
       inputChannels: [s.slotInputChannels[0], s.slotInputChannels[1]],
       buffer: s.bufferFrames,
       sampleRate: jackHost ? null : s.sampleRate,
@@ -1993,67 +2012,111 @@ function picked(edit?: DeviceEdit, route?: JackRoute): DeviceChoice {
  * the loops cannot play there. The player confirms; declined, the picks go back to the device that runs
  * (which resolves); confirmed, the loops go to the recovery first (`switchDroppingLoops`).
  *
- * JACK, without an `edit`, once this page has opened a device (Retry audio): only the endpoints that last
- * ran. A fallback here would move the player to another output and reset the slots' input picks because the
- * press came before the interface was back.
+ * JACK, no device running since the last one was lost: only an endpoint picked in `edit` moves the player
+ * (`openWhileGone`).
  */
 export function openEngineDevice(edit?: DeviceEdit): Promise<DeviceStatus | null> {
+  const moves = edit?.inputDeviceId !== undefined || edit?.outputDeviceId !== undefined;
+  if (moves) returnWatch = null; // the player's own pick replaces the lost device, also before its turn comes
   // Resolve the patch inside the queue: a second gesture builds on the first only if it succeeded.
   return serialize(async () => {
     if (keptForTake()) return device();
-    if (jackHost && !edit && opened && lastRoute) {
-      if (device()) return device(); // the wait's own open came first
-      const missing = await missingJackEndpoints(lastRoute);
-      if (missing.length === 0) return (await openPicked(undefined, undefined, lastRoute)).status;
-      notifyNote(`${missing.join(' and ')} ${missing.length > 1 ? 'are' : 'is'} not back yet. Reconnect ${missing.length > 1 ? 'them' : 'it'}, or pick another device.`);
-      return null;
+    if (jackHost && opened && lastRoute) {
+      if (!device()) return openWhileGone(lastRoute, edit, moves);
+      if (!edit) return device(); // Retry audio: the wait's own open came first
     }
     const fallback = jackHost && !device() ? jackEndpointFallback() : undefined;
     return (await openPicked(undefined, fallback ? { ...fallback, ...edit } : edit)).status;
   });
 }
 
+/**
+ * Retry audio (no `edit`) or a pick while the device that ran on `route` is gone. A fallback nobody asked for
+ * would move the player to another output and reset the slots' input picks because the press came before the
+ * interface was back. So without a picked endpoint (`moves`) only `route` opens; until it is back the edit is
+ * saved for the open that comes. With one, the other side stays where it ran, and falls back only when it is
+ * gone, since nothing opens on it then.
+ */
+async function openWhileGone(route: JackRoute, edit: DeviceEdit | undefined, moves: boolean): Promise<DeviceStatus | null> {
+  const gone = await missingJackSides(route);
+  if (moves) {
+    const kept: KeptRoute = {
+      input: gone.input || edit?.inputDeviceId !== undefined ? null : route.input,
+      output: gone.output || edit?.outputDeviceId !== undefined ? null : route.output,
+    };
+    return (await openPicked(undefined, { ...jackEndpointFallback(), ...edit }, kept)).status;
+  }
+  if (!gone.input && !gone.output) return (await openPicked(undefined, edit, route)).status;
+  if (edit) commitDeviceEdit(edit);
+  const names = [...new Set([gone.input && route.input, gone.output && route.output])].filter(Boolean);
+  const [are, them] = names.length > 1 ? ['are', 'them'] : ['is', 'it'];
+  notifyNote(
+    `${names.join(' and ')} ${are} not back yet. Reconnect ${them}, or pick another device.`,
+    edit && 'Your change is saved for when the device opens again.',
+  );
+  return null;
+}
+
+/** The sides of a `JackRoute` an open keeps, null where it does not. */
+type KeptRoute = { [side in keyof JackRoute]: string | null };
+
 /** JACK: the endpoints that last ran. */
 let lastRoute: JackRoute | null = null;
+
+/** Keep where `status` ran, which a wait already on follows. JACK names an endpoint by its id. */
+function noteRoute(status: DeviceStatus): void {
+  if (!jackHost) return;
+  lastRoute = { input: status.inputOpen ? status.inputName : null, output: status.outputName };
+  if (lastRoute.input === null) returnWatch = null; // never waited for (`awaitReturn`)
+}
 
 /** The wait for a lost JACK device to come back (its own token), null when there is none. */
 let returnWatch: object | null = null;
 const RETURN_POLL_MS = 1000;
 /** Five minutes, counted in polls and not by the clock: a sleep in between must not use them up. */
 const RETURN_POLLS = 300;
-const RETURN_OPENS = 3;
+/** The longest pause between two failed opens, in polls. */
+const RETURN_BACKOFF_MAX = 8;
 
 /**
  * JACK, a device lost: list the devices every second and open the saved picks again once the endpoints that
  * last ran, and no others, were listed twice in a row (an interface's two sides appear one by one). The open
- * takes its turn on the queue, so one the player starts goes first, and a device that runs by then ends the
- * wait. So do a declined rate change, three failed opens and `RETURN_POLLS`; Retry audio is left then.
- * False when there is nothing to wait for.
+ * takes its turn on the queue, so one the player starts goes first. PipeWire can list an endpoint well before
+ * its graph takes a client, so a failed open only makes the next one wait longer (1, 2, 4, then 8 polls), and
+ * failures that go on are told once. A device that runs ends the wait; so do an endpoint the player picks, a
+ * declined rate change and `RETURN_POLLS`; Retry audio is left then.
+ * False when there is nothing to wait for. A device that ran without an input is not waited for: JACK can
+ * only be asked for a default input, not for none, so it could come back on a microphone nobody chose.
  */
 function awaitReturn(): boolean {
-  if (!jackHost || !lastRoute || device()) return false;
+  if (!jackHost || !lastRoute || lastRoute.input === null || device()) return false;
   if (returnWatch) return true; // a `Lost` from the wait's own failed open keeps its count
-  const route = lastRoute;
   const watch = (returnWatch = {});
   const over = () => returnWatch !== watch;
+  let route = lastRoute;
   let polls = 0;
   let listed = 0;
   let failedOpens = 0;
+  let pause = 0;
   const reopen = () =>
     serialize(async () => {
       if (over() || device()) return;
-      const { status, declined } = await openPicked(undefined, undefined, route);
+      const { status, declined } = await openPicked(undefined, undefined, route, true);
       if (status) notifyInfo('Audio device back', deviceLabel(status));
-      else if ((declined || ++failedOpens >= RETURN_OPENS) && !over()) returnWatch = null;
+      if (status || declined || over()) return;
+      pause = Math.min(2 ** failedOpens++, RETURN_BACKOFF_MAX);
+      if (failedOpens === 2) {
+        notifyError('The audio device is back but does not open yet. BleepLoop keeps trying.', openFailure(), settingsAction('device'));
+      }
     });
   const poll = async () => {
     if (over()) return;
     polls++;
-    listed = (await missingJackEndpoints(route)).length === 0 ? listed + 1 : 0;
-    if (listed >= 2 && !over()) {
-      listed = 0;
-      await reopen();
-    }
+    if (pause > 0) pause--;
+    route = lastRoute ?? route; // a pick that ran only until its open was answered
+    const gone = await missingJackSides(route);
+    listed = gone.input || gone.output ? 0 : listed + 1;
+    if (listed >= 2 && pause === 0 && !over()) await reopen();
     if (over()) return;
     if (polls >= RETURN_POLLS) returnWatch = null;
     else setTimeout(() => void poll(), RETURN_POLL_MS);
@@ -2087,24 +2150,37 @@ function serialize<T>(op: () => Promise<T>): Promise<T> {
 }
 
 function openWithRecovery(request: DeviceRequest, force = false): Promise<DeviceStatus> {
-  function publish<T extends DeviceStatus | null>(status: T): T {
-    setDevice(status);
+  // The reply can come after the feed's word that its device died, and no later frame would correct it. The
+  // loss may also be of the device this open replaced, so after one the host says what runs.
+  async function publish<T extends DeviceStatus | null>(ask: () => Promise<T>): Promise<T> {
+    let heard = losses;
+    const status = await ask();
+    let runs: DeviceStatus | null = status;
+    while (heard !== losses) {
+      heard = losses;
+      runs = await platform.engine.status();
+    }
+    if (status) noteRoute(status); // it ran, if only for a moment: the player's pick stands
+    setDevice(runs);
     if (status) setEngineRate(status.sampleRate);
     return status;
   }
   return autosave.withDeviceOpen(
-    async () => publish(await platform.engine.open(request, force)),
+    () => publish(() => platform.engine.open(request, force)),
     loadSession,
-    force ? async () => publish(await platform.engine.status()) : undefined,
+    force ? () => publish(() => platform.engine.status()) : undefined,
   );
 }
 
 /** `openEngineDevice`'s open, inside the queue. `declined`: the player kept the device that runs.
- * `restore` (a driver switch's) puts the driver that ran back when a recovery save fails. `route` as `picked`. */
-async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit, route?: JackRoute): Promise<{ status: DeviceStatus | null; declined: boolean }> {
+ * `restore` (a driver switch's) puts the driver that ran back when a recovery save fails. `route` as `picked`.
+ * `quiet`: the caller tells of a failure (the log has each). `status` is null too when the device died before
+ * the open was answered. */
+async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit, route?: KeptRoute, quiet = false): Promise<{ status: DeviceStatus | null; declined: boolean }> {
   const wanted = picked(edit, route);
-  // Legacy callers already stored their picks. A pending edit has touched no preference.
-  const rollback = () => { if (edit === undefined) putBackPicks(wanted); };
+  // Legacy callers already stored their picks. A pending edit has touched no preference, and neither has an open
+  // on the last `route`: what differs from the device that ran is a pick made while it was gone.
+  const rollback = () => { if (edit === undefined && !route) putBackPicks(wanted); };
   try {
     let runs: Running;
     try {
@@ -2118,17 +2194,18 @@ async function openPicked(restore?: () => Promise<void>, edit?: DeviceEdit, rout
         `or restart BleepLoop at that rate.\n\nSwitch anyway?`;
       if (!(await confirm({ title: 'Sample rate change', body: question, yes: 'Switch', no: 'Cancel' }))) {
         rollback();
+        returnWatch = null; // asked and answered: the wait would only ask again
         return { status: device(), declined: true };
       }
       runs = await switchDroppingLoops(wanted, rollback, restore);
     }
     if (edit && runs.request === wanted.request) commitDeviceEdit(edit);
-    setOpenFailure(null);
+    if (device()) setOpenFailure(null);
     opened = { request: runs.request, picks: runs.picks };
-    return { status: runs.status, declined: false };
+    return { status: device(), declined: false };
   } catch (err) {
     console.error('[engine] device open failed', err);
-    notifyError('Could not open the audio device. Pick another.', err, settingsAction('device'));
+    if (!quiet) notifyError('Could not open the audio device. Pick another.', err, settingsAction('device'));
     setOpenFailure(errorText(err));
     // The device that ran keeps running, or the owner reopens it (`Owner::open`,
     // `src-tauri/src/engine_io/owner.rs`): its picks go back, saved and shown.
@@ -2211,7 +2288,8 @@ async function switchDroppingLoops(wanted: DeviceChoice, rollback: () => void, r
     console.error('[engine] the recovery save before a rate change failed', err);
     notifyError('Could not switch the audio device. Try again, or export the loops first.', 'The loops could not be saved to recovery first, so they stay here.');
     if (!opened) throw err;
-    const ran = opened;
+    // On JACK a channel picked while the device was gone is saved but not in what last opened.
+    const ran = jackHost ? withSlotPicks(opened, slotInputChannels()) : opened;
     rollback();
     await restore?.();
     return { ...ran, status: await openWithRecovery(ran.request) };
