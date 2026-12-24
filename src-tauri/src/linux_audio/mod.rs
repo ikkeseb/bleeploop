@@ -650,6 +650,13 @@ impl EngineHost {
                 true
             }
         };
+        // The gain an exchange brought the old engine unseen: the replay above read the settings before it.
+        for command in lock(&self.core.state).model.take_levels() {
+            settings.record(&command);
+            if ends.commands.push(TimedCommand { frame: None, command }).is_ok() {
+                ends.pushed += 1;
+            }
+        }
         let unapplied: Vec<_> = old.as_deref_mut().map(|e| e.unapplied_unit_commands().collect()).unwrap_or_default();
         let (fold, input_units) = run.input.take_rebuilt();
         for (port, new) in ports.iter_mut().zip(new_ports) {

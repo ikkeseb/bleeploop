@@ -616,7 +616,8 @@ impl Chains {
     }
 
     /// Wait until the owners of the installs a recall took out ([`Self::taken_out`]'s tokens) have ended,
-    /// their tones saved. A plugin stuck in its teardown costs [`RECALL_DEPART_WAIT`]; the recall goes on.
+    /// their tones saved. A plugin stuck in its teardown costs [`RECALL_DEPART_WAIT`]; the recall goes on,
+    /// though not to load that file again ([`Self::add_plugin`]).
     pub(crate) fn wait_departed(&self, host: &EngineHost, taken: &[InstallToken]) {
         if !self.wait_departing(host, RECALL_DEPART_WAIT, |e| taken.contains(&e.token)) {
             log::warn!("[chain_cmds] a unit a recall took out is still closing after {} s; the recall goes on", RECALL_DEPART_WAIT.as_secs());
@@ -970,39 +971,29 @@ impl Chains {
         self.add_at(host, slots, tones, slot, unit, spec, At::Staged, None, load_tone, sink, open)
     }
 
-    /// End those of `ids` that are staged; answers their install tokens ([`Self::wait_departed`]).
-    pub(crate) fn unstage(&self, host: &EngineHost, ids: impl Iterator<Item = UnitId>) -> Vec<InstallToken> {
-        ids.filter(|&id| host.staged(id).is_some()).filter_map(|id| {
-            let token = lock_registry(&self.registry).get(&id).map(|e| e.token);
+    /// End those of `ids` that were staged ([`Self::taken_out`]), one the engine refused included.
+    pub(crate) fn unstage(&self, host: &EngineHost, ids: &[UnitId]) -> Vec<InstallToken> {
+        for &id in ids.iter().filter(|&&id| host.staged(id)) {
             if let Err(why) = host.remove_unit(id) {
                 log::warn!("[chain_cmds] prepared unit {id} was not let go: {why}");
             }
-            self.retire_to_gone(id, token);
-            token
-        }).collect()
+        }
+        self.taken_out(ids)
     }
 
-    /// A recall's exchange in the slot it has, sent ([`EngineHost::exchange`]): the units `out` leave with
-    /// their files kept, the staged ones `into` enter. `None`: not ready, and nothing changed.
-    pub(crate) fn exchange(&self, host: &EngineHost, slot: usize, out: &[UnitId], into: &[UnitId]) -> Result<Option<Vec<(UnitId, Removal)>>, String> {
+    /// A recall's exchange in the slot it has ([`EngineHost::exchange`]).
+    pub(crate) fn exchange(&self, host: &EngineHost, slot: usize, into: &[(UnitId, Option<bool>)], gain: f32) -> Result<Option<(Op, Vec<UnitId>)>, String> {
         let _order = self.order[slot].lock().unwrap_or_else(|e| e.into_inner());
         let _id_guard = self.id_guard.lock().unwrap_or_else(|e| e.into_inner());
-        host.exchange(slot, out, into)
+        host.exchange(slot, into, gain)
     }
 
-    /// Wait until an exchange's removals applied, however long a take holds them, and answer the owners that
-    /// end ([`Self::wait_departed`]).
-    pub(crate) fn taken_out(&self, host: &EngineHost, removed: Vec<(UnitId, Removal)>) -> Result<Vec<InstallToken>, String> {
-        let mut taken = Vec::new();
-        for (unit, removal) in removed {
-            if let Removal::Sent(op) = removal {
-                removal_applied(unit, host.wait_op(op, REMOVE_TIMEOUT)?)?;
-            }
-            let token = lock_registry(&self.registry).get(&unit).map(|e| e.token);
-            self.retire_to_gone(unit, token);
-            taken.extend(token);
-        }
-        Ok(taken)
+    /// The units `ids` have left their chain, or never came to one: answers the owners that end
+    /// ([`Self::wait_departed`]).
+    pub(crate) fn taken_out(&self, ids: &[UnitId]) -> Vec<InstallToken> {
+        let token = |id: &UnitId| lock_registry(&self.registry).get(id).map(|e| e.token);
+        let taken: Vec<_> = ids.iter().filter_map(|id| token(id).map(|token| (*id, token))).collect();
+        taken.into_iter().map(|(id, token)| { self.retire_to_gone(id, Some(token)); token }).collect()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1131,8 +1122,12 @@ impl Chains {
             return Err(refused(format!("no slot {slot}")));
         }
 
-        // A plugin stuck in its teardown costs the add this wait, never the add itself.
+        // A plugin stuck in its teardown costs the player's add this wait, never the add itself. A recalled
+        // unit's window would be lost beside it: the recall fails, and the sound the player had comes back.
         if !self.wait_departing(host, DEPART_WAIT, |e| matches!(&e.owner, Owner::Plugin(p) if p.plugin.path == plugin.path)) {
+            if matches!(at, At::Staged) && binds_window(&plugin) {
+                return Err(refused("The plugin it needs is still closing. Try again in a moment.".to_string()));
+            }
             log::warn!("[chain_cmds] {} is still closing after {} s; loading it again beside it", plugin.path, DEPART_WAIT.as_secs());
         }
         let order = self.order[slot].lock().unwrap_or_else(|e| e.into_inner());
@@ -2611,7 +2606,7 @@ fn send_first_answer(ready: &mut Option<SyncSender<BuiltinFirst>>, answer: Built
 }
 
 /// What a built-in owner builds its box again from when the engine runs at another rate: the factory
-/// that built it, its kind, and the host whose model holds its params as applied.
+/// that built it, its kind, and the host that holds its params: its plate's, or a staged unit's own.
 struct Rebuild {
     factory: Arc<dyn BuiltinFactory>,
     kind: UnitKind,
@@ -2621,11 +2616,12 @@ struct Rebuild {
 impl Rebuild {
     /// A box at `terms`' rate with the params the model holds as applied (the engine's last answers;
     /// a rebuild reads the old engine's unanswered ones into it first, `unit_host::rebuild_handoff`),
-    /// so a SYNTH keeps its pick and levels. The model's answer is unchanged: the same values again.
+    /// or those a recall prepared it with ([`unit_host::Table::staged_params`]), so a SYNTH keeps its pick
+    /// and levels. The model's answer is unchanged: the same values again.
     fn build(&self, id: UnitId, terms: unit_host::Terms) -> Result<Unit, String> {
         let params = {
             let state = self.host.core.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.model.find_plate(id).and_then(|(_, p)| p.params.clone()).unwrap_or_default()
+            state.table.staged_params(id).or_else(|| state.model.find_plate(id).and_then(|(_, p)| p.params.clone())).unwrap_or_default()
         };
         self.factory.build(self.kind, &params, terms).map(|(unit, _)| unit)
     }

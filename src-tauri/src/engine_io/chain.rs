@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use lf_engine::grid::Frame;
 use lf_engine::{
-    ChainSeat, Event, InstallToken, Left, Returned, SeatOp, SeatOutcome, UnitId, UnitInfo,
+    ChainSeat, Command, Event, InstallToken, Left, Returned, SeatOp, SeatOutcome, UnitId, UnitInfo,
     UnitKind, UnitParam, SLOT_COUNT,
 };
 use super::unit_host::{Activated, Op, OpState, Params, Spec, Table};
@@ -105,6 +105,19 @@ impl Plate {
         }
     }
 
+    /// An install applied: its seat in the engine, whose unit sums `latency` to the chain's.
+    fn seat(&mut self, latency: Frame) {
+        self.seated_in_engine = true;
+        self.engine_latency = latency;
+        self.applied = true;
+        self.seated_source = Some(self.source);
+        self.withdrawn = false;
+        self.parked = false;
+        self.held = false;
+        self.error = None;
+        self.reseating_since = None;
+    }
+
     fn is_failed_add(&self) -> bool {
         self.state == PlateState::Failed && !self.parked && !self.seated_in_engine && self.reseating_since.is_none()
     }
@@ -128,6 +141,22 @@ pub(crate) enum PendingKind {
         to_plate: PlateTarget,
         to_engine: usize,
     },
+    /// A recall's exchange ([`super::unit_host::EngineHost::exchange`]): the plates `out`, the slot's whole
+    /// chain, for `into`, head first, and the slot's gain with them. Nothing of it shows before it applies:
+    /// `into` has no plates yet, and a refusal leaves the chain as it is.
+    Exchange {
+        into: Vec<Arrival>,
+        out: Vec<UnitId>,
+        gain: f32,
+    },
+}
+
+/// One unit an exchange brings: the op names its install, and is the one its owner polls.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Arrival {
+    pub(crate) id: UnitId,
+    pub(crate) op: Op,
+    pub(crate) source: bool,
 }
 
 /// Where a queued move puts its plate: behind the plates it was asked to follow, not at an index. Until
@@ -275,6 +304,12 @@ impl Order {
                     self.plates.insert(at, unit);
                 }
             }
+            PendingKind::Exchange { into, out, .. } => {
+                self.seats = into.iter().map(|u| (u.id, u.source)).collect();
+                self.plates.retain(|x| !out.contains(x));
+                self.plates.splice(0..0, into.iter().map(|u| u.id));
+                self.placed.extend(into.iter().filter(|u| u.source).map(|u| u.id));
+            }
         }
         match replay {
             Replay::Engine => self.follow_seats(),
@@ -328,9 +363,8 @@ impl SlotModel {
     }
 
     fn chain_held(&self) -> bool {
-        self.pending
-            .iter()
-            .any(|p| p.state == OpState::Held && self.find(p.unit).is_some_and(|i| !self.plates[i].legacy))
+        let chain = |p: &PendingOp| matches!(p.kind, PendingKind::Exchange { .. }) || self.find(p.unit).is_some_and(|i| !self.plates[i].legacy);
+        self.pending.iter().any(|p| p.state == OpState::Held && chain(p))
     }
 
     /// The slot's order as it stands: the plates, and the seats the model knows this engine to hold.
@@ -401,6 +435,8 @@ pub(crate) struct Model {
     slots: [SlotModel; SLOT_COUNT],
     /// Settled outcomes for ops with no live row (a `Remove` whose owner already released, moves, or rowless test ops).
     settled_unowned: VecDeque<(u64, OpState, Instant)>,
+    /// Each slot's gain that an exchange brought and the settings have not taken yet ([`Model::take_levels`]).
+    levels: [Option<f32>; SLOT_COUNT],
     cached_rev: u64,
     cached_chains: Arc<[ChainState; SLOT_COUNT]>,
     /// The last snapshot of the generation before `generation`, frozen as the model advanced: the feed
@@ -424,6 +460,7 @@ impl Model {
             next_op: 1,
             slots: std::array::from_fn(|_| SlotModel::default()),
             settled_unowned: VecDeque::new(),
+            levels: [None; SLOT_COUNT],
             cached_rev: 0,
             outgoing: ChainRev { generation: 0, rev: 0, chains: empty.clone() },
             cached_chains: empty,
@@ -607,9 +644,46 @@ impl Model {
         self.slots[slot].plates.iter().filter(|p| !p.is_failed_add()).count()
     }
 
-    /// Whether removing `id` changes its chain's latency or role in the engine: an edit a take holds.
-    pub(crate) fn edits_alignment(&self, id: UnitId) -> bool {
-        self.find_plate(id).is_some_and(|(_, p)| p.seated_in_engine && (p.engine_latency != 0 || p.seated_source == Some(true)))
+    /// `slot`'s plates, in order.
+    pub(crate) fn plate_ids(&self, slot: usize) -> Vec<UnitId> {
+        self.slots[slot].plates.iter().map(|p| p.id).collect()
+    }
+
+    /// Whether an exchange the engine has not answered yet takes `id` out of `slot`.
+    pub(crate) fn leaves_by_queued_exchange(&self, slot: usize, id: UnitId) -> bool {
+        self.slots[slot].pending.iter().any(|p| matches!(&p.kind, PendingKind::Exchange { out, .. } if out.contains(&id)))
+    }
+
+    /// The slot gains the exchanges applied since the last call set, as the commands that keep them: for the
+    /// settings to take under their lock ([`super::unit_host::drain`], and a rebuild for its new engine), so
+    /// what is saved and replayed is the level heard.
+    pub(crate) fn take_levels(&mut self) -> impl Iterator<Item = Command> {
+        std::mem::take(&mut self.levels).into_iter().enumerate().filter_map(|(s, gain)| gain.map(|g| Command::SetSlotGain(s as u8, g)))
+    }
+
+    /// An exchange applied in `slot`: the plates `out` go, those of `into` come, seated, and the gain is the
+    /// settings' to take. The rows of `out` are the caller's to end ([`Table::finish_replaced`]).
+    fn land_exchange(&mut self, slot: usize, into: &[Arrival], out: &[UnitId], gain: f32, table: &mut Table) {
+        self.slots[slot].plates.retain(|p| !out.contains(&p.id));
+        for unit in into {
+            let token = unit.op.install();
+            table.mark_seated(token, self.generation);
+            // One the shutdown let go meanwhile shows no plate: its box is its owner's, whenever it comes.
+            let Some((spec, staged)) = table.take_staged(token) else { continue };
+            self.add_plate(slot, unit.id, &spec, usize::MAX, staged.bypassed, token);
+            if let Some(a) = staged.activated {
+                self.set_activated(slot, unit.id, false, a);
+            }
+            if let Some(params) = staged.params {
+                self.set_committed(slot, unit.id, params);
+            }
+            if let Some((_, plate)) = self.find_plate_mut(unit.id) {
+                plate.state = PlateState::Seated;
+                plate.seat(plate.latency.max(0));
+            }
+        }
+        self.levels[slot] = Some(gain);
+        self.bump_rev();
     }
 
     /// Whether `slot` currently has a head source (seated or pending install, not pending remove).
@@ -1094,6 +1168,7 @@ impl Model {
                 let mut rev_bump = false;
                 if let Some(head) = self.slots[s].pending.front_mut() {
                     head.state = OpState::Held;
+                    rev_bump = matches!(head.kind, PendingKind::Exchange { .. });
                     let is_install = matches!(head.kind, PendingKind::Install { .. });
                     if let Some(pos) = self.slots[s].find(unit) {
                         let plate = &mut self.slots[s].plates[pos];
@@ -1134,7 +1209,7 @@ impl Model {
                                     rev_bump |= !self.slots[s].plates[old_pos].legacy;
                                     self.slots[s].plates.remove(old_pos);
                                 }
-                                table.finish_replaced(old_id);
+                                table.finish_replaced(old_id, false);
                             }
                         }
                         if let Some(pos) = self.slots[s].find(unit) {
@@ -1153,20 +1228,12 @@ impl Model {
                             if plate.state != PlateState::Leaving {
                                 plate.state = PlateState::Seated;
                             }
-                            plate.seated_in_engine = true;
-                            plate.engine_latency = latency.unwrap_or(0);
-                            plate.applied = true;
-                            plate.seated_source = Some(plate.source);
-                            plate.withdrawn = false;
-                            plate.parked = false;
-                            plate.held = false;
-                            plate.error = None;
-                            plate.reseating_since = None;
+                            plate.seat(latency.unwrap_or(0));
                             rev_bump |= !plate.legacy;
                         }
                         if source && !is_reload {
                             for old_id in self.take_older_sources_out_of_engine(s, unit, table) {
-                                table.finish_replaced(old_id);
+                                table.finish_replaced(old_id, false);
                                 order.drop_plate(old_id);
                                 rev_bump = true;
                             }
@@ -1205,6 +1272,11 @@ impl Model {
                             plate.held = false;
                             rev_bump |= !plate.legacy;
                         }
+                    }
+                    PendingKind::Exchange { into, out, gain } => {
+                        self.settle_arrivals(&into, OpState::Applied, table);
+                        self.land_exchange(s, &into, &out, gain, table);
+                        out.iter().for_each(|&id| table.finish_replaced(id, true));
                     }
                 }
                 rev_bump |= self.slots[s].arrange(&order.plates);
@@ -1278,6 +1350,13 @@ impl Model {
                             rev_bump |= !plate.legacy;
                         }
                     }
+                    PendingKind::Exchange { into, out, .. } => {
+                        // The old chain plays on, untouched; each new unit's owner ends on its box.
+                        self.record_settled(table, head.op, OpState::Refused(why));
+                        self.settle_arrivals(&into, OpState::Refused(why), table);
+                        table.keep_tones(&out, false);
+                        rev_bump = true;
+                    }
                     PendingKind::Withdraw | PendingKind::Move { .. } => {
                         self.record_settled(table, head.op, OpState::Refused(why));
                         if let Some(pos) = self.slots[s].find(unit) {
@@ -1291,6 +1370,14 @@ impl Model {
                     self.bump_rev();
                 }
             }
+        }
+    }
+
+    /// An exchange was answered: so was each unit's own op, which its owner polls.
+    fn settle_arrivals(&mut self, into: &[Arrival], state: OpState, table: &mut Table) {
+        for unit in into {
+            self.record_settled(table, unit.op, state);
+            table.clear_install_receipt(unit.op.install(), unit.op.n());
         }
     }
 
@@ -1464,6 +1551,7 @@ impl Model {
         let mut removed_owners: BTreeSet<InstallToken> = BTreeSet::new();
         let mut removed_finish: Vec<InstallToken> = Vec::new();
         let mut replaced_other_ids: Vec<UnitId> = Vec::new();
+        let (mut exchanged, mut kept): (Vec<UnitId>, Vec<UnitId>) = Default::default();
         // 1. Settle every pending op in push order per slot, replaying each one that applied on the
         //    slot's order by its plates ([`Replay::Plates`]): the old engine's seats end here and every
         //    unit reseats by its plate, so a move behind a refused or cut install lands where it was
@@ -1542,14 +1630,7 @@ impl Model {
                                         plate.reloading = false;
                                     }
                                     plate.bypass = bypassed;
-                                    plate.seated_in_engine = true;
-                                    plate.engine_latency = latency.unwrap_or(0);
-                                    plate.applied = true;
-                                    plate.seated_source = Some(plate.source);
-                                    plate.withdrawn = false;
-                                    plate.parked = false;
-                                    plate.held = false;
-                                    plate.error = None;
+                                    plate.seat(latency.unwrap_or(0));
                                     rev_bump |= !plate.legacy;
                                 }
                                 // The old engine applied it (its idle service, before the eviction):
@@ -1581,6 +1662,27 @@ impl Model {
                     }
                     PendingKind::Withdraw => {
                         self.record_settled(table, head.op, OpState::Applied);
+                    }
+                    PendingKind::Exchange { ref into, ref out, gain } => {
+                        // It went whole one way: the first new unit's box says which, an empty chain's old ones.
+                        let state = match into.first() {
+                            Some(first) => match ret_info.get(&first.op.n()).copied().or(table.take_received(first.op.n())) {
+                                Some((Left::Refused(why), _)) => OpState::Refused(why),
+                                Some((Left::Unsent, _)) | None => OpState::Rebuilt,
+                                Some(_) => OpState::Applied,
+                            },
+                            None if returned.iter().any(|(_, r)| out.contains(&r.id) && matches!(r.left, Left::Removed)) => OpState::Applied,
+                            None => OpState::Rebuilt,
+                        };
+                        self.record_settled(table, head.op, state);
+                        self.settle_arrivals(into, state, table);
+                        if state == OpState::Applied {
+                            order.apply(head.unit, &head.kind, Replay::Plates);
+                            self.land_exchange(s, into, out, gain, table);
+                            exchanged.extend(out);
+                        } else {
+                            kept.extend(out);
+                        }
                     }
                     PendingKind::Move { ref to_plate, .. } => {
                         // Judged as the engine judges a move, at the seat index its plate's target
@@ -1652,8 +1754,12 @@ impl Model {
             table.finish_remove(tok);
         }
         for old_id in replaced_other_ids {
-            table.finish_replaced(old_id);
+            table.finish_replaced(old_id, false);
         }
+        for old_id in exchanged {
+            table.finish_replaced(old_id, true);
+        }
+        table.keep_tones(&kept, false);
 
         // 3. Transition every remaining plate to the new (empty) engine.
         for s in 0..SLOT_COUNT {
