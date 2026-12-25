@@ -598,7 +598,7 @@ impl Restore {
         for id in ids {
             self.hold(id, "the crash marker could not be read", None);
         }
-        self.tell(Vec::new(), true);
+        self.tell(|n| n.plugins_held = true);
         out.push(log("the crash marker could not be read; no plugin is restored this launch"));
         self.waiting = Some(Await::RemoveLeftover(Vec::new()));
         out.push(Action::RemoveMarker);
@@ -630,6 +630,11 @@ impl Restore {
             .filter(|u| self.plan.dispositions.get(&u.id) == Some(&Disposition::Queued))
             .cloned()
             .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let names: BTreeSet<String> = missing.iter().map(label).collect();
+        self.tell(|n| n.missing = names.into_iter().collect());
         for unit in missing {
             self.hold(unit.id, "not in this launch's plugin scan", None);
             out.push(log(&format!("{} is not in this launch's plugin scan (file missing, plugin changed or no plugin host); kept for a later launch", label(&unit))));
@@ -664,16 +669,20 @@ impl Restore {
         self.plan.dispositions.insert(id, Disposition::Held { why: why.to_owned(), token });
     }
 
-    fn tell(&mut self, forgotten: Vec<String>, plugins_held: bool) {
+    /// A new notice, under its own id. What a notice the page has not confirmed says goes along, or this
+    /// one would hide it.
+    fn tell(&mut self, add: impl FnOnce(&mut Notice)) {
+        let mut notice = self.notice.take().unwrap_or_default();
         self.notices += 1;
-        self.notice = Some(Notice { id: self.notices, forgotten, plugins_held });
+        notice.id = self.notices;
+        add(&mut notice);
+        self.notice = Some(notice);
     }
 
     /// The crash marker cannot be written (a full disk): what is held back stays in the record, and the
-    /// page says so. The names of a notice the page has not confirmed go along, or this one would hide them.
+    /// page says so.
     fn tell_marker_unwritten(&mut self) {
-        let forgotten = self.notice.take().map(|n| n.forgotten).unwrap_or_default();
-        self.tell(forgotten, true);
+        self.tell(|n| n.plugins_held = true);
     }
 
     fn plugin_units(&self) -> impl Iterator<Item = &UnitRecord> {
@@ -710,7 +719,7 @@ impl Restore {
                     self.forget(id, out);
                 }
                 out.push(log(&format!("the last launch stopped while restoring {}; forgotten", names.join(", "))));
-                self.tell(names, false);
+                self.tell(|n| n.forgotten = names);
                 self.waiting = Some(Await::RemoveLeftover(leftover));
                 out.push(Action::RemoveMarker);
             }

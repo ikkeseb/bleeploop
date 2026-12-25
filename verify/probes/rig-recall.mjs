@@ -772,7 +772,7 @@ await probe(async ({ browser, open }) => {
   }
   /** The fake's record as this launch left it: the next page of the same process (a WebView reload) opens it. */
   const held = (r) => ({ status: r.state.status, volumes: r.state.volumes, notice: r.state.notice });
-  const NOTICE = { id: 7, forgotten: ['Fake Amp (VST3)'], pluginsHeld: false };
+  const NOTICE = { id: 7, forgotten: ['Fake Amp (VST3)'], pluginsHeld: false, missing: [] };
   const FORGOT = 'Could not restore the plugins. Add a plugin again to load it. x1';
   // An open or import that failed or stalled: one toast beside its log line (`rig-recall.ts` RIG_TOASTS).
   const THIS_TIME = 'Could not restore the plugins this time. Restart BleepLoop to bring them back. x1';
@@ -890,7 +890,7 @@ await probe(async ({ browser, open }) => {
   await chainLaunch({ rig: held(r) });
   r = await rigSettle();
   assert.deepEqual({ calls: r.calls, toasts: r.toasts }, { calls: [['open']], toasts: [] }, 'seen: no notice on the next page');
-  await chainLaunch({ seed: V089, rig: { notice: { id: 8, forgotten: [], pluginsHeld: true }, hold: ['seen'] } });
+  await chainLaunch({ seed: V089, rig: { notice: { id: 8, forgotten: [], pluginsHeld: true, missing: [] }, hold: ['seen'] } });
   r = await rigSettle({ recall: [/^\[rig-recall\] the crash marker could not be read or written/] });
   assert.deepEqual({ calls: r.calls.map(([name, x]) => (name === 'import' ? name : [name, x].filter((v) => v !== undefined).join(' '))), toasts: r.toasts, seenSaw: r.seenSaw },
     { calls: ['open', 'seen 8', 'import'], toasts: ['Could not restore the plugins this time. Restart BleepLoop to bring them back. x1'], seenSaw: 1 },
@@ -920,6 +920,12 @@ await probe(async ({ browser, open }) => {
   assert.deepEqual(r.toasts, [FORGOT, THIS_TIME], 'the plugins held back are told beside the forgotten ones');
   assert.match(await cp.evaluate(() => window.__lf.notify.toasts().at(-1).detail), /still saved.*free some space/i);
   assert.equal(chainApp.consumeConsoleErrors(/^\[rig-recall\] the crash marker could not be read or written/).length, 1);
+  // A plugin this launch's scan did not find is named, once for the page.
+  for (const id of [10, 11]) await cp.evaluate((n) => window.__lf.native.rig.raise(n), { ...NOTICE, id, pluginsHeld: true, missing: ['Gone Amp'] });
+  await cp.waitForTimeout(300);
+  r = await rigRead();
+  assert.deepEqual(r.toasts, [FORGOT, THIS_TIME, 'Could not find Gone Amp. Install it again and restart BleepLoop to bring it back. x1'], 'the missing plugin by its name');
+  assert.equal(chainApp.consumeConsoleErrors(/^\[rig-recall\] not in this launch's plugin scan: Gone Amp; kept in the rig record/).length, 1);
 
   // H4, both. The notice raised while the open is held (the event reaches the page first), then the open's answer
   // carrying it too: still one toast, one log line, `seen` once.

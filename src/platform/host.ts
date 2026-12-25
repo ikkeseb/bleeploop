@@ -510,6 +510,8 @@ export interface RigNotice {
   /** The crash marker could not be read (no plugin was restored this launch, built-ins were) or could not be
    * written (nothing more was restored from there on). What was held back stays in the record. */
   pluginsHeld: boolean;
+  /** The display names of the plugins the launch's scan did not find, kept in the record at their places. */
+  missing: string[];
 }
 
 /** `rig_open`'s and `rig_import`'s answer (`answer.rs` `RigAnswer`). */
@@ -546,8 +548,9 @@ export function decodeRigAnswer(raw: unknown, call: 'open' | 'import'): RigAnswe
 /** Whether `raw` reads as a `RigNotice`, strictly: an answer's `notice` and a `rig:notice` payload alike. */
 function isRigNotice(raw: unknown): raw is RigNotice {
   if (typeof raw !== 'object' || raw === null) return false;
-  const { id, forgotten, pluginsHeld } = raw as Record<string, unknown>;
-  return Number.isSafeInteger(id) && Array.isArray(forgotten) && forgotten.every((n) => typeof n === 'string') && typeof pluginsHeld === 'boolean';
+  const { id, forgotten, pluginsHeld, missing } = raw as Record<string, unknown>;
+  const names = (v: unknown) => Array.isArray(v) && v.every((n) => typeof n === 'string');
+  return Number.isSafeInteger(id) && names(forgotten) && names(missing) && typeof pluginsHeld === 'boolean';
 }
 
 /** A `rig:notice` payload's reader for `onNotice`'s `cb`, strict as `decodeRigAnswer`: a payload that is not a

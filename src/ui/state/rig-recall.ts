@@ -351,11 +351,12 @@ async function inTime(answer: Promise<unknown>, ms: number, what: string): Promi
   return true;
 }
 
-/** The newest rig notice this page took (native's ids rise), and which of its two toasts the page showed: each
- * once per page (a reload's page shows them again until `seen`). A launch can raise both, one after the other. */
+/** The newest rig notice this page took (native's ids rise), and which of its three toasts the page showed: each
+ * once per page (a reload's page shows them again until `seen`). A launch can raise them one after the other. */
 let noticeTaken = 0;
 let forgottenShown = false;
 let heldShown = false;
+let missingShown = false;
 
 function tellForgotten(forgotten: readonly string[]): void {
   const names = forgotten.join(', ');
@@ -377,6 +378,12 @@ function tellNotice(notice: RigNotice | null): void {
     heldShown = true;
     console.error('[rig-recall] the crash marker could not be read or written; plugins held back this launch');
     notifyError(RIG_TOASTS.thisTime, 'They are still saved. If the disk is full, free some space before you restart.');
+  }
+  if (notice.missing.length > 0 && !missingShown) {
+    missingShown = true;
+    const names = notice.missing.join(', ');
+    console.error(`[rig-recall] not in this launch's plugin scan: ${names}; kept in the rig record`);
+    notifyError(`Could not find ${names}. Install it again and restart BleepLoop to bring it back.`, 'Its place in the slot is still saved.');
   }
   platform.rig.seen(notice.id).catch((e: unknown) => {
     console.error('[rig-recall] could not confirm the rig notice; the next page shows it again', e);

@@ -432,11 +432,28 @@ fn c6_missing_from_scan_held_with_pending() {
     rig.open(record(slot(vec![plug(1), fx(2, UnitKind::Echo)], vec![fx(3, UnitKind::Ring)]), slot(vec![], vec![])), MarkerRead::None);
     assert!(rig.trace.contains(&Action::Scan(vec![plugin_ref(1).path])));
     assert!(rig.held(1));
+    let notice = rig.m.notice().cloned().expect("the page is told");
+    assert_eq!((notice.missing, notice.forgotten, notice.plugins_held), (vec!["Plug 1".to_string()], vec![], false));
     assert_eq!(rig.adds(), [2], "the units after it still go in");
     assert_eq!(rig.add_of(2).1, Place::After(vec![1]));
     assert!(!rig.trace.contains(&Action::Commit), "no placement under a held head");
     assert_eq!(rig.m.plan().pending[0], [fx(3, UnitKind::Ring)]);
     assert!(rig.done());
+}
+
+/// A missing plugin's notice keeps the names a crash marker forgot that no page has confirmed; a scan that
+/// finds everything tells nothing.
+#[test]
+fn a_missing_plugins_notice_keeps_the_forgotten_ones_names() {
+    let rec = || record(slot(vec![plug(1), plug(2)], vec![]), slot(vec![], vec![]));
+    let mut rig = Rig::new();
+    rig.found = Some(vec![]);
+    rig.open(rec(), MarkerRead::Names(vec![2]));
+    let notice = rig.m.notice().expect("told");
+    assert_eq!((&notice.forgotten[..], &notice.missing[..]), (&["Plug 2".to_string()][..], &["Plug 1".to_string()][..]));
+    let mut rig = Rig::new();
+    rig.open(rec(), MarkerRead::None);
+    assert_eq!(rig.m.notice(), None);
 }
 
 #[test]
