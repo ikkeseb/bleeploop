@@ -42,10 +42,7 @@
 //!
 //! **The plan is the restore's (D3, D10).** The first call that sees a record (an open, the import's
 //! commit, or a close that comes first) feeds [`lf_rig::Restore`] `Opened { record, marker }` (the
-//! marker as the store's open read it), then the views it has: the import's adoption view first (kept
-//! under `disk` with its commit, so a close that sees the record before the import's own `keep` still
-//! matches each adopted unit to its plate, and the player's removal of it ends it), then its own. From
-//! then on [`lf_rig::Restore::plan`] is the plan every projection writes by, and a later open (a
+//! marker as the store's open read it), then its own view. From then on [`lf_rig::Restore::plan`] is the plan every projection writes by, and a later open (a
 //! reload) starts nothing (D1). **Restore then project, same view:** each tick feeds the restore the
 //! driver's inputs, then `ViewChanged` with a fresh `rig_view`, then projects that view with the plan,
 //! all under one `inner`, so the two never judge an id apart ([`lf_rig::Plan::fate`]); a view is taken
@@ -182,9 +179,6 @@ struct DiskState {
     at: u64,
     /// The crash marker as the store's open found it (D6), for the restore's `Opened`.
     marker: Option<MarkerRead>,
-    /// The view the import adopted the chains at (D12), kept with its commit: the restore's plan is
-    /// matched at it first, whoever makes the plan.
-    adopted: Option<RigView>,
 }
 
 /// What a step under `disk` found, for `inner` and the answer.
@@ -193,7 +187,6 @@ struct Seen {
     stored: Option<RigRecord>,
     at: u64,
     marker: MarkerRead,
-    adopted: Option<RigView>,
 }
 
 impl Rig {
@@ -238,10 +231,9 @@ impl Rig {
     }
 
     /// `rig_import` (D12, D13): the page's upgrade of the legacy keys, stored only while no record
-    /// exists (else answered `present`, nothing stored). Each slot whose model holds applied units takes
-    /// them from a fresh view in place of the import's (DEV adoption); an import id the model holds
-    /// refuses it. Its commit is its durability: a failed write is an `Err`, and the next launch answers
-    /// `absent`. A replaced page's import is `Err("stale")`, checked at the call and again under `disk`
+    /// exists (else answered `present`, nothing stored). A unit the player already put in stays in the
+    /// chain, and the restore adds the record's beside it; an import id the model holds refuses it. Its
+    /// commit is its durability: a failed write is an `Err`, and the next launch answers `absent`. A replaced page's import is `Err("stale")`, checked at the call and again under `disk`
     /// right before the commit (a `host_init` meanwhile stores nothing).
     pub(crate) fn import(&self, model: &(impl RigModel + ?Sized), doc: (&PluginHostState, u32), text: &str) -> Result<RigAnswer, String> {
         let stale = || doc.0.frontend_epoch.load(Relaxed) != doc.1;
@@ -276,12 +268,10 @@ impl Rig {
             };
             if commit == Commit::Committed {
                 disk.at += 1;
-                disk.adopted = Some(view.clone());
             }
             (commit, Self::found(&disk))
         };
-        // `present` after its commit is an open with that record: the plan is made at the adoption's
-        // view (an adopted unit matched to its plate), and the restore starts.
+        // `present` after its commit is an open with that record: the plan is made and the restore starts.
         let started = self.keep(&seen, Some(&view));
         self.start(started);
         match commit {
@@ -358,13 +348,13 @@ impl Rig {
             None => (RigStatus::Unavailable, None),
         };
         let marker = disk.marker.clone().unwrap_or(MarkerRead::None);
-        Seen { status, stored, at: disk.at, marker, adopted: disk.adopted.clone() }
+        Seen { status, stored, at: disk.at, marker }
     }
 
     /// Keep the store's copy in `inner` unless a newer one is there. The first record the process finds
-    /// or imports starts the restore (`Opened`), then is judged at the adoption's view (an import's) and
-    /// at `view` (taken after the store's copy, each lock released), in that order; the restore's
-    /// actions so far are answered for the caller to start ([`Rig::start`]; close drops them). Every
+    /// or imports starts the restore (`Opened`), then is judged at `view` (taken after the store's
+    /// copy, each lock released); the restore's actions so far are answered for the caller to start
+    /// ([`Rig::start`]; close drops them). Every
     /// call that can first see a record passes its view; a tick's (after a commit) need not.
     fn keep(&self, seen: &Seen, view: Option<&RigView>) -> Vec<Action> {
         let mut inner = lock(&self.inner);
@@ -378,9 +368,7 @@ impl Rig {
             if let (Some(record), Some(view)) = (&seen.stored, view) {
                 inner.opened = true;
                 started.extend(inner.restore.handle(Event::Opened { record: record.clone(), marker: seen.marker.clone() }));
-                for view in seen.adopted.iter().chain([view]) {
-                    started.extend(inner.restore.handle(Event::ViewChanged(view.clone())));
-                }
+                started.extend(inner.restore.handle(Event::ViewChanged(view.clone())));
             }
         }
         started

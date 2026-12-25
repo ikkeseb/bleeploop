@@ -375,7 +375,10 @@ below reads an old key through the resolver that reads it today, so a missing ke
   still runs, calls `rig.import(record)` (the player is told after 5 s), which native stores only while it has none
   (`src/ui/state/rig-recall.ts` `openRig`, `importRig`). An answer of another shape than D13's counts as a
   refusal. Nothing is imported on a page where a storage read threw. Until the open answered other than `absent`,
-  or the import is over, the page refuses chain edits: native would keep an add in place of the old plugin. The upgrade runs after a scan of the legacy recall's plugin paths: each slot's plugin a
+  or the import is over, the page refuses chain edits: the restore yields to what the chain already holds. A unit the player did
+  put in before the import (a page whose import failed) stays, and the restore adds the old ones beside it: an
+  effect of theirs ends up behind the old plugin; a full chain keeps the old plugin in the record for a later launch; an old
+  source yields to a source of the player's. The upgrade runs after a scan of the legacy recall's plugin paths: each slot's plugin a
   plugin unit with a fresh id (dropped when the legacy crash marker is stored, as v0.8.9 would have), else its
   source as `instrument.ts` resolves `lf.slotSource.<n>` (unset: Lead in A, Bass in B, Off on a guitar-first
   install) as a SYNTH unit or an empty chain. The old keys stay one release.

@@ -312,8 +312,8 @@ export function dropLevelByRole(slot: 0 | 1): void {
 const IMPORT_WAIT_MS = 5000;
 
 /** Whether the import may still come: from `openRig` until native answered other than `absent`, or the import
- * answered, failed or was not sent. Native keeps what a chain already holds in place of the import's and drops an
- * add still loading, so chain edits are refused meanwhile (`chain.ts`, `sound-chain.ts`) with `RESTORING`. */
+ * answered, failed or was not sent. The restore yields to what a chain already holds (an old source to the player's,
+ * any old unit to a full chain), so chain edits are refused meanwhile (`chain.ts`, `sound-chain.ts`) with `RESTORING`. */
 const [restoringRig, setRestoringRig] = createSignal(false);
 export { restoringRig };
 export const RESTORING = 'still restoring the plugins';
@@ -456,8 +456,7 @@ export function openRig(d: RigHandoverDeps): RigOpening {
 /**
  * The handover's second half, once the device runs and the plugin host is up: only when `opening` (`openRig`'s
  * answer, late or not) is `absent`, the upgrade of the old keys (§6) from this launch's scan of the legacy recall's
- * plugins, with no reported chains (D12: native adopts what its model holds), and one `rig.import`, which native
- * stores only while it has none. The fader shows the upgrade's levels until the import answers, then the answer's.
+ * plugins, and one `rig.import`, which native stores only while it has none. The fader shows the upgrade's levels until the import answers, then the answer's.
  * An import that failed (a failed write, an invalid answer) or was not sent (a storage read threw, or no device
  * runs: native would restore into none) leaves no record, so the next launch imports again: one log line and one
  * toast, but for a replaced page's (`'stale'`: the newer page tells its own). Settles `rigRecallDone`.

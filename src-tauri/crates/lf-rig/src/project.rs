@@ -1,5 +1,5 @@
 //! The record as a projection of the chain model (D3), what kind of change a new projection is to the
-//! writer, and the page's import with DEV adoption (D12). Pure: the app's glue takes the settings' slot
+//! writer, and the page's import (D12). Pure: the app's glue takes the settings' slot
 //! gains, then `Model::rig_view` (each lock released before the next), and calls these with the
 //! restore's [`Plan`]; the [`crate::store::Store`] writes what they return.
 //!
@@ -195,11 +195,10 @@ pub enum ImportError {
     IdHeld(UnitId),
 }
 
-/// The page's upgrade as the record to store (D12): read as a file is ([`RigRecord::read`]); each
-/// slot whose model holds an applied unit takes the model's applied units, their ids and order, in
-/// place of the import's (DEV adoption: a page that ran chain mode before this build added them),
-/// keeping the import's `pending`; each slot's volume per D2. An import id any plate of the model
-/// holds refuses the import. `view` is a fresh `rig_view`, taken for this import.
+/// The page's upgrade as the record to store (D12): read as a file is ([`RigRecord::read`]), each slot's
+/// volume per D2. The record keeps its units whatever the chains hold: a unit the player already put in stays
+/// in the model, and the projection writes it beside them once the restore runs. An import id any plate of
+/// the model holds refuses the import. `view` is a fresh `rig_view`, taken for this import.
 pub fn import(text: &str, view: &RigView, held: Volumes) -> Result<RigRecord, ImportError> {
     let mut record = RigRecord::read(text.as_bytes()).map_err(ImportError::Unreadable)?;
     let plates: BTreeSet<UnitId> = view.slots.iter().flatten().map(|p| p.id).collect();
@@ -208,12 +207,8 @@ pub fn import(text: &str, view: &RigView, held: Volumes) -> Result<RigRecord, Im
         return Err(ImportError::IdHeld(id));
     }
     let volumes = volumes(&record, held);
-    for (s, slot) in record.slots.iter_mut().enumerate() {
-        let adopted: Vec<UnitRecord> = view.slots[s].iter().filter(|p| p.applied).filter_map(|p| unit_of(p, None)).collect();
-        if !adopted.is_empty() {
-            slot.units = adopted;
-        }
-        slot.volume = volumes[s];
+    for (slot, volume) in record.slots.iter_mut().zip(volumes) {
+        slot.volume = volume;
     }
     Ok(record)
 }

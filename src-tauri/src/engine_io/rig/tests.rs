@@ -759,33 +759,26 @@ fn import_over_a_present_record_answers_present() {
     assert_eq!(folder.bytes(files()), before, "nothing stored over the record");
 }
 
-/// DEV adoption (D12): a slot whose chain holds applied units takes them, their ids and order, in place
-/// of the import's, keeping the import's `pending`; a slot the chain holds nothing applied in keeps the
-/// import's units. Each slot's volume per D2.
+/// The import never takes a player's unit in place of the old rig's (D12): the record is stored as the page
+/// made it (each slot's volume per D2), and the next write holds the player's applied unit beside its units.
 #[test]
-fn import_adopts_the_chains_applied_units() {
+fn import_keeps_the_records_units_beside_the_players() {
     let device = fast_device();
     let host = device.host();
-    let folder = Folder::new("adopt");
+    let folder = Folder::new("import-beside");
     let rig = folder.rig();
     let doc = PluginHostState::default();
     let epoch = doc.begin_frontend_session();
-    let amp = plugin("adopt");
-    let _seated = seat(host, 130, &amp, 0, 0);
-    let _unapplied = reserve(host, 131, &plugin("adopt-loading"), 1, 0);
+    let _seated = seat(host, 130, &plugin("import-beside"), 0, 0);
 
     let mut import = record(vec![echo_unit(201)], vec![echo_unit(202)]);
-    import.slots[0].pending = vec![echo_unit(203)];
     import.slots[0].volume = 0.8;
     let answer = rig.import(host, (&doc, epoch), &import_text(&import)).expect("stored");
     assert_eq!((answer.status, answer.volumes), (RigStatus::Present, Some([0.8, 1.0])));
+    assert_eq!(folder.read(), import, "the record as the page made it");
 
-    let stored = folder.read();
-    assert_eq!(stored.slots[0].units.iter().map(|u| u.id).collect::<Vec<_>>(), vec![130], "the chain's applied unit, not the import's");
-    assert_eq!(path_of(&stored.slots[0].units[0]), amp.path);
-    assert_eq!(stored.slots[0].pending.iter().map(|u| u.id).collect::<Vec<_>>(), vec![203], "the import's pending kept");
-    assert_eq!(stored.slots[1].units.iter().map(|u| u.id).collect::<Vec<_>>(), vec![202], "a never-applied plate adopts nothing");
-    assert_eq!(stored.slots[0].volume, 0.8);
+    tick(&rig, host);
+    assert_eq!((folder.ids(0), folder.ids(1)), (vec![201, 130], vec![202]), "the old unit at its place, the player's after it");
 }
 
 /// An import id a plate of the chain holds refuses the import: nothing is stored, and the next open
@@ -806,48 +799,26 @@ fn import_refuses_an_id_the_chain_holds() {
     assert_eq!(rig.open(host).status, RigStatus::Absent);
 }
 
-// ── the plan's judgement at the adoption's view and at close's full view (D3, D7) ───────────────────
-
-/// A DEV import's adopted unit is matched to its plate, so the player's removal of it before the
-/// writer's next tick ends it: the record does not write it back.
-#[test]
-fn an_adopted_unit_the_player_removes_before_a_tick_is_not_written_back() {
-    let device = fast_device();
-    let host = device.host();
-    let folder = Folder::new("adopt-removed");
-    let rig = folder.rig();
-    let doc = PluginHostState::default();
-    let epoch = doc.begin_frontend_session();
-    let uh = seat(host, 150, &plugin("adopt-removed"), 0, 0);
-    rig.import(host, (&doc, epoch), &import_text(&record(vec![echo_unit(250)], Vec::new()))).expect("stored");
-    assert_eq!(folder.ids(0), vec![150], "adopted");
-
-    remove(host, 150);
-    tick(&rig, host);
-    assert_eq!(folder.ids(0), Vec::<UnitId>::new(), "the player's removal stands");
-    assert!(matches!(take_back(&uh), Back::Removed(_)));
-    uh.release();
-}
+// ── the plan's judgement at close's full view (D3, D7) ──────────────────────────────────────────────
 
 /// A close that sees the record before the import's own `keep` has run (that window, set here by hand)
-/// still makes the plan at the adoption's view first: the adopted unit is matched to its plate there, so
-/// the player's removal of it before close ends it, and close does not write it back.
+/// makes the plan itself: the record's unit keeps its place, and the player's removal of a unit put in
+/// before the import stands.
 #[test]
-fn close_before_the_imports_keep_ends_an_adopted_unit_the_player_removed() {
+fn close_before_the_imports_keep_writes_the_records_units() {
     let device = fast_device();
     let host = device.host();
-    let folder = Folder::new("adopt-close");
+    let folder = Folder::new("import-close");
     let rig = folder.rig();
     let doc = PluginHostState::default();
     let epoch = doc.begin_frontend_session();
-    let uh = seat(host, 155, &plugin("adopt-close"), 0, 0);
+    let uh = seat(host, 155, &plugin("import-close"), 0, 0);
     rig.import(host, (&doc, epoch), &import_text(&record(vec![echo_unit(255)], Vec::new()))).expect("stored");
-    assert_eq!(folder.ids(0), vec![155], "adopted");
     *lock(&rig.inner) = Inner::default();
 
     remove(host, 155);
     rig.close(host);
-    assert_eq!(folder.ids(0), Vec::<UnitId>::new(), "the player's removal stands");
+    assert_eq!(folder.ids(0), vec![255], "the old unit kept, the removed one gone");
     assert!(matches!(take_back(&uh), Back::Removed(_)));
     uh.release();
 }

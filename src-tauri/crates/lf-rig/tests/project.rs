@@ -1,5 +1,5 @@
 //! The record as a projection of the chain model (D3, D4), a change's kind for the writer, the slot
-//! volume's rule (D2) and the import's adoption (D12). Views here are what `Model::rig_view` hands the
+//! volume's rule (D2) and the import (D12). Views here are what `Model::rig_view` hands the
 //! rig; that the model sets `applied` and `added_by` as these assume is CP2b's to prove on the model.
 
 use std::collections::BTreeMap;
@@ -358,44 +358,16 @@ fn params_are_values_order_is_structure() {
 
 // ── the import ───────────────────────────────────────────────────────────────────────────────────────
 
-fn amp_plate(id: UnitId, token: u64, applied: bool) -> PlateView {
-    PlateView {
-        id,
-        added_by: token,
-        kind: UnitKind::Plugin,
-        plugin: Some(amp()),
-        name: "Amp Sim".into(),
-        params: None,
-        bypass: true,
-        source: false,
-        state: if applied { PlateState::Seated } else { PlateState::Loading },
-        applied,
-        failed_add: false,
-    }
-}
-
 #[test]
-fn import_adopts_the_model_chain_fresh() {
+fn import_keeps_its_units_whatever_the_model_holds() {
     let mut upgraded = record(vec![echo(1, 0.5)]);
     upgraded.slots[0].pending = vec![echo(2, 0.3)];
     upgraded.slots[1].units = vec![echo(3, 0.5)];
     let text = serde_json::to_string(&upgraded).expect("serializes");
-    // Slot A's model holds an applied amp, a fresh add not yet applied and an applied ECHO; slot B's
-    // holds nothing.
-    let v = view(vec![amp_plate(40, 400, true), with(plate(41, 410, 0.5), PlateState::Waiting, false), plate(42, 420, 0.7)]);
-    let out = import(&text, &v, [None, Some(0.6)]).expect("imports");
-    let [a, b] = &out.slots;
-    assert_eq!(a.units.iter().map(|u| u.id).collect::<Vec<_>>(), [40, 42], "the model's applied units in chain order, in place of the import's");
-    assert_eq!(a.units[1], echo(42, 0.7));
-    match &a.units[0].body {
-        UnitBody::Plugin(p) => assert_eq!((&p.plugin, p.name.as_deref()), (&amp(), Some("Amp Sim"))),
-        other => panic!("the amp, got {other:?}"),
-    }
-    assert!(a.units[0].bypassed());
-    assert_eq!(a.pending, [echo(2, 0.3)], "the import's pending kept");
-    assert_eq!(a.volume, 0.8);
-    assert_eq!(b.units, [echo(3, 0.5)], "a slot whose model holds nothing keeps the import's units");
-    assert_eq!(b.volume, 0.6);
+    // Slot A's model holds an ECHO the player put in; slot B's holds nothing.
+    let out = import(&text, &view(vec![plate(42, 420, 0.7)]), [None, Some(0.6)]).expect("imports");
+    upgraded.slots[1].volume = 0.6;
+    assert_eq!(out, upgraded, "the page's record, each volume per D2");
 }
 
 #[test]

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use lf_rig::restore::{SEED_BACKOFF_MAX, SEED_LOG_AFTER};
 use lf_rig::{
-    project, Action, AddFail, AddOk, AddState, Disposition, Event, Fate, InstallToken, MarkerRead, Place, PlateState, PlateView, PluginRecord,
+    import, project, Action, AddFail, AddOk, AddState, Disposition, Event, Fate, InstallToken, MarkerRead, Place, PlateState, PlateView, PluginRecord,
     PluginRefView, Restore, Retry, RigRecord, RigView, SlotRecord, UnitBody, UnitId, UnitKind, UnitRecord, Version1,
 };
 
@@ -1417,4 +1417,51 @@ fn a_same_unit_plate_not_applied_at_the_add_holds_the_unit() {
     rig.remove_plate(1);
     assert!(rig.held(1));
     assert_eq!(rows(&rig.projected(&rec)), BTreeMap::from([(1, 1)]));
+}
+
+// ── an import beside the player's units ──────────────────────────────────────────────────────────────
+
+/// Import a record with `old` in slot A into a model whose slot A holds the player's `plates`, open the
+/// restore with it, and answer what the projection then writes in slot A.
+fn import_beside(rig: &mut Rig, old: UnitRecord, plates: Vec<PlateView>) -> (RigRecord, Vec<UnitId>) {
+    rig.view.slots[0] = plates;
+    let text = serde_json::to_string(&record(slot(vec![old], vec![]), slot(vec![], vec![]))).expect("serializes");
+    let rec = import(&text, &rig.view, [None, None]).expect("imports");
+    let event = rig.view_event();
+    rig.feed(event);
+    rig.open(rec.clone(), MarkerRead::None);
+    let ids = rig.projected(&rec).slots[0].units.iter().map(|u| u.id).collect();
+    (rec, ids)
+}
+
+/// The import never takes a player's unit in place of the old plugin (D12): the restore adds the old one at
+/// the head of the player's effect, both are written, and the player's removal of theirs leaves the old one.
+#[test]
+fn an_import_beside_the_players_effect_restores_the_old_plugin_and_keeps_both() {
+    let mut rig = Rig::new();
+    let (rec, mut ids) = import_beside(&mut rig, plug(1), vec![plate(&fx(50, UnitKind::Echo), 500, PlateState::Seated, true, false)]);
+    ids.sort_unstable();
+    assert_eq!((rig.adds(), rig.add_of(1), ids), (vec![1], (0, Place::After(vec![])), vec![1, 50]));
+    rig.remove_plate(50);
+    assert_eq!(rig.projected(&rec).slots[0].units.iter().map(|u| u.id).collect::<Vec<_>>(), [1]);
+}
+
+/// A chain the player filled to its eight units refuses the old plugin: it is held at its place for a later
+/// launch, and the player's eight are written after it.
+#[test]
+fn an_import_into_a_full_chain_holds_the_old_plugin_at_its_place() {
+    let mut rig = Rig::new().answer(1, &[Ans::Host(Retry::Launch)]);
+    let full = (50..58).map(|id| plate(&fx(id, UnitKind::Echo), u64::from(id), PlateState::Seated, true, false)).collect();
+    let (_, ids) = import_beside(&mut rig, plug(1), full);
+    assert!(rig.held(1) && rig.done());
+    assert_eq!(ids, [1, 50, 51, 52, 53, 54, 55, 56, 57]);
+}
+
+/// Two sources cannot share a slot: the old one yields to the source the player put in (D9), its tone kept.
+#[test]
+fn an_imported_source_yields_to_the_players_source() {
+    let mut rig = Rig::new().answer(1, &[Ans::SourceTaken]);
+    let (_, ids) = import_beside(&mut rig, plug(1), vec![plate(&fx(50, UnitKind::Synth), 500, PlateState::Seated, true, true)]);
+    assert_eq!((rig.disposition(1), ids), (Some(&Disposition::Yielded), vec![50]));
+    assert!(!rig.trace.contains(&Action::Forget { id: 1 }));
 }
