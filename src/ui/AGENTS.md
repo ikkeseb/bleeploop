@@ -91,15 +91,13 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   the feed's `Toggled`, never their own flip (`state/engine-store.ts` `toggleSetting`); GO LIVE's press
   sends the engine's toggle too, and what means a value (an unload's live-off, a reload's resume, an
   effect pick's auto-start) `SetSlotLive`; the cap shows the feed's `live` (`state/native-io.ts`).
-- **The chain seam:** DEV opts in with `__lfChainFake` in the browser and `lf.chainNative` (localStorage,
-  read once per page: `src/platform/host.tauri.ts`) on Windows; a Windows release never does. JACK runs
-  it in every Linux build.
+- **The chain seam:** every Tauri build runs the chain; the browser fake with `__lfChainFake`.
   When `platform.chain.available`, each slot draws the feed's `chains` (`units/ChainLine.tsx`,
   `state/chain.ts`): one plate anatomy, the `+`, moves by menu and drag, the OTT's, the ECHO's, the REVERB's and the RING MOD's faces (one
   frame, `units/UnitFace.tsx`: home just under the plate, nothing drawn between them, moved and scaled by
   the player, kept per kind in `lf.unitFaces`; free-standing, drawn by `units/FaceHost.tsx` apart from the
   row, so a press beside one plays the looper, a fold leaves it open, and the stage view hides and keeps it,
-  its draw loops idle meanwhile and under the tuner; one per kind, the last touched on top); otherwise the row is the fixed topology
+  its draw loops idle meanwhile and under the tuner; one per kind, the last touched on top); otherwise (the browser without the fake) the row is the fixed topology
   (`instrument/InstrumentSlot.tsx`), and the feed's
   `chains` apply to nothing. A plate moves
   when the feed says so, never on drop; a drop is judged at its release, from the plates' places when the drag
@@ -108,7 +106,8 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   sent leave it (a reloading source is still the source); the host resolves the rest. A gesture reaches only a
   seated unit, and a popover or a face of a unit that stops being seated closes. The IN FX pedals
   (`InFxEcho`, `InFxReverb`, `InFxRing`, `InFxOtt`) and their keys switch every built-in unit of the kind in
-  both chains (`Toggle.Units`); the legacy sends stay off, their row undrawn.
+  both chains (`Toggle.Units`); the legacy sends stay off, their row undrawn. A plugin the player adds starts
+  itself once seated (`state/chain.ts` `startPicked`): LIVE in a chain that takes input, the first one's editor.
 - **One lane derivation:** a lane's display state, word, well message and count-in come from
   `looper/lane-state.ts`; the looper lanes and the stage view (`src/ui/stage/`) both read it, so a new
   state lands there once.
@@ -125,24 +124,23 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
 
 ## Open threads (non-gate)
 
-- **Chain mode's activation.** Without its platform's opt-in, `tauriChainHost` rejects chain calls before IPC:
-  Windows' is DEV only (`lf.chainNative`); JACK's is native's marker in every build, which
-  also gives the chain the plugin library (`PluginHost.library`: Plugins page, Rescan, `+`) without a legacy slot host.
-  The JACK switch enables every built-in and CLAP/VST3 plugins of any role (not VST2). Both hosts support contract §6's durable migration
+- **The fixed slots leave.** No Tauri build runs them. JACK's marker
+  (`jackHost`) gives its page the plugin library (`PluginHost.library`: Plugins page, Rescan, `+`) without a legacy slot host.
+  JACK seats every built-in and CLAP/VST3 plugins of any role (not VST2). Both hosts run contract §6's durable migration
   (the record, its restore and its crash marker native, `engine_io/rig/` with its rules in
   `src-tauri/crates/lf-rig`, on JACK with no send counted as pedal-bound and what it cannot seat held;
   the page's one-time handover of the legacy keys' upgrade, `state/rig-recall.ts`
   `openRig` and `importRig`, the upgrade in `state/rig-record.ts`), the legacy sends kept silent with their
   keys untouched (`state/engine-store.ts`), and the input effects on `Toggle.Units` (the UI's own press,
-  `src/app/actions.ts`; a learned pedal through native MIDI's `midi_subscribe_chain`, Windows only). Not built: the activation itself (the flag
-  and the legacy arms go), step 1b (`Builtin`, `SetInstrumentGain` and `Instruments` leave the engine) and
-  `input_fx.rs`' retirement (contract §9, E3). Chain mode
-  already routes notes to the slot (`{ Slot: n }`) and sends the slot's level as `SetSlotGain`, never the
+  `src/app/actions.ts`; a learned pedal, native MIDI's, Windows only). Left: the fixed slots' own code (the legacy
+  arms), step 1b (`Builtin`, `SetInstrumentGain` and `Instruments` leave the engine) and
+  `input_fx.rs`' retirement (contract §9, E3). The page
+  routes notes to the slot (`{ Slot: n }`) and sends the slot's level as `SetSlotGain`, never the
   legacy `Builtin` target or `SetInstrumentGain`; a synth choice on a slot a seated SYNTH heads is a pick on
   it through the note router (§4, `state/chain.ts` `pickSynth`), and a source applied at a chain's head takes
   the keys, a restored one only while nothing is chosen and the keys slot plays no source (§4,
   `keysFollowSources`). Next check: a native restore on Windows
-  (`tauri dev` with `lf.chainNative`, a v0.8.9 profile: the upgrade, a restart bringing each unit back
+  (a release build over a v0.8.9 profile: the upgrade, a restart bringing each unit back
   under its id with its tone, a learned IN FX pedal on `Toggle.Units`).
 
 - **Chain mode's edges on the fake, left at the branch's third review** (each read from source by a

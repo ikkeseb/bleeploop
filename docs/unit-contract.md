@@ -41,9 +41,8 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
 - **The rig record is the native host's** (decided 2026-11-25: the record, its writer, the restore and the
   crash marker; their rules in `src-tauri/crates/lf-rig`, the glue in `src-tauri/src/engine_io/rig/`). The
   page keeps only the one-time upgrade of the WebView's old record and hands it over (§6). The record, its
-  writer and the shutdown's close are wired into the app with chain mode: on Windows DEV only, behind
-  `lf.chainNative`; on Linux in every build (on the ordinary
-  profile, whose legacy setup its first launch upgrades in place), whose restore holds
+  writer and the shutdown's close run in every build, on the ordinary
+  profile, whose legacy setup its first launch upgrades in place; on Linux the restore holds
   what JACK does not seat (§6). The restore and the crash
   marker run behind a host interface (`RestoreHost`, `engine_io/rig/restore.rs`) the app provides
   (`engine_io/rig/host.rs`); with no engine started, no restore runs. `rig.json` in the app-local data folder (`rig.dev.json`
@@ -333,9 +332,8 @@ below reads an old key through the resolver that reads it today, so a missing ke
   (`engine_io/midi/bindings.rs`); `InFxEcho`, `InFxReverb`, `InFxRing`, `InFxOtt` run `Toggle::Units(kind)`
   (`midi/actions.rs`): every unit of that kind in both chains; if any is on, all go bypassed, else all come
   on; answered by one `Toggled` and each changed `Chain`; with none of the kind it does nothing and answers
-  no event (`api.rs`). In chain mode native MIDI knows it from the page's subscription
-  (`midi_subscribe_chain`), and the UI's own press of an input effect (`src/app/actions.ts`) sends the same
-  `Toggle.Units`; legacy mode keeps the sends. `ToggleUnit` serves a pedal bound to one unit; learning one
+  no event (`api.rs`). The UI's own press of an input effect (`src/app/actions.ts`) sends the same
+  `Toggle.Units`. `ToggleUnit` serves a pedal bound to one unit; learning one
   is not in this build.
 - **The old sends become units in two durable steps,** as a plugin chain's role is known only at
   activation (§The picture: VST2's scan and activation disagree). The upgrade's record, imported once as
