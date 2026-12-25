@@ -222,7 +222,7 @@ impl EngineHost {
     }
 
     pub(crate) fn open(&self, request: DeviceRequest, force: bool) -> Result<DeviceStatus, OpenError> {
-        self.open_with(request, force, Prepared::new)
+        self.open_with(request, force, |r| Prepared::new(r, self.core.engine_rate().is_none()))
     }
 
     fn open_with(
@@ -281,7 +281,7 @@ impl EngineHost {
         if switched.is_err() && lock(&self.core.jack.run).device.is_none() {
             if let Some(old) = previous {
                 let restored = (|| -> Result<(), String> {
-                    let mut rollback = Prepared::new(&old)?;
+                    let mut rollback = Prepared::new(&old, false)?;
                     if self.core.engine_rate().is_some_and(|rate| rate != rollback.rate()) {
                         return Err("the previous JACK route changed sample rate".into());
                     }
