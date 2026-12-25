@@ -1742,6 +1742,13 @@ impl Chains {
         // still seated, saves again, and a failure this call answers parks the tone again (but for a
         // candidate that applied and left before its outcome was read: its load used the tone).
         let redeemed = tone.clone();
+        let seated = lock_registry(&self.registry).get(&unit).cloned();
+        if let Some(Owner::Plugin(p)) = seated.as_deref().map(|entry| &entry.owner) {
+            if let Err(why) = p.owner.save_waiting() {
+                log::warn!("[chain_cmds] slot {slot} unit {unit}: its last change waits out the import: {why}");
+            }
+        }
+        drop(seated);
         let imported = match store.redeem(&key, tone) {
             Ok(imp) => imp,
             Err(why) => {

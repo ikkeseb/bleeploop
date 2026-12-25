@@ -40,6 +40,10 @@ use crate::engine_io::unit_host::{Activated, Back, Op, OpState, SubmitError, Ter
 /// thread of a `TestDevice` can starve for 2 s on a loaded machine.)
 const ASK_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 30 } else { 5 });
 
+/// How long a session import waits for the seated plugin's waiting change. One not saved by then stays waiting
+/// (`ToneKeeper::poll`), so a busy plugin holds no import up.
+const SAVE_WAITING_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 30 } else { 1 });
+
 /// The owner's poll while no hosted editor is open: plugin callbacks, restarts and evictions are
 /// serviced within this.
 const OWNER_POLL: Duration = Duration::from_millis(20);
@@ -1120,6 +1124,16 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
                     OwnerRequest::SaveTone(reply) => {
                         let _ = reply.send(save(&mut tone, &mut plugin, "asked"));
                     }
+                    OwnerRequest::SaveWaiting(reply) => {
+                        let mut saved = Ok(());
+                        if tone.dirty() {
+                            saved = save(&mut tone, &mut plugin, "before a session import").map(drop);
+                            // The plugin may take the last edit only at its next block: saved again, should
+                            // the import fail.
+                            tone.note_change(Instant::now());
+                        }
+                        let _ = reply.send(saved);
+                    }
                     OwnerRequest::ListParams(reply) if settling => {
                         let _ = reply.send(Err("the plugin keeps changing its layout: its parameters cannot be read".to_string()));
                     }
@@ -1499,7 +1513,7 @@ impl UnitOwner {
 
     /// The plugin's parameters, with live values; refreshes the ids `set_param` accepts.
     pub(crate) fn list_params(&self) -> Result<Vec<ParamDesc>, String> {
-        self.ask("list_params", OwnerRequest::ListParams)
+        self.ask("list_params", ASK_TIMEOUT, OwnerRequest::ListParams)
     }
 
     /// Save the plugin's tone now, through its owner, into the store; returns the tone file's bytes.
@@ -1510,7 +1524,12 @@ impl UnitOwner {
 
     /// Save the plugin's tone now, through its owner, into the store; answers what the save did.
     pub(crate) fn save_tone(&self) -> Result<Saved, String> {
-        self.ask("take_tone", OwnerRequest::SaveTone)
+        self.ask("take_tone", ASK_TIMEOUT, OwnerRequest::SaveTone)
+    }
+
+    /// Save a change that waits to be saved, if one does, before a session import replaces the tone.
+    pub(crate) fn save_waiting(&self) -> Result<(), String> {
+        self.ask("save_waiting", SAVE_WAITING_TIMEOUT, OwnerRequest::SaveWaiting)
     }
 
     /// Set a parameter the plugin listed: the unit applies it at the start of the next block it
@@ -1600,10 +1619,11 @@ impl UnitOwner {
         self.join()
     }
 
-    /// One owner round trip for a request with a typed reply, bounded by [`ASK_TIMEOUT`].
+    /// One owner round trip for a request with a typed reply, bounded by `wait`.
     fn ask<T>(
         &self,
         op: &str,
+        wait: Duration,
         build: impl FnOnce(SyncSender<Result<T, String>>) -> OwnerRequest,
     ) -> Result<T, String> {
         let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
@@ -1611,7 +1631,7 @@ impl UnitOwner {
             .send(build(reply_tx))
             .map_err(|_| "unit owner thread gone".to_string())?;
         reply_rx
-            .recv_timeout(ASK_TIMEOUT)
+            .recv_timeout(wait)
             .map_err(|e| format!("{op} timed out: {e}"))?
     }
 }

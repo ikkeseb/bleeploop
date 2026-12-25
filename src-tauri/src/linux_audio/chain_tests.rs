@@ -1261,6 +1261,24 @@ fn a_reload_that_times_out_gives_the_units_own_tone_back() {
     twins.finish();
 }
 
+/// A change still waiting to be saved when a session import begins is on file once the import has failed.
+#[test]
+fn a_change_waiting_as_a_failed_import_begins_is_on_file() {
+    let mut twins = Twins::new("reload-waiting", [b"ten-dialed", b"eleven-dialed"]);
+    let doc = (&twins.rig.doc, twins.rig.epoch);
+    let changed = FakePluginConfig { edited: Some(Arc::default()), state_bytes: b"twelve-dialed".to_vec(), ..exits(&Arc::default()) };
+    let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(twins.plugin.clone()), params: None, bypass: false };
+    let added = twins.rig.chains.add(&twins.rig.host, doc, Some(&twins.store), 0, 12, spec, 2, None, Arc::new(|_| {}), &Twins::opener(changed));
+    assert_eq!(added, Ok(Added::Seated));
+    assert_eq!(twins.rig.chains.set_param(&twins.rig.host, doc, 12, 1, 0.75), Ok(()));
+
+    let failing = FakePluginConfig { fail_load: Some("the test fails it".into()), ..twins.fake() };
+    assert_eq!(import_into(&twins, 12, b"session's", failing), Ok(Reloaded::Failed));
+    let kept = std::fs::read(twins.dir.join("unit-12.tone")).expect("the change is on file");
+    assert_eq!(decode_tone(&kept).expect("it decodes").state, b"twelve-dialed");
+    twins.finish();
+}
+
 /// Going from one preset of an amp to another removes the unit and adds the same plugin at once. The old
 /// instance still closes when its removal answers, and the new one must own the editor all the same.
 #[test]
