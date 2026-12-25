@@ -422,38 +422,22 @@ pub fn run() {
             engine_io::mode::engine_feed_ack,
             engine_io::mode::engine_snapshot,
             engine_io::mode::engine_load_session,
-            // The ChainHost: DEV only on Windows (lf.chainNative); on JACK every build registers them.
-            #[cfg(any(debug_assertions, target_os = "linux"))]
+            // The ChainHost.
             engine_io::chain_cmds::chain_add,
-            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::rig::recall::chain_recall,
-            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_remove,
-            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_reload,
-            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_move,
-            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_open_editor,
-            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_close_editor,
-            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_list_params,
-            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_set_param,
-            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_tone_take,
-            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_tone_import,
-            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_tone_forget,
-            // Chain mode's rig record (`engine_io/rig`): the page's handover, registered in lockstep with
-            // the `chain_*` commands (Windows: until chains reach its players; JACK: the chain profile's).
-            #[cfg(any(debug_assertions, target_os = "linux"))]
+            // The rig record (`engine_io/rig`): the page's handover.
             engine_io::rig::rig_open,
-            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::rig::rig_import,
-            #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::rig::rig_seen,
             // Native MIDI (`engine_io/midi_mode.rs`): the UI's one ordered input path (its engine
             // commands and note input, synchronous), its subscription, and the learn UI's calls.

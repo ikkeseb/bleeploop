@@ -281,7 +281,6 @@ mod tests {
             Command::Modulation(0.5),
             Command::SelectInstrument(NoteTarget::Builtin(Instrument::Pad)),
             Command::AllNotesOff,
-            #[cfg(debug_assertions)]
             Command::SetUnitParam(10, UnitParam::Instrument, 2.0),
         ];
         let settings = [

@@ -11,10 +11,6 @@
 //! never from its event ring. The legacy slot path keeps its code: [`super::SlotHost`] stays, an
 //! adapter over this table (`Spec::Legacy`), until activation deletes it.
 
-// Windows-only legacy slot methods are unused on Linux, and chain-only items are unused in Windows
-// release builds where `chain_*` commands are not registered in `lib.rs`.
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::AtomicU64;

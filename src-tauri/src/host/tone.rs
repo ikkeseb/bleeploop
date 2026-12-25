@@ -137,7 +137,6 @@ impl ToneIdentity {
 
 /// Whose tone a load reads and a save writes: a legacy slot's (its file per slot and plugin), or a chain
 /// unit's (its own file, the slot's file as the fallback a new unit starts from).
-#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ToneKey {
     Slot { slot: usize, identity: ToneIdentity },
@@ -462,8 +461,7 @@ impl ToneStore {
     }
 
     /// How many session imports have replaced `identity`'s tone in `slot` this run. Waits on no write.
-    #[allow(dead_code)]
-    pub(crate) fn revision(&self, slot: usize, identity: &ToneIdentity) -> u64 {
+        pub(crate) fn revision(&self, slot: usize, identity: &ToneIdentity) -> u64 {
         self.entry(slot, identity).revision.load(Acquire)
     }
 
@@ -546,7 +544,6 @@ impl ToneStore {
     }
 }
 
-#[allow(dead_code)]
 impl ToneStore {
     /// A load's read by key ([`ToneStore::load_for_restore`] by slot stays) and the import count it
     /// belongs to: [`ToneStore::load_for_key`] without whether it pinned.
@@ -862,7 +859,6 @@ impl<const SLOTS: usize> ToneHandoff<SLOTS> {
 /// The chain's tone tokens: a session import's tone parked for the unit reload that redeems it. A token
 /// binds to the plugin identity alone; at most [`MAX_PARKED_TONES`] are parked. (Legacy keeps
 /// [`ToneHandoff`].)
-#[allow(dead_code)]
 #[derive(Debug, Default)]
 pub(crate) struct ToneTokens {
     last: u32,
@@ -870,10 +866,8 @@ pub(crate) struct ToneTokens {
 }
 
 /// [`ToneTokens`]' bound: one per unit the chains can seat.
-#[allow(dead_code)]
 pub(crate) const MAX_PARKED_TONES: usize = lf_engine::SLOT_COUNT * lf_engine::MAX_UNITS;
 
-#[allow(dead_code)]
 impl ToneTokens {
     /// Park `tone`; the token a reload passes. At [`MAX_PARKED_TONES`], drops the oldest parked tone
     /// (FIFO) so abandoned tokens never wedge future imports.

@@ -160,8 +160,6 @@ pub(crate) mod builtins;
 #[cfg(windows)]
 mod callback;
 pub(crate) mod chain;
-// On Windows its commands are registered in DEV builds only (`lib.rs`); release keeps the host for shutdown.
-#[cfg_attr(all(windows, not(debug_assertions)), allow(dead_code))]
 pub mod chain_cmds;
 #[cfg(windows)]
 mod cpal_driver;
@@ -204,8 +202,6 @@ pub(crate) mod plugins {
     }
 }
 pub(crate) mod rebuild;
-// On Windows its commands are registered in DEV builds only (`lib.rs`); release keeps the close for shutdown.
-#[cfg_attr(all(windows, not(debug_assertions)), allow(dead_code))]
 pub mod rig;
 #[cfg(all(windows, debug_assertions))]
 pub(crate) mod probe;

@@ -3016,13 +3016,9 @@ pub async fn chain_add(
 }
 
 /// A slot's seated SYNTH may have changed: native MIDI's router forgets the picks it kept for `slot` and
-/// for `unit` (`MidiHost::forget_picks`). Nothing when native MIDI does not run, nor in a Windows release
-/// build (no pick there; its `chain_*` commands are DEV-only too).
+/// for `unit` (`MidiHost::forget_picks`). Nothing when native MIDI does not run.
 pub(crate) fn forget_picks(app: &EngineApp, slot: Option<u8>, unit: UnitId) {
-    #[cfg(any(debug_assertions, target_os = "linux"))]
     let _ = app.with_midi(|midi| midi.forget_picks(slot, unit));
-    #[cfg(not(any(debug_assertions, target_os = "linux")))]
-    let _ = (app, slot, unit);
 }
 
 /// Remove `unit`; settles on the removal's `Applied` (a failed add's plate goes at once).

@@ -1882,7 +1882,6 @@ impl Model {
 
 /// The model's snapshot for the feed: `FeedDrain` carries it, read in the same `settings` + `ends`
 /// acquisition as the events.
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct ChainRev {
     /// The model generation it was read at (`Model::snapshot_for`).

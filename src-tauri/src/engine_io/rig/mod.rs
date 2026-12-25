@@ -88,10 +88,6 @@
 //! write, nor a host call but a forget's: close reads it without waiting on the driver, and waits at
 //! most for one forget's two file moves, after which no forget runs (`restore.rs`). The order:
 //! `calls`, then the host's id reservation, then `state`.
-//!
-//! **Release.** The `rig_*` commands are DEV-only (`lib.rs`), in lockstep with `lf.chainNative`, so a
-//! release build opens no rig and runs no writer before activation; its shutdown still calls
-//! [`Rig::close`], which then has nothing to write.
 
 mod disk;
 pub(crate) mod host;
