@@ -272,9 +272,10 @@ function rng(a: number): () => number {
   };
 }
 
-/** Tiling gradient noise, 4 independent channels, 16 lattice cells over 64 voxels: one fetch is 4 noises. */
-function noise(gl: WebGL2RenderingContext): WebGLTexture {
-  const N = 64;
+const N = 64; // voxels a side
+/** Tiling gradient noise, 4 independent channels, 16 lattice cells over 64 voxels: one fetch is 4 noises.
+ * Made once (some 70 ms) and kept: every opening uses the same bytes. */
+function makeNoise(): Uint8Array {
   const C = 16;
   const V = N / C;
   const r = rng(0x9e3779b9);
@@ -311,9 +312,15 @@ function noise(gl: WebGL2RenderingContext): WebGLTexture {
       data[i * 4 + ch] = Math.max(0, Math.min(255, Math.round(127.5 + v * 160)));
     }
   }
+  return data;
+}
+
+let bytes: Uint8Array | null = null;
+function noise(gl: WebGL2RenderingContext): WebGLTexture {
+  bytes ??= makeNoise();
   const tex = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_3D, tex);
-  gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, N, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, data); // it repeats by default
+  gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, N, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, bytes); // it repeats by default
   gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   return tex;
 }
@@ -415,8 +422,9 @@ function create(): (s: Sound, u: Float32Array) => void {
     u[1] = Math.max(0, thread.step(Math.min(1, 1.3 * s.level) * (1 - s.silence), dt));
     u[2] += dt * (0.2 + part[1]);
     // The veil is the pad's, and a faint one in silence. Its folds stay bright when thin, so it shrinks too.
-    if (m.still < 0) m.still = s.silence;
-    m.still += (s.silence - m.still) * (1 - Math.exp(-dt / (s.silence > m.still ? 3.5 : 0.25)));
+    const still = Math.max(s.silence, 1 - 4 * s.level); // near nothing counts too, or the tank would stand empty
+    if (m.still < 0) m.still = still;
+    m.still += (still - m.still) * (1 - Math.exp(-dt / (still > m.still ? 3.5 : 0.25)));
     const v = Math.max(Math.min(1, p * 1.25), 0.45 * m.still);
     u[3] = 0.16 * v * (0.4 + 0.6 * v);
     u[4] = 0.3 + 0.75 * v;

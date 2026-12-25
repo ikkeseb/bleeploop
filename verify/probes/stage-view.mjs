@@ -59,7 +59,8 @@
  * - pointer (per look that draws lanes): a press on lane 4's form sends `SelectTrack` 3; a press in Orbit's centre
  *   sends nothing, nor one beside the panel card (SCOPE, STRATA) at lane 4's height.
  * - picture (FOLD, FERRO, PLUME): the look draws its form, so its shaders build, and a press on it sends nothing.
- *   These draw no lanes: the pixels and pointer groups pass them by.
+ *   These draw no lanes: the pixels and pointer groups pass them by. picture-parts: a lane moves its own part, a
+ *   mute takes that part away, and the part of a lane without a loop follows the rest.
  * - in-meter: STRATA's IN cell (the head column over lane 1) lights its ladder in meter green while the
  *   input plays, every segment meter red while it clips, and nothing with the input silent; its light
  *   stays in the head column.
@@ -1644,6 +1645,7 @@ await probe(async ({ browser, open }) => {
     await settle(300);
     const counted = await hud();
     assert.equal(counted.msg, '', `no message returns under that numeral (${counted.msg})`);
+    await showView(LANED.at(-1).id); // a picture look breathes at rest too
     await settle(600);
     const rest = await lightAtRest();
     const drift = await moved(250);
@@ -1933,7 +1935,9 @@ await probe(async ({ browser, open }) => {
     assert.equal(rec.animation, 'none', 'reduced motion: the recording chip does not pulse');
   });
 
-  // A shader that does not build leaves the plain ground, and nothing else here would say so.
+  // A shader that does not build shows ORBIT, and a console line alone says so.
+  const stageLines = [];
+  page.on('console', (m) => void (m.text().startsWith('[stage]') && stageLines.push(m.text())));
   for (const v of PICTURES) {
     await group(`picture-${v.id}`, async () => {
       await setOpen(true);
@@ -1946,11 +1950,34 @@ await probe(async ({ browser, open }) => {
         for (let p = 0; p < d.length; p += 4) if (Math.max(d[p], d[p + 1], d[p + 2]) > 60) form++;
         return form > 500;
       }, undefined, { timeout: 20000 });
+      assert.deepEqual(stageLines, [], `${v.id}: its own picture, not the one shown without WebGL2`);
       await clearSent();
       await page.mouse.click(640, 410);
       assert.deepEqual(await sent(), [], `${v.id}: a press on the picture selects no lane`);
     });
   }
+  await group('picture-parts', async () => {
+    await setOpen(true);
+    await showView(PICTURES[0].id);
+    await loops(3, 'Playing');
+    // Lanes 1 and 2 sound for a second at a time, as the engine sends them: lane 2 silent once it is muted.
+    const parts = (lane2) => page.evaluate(async ([seq, lane2]) => {
+      const { sound } = await import('/src/ui/stage/stage-sound.ts');
+      for (let k = 0; k < 60; k++) {
+        const from = (seq + k) * 4;
+        window.__lf.native.emit({ seq: seq + k + 1, reset: false, events: [], scope: window.__sc.batch(0, new Array(from + 4).fill(0.5), { 0: 1, 1: lane2 }, from, from + 4, false, false) });
+        await new Promise((r) => setTimeout(r, 16));
+      }
+      return Array.from(sound.part, (v) => Math.round(v * 100) / 100);
+    }, [seq, lane2]).finally(() => void (seq += 60));
+    const both = await parts(1);
+    await page.evaluate(() => window.__lf.looper.setMute(1, true));
+    const one = await parts(0);
+    console.log(JSON.stringify({ both, lane2Muted: one }));
+    assert.ok(both[0] > 0.8 && both[1] > 0.8, `lanes 1 and 2 move their parts (${both})`);
+    assert.ok(one[0] > 0.8 && one[1] < 0.05, `muting lane 2 takes its part away and no other (${one})`);
+    assert.ok(one[4] > 0.5, `lane 5 holds no loop, so its part follows what sounds (${one})`);
+  });
 
   for (const v of VIEWS) {
     await group(`legibility-${v.id}`, async () => {

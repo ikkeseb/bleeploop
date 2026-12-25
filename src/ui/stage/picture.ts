@@ -8,12 +8,13 @@ import { clamp, light, type StageViewDef, type Surface, type ViewDraw } from './
  * OWNS: what the picture looks share: one raymarched form each (FOLD, FERRO, PLUME) that dances to the loops.
  * A look is a fragment shader and a `step` that turns `sound` into the shader's numbers (`U`); this module
  * holds the WebGL2 canvas the stage blits, the bloom, the tone curve and the resolution. The pictures draw no
- * lanes, so they have no lane to press: the HUD's chips carry every lane's state. Without WebGL2 the look
- * is ORBIT.
+ * lanes, so they have no lane to press: the HUD's chips carry every lane's state. Where there is no GL to be
+ * had (none in the browser, a shader that does not build, a lost context) the look shows ORBIT.
  *
- * The picture is as sharp as the machine holds: it starts at `MAX_PIXELS` and steps down while the stage
- * misses frames. Where a frame holds the page itself (WebGL drawn in software), the look takes at most a
- * quarter of its time, so the sound and the controls keep the rest.
+ * The picture is as sharp as the machine holds: it starts at `MAX_PIXELS`, steps down while the stage misses
+ * frames, and steps back where that did not help (a 30 Hz display, a busy page) or was long ago. Where a frame
+ * holds the page itself (WebGL drawn in software), the look takes at most a quarter of its time, so the
+ * controls keep the rest.
  */
 export interface Picture {
   id: string;
@@ -33,6 +34,8 @@ const MAX_SIDE = 2048; // a browser that resists fingerprinting grants no more
 const MAX_PIXELS = 2.1e6;
 const MIN_SCALE = 0.2;
 const SLOW_MS = 19; // a mean frame over this is a missed 60
+const HELD_MS = 16; // a draw that holds the page this long is software GL
+const AGAIN = 60; // half seconds of full pace before a sharper picture is tried again
 const LEVELS = 5;
 
 const VERT = `#version 300 es
@@ -148,9 +151,17 @@ function createPicture(def: Picture): ViewDraw {
   /** The sizes the targets were made for: 0 asks for new ones. */
   let made = 0;
   // Doubles in one object: a fractional `let` is boxed again on every store.
-  const m = { last: 0.5, free: 0.5, scale: 1.5, light: 0.5, sum: 0.5 };
+  const m = { last: 0.5, free: 0.5, scale: 1.5, light: 0.5, sum: 0.5, from: 1.5, before: 0.5 };
   let frames = 0;
+  /** Half seconds in a row that missed frames; steps down since `from`; half seconds at full pace; draws in a row
+   * that held the page. */
   let slow = 0;
+  let steps = 0;
+  let good = 0;
+  let held = 0;
+  let linked = false;
+  let broken = false;
+  let plain: ViewDraw | null = null;
 
   function program(frag: string): Program {
     const p = gl.createProgram();
@@ -168,30 +179,31 @@ function createPicture(def: Picture): ViewDraw {
   function build(): void {
     made = 0;
     m.light = 0;
+    linked = broken = false;
     programs = [`${HEAD}${COMMON}uniform vec4 U[${def.size}];\n${def.frag}`, DOWN, UP, FINAL].map(program);
     gl.bindVertexArray(gl.createVertexArray());
     gl.activeTexture(gl.TEXTURE1);
     if (def.texture) gl.bindTexture(gl.TEXTURE_3D, def.texture(gl));
   }
 
-  /** The programs are linked: asked without waiting where the browser can say, so a long build holds nothing up. */
-  function ready(): boolean {
-    if (gl.isContextLost() || programs.length === 0) return false;
-    if ('uRes' in programs[0].at) return true;
+  /** Take the programs once they are linked: asked without waiting where the browser can say, so a long build
+   * holds nothing up. */
+  function link(): void {
     const later = gl.getExtension('KHR_parallel_shader_compile');
-    if (later && !programs.every(({ p }) => gl.getProgramParameter(p, later.COMPLETION_STATUS_KHR))) return false;
+    if (later && !programs.every(({ p }) => gl.getProgramParameter(p, later.COMPLETION_STATUS_KHR))) return;
     for (const { p, at } of programs) {
       if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        if (gl.isContextLost()) return;
         console.warn(`[stage] ${def.id}: ${gl.getProgramInfoLog(p)} ${(gl.getAttachedShaders(p) ?? []).map((s) => gl.getShaderInfoLog(s)).join(' ')}`);
-        programs = [];
-        return false;
+        broken = true;
+        return;
       }
       for (const name of UNIFORMS) at[name] = gl.getUniformLocation(p, name);
       gl.useProgram(p);
       gl.uniform1i(at.uBloom, 1);
       gl.uniform1i(at.uNoise, 1);
     }
-    return true;
+    linked = true;
   }
 
   function target(w: number, h: number, float: boolean): Target {
@@ -261,20 +273,42 @@ function createPicture(def: Picture): ViewDraw {
     s[2] = 1;
   }
 
-  /** Step the picture down after a second of missed frames. */
+  /** Follow the machine, half a second at a time. */
   function pace(dt: number): void {
     m.sum += dt;
     if (++frames % 30 > 0) return;
-    slow = m.sum / 30 > SLOW_MS ? slow + 1 : 0;
+    const mean = m.sum / 30;
     m.sum = 0;
-    if (slow < 2 || m.scale <= MIN_SCALE) return;
+    if (m.free > 0) return;
+    if (mean <= SLOW_MS) {
+      slow = steps = 0;
+      if (m.scale === 1 || ++good < AGAIN) return;
+      good = 0;
+      m.scale = Math.min(1, m.scale / 0.85);
+      return;
+    }
+    good = 0;
+    if (++slow < 2) return;
     slow = 0;
-    m.scale = Math.max(MIN_SCALE, m.scale * 0.85);
+    if (steps === 0) {
+      m.from = m.scale;
+      m.before = mean;
+    }
+    if (steps < 4 && m.scale > MIN_SCALE) {
+      steps++;
+      m.scale = Math.max(MIN_SCALE, m.scale * 0.85);
+    } else if (steps > 0 && steps < 5 && mean > m.before * 0.9) {
+      steps = 5; // half the pixels bought nothing: the frames are lost elsewhere
+      m.scale = m.from;
+    } else if (steps === 4) steps = 0;
   }
 
   function tint(dt: number): void {
     let from = LIVE;
-    for (const kind of feed.kind) from = kind === 'rec' ? REC : kind === 'dub' && from !== REC ? DUB : kind === 'play' && from === LIVE ? PLAY : from;
+    for (let i = 0; i < feed.kind.length; i++) {
+      const kind = feed.kind[i];
+      from = kind === 'rec' ? REC : kind === 'dub' && from !== REC ? DUB : kind === 'play' && from === LIVE ? PLAY : from;
+    }
     const k = 1 - Math.exp(-dt / 200);
     for (let i = 0; i < 3; i++) accent[i] += (rgb[from + i] - accent[i]) * k;
   }
@@ -302,8 +336,8 @@ function createPicture(def: Picture): ViewDraw {
       const k = Math.min(1, MAX_SIDE / Math.max(s.dw, s.dh));
       canvas.width = full.size[0] = Math.max(2, Math.round(s.dw * k));
       canvas.height = full.size[1] = Math.max(2, Math.round(s.dh * k));
-      made = 0;
-      m.free = 0;
+      made = m.free = 0;
+      plain = null;
       s.ctx.fillStyle = s.pal.bg;
       s.ctx.fillRect(0, 0, s.dw, s.dh);
       s.countX = s.w / 2;
@@ -316,18 +350,31 @@ function createPicture(def: Picture): ViewDraw {
       hearSound(dt);
       tint(dt);
       step(sound, u);
-      if (!ready()) return;
+      if (broken || gl.isContextLost()) {
+        if (!plain) {
+          plain = orbit.create();
+          plain.layout(s);
+        }
+        return plain.draw(s, now);
+      }
+      if (!linked) return link();
       pace(dt);
       if (now < m.free) return;
       m.light = Math.min(1, m.light + dt / 350);
       const from = performance.now();
       render();
+      if (gl.isContextLost()) return;
+      plain = null;
       s.ctx.globalAlpha = 1;
       s.ctx.drawImage(canvas, 0, 0, s.dw, s.dh);
       const took = performance.now() - from;
-      m.free = took > 8 ? now + 4 * took : 0;
+      m.free = took > HELD_MS ? now + 4 * took : 0;
+      held = took > HELD_MS ? held + 1 : 0;
+      if (held < 3) return;
+      held = 0;
+      m.scale = Math.max(MIN_SCALE, m.scale * 0.6);
     },
-    hit: () => -1,
+    hit: (x, y) => plain?.hit(x, y) ?? -1,
     dispose() {
       canvas.removeEventListener('webglcontextlost', onLost);
       canvas.removeEventListener('webglcontextrestored', build);

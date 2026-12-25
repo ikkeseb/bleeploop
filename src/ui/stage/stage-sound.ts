@@ -52,7 +52,7 @@ const BORROWED = 0.7; // a part without a loop of its own follows the rest at th
 const STALE = 0.1; // s without a column: nothing sounds
 
 /** An onset: the level rising out of its recent dip, near its recent peak. Counts in columns. */
-const onset = (rise: number, near: number, gap: number) => ({ env: 0.5, dip: 0.5, ref: 0.01, since: 0.5, now: 0.5, rise, near, gap });
+const onset = (rise: number, near: number, gap: number) => ({ env: 0.5, dip: 0.5, ref: 0.5, since: 0.5, now: 0.5, rise, near, gap });
 const kick = onset(2, 0.4, 0.25 / COLUMN);
 /** The drums' lane may hold a guitar. Its middle swings under a third as far as its width, a kit's over half: there
  * the strongest attacks are the blows. */
@@ -77,14 +77,18 @@ const power = new Float32Array(LANES + 1);
 const ref = new Float32Array(LANES + 1);
 /** Slow and short waves' power, of the mix; the drums' short waves alone and their reference, and the drums'
  * mean swing and width. */
-const m = { seen: 0.5, idle: 0.5, slow: 0.5, short: 0.5, drums: 0.5, drumsRef: -40.5, swing: 0.5, width: 0.5, quiet: 0.5, beatAt: 0.5 };
+const m = { seen: 0.5, epoch: 0, idle: 0.5, slow: 0.5, short: 0.5, drums: 0.5, drumsRef: -40.5, swing: 0.5, width: 0.5, quiet: 0.5, beatAt: 0.5, beat: 0.5 };
 
 export function resetSound(): void {
   power.fill(0);
   ref.fill(-40);
   sound.part.fill(0);
-  Object.assign(sound, { t: 0, dt: 0, level: 0, energy: 0, silence: 1, kick: 0, hit: 0, high: 0, bar: 0 });
-  Object.assign(m, { seen: -1, idle: 1, slow: 0, short: 0, drums: 0, drumsRef: -40, swing: 0, width: 0, quiet: 1.5, beatAt: light.beatAt });
+  // From silence, ready to strike: a loud past would keep a quiet guitar's first notes under `near` for many seconds.
+  for (const o of [kick, strike, hit, note]) Object.assign(o, { env: 0, dip: 0, ref: 0, since: o.gap, now: 0 });
+  Object.assign(sound, { t: 0, dt: 0, level: 0, energy: 0, silence: 1, kick: 0, hit: 0, high: 0, bar: 0, bright: 0.3, rich: 0.3 });
+  // The columns already in the ring are from before the look opened.
+  looper.scopeInto(view);
+  Object.assign(m, { seen: view.frame, epoch: view.epoch, idle: 1, slow: 0, short: 0, drums: 0, drumsRef: -40, swing: 0, width: 0, quiet: 1.5, beatAt: light.beatAt, beat: 0.5 });
 }
 
 /** The lane has a loop of its own (a first take in flight has none yet: it is heard through the monitor). */
@@ -132,11 +136,12 @@ export function hearSound(dtMs: number): void {
   const dt = clamp(dtMs / 1000, 0.001, 0.1);
   s.dt = dt;
   s.t += dt;
-  s.phase = light.phase;
   looper.scopeInto(view);
   const { lo, hi } = view;
-  let fresh = m.seen < 0 ? 5 : view.bin > 0 ? Math.round((view.frame - m.seen) / view.bin) : 0;
-  if (fresh < 0) fresh = 5; // the stream started over
+  let fresh = view.bin > 0 ? Math.round((view.frame - m.seen) / view.bin) : 0;
+  // The stream broke or started over: what it holds now is all new.
+  if (view.epoch !== m.epoch || fresh < 0) fresh = view.count;
+  m.epoch = view.epoch;
   fresh = Math.min(fresh, view.count, 25);
   kick.now = strike.now = hit.now = note.now = 0;
   if (lo && hi) for (let k = fresh; k > 0; k--) column(lo, hi, (view.at - k + lo[0].length) % lo[0].length);
@@ -144,8 +149,9 @@ export function hearSound(dtMs: number): void {
   m.idle = fresh > 0 ? 0 : m.idle + dt;
   if (m.idle > STALE) power.fill((m.drums = 0));
 
-  // Reduced motion: no blow and no beat, the levels alone, slowly.
+  // Reduced motion: no blow, no beat and no sway with the loop, the levels alone, slowly.
   const calm = feed.reduced;
+  s.phase = calm ? 0 : light.phase;
   let sounding = 0;
   for (let i = 0; i <= LANES; i++) {
     const v = db(power[i]);
@@ -178,7 +184,9 @@ export function hearSound(dtMs: number): void {
   m.beatAt = light.beatAt;
   s.beatNow = struck && !calm && s.silence < 0.5 ? (light.beatBar ? 1 : 0.55) : 0;
   const gap = (light.beatAt - light.prevAt) / 1000;
-  if (struck && gap > 0.2 && gap < 2) s.beat += (gap - s.beat) * 0.3;
+  if (struck && gap > 0.2 && gap < 2) m.beat += (gap - m.beat) * 0.3;
+  s.beat = calm ? 8 : m.beat;
+  if (calm) return;
   if (struck && light.beatBar) s.bar = Math.floor(s.bar) + 1;
   else s.bar = Math.min(Math.floor(s.bar) + 0.999, s.bar + dt / (s.beat * feed.beatsPerBar));
 }
