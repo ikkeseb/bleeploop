@@ -6,6 +6,15 @@
  * rather than poisoning the audio path with an out-of-range gain.
  */
 
+/** Whether a read of storage threw on this page: a value read since may be a default the player never chose, so
+ * the rig record's one import waits for another launch (`rig-recall.ts` `importRig`). One flag for every key:
+ * storage fails as a whole. A malformed value is none stored, not a failed read. */
+let readFailed = false;
+export const storageReadFailed = (): boolean => readFailed;
+export function noteFailedRead(): void {
+  readFailed = true;
+}
+
 export function readStoredNumber(key: string, def: number, min: number, max: number): number {
   try {
     const raw = localStorage.getItem(key);
@@ -13,6 +22,7 @@ export function readStoredNumber(key: string, def: number, min: number, max: num
     const v = Number(raw);
     return Number.isFinite(v) && v >= min && v <= max ? v : def;
   } catch {
+    noteFailedRead();
     return def;
   }
 }

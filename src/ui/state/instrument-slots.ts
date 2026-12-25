@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js';
 import type { PluginDescriptor } from '../../platform';
+import { noteFailedRead } from './persist';
 
 /**
  * The two instrument slots' shared state cell + the per-slot operation chain. A LEAF module:
@@ -46,6 +47,7 @@ export function guitarFirstInstall(): boolean {
     localStorage.setItem(GUITAR_FIRST_KEY, '1');
     return true;
   } catch {
+    noteFailedRead();
     return false;
   }
 }

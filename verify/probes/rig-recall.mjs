@@ -840,6 +840,13 @@ await probe(async ({ browser, open }) => {
   r = await rigSettle();
   assert.deepEqual(r.calls, [['open'], ['import', UPGRADED_V089]]);
 
+  // So does a read the page answered with a default as it loaded: a source, a send, the install's own marker.
+  for (const key of ['lf.slotSource.1', 'lf.inputSend.echo', 'lf.guitarFirst']) {
+    await retryAfterDeniedRead(V089, key);
+    r = await rigSettle();
+    assert.deepEqual(r.calls, [['open'], ['import', UPGRADED_V089]], `${key} readable again: the whole rig`);
+  }
+
   // The same profile with a legacy crash marker drops its plugin and tells the player once.
   const marked = { ...V089, 'lf.rigRecallInFlight': 'Fake Amp (VST3)' };
   await retryAfterDeniedRead(marked, 'lf.rigRecallInFlight');

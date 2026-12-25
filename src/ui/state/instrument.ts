@@ -39,7 +39,7 @@ import {
 } from './instrument-slots';
 import { reportedSlotGains } from './engine-store';
 import { disarmEngineLive, disarmInputInternal, holdEngineLive, inputArmed, resumeEngineLive } from './native-io';
-import { readStoredNumber, writeStoredNumber } from './persist';
+import { noteFailedRead, readStoredNumber, writeStoredNumber } from './persist';
 import { forgetSlotPlugin, recallInFlight, rememberSlotPlugin, savedRig, type SavedRig } from './rig-recall';
 import { defaultPluginLevel, legacySlotVolume, SLOT_GAIN_MAX, storedSlotSource, type LegacySnapshot } from './rig-record';
 import { pluginDescriptorKey, reconcilePluginDescriptors, samePluginDescriptor } from './plugin-descriptor';
@@ -109,6 +109,7 @@ function savedSource(slot: 0 | 1): string | null {
   try {
     return localStorage.getItem(sourceKey(slot));
   } catch {
+    noteFailedRead();
     return null; // unreadable: the default synth
   }
 }

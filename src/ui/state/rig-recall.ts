@@ -28,6 +28,7 @@ import { notifyError } from '../../notify';
 import { samePluginDescriptor } from './plugin-descriptor';
 import { isPluginFormat } from './plugin-format';
 import { withAt } from './instrument-slots';
+import { storageReadFailed } from './persist';
 import { serializeRig, upgradeRig, type LegacySnapshot } from './rig-record';
 
 // Where the record and the marker live; null turns rig recall off. A DEV native probe (`VITE_LF_PROBE`)
@@ -426,6 +427,8 @@ export async function importRig(opened: RigAnswer | null, d: RigImportDeps): Pro
         if (forgotten.length) tellForgotten(forgotten);
       }
     };
+    // An import made on a default read in place of a stored value would keep that default for good.
+    if (storageReadFailed()) throw new Error('a saved setting could not be read');
     const call = platform.rig.import(serializeRig(record));
     let answer: RigAnswer;
     try {
