@@ -86,10 +86,8 @@ export function bootEngine(asked: () => void = () => {}): () => void {
         if (!jackHost) await refreshAndPruneDevices();
       }
       const opened = await opening;
-      const device = openEngineDevice();
-      // The open queue sends it in this task's microtasks.
-      void heard.then(() => setTimeout(asked));
-      await device;
+      void heard.then(() => setTimeout(asked)); // a task on: the open queue sends the open in this one's microtasks
+      await openEngineDevice();
       await whenDevice();
       if (disposed) return;
       if (!jackHost) restoreEngineShare();
