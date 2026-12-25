@@ -7,7 +7,7 @@ import {
   scanForPlugins,
   showRigLevels,
 } from '../ui/state/instrument';
-import { importRig, openRig, recallRig, savedRigPaths, type SavedRig } from '../ui/state/rig-recall';
+import { endHandover, importRig, openRig, recallRig, savedRigPaths, type SavedRig } from '../ui/state/rig-recall';
 import { legacyBound } from '../ui/state/rig-record';
 import { bindingsKnown } from '../ui/state/midi';
 import { nativeHostReady, setNativeHostReady } from '../ui/state/instrument-slots';
@@ -62,10 +62,10 @@ export function bootEngine(): () => void {
   let disposed = false;
   if (platform.pluginHost.available) setNativeHostReady(false);
   // The native rig's open goes first, and no device opens before it settled: boot's, nor one Audio Settings
-  // asks for meanwhile (`holdDeviceOpens`; SEAT-B). It never rejects (a refusal or a timeout is null).
+  // asks for meanwhile (`holdDeviceOpens`; SEAT-B). It never rejects (a refusal is null).
   const rigNative = platform.chain.available && platform.rig.available;
-  const opening = rigNative ? openRig({ levels: showRigLevels }) : Promise.resolve(null);
-  if (rigNative) holdDeviceOpens(opening);
+  const opening = rigNative ? openRig({ levels: showRigLevels }) : null;
+  if (opening) holdDeviceOpens(opening.inTime);
   let stopAutosave = autosave.readAhead();
   if (jackHost) void refreshAndPruneDevices();
   void (async () => {
@@ -78,7 +78,7 @@ export function bootEngine(): () => void {
         await initAudioDeviceSettings();
         if (!jackHost) await refreshAndPruneDevices();
       }
-      const opened = await opening;
+      const openedInTime = await opening?.inTime;
       await openEngineDevice();
       await whenDevice();
       if (disposed) return;
@@ -123,7 +123,9 @@ export function bootEngine(): () => void {
         });
         const ready = () => engineDevice() !== null && (!host || nativeHostReady());
         // A handover that asks for no scan (a record already kept, or none to upgrade) starts the full one here.
-        await importRig(opened, { levels: showRigLevels, scan, snapshot: legacy, mint: mintUnitId, ready });
+        const handover = importRig(opening?.answer ?? Promise.resolve(null), { levels: showRigLevels, scan, snapshot: legacy, mint: mintUnitId, ready });
+        // An open still unanswered holds back no library: its import follows whenever it answers.
+        if (openedInTime) await handover;
         await full();
         return;
       }
@@ -141,6 +143,7 @@ export function bootEngine(): () => void {
       await scanForPlugins();
       await (recalled ?? recallRig(availablePlugins(), restorePlugin));
     } catch (e) {
+      endHandover(); // no import comes any more: the chains are the player's
       console.error('[app] engine boot failed', e);
       notifyError('Could not start the audio engine. Restart BleepLoop.', e);
     }

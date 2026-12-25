@@ -360,18 +360,20 @@ below reads an old key through the resolver that reads it today, so a missing ke
   dev profile's on, changed or bound OTT migrates even without its switch key. The upgrade puts only the
   OTT in a SYNTH-headed slot's `pending`, every migrating send in the others'; a source-headed slot (a
   SYNTH, or a plugin that activates as one) gets the OTT alone, when it was on or, off, holds a value moved
-  from the engine's default (kept off, its values as stored; an untouched off OTT is dropped).
+  from the engine's default (kept off, its values as stored; an untouched off OTT is dropped). When neither slot
+  takes input by the scan, the page itself puts each other send with a changed value behind slot A's source, bypassed.
   `lf.inputSend.*` stays as it is: in chain mode the legacy sends go off on every reset frame and nothing
   writes their keys.
 - **Rig recall:** `lf.rigRecall` becomes the native record (§1) by one handover: a chain-mode page where
   the rig host is available (native chains; in the browser build the DEV fake with `__lfRigFake`) listens for
   the restore's notice (`rig:notice`, which brings one raised after the open answered) and calls `rig.open()`
   first, and no device opens before it settled (answered, refused, or 2 s without an answer, one budget
-  for the subscription and the open together; a later answer still brings its levels and notice, and a
+  for the subscription and the open together; a later answer counts as any other, and a
   subscription registered late asks `rig.open()` once more for the notice); only on `absent` it runs the upgrade and, if the device
-  still runs, calls `rig.import(record)` (5 s at most), which native stores only while it has none
+  still runs, calls `rig.import(record)` (the player is told after 5 s), which native stores only while it has none
   (`src/ui/state/rig-recall.ts` `openRig`, `importRig`). An answer of another shape than D13's counts as a
-  refusal. The upgrade runs after a scan of the legacy recall's plugin paths: each slot's plugin a
+  refusal. Nothing is imported on a page where a storage read threw. Until the open answered other than `absent`,
+  or the import is over, the page refuses chain edits: native would keep an add in place of the old plugin. The upgrade runs after a scan of the legacy recall's plugin paths: each slot's plugin a
   plugin unit with a fresh id (dropped when the legacy crash marker is stored, as v0.8.9 would have), else its
   source as `instrument.ts` resolves `lf.slotSource.<n>` (unset: Lead in A, Bass in B, Off on a guitar-first
   install) as a SYNTH unit or an empty chain. The old keys stay one release.
@@ -390,7 +392,8 @@ below reads an old key through the resolver that reads it today, so a missing ke
   a source heads its slot, and an effect that comes back a source behind another seat parks on `Placement`.
 - **Tones:** a migrated plugin unit's first load starts from its slot and plugin's v0.8.9 file (§1).
 - **Slot volume:** a plugin slot takes `savedPluginLevel` (`lf.pluginGain.*`, else 0.9 for a scanned
-  effect, 0.1 otherwise or when the scan did not find it, `instrument.ts`); an empty input-fed slot
+  effect, 0.1 otherwise or when the scan did not find it, `instrument.ts`; one not found takes 0.9 once it applies
+  as an effect, unless the player moved the level first, `rig-recall.ts` `ByRole`); an empty input-fed slot
   `lf.slotInputGain.<n>`; a SYNTH slot unity, its instrument levels from `lf.synthGain.<id>` (the input trim
   never scaled a synth). In chain mode the fader shows what `rig.open` answers (the upgrade's level until
   the import), and a level gesture is a plain `SetSlotGain`; the player's level always wins over the

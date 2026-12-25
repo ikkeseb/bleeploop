@@ -14,7 +14,7 @@ import {
 import { activeSlot, availablePlugins, scannedPlugins, chooseChainUnit, claimKeysForSource, setActiveSlot, setSlotLevel, synthGains } from './instrument';
 import { withAt } from './instrument-slots';
 import { samePluginDescriptor } from './plugin-descriptor';
-import { dropLevelByRole, levelByRoleUnit } from './rig-recall';
+import { dropLevelByRole, levelByRoleUnit, RESTORING, restoringRig } from './rig-recall';
 import { defaultPluginLevel, synthParams } from './rig-record';
 import { keepUnitMeters } from '../units/unit-meters';
 
@@ -189,6 +189,7 @@ export const MAX_CHAIN = 8;
  * ninth unit that cannot resolve as the source replacing the applied one. A plugin's role is known only at
  * activation, so a plugin on a source chain is the host's to resolve. `null`: the host decides. */
 export function addRefusal(slot: 0 | 1, spec: UnitSpec): string | null {
+  if (restoringRig()) return RESTORING;
   const units = chains()[slot].units;
   if (units.length < MAX_CHAIN) return null;
   const mayReplace = (spec.kind === 'plugin' || spec.kind === 'synth') && appliedHead(slot)?.source === true;
@@ -204,6 +205,7 @@ export function addRefusal(slot: 0 | 1, spec: UnitSpec): string | null {
 export function moveRefusal(unit: UnitId, to: number): string | null {
   const slot = slotOf(unit);
   if (slot === null) return 'the unit is no longer in the chain';
+  if (restoringRig()) return RESTORING;
   const units = chains()[slot].units;
   const at = units.findIndex((u) => u.id === unit);
   const u = units[at];
@@ -255,6 +257,7 @@ export async function retryUnit(unit: UnitId): Promise<void> {
   const u = unitOf(unit);
   if (slot === null || !u || !canRetry(u) || retrying.has(unit)) return;
   clearRefusal(slot);
+  if (restoringRig()) return tag(slot, RESTORING);
   const bypass = u.bypass === true;
   const spec: UnitSpec = u.kind === 'plugin' ? { kind: u.kind, plugin: u.plugin, bypass } : { kind: u.kind, params: u.params, bypass };
   retrying.add(unit);
@@ -274,7 +277,10 @@ export async function removeUnit(unit: UnitId): Promise<void> {
   const slot = slotOf(unit);
   const u = unitOf(unit);
   if (!u || u.state === 'leaving') return;
-  if (slot !== null) clearRefusal(slot);
+  if (slot !== null) {
+    clearRefusal(slot);
+    if (restoringRig()) return tag(slot, RESTORING);
+  }
   try {
     await platform.chain.remove(unit);
   } catch (e) {
