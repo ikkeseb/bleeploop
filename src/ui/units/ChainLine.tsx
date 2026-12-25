@@ -244,7 +244,7 @@ function kindWords(u: UnitState): string {
 /** What a plate reads as its name: a synth its picked instrument, any other unit its own name. Natively a unit
  * gets its name when it activates, so one whose load failed has none: a plugin then reads as the library lists
  * it, else as its file. */
-function plateName(u: UnitState): string {
+export function plateName(u: UnitState): string {
   if (u.kind === 'synth') {
     const i = 'params' in u ? (u.params?.instrument ?? 0) : 0;
     return SYNTHS[i]?.name ?? u.name;

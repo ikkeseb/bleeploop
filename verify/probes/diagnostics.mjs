@@ -7,12 +7,13 @@
  *   also in the DOM while Help shows its reference (where the release smoke reads it), reads
  *   package.json's version and the commit Vite built from (GITHUB_SHA in CI, else git); Open log folder
  *   is absent; Copy diagnostics
- *   puts the build, "no engine", both slots' synths and the user agent on the clipboard, no sample rate
+ *   puts the build, "no engine", both slots empty and the user agent on the clipboard, no sample rate
  *   (no device runs) and no log line, and toasts "Diagnostics copied";
- * - a log folder, an ASIO build and a plugin standing in for the Windows app (engine mode on the web
- *   engine fake, `platform.logs`, the ASIO status and the slot state replaced in the page before Help
+ * - a log folder, an ASIO build and two chains standing in for the Windows app (engine mode on the web
+ *   engine and chain fakes, `platform.logs` and the ASIO status replaced in the page before Help
  *   opens): the ASIO licence lines render, Open log folder shows and calls the host, and the copied block
- *   names the ASIO status, the plugin with its format (never its path) and the folder;
+ *   names the ASIO status, each chain's units in order, the plugin with its format (never its path) and one
+ *   that is off marked, and the folder;
  * - engine mode on the web engine fake (`window.__lfEngineFake`): the block reads the device that runs, and
  *   in Audio Settings Tab from the DIAGNOSTICS rail tab focuses that page (it holds no control of its own).
  *
@@ -70,7 +71,7 @@ await probe(async ({ browser, open }) => {
     const lines = await copy(page, about);
     const userAgent = await page.evaluate(() => navigator.userAgent);
     assert.equal(lines[0], `${label} (dev build)`, 'the build line');
-    for (const line of ['App: browser build', 'Audio: no engine (browser build)', 'Slot A: built-in synth (lead)', 'Slot B: built-in synth (bass)', `OS/WebView: ${userAgent}`]) {
+    for (const line of ['App: browser build', 'Audio: no engine (browser build)', 'Slot A: empty (input only)', 'Slot B: empty (input only)', `OS/WebView: ${userAgent}`]) {
       assert.ok(lines.includes(line), `missing "${line}"`);
     }
     assert.ok(!lines.some((l) => l.startsWith('Sample rate')), 'a sample rate without a device');
@@ -78,21 +79,22 @@ await probe(async ({ browser, open }) => {
     await page.close();
   }
 
-  // 2. A log folder and a loaded plugin, as the Windows app has them (engine mode, on the fake).
+  // 2. A log folder and two chains, as the Windows app has them (engine mode, on the fake).
   {
     const { page } = await open({
       context,
       viewport: { width: 1280, height: 820 },
-      init: (p) => p.addInitScript(() => { window.__lfEngineFake = true; }),
+      init: (p) => p.addInitScript(() => { window.__lfEngineFake = true; window.__lfChainFake = true; }),
     });
     await page.waitForFunction(() => window.__lf.native.opened.length > 0, undefined, { timeout: 10_000 });
     await page.evaluate(async (dir) => {
       const { platform } = await import('/src/platform/index.ts');
-      const { setSlotPlugins } = await import('/src/ui/state/instrument-slots.ts');
       const { probeAsio } = await import('/src/ui/state/audio-devices.ts');
       window.__logOpens = 0;
       platform.logs = { available: true, path: async () => dir, open: async () => void window.__logOpens++ };
-      setSlotPlugins([{ id: 'amp', name: 'Probe Amp', format: 'vst3', path: 'C:\\probe\\amp.vst3', isEffect: true }, null]);
+      await platform.chain.add(0, 1, { kind: 'plugin', plugin: { format: 'vst3', path: 'C:\\Fake\\FakeAmp.vst3', id: 'fake.amp' } }, 0);
+      await platform.chain.add(0, 2, { kind: 'ring', bypass: true }, 1);
+      await platform.chain.add(1, 3, { kind: 'synth', params: { instrument: 1 } }, 0);
       // An ASIO build launched with --disable-asio: the licence lines render, the driver stays untouched.
       platform.pluginHost.asioProbe = async () => ({ status: 'disabled-by-flag', detail: '' });
       await probeAsio(true);
@@ -104,9 +106,10 @@ await probe(async ({ browser, open }) => {
     if (shots) await page.screenshot({ path: `${shots}/diagnostics-about-app.png` });
     const lines = await copy(page, about);
     assert.ok(lines.includes('ASIO status: disabled-by-flag'), 'the ASIO status line');
-    assert.ok(lines.includes('Slot A: Probe Amp (VST3)'), 'the plugin line');
+    assert.ok(lines.includes('Slot A: Fake Amp (VST3) > RING MOD (off)'), 'the units of slot A in order');
+    assert.ok(lines.includes('Slot B: Bass'), "slot B's instrument by its name");
     assert.equal(lines.at(-1), `Log folder: ${LOG_DIR}`, 'the log line');
-    assert.ok(!lines.some((l) => l.includes('amp.vst3')), 'a plugin path in the block');
+    assert.ok(!lines.some((l) => /fakeamp\.vst3/i.test(l)), 'a plugin path in the block');
     await page.close();
   }
 

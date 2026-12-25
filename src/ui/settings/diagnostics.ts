@@ -1,5 +1,6 @@
 import { asioStatus, slotInputChannels } from '../state/audio-devices';
-import { slotIds, slotOff, slotPlugins } from '../state/instrument';
+import { slotChain } from '../state/chain';
+import { plateName } from '../units/ChainLine';
 import { jackHost, platform, type ReadPick } from '../../platform';
 import { notifyError, notifyInfo } from '../../notify';
 import { engineDevice } from '../state/engine-store';
@@ -7,7 +8,7 @@ import { engineDevice } from '../state/engine-store';
 /**
  * OWNS: what a tester's report carries — the build line Help's "About this build" shows, the plain-text
  * block its Copy diagnostics button puts on the clipboard, and Open log folder. The block names the
- * build, the audio path and device, the slots' plugins, the WebView and the release log's folder: no
+ * build, the audio path and device, each slot's chain, the WebView and the release log's folder: no
  * file contents, nothing personal beyond what a device name carries (the log path reads
  * `%LOCALAPPDATA%`, never the user's profile). Read at click time, so it shows the device that runs now.
  */
@@ -29,14 +30,13 @@ export function logFolder(): Promise<string | null> {
   return logFolderPath;
 }
 
+/** A slot's units in the chain's order: a plugin with its format, one that is off or not seated marked. */
 function slotLine(slot: 0 | 1): string {
-  const plugin = slotPlugins()[slot];
-  const what = plugin
-    ? `${plugin.name} (${plugin.format.toUpperCase()})`
-    : slotOff()[slot]
-      ? 'off (input only)'
-      : `built-in synth (${slotIds()[slot]})`;
-  return `Slot ${slot === 0 ? 'A' : 'B'}: ${what}`;
+  const units = slotChain(slot).units.map((u) => {
+    const marks = [u.kind === 'plugin' && u.plugin.format.toUpperCase(), u.bypass && 'off', u.state !== 'seated' && u.state].filter(Boolean);
+    return plateName(u) + (marks.length > 0 ? ` (${marks.join(', ')})` : '');
+  });
+  return `Slot ${slot === 0 ? 'A' : 'B'}: ${units.join(' > ') || 'empty (input only)'}`;
 }
 
 /** Each slot's input pick, and the input it reads while a device runs where that is not the pick ("auto (2)", "4 (2)"). */
