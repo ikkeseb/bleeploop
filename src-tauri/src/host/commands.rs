@@ -21,7 +21,7 @@ pub async fn host_init(state: tauri::State<'_, PluginHostState>) -> Result<u32, 
 /// `catch_unwind` can't contain a C abort — only a process boundary makes a bad bundle survivable),
 /// unless the scan cache under the app's local data dir (`plugin-scan.json`) already knows that
 /// binary; `force` (the picker's rescan button) bypasses and rewrites it. One scan runs at a time
-/// (`scan::scan_all`), on a blocking thread. The plugins it found and cannot host (32-bit, a VST2
+/// (`scan::scan_all`), on a blocking thread, the launch's own scan of the saved plugins first. The plugins it found and cannot host (32-bit, a VST2
 /// shell) go to the host state with the scan, for the next `plugin_folders`. Emits the gate diag in
 /// debug builds.
 #[tauri::command]
@@ -35,6 +35,7 @@ pub async fn plugin_scan(app: tauri::AppHandle, force: bool) -> Result<Vec<Plugi
         }
     };
     tauri::async_runtime::spawn_blocking(move || {
+        crate::engine_io::rig::saved_scan_first();
         let state = app.state::<PluginHostState>();
         super::scan::scan_all(data_dir.as_deref(), force, &state.scan_not_listed)
     })

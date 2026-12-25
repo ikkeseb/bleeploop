@@ -100,6 +100,8 @@ struct State {
     trapped: Option<Vec<u8>>,
     /// How many scans ran.
     scans: usize,
+    /// The next scan stops here, until the test lets it go.
+    scan_stop: Option<Arc<Stop>>,
     /// The next feed wait (close's) stops here until the test lets it go.
     feed_stop: Option<Arc<Stop>>,
     /// The next view stops here once its copy is taken, until the test lets it go.
@@ -316,6 +318,10 @@ impl RestoreHost for FakeHost {
     }
 
     fn scan(&self, paths: &[String]) -> Vec<PluginRefView> {
+        let stop = self.st().scan_stop.take();
+        if let Some(stop) = stop {
+            stop.hold();
+        }
         let mut st = self.st();
         st.scans += 1;
         st.installed.iter().filter(|p| paths.contains(&p.path)).cloned().collect()
@@ -1225,6 +1231,30 @@ fn a_slot_waits_until_its_saved_units_are_back() {
     l.until(t0, "both are back", || l.fake.st().restoring == [false, false]);
     l.open();
     assert_eq!(l.fake.st().restoring, [false, false], "a reload waits for nothing");
+}
+
+/// A scan of the whole library waits for the restore's scan of the saved plugins, from the open on, and no longer.
+#[test]
+fn the_library_scan_waits_for_the_saved_plugins() {
+    let folder = Folder::new("scan-first");
+    let rec = record(vec![amp(1, "saved")], Vec::new());
+    folder.write(files(), &rec);
+    let l = Launch::new(&folder, &rec);
+    l.fake.script(1, &[Script::Block]);
+    let stop = Arc::new(Stop::default());
+    l.fake.st().scan_stop = Some(stop.clone());
+    let t0 = Instant::now();
+    l.rig.saved_scan_first(); // no record open yet: nothing to wait for
+    l.open();
+    std::thread::scope(|s| {
+        let library = s.spawn(|| l.rig.saved_scan_first());
+        l.until(t0, "the saved plugins' scan is out", || stop.reached.is_set());
+        l.turns(t0, 20);
+        assert!(!library.is_finished(), "the library waits for it");
+        stop.go.set();
+        l.until(t0, "the library's turn, while the amp still loads", || library.is_finished());
+        assert!(!l.fake.applied(1));
+    });
 }
 
 /// No slot waits longer than the restore does: not for a plugin the scan does not find, nor behind one whose setup

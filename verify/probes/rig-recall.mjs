@@ -40,7 +40,7 @@ const keyOf = (d) => JSON.stringify([d.format, d.path, d.id]);
 /**
  * Runs before the app on every load: this launch's substituted host, configured by the `recallProbe`
  * sessionStorage entry `chainLaunch()` writes: `holdPaths` holds the scan of the rig's paths until `releasePaths()`. It answers the descriptors of `scan` at
- * those paths, as the full scan answers all of `scan`.
+ * those paths, as the full scan answers all of `scan` (`libraryAfter`: the rig calls made before the first one).
  */
 function installFakeHost() {
   const { scan = [], holdPaths = false } = JSON.parse(sessionStorage.getItem('recallProbe') ?? '{}');
@@ -48,7 +48,10 @@ function installFakeHost() {
   let releasePaths = () => {};
   window.__recallProbe = { calls, releasePaths: () => releasePaths() };
   window.__recallHost = {
-    scanPlugins: async () => scan,
+    scanPlugins: async () => {
+      window.__recallProbe.libraryAfter ??= window.__lf.native.rig.calls.map(([name]) => name);
+      return scan;
+    },
     scanPluginPaths: (paths) => {
       calls.paths.push([...paths]);
       const found = scan.filter((d) => paths.includes(d.path));
@@ -354,6 +357,8 @@ await probe(async ({ open }) => {
   r = await rigSettle();
   assert.deepEqual(r.importSaw, { devices: 1, hostInits: 1 }, 'the import comes after the device\'s open answered and host_init');
   assert.deepEqual(r.calls, [['open'], ['import', UPGRADED_V089]], 'open, then one import of the upgrade');
+  await cp.waitForFunction(() => window.__recallProbe.libraryAfter);
+  assert.deepEqual(await cp.evaluate(() => window.__recallProbe.libraryAfter), ['open', 'import'], 'the whole library is scanned once the saved plugins are handed over');
   assert.deepEqual({ adds: r.adds, gains: r.gains, live: r.live, toasts: r.toasts, faders: r.faders }, { adds: 0, gains: [], live: [], toasts: [], faders: ['0.8', '1'] });
   const imported = r;
 

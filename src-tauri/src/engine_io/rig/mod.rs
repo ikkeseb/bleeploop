@@ -106,6 +106,7 @@ mod writer;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::{AcqRel, Acquire, Relaxed}};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use lf_rig::marker::{self, MarkerRead};
 use lf_rig::{Action, Commit, Event, Files, ImportError, NoticeId, Opened, Refusal, Restore, RigAnswer, RigRecord, RigStatus, RigView, Store, Volumes, IMPORT_STALE};
@@ -121,6 +122,9 @@ use restore::{Calls, Driver};
 pub(crate) use writer::RigModel;
 #[cfg(not(windows))]
 pub(crate) use writer::BlockClock;
+
+/// How long a scan of the whole library waits for the restore's ([`Rig::saved_scan_first`]): past one bundle that hangs.
+const SAVED_SCAN_WAIT: Duration = Duration::from_secs(30);
 
 /// The process's rig record (the module doc).
 pub(crate) struct Rig {
@@ -283,6 +287,16 @@ impl Rig {
         }
     }
 
+    /// Wait until the restore's scan of the saved plugins is over, [`SAVED_SCAN_WAIT`] at most: one scan runs at a
+    /// time (`host/scan.rs`), and the whole library's, behind a bundle that hangs, would hold the rig back. For a
+    /// blocking thread.
+    pub(crate) fn saved_scan_first(&self) {
+        let deadline = Instant::now() + SAVED_SCAN_WAIT;
+        while self.host.is_some() && !self.closing.load(Acquire) && lock(&self.inner).restore.scan_ahead() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Tell the pages which slots still wait for saved units (the feed's `chains`), before an open or the import
     /// answers and at each tick's end: an empty slot that waits is not the player's to fill yet. None waits where the
     /// restore brings nothing more: with no host, or after an add that ended with no answer ([`Calls::lost`]).
@@ -407,6 +421,13 @@ impl Rig {
         if let Err(e) = spawned {
             log::error!("[rig] no thread for the rig record's writer ({e}); changes are stored at close only");
         }
+    }
+}
+
+/// [`Rig::saved_scan_first`] on this launch's rig; at once with no engine.
+pub(crate) fn saved_scan_first() {
+    if let Ok(app) = engine() {
+        app.rig.saved_scan_first();
     }
 }
 

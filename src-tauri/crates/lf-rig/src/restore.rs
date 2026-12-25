@@ -269,6 +269,11 @@ impl Restore {
         self.opened && !self.done && (self.plan.units[slot].iter().any(waits) || (!self.stopped && self.placement_ready(slot)))
     }
 
+    /// Whether the scan of the record's plugins is still to come or out.
+    pub fn scan_ahead(&self) -> bool {
+        self.opened && !self.done && (!self.scanned || self.waiting == Some(Await::Scan))
+    }
+
     /// What every open answers until the page confirms it (D13).
     pub fn notice(&self) -> Option<&Notice> {
         self.notice.as_ref()

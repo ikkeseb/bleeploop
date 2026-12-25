@@ -33,7 +33,7 @@ import { autosave } from '../session/autosave';
  * Everything that needs a running engine waits for the first device: Share output, local recovery (its restore
  * loads into an engine at the device's rate), and, only when native has no record, one scan of the old keys'
  * plugins, their upgrade and its one import while the device still runs (`importRig`). So a launch whose device does
- * not open never imports the rig. Last, a scan of every installed plugin fills the `+` picker. The browser build has
+ * not open never imports the rig. Last, once the saved plugins were looked up, a scan of every installed plugin fills the `+` picker. The browser build has
  * no engine (unless a DEV probe forces the fake on): it boots nothing and stays silent. Returns the dispose fn.
  */
 export function bootEngine(): () => void {
@@ -70,9 +70,10 @@ export function bootEngine(): () => void {
       stopAutosave = autosave.start(session);
       // The upgrade scans the old keys' plugins by their own paths: the scan's kind sets an untouched plugin's
       // imported level (an effect's 0.9, `defaultPluginLevel`), which the record then keeps for good. Native runs
-      // one scan at a time (`host/scan.rs`), so the full scan starts only once that one settled (or the handover
-      // asked for none): behind the whole library, a bundle that stalls the scan would hold the import. Meanwhile
-      // `+` scans on its own when it opens (`chain.ts` `pickerPlugins`).
+      // one scan at a time (`host/scan.rs`), so the full scan is asked for once the handover is over: behind the
+      // whole library, a bundle that stalls the scan would hold the import. Native then puts its restore's own scan
+      // ahead of it (`Rig::saved_scan_first`). Meanwhile `+` scans on its own when it opens (`chain.ts`
+      // `pickerPlugins`).
       let fullRun: Promise<void> | null = null;
       const full = () => (fullRun ??= scanForPlugins());
       const scan = async (paths: string[]): Promise<readonly PluginDescriptor[]> => {
@@ -82,7 +83,8 @@ export function bootEngine(): () => void {
           console.error('[app] rig plugin scan failed', e);
           return full().then(() => availablePlugins());
         } finally {
-          void full();
+          // an import that never answers does not hold back the library
+          setTimeout(() => disposed || void full(), 8000);
         }
       };
       const handover = importRig(opening?.answer ?? Promise.resolve(null), {
@@ -96,7 +98,6 @@ export function bootEngine(): () => void {
       });
       // An open still unanswered holds back no library: its import follows whenever it answers.
       if (openedInTime) await handover;
-      // A handover that asked for no scan (a record already kept, or none to upgrade) starts the full one here.
       await full();
     } catch (e) {
       endHandover(); // no import comes any more: the chains are the player's
