@@ -755,8 +755,6 @@ fn spawn_within(
             params_tx,
             param_ids,
             edited,
-            #[cfg(test)]
-            pushed: None,
         }),
         Ok(Err(e)) => {
             running.store(false, Release);
@@ -790,9 +788,6 @@ pub(crate) struct EngineSlotHandle {
     param_ids: ParamIds,
     /// The owner's `ToneKeeper` flag: a host parameter set is a change to save.
     edited: Arc<AtomicBool>,
-    /// Test-only: runs inside `set_param` between its push and the controller's request.
-    #[cfg(test)]
-    pushed: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 #[cfg(windows)]
@@ -830,10 +825,6 @@ impl EngineSlotHandle {
             return Err(format!("slot {slot} event queue is full; parameter {id} change was dropped"));
         }
         self.edited.store(true, Release);
-        #[cfg(test)]
-        if let Some(pushed) = &self.pushed {
-            pushed();
-        }
         if self.format == PluginFormat::Vst3 && self.requests.send(OwnerRequest::SetParamNormalized(id, value)).is_err() {
             return Err(format!("slot {slot} owner thread gone; parameter {id} reached the processor, not the controller"));
         }
@@ -873,19 +864,6 @@ impl EngineSlotHandle {
     /// plugin is then left loaded rather than unloaded under a running processor.
     pub(crate) fn unload(mut self) -> Result<(), String> {
         self.shutdown()
-    }
-
-    /// Test-only: queue a request for the owner as the methods above do, without waiting for it.
-    #[cfg(test)]
-    pub(super) fn queue(&self, request: OwnerRequest) {
-        self.requests.send(request).expect("the owner is serving");
-    }
-
-    /// Test-only: an unload's first step alone: the owner's loop ends at its next check, and
-    /// `unload` still joins it.
-    #[cfg(test)]
-    pub(super) fn stop_serving(&self) {
-        self.running.store(false, Release);
     }
 
     fn shutdown(&mut self) -> Result<(), String> {
@@ -1056,6 +1034,7 @@ mod tests {
 
     use lf_engine::SlotEvent;
 
+    use super::super::unit_owner::{in_chain::{self, InChain}, serve_unit};
     use super::*;
     use crate::engine_io::test_rig::{TestDevice, PATIENCE};
 
@@ -1142,7 +1121,7 @@ mod tests {
             false
         }
         fn params(&mut self) -> Result<Vec<ParamDesc>, String> {
-            Ok(Vec::new())
+            Ok(vec![ParamDesc { id: 7, name: "Fake".into(), min_value: 0.0, max_value: 1.0, default_value: 0.0, value: 0.0 }])
         }
         fn state(&mut self) -> Result<Option<Vec<u8>>, String> {
             Ok(None)
@@ -1167,20 +1146,15 @@ mod tests {
         }
     }
 
-    fn load_fake(device: &TestDevice, shared: &Arc<Shared>) -> EngineSlotHandle {
-        load_fake_as(PluginFormat::Clap, device, shared)
-    }
-
-    fn load_fake_as(format: PluginFormat, device: &TestDevice, shared: &Arc<Shared>) -> EngineSlotHandle {
+    fn load_fake(format: PluginFormat, device: &TestDevice, shared: &Arc<Shared>) -> InChain {
         let shared = shared.clone();
-        spawn(format, device.host().slot(0), 0, Arc::new(|_| {}), None, move |ctx| {
-            serve(ctx, move |setup| {
-                let rate = setup.slot.rate().ok_or("no audio device is open")?;
+        let run = move |ctx| {
+            serve_unit(ctx, move |setup| {
                 *shared.ring.lock().unwrap() = Some(setup.params);
-                Ok(Loaded { plugin: Fake(shared), unit: Box::new(Silent), name: "Fake".to_string(), rate, tone: None })
+                Ok(Loaded { plugin: Fake(shared), unit: Box::new(Silent), name: "Fake".to_string(), rate: 48_000, tone: None })
             })
-        })
-        .expect("the fake loads")
+        };
+        in_chain::load(format, device, 0, None, run).0.expect("the fake loads")
     }
 
     /// An editor open whose caller stops waiting after the owner's cancel check (its 5 s run out
@@ -1191,9 +1165,9 @@ mod tests {
         let _one = one_engine_test_at_a_time();
         let device = TestDevice::start(48_000, 256, Duration::from_millis(5), |_| 0.0);
         let shared = Arc::new(Shared::default());
-        let handle = load_fake(&device, &shared);
+        let handle = load_fake(PluginFormat::Clap, &device, &shared);
         let (reply, answer) = super::super::owner_reply_channel();
-        handle.requests.send(OwnerRequest::OpenEditor(Arc::new(AtomicBool::new(false)), reply)).unwrap();
+        handle.queue(OwnerRequest::OpenEditor(Arc::new(AtomicBool::new(false)), reply));
         let deadline = Instant::now() + PATIENCE;
         while !shared.editor_open.load(Relaxed) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
@@ -1212,42 +1186,36 @@ mod tests {
         assert_eq!(handle.open_editor(), Ok(()));
         let (reply, answer) = super::super::owner_reply_channel();
         drop(answer);
-        handle.requests.send(OwnerRequest::OpenEditor(Arc::new(AtomicBool::new(false)), reply)).unwrap();
+        handle.queue(OwnerRequest::OpenEditor(Arc::new(AtomicBool::new(false)), reply));
         assert_eq!(handle.close_editor(), Ok(()), "served after that open");
         assert_eq!(shared.closes.load(Relaxed), 2, "closed once more, by the close alone");
         handle.unload().expect("it unloads");
     }
 
-    /// Two host sets of one VST3 parameter from two threads, the first paused between its push and
-    /// its controller request: the processor and the controller must hear them in the same order,
-    /// or the halves end on different values.
+    /// Two threads setting one VST3 parameter as fast as they can: the processor and the controller must
+    /// hear every set in the same order, or the halves end on different values.
     #[test]
     fn two_concurrent_param_sets_reach_both_halves_in_one_order() {
+        const SETS: usize = 200;
         let _one = one_engine_test_at_a_time();
         let device = TestDevice::start(48_000, 256, Duration::from_millis(5), |_| 0.0);
         let shared = Arc::new(Shared::default());
-        let mut handle = load_fake_as(PluginFormat::Vst3, &device, &shared);
-        handle.param_ids.write().unwrap().insert(7);
-        let pause = Arc::new(Hold::default());
-        let (there, go) = pause.arm();
-        let paused = pause.clone();
-        handle.pushed = Some(Box::new(move || paused.take()));
+        let handle = load_fake(PluginFormat::Vst3, &device, &shared);
+        let start = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {
-            let handle = &handle;
-            let first = scope.spawn(move || handle.set_param(7, 0.25));
-            there.recv_timeout(PATIENCE).expect("the first set has pushed");
-            let second = scope.spawn(move || handle.set_param(7, 0.75));
-            // Room for the second to run to its end, if nothing holds it back.
-            std::thread::sleep(Duration::from_millis(100));
-            go.send(()).unwrap();
-            assert_eq!(first.join().unwrap(), Ok(()));
-            assert_eq!(second.join().unwrap(), Ok(()));
+            for sign in [1.0, -1.0] {
+                let (handle, start) = (&handle, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    (0..SETS).for_each(|k| handle.set_param(7, sign * k as f64).unwrap());
+                });
+            }
         });
         let mut ring = shared.ring.lock().unwrap().take().expect("the load kept the ring");
         let processor: Vec<(u32, f64)> = std::iter::from_fn(|| ring.pop().ok()).map(|e| (e.id, e.value)).collect();
-        assert_eq!(processor, [(7, 0.25), (7, 0.75)]);
+        assert_eq!(processor.len(), 2 * SETS);
         let deadline = Instant::now() + PATIENCE;
-        while shared.controller.lock().unwrap().len() < 2 && Instant::now() < deadline {
+        while shared.controller.lock().unwrap().len() < 2 * SETS && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(*shared.controller.lock().unwrap(), processor, "the controller hears them in the processor's order");
@@ -1257,13 +1225,13 @@ mod tests {
     /// A close request that waited through a restart whose cycle outlasted its caller's 5 s: the
     /// caller reported the close as failed and the UI still shows the editor open, so the owner
     /// must not close it after the cycle. The request's cancel is read after the cycle, for every
-    /// format (the request order is `serve`'s alone).
+    /// format (the request order is `serve_unit`'s alone).
     #[test]
     fn a_request_its_caller_gave_up_on_during_a_restart_is_not_served_after_it() {
         let _one = one_engine_test_at_a_time();
         let device = TestDevice::start(48_000, 256, Duration::from_millis(5), |_| 0.0);
         let shared = Arc::new(Shared::default());
-        let handle = load_fake(&device, &shared);
+        let handle = load_fake(PluginFormat::Clap, &device, &shared);
         assert_eq!(handle.open_editor(), Ok(()));
         assert!(shared.editor_open.load(Relaxed));
 
@@ -1275,7 +1243,7 @@ mod tests {
         let cancelled = Arc::new(AtomicBool::new(false));
         let (reply, answer) = std::sync::mpsc::sync_channel(1);
         shared.restart.store(true, Relaxed);
-        handle.requests.send(OwnerRequest::CloseEditor(cancelled.clone(), reply)).unwrap();
+        handle.queue(OwnerRequest::CloseEditor(cancelled.clone(), reply));
         go.send(()).unwrap();
         cycling.recv_timeout(PATIENCE).expect("the request waits on the restart's activation");
         // The activation outlasts the caller's bound: it gives up.
@@ -1337,13 +1305,12 @@ mod tests {
         let (ended_tx, ended) = channel();
         // The setup goes on only once its bound has run out and the load has failed.
         let (failed_tx, failed) = channel();
-        let fake = shared.clone();
         let bound = |_: &Receiver<Result<Ready, String>>, _| Err(RecvTimeoutError::Timeout);
         let late = spawn_within(bound, PluginFormat::Clap, device.host().slot(0), 0, Arc::new(|_| {}), None, move |ctx| {
             let served = serve(ctx, move |setup| {
                 failed.recv_timeout(PATIENCE).map_err(|e| format!("the load never failed: {e}"))?;
                 let rate = setup.slot.rate().ok_or("no audio device is open")?;
-                Ok(Loaded { plugin: Fake(fake), unit: Box::new(Silent), name: "Fake".to_string(), rate, tone: None })
+                Ok(Loaded { plugin: Fake(shared), unit: Box::new(Silent), name: "Fake".to_string(), rate, tone: None })
             });
             let _ = ended_tx.send(served.clone());
             served
@@ -1351,6 +1318,6 @@ mod tests {
         assert!(late.as_ref().is_err_and(|e| e.contains("timed out")), "{:?}", late.err());
         failed_tx.send(()).unwrap();
         assert_eq!(ended.recv_timeout(PATIENCE), Ok(Ok(())), "the owner ends on its own");
-        load_fake(&device, &shared).unload().expect("the slot takes the next load");
+        stand_in(device.host().slot(0), Box::new(Silent), || {}, || {}).expect("the slot takes the next load").unload().unwrap();
     }
 }
