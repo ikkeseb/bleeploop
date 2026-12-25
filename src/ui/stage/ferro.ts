@@ -172,7 +172,9 @@ vec3 look(int i, vec3 p, vec3 n, vec3 rd, float ao, float form, float up) {
   vec3 r = reflect(rd, n);
   vec4 tone = TONE(i);
   // where a spike runs into the mound the bent fluid mirrors the softboxes as small crescents: damp them
+  // (an empty lane has no size, and the open lake may name its place)
   vec4 at = PLACE(i);
+  at.z = max(at.z, 0.02);
   vec2 q = (p.xz - at.xy) / at.z;
   float in1 = max(1.0 - dot(q, q), 0.0);
   vec3 dome = normalize(vec3(q.x, 0.0, q.y) * 3.0 * SHAPE(i).x / at.z * sqrt(in1) + vec3(0.0, 1.0, 0.0));
@@ -295,9 +297,11 @@ function create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void {
   });
   const past = trail(CROWNS);
   const heard = new Float32Array(CROWNS);
+  let beats = 0;
 
   return (s, u, rgb) => {
     const { dt, t } = s;
+    beats = (beats + dt / s.beat) % 1;
     const breath = 0.5 + 0.5 * Math.sin((t * Math.PI * 2) / 6.5);
     let lanes = 0;
     let total = 0;
@@ -323,7 +327,7 @@ function create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void {
       it.body.step(voice.level[i], dt);
       it.grain += (clamp01((voice.low[i] - 0.08) / 0.5) - it.grain) * ease(dt, it.share.x < 0.3 ? 0.1 : 3);
       // A sound that stands still rolls outward, a wave a beat.
-      const roll = 0.16 * voice.level[i] * Math.sin((t / s.beat + 0.21 * i) * Math.PI * 2);
+      const roll = 0.16 * voice.level[i] * Math.sin((beats + 0.21 * i) * Math.PI * 2);
       heard[i] = Math.min(1.25, Math.max(0, it.jump.x + roll));
     }
     past.push(t, heard);

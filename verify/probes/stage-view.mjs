@@ -1960,7 +1960,7 @@ await probe(async ({ browser, open }) => {
     await setOpen(true);
     await showView(PICTURES[0].id);
     await loops(3, 'Playing');
-    // Lanes 1 and 2 sound for a second at a time, as the engine sends them: lane 2 silent once it is muted.
+    // Lanes 1 and 2 sound for a second at a time, and lane 2's columns stay loud once it is muted: the look itself lets it go.
     const parts = (lane2) => page.evaluate(async ([seq, lane2]) => {
       const { voice } = await import('/src/ui/stage/stage-sound.ts');
       for (let k = 0; k < 60; k++) {
@@ -1972,7 +1972,7 @@ await probe(async ({ browser, open }) => {
     }, [seq, lane2]).finally(() => void (seq += 60));
     const both = await parts(1);
     await page.evaluate(() => window.__lf.looper.setMute(1, true));
-    const one = await parts(0);
+    const one = await parts(1);
     console.log(JSON.stringify({ both, lane2Muted: one }));
     assert.ok(both[0] > 0.8 && both[1] > 0.8 && both[2] < 0.05 && both[5] < 0.05, `lanes 1 and 2 have a voice; silent lane 3 and the input have none (${both})`);
     assert.ok(one[0] > 0.8 && one[1] < 0.05, `muting lane 2 stills its voice and no other (${one})`);

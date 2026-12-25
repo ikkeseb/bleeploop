@@ -102,9 +102,9 @@ float band(vec3 p) {
   float h = sat(dot(pa, ba) / dot(ba, ba));
   float dist = length(pa - ba * h);
   gM = m; gU = s2 / hw; gSide = ba.x * pa.y - ba.y * pa.x; gHw = hw; gI = id; gE = e; gStruck = sat(-0.28 * slope - 0.1);
-  float steep = 1.0 / sqrt(1.0 + pow(heave.z * slope, 2.0) + roll * roll);
+  float steep = 1.0 / sqrt(1.0 + heave.z * slope * heave.z * slope + roll * roll);
   float d = dist * steep - THICK;
-  d = max(d, (abs(y) - tall) * wide / sqrt(1.0 + pow(0.64 * place.z * slope, 2.0)));
+  d = max(d, (abs(y) - tall) * wide / sqrt(1.0 + 0.41 * place.z * slope * place.z * slope));
   d = max(d, (abs(m) - LENGTH) / dm);
   gD = d;
   return min(d, 0.8 * cell + 0.02);
@@ -312,7 +312,6 @@ function create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void {
     // With no loop the sheet is the live input's, and at rest it breathes, half shut.
     const alone = lanes === 0;
     let shares = 1e-6;
-    let low = 0;
     for (let i = 0; i < STRIPS; i++) {
       const it = strips[i];
       const there = i === LIVE && alone ? 1 : voice.there[i];
@@ -324,7 +323,6 @@ function create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void {
       it.grain += (voice.low[i] - it.grain) * (1 - Math.exp(-dt / (it.share.x < 0.3 ? 0.1 : 3)));
       it.swell += (e - it.swell) * (1 - Math.exp(-dt / (e > it.swell ? 0.028 : 0.07)));
       heard[i] = it.swell;
-      low = Math.max(low, voice.low[i] * voice.level[i]);
       lanes += i === LIVE ? voice.there[i] : 0;
     }
 

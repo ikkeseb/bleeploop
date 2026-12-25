@@ -145,6 +145,7 @@ function createPicture(def: Picture): ViewDraw {
   let good = 0;
   let wait = AGAIN;
   let held = 0;
+  let stuck = 0;
   let soft = false;
   let linked = false;
   let broken = false;
@@ -351,11 +352,15 @@ function createPicture(def: Picture): ViewDraw {
       const took = performance.now() - from;
       m.free = took > HELD_MS ? now + (soft ? 10 * took : Math.min(10 * took, 500)) : 0;
       held = took > HELD_MS ? held + 1 : 0;
-      // One long draw may be a GPU building its pipeline; two that long are software GL.
-      if (held < (!soft && took > STUCK_MS ? 2 : 3)) return;
+      stuck = took > STUCK_MS ? stuck + 1 : 0;
+      // One long draw may be a GPU building its pipeline; two in a row are software GL.
+      if (held < 3 && (soft || stuck < 2)) return;
       held = 0;
-      if (soft) m.scale = Math.max(0.5, m.scale * 0.6);
-      else m.free = 0;
+      if (soft) {
+        m.scale = Math.max(0.5, m.scale * 0.6);
+        return;
+      }
+      m.free = 0;
       soft = true;
       m.light = 1; // no fade in at a frame a second
       size(s);

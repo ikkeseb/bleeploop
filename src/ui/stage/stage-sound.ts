@@ -50,7 +50,7 @@ const view: ScopeView = { lo: null, hi: null, at: 0, count: 0, frame: 0, bin: 0,
 const m = { seen: 0.5, epoch: 0, idle: 0.5, slow: 0.5, short: 0.5, power: 0.5, ref: -24.5, level: 0.5, quiet: 0.5, beatAt: 0.5, rest: 0.5 };
 
 export function resetSound(): void {
-  Object.assign(sound, { t: 0, dt: 0, energy: 0, silence: 1, bright: 0.3 });
+  Object.assign(sound, { t: 0, dt: 0, energy: 0, silence: 1, beat: 0.5, bright: 0.3 });
   // The columns already in the ring are from before the look opened.
   looper.scopeInto(view);
   Object.assign(m, { seen: view.frame, epoch: view.epoch, idle: 1, slow: 0, short: 0, power: 0, ref: -24, level: 0, quiet: 1.5, beatAt: light.beatAt, rest: REST });
@@ -192,7 +192,7 @@ export function spring(hz: number, zeta: number, x = 0.0) {
   };
 }
 
-const FRAMES = 256; // of level kept
+const FRAMES = 512; // of level kept: two seconds at 240 Hz
 
 /** What each of `n` voices was, for a picture where a sound travels: `fill` writes its last values, `every` seconds apart. */
 export function trail(n: number) {
@@ -215,8 +215,9 @@ export function trail(n: number) {
           next = (j + FRAMES - 1) % FRAMES;
         }
         const gap = at[j] - at[next];
-        const f = next === head || gap <= 0 || gap > 1 ? 0 : clamp((at[j] - when) / gap, 0, 1);
-        to[from + k] = past[i * FRAMES + j] * (1 - f) + past[i * FRAMES + next] * f;
+        const f = gap > 0 ? clamp((at[j] - when) / gap, 0, 1) : 0;
+        // Before the first frame there was nothing.
+        to[from + k] = next === head || gap > 1 ? (k === 0 ? past[i * FRAMES + j] : 0) : past[i * FRAMES + j] * (1 - f) + past[i * FRAMES + next] * f;
       }
     },
   };
