@@ -814,6 +814,10 @@ impl OwnedPlugin for Vst2Plugin {
         self.ctx.take_restart().then(|| "audioMasterIOChanged".to_string())
     }
 
+    fn between_layouts(&self) -> bool {
+        self.unsettled()
+    }
+
     /// Re-activate the plugin at the engine's current terms and install its unit, rows rebuilt. On
     /// failure the unit comes back to the caller and the plugin is left suspended.
     fn reinstall(&mut self, unit: Box<Vst2Unit>, slot: &SlotHost) -> Result<(), (Box<Vst2Unit>, String)> {

@@ -370,6 +370,11 @@ pub(super) trait OwnedPlugin {
     /// them, for the owner to install or submit. A `rate` of 0 is no device: refused. On failure the
     /// unit comes back with why, and the plugin is left inactive (VST2: suspended).
     fn reactivate(&mut self, unit: Box<Self::Unit>, terms: Terms) -> Result<Box<Self::Unit>, (Box<Self::Unit>, String)>;
+    /// Whether what the plugin declared no longer holds and a restart has yet to read it again: a VST2 then
+    /// lists no parameter and gives no state, so a request waits for that restart.
+    fn between_layouts(&self) -> bool {
+        false
+    }
     /// The turn's plugin side, before the requests: deliver what the plugin asked for, and tell
     /// `sink` the parameters its own editor moved.
     fn turn(&mut self, sink: &EventSink) -> Reported;
@@ -1021,6 +1026,8 @@ mod tests {
     #[derive(Default)]
     struct Shared {
         restart: AtomicBool,
+        /// From a raised restart to its activation, as a VST2 that reported a new layout.
+        between_layouts: AtomicBool,
         editor_open: AtomicBool,
         closes: AtomicU32,
         /// Taken by the next `editor` query: armed between two turns, the one before the turn's wait.
@@ -1042,7 +1049,12 @@ mod tests {
         const FORMAT: &'static str = "fake";
 
         fn take_restart(&mut self) -> Option<String> {
-            self.0.restart.swap(false, Relaxed).then(|| "restart".to_string())
+            let asked = self.0.restart.swap(false, Relaxed);
+            self.0.between_layouts.fetch_or(asked, Relaxed);
+            asked.then(|| "restart".to_string())
+        }
+        fn between_layouts(&self) -> bool {
+            self.0.between_layouts.load(Relaxed)
         }
         fn reinstall(&mut self, unit: Box<Silent>, slot: &SlotHost) -> Result<(), (Box<Silent>, String)> {
             let unit = self.reactivate(unit, slot_terms(slot))?;
@@ -1051,6 +1063,7 @@ mod tests {
         }
         fn reactivate(&mut self, unit: Box<Silent>, _terms: Terms) -> Result<Box<Silent>, (Box<Silent>, String)> {
             self.0.reinstalling.take();
+            self.0.between_layouts.store(false, Relaxed);
             Ok(unit)
         }
         fn turn(&mut self, _sink: &EventSink) -> Reported {
@@ -1163,8 +1176,8 @@ mod tests {
 
     /// A close request that waited through a restart whose cycle outlasted its caller's 5 s: the
     /// caller reported the close as failed and the UI still shows the editor open, so the owner
-    /// must not close it after the cycle. The request's cancel is read after the cycle, for every
-    /// format (the request order is `serve_unit`'s alone).
+    /// must not close it after the cycle. The request's cancel is read after the cycle, which a
+    /// request waits for while the plugin is between two layouts (`OwnedPlugin::between_layouts`).
     #[test]
     fn a_request_its_caller_gave_up_on_during_a_restart_is_not_served_after_it() {
         let _one = one_engine_test_at_a_time();
