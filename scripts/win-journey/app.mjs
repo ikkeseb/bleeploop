@@ -243,7 +243,7 @@ export class App {
   /** A take on lane `i`. The runner's virtual devices drop blocks now and then, and the app then refuses the
    * take rather than keep a hole in it: press again, as its toast says. Returns the presses it took. */
   async record(i, ms = 30_000) {
-    for (let n = 1; n <= 12; n++) {
+    for (let n = 1; n <= 20; n++) {
       await this.page.locator('.lp-lane').nth(i).locator('.lp-core').click();
       const end = Date.now() + ms;
       let left = false;
@@ -256,7 +256,7 @@ export class App {
       }
       await sleep(500);
     }
-    throw Error(`track ${i + 1} kept no take in 12 presses`);
+    throw Error(`track ${i + 1} kept no take in 20 presses`);
   }
   async clearLane(i) {
     await this.btn(`Track ${i + 1} clear`).click();

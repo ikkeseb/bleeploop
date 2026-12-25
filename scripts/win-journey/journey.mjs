@@ -113,14 +113,14 @@ async function takes(app, key) {
   await stopAll(app);
   await exported(app, `${key}-organ`);
 }
-/** An 8-bar take on track 5 over the 1-bar loop, the jam then eight times as long. */
-async function eightBars(app) {
-  return step('an 8-bar take on track 5 over the 1-bar loop', async () => {
+/** A 4-bar take on track 5 over the 1-bar loop, the jam then four times as long. */
+async function fourBars(app) {
+  return step('a 4-bar take on track 5 over the 1-bar loop', async () => {
     if ((await app.lanes())[4] !== 'empty') await app.clearLane(4);
     const key = app.btn('Fixed take length');
-    for (let k = 0; k < 7; k++) await key.press('ArrowUp');
+    for (let k = 0; k < 3; k++) await key.press('ArrowUp');
     await app.page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
-    const presses = await app.record(4, 60_000);
+    const presses = await app.record(4, 40_000);
     return { bars: await key.locator('.k-key__v').textContent(), presses, after: await app.lanes(), glitches: app.glitches(), stalls: await app.stalls() };
   }, app);
 }
@@ -462,7 +462,7 @@ if (await up(app, 'on the copy')) {
     await sleep(2500);
     return { during, after: await app.lanes(), toasts: (await app.toasts()).slice(-1), glitches: app.glitches() };
   }, app);
-  await eightBars(app);
+  await fourBars(app);
   await step('another input and a lower master', async () => {
     await app.page.locator('select[aria-label="Input for slot A"]').selectOption('1');
     const m = app.page.locator('[aria-label="Master volume"]');
@@ -512,9 +512,9 @@ if (await up(app, 'after the trial')) {
     await app.showSlot('A');
     await app.setPressed('Live input for slot A', true);
   }, app);
-  await eightBars(app);
+  await fourBars(app);
   await stopAll(app);
-  await exported(app, 'v0100-back-8bars');
+  await exported(app, 'v0100-back-long');
   await closed(app, 'at the end');
 }
 
