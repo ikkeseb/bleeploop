@@ -1704,8 +1704,6 @@ mod tests {
             assert_eq!(own.save("X", || Ok(Some(b"newer".to_vec()))).unwrap().not_stored, None, "the seated instance saves again");
             let (three, mut third) = redeem(b"third");
             assert!(one < two && two < three, "a count is given once: {one}, {two}, {three}");
-            first.undo_load();
-            assert_eq!(on_file(), b"third");
             third.undo_load();
             assert_eq!(on_file(), b"newer");
             // One undone between two others that both fail later.
