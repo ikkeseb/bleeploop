@@ -4,7 +4,7 @@
 // Imports the REAL session validator from the PURE schema module (Node TS type-stripping — import.ts
 // itself statically imports engine/looper and is browser-only) so it cannot drift from the source.
 // Asserts the export.ts session.json schema gate: a golden session round-trips, the formatVersion gate
-// (1..3 accepted, missing or newer rejected) and the meter it carries (v1 is 4/4, v2 and v3 name an
+// (missing = legacy v1, 1..3 accepted, newer rejected) and the meter it carries (v1 is 4/4, v2 and v3 name an
 // offered meter in this build's beats; an archive `prepareStemArchive` writes for each offered meter reads
 // back with its bars, as export and recovery write it, always format v3 with stereo Float32 stems), each
 // stem's channels (2 in v3, 1 before it: `docs/unit-contract.md` §8), the 60 s grid, the largest legal
@@ -16,7 +16,7 @@
 // order (a unit without `state` none, an unknown kind skipped and reported, a malformed rig, a missing,
 // oversize or shared entry refused: section O; a loading unit's empty name, a v1/v2 file's rig ignored, a
 // slot past MAX_UNITS, a `plugins` mirror that disagrees with the rig: section P), every malformed shape throws descriptively, and
-// volume and an OVERDUBBING state normalize (a missing dubFeedback reads as 1, a missing pan as
+// volume clamp + legacy muted/state values normalize (a missing dubFeedback reads as 1, a missing pan as
 // the centre), while invalid shapes reject. This is what SESSION IMPORT relies on to never hand looper.loadSession a payload that
 // could corrupt the master grid.
 // Run: node verify/guards/import.mjs
@@ -102,15 +102,14 @@ const fx5 = () =>
 /** A fresh golden session (the exact shape export.ts writes) — mutate per case. */
 const golden = () => ({
   app: 'BleepLoop',
-  formatVersion: 1,
   exported: '2026-07-10T12:00:00.000Z',
   bpm: 120,
   bars: 2,
   masterLengthFrames: MASTER,
   sampleRate: 44100,
   tracks: [
-    { track: 1, file: 'lf-track1.wav', volume: 1, muted: false, reversed: true, state: 'PLAYING', frames: MASTER, fx: fx5() },
-    { track: 3, file: 'lf-track3.wav', volume: 0.5, muted: true, reversed: false, state: 'PLAYING', frames: MASTER, fx: fx5() },
+    { track: 1, file: 'lf-track1.wav', volume: 1, muted: false, reversed: true, frames: MASTER, fx: fx5() },
+    { track: 3, file: 'lf-track3.wav', volume: 0.5, muted: true, reversed: false, frames: MASTER, fx: fx5() },
   ],
   master: { file: 'lf-master.wav', kind: 'wet-engine', level: 0.75 },
 });
@@ -148,9 +147,9 @@ function setGrid(session, { bpm = session.bpm, bars = session.bars, sampleRate =
   ok('A.fx params deep-copied', input.tracks[0].fx[0].params.cutoff === 1200);
 }
 
-// ---- A2. per-track playback state is preserved and capture state normalizes safely ----
-// OVERDUBBING archives contain only the last committed loop, so they resume as PLAYING rather than
-// reviving an impossible capture state.
+// ---- A2. per-track playback state is preserved and legacy capture state normalizes safely ----
+// Missing state is a pre-state archive and therefore PLAYING. OVERDUBBING archives contain only the
+// last committed loop, so they resume as PLAYING rather than reviving an impossible capture state.
 {
   const s = golden();
   s.tracks[0].state = 'PLAYING';
@@ -158,11 +157,12 @@ function setGrid(session, { bpm = session.bpm, bars = session.bars, sampleRate =
   const out = validateSession(s);
   ok('A2.PLAYING state round-trips', out.tracks[0].state === 'PLAYING', out.tracks[0].state);
   ok('A2.STOPPED state round-trips', out.tracks[1].state === 'STOPPED', out.tracks[1].state);
+  ok('A2.missing legacy state defaults PLAYING', validateSession(golden()).tracks.every((track) => track.state === 'PLAYING'));
   const overdubbing = golden();
   overdubbing.tracks[0].state = 'OVERDUBBING';
   ok('A2.OVERDUBBING normalizes PLAYING', validateSession(overdubbing).tracks[0].state === 'PLAYING');
 }
-for (const state of ['RECORDING', 'EMPTY', 'paused', 1, null, undefined]) {
+for (const state of ['RECORDING', 'EMPTY', 'paused', 1, null]) {
   throws(`A2.invalid state ${JSON.stringify(state)} rejects`, () => {
     const s = golden();
     s.tracks[0].state = state;
@@ -170,10 +170,15 @@ for (const state of ['RECORDING', 'EMPTY', 'paused', 1, null, undefined]) {
   }, 'state must be PLAYING, OVERDUBBING or STOPPED');
 }
 
-// ---- A3. formatVersion gate: 1..3 accepted, an integer > 3 rejected, garbage and none rejected ----
-ok('A3.formatVersion 1 accepts', validateSession(golden()).bpm === 120);
-throws('A3.missing formatVersion rejected as invalid',
-  () => validateSession({ ...golden(), formatVersion: undefined }), 'positive integer');
+// ---- A3. formatVersion gate: missing = legacy v1, 1..3 accepted, an integer > 3 rejected, garbage rejected ----
+{
+  const legacy = golden(); // no formatVersion/reversed — every pre-versioning export still imports as v1
+  for (const track of legacy.tracks) delete track.reversed;
+  const legacyOut = validateSession(legacy);
+  ok('A3.missing formatVersion accepts (legacy v1)', legacyOut.tracks.length === 2, String(legacyOut.tracks.length));
+  ok('A3.missing reversed defaults false', legacyOut.tracks.every((track) => track.reversed === false));
+  ok('A3.formatVersion 1 accepts', validateSession({ ...golden(), formatVersion: 1 }).bpm === 120);
+}
 /** `golden()` as format v3 writes it: its meter named, its stems' two channels said. */
 const goldenV3 = () => {
   const s = { ...golden(), formatVersion: 3, meter: { num: 4, den: 4, beats: 4 } };
@@ -231,6 +236,11 @@ throws('A4.v2 without a meter rejects', () => {
   validateSession(s);
 }, 'has none');
 throws('A4.v1 carrying 3/4 rejects', () => validateSession({ ...inMeter(meterOf(3, 4)), formatVersion: 1 }), 'format v1 session is 4/4');
+throws('A4.missing formatVersion carrying 6/8 rejects', () => {
+  const s = inMeter(meterOf(6, 8));
+  delete s.formatVersion;
+  validateSession(s);
+}, 'format v1 session is 4/4');
 throws('A4.6/8 counted in another beat rejects, naming the reading', () => validateSession({ ...inMeter(meterOf(6, 8)), meter: { num: 6, den: 8, beats: 6 } }), 'counts 6/8 in 6 beats a bar');
 throws('A4.a meter with no beats rejects', () => validateSession({ ...inMeter(meterOf(3, 4)), meter: { num: 3, den: 4 } }), 'counts 3/4 in undefined');
 throws('A4.an unoffered meter rejects', () => validateSession({ ...inMeter(meterOf(4, 4)), meter: { num: 7, den: 8, beats: 7 } }), 'not a time signature this build offers');
@@ -264,6 +274,7 @@ for (const meter of TIME_SIGNATURES) {
 
 // ---- B. app tag gate ----
 throws('B.wrong app tag', () => validateSession({ ...golden(), app: 'NotBleepLoop' }), 'app tag');
+ok('B.the earlier app name still imports', validateSession({ ...golden(), app: 'LoopForge' }).tracks.length > 0);
 throws('B.missing app tag', () => {
   const s = golden();
   delete s.app;
@@ -469,7 +480,7 @@ throws('F2.bpm non-integer rejected', () => {
   ok('F2.bpm 300 (edge) passes', validateSession(s2).bpm === 300);
 }
 
-// ---- G. normalization: volume clamps; muted and reversed are booleans ----
+// ---- G. normalization: volume clamps; muted accepts boolean, legacy 0/1, missing only ----
 {
   const s = golden();
   s.tracks[0].volume = 9;
@@ -483,16 +494,27 @@ throws('G.volume mis-typed still rejects', () => {
   s.tracks[0].volume = 'loud';
   validateSession(s);
 }, 'volume');
+{
+  const s = golden();
+  s.tracks[0].muted = 1;
+  s.tracks[1].muted = 0;
+  const out = validateSession(s);
+  ok('G.muted 1 coerces to true', out.tracks[0].muted === true, String(out.tracks[0].muted));
+  ok('G.muted 0 coerces to false', out.tracks[1].muted === false, String(out.tracks[1].muted));
+  const s2 = golden();
+  delete s2.tracks[0].muted;
+  ok('G.muted missing coerces to false', validateSession(s2).tracks[0].muted === false);
+}
 throws('G.muted string false rejects', () => {
   const s = golden();
   s.tracks[0].muted = 'false';
   validateSession(s);
-}, 'muted must be a boolean');
-throws('G.muted numeric 1 rejects', () => {
+}, 'boolean or 0/1');
+throws('G.muted numeric 2 rejects', () => {
   const s = golden();
-  s.tracks[0].muted = 1;
+  s.tracks[0].muted = 2;
   validateSession(s);
-}, 'muted must be a boolean');
+}, 'boolean or 0/1');
 throws('G.reversed non-boolean rejects', () => {
   const s = golden();
   s.tracks[0].reversed = 1;
@@ -760,7 +782,7 @@ function smallArchive({ edit = (s) => s, stems = null, pad = 0, rate = 48000, ex
   await importSession(smallArchive({
     stems: (k, t) => encodeWav([t.pcm[0]], 48000),
     edit: (s) => {
-      s.formatVersion = 1;
+      delete s.formatVersion;
       delete s.meter;
       for (const t of s.tracks) delete t.channels;
       return s;
