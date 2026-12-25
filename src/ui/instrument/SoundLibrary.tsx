@@ -49,7 +49,6 @@ export function SoundLibrary(props: {
   pick: (key: string) => void;
   close: () => void;
   effects: { name: string; pick: () => void }[];
-  synths?: boolean;
 }) {
   let search!: HTMLInputElement;
   const saveHint = `save-sound-hint-${props.slot}`;
@@ -65,9 +64,7 @@ export function SoundLibrary(props: {
     for (const { name, pick } of props.effects) {
       entries.push({ name, key: `effect:${name}`, pick, group: 'Built in' });
     }
-    if (props.synths !== false) {
-      for (const { name, id } of SYNTHS) entries.push({ name, key: id, group: 'Built in' });
-    }
+    for (const { name, id } of SYNTHS) entries.push({ name, key: id, group: 'Built in' });
     return new Map(entries.map((s) => [s.key, s]));
   });
   // Keep each section mounted as the query narrows, so matching buttons keep their identity.

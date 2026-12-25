@@ -5,7 +5,7 @@
  * is absent here, and this file never imports it (`vite.config.ts` `noEngineFake`).
  */
 import type { ChainHost, LogFolder, MidiHost, Platform, PluginHost, RigHost } from './host';
-import { FULL_CHAIN_CAPS } from './host.ts'; // explicit .ts: Node guards import this file
+import { WINDOWS_CHAIN_CAPS } from './host.ts'; // explicit .ts: Node guards import this file
 
 const ABSENT = 'Not available in the browser build.';
 const absent = async (): Promise<never> => {
@@ -17,7 +17,6 @@ const noFolders = async () => ({ builtin: [], user: [], unsupported: [], failed:
 const notCompiled = async () => ({ status: 'not-compiled' as const, detail: '' });
 
 export const inertPluginHost: PluginHost = {
-  available: false,
   library: false,
   init: nothing,
   scanPlugins: none,
@@ -25,19 +24,6 @@ export const inertPluginHost: PluginHost = {
   pluginFolders: noFolders,
   addPluginFolder: async () => null,
   removePluginFolder: noFolders,
-  loadPlugin: absent,
-  unloadPlugin: nothing,
-  listLoaded: none,
-  openEditor: absent,
-  closeEditor: nothing,
-  setParameter: nothing,
-  listParams: none,
-  onParamChanged: () => () => {},
-  onParamsChanged: () => () => {},
-  onEditorClosed: () => () => {},
-  takeTone: async () => null,
-  importTone: absent,
-  forgetTone: absent,
   listInputDevices: none,
   listOutputDevices: none,
   asioStatus: notCompiled,
@@ -62,8 +48,7 @@ const midi: MidiHost = {
 
 // The chain per slot (`docs/unit-contract.md` §2): no engine, so nothing to chain.
 const chain: ChainHost = {
-  available: false,
-  caps: FULL_CHAIN_CAPS,
+  caps: WINDOWS_CHAIN_CAPS,
   add: absent,
   remove: absent,
   recall: absent,

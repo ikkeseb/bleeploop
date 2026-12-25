@@ -17,14 +17,12 @@ import type {
   PluginDescriptor,
   PluginFolders,
   PluginHost,
-  PluginInfo,
   PluginParamDesc,
   PluginSlot,
   RigHost,
-  ToneImport,
   UpdateProgress,
 } from './host';
-import { decodeRigAnswer, FULL_CHAIN_CAPS, JACK_CHAIN_CAPS, offersBuiltin, rigNoticeReader } from './host';
+import { decodeRigAnswer, JACK_CHAIN_CAPS, rigNoticeReader, WINDOWS_CHAIN_CAPS } from './host';
 import { decodeDeviceStatus, decodeFeedFrame, type PluginRef, type UnitId } from './engine-wire';
 import { decodeDropped, decodeEpoch, decodeMidiEvent } from './midi-wire';
 // notify.ts is a ROOT-level module (src/notify.ts), not an app layer, so importing it from a platform/
@@ -34,7 +32,7 @@ import { notifyError } from '../notify';
 
 /**
  * Bridge Tauri's async `listen()` (→ Promise<UnlistenFn>) to the synchronous `() => void` unsubscribe
- * the PluginHost API exposes: register in the background, and return a fn that unlistens once the
+ * the ChainHost API exposes: register in the background, and return a fn that unlistens once the
  * promise resolves — or, if called before resolution, flags so the listener is torn down on arrival.
  */
 function subscribe<T>(event: string, handler: (payload: T) => void): () => void {
@@ -59,13 +57,8 @@ function asciiPluginHeader({ format, path, id }: PluginRef): string {
   );
 }
 
-/**
- * Native CLAP, VST3 and VST2 host over Tauri IPC. Each method maps to a `plugin_*` command in Rust.
- * `window`/`app` command args are injected by Tauri — JS passes only the domain args. Audio never
- * crosses as PCM here: a plugin plays inside the engine's callback. Every request that changes a slot
- * (load, unload, a parameter, the editor) carries this document's `frontendEpoch` (`host_init`), so the
- * host refuses one this page sent before a reload replaced it.
- */
+/** This document's epoch (`host_init`): every chain and rig call carries it, so the host refuses one this page sent
+ * before a reload replaced it. */
 let frontendEpoch = 0;
 
 function requireEpoch(): number {
@@ -76,8 +69,8 @@ function requireEpoch(): number {
 /** Present before the app loads in the Linux JACK shell. A browser on Linux still uses its own platform. */
 export const jackHost = '__LF_JACK__' in globalThis;
 
+/** The plugin library, the device lists and ASIO over Tauri IPC: each method maps to a `plugin_*` command in Rust. */
 const tauriPluginHost: PluginHost = {
-  available: !jackHost,
   library: true,
   async init() {
     frontendEpoch = await invoke<number>('host_init');
@@ -96,50 +89,6 @@ const tauriPluginHost: PluginHost = {
   },
   removePluginFolder(path) {
     return invoke<PluginFolders>('plugin_folder_remove', { path });
-  },
-  loadPlugin(slot, path, id, toneToken) {
-    if (frontendEpoch === 0) throw new Error('plugin host not initialized');
-    return invoke<PluginInfo>('plugin_load', { slot, path, id, frontendEpoch, toneToken: toneToken ?? null });
-  },
-  async unloadPlugin(slot) {
-    await invoke('plugin_unload', { slot, frontendEpoch });
-  },
-  listLoaded() {
-    return invoke<PluginInfo[]>('plugin_list_loaded');
-  },
-  async openEditor(slot) {
-    await invoke('plugin_open_editor', { slot, frontendEpoch });
-  },
-  async closeEditor(slot) {
-    await invoke('plugin_close_editor', { slot, frontendEpoch });
-  },
-  async setParameter(slot, paramId, value) {
-    await invoke('plugin_set_param', { slot, paramId, value, frontendEpoch });
-  },
-  listParams(slot) {
-    return invoke<PluginParamDesc[]>('plugin_list_params', { slot });
-  },
-  onParamChanged(cb) {
-    return subscribe<{ slot: PluginSlot; id: number; value: number }>('plugin:param-changed', cb);
-  },
-  onParamsChanged(cb) {
-    return subscribe<PluginSlot>('plugin:params-changed', (slot) => cb(slot));
-  },
-  onEditorClosed(cb) {
-    return subscribe<PluginSlot>('plugin:editor-closed', (slot) => cb(slot));
-  },
-  // A tone moves as raw bytes both ways, in one body: it is 16 MiB at most (`host/tone.rs`).
-  async takeTone(slot) {
-    const bytes = await invoke<ArrayBuffer>('plugin_tone_take', { slot });
-    return bytes.byteLength > 0 ? new Uint8Array(bytes) : null;
-  },
-  importTone(slot, bytes, plugin, named) {
-    const headers: Record<string, string> = { slot: String(slot), plugin: asciiPluginHeader(plugin) };
-    if (named) headers.named = '1';
-    return invoke<ToneImport>('plugin_tone_import', bytes, { headers });
-  },
-  async forgetTone(slot, reloadToken) {
-    await invoke('plugin_tone_forget', { slot, token: reloadToken });
   },
   listInputDevices() {
     return invoke<AudioInputDevice[]>('plugin_list_input_devices');
@@ -433,15 +382,13 @@ function onChainUnit<T>(unit: UnitId, op: () => Promise<T>): Promise<T> {
   return slot === undefined ? op() : onChainSlot(slot, op);
 }
 
-const chainCaps = jackHost ? JACK_CHAIN_CAPS : FULL_CHAIN_CAPS;
+const chainCaps = jackHost ? JACK_CHAIN_CAPS : WINDOWS_CHAIN_CAPS;
 
 /** The chain per slot over Tauri IPC (unit contract §2). */
 const tauriChainHost: ChainHost = {
-  available: true,
   caps: chainCaps,
   async add(slot, unit, spec, at, toneToken) {
-    const offered = spec.kind === 'plugin' ? chainCaps.pluginFormats.includes(spec.plugin.format) : offersBuiltin(chainCaps, spec.kind);
-    if (!offered) throw new Error('On Linux a slot takes the built-ins and CLAP or VST3 plugins.');
+    if (spec.kind === 'plugin' && !chainCaps.pluginFormats.includes(spec.plugin.format)) throw new Error('On Linux a slot takes the built-ins and CLAP or VST3 plugins.');
     const frontendEpoch = requireEpoch();
     return onChainSlot(slot, async () => {
       const res = await invoke<'seated' | 'waiting'>('chain_add', {
@@ -559,7 +506,7 @@ const tauriRig: RigHost = {
 };
 
 /**
- * Tauri platform: the native CLAP/VST3/VST2 `pluginHost`, the native `engine`, its `chain` and `rig`, native `midi` and `input`,
+ * Tauri platform: the `pluginHost`, the native `engine`, its `chain` and `rig`, native `midi` and `input`,
  * the export's save (`exports`), the release log's folder (`logs`) and the updater (`updates`).
  */
 export const tauriPlatform: Platform = {

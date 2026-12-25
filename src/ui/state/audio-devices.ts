@@ -30,9 +30,6 @@ import { settingsAction } from '../../settings-opener';
  * in the browser build.
  */
 
-/** JACK enumerates devices even though it has no plugin host. */
-export const hasDeviceSettings = () => jackHost || platform.pluginHost.available;
-
 // Native capture devices the host enumerates.
 const [inputDevices, setInputDevices] = createSignal<AudioInputDevice[]>([]);
 // Native OUTPUT devices the host enumerates (the output and Share pickers).
@@ -104,7 +101,7 @@ function configure(op: () => Promise<void>): Promise<void> {
  * interface shows up without a full app restart.
  */
 export async function refreshInputDevices(): Promise<boolean> {
-  if (!hasDeviceSettings()) return false;
+  if (!platform.pluginHost.library) return false;
   try {
     setInputDevices(await platform.pluginHost.listInputDevices());
     inputsKnown = true;
@@ -122,7 +119,7 @@ export async function refreshInputDevices(): Promise<boolean> {
  * enumeration.
  */
 export async function refreshOutputDevices(): Promise<boolean> {
-  if (!hasDeviceSettings()) return false;
+  if (!platform.pluginHost.library) return false;
   try {
     setOutputDevices(await platform.pluginHost.listOutputDevices());
     outputsKnown = true;
@@ -145,7 +142,7 @@ export async function refreshOutputDevices(): Promise<boolean> {
  * the Audio Settings popover opens (to catch a mid-session unplug). No-op in the web build.
  */
 export async function refreshAndPruneDevices(): Promise<void> {
-  if (!hasDeviceSettings()) return;
+  if (!platform.pluginHost.library) return;
   const [inputRefreshSucceeded, outputRefreshSucceeded] = await Promise.all([refreshInputDevices(), refreshOutputDevices()]);
   if (jackHost) return; // A vanished endpoint is waited for (`openEngineDevice`), and stays picked.
   const s = readAudioDeviceSettings();
@@ -347,7 +344,7 @@ export async function setAsioEnabled(enabled: boolean): Promise<void> {
  * `asioAvailable()` is fixed before the device opens.
  */
 export async function initAudioDeviceSettings(): Promise<void> {
-  if (!platform.pluginHost.available) return;
+  if (!platform.pluginHost.library || jackHost) return;
   const saved = readAudioDeviceSettings();
   setBufferFramesSig(saved.bufferFrames);
   setSampleRatePickSig(saved.sampleRate);

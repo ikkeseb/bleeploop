@@ -41,7 +41,6 @@ import {
   addPluginFolder,
   pluginFolders,
   pluginFoldersBusy,
-  pluginsPageShown,
   refreshPluginFolders,
   removePluginFolder,
 } from '../state/plugin-folders';
@@ -94,9 +93,7 @@ import './audio-settings.css';
 
 /** Which pages this platform exposes, including through links from outside the panel. */
 export function settingsPageAvailable(id: SettingsPage): boolean {
-  if (id === 'midi') return !jackHost;
-  if (id === 'plugins') return pluginsPageShown(jackHost, platform.pluginHost);
-  return true;
+  return id !== 'midi' || !jackHost;
 }
 
 /** The panel's pages, in the rail's order. */

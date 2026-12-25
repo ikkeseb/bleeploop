@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from 'solid-js';
 import { createStore } from 'solid-js/store';
-import { offersBuiltin, platform, type PluginParamDesc, type UnitParamId, type UnitState } from '../../platform';
+import { platform, type PluginParamDesc, type UnitParamId, type UnitState } from '../../platform';
 import {
   addUnit,
   appliedHead,
@@ -457,15 +457,13 @@ function UnitPlate(props: {
       }),
     );
   });
-  const pluginEditor = () => u().kind === 'plugin' && platform.chain.caps.editor;
-  const params = () => (u().kind === 'plugin' && platform.chain.caps.params) || u().kind === 'synth' || face() !== null;
   const items = (): PlateMenuItem[][] => {
     const i = props.index();
     const gone = u().state === 'leaving';
     const first: PlateMenuItem[] = [];
-    if (pluginEditor())
+    if (u().kind === 'plugin')
       first.push({ key: 'editor', label: 'Editor', icon: 'win', checked: editorOpen(u().id), disabled: !seated(), onSelect: () => void toggleEditor(u().id) });
-    if (params()) first.push({ key: 'params', label: 'Parameters', icon: 'params', checked: isOpen(), disabled: !seated(), onSelect: () => seated() && openParams() });
+    first.push({ key: 'params', label: 'Parameters', icon: 'params', checked: isOpen(), disabled: !seated(), onSelect: () => seated() && openParams() });
     return [
       retryable() ? [{ key: 'retry', label: 'Try again', icon: 'retry', onSelect: () => void retryUnit(u().id) }] : [],
       first,
@@ -532,28 +530,26 @@ function UnitPlate(props: {
         </Show>
       </button>
       <span class="unit__text">
-        <Show when={params()} fallback={<span class="plate__name">{preset() ?? name()}</span>}>
-          <button
-            type="button"
-            ref={(el) => {
-              pop.trigger(el);
-              nameEl = el;
-            }}
-            class="unit__name slot-pop__trigger"
-            aria-haspopup="dialog"
-            aria-expanded={isOpen()}
-            aria-label={`${name()}: parameters`}
-            disabled={!seated()}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (seated()) openParams();
-            }}
-          >
-            <span class="plate__name" classList={{ 'plate__name--fx': u().kind !== 'plugin' && u().kind !== 'synth' }}>
-              {preset() ?? name()}
-            </span>
-          </button>
-        </Show>
+        <button
+          type="button"
+          ref={(el) => {
+            pop.trigger(el);
+            nameEl = el;
+          }}
+          class="unit__name slot-pop__trigger"
+          aria-haspopup="dialog"
+          aria-expanded={isOpen()}
+          aria-label={`${name()}: parameters`}
+          disabled={!seated()}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (seated()) openParams();
+          }}
+        >
+          <span class="plate__name" classList={{ 'plate__name--fx': u().kind !== 'plugin' && u().kind !== 'synth' }}>
+            {preset() ?? name()}
+          </span>
+        </button>
         <Show when={preset()}>
           <span class="unit__status">{name()}</span>
         </Show>
@@ -592,7 +588,7 @@ function UnitMark(props: { unit: UnitState; seated: boolean; compact: boolean })
           {u().kind === 'plugin' ? (u() as Extract<UnitState, { kind: 'plugin' }>).plugin.format.toUpperCase() : ''}
         </span>
         {/* compact: the editor stays in the plate's menu */}
-        <Show when={platform.chain.caps.editor && !props.compact}>
+        <Show when={!props.compact}>
         <button
           type="button"
           class="plate__ed"
@@ -860,10 +856,8 @@ function AddBay(props: {
   const pop = createRowPopover(props.returnFocus);
   const letter = slotLetter(props.slot);
   const id = `unit-add-${props.slot}`;
-  const caps = platform.chain.caps;
-  const builtin = (kind: Parameters<typeof offersBuiltin>[1]) => offersBuiltin(caps, kind);
   const add = (spec: Parameters<typeof addUnit>[1]) => () => void addUnit(props.slot, spec);
-  const effects = (['echo', 'reverb', 'ring', 'ott'] as const).filter(builtin).map((kind) => ({
+  const effects = (['echo', 'reverb', 'ring', 'ott'] as const).map((kind) => ({
     name: kind === 'ring' ? 'RING MOD' : kind.toUpperCase(), pick: add({ kind }),
   }));
   const pick = (key: string) => {
@@ -889,7 +883,7 @@ function AddBay(props: {
         aria-haspopup="menu"
         aria-expanded={pop.open()}
         aria-controls={id}
-        title={caps.sources ? 'Add an effect, an instrument or a plugin' : 'Add an effect'}
+        title="Add an effect, an instrument or a plugin"
         onFocusIn={props.onFocusIn}
         onFocusOut={props.onFocusOut}
         onClick={(e) => {
@@ -900,8 +894,7 @@ function AddBay(props: {
         <Icon name="plus" size={16} />
       </button>
       <RowPopoverPanel pop={pop} id={id} label={`Add to slot ${letter}`} role="menu" class="sound-pop">
-        <SoundLibrary slot={props.slot} plugins={pickerPlugins()} effects={effects}
-          synths={caps.sources && builtin('synth')} pick={pick} close={() => pop.close(false)} />
+        <SoundLibrary slot={props.slot} plugins={pickerPlugins()} effects={effects} pick={pick} close={() => pop.close(false)} />
       </RowPopoverPanel>
     </>
   );

@@ -40,14 +40,10 @@ import { CANNED_PLUGINS, createChainFake, type ChainFake } from './chain-fake.ts
  */
 const webPluginHost: PluginHost = /* @__PURE__ */ (() => ({
   ...inertPluginHost,
-  /** The desktop app's screens, the device settings and the plugin library: a probe's init script asks for
-   * them with `window.__lfDesktop`, `true` or a function that scripts the hosts (`scriptedPlatform`). */
-  get available() {
-    return !!(globalThis as { __lfDesktop?: unknown }).__lfDesktop;
-  },
-  /** With `__lfDesktop`; a probe's `window.__lfPluginLibrary` shows it alone, as the JACK shell does. */
+  /** A probe's init script asks for the desktop app's screens with `window.__lfDesktop`, `true` or a function
+   * that scripts the hosts (`scriptedPlatform`). */
   get library() {
-    return this.available || (globalThis as { __lfPluginLibrary?: unknown }).__lfPluginLibrary === true;
+    return !!(globalThis as { __lfDesktop?: unknown }).__lfDesktop;
   },
   async scanPlugins() {
     // The chain fake's canned plugins feed the picker while the engine fake is on. A probe's

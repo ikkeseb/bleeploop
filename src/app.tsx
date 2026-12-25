@@ -23,7 +23,6 @@ import { TunerView } from './ui/tuner/TunerView';
 import * as layoutStore from './ui/layout/layout-store';
 import { installFrontendLogPipe, platform } from './platform';
 import { looper } from './ui/state/audio';
-import { hasDeviceSettings } from './ui/state/audio-devices';
 import { engineDevice, engineOpenFailure, engineResets } from './ui/state/engine-store';
 import { bootEngine } from './app/boot';
 import { installCloseGuard } from './app/close-guard';
@@ -487,7 +486,7 @@ export function App() {
             <circle cx="12" cy="17.4" r="0.9" fill="currentColor" stroke="none" />
           </Tool>
           {/* Audio Settings gear: opens the global device/buffer-size popover. Native-only. */}
-          <Show when={hasDeviceSettings()}>
+          <Show when={platform.pluginHost.library}>
             <Tool name="gear" label="Audio Settings" title="Audio Settings" on={panel() === 'settings'} panel="lf-audio-popover" ref={(el) => (openers.settings = el)} onClick={openSettings}>
               {/* Drawn as Lucide's settings icon (ISC): six rounded teeth, one pointing up, and its hub, at the
                   siblings' 1.8 stroke. The owner's pick 2026-10-17. */}

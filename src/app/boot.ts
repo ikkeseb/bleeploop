@@ -1,4 +1,4 @@
-import { hasDeviceSettings, initAudioDeviceSettings, refreshAndPruneDevices } from '../ui/state/audio-devices';
+import { initAudioDeviceSettings, refreshAndPruneDevices } from '../ui/state/audio-devices';
 import { availablePlugins, legacyRigSnapshot, levelIsPlayers, scanForPlugins, showRigLevels } from '../ui/state/instrument';
 import { endHandover, importRig, openRig, type SavedRig } from '../ui/state/rig-recall';
 import { legacyBound } from '../ui/state/rig-record';
@@ -61,10 +61,8 @@ export function bootEngine(): () => void {
     try {
       await platform.pluginHost.init();
       setNativeHostReady(true);
-      if (hasDeviceSettings()) {
-        await initAudioDeviceSettings();
-        if (!jackHost) await refreshAndPruneDevices();
-      }
+      await initAudioDeviceSettings();
+      if (!jackHost) await refreshAndPruneDevices();
       const openedInTime = await opening?.inTime;
       await openEngineDevice();
       await whenDevice();

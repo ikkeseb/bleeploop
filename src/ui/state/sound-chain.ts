@@ -1,4 +1,4 @@
-import { mintUnitId, offersBuiltin, platform, type PluginRef, type RecallUnit, type UnitParamId, type UnitState } from '../../platform';
+import { mintUnitId, platform, type PluginRef, type RecallUnit, type UnitParamId, type UnitState } from '../../platform';
 import { UNIT_PARAM_DEFS, type ParamRange } from '../../params';
 import { MAX_TONE_BYTES } from '../../session/archive-limits';
 import { looper } from './audio';
@@ -51,19 +51,17 @@ function validParam(def: ParamRange, v: number | undefined): boolean {
 }
 
 function validate(sound: ChainSound): void {
-  const { caps } = platform.chain;
   const invalid = new Error('This chain sound is incomplete or incompatible.');
   if (sound?.kind !== 'chain' || !Array.isArray(sound.units) || sound.units.length > MAX_CHAIN ||
       !Number.isFinite(sound.level) || sound.level < 0 || sound.level > SLOT_GAIN_MAX) throw invalid;
   for (const [i, u] of sound.units.entries()) {
     if (typeof u?.name !== 'string' || !u.name || typeof u.bypass !== 'boolean' ||
-        typeof u.source !== 'boolean' || (u.source && (i !== 0 || !caps.sources))) throw invalid;
+        typeof u.source !== 'boolean' || (u.source && i !== 0)) throw invalid;
     if (u.kind === 'plugin') {
-      if (!caps.tones || !caps.exportTones) throw new Error('This host cannot restore plugin settings.');
       if (!(u.tone instanceof Uint8Array) || !u.tone.length || u.tone.length > MAX_TONE_BYTES) throw invalid;
     } else {
       // A missing parameter would silently load the factory value. Check the full set for each kind.
-      if (!Object.hasOwn(UNIT_PARAM_DEFS, u.kind) || !offersBuiltin(caps, u.kind) || u.source !== (u.kind === 'synth') ||
+      if (!Object.hasOwn(UNIT_PARAM_DEFS, u.kind) || u.source !== (u.kind === 'synth') ||
           !u.params || Object.keys(u.params).length !== UNIT_PARAM_DEFS[u.kind].length ||
           !UNIT_PARAM_DEFS[u.kind].every((def) => validParam(def, u.params[def.key]))) throw invalid;
     }

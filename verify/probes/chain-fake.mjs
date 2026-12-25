@@ -772,12 +772,11 @@ await probe(async ({ open }) => {
     const { inertPlatform } = await import('/src/platform/host.inert.ts');
     const why = (p) => p.then(() => 'answered', (e) => e.message);
     return [
-      inertPlatform.chain.available,
       await why(inertPlatform.chain.move(5, 0)),
     ];
   });
   console.log('refusals', refusals);
-  assert.deepEqual(refusals, [false, 'Not available in the browser build.']);
+  assert.deepEqual(refusals, ['Not available in the browser build.']);
 
   // ── Full-page Tauri boot, reload & ChainHost IPC spies ──────────────────────────────────────────
   const AMP_DESC = { ...AMP, name: 'Fake Amp', isEffect: true };
@@ -921,13 +920,12 @@ await probe(async ({ open }) => {
   await chainPage.waitForSelector('.unit[data-unit="258"]', { timeout: 5000 });
   const reloadCheck = await chainPage.evaluate(() => ({
     kind: window.__lf.platform.kind,
-    available: window.__lf.platform.chain.available,
     invokes: window.__tauriInvokes,
     chainIds: window.__lf.chainRow()[0].units.map((u) => u.id),
     plateNames: [...document.querySelectorAll('.unit')].map((el) => el.querySelector('.unit__name')?.textContent?.trim()),
   }));
   console.log('reload with two chain plugins', JSON.stringify(reloadCheck.invokes.map((i) => i.cmd)), reloadCheck.plateNames);
-  assert.deepEqual([reloadCheck.kind, reloadCheck.available], ['tauri', true]);
+  assert.equal(reloadCheck.kind, 'tauri');
   assert.ok(reloadCheck.invokes.some((i) => i.cmd === 'host_init'), 'reload boot invokes host_init');
   assert.deepEqual(reloadCheck.chainIds, [0x101, 0x102], 'reset frame chains decoded into chain state');
   assert.deepEqual(reloadCheck.plateNames, ['Fake Amp', 'Fake Lookahead'], 'UI draws the reset frame chains');

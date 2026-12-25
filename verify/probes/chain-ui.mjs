@@ -1,7 +1,7 @@
 /**
  * The chain in the slot row and the OTT's face (`src/ui/units/`), driven as a player drives them, on the
  * browser fake's chain (`docs/unit-contract.md` §10, `src/platform/chain-fake.ts`): the row draws each slot's
- * chain from the feed's `chains` while `platform.chain.available`.
+ * chain from the feed's `chains`.
  *
  * - add: each built-in through the `+` menu (ECHO, REVERB, RING MOD, OTT), a synth and a plugin; each is
  *   one `add` call at the chain's end and a plate in the chain's order, its mark beside its name;
@@ -34,7 +34,7 @@
  *   the player has chosen nothing this launch;
  * - on a guitar-first install (a first launch), the keyboard waits hidden through an effect's add, and the
  *   `+` menu's built-in instrument shows it where it returns and spends the wait (the stored layout);
- * - the slot's level and the note target in chain mode: `SetSlotGain`, `{ Slot: n }`, never
+ * - the slot's level and the note target: `SetSlotGain`, `{ Slot: n }`, never
  *   `SetInstrumentGain`; a plugin's editor window closed by its own close clears the plate's editor press;
  * - a synth choice on a slot a seated SYNTH heads (the `+` menu's instrument, `selectSynth`) is one
  *   `pickSynth` to the router, never an add: the model takes it, the plate reads it, the slot becomes the
@@ -900,7 +900,7 @@ await probe(async ({ open }) => {
         }
         assert.equal((await ids(1)).length, 2, 'B as it was: a synth heading the OTT');
       });
-      await check('chain mode: notes to the slot, its level as SetSlotGain, never SetInstrumentGain; a reset sends no level', async () => {
+      await check('notes to the slot, its level as SetSlotGain, never SetInstrumentGain; a reset sends no level', async () => {
         await page.evaluate(() => window.__lf.setActiveSlot(1));
         await settle();
         const targets = await page.evaluate(() => JSON.parse(JSON.stringify(window.__lf.native.inputSent)).filter((e) => e.selectTarget));
@@ -918,7 +918,7 @@ await probe(async ({ open }) => {
         const atReset = (await sent()).length;
         await emit({ reset: true, settings: [], events: emptyLanes() });
         await settle();
-        assert.ok(!(await sent()).some((c) => c.SetInstrumentGain), 'no SetInstrumentGain in chain mode');
+        assert.ok(!(await sent()).some((c) => c.SetInstrumentGain), 'no SetInstrumentGain');
         const resent = (await sent()).slice(atReset).filter((c) => c.SetSlotGain);
         assert.deepEqual(resent, [], `a reset sends no slot level: ${JSON.stringify(resent)}`);
       });
