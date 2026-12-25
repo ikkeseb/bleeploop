@@ -536,6 +536,15 @@ fn refused_install_drained_after_its_id_is_re_added_leaves_the_replacement() {
     assert!(exited.load(SeqCst) && exited_a.load(SeqCst));
 }
 
+/// A close leaves the frame it stopped at as the tuner's fence; a new engine counts from 0.
+#[test]
+fn the_tuner_reads_an_engine_at_another_rate_from_its_first_frame() {
+    let rig = Rig::new();
+    rig.host.core.tuner_fence.store(600 * 48_000, Relaxed);
+    rig.engine_at(44_100);
+    assert_eq!(rig.host.core.tuner_fence.load(Relaxed), 0);
+}
+
 /// An interval with no engine longer than the reseat deadline (a fault, the player reopening later):
 /// the unit command the faulted engine never applied is held through it, the plates come back seated,
 /// and the command reaches the reseated unit.
