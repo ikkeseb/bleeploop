@@ -291,7 +291,8 @@ void main() {
     }
     col /= float(ns + 1);
   }
-  o = vec4(col, 1.0)`;
+  o = vec4(col, 1.0);
+}`;
 
 function create(): (s: Sound, u: Float32Array) => void {
   const speed = spring(0.35, 1, 0.1);
