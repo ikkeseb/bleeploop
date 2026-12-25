@@ -1,6 +1,6 @@
 import { LANES, feed } from './stage-feed';
 import { DUB, INPUT, PLAY, REC, picture } from './picture';
-import { LIVE, spring, voice, type Sound } from './stage-sound';
+import { LIVE, spring, trail, voice, type Sound } from './stage-sound';
 
 /**
  * FOLD: a heavy pleated sheet of graphite and bone in the dark, cut lengthwise into one strip a lane, lane 1 at the
@@ -20,7 +20,6 @@ const OPEN = 0.95;
 const STRIP = 3;
 const SWELL = STRIP + 3 * STRIPS;
 const SIZE = SWELL + (STRIPS * SAMPLES) / 2;
-const PAST = 256; // frames of level kept
 
 const FRAG = `#define uPhi U[0].x
 #define uSwing U[0].y
@@ -300,16 +299,13 @@ function create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void {
   const tall = spring(0.6, 1, 1);
   const strips = Array.from({ length: STRIPS }, () => ({ share: spring(0.7, 0.9), open: spring(1.3, 0.75), heave: spring(1.2, 0.8), phase: 0.5, swell: 0.5, grain: 0.5 }));
   for (const strip of strips) strip.phase = strip.swell = 0;
-  /** The levels of the last frames and when they were heard, newest at `head`. */
-  const past = new Float32Array(STRIPS * PAST);
-  const at = new Float64Array(PAST).fill(-1e9);
-  let head = 0;
+  const past = trail(STRIPS);
+  const heard = new Float32Array(STRIPS);
+  const along = new Float32Array(SAMPLES);
 
   return (s, u, rgb) => {
     const { dt, t } = s;
     const breath = 0.5 + 0.5 * Math.sin((t * Math.PI * 2) / 6.5);
-    head = (head + 1) % PAST;
-    at[head] = t;
 
     let lanes = 0;
     for (let i = 0; i < LANES; i++) lanes += voice.there[i];
@@ -327,10 +323,12 @@ function create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void {
       const e = voice.shape[i];
       it.grain += (voice.low[i] - it.grain) * (1 - Math.exp(-dt / (it.share.x < 0.3 ? 0.1 : 3)));
       it.swell += (e - it.swell) * (1 - Math.exp(-dt / (e > it.swell ? 0.028 : 0.07)));
-      past[i * PAST + head] = it.swell;
+      heard[i] = it.swell;
       low = Math.max(low, voice.low[i] * voice.level[i]);
       lanes += i === LIVE ? voice.there[i] : 0;
     }
+
+    past.push(t, heard);
 
     u[0] = (u[0] + (dt * Math.PI) / (4 * s.beat)) % (Math.PI * 200);
     u[1] = 0.03 + 0.13 * Math.max(0, swing.step(s.energy, dt));
@@ -376,19 +374,11 @@ function create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void {
       from -= share;
 
       // The swell: what sounded `k` steps' way ago, and the material it has taken from the middle out.
-      let j = head;
+      past.fill(i, along, 0, SAMPLES, SPAN / (SAMPLES - 1) / SPEED);
       let sum = 0;
       let before = 0;
       for (let k = 0; k < SAMPLES; k++) {
-        const when = t - (k * SPAN) / (SAMPLES - 1) / SPEED;
-        let next = (j + PAST - 1) % PAST;
-        while (at[next] > when && next !== head) {
-          j = next;
-          next = (j + PAST - 1) % PAST;
-        }
-        const gap = at[j] - at[next];
-        const f = next === head || gap <= 0 || gap > 1 ? 0 : Math.min(1, Math.max(0, (at[j] - when) / gap));
-        const e = past[i * PAST + j] * (1 - f) + past[i * PAST + next] * f;
+        const e = along[k];
         const d = dense(e, open);
         if (k > 0) sum += ((before + d) / 2) * (SPAN / (SAMPLES - 1));
         before = d;

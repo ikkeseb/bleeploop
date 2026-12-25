@@ -59,8 +59,8 @@
  * - pointer (per look that draws lanes): a press on lane 4's form sends `SelectTrack` 3; a press in Orbit's centre
  *   sends nothing, nor one beside the panel card (SCOPE, STRATA) at lane 4's height.
  * - picture (FOLD, FERRO): the look draws its form, so its shaders build, and a press on it sends nothing.
- *   These draw no lanes: the pixels and pointer groups pass them by. picture-parts: a lane moves its own part, a
- *   mute takes that part away, and the part of a lane without a loop follows the rest.
+ *   These draw no lanes: the pixels and pointer groups pass them by. picture-parts: a lane moves its own voice,
+ *   a mute stills that voice and no other, and a silent lane and the input have none.
  * - in-meter: STRATA's IN cell (the head column over lane 1) lights its ladder in meter green while the
  *   input plays, every segment meter red while it clips, and nothing with the input silent; its light
  *   stays in the head column.
@@ -1962,24 +1962,20 @@ await probe(async ({ browser, open }) => {
     await loops(3, 'Playing');
     // Lanes 1 and 2 sound for a second at a time, as the engine sends them: lane 2 silent once it is muted.
     const parts = (lane2) => page.evaluate(async ([seq, lane2]) => {
-      const { sound, voice } = await import('/src/ui/stage/stage-sound.ts');
+      const { voice } = await import('/src/ui/stage/stage-sound.ts');
       for (let k = 0; k < 60; k++) {
         const from = (seq + k) * 4;
         window.__lf.native.emit({ seq: seq + k + 1, reset: false, events: [], scope: window.__sc.batch(0, new Array(from + 4).fill(0.5), { 0: 1, 1: lane2 }, from, from + 4, false, false) });
         await new Promise((r) => setTimeout(r, 16));
       }
-      return [...sound.part, ...voice.level].map((v) => Math.round(v * 100) / 100);
+      return [...voice.level].map((v) => Math.round(v * 100) / 100);
     }, [seq, lane2]).finally(() => void (seq += 60));
     const both = await parts(1);
     await page.evaluate(() => window.__lf.looper.setMute(1, true));
     const one = await parts(0);
     console.log(JSON.stringify({ both, lane2Muted: one }));
-    assert.ok(both[0] > 0.8 && both[1] > 0.8, `lanes 1 and 2 move their parts (${both})`);
-    assert.ok(one[0] > 0.8 && one[1] < 0.05, `muting lane 2 takes its part away and no other (${one})`);
-    assert.ok(one[4] > 0.5, `lane 5 holds no loop, so its part follows what sounds (${one})`);
-    // `voice`, from place 5: a lane's own sound and never another's.
-    assert.ok(both[5] > 0.8 && both[6] > 0.8 && both[7] < 0.05 && both[10] < 0.05, `lanes 1 and 2 have a voice; silent lane 3 and the input have none (${both})`);
-    assert.ok(one[5] > 0.8 && one[6] < 0.05, `muting lane 2 stills its voice and no other (${one})`);
+    assert.ok(both[0] > 0.8 && both[1] > 0.8 && both[2] < 0.05 && both[5] < 0.05, `lanes 1 and 2 have a voice; silent lane 3 and the input have none (${both})`);
+    assert.ok(one[0] > 0.8 && one[1] < 0.05, `muting lane 2 stills its voice and no other (${one})`);
   });
 
   for (const v of VIEWS) {
