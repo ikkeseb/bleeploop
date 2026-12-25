@@ -509,7 +509,8 @@ fn wait_for(pred: impl Fn() -> bool) -> bool {
 // ── engine mode: the same component as a unit inside a test device's engine (`engine_slot`) ─────
 
 mod engine {
-    use super::super::super::engine_slot::{self, EngineSlotEvent, EngineSlotHandle, GaveUp, PluginFormat};
+    use super::super::super::engine_slot::{self, EngineSlotEvent, GaveUp, PluginFormat};
+    use super::super::super::unit_owner::in_chain::{self, InChain, Seen};
     #[allow(unused_imports)]
     use crate::host::clap::ProcessMono;
     use super::super::super::super::state::ToneRestore;
@@ -529,12 +530,12 @@ mod engine {
         }
         t
     }
-    pub(super) const COMPONENT_CID: TUID = tuid(b"BleepLoopEngineC");
+    const COMPONENT_CID: TUID = tuid(b"BleepLoopEngineC");
     const CONTROLLER_CID: TUID = tuid(b"BleepLoopEngineE");
 
     /// What the factory made on the owner thread, for the test to watch.
     #[derive(Default)]
-    pub(super) struct Made {
+    struct Made {
         component: Mutex<Option<ComWrapper<FixtureComponent>>>,
         controller: Mutex<Option<ComWrapper<FixtureController>>>,
         /// How many components the factory made (a load that discards a refusing instance makes two).
@@ -552,17 +553,17 @@ mod engine {
     }
 
     impl Made {
-        pub(super) fn component(&self) -> ComWrapper<FixtureComponent> {
+        fn component(&self) -> ComWrapper<FixtureComponent> {
             self.component.lock().unwrap().clone().expect("the component was created")
         }
-        pub(super) fn controller(&self) -> ComWrapper<FixtureController> {
+        fn controller(&self) -> ComWrapper<FixtureController> {
             self.controller.lock().unwrap().clone().expect("the controller was created")
         }
     }
 
     /// An in-process `IPluginFactory` with two classes: the fixture component (separated, as a
     /// JUCE plugin is) and its edit controller, a `FixtureController` listing two params.
-    pub(super) struct FixtureFactory {
+    struct FixtureFactory {
         made: Arc<Made>,
         latency: u32,
         output_level: f32,
@@ -580,7 +581,7 @@ mod engine {
 
     impl FixtureFactory {
         /// An instrument with no latency, silent, that takes its tone and starts processing.
-        pub(super) fn new(made: Arc<Made>) -> Self {
+        fn new(made: Arc<Made>) -> Self {
             Self {
                 made,
                 latency: 0,
@@ -662,54 +663,26 @@ mod engine {
         device.output.lock().unwrap().iter().rev().take(256).all(|&x| (x - level).abs() < 1e-3)
     }
 
-    /// Load the fixture into `slot` through the engine-mode owner; the factory runs on the owner
+    /// Load the fixture into chain `slot` through the production owner; the factory runs on the owner
     /// thread, so that thread is the component's main thread. The sink keeps every event.
-    fn load(
-        device: &TestDevice,
-        slot: usize,
-        latency: u32,
-        output_level: f32,
-    ) -> (EngineSlotHandle, Arc<Made>, Arc<Mutex<Vec<EngineSlotEvent>>>) {
-        load_with_inputs(device, slot, latency, output_level, 0)
+    fn load(device: &TestDevice, slot: usize, latency: u32, output_level: f32) -> (InChain, Arc<Made>, Seen) {
+        load_factory(device, slot, None, move |made| FixtureFactory { latency, output_level, ..FixtureFactory::new(made) })
     }
 
-    fn load_with_inputs(
-        device: &TestDevice,
-        slot: usize,
-        latency: u32,
-        output_level: f32,
-        inputs: i32,
-    ) -> (EngineSlotHandle, Arc<Made>, Arc<Mutex<Vec<EngineSlotEvent>>>) {
-        load_with_tone(device, slot, latency, output_level, inputs, None, StateAnswer::Takes)
+    /// Load it silent with the tone `dir` keeps for slot 0, its component taking it as `answer` says.
+    fn load_with_tone(device: &TestDevice, dir: &TempDir, answer: StateAnswer) -> (InChain, Arc<Made>, Seen) {
+        load_factory(device, 0, Some(dir.binding(0, identity())), move |made| FixtureFactory { answer, ..FixtureFactory::new(made) })
     }
 
-    fn load_with_tone(
-        device: &TestDevice,
-        slot: usize,
-        latency: u32,
-        output_level: f32,
-        inputs: i32,
-        tone: Option<ToneBinding>,
-        answer: StateAnswer,
-    ) -> (EngineSlotHandle, Arc<Made>, Arc<Mutex<Vec<EngineSlotEvent>>>) {
-        load_factory(device, slot, tone, move |made| FixtureFactory {
-            latency,
-            output_level,
-            inputs,
-            answer,
-            ..FixtureFactory::new(made)
-        })
-    }
-
-    /// Load through the engine-mode owner with the factory `make` builds (on the owner thread).
+    /// Load with the factory `make` builds (on the owner thread).
     fn load_factory(
         device: &TestDevice,
         slot: usize,
         tone: Option<ToneBinding>,
         make: impl FnOnce(Arc<Made>) -> FixtureFactory + Send + 'static,
-    ) -> (EngineSlotHandle, Arc<Made>, Arc<Mutex<Vec<EngineSlotEvent>>>) {
+    ) -> (InChain, Arc<Made>, Seen) {
         let (handle, made, seen) = try_load_factory(device, slot, tone, make);
-        (handle.expect("the fixture loads into the engine"), made, seen)
+        (handle.expect("the fixture loads into the chain"), made, seen)
     }
 
     /// `load_factory`, with the load's own result.
@@ -718,33 +691,32 @@ mod engine {
         slot: usize,
         tone: Option<ToneBinding>,
         make: impl FnOnce(Arc<Made>) -> FixtureFactory + Send + 'static,
-    ) -> (Result<EngineSlotHandle, String>, Arc<Made>, Arc<Mutex<Vec<EngineSlotEvent>>>) {
+    ) -> (Result<InChain, String>, Arc<Made>, Seen) {
         let made = Arc::new(Made::default());
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let sink_seen = seen.clone();
-        let handle = engine_slot::spawn(
-            PluginFormat::Vst3,
-            device.host().slot(slot),
-            0,
-            Arc::new(move |e| sink_seen.lock().unwrap().push(e)),
-            tone,
-            owner(made.clone(), make),
-        );
+        let open = opened(made.clone(), make);
+        let run = move |ctx| super::super::engine::run_unit_with(ctx, &component_id(), open);
+        let (handle, seen) = in_chain::load(PluginFormat::Vst3, device, slot, tone, run);
         (handle, made, seen)
     }
 
-    /// The production owner over the factory `make` builds on the owner thread.
+    fn component_id() -> String {
+        super::super::super::super::scan::tuid_to_hex(&COMPONENT_CID)
+    }
+
+    /// Opens the factory `make` builds, on the thread that calls it: the owner's.
+    fn opened(
+        made: Arc<Made>,
+        make: impl FnOnce(Arc<Made>) -> FixtureFactory + Send + 'static,
+    ) -> impl FnOnce() -> Result<super::super::engine::Opened, String> + Send + 'static {
+        move || Ok((None, ComWrapper::new(make(made)).to_com_ptr::<IPluginFactory>().ok_or("factory COM failed")?))
+    }
+
+    /// A fixed slot's owner over the factory `make` builds.
     fn owner(
         made: Arc<Made>,
         make: impl FnOnce(Arc<Made>) -> FixtureFactory + Send + 'static,
     ) -> impl FnOnce(engine_slot::OwnerCtx) -> Result<(), String> + Send + 'static {
-        move |ctx| {
-            let id = super::super::super::super::scan::tuid_to_hex(&COMPONENT_CID);
-            super::super::engine::run_with(ctx, &id, move || {
-                let factory = ComWrapper::new(make(made));
-                Ok((None, factory.to_com_ptr::<IPluginFactory>().ok_or("factory COM failed")?))
-            })
-        }
+        move |ctx| super::super::engine::run_with(ctx, &component_id(), opened(made, make))
     }
 
     fn installed(device: &TestDevice, slot: usize) -> Option<(SlotKind, lf_engine::grid::Frame)> {
@@ -766,7 +738,6 @@ mod engine {
         let device = device(48_000);
         let (handle, made, _) = load(&device, 1, 32, 0.25);
         let s = made.component();
-        assert_eq!(handle.kind(), SlotKind::Instrument, "no audio input: an instrument");
         assert_eq!(handle.name(), "Engine fixture");
         assert!(wait_for(|| s.processes.load(Relaxed) > 8), "the engine processes the unit");
         assert!(
@@ -825,11 +796,10 @@ mod engine {
     fn an_effect_slot_takes_the_live_input_and_its_wet_output_reaches_the_device() {
         let _one = engine_slot::one_engine_test_at_a_time();
         let device = device(48_000);
-        let (handle, made, _) = load_with_inputs(&device, 1, 0, 0.0, 2);
+        let (handle, made, _) = load_factory(&device, 1, None, |made| FixtureFactory { inputs: 2, ..FixtureFactory::new(made) });
         let s = made.component();
-        assert_eq!(handle.kind(), SlotKind::Effect, "an audio input bus: an effect");
         assert!(wait_for(|| s.processes.load(Relaxed) > 8 && rendered_near(&device, 0.0)), "not live: silence");
-        assert_eq!(installed(&device, 1), Some((SlotKind::Effect, 0)));
+        assert_eq!(installed(&device, 1), Some((SlotKind::Effect, 0)), "an audio input bus: an effect");
         send(&device, Command::SetSlotLive(1, true));
         assert!(
             wait_for(|| rendered_near(&device, 0.1)),
@@ -880,10 +850,10 @@ mod engine {
     }
 
     /// A restart into a layout the host refuses (0 output channels, `activate_component`'s channel
-    /// check): the cycle fails after `setActive(0)`, the slot stays bypassed and silent with the
+    /// check): the cycle fails after `setActive(0)`, the unit's plate is parked and silent with the
     /// component inactive, and the unload still tears it down in order.
     #[test]
-    fn a_restart_into_a_refused_layout_leaves_the_slot_bypassed_and_unloadable() {
+    fn a_restart_into_a_refused_layout_parks_the_unit_and_leaves_it_unloadable() {
         let _one = engine_slot::one_engine_test_at_a_time();
         let device = device(48_000);
         let (handle, made, _) = load(&device, 0, 0, 0.25);
@@ -911,7 +881,7 @@ mod engine {
         assert!(!s.active.load(Relaxed), "the component is left inactive");
         assert!(!s.contract_violation.load(Relaxed), "the failed cycle kept the call sequence");
 
-        handle.unload().expect("a bypassed slot still unloads");
+        handle.unload().expect("a parked unit still unloads");
         assert_eq!(s.deactivations.load(Relaxed), 1, "the unload sends no setActive(0) to an inactive component");
         assert!(s.terminate_seq.load(Relaxed) > 0, "terminated");
         assert!(!s.contract_violation.load(Relaxed), "and the unload kept the call sequence");
@@ -967,10 +937,7 @@ mod engine {
     }
 
     /// `load` with a component that refuses `setProcessing(1)` (output 0.25, were it to play).
-    fn load_refusing_start(
-        device: &TestDevice,
-        slot: usize,
-    ) -> (EngineSlotHandle, Arc<Made>, Arc<Mutex<Vec<EngineSlotEvent>>>) {
+    fn load_refusing_start(device: &TestDevice, slot: usize) -> (InChain, Arc<Made>, Seen) {
         load_factory(device, slot, None, |made| FixtureFactory {
             output_level: 0.25,
             reject_start: true,
@@ -1078,7 +1045,7 @@ mod engine {
 
     /// The fixture's tone as the store holds it: its component and controller states.
     fn stored(dir: &TempDir) -> Option<(Vec<u8>, Vec<u8>)> {
-        let tone = dir.binding(0, identity()).store.load(0, &identity()).unwrap()?;
+        let tone = dir.kept(0, &identity())?;
         let (component, controller) = tone::decode_vst3(&tone.state).unwrap();
         Some((component.to_vec(), controller.to_vec()))
     }
@@ -1099,7 +1066,7 @@ mod engine {
         let device = device(48_000);
         let dir = TempDir::new("vst3-engine");
         store_tone(&dir, &framed(b"component v"), b"controller v");
-        let (handle, made, _) = load_with_tone(&device, 0, 0, 0.0, 0, Some(dir.binding(0, identity())), StateAnswer::Takes);
+        let (handle, made, _) = load_with_tone(&device, &dir, StateAnswer::Takes);
         let (s, controller) = (made.component(), made.controller());
         assert_eq!(handle.tone(), Some(ToneRestore::Restored));
         assert_eq!(*s.state.lock().unwrap(), b"component v", "the component read the stream it was given");
@@ -1145,7 +1112,7 @@ mod engine {
         let _one = engine_slot::one_engine_test_at_a_time();
         let device = device(48_000);
         let dir = TempDir::new("vst3-late-change");
-        let (handle, made, seen) = load_with_tone(&device, 0, 0, 0.0, 0, Some(dir.binding(0, identity())), StateAnswer::Takes);
+        let (handle, made, seen) = load_with_tone(&device, &dir, StateAnswer::Takes);
         let (s, controller) = (made.component(), made.controller());
         assert!(wait_for(|| s.processes.load(Relaxed) > 4));
         *s.state.lock().unwrap() = b"component v".to_vec();
@@ -1164,8 +1131,8 @@ mod engine {
         // SAFETY: the handler is alive (held by the controller and this clone).
         let reported = unsafe { plugin_side_handler(&made).restartComponent(RestartFlags_::kParamValuesChanged) };
         assert_eq!(reported, kResultOk);
-        // The unload is asked for before the owner gets on: its loop ends without another turn.
-        handle.stop_serving();
+        // The unit leaves before the owner gets on: its loop ends without another turn.
+        handle.take_out().expect("the engine lets the unit go");
         release.send(()).unwrap();
         let export = tone::decode(&export.recv_timeout(PATIENCE).unwrap().unwrap().bytes).unwrap();
         let v = framed(b"component v");
@@ -1183,7 +1150,7 @@ mod engine {
         let dir = TempDir::new("vst3-refused");
         store_tone(&dir, &framed(b"component v"), b"");
         let kept = Some((framed(b"component v"), Vec::new()));
-        let (handle, made, _) = load_with_tone(&device, 0, 0, 0.0, 0, Some(dir.binding(0, identity())), StateAnswer::Refuses);
+        let (handle, made, _) = load_with_tone(&device, &dir, StateAnswer::Refuses);
         let s = made.component();
         assert_eq!(handle.tone(), Some(ToneRestore::Failed), "refused, reported");
         assert!(s.state.lock().unwrap().is_empty(), "the component kept its defaults");
@@ -1198,7 +1165,7 @@ mod engine {
         handle.unload().unwrap();
         assert_eq!(stored(&dir), kept, "so does the unload");
         // A change the player makes is what the defaults replace it for.
-        let (handle, _, _) = load_with_tone(&device, 0, 0, 0.0, 0, Some(dir.binding(0, identity())), StateAnswer::Refuses);
+        let (handle, _, _) = load_with_tone(&device, &dir, StateAnswer::Refuses);
         handle.set_param(1001, 0.3).unwrap();
         handle.unload().unwrap();
         assert_eq!(stored(&dir), Some((framed(b""), Vec::new())), "a change is saved as usual");
@@ -1207,7 +1174,7 @@ mod engine {
         let path = dir.0.join(identity().file_name(0));
         let bytes = std::fs::read(&path).unwrap();
         std::fs::write(&path, &bytes[..bytes.len() - 3]).unwrap();
-        let (handle, made, _) = load_with_tone(&device, 1, 0, 0.0, 0, Some(dir.binding(0, identity())), StateAnswer::Takes);
+        let (handle, made, _) = load_with_tone(&device, &dir, StateAnswer::Takes);
         assert_eq!(handle.tone(), Some(ToneRestore::Failed), "a truncated file is no tone");
         assert_eq!(made.component().set_states.load(Relaxed), 0, "and never reaches the plugin");
         handle.unload().unwrap();
@@ -1220,7 +1187,7 @@ mod engine {
         let dir = TempDir::new("vst3-half");
         store_tone(&dir, &framed(b"component v"), b"controller v");
         let answer = StateAnswer::HalfAppliesThenRefuses;
-        let (handle, made, _) = load_with_tone(&device, 0, 0, 0.0, 0, Some(dir.binding(0, identity())), answer);
+        let (handle, made, _) = load_with_tone(&device, &dir, answer);
         assert_eq!(handle.tone(), Some(ToneRestore::Failed), "refused, reported");
         assert_eq!(made.components.load(Relaxed), 2, "the instance that took part of the tone was discarded");
         let s = made.component();
@@ -1241,7 +1208,10 @@ mod engine {
         let _one = engine_slot::one_engine_test_at_a_time();
         let device = device(48_000);
         let dir = TempDir::new("vst3-import");
-        let (handle, made, _) = load_with_tone(&device, 0, 0, 0.0, 0, Some(dir.binding(0, identity())), StateAnswer::Takes);
+        let made = Arc::new(Made::default());
+        let owner = owner(made.clone(), FixtureFactory::new);
+        let tone = Some(dir.binding(0, identity()));
+        let handle = engine_slot::spawn(PluginFormat::Vst3, device.host().slot(0), 0, Arc::new(|_| {}), tone, owner).expect("the fixture loads");
         assert_eq!(handle.tone(), None, "nothing stored yet");
         let t = tone::Tone { identity: identity(), name: "Engine fixture".into(), state: tone::encode_vst3(b"imported", b"") };
         dir.store().import(0, &tone::encode(&t), &identity()).unwrap();
@@ -1267,8 +1237,7 @@ mod engine {
         let made = Arc::new(Made::default());
         let factory = ComWrapper::new(FixtureFactory { output_level: 0.5, ..FixtureFactory::new(made.clone()) });
         let opened = (None, factory.to_com_ptr::<IPluginFactory>().unwrap());
-        let id = super::super::super::super::scan::tuid_to_hex(&COMPONENT_CID);
-        let (mut plugin, unit) = Vst3::bare(opened, &id, 48_000, 64).unwrap();
+        let (mut plugin, unit) = Vst3::bare(opened, &component_id(), 48_000, 64).unwrap();
         let s = made.component();
 
         let terms = Terms { generation: 7, rate: 44_100, max_block: 512 };
@@ -1323,82 +1292,6 @@ mod engine {
         handle.unload().unwrap();
         assert_eq!(s.deactivations.load(Relaxed), 2);
     }
-}
-
-// ── the chain unit's owner (`unit_owner::serve_unit`) over the same in-process factory ─────────────
-
-mod unit_owner {
-    use super::super::super::engine_slot::{self, PluginFormat};
-    use super::super::super::unit_owner::{self, Answer, UnitCtx, UnitOwner};
-    use super::super::super::super::tone::ToneIdentity;
-    use super::engine::{FixtureFactory, Made, COMPONENT_CID};
-    use super::*;
-    use crate::engine_io::test_rig::TestDevice;
-    use crate::engine_io::unit_host::{OpState, Removal, Spec};
-    use crate::engine_io::EngineHost;
-    use lf_engine::UnitId;
-
-    /// Drains the engine's events every ~2 ms, so the owner's `UnitHost::poll` sees its install
-    /// settle (the feed thread's part).
-    struct Feed {
-        stop: Arc<AtomicBool>,
-        join: Option<std::thread::JoinHandle<()>>,
-    }
-
-    impl Feed {
-        fn start(host: EngineHost) -> Feed {
-            let stop = Arc::new(AtomicBool::new(false));
-            let stopping = stop.clone();
-            let join = std::thread::spawn(move || {
-                let mut events = Vec::new();
-                while !stopping.load(Relaxed) {
-                    events.clear();
-                    host.drain_feed_taps(&mut events, None, None, None);
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-            });
-            Feed { stop, join: Some(join) }
-        }
-    }
-
-    impl Drop for Feed {
-        fn drop(&mut self) {
-            self.stop.store(true, Relaxed);
-            if let Some(join) = self.join.take() {
-                let _ = join.join();
-            }
-        }
-    }
-
-    /// The production chain-unit owner over a fresh in-process factory recording into `made`.
-    fn runner(made: Arc<Made>) -> impl FnOnce(UnitCtx) -> Result<(), String> + Send + 'static {
-        move |ctx| {
-            let id = super::super::super::super::scan::tuid_to_hex(&COMPONENT_CID);
-            super::super::engine::run_unit_with(ctx, &id, move || {
-                let factory = ComWrapper::new(FixtureFactory::new(made));
-                Ok((None, factory.to_com_ptr::<IPluginFactory>().ok_or("factory COM failed")?))
-            })
-        }
-    }
-
-    fn seat(device: &TestDevice, slot: usize, id: UnitId, made: &Arc<Made>) -> UnitOwner {
-        let identity = ToneIdentity { format: "vst3".into(), path: r"C:\fixture.vst3".into(), id: "fixture".into() };
-        let unit_host = device.host().unit(slot, id, Spec::Plugin(identity), 0, false).expect("reserve chain unit");
-        let (owner, answer) =
-            unit_owner::spawn_unit(PluginFormat::Vst3, unit_host, 0, Arc::new(|_| {}), None, runner(made.clone()))
-                .expect("the unit's owner answers");
-        assert_eq!(answer, Answer::Seated { name: "Engine fixture".to_string(), tone: None });
-        owner
-    }
-
-    fn remove(device: &TestDevice, id: UnitId, owner: UnitOwner) {
-        let Removal::Sent(op) = device.host().remove_unit(id).expect("remove_unit") else {
-            panic!("a seated unit's removal is sent");
-        };
-        assert_eq!(device.host().wait_op(op, PATIENCE).expect("wait_op"), OpState::Applied);
-        assert!(wait_for(|| owner.is_finished()), "the owner ends by itself after its removal");
-        owner.stop().expect("released in order");
-    }
 
     /// (component terminates, controller terminates) of what `made` holds.
     fn terminated(made: &Made) -> (usize, usize) {
@@ -1410,24 +1303,22 @@ mod unit_owner {
     #[test]
     fn two_vst3_owners_each_terminate_their_own_halves_once_on_removal() {
         let _one = engine_slot::one_engine_test_at_a_time();
-        let device = TestDevice::start(48_000, 256, Duration::from_millis(5), |_| 0.1);
-        let _feed = Feed::start(device.host().clone());
-        let (first, second) = (Arc::new(Made::default()), Arc::new(Made::default()));
-        let first_owner = seat(&device, 0, 71, &first);
-        let second_owner = seat(&device, 1, 72, &second);
+        let device = device(48_000);
+        let (first_owner, first, _) = load(&device, 0, 0, 0.0);
+        let (second_owner, second, _) = load(&device, 1, 0, 0.0);
         assert!(
             wait_for(|| first.component().processes.load(Relaxed) > 8 && second.component().processes.load(Relaxed) > 8),
             "both process"
         );
         assert_eq!((terminated(&first), terminated(&second)), ((0, 0), (0, 0)));
 
-        remove(&device, 71, first_owner);
+        first_owner.unload().expect("released in order");
         assert_eq!(terminated(&first), (1, 1), "the first removal terminates the first's halves once");
         assert_eq!(terminated(&second), (0, 0), "and leaves the other's alone");
         let processed = second.component().processes.load(Relaxed);
         assert!(wait_for(|| second.component().processes.load(Relaxed) > processed + 8), "the other still processes");
 
-        remove(&device, 72, second_owner);
+        second_owner.unload().expect("released in order");
         assert_eq!(terminated(&second), (1, 1), "the second removal terminates the second's halves once");
         assert_eq!(terminated(&first), (1, 1), "the first's stay terminated once");
         for made in [&first, &second] {
