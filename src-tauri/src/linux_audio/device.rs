@@ -127,6 +127,19 @@ pub fn list_outputs() -> Result<Vec<Endpoint>, String> {
     endpoints(false)
 }
 
+/// The graph's rate, as a client that never runs reads it: the open may still find another.
+pub fn graph_rate() -> Result<u32, String> {
+    let client = Client::open(c"BleepLoop-rate")?;
+    supported(unsafe { jack::jack_get_sample_rate(client.raw()) })
+}
+fn supported(rate: u32) -> Result<u32, String> {
+    if (8000..=192000).contains(&rate) {
+        Ok(rate)
+    } else {
+        Err(format!("Unsupported JACK sample rate: {rate} Hz"))
+    }
+}
+
 fn channels(count: usize, asks: [Option<InputPick>; SLOT_COUNT]) -> [InputPick; SLOT_COUNT] {
     let auto = InputPick::Mono(u32::from(count >= 2));
     asks.map(|ask| {
@@ -320,7 +333,9 @@ pub struct Device {
 }
 
 impl Prepared {
-    pub fn new(request: &DeviceRequest) -> Result<Self, String> {
+    /// `first`: there is no engine, so no loops that could refuse the graph's rate and no old client that
+    /// plays. The buffer is then asked for before the waits, which last three periods of the graph's.
+    pub fn new(request: &DeviceRequest, first: bool) -> Result<Self, String> {
         if request.buffer == Some(0) {
             return Err("A JACK buffer must contain at least one frame".into());
         }
@@ -440,6 +455,10 @@ impl Prepared {
         for (index, (ours, peer)) in run.links.iter().enumerate() {
             client.link(*ours, peer, index < input_count)?;
         }
+        // Not before the links: PipeWire then refuses some of them (EINVAL). A rate the player asked for
+        // may still refuse the graph, so nothing is set on it yet.
+        let early = request.buffer.filter(|_| first && request.sample_rate.is_none());
+        set_quantum(raw, early)?;
         // A newly activated PipeWire client can render silence at the provisional rate before
         // its links join the driver at the graph rate. Wait until links connect, then require
         // three callback periods after the later of link connection and the last provisional rate
@@ -461,9 +480,7 @@ impl Prepared {
                 break rate;
             }
         };
-        if !(8000..=192000).contains(&rate) {
-            return Err(format!("Unsupported JACK sample rate: {rate} Hz"));
-        }
+        supported(rate)?;
         if request.sample_rate.is_some_and(|r| r != rate) {
             return Err(format!("JACK is running at {rate} Hz. Change the server rate or choose the server default."));
         }
@@ -484,17 +501,15 @@ impl Prepared {
         Ok(Self {
             run,
             status,
-            requested_quantum: None,
+            requested_quantum: early,
         })
     }
 
     /// Called only after the host has accepted a possible sample-rate change. PipeWire can pin
     /// this client node to the chosen quantum even if a different node currently supplies it.
     pub fn request_buffer(&mut self, buffer: Option<u32>) -> Result<(), String> {
-        if let Some(buffer) = buffer {
-            check("Changing the JACK graph buffer", unsafe {
-                jack::jack_set_buffer_size(self.run.client.as_ref().unwrap().raw(), buffer)
-            })?;
+        if self.requested_quantum != buffer {
+            set_quantum(self.run.client.as_ref().unwrap().raw(), buffer)?;
         }
         self.requested_quantum = buffer;
         Ok(())
@@ -553,6 +568,12 @@ impl Prepared {
             status: self.status,
         })
     }
+}
+
+fn set_quantum(client: *mut RawClient, frames: Option<u32>) -> Result<(), String> {
+    frames.map_or(Ok(()), |n| {
+        check("Changing the JACK graph buffer", unsafe { jack::jack_set_buffer_size(client, n) })
+    })
 }
 
 fn wait_ready(run: &Run, ready: impl Fn() -> bool, timeout: &str) -> Result<(), String> {

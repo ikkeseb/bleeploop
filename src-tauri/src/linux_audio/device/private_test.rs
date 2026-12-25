@@ -99,7 +99,7 @@ fn private_jack_quantum_and_routes() {
         buffer: None,
         sample_rate: None,
     };
-    let mut first = Prepared::new(&server).unwrap();
+    let mut first = Prepared::new(&server, true).unwrap();
     let rate = first.rate();
     first.request_buffer(None).unwrap();
     first.settle().unwrap();
@@ -131,7 +131,7 @@ fn private_jack_quantum_and_routes() {
         "an explicit size must acquire its own preference"
     );
     let switch = |device: Device, req: &DeviceRequest| {
-        let mut next = Prepared::new(req).unwrap();
+        let mut next = Prepared::new(req, false).unwrap();
         next.request_buffer(req.buffer).unwrap();
         let (engine, frame, fault) = device.stop();
         assert!(!fault);
@@ -172,7 +172,7 @@ fn private_jack_quantum_and_routes() {
         input: Some("missing-fixture".into()),
         ..high.clone()
     };
-    assert!(matches!(Prepared::new(&missing),Err(e) if e.contains("unavailable")));
+    assert!(matches!(Prepared::new(&missing, false),Err(e) if e.contains("unavailable")));
     let before = device.anchor().map_or(0, |a| a.0);
     handle
         .commands
@@ -207,7 +207,7 @@ fn private_jack_quantum_and_routes() {
     );
     let (engine, frame, fault) = device.stop();
     assert!(!fault);
-    let mut next = Prepared::new(&high).unwrap();
+    let mut next = Prepared::new(&high, true).unwrap();
     next.request_buffer(high.buffer).unwrap();
     next.settle().unwrap();
     let device = next.start(engine, frame).map_err(|e| e.0).unwrap();

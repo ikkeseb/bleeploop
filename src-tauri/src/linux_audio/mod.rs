@@ -23,11 +23,12 @@ mod rig_tests;
 
 pub(crate) use device::{in_rt_callback, list_inputs, list_outputs};
 
-use lf_engine::{Engine, EngineConfig, LaneState, SLOT_COUNT, TRACK_COUNT};
+use lf_engine::{Engine, EngineConfig, EngineHandle, LaneState, SLOT_COUNT, TRACK_COUNT};
 #[cfg(test)]
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
+use std::sync::atomic::{AtomicU32, Ordering::{Acquire, Relaxed, Release}};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{Builder, JoinHandle};
 
 use device::{Device, Prepared};
 
@@ -53,10 +54,23 @@ impl Default for EngineHost {
 pub(crate) struct Jack {
     op: Mutex<()>,
     config: HostConfig,
+    /// The first open's engine, being built ([`EngineHost::build_ahead`]). No engine of [`Core`]'s until
+    /// `new_engine` takes it, so nothing that asks whether there is one hears of it.
+    ahead: Mutex<Option<Ahead>>,
     pub(crate) run: Mutex<Run>,
     pub(crate) input: Arc<input::PageInput>,
     #[cfg(test)]
     test: TestHooks,
+}
+
+/// An engine built before its device: the rate it is built at (0 until JACK has said it), and its thread.
+struct Ahead {
+    rate: Arc<AtomicU32>,
+    thread: JoinHandle<Option<(Engine, EngineHandle)>>,
+}
+
+fn engine_at(config: HostConfig, rate: u32) -> (Engine, EngineHandle) {
+    Engine::new(EngineConfig { max_loop_seconds: config.max_loop_seconds, ..EngineConfig::new(rate) })
 }
 
 #[cfg(test)]
@@ -176,8 +190,39 @@ impl EngineHost {
         Ok(EngineHost { core: Arc::new(core) })
     }
 
+    /// Start building the first open's engine (its tables and about 250 MB of loop buffers) while the page
+    /// loads, on a thread nobody waits for but the open that takes it. The app's start asks for it, once. A
+    /// rate the graph changes before that open costs the head start only.
+    pub(crate) fn build_ahead(&self) {
+        let config = self.core.jack.config;
+        let rate = Arc::new(AtomicU32::new(0));
+        let said = rate.clone();
+        let thread = Builder::new().name("lf-engine-ahead".into()).spawn(move || match device::graph_rate() {
+            Ok(rate) => {
+                said.store(rate, Release);
+                Some(engine_at(config, rate))
+            }
+            Err(why) => {
+                log::debug!("[engine_io] no engine built ahead: {why}");
+                None
+            }
+        });
+        *lock(&self.core.jack.ahead) = thread.ok().map(|thread| Ahead { rate, thread });
+    }
+
+    /// The engine built ahead, waited for if it is at `rate`. Another is dropped on a thread of its own: it
+    /// may still be building, and unmapping its buffers takes time.
+    fn take_ahead(&self, rate: u32) -> Option<(Engine, EngineHandle)> {
+        let ahead = lock(&self.core.jack.ahead).take()?;
+        if ahead.rate.load(Acquire) == rate {
+            return ahead.thread.join().ok().flatten();
+        }
+        let _ = Builder::new().spawn(move || drop(ahead.thread.join()));
+        None
+    }
+
     pub(crate) fn open(&self, request: DeviceRequest, force: bool) -> Result<DeviceStatus, OpenError> {
-        self.open_with(request, force, Prepared::new)
+        self.open_with(request, force, |r| Prepared::new(r, self.core.engine_rate().is_none()))
     }
 
     fn open_with(
@@ -236,7 +281,7 @@ impl EngineHost {
         if switched.is_err() && lock(&self.core.jack.run).device.is_none() {
             if let Some(old) = previous {
                 let restored = (|| -> Result<(), String> {
-                    let mut rollback = Prepared::new(&old)?;
+                    let mut rollback = Prepared::new(&old, false)?;
                     if self.core.engine_rate().is_some_and(|rate| rate != rollback.rate()) {
                         return Err("the previous JACK route changed sample rate".into());
                     }
@@ -309,7 +354,7 @@ impl EngineHost {
     fn new_engine(&self, rate: u32) {
         // Pool allocation is off the run lock. A snapshot of the previous session still has
         // its retained engine here until this candidate takes over.
-        let new = Engine::new(EngineConfig { max_loop_seconds: self.core.jack.config.max_loop_seconds, ..EngineConfig::new(rate) });
+        let new = self.take_ahead(rate).unwrap_or_else(|| engine_at(self.core.jack.config, rate));
         let old = {
             let mut run = lock(&self.core.jack.run);
             // One that faulted while idle is retired as that, so the page hears of it; none can fault from here
@@ -629,6 +674,28 @@ mod tests {
             assert!(!closed_early, "close must follow the pending open");
             closing.recv_timeout(Duration::from_secs(2)).unwrap();
         });
+    }
+
+    // One at another rate would play every loop and synth at the wrong pitch.
+    #[test]
+    fn an_engine_built_ahead_is_taken_once_and_only_at_its_own_rate() {
+        const AHEAD: u32 = 16_000;
+        for (asked, taken) in [(AHEAD, true), (8_000, false)] {
+            let host = EngineHost::new(HostConfig { max_loop_seconds: 1.0 }).unwrap();
+            let built = engine_at(host.core.jack.config, AHEAD);
+            let its_loops = built.1.overview.clone();
+            *lock(&host.core.jack.ahead) = Some(Ahead {
+                rate: Arc::new(AHEAD.into()),
+                thread: std::thread::spawn(|| Some(built)),
+            });
+            assert_eq!(host.core.engine_rate(), None, "no engine before the open");
+            for first in [true, false] {
+                host.new_engine(asked);
+                assert_eq!(host.core.engine_rate(), Some(asked));
+                let ends = lock(&host.core.ends);
+                assert_eq!(Arc::ptr_eq(&ends.as_ref().unwrap().overview, &its_loops), taken && first);
+            }
+        }
     }
 
     #[test]
