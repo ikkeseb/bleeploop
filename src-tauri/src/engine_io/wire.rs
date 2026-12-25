@@ -1337,7 +1337,7 @@ mod tests {
         }
     }
 
-    const MIDI_EVENTS: usize = 11;
+    const MIDI_EVENTS: usize = 12;
     fn midi_event_index(e: &MidiEvent) -> usize {
         match e {
             MidiEvent::Ports { .. } => 0,
@@ -1351,6 +1351,7 @@ mod tests {
             MidiEvent::Pressed => 8,
             MidiEvent::Store { .. } => 9,
             MidiEvent::Held { .. } => 10,
+            MidiEvent::RecWaits { .. } => 11,
         }
     }
 
