@@ -18,7 +18,7 @@
  *   feed reports and its accessible name says the state; a REC and a DUB chip show the D14 rec lamp lit
  *   in their colour, a PLAY and an EMPTY chip none; the selected chip carries aria-current and the warm
  *   face; chips never move; no state word, dB, loop seconds or MUTE/REV flag is left in the view.
- * - pixels (per look): the canvas follows the feed: a PLAYING lane draws in the play colour, MUTED in
+ * - pixels (per look that draws lanes): the canvas follows the feed: a PLAYING lane draws in the play colour, MUTED in
  *   grey with no play colour, EMPTY near nothing, REC in rec-red, an overdub adds amber (on STRATA over
  *   a span of columns far wider than its amber playhead: the layer it has written); the warm-white
  *   selection mark moves when a digit selects another lane (down, inward on the ring looks, to the right
@@ -56,8 +56,11 @@
  *   across the loop boundary and the lit beat dot follows the scripted `Beat`; at rest it reads bar 1.
  * - controls: the two buttons hide after 3 s without the pointer and return on a pointer move and on a
  *   key; B still exits while they are hidden.
- * - pointer (per look): a press on lane 4's form sends `SelectTrack` 3; a press in Orbit's centre
+ * - pointer (per look that draws lanes): a press on lane 4's form sends `SelectTrack` 3; a press in Orbit's centre
  *   sends nothing, nor one beside the panel card (SCOPE, STRATA) at lane 4's height.
+ * - picture (FOLD, FERRO): the look draws its form, so its shaders build, and a press on it sends nothing.
+ *   These draw no lanes: the pixels and pointer groups pass them by. picture-parts: a lane moves its own voice,
+ *   a mute stills that voice and no other, and a silent lane and the input have none.
  * - in-meter: STRATA's IN cell (the head column over lane 1) lights its ladder in meter green while the
  *   input plays, every segment meter red while it clips, and nothing with the input silent; its light
  *   stays in the head column.
@@ -630,6 +633,9 @@ await probe(async ({ browser, open }) => {
     });
   };
   const VIEWS = await page.evaluate(() => import('/src/ui/stage/views.ts').then((m) => m.STAGE_VIEWS.map((v) => ({ id: v.id, name: v.name, wantsScope: v.wantsScope === true }))));
+  /** The looks that draw one raymarched form (`picture.ts`) and no lanes: the chips alone carry the lanes' states. */
+  const PICTURES = VIEWS.filter((v) => ['fold', 'ferro'].includes(v.id));
+  const LANED = VIEWS.filter((v) => !PICTURES.includes(v));
   const view = () => page.evaluate(() => document.querySelector('.sv')?.dataset.view ?? null);
   const isOpen = () => page.evaluate(() => {
     const sv = document.querySelector('.sv');
@@ -1053,7 +1059,7 @@ await probe(async ({ browser, open }) => {
     assert.doesNotMatch(text, /STOP\b|EMPTY|PLAY|\bDUB\b|\bREC\b|MUTE|REV|dB|\d s\b|VOL|BARS?/, 'no state word, dB, loop seconds or MUTE/REV flag is left');
   });
 
-  for (const v of VIEWS) {
+  for (const v of LANED) {
     await group(`pixels-${v.id}`, async () => {
       await setOpen(true);
       await showView(v.id);
@@ -1642,6 +1648,7 @@ await probe(async ({ browser, open }) => {
     await settle(300);
     const counted = await hud();
     assert.equal(counted.msg, '', `no message returns under that numeral (${counted.msg})`);
+    await showView(LANED.at(-1).id); // a picture look breathes at rest too
     await settle(600);
     const rest = await lightAtRest();
     const drift = await moved(250);
@@ -1798,7 +1805,7 @@ await probe(async ({ browser, open }) => {
     await expectOpen(false, 'B exits while the buttons are hidden');
   });
 
-  for (const v of VIEWS) {
+  for (const v of LANED) {
     await group(`pointer-${v.id}`, async () => {
       await setOpen(true);
       await showView(v.id);
@@ -1931,6 +1938,49 @@ await probe(async ({ browser, open }) => {
     assert.ok(control > 300, `control: a beat moves the drawing (${control} px)`);
     assert.ok(still < 20, `reduced motion: the drawing holds still across a beat (${still} px)`);
     assert.equal(rec.animation, 'none', 'reduced motion: the recording chip does not pulse');
+  });
+
+  // A shader that does not build shows ORBIT, and a console line alone says so.
+  const stageLines = [];
+  page.on('console', (m) => void (m.text().startsWith('[stage]') && stageLines.push(m.text())));
+  for (const v of PICTURES) {
+    await group(`picture-${v.id}`, async () => {
+      await setOpen(true);
+      await showView(v.id);
+      await loops(5, 'Playing');
+      await page.waitForFunction(() => {
+        const c = document.querySelector('.sv-canvas');
+        const d = c.getContext('2d').getImageData(0, c.height * 0.2, c.width, c.height * 0.6).data;
+        let form = 0;
+        for (let p = 0; p < d.length; p += 4) if (Math.max(d[p], d[p + 1], d[p + 2]) > 60) form++;
+        return form > 500;
+      }, undefined, { timeout: 20000 });
+      assert.deepEqual(stageLines, [], `${v.id}: its own picture, not the one shown without WebGL2`);
+      await clearSent();
+      await page.mouse.click(640, 410);
+      assert.deepEqual(await sent(), [], `${v.id}: a press on the picture selects no lane`);
+    });
+  }
+  await group('picture-parts', async () => {
+    await setOpen(true);
+    await showView(PICTURES[0].id);
+    await loops(3, 'Playing');
+    // Lanes 1 and 2 sound for a second at a time, and lane 2's columns stay loud once it is muted: the look itself lets it go.
+    const parts = (lane2) => page.evaluate(async ([seq, lane2]) => {
+      const { voice } = await import('/src/ui/stage/stage-sound.ts');
+      for (let k = 0; k < 60; k++) {
+        const from = (seq + k) * 4;
+        window.__lf.native.emit({ seq: seq + k + 1, reset: false, events: [], scope: window.__sc.batch(0, new Array(from + 4).fill(0.5), { 0: 1, 1: lane2 }, from, from + 4, false, false) });
+        await new Promise((r) => setTimeout(r, 16));
+      }
+      return [...voice.level].map((v) => Math.round(v * 100) / 100);
+    }, [seq, lane2]).finally(() => void (seq += 60));
+    const both = await parts(1);
+    await page.evaluate(() => window.__lf.looper.setMute(1, true));
+    const one = await parts(1);
+    console.log(JSON.stringify({ both, lane2Muted: one }));
+    assert.ok(both[0] > 0.8 && both[1] > 0.8 && both[2] < 0.05 && both[5] < 0.05, `lanes 1 and 2 have a voice; silent lane 3 and the input have none (${both})`);
+    assert.ok(one[0] > 0.8 && one[1] < 0.05, `muting lane 2 stills its voice and no other (${one})`);
   });
 
   for (const v of VIEWS) {

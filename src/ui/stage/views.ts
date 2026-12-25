@@ -1,4 +1,6 @@
 import { ember } from './ember';
+import { ferro } from './ferro';
+import { fold } from './fold';
 import { horizon } from './horizon';
 import { orbit } from './orbit';
 import { scope } from './scope';
@@ -10,4 +12,4 @@ import type { StageViewDef } from './visual';
  * dropping a look is one entry here (and its module). A new look goes last: `stage-store.ts` keeps the
  * chosen look as its place in this list.
  */
-export const STAGE_VIEWS: readonly StageViewDef[] = [scope, orbit, strata, ember, horizon];
+export const STAGE_VIEWS: readonly StageViewDef[] = [scope, orbit, strata, ember, horizon, fold, ferro];

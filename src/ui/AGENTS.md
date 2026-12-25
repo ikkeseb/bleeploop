@@ -82,6 +82,11 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   `screen` instead, so that sum binds only its one `lighter` pass (the ground rays' bake); its light
   must still read apart from SELECTED's warm white, and its ice, mixed from `--play`, must stay inside
   the play green the stage-view probe's census counts.
+- **A picture look draws no lanes** (FOLD, FERRO; `src/ui/stage/picture.ts`): one raymarched form in
+  WebGL2, so the chips carry the lanes' states and the rule above does not bind it. Every lane still has its own
+  part of the form, plain to the eye: mute one, and the player sees what went. It hears the scope columns through
+  `stage-sound.ts`, never the overview, whose 21 ms peaks cannot tell a kick from a hat. A new one is a shader and
+  a `step` (`fold.ts` is the example), and hands the GPU one array.
 - **The engine's names:** components take `looper`, `clock`, `master`, `session` and `sampleRate`
   from `state/audio.ts` (the engine store behind them: `state/engine-store.ts`). A gesture sends a
   command and the feed shows the outcome (invariant 3). A lane mix control (volume, pan, DUB FEEDBACK, FX)
@@ -120,6 +125,13 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   `console.error` sites, which feed the release log. Keep both.
 
 ## Open threads (non-gate)
+
+- **Linux: the page's process dies in WebKitGTK's drawing on a busy machine** (2026-12-25, four times in five runs of the
+  AppImage on an AMD card, load 20 to 30, each a `SIGILL` at the same place, libwebkit2gtk + 0x38fb2cb, a release assert
+  in the bookkeeping of a queue in its GPU drawing). It came on the main screen before the stage view had opened, on
+  leaving the stage view, and in a build without FOLD and FERRO, so no look is the cause. None is known
+  from a jam, and no run was made on a calm machine. Next check: one, then the same runs with WebKit's canvas drawn on the processor
+  (`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`), then with a newer WebKitGTK beside the bundled one.
 
 - **What is left of the fixed slots.** The page draws, keeps and sends nothing of them. An install that ran them is
   upgraded once: `state/rig-record.ts` reads the old localStorage keys (never written or removed) and holds the

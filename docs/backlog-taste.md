@@ -44,7 +44,7 @@ added a line.
   plugins); a recent-jams shelf (keep the last N recovery archives on ✕ ALL and close, offered in
   IMPORT, M); resampling on import or recovery (S); one `.pill` primitive with type tokens. (The GM-kit grooves
   left this list on the owner's word, 2026-11-20: built last and detachable.) (kept 2026-12-09)
-- Stage looks beyond Orbit, Strata, Ember and Horizon (a look is one module and one line in
+- Stage looks beyond Orbit, Strata, Ember, Horizon, Fold and Ferro (a look is one module and one line in
   `src/ui/stage/views.ts`). Those four read each lane's waveform bins, its volume and the input
   meter, so they see neither lane FX nor a fade's level; SCOPE is the look that reads the live columns
   (`lf_engine::scope`), and the same tap would make the loop-drawing looks honest. Band levels, which a spectrum look would want, are not built.

@@ -104,6 +104,9 @@ settles.
 - The stage view's looks and the lanes are drawn by less code, and the lanes rest while the stage view or the tuner
   covers them. Open and close both while loops play: is every lane's picture right at once, and does each look move as
   before? (2026-12-25, dev only until heard; machine: `stage-view`, every canvas call replayed old against new)
+- Two new looks in the stage view, FOLD and FERRO, where each track and the live guitar moves a part of its own. Play a
+  jam in front of them: do you see who plays what, and do they stay calm enough to play to? (2026-12-25, dev only until
+  heard; seen as films, never in the app; machine: `stage-view`)
 - With ECHO's or REVERB's panel open, or a knob on it held, the arrows pick the track and Space records there; Shift+arrow
   moves the panel: does the next take land where you look? (2026-12-24; machine: `unit-faces`)
 
