@@ -28,7 +28,7 @@ use crate::engine_io::RebuildHook;
 use crate::host::owned_plugin::{EventSink, PluginFormat};
 use crate::host::tone::{decode as decode_tone, encode as encode_tone, TempDir, Tone, ToneBinding, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit, FakePluginConfig};
-use crate::host::unit_owner::{Answer, UnitOwner};
+use crate::host::unit_owner::{self, Answer, UnitOwner};
 use crate::host::{PluginDescriptor, PluginHostState};
 
 pub(super) const RATE: u32 = 48_000;
@@ -1208,6 +1208,56 @@ fn session_tones_reloaded_per_unit_each_land_on_their_own_instance() {
         assert_eq!(tone.identity, twins.plugin);
         assert_eq!(tone.state.as_slice(), *state, "unit {unit} answers the tone imported for it");
     }
+    twins.finish();
+}
+
+/// A session tone's reload of `unit`, parked and answered.
+fn import_into(twins: &Twins, unit: UnitId, state: &[u8], cfg: FakePluginConfig) -> Result<Reloaded, String> {
+    let rev = lock(&twins.rig.host.core.state).model.snapshot().rev;
+    twins.rig.host.chain_told(rev, 1);
+    let bytes = encode_tone(&Tone { identity: twins.plugin.clone(), name: "FakePlugin".into(), state: state.to_vec() });
+    let imported = twins.rig.chains.tone_import(&twins.rig.host, twins.doc(), Some(&twins.store), 0, &bytes, &twins.plugin, Some(unit)).expect("the tone imports");
+    let token = imported.token.expect("a token for the seated unit");
+    twins.rig.chains.reload(&twins.rig.host, twins.doc(), Some(&twins.store), unit, twins.plugin.clone(), 1, token, Arc::new(|_| {}), &Twins::opener(cfg))
+}
+
+/// A reload whose setup outlasts its wait gives the unit's own tone back at once, not when its thread comes out
+/// of the plugin: the instance that plays on saves again, and neither that thread's late end nor a second reload
+/// that fails around it puts a session's tone, or an older one, over what was saved since.
+#[test]
+fn a_reload_that_times_out_gives_the_units_own_tone_back() {
+    let mut twins = Twins::new("reload-hangs", [b"ten-dialed", b"eleven-dialed"]);
+    let file = twins.dir.join("unit-10.tone");
+    let on_file = || decode_tone(&std::fs::read(&file).expect("unit 10's tone")).expect("it decodes").state;
+    let own = Tone { identity: twins.plugin.clone(), name: "FakePlugin".into(), state: b"ten-before".to_vec() };
+    std::fs::write(&file, encode_tone(&own)).unwrap();
+
+    let gate = Arc::new(AtomicBool::new(false));
+    let hang = |twins: &mut Twins| {
+        let gate = gate.clone();
+        FakePluginConfig { on_load: Some(Arc::new(move || wait_for("the hung setup is let go", || gate.load(SeqCst)))), ..twins.fake() }
+    };
+    let hung = hang(&mut twins);
+    let ended = hung.exited_flag.clone().expect("an exit flag");
+    unit_owner::set_load_wait(Duration::from_millis(100));
+    assert_eq!(import_into(&twins, 10, b"session's", hung), Ok(Reloaded::Failed));
+    assert_eq!(on_file(), b"ten-before", "the session's tone stayed on file after its reload timed out");
+    twins.take(10);
+    assert_eq!(on_file(), b"ten-dialed", "the instance that plays on saves");
+
+    // The hung thread ends inside a second reload, which then fails too.
+    unit_owner::set_load_wait(PATIENCE);
+    let (let_go, first_ended) = (gate.clone(), ended.clone());
+    let failing = FakePluginConfig {
+        on_load: Some(Arc::new(move || {
+            let_go.store(true, SeqCst);
+            wait_for("the hung reload's thread ends", || first_ended.load(SeqCst));
+        })),
+        fail_load: Some("the test fails it".into()),
+        ..twins.fake()
+    };
+    assert_eq!(import_into(&twins, 10, b"session's second", failing), Ok(Reloaded::Failed));
+    assert_eq!(on_file(), b"ten-dialed");
     twins.finish();
 }
 

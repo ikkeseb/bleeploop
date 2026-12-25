@@ -1751,11 +1751,17 @@ impl Chains {
                 return Ok(Reloaded::Failed);
             }
         };
-        let binding = ToneBinding { store: store.clone(), key, imported: Some(imported), required: false };
+        let replaced = imported.replaced.clone().map(|replaced| (imported.revision, replaced));
+        let binding = ToneBinding { store: store.clone(), key: key.clone(), imported: Some(imported), required: false };
 
         let inst = self.affinity.lock().unwrap_or_else(|e| e.into_inner()).claim(&plugin.path);
         match open(format, &plugin, unit_host, sink, Some(binding)).map_err(Into::into) {
-            Err(LoadFail { why, exit, .. }) => {
+            Err(LoadFail { why, class, exit }) => {
+                // An owner that answered has put back what the redeem replaced. One still in its setup, or that
+                // ended with no answer, has not: the instance that plays on would save nothing until it did.
+                if let (FailClass::Unresolved | FailClass::Host(_), Some((revision, replaced))) = (class, replaced) {
+                    store.unredeem(&key, revision, &replaced);
+                }
                 // The candidate's owner released it before answering, or never answered in time: no outcome is
                 // read after this.
                 forget_reload_refusal(host, new_token);
