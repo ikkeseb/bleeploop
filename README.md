@@ -120,7 +120,8 @@ input, without the faces.*
   Each one bypasses without a click.
 - IN FX: a tempo-synced echo, a reverb, a ring modulator and a three-band OTT compressor on the live
   input, heard and recorded, while the dry signal and a take's timing stay untouched.
-- In stage view, press V to switch between Scope, Orbit, Strata, Ember and Horizon. Scope shows
+- In stage view, press V to switch between Scope, Orbit, Strata, Ember, Horizon,
+  Fold and Ferro. In the last two each track moves a part of its own in one picture. Scope shows
   the output with the guitar over it and each track after its effects.
 - Tuner (N, or a learned pedal): a full-window chromatic tuner (A4 = 440 Hz) that mutes the guitar
   while the loops and the click play on; starting a take closes it.
