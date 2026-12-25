@@ -1,1 +1,18 @@
-{ "identifier": "com.bleeploop.release-smoke" }
+{
+  "productName": "BleepLoop Trial",
+  "identifier": "com.bleeploop.trial",
+  "app": {
+    "windows": [
+      {
+        "title": "BleepLoop Trial",
+        "windowClassname": "BleepLoopMainWindow",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 960,
+        "minHeight": 600,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ]
+  }
+}
