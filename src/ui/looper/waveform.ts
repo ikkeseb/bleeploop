@@ -30,7 +30,7 @@ import {
  * / `recHeadFrac` / `recSpanFrames` / `masterFramesValue` — NO Solid signals in the per-frame path, per
  * invariant 6) and never scans raw PCM. Per track the waveform AND its bar grid are rasterised into an
  * off-screen canvas and cached, in the look the player picked (`wave-looks.ts`: the stripes, the dense
- * wave, the light bars, or this file's own smooth body, `plain`); a look that turns the part to come down
+ * wave, the light bars or the smooth body, `plain`); a look that turns the part to come down
  * caches that part as a second bitmap; a fade caches its sounding colour beside its grey (`rasterise`).
  * The bitmaps are re-rasterised ONLY when the peaks change (version bump), the track state changes
  * (colour), the master loop length changes (grid geometry), a recording take's span changes (bin
@@ -61,19 +61,6 @@ const GRID_BAR = 'rgba(148,168,215,.11)'; //   bar lines — readable, a step ov
 /** The ruler (`drawGrid`), CSS px: its numbers' top margin, and the clear gap under them to the wave. */
 const RULER_TOP = 4;
 const RULER_GAP = 3;
-/**
- * The plain look: the wave is one filled, anti-aliased BODY in its colour, the take's level, its own
- * edge the only edge (no second silhouette around it). Alpha per state (of the colour): a sounding take
- * is saturated; a stopped one is a solid grey (--dim) body, quieter than any sounding take; a muted one
- * is a darker grey body under a crisp grey contour (`MUTED_EDGE`), quieter than stopped and plainly
- * there. The other looks keep the same order of states (`wave-looks.ts`).
- */
-const LOOK_SOUNDING = 0.94;
-const LOOK_STOPPED = 0.42;
-const LOOK_MUTED = 0.2;
-/** A muted take's contour: its alpha (of --dim) and width in CSS px, `wide` on a lane `PLAYHEAD_WIDE`
- * CSS px or wider (2 device px on a 2560 display at 100 %), so it holds from the chair. */
-const MUTED_EDGE = { alpha: 0.6, width: 1.5, wide: 2 };
 /** A fading take's colour over its grey silhouette: a fixed step toward grey from the moment the fade
  * begins (`fadeLayer`), so a fade never reads as a plain playing take. */
 const FADE_STEP = 0.42;
@@ -108,8 +95,9 @@ const fadeTo: number[] = [];
 const fadeFrom: number[] = [];
 
 interface LaneColors {
-  /** The take's colour per tone (`TONE_*`). */
-  tones: string[];
+  /** An armed take's head, and a recording take's head and tape. */
+  dub: string;
+  rec: string;
   playhead: string;
   mid: string;
   /** The same tokens as packed RGB, for the looks' gradients, with the glass under them. */
@@ -167,9 +155,6 @@ class Lane {
   digitW = 0;
   rulerAsc = 0;
   strip = 0;
-  /** The wave's per-column scratch, 4 × `dw` (set on resize, reused by every rasterise): the outer
-   * envelope's top and bottom and the body's, as signed amplitudes. */
-  cols = new Float32Array(0);
   /** A fade at the last rasterise: `wave` holds the take grey, as it will be once stopped, and `fading`
    * (and `fadeAhead` where the look splits) the take sounding a step toward grey over it, each with the
    * grid (`fadeLayer`); `repaint` shows the sounding bitmaps inside the fade's band, `wave` outside it. */
@@ -183,7 +168,7 @@ class Lane {
   bandBot = 0;
   /** The look at the last rasterise (`wave-looks.ts`). */
   lastLook: WaveLook | '' = '';
-  /** The take as the looks other than `plain` read it (`wave-looks.ts`), reused by every rasterise. */
+  /** The take as the looks read it (`wave-looks.ts`), reused by every rasterise. */
   readonly wi: WaveInput;
   /** A look that draws the part to come turned down (`split`): `wave` holds the take as played, `ahead`
    * the same take as to come, both over the grid; each frame shows `wave` left of the cut, `ahead` right
@@ -489,19 +474,18 @@ const peakScratch: PeakView = { min: null, max: null, count: 0, version: 0 };
 function readColors(el: HTMLElement): LaneColors {
   const cs = getComputedStyle(el);
   const v = (name: string, fallback: string): string => cs.getPropertyValue(name).trim() || fallback;
-  const dim = v('--dim', '#bcc3d4');
   const rec = v('--rec', '#ff4757');
   const dub = v('--dub', '#ffb02e');
-  const play = v('--play', '#2be48a');
   return {
-    tones: [play, rec, dub, dim, dim],
+    dub,
+    rec,
     playhead: v('--text', '#eef1f8'),
     mid: v('--faint', '#7c8498'),
     rgb: {
-      play: rgbOf(play, 0x2be48a),
+      play: rgbOf(v('--play', '#2be48a'), 0x2be48a),
       rec: rgbOf(rec, 0xff4757),
       dub: rgbOf(dub, 0xffb02e),
-      dim: rgbOf(dim, 0xbcc3d4),
+      dim: rgbOf(v('--dim', '#bcc3d4'), 0xbcc3d4),
       glass: rgbOf(v('--glass', '#030304'), 0x030304),
     },
   };
@@ -536,7 +520,6 @@ function syncSize(lane: Lane): boolean {
   lane.dw = Math.max(1, Math.round(cssW * dpr));
   lane.dh = Math.max(1, Math.round(cssH * dpr));
   lane.gridFont = gridFontFor(dpr, cssH);
-  lane.cols = new Float32Array(4 * lane.dw);
   lane.canvas.width = lane.dw;
   lane.canvas.height = lane.dh;
   lane.wave.width = lane.dw;
@@ -586,8 +569,8 @@ function drawGrid(lane: Lane, bars: number): void {
  * depth (twice its dip below the nearer neighbour, as a share of it, at most 1), so a deep join is a clean
  * point, not a flat shoulder, and a shallow dip in a sustained tone stays round. That slope is at most
  * the secant's, so a segment still never passes its knots: no invented data. Once per row per rasterise,
- * all arithmetic inline and written to `sl`: no double crosses a call (the per-column `hermite` stays
- * small enough to inline; with the pinch inside it, it did not, ~1.3 MB/s in a take).
+ * all arithmetic inline and written to `sl`: no double crosses a call (the looks' per-column `hermite`
+ * stays small enough to inline; with the pinch inside it, it did not, ~1.3 MB/s in a take).
  */
 function slopes(
   y: Float32Array | Float64Array,
@@ -628,14 +611,6 @@ function depth(k: number, near: number): number {
   return w < 0 ? 0 : w > 1 ? 1 : w;
 }
 
-/** The cubic Hermite between knots `y1` (f = 0) and `y2` (f = 1), leaving `y1` at slope `m1` and
- * arriving at `y2` at `m2` (`slopes`). */
-function hermite(y1: number, y2: number, m1: number, m2: number, f: number): number {
-  const f2 = f * f;
-  const f3 = f2 * f;
-  return (2 * f3 - 3 * f2 + 1) * y1 + (f3 - 2 * f2 + f) * m1 + (3 * f2 - 2 * f3) * y2 + (f3 - f2) * m2;
-}
-
 /** A level (>= 0, linear) as drawn, 0..1 of the reach: `ZOOM`·v eased into 1 by a soft knee,
  * g / (1 + g⁴)^¼: proportional within 3 % up to 0.45 of full scale (about −7 dBFS), and rising all the
  * way, so a louder take always draws taller. */
@@ -664,203 +639,6 @@ function level(min: Float32Array, max: Float32Array, p: number, last: number): n
   const own = meanPeak(min, max, p, last);
   const smooth = (meanPeak(min, max, p - 1, last) + 2 * own + meanPeak(min, max, p + 1, last)) / 4;
   return smooth < own ? smooth : own;
-}
-
-/**
- * Sample the take once per device column into `out` (4 × `dw`, signed, on the display's scale: `min`,
- * `max` and `lv` come shown, `WaveInput.lv`): the outer
- * envelope's top at [0, dw), its bottom at [dw, 2dw), the body's top at [2dw, 3dw) and its bottom at
- * [3dw, 4dw). `across` bins span the width; the first `cols` columns hold the take. A column narrower
- * than a bin takes the monotone cubic through the bin centres at its own centre, its knots' slopes from
- * `sl` (`slopes`, stride `z`: max in/out, min in/out, level in/out); a column wider than a bin takes its
- * bins' extremes (and their mean level for the body, from `lv`, `level` per bin).
- * O(cols + count), no allocation.
- * Returns the columns written.
- */
-function envelope(
-  out: Float32Array,
-  dw: number,
-  cols: number,
-  count: number,
-  across: number,
-  min: Float32Array,
-  max: Float32Array,
-  lv: Float64Array,
-  sl: Float32Array,
-  z: number,
-): number {
-  const per = across / dw; // bins per column
-  const last = count - 1;
-  let n = 0;
-  for (let x = 0; x < cols; x++) {
-    let hi: number;
-    let lo: number;
-    let body: number;
-    if (per >= 1) {
-      const p0 = Math.floor(x * per);
-      if (p0 > last) break;
-      let p1 = Math.floor((x + 1) * per);
-      if (p1 <= p0) p1 = p0 + 1;
-      if (p1 > count) p1 = count;
-      hi = max[p0];
-      lo = min[p0];
-      body = 0;
-      for (let p = p0; p < p1; p++) {
-        if (max[p] > hi) hi = max[p];
-        if (min[p] < lo) lo = min[p];
-        body += lv[p];
-      }
-      body /= p1 - p0;
-    } else if (last === 0) {
-      hi = max[0];
-      lo = min[0];
-      body = lv[0];
-    } else {
-      // The column's centre in bin-centre units (bin b's knot sits at b + 0.5 bins), held to the take.
-      let t = (x + 0.5) * per - 0.5;
-      if (t < 0) t = 0;
-      else if (t > last) t = last;
-      const i = t >= last ? last - 1 : Math.floor(t);
-      const f = t - i;
-      hi = hermite(max[i], max[i + 1], sl[z + i], sl[i + 1], f);
-      lo = hermite(min[i], min[i + 1], sl[3 * z + i], sl[2 * z + i + 1], f);
-      body = hermite(lv[i], lv[i + 1], sl[5 * z + i], sl[4 * z + i + 1], f);
-    }
-    // The body never passes the outer.
-    const capHi = hi > 0 ? hi : 0;
-    const capLo = lo < 0 ? lo : 0;
-    out[x] = hi;
-    out[dw + x] = lo;
-    out[2 * dw + x] = body < capHi ? body : capHi;
-    out[3 * dw + x] = -body > capLo ? -body : capLo;
-    n = x + 1;
-  }
-  return n;
-}
-
-/** Path coordinates go to the canvas in 1/`SUB` device px, as integers, under a 1/`SUB` scale: the
- * edge keeps its sub-pixel placement (the anti-aliasing sees the same shape to 1/16 px), and every
- * `lineTo` argument is a small integer, so V8 passes it unboxed. A fractional double argument is boxed
- * into a fresh heap number per call: ~7000 calls a rasterise were ~5 MB/s of garbage while a take
- * records. */
-const SUB = 16;
-
-/** `v` (device px, >= 0) in 1/`SUB` px, rounded to an integer. */
-function sub(v: number): number {
-  return (v * SUB + 0.5) | 0;
-}
-
-/**
- * Fill the band between two of `envelope`'s rows (`upper` above, `lower` below, offsets into `buf`) over
- * its first `n` columns as one anti-aliased path, a vertex at each column's centre, cut square at `end`
- * (device px). The band is at least `minHalf` px either side of the centre line.
- */
-function fillBand(
-  ctx: CanvasRenderingContext2D,
-  buf: Float32Array,
-  upper: number,
-  lower: number,
-  n: number,
-  end: number,
-  midY: number,
-  A: number,
-  minHalf: number,
-  step: number,
-): void {
-  if (n < 1) return;
-  // Each row's y, held clear of the centre by `minHalf` (no closures: rasterise allocates nothing).
-  const top = sub(midY - minHalf);
-  const bot = sub(midY + minHalf);
-  const e = sub(end);
-  const half = SUB >> 1;
-  ctx.setTransform(1 / SUB, 0, 0, 1 / SUB, 0, 0);
-  ctx.beginPath();
-  let y = sub(midY - buf[upper] * A);
-  ctx.moveTo(0, y > top ? top : y);
-  // Every `step`th column and the last one, out along the top and back along the bottom.
-  for (let x = 0; ; x = x + step < n - 1 ? x + step : n - 1) {
-    y = sub(midY - buf[upper + x] * A);
-    const cx = x * SUB + half;
-    ctx.lineTo(cx < e ? cx : e, y > top ? top : y);
-    if (x === n - 1) break;
-  }
-  ctx.lineTo(e, y > top ? top : y);
-  for (let x = n - 1; ; x = x === n - 1 ? Math.floor((n - 2) / step) * step : x - step) {
-    y = sub(midY - buf[lower + x] * A);
-    const cx = x * SUB + half;
-    if (x === n - 1) ctx.lineTo(e, y < bot ? bot : y);
-    ctx.lineTo(cx < e ? cx : e, y < bot ? bot : y);
-    if (x === 0) break;
-  }
-  ctx.lineTo(0, y < bot ? bot : y);
-  ctx.closePath();
-  ctx.fill();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-}
-
-/** One edge of `envelope`'s rows (`row`, an offset into `buf`) over its first `n` columns as an open
- * subpath, a vertex at each `step`th column's centre, cut square at `e` (1/`SUB` px). */
-function edgePath(
-  ctx: CanvasRenderingContext2D,
-  buf: Float32Array,
-  row: number,
-  n: number,
-  e: number,
-  midY: number,
-  A: number,
-  step: number,
-): void {
-  const half = SUB >> 1;
-  let y = sub(midY - buf[row] * A);
-  ctx.moveTo(0, y);
-  for (let x = 0; ; x = x + step < n - 1 ? x + step : n - 1) {
-    y = sub(midY - buf[row + x] * A);
-    const cx = x * SUB + half;
-    ctx.lineTo(cx < e ? cx : e, y);
-    if (x === n - 1) break;
-  }
-  ctx.lineTo(e, y);
-}
-
-/**
- * Draw a take from `envelope`'s rows (`buf`, its first `n` columns) in `color` at alpha `body` (times
- * `mul`): the body, one anti-aliased fill. With an `edge` width (device px) its top and bottom edges are
- * stroked too, at `MUTED_EDGE`'s alpha: a muted take's contour.
- */
-function drawTake(
-  ctx: CanvasRenderingContext2D,
-  buf: Float32Array,
-  n: number,
-  end: number,
-  midY: number,
-  A: number,
-  step: number,
-  color: string,
-  body: number,
-  edge: number,
-  mul = 1,
-): void {
-  const dw = buf.length >> 2;
-  ctx.fillStyle = color;
-  // The body keeps a 1 px trace through a silent stretch, so a take reads as one line in its colour.
-  ctx.globalAlpha = body * mul;
-  fillBand(ctx, buf, 2 * dw, 3 * dw, n, end, midY, A, 0.5, step);
-  if (edge > 0 && n > 0) {
-    // Round joins, so the contour is as smooth as the fill; through silence the two edges meet in one
-    // line on the centre.
-    ctx.strokeStyle = color;
-    ctx.globalAlpha = MUTED_EDGE.alpha * mul;
-    ctx.lineWidth = edge * SUB;
-    ctx.lineJoin = 'round';
-    ctx.setTransform(1 / SUB, 0, 0, 1 / SUB, 0, 0);
-    ctx.beginPath();
-    const e = sub(end);
-    edgePath(ctx, buf, 2 * dw, n, e, midY, A, step);
-    edgePath(ctx, buf, 3 * dw, n, e, midY, A, step);
-    ctx.stroke();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-  }
-  ctx.globalAlpha = 1;
 }
 
 /** A lane's extra bitmap (`f`, made here when null: a fade's, the looks' to-come and trail ones), sized to
@@ -954,44 +732,22 @@ function layerOf(lane: Lane, min: Float32Array, max: Float32Array, count: number
 }
 
 /**
- * Draw the take in a look other than `plain` (`wave-looks.ts`) from the bins `rasterise` put on the
- * display's scale, reaching `A` px from the centre line and never past `end`: into `wave` as played and,
+ * Draw the take `rasterise` left in the lane's `wi` in `look` (`wave-looks.ts`): into `wave` as played and,
  * where the look splits (a running loop), into `ahead` as to come over a copy of the grid and, for the
  * dense look's trail, into `hot` at full burn. A fade (`f`) draws the take grey in `wave` and sounding,
- * a step toward grey, in `f` as played and in `fadeAhead` as to come: the split holds through a fade.
+ * a step toward grey, in `f` as played and in `fadeAhead` as to come: the split holds through a fade. The
+ * plain body never splits.
  */
-function drawLook(
-  lane: Lane,
-  look: WaveLook,
-  count: number,
-  across: number,
-  min: Float32Array,
-  max: Float32Array,
-  state: TrackState,
-  tone: number,
-  mul: number,
-  f: Fade | null,
-  A: number,
-  end: number,
-): void {
-  const { wctx, dw, dh, dpr } = lane;
-  const w = lane.wi;
-  w.dw = dw;
-  w.dh = dh;
-  w.dpr = dpr;
-  w.A = A;
-  w.end = end;
-  w.beats = gridBeats;
-  w.count = count;
-  w.across = across;
-  w.bars = lane.gridBars;
-  w.nu = state === 'OVERDUBBING' && lane.baseCount > 0 ? layerOf(lane, min, max, count) : null;
+function drawLook(lane: Lane, look: WaveLook, state: TrackState, tone: number, mul: number, f: Fade | null): void {
+  const { wctx, dw, dh, dpr, wi: w } = lane;
+  const splits = look !== 'plain';
   const n = prepare(look, w);
   if (f) {
     paint(look, w, wctx, n, TONE_STOPPED, PART_ON);
     const g = fadeLayer(lane, f);
     paint(look, w, g, n, TONE_PLAY, PART_ON);
     g.globalAlpha = 1;
+    if (!splits) return;
     lane.fadeAhead = layerFor(lane.fadeAhead, dw, dh);
     if (lane.fadeAhead) {
       const a = fadeLayer(lane, lane.fadeAhead);
@@ -1001,7 +757,7 @@ function drawLook(
     }
     return;
   }
-  if (state === 'PLAYING' || state === 'OVERDUBBING') {
+  if (splits && (state === 'PLAYING' || state === 'OVERDUBBING')) {
     lane.ahead = layerFor(lane.ahead, dw, dh);
     if (lane.ahead) {
       const a = lane.ahead.tctx;
@@ -1037,14 +793,10 @@ function drawLook(
  * Rasterise the bar grid + the waveform body into the off-screen bitmap. All of this is the
  * CACHED-BITMAP path — it runs only on a dirty frame, never in the per-frame steady state.
  *
- * The wave is one filled path (`fillBand`), anti-aliased by the canvas: the BODY (`BODY_K` of the bins'
- * mean |peak|, smoothed over a bin each side, mirrored around mid and clipped to the bins' peak envelope).
- * It is sampled once per device column (`envelope`): where a bin spans several columns the column takes a
- * monotone cubic through the bin centres (`hermite`), which passes through every bin's value and never
- * past its neighbours, so a peak keeps its height and an attack rises within its bin, with no stair-steps
- * and no invented shape; where a column spans several bins it takes their extremes. While a take records (`span` > 0, its
- * `recSpanFrames`) each bin sits at its frame over the span, so the recorded region ends at `end` and, on
- * a later take, the remainder gets the dotted rec-red "tape to fill" guide.
+ * The wave is a take's bins on the display's scale (`shown`: the outer peaks, and the BODY, `BODY_K` of the
+ * bins' mean |peak|, smoothed over a bin each side), drawn as the look has it (`drawLook`). While a take
+ * records (`span` > 0, its `recSpanFrames`) each bin sits at its frame over the span, so the recorded region
+ * ends at `WaveInput.end` and, on a later take, the remainder gets the dotted rec-red "tape to fill" guide.
  */
 function rasterise(
   lane: Lane,
@@ -1105,11 +857,8 @@ function rasterise(
     wctx.globalAlpha = 1;
   }
 
-  // The wave: the body per device column (`envelope`), filled as one path (a muted take's contour traces
-  // the same rows).
+  // The wave: the take as the looks read it, then the look the player picked.
   if (hasTake && min && max) {
-    // Where the recorded region ends (device px): the take's last bin, a crisp cut while it records.
-    const end = span > 0 ? Math.min(dw, (count / across) * dw) : dw;
     const w = lane.wi;
     if (w.lv.length < count) {
       const size = Math.max(256, count, 2 * w.lv.length);
@@ -1119,8 +868,7 @@ function rasterise(
       w.sl = new Float32Array(6 * size);
       w.z = size;
     }
-    const { lv, hs, ls, sl } = w;
-    const z = w.z;
+    const { lv, hs, ls, sl, z } = w;
     for (let p = 0; p < count; p++) {
       lv[p] = shown(level(min, max, p, count - 1) * BODY_K);
       const hi = max[p];
@@ -1131,37 +879,29 @@ function rasterise(
     slopes(hs, 1, count, sl, 0, z);
     slopes(ls, -1, count, sl, 2 * z, 3 * z);
     slopes(lv, 1, count, sl, 4 * z, 5 * z);
+    const look = waveLook();
+    w.dw = dw;
+    w.dh = dh;
+    w.dpr = dpr;
+    w.wide = lane.cssW >= PLAYHEAD_WIDE;
+    w.A = A;
+    // Where the recorded region ends (device px): the take's last bin, a crisp cut while it records.
+    w.end = span > 0 ? Math.min(dw, (count / across) * dw) : dw;
+    w.beats = gridBeats;
+    w.count = count;
+    w.across = across;
+    w.bars = lane.gridBars;
+    w.nu = look !== 'plain' && state === 'OVERDUBBING' && lane.baseCount > 0 ? layerOf(lane, min, max, count) : null;
     const tone = toneOf(state, muted);
     const mul = muted && (tone === TONE_REC || tone === TONE_DUB) ? MUTED_CAPTURE : 1;
     const f = fade ? fadeFor(lane) : null;
     lane.fadeOn = f !== null;
-    const look = waveLook();
-    if (look !== 'plain') {
-      drawLook(lane, look, count, across, min, max, state, tone, mul, f, A, end);
-    } else {
-      const n = envelope(lane.cols, dw, cols, count, across, ls, hs, lv, sl, z);
-      // A vertex every 2 device px where a bin spans 4 or more (the cubic is near-straight over 2 px),
-      // else one per column, which keeps every bin's extremes.
-      const step = across * 4 <= dw ? 2 : 1;
-      if (f) {
-        // A fading lane's take twice: grey, as it will be once stopped, and on its own canvas over that grey
-        // in its sounding colour a step toward grey, which `repaint` shows inside the fade's band.
-        drawTake(wctx, lane.cols, n, end, midY, A, step, lane.colors.tones[TONE_STOPPED], LOOK_STOPPED, 0);
-        const g = fadeLayer(lane, f);
-        g.globalAlpha = 1;
-        drawTake(g, lane.cols, n, end, midY, A, step, lane.colors.tones[tone], LOOK_SOUNDING, 0, FADE_STEP);
-      } else {
-        const hushed = tone === TONE_MUTED;
-        const body = hushed ? LOOK_MUTED : tone === TONE_STOPPED ? LOOK_STOPPED : LOOK_SOUNDING;
-        const edge = hushed ? (lane.cssW >= PLAYHEAD_WIDE ? MUTED_EDGE.wide : MUTED_EDGE.width) * dpr : 0;
-        drawTake(wctx, lane.cols, n, end, midY, A, step, lane.colors.tones[tone], body, edge, mul);
-      }
-    }
+    drawLook(lane, look, state, tone, mul, f);
   }
 
   // Dotted rec-red "tape to fill" over the remainder to the right of the recorded region.
   if (hasTape) {
-    wctx.fillStyle = lane.colors.tones[TONE_REC];
+    wctx.fillStyle = lane.colors.rec;
     wctx.globalAlpha = 0.5;
     const dashY = Math.round(midY - dpr / 2);
     const dashH = Math.max(1, Math.round(dpr));
@@ -1183,7 +923,7 @@ function headOf(lane: Lane, state: TrackState, waiting: boolean): number {
     // sync with the other lanes. A count-in (a first take's, or a later take's from stopped loops, which
     // restart from the top on its downbeat) and AUTO LISTEN have no phase to ride → no head at all.
     if (looper.masterFramesValue() > 0 && !looper.countingValue()) {
-      lane.headColor = lane.colors.tones[TONE_DUB];
+      lane.headColor = lane.colors.dub;
       return looper.phaseValue() * dw;
     }
     return -1;
@@ -1194,7 +934,7 @@ function headOf(lane: Lane, state: TrackState, waiting: boolean): number {
     // draws the head over the new span while the cached bitmap still holds the old one. -1 (no track
     // yet): the right edge.
     const frac = looper.recHeadFrac(lane.index, lane.lastSpan);
-    lane.headColor = lane.colors.tones[TONE_REC];
+    lane.headColor = lane.colors.rec;
     return frac < 0 ? dw - lane.dpr : frac * dw;
   }
   // An overdub's head stays warm white like a playing one: the take is amber already, an amber head

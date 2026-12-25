@@ -445,7 +445,7 @@ impl InputSendParam {
         }
     }
 
-    /// Minimum, maximum and default (the UI's too: `src/ui/state/engine-store.ts`).
+    /// Minimum, maximum and default (the UI's too: `src/params.ts`).
     pub fn range(self) -> (f64, f64, f64) {
         match self {
             InputSendParam::EchoTime => (0.0, (crate::dsp::fx::DIVISIONS.len() - 1) as f64, 1.0),

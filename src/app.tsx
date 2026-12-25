@@ -231,8 +231,7 @@ export function App() {
     installFrontendLogPipe();
     // Native MIDI next, before anything sends: its subscribe answers the input epoch every command and
     // note of this page carries (the outbox holds them until then), and natively releases what an earlier
-    // page held. Its events, what its bindings fire in the UI, the web's bindings handed over once
-    // (`src/app/midi-actions.ts`).
+    // page held. Its events, what its bindings fire in the UI (`src/app/midi-actions.ts`).
     onCleanup(installMidiActions());
     onCleanup(registerSettingsOpener(showSettings));
     // Keyboard transport (the named actions of `src/app/actions.ts`, plus 1–5) + the Escape popover

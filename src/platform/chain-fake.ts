@@ -33,6 +33,7 @@
 
  * Pure of DOM and Solid: a Node guard can import it (no timer starts at module load).
  */
+import { UNIT_PARAM_DEFS, type ParamRange } from '../params.ts';
 import type { ChainCaps, ChainHost, PluginDescriptor, PluginParamDesc, RecallUnit } from './host';
 import { FULL_CHAIN_CAPS, JACK_CHAIN_CAPS } from './host.ts'; // explicit .ts: Node guards import this file
 import {
@@ -130,54 +131,16 @@ export interface ChainFake {
 
 type Slot = 0 | 1;
 type BuiltinKind = Exclude<UnitKindId, 'plugin'>;
-/** A param's range and default (`lf_engine::api` `InputSendParam::range`); `index`: rounded to an index
- * (`dsp::fx::clamp_index`); `strict`: a value outside the range is refused, never clamped (`refused`). */
-type Range = { min: number; max: number; def: number; index?: boolean; strict?: boolean };
-
-/** SYNTH's level ceiling (`SLOT_GAIN_MAX`, `src/ui/state/instrument.ts`, which this layer may not import). */
-const SYNTH_GAIN_MAX = 1.5;
-const synthGain: Range = { min: 0, max: SYNTH_GAIN_MAX, def: 1 };
-
-/** Each built-in's params, as the engine's ranges have them today (`api.rs` `InputSendParam::range`). */
-const PARAMS: Readonly<Record<BuiltinKind, Partial<Record<UnitParamId, Range>>>> = {
-  ott: {
-    ottDepth: { min: 0, max: 1, def: 0.5 },
-    ottTime: { min: 0, max: 1, def: 0.5 },
-    ottUpward: { min: 0, max: 1, def: 1 },
-    ottDownward: { min: 0, max: 1, def: 1 },
-  },
-  echo: {
-    echoTime: { min: 0, max: 3, def: 1, index: true },
-    echoFeedback: { min: 0, max: 0.95, def: 0.4 },
-    echoLevel: { min: 0, max: 1, def: 0.5 },
-  },
-  reverb: { reverbLevel: { min: 0, max: 1, def: 0.5 } },
-  ring: { ringFreq: { min: 20, max: 1500, def: 440 }, ringLevel: { min: 0, max: 1, def: 0.5 } },
-  // unit contract §2: `instrument` is the index in the UI's `SYNTHS` order; out of range is refused, as
-  // `SynthUnit::set_param` refuses it (checked before rounding: 5.25 is no pick); an add that asks none, or
-  // one refused, plays pick 0 (Lead), as the native factory builds it (`engine_io/builtins.rs`).
-  synth: {
-    instrument: { min: 0, max: 5, def: 0, index: true, strict: true },
-    gainLead: synthGain,
-    gainBass: synthGain,
-    gainPad: synthGain,
-    gainPiano: synthGain,
-    gainOrgan: synthGain,
-    gainDrum: synthGain,
-  },
-};
-
 const NAMES: Readonly<Record<BuiltinKind, string>> = { ott: 'OTT', echo: 'ECHO', reverb: 'REVERB', ring: 'RING MOD', synth: 'SYNTH' };
 /** SYNTH sounds a note one render quantum late and reports it as its latency (unit contract §4). */
 const SYNTH_LATENCY = 128;
 
-/** A value a `strict` param refuses: outside its range before rounding, or not a number at all. */
-const refused = (r: Range, v: number): boolean => r.strict === true && !(v >= r.min && v <= r.max);
+/** A value the engine refuses, never clamps: SYNTH's pick outside its range before rounding (5.25 is no pick),
+ * or not a number at all (unit contract §2, `SynthUnit::set_param`). */
+const refused = (r: ParamRange, v: number): boolean => r.key === 'instrument' && !(v >= r.min && v <= r.max);
 
-const clampParam = (r: Range, v: number): number => {
-  const x = Math.min(r.max, Math.max(r.min, v));
-  return r.index ? Math.min(r.max, Math.max(r.min, Math.floor(v + 0.5))) : x;
-};
+/** Clamped to its range, an index rounded first (`dsp::fx::clamp_index`). */
+const clampParam = (r: ParamRange, v: number): number => Math.min(r.max, Math.max(r.min, r.integer ? Math.floor(v + 0.5) : v));
 
 const NO_ENGINE = 'The native engine is unavailable in the browser build.';
 const sameRef = (a: PluginRef, b: PluginRef): boolean => a.format === b.format && a.path === b.path && a.id === b.id;
@@ -671,13 +634,13 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
   }
 
   /** A built-in's params as it applies them at build: every param of its kind, the asked ones clamped (a
-   * refused one, and any not asked, at its default). */
+   * refused one, and any not asked, at its default: SYNTH plays pick 0, Lead, as the native factory builds it,
+   * `engine_io/builtins.rs`). */
   function buildParams(kind: BuiltinKind, asked: Partial<Record<UnitParamId, number>> | undefined): Partial<Record<UnitParamId, number>> {
-    const ranges = PARAMS[kind];
     const params: Partial<Record<UnitParamId, number>> = {};
-    for (const [k, r] of Object.entries(ranges) as [UnitParamId, Range][]) {
-      const v = asked?.[k];
-      params[k] = typeof v === 'number' && Number.isFinite(v) && !refused(r, v) ? clampParam(r, v) : r.def;
+    for (const r of UNIT_PARAM_DEFS[kind]) {
+      const v = asked?.[r.key];
+      params[r.key] = typeof v === 'number' && Number.isFinite(v) && !refused(r, v) ? clampParam(r, v) : r.default;
     }
     return params;
   }
@@ -1200,7 +1163,7 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
     } else if (typeof c === 'object' && 'SetUnitParam' in c) {
       const [unit, param, value] = c.SetUnitParam;
       const u = seated(unit);
-      const range = u && u.state.kind !== 'plugin' ? PARAMS[u.state.kind][param] : undefined;
+      const range = u && u.state.kind !== 'plugin' ? UNIT_PARAM_DEFS[u.state.kind].find((r) => r.key === param) : undefined;
       if (!u || !range || u.state.kind === 'plugin' || refused(range, value)) fake.dropped.push(c);
       else {
         const params = u.state.params ?? (u.state.params = {});

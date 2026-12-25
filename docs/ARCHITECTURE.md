@@ -329,11 +329,12 @@ input port may be exclusive: the WebView's Web MIDI permission is denied (`src-t
   saved. An ambiguous binding stays inactive and listed until a matching port appears alone or the
   player assigns it (ASSIGN in the learn row); it never fires another controller's action, and its
   control, on a port of its name, runs nothing meanwhile.
-- **The import never guesses** (the owner's call): at start, before input runs any action, the web
-  build's list (`lf.midiLearn`) is imported once. Its port ids were per-run ordinals, so a record's
-  port name is its identity: it activates on the one present port with that name. Records of one name
-  from several legacy ids that bind the same message stay inactive (a renumbered run may have relearned
-  it). The key is removed one release later, once the native store has written the import.
+- **A binding the web build's list brought** (imported once by v0.8.4 to v0.10.0) keeps a Web MIDI run's
+  id until it meets its port. The id named no port, so it runs only on the one present port of its name
+  that no other binding has, and only while no other absent binding carries that name; it never holds
+  back a binding that has met its port. Two that a renumbered run learned for one message therefore wait
+  for ASSIGN, and the one not assigned never starts beside the other. The file keeps the fields those
+  versions require.
 - **Port liveness** (`engine_io/midi/liveness.rs`): Windows' interface notifications, registered
   before the first enumeration on both classes a WinMM port may arrive on, end a connection on removal
   (its notes, pedal and HOLD are released, the UI shows a toast) and reopen a port on arrival once the

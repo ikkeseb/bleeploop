@@ -229,8 +229,7 @@
   (where it differs, an imported binding waits until the player assigns it), whether midir's id (the
   device-interface path) is stable across a restart and a replug, which interface class a port
   arrives on (the next check: `src/engine_io/midi/liveness.rs`'s header), and whether WinMM input is
-  multi-client under `wdmaud2`. Owed: the release after the first with native MIDI removes the web
-  build's `lf.midiLearn` key (`src/app/midi-actions.ts`).
+  multi-client under `wdmaud2`.
 - Archetype Plini (VST3) once stalled 4–14 s in 5 of 20 unloads, editor closed, and has not repeated
   since (cause unknown). The VST3 teardown and the unload log per-step timing in release too, so the
   next occurrence names its step.

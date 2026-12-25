@@ -28,7 +28,7 @@
  * (`EngineHost.snapshot` / `loadSession`).
  */
 import type { DeviceRequest, DeviceStatus, FeedFrame, InputPick, PluginRef, UnitId, UnitKindId, UnitSpec } from './engine-wire';
-import type { Dropped, ImportReport, InputItem, MidiActionId, MidiEvent } from './midi-wire';
+import type { Dropped, InputItem, MidiActionId, MidiEvent } from './midi-wire';
 
 export type PluginSlot = 0 | 1;
 export type PluginFormat = 'clap' | 'vst3' | 'vst2';
@@ -323,9 +323,6 @@ export interface MidiHost {
   setHold(epoch: number, revision: number, index: number, hold: boolean): Promise<boolean>;
   /** Assign listed binding `index` to the present port `portId` (`MidiPort.id`). */
   assign(epoch: number, revision: number, index: number, portId: string): Promise<boolean>;
-  /** Import the web's bindings once (`lf.midiLearn` verbatim, `"[]"` when absent); later calls change
-   * nothing and answer `already`. */
-  importLegacy(epoch: number, json: string): Promise<ImportReport | null>;
 }
 
 /** A subscription to native MIDI's events: the document's input epoch, and the stop. */
@@ -430,7 +427,7 @@ export const JACK_CHAIN_CAPS: ChainCaps = {
   sources: true,
   builtins: 'all',
   pluginFormats: ['clap', 'vst3'],
-  // JACK has no hardware MIDI bindings (`host.tauri.ts` `importLegacy`): no `bindings` report ever comes.
+  // JACK opens no MIDI port, so nothing is learned there: no `bindings` report ever comes.
   pedalBindings: false,
 };
 

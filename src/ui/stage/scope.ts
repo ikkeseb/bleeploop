@@ -1,4 +1,4 @@
-import { PEAK_FRAMES, SCOPE_MASTER, SCOPE_MONITOR, looper, type ScopeView } from '../state/audio';
+import { SCOPE_MASTER, SCOPE_MONITOR, looper, type ScopeView } from '../state/audio';
 import { LANES, feed } from './stage-feed';
 import {
   ALPHAS,
@@ -18,8 +18,7 @@ import {
   paintPanel,
   paneTop,
   panelHit,
-  peaks,
-  sampleEnvelope,
+  sampleLane,
   waitColor,
   type Palette,
   type StageViewDef,
@@ -309,9 +308,7 @@ function createScope(): ViewDraw {
     const b = i + 1;
     const y0 = frame + bayY[b];
     paintRows(pal, y0, i === LANES - 1 ? th + 2 * frame : y0 + bayH[b]);
-    const span = stamp.span[i];
-    looper.peaksInto(i, peaks);
-    const cols = holdsAudio(feed.kind[i]) ? sampleEnvelope(tw, span > 0 ? span / PEAK_FRAMES : peaks.count) : 0;
+    const cols = sampleLane(stamp, i, tw);
     if (cols > 0) {
       const mid = y0 + (unit >> 1);
       const r = unit * CONTOUR_REACH;
@@ -716,15 +713,10 @@ function createScope(): ViewDraw {
     c.globalAlpha = 1;
   }
 
-  /** The lane whose bay holds the point. The hero bay is the room, not a lane. */
-  function hit(x: number, y: number): number {
-    return panelHit(panel, x, y);
-  }
-
   return {
     layout,
     draw,
-    hit,
+    hit: (x, y) => panelHit(panel, x, y),
     dispose: () => {
       back.width = back.height = 0;
       trace.width = trace.height = 0;

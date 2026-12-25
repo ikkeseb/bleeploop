@@ -393,11 +393,6 @@
 .audio-settings__binding-why .audio-settings__select--assign {
   margin-left: auto;
 }
-.audio-settings__binding-origin {
-  flex: 0 0 auto;
-  font-size: 10px;
-  color: var(--dim);
-}
 .audio-settings__binding-idle {
   flex: 0 1 auto;
   min-width: 0;

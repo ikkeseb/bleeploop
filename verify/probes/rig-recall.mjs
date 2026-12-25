@@ -669,7 +669,7 @@ await probe(async ({ browser, open }) => {
    * defaults is not migrated; the fake's subscribe sends none). */
   const BINDINGS = { bindings: { revision: 1, bindings: [{
     binding: { portId: 'winmm:0:FS-6 Pedal', portName: 'FS-6 Pedal', channel: 0, kind: 'cc', number: 64, action: 'recDub', target: null, pressHigh: true, momentary: true, hold: false },
-    origin: 'native', ordinal: false, blocked: null, displayName: 'FS-6 Pedal', state: 'live',
+    displayName: 'FS-6 Pedal', state: 'live',
   }] } };
   const emptyLane = { state: 'Empty', length: 0, armed: false, autoArmed: false, canUndo: false, canReverse: false, reversed: false, stopAt: null, fading: false, retakePass: 0 };
   /** A fresh engine's reset frame; `chains` only for a WebView reload (the native host kept them), `settings`

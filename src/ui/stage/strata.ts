@@ -1,5 +1,5 @@
 import { barNumbers, digitAdvance, meterFrac } from '../looper/marks';
-import { PEAK_FRAMES, looper } from '../state/audio';
+import { looper } from '../state/audio';
 import { LANES, feed } from './stage-feed';
 import {
   ALPHAS,
@@ -13,7 +13,6 @@ import {
   createStamp,
   decay,
   glassRow,
-  holdsAudio,
   laneChanged,
   laneTone,
   layoutPanel,
@@ -21,8 +20,7 @@ import {
   paintPanel,
   paneTop,
   panelHit,
-  peaks,
-  sampleEnvelope,
+  sampleLane,
   waitColor,
   type Palette,
   type StageViewDef,
@@ -242,9 +240,7 @@ function createStrata(): ViewDraw {
     const c = sctx[i];
     if (!c) return;
     c.clearRect(0, 0, stripW, rowH);
-    const span = stamp.span[i];
-    looper.peaksInto(i, peaks);
-    const cols = holdsAudio(feed.kind[i]) ? sampleEnvelope(stripW, span > 0 ? span / PEAK_FRAMES : peaks.count) : 0;
+    const cols = sampleLane(stamp, i, stripW);
     if (cols > 0) {
       const mul = contourAlpha(i);
       c.fillStyle = contourColor(pal, i);
@@ -463,15 +459,10 @@ function createStrata(): ViewDraw {
     for (; x < tw; x += barPx) c.fillRect(x0 + Math.round(x), y, hair, rowH);
   }
 
-  /** The lane whose head or bay holds the point, inside the card. */
-  function hit(x: number, y: number): number {
-    return panelHit(panel, x, y);
-  }
-
   return {
     layout,
     draw,
-    hit,
+    hit: (x, y) => panelHit(panel, x, y),
     dispose: () => {
       for (const s of strips) s.width = s.height = 0;
       for (const s of dubStrips) s.width = s.height = 0;

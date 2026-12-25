@@ -26,7 +26,7 @@ import type {
 } from './host';
 import { decodeRigAnswer, FULL_CHAIN_CAPS, JACK_CHAIN_CAPS, offersBuiltin, rigNoticeReader } from './host';
 import { decodeDeviceStatus, decodeFeedFrame, isUnitCommand, type PluginRef, type UnitId } from './engine-wire';
-import { decodeDropped, decodeEpoch, decodeImportReport, decodeMidiEvent } from './midi-wire';
+import { decodeDropped, decodeEpoch, decodeMidiEvent } from './midi-wire';
 // notify.ts is a ROOT-level module (src/notify.ts), not an app layer, so importing it from a platform/
 // file is boundary-clean: verify/guards/boundary.mjs's leak regex flags only the app layers above platform/. It's the one user-visible error surface, imported here so a native transport failure below
 // reaches the user (not just console.error → the release log).
@@ -378,11 +378,6 @@ const tauriMidi: MidiHost = {
   },
   assign(epoch, revision, index, portId) {
     return invoke<boolean>('midi_assign', { epoch, revision, index, portId });
-  },
-  async importLegacy(epoch, json) {
-    if (jackHost) return null; // Hardware MIDI bindings are Windows-only.
-    const report = await invoke<unknown>('midi_import_legacy', { epoch, json });
-    return report === null ? null : decodeImportReport(report);
   },
 };
 

@@ -6,7 +6,7 @@
  * Serde's external tagging with the Rust variant names (`src-tauri/crates/lf-engine/src/api.rs`): a
  * unit variant is its name (`"PlayAll"`), a newtype `{"RecDub":0}`, a tuple `{"SetVolume":[0,0.8]}`, a
  * struct variant an object with camelCase fields. `FxParam`/`FxKind` travel as the TS keys
- * (`src/ui/state/fx-metadata.ts`), an `InputSend`/`InputSendParam` as its key (`api.rs`), an `Instrument`
+ * (`src/params.ts`), an `InputSend`/`InputSendParam` as its key (`api.rs`), an `Instrument`
  * as its id, a `Frame` (i64) as a JSON number. A meter (the time signature, Rust `grid::Meter`; here
  * `TimeSignature`, as `Meter` is the input level) travels as `[num, den]` in `SetMeter` and as
  * `{num, den, beats}` in `Transport` and a session header.
@@ -17,7 +17,10 @@
  * no Tauri, DOM or Solid import, so a Node guard imports this file directly.
  */
 import { array, bool, fail, int, nullable, num, obj, oneOf, str, tagged, type Obj } from './wire-read.ts'; // explicit .ts: Node guards import this file
+import { FX_META, FX_PARAM_DEFS, INPUT_SENDS, INPUT_SEND_PARAMS, UNIT_PARAM_DEFS, type FxKindId, type FxParamId, type InputSendId, type InputSendParamId, type UnitParamId } from '../params.ts';
 import type { PluginFormat } from './host';
+
+export type { FxKindId, FxParamId, InputSendId, InputSendParamId, UnitParamId };
 
 /** A device frame (Rust `lf_engine::Frame`, i64). */
 export type Frame = number;
@@ -88,16 +91,9 @@ export type EngineAction =
   | { ToggleUnit: UnitId };
 /** The built-in instruments by id (`src/ui/state/instruments.ts`). */
 export type InstrumentId = 'lead' | 'pad' | 'piano' | 'organ' | 'bass' | 'drum';
-export type FxKindId = 'filter' | 'pitch' | 'stutter' | 'delay' | 'reverb';
-export type FxParamId = 'cutoff' | 'q' | 'semitones' | 'rate' | 'time' | 'feedback' | 'mix' | 'amount';
 /** Where the notes go: a built-in instrument, a plugin slot's plugin, or nowhere (`'Off'`: a slot whose
  * source is off; switching to it releases the held notes as any switch does). */
 export type NoteTarget = { Builtin: InstrumentId } | { Slot: number } | 'Off';
-/** The input effects share one switch wire. Echo, reverb and ring mod are sends; OTT runs inline. */
-export type InputSendId = 'echo' | 'reverb' | 'ring' | 'ott';
-export type InputSendParamId =
-  | 'echoTime' | 'echoFeedback' | 'echoLevel' | 'reverbLevel' | 'ringFreq' | 'ringLevel'
-  | 'ottDepth' | 'ottTime' | 'ottUpward' | 'ottDownward';
 export type AudioBackend = 'Wasapi' | 'Asio' | 'Jack';
 
 // ── The chain per slot (`docs/unit-contract.md` §2): the wire's unit shapes ─────────────────────────
@@ -112,11 +108,6 @@ export type UnitKindId = 'plugin' | 'ott' | 'echo' | 'reverb' | 'ring' | 'synth'
 export type UnitEffectKindId = 'ott' | 'echo' | 'reverb' | 'ring';
 /** A plugin's identity: what the scan names it by (`PluginDescriptor`'s `format`, `path`, `id`). */
 export type PluginRef = { format: PluginFormat; path: string; id: string };
-/** SYNTH's per-instrument levels, `gain<Name>` in the UI's `SYNTHS` order. */
-export type SynthGainParamId = 'gainLead' | 'gainBass' | 'gainPad' | 'gainPiano' | 'gainOrgan' | 'gainDrum';
-/** A built-in unit's parameter: today's send keys, SYNTH's `instrument` (the index in the UI's `SYNTHS`
- * order: 0 lead, 1 bass, 2 pad, 3 piano, 4 organ, 5 drum) and its levels. */
-export type UnitParamId = InputSendParamId | 'instrument' | SynthGainParamId;
 /** What restores a unit: `add`, the rig record and the v3 rig share it. */
 export type UnitSpec = (
   | { kind: 'plugin'; plugin: PluginRef }
@@ -251,21 +242,16 @@ const ACTIONS: readonly Extract<EngineAction, string>[] = [
   'Tuner',
 ];
 const INSTRUMENTS: readonly InstrumentId[] = ['lead', 'pad', 'piano', 'organ', 'bass', 'drum'];
-const FX_KINDS: readonly FxKindId[] = ['filter', 'pitch', 'stutter', 'delay', 'reverb'];
-const FX_PARAMS: readonly FxParamId[] = ['cutoff', 'q', 'semitones', 'rate', 'time', 'feedback', 'mix', 'amount'];
+const keysOf = <K extends string>(defs: readonly { key: K }[]): readonly K[] => defs.map((d) => d.key);
+const FX_KINDS = FX_META.map((m) => m.kind);
 /** Each effect's params, in `FX_KINDS` (chain) order and its defs' order (`FX_PARAM_DEFS`). */
-const FX_KIND_PARAMS: readonly (readonly FxParamId[])[] = [['cutoff', 'q'], ['semitones'], ['rate'], ['time', 'feedback', 'mix'], ['amount']];
-const INPUT_SENDS: readonly InputSendId[] = ['echo', 'reverb', 'ring', 'ott'];
-const INPUT_SEND_PARAMS: readonly InputSendParamId[] = [
-  'echoTime', 'echoFeedback', 'echoLevel', 'reverbLevel', 'ringFreq', 'ringLevel',
-  'ottDepth', 'ottTime', 'ottUpward', 'ottDownward',
-];
+const FX_KIND_PARAMS = FX_KINDS.map((kind) => keysOf(FX_PARAM_DEFS[kind]));
+const FX_PARAMS = FX_KIND_PARAMS.flat();
+const INPUT_SEND_KEYS = keysOf(INPUT_SEND_PARAMS);
 const BACKENDS: readonly AudioBackend[] = ['Wasapi', 'Asio', 'Jack'];
 const UNIT_KINDS: readonly UnitKindId[] = ['plugin', 'ott', 'echo', 'reverb', 'ring', 'synth'];
 const UNIT_EFFECT_KINDS: readonly UnitEffectKindId[] = ['ott', 'echo', 'reverb', 'ring'];
-const UNIT_PARAMS: readonly UnitParamId[] = [
-  ...INPUT_SEND_PARAMS, 'instrument', 'gainLead', 'gainBass', 'gainPad', 'gainPiano', 'gainOrgan', 'gainDrum',
-];
+const UNIT_PARAMS = Object.values(UNIT_PARAM_DEFS).flatMap((defs) => keysOf(defs));
 const UNIT_STATES: readonly UnitState['state'][] = ['loading', 'waiting', 'seated', 'leaving', 'failed'];
 const PLUGIN_FORMATS: readonly PluginFormat[] = ['clap', 'vst3', 'vst2'];
 
@@ -1120,7 +1106,7 @@ export function decodeCommand(raw: unknown): EngineCommand {
       }
       case 'SetInputSendParam': {
         const [k, v] = pair('(param, value)');
-        oneOf(k, INPUT_SEND_PARAMS, 'SetInputSendParam.param');
+        oneOf(k, INPUT_SEND_KEYS, 'SetInputSendParam.param');
         num(v, 'SetInputSendParam.value');
         break;
       }
@@ -1177,7 +1163,7 @@ export function decodeDeviceRequest(raw: unknown): DeviceRequest {
 // (`src-tauri/src/engine_io/session.rs` owns the layout).
 // PCM moves as whole typed-array copies in the platform's byte order: little-endian on every target.
 
-/** One effect of a lane's mix: session.json's FX shape (`FxState`, `src/ui/state/fx-metadata.ts`). */
+/** One effect of a lane's mix: session.json's FX shape (`FxState`, `src/params.ts`). */
 export interface WireFxState {
   bypassed: boolean;
   params: Record<string, number>;
