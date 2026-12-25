@@ -189,7 +189,8 @@ All in `src-tauri/src/host/`. The known-fragile area: read this whole section be
 plugin-GUI work.
 - **The Linux plugin host supports CLAP and VST3, a chain per slot** (`linux_audio/mod.rs`); the shared owners reach
   the chain host as `crate::engine_io::unit_host` on both systems (`engine_io` compiles on Linux too, its Windows-only modules gated). A `#[cfg(windows)]` edit here must keep the Linux build green (`cargo check`
-  on Linux; the Windows half cross-checks from Linux too: `docs/VERIFY.md` § Linux plugin hosting).
+  on Linux), and an edit made on Linux the Windows build: `gh workflow run rust-test.yml --ref <branch>`
+  builds and tests it.
   Linux loads a VST3 binary from `Contents/x86_64-linux/` with `dlopen` and `ModuleEntry`/`ModuleExit`.
 - **Every WebView document gets a `frontendEpoch` from `host_init`** (one atomic step, never 0), and
   every request that changes a slot (load, unload, a parameter, the editor) carries it: one from a
