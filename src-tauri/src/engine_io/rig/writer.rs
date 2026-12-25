@@ -106,7 +106,8 @@ pub(super) fn run(rig: &Rig, model: &(impl RigModel + ?Sized)) {
 impl Rig {
     /// One tick (D3), the restore driver's turn: the restore's inputs (`Rig::inputs`), then a fresh
     /// copy fed to the restore and projected with its plan, handed to the store; then the restore's
-    /// actions (`Rig::drive`), then a notice not told yet told (`Rig::tell`). False once nothing will
+    /// actions (`Rig::drive`), then which slots still wait and a notice not told yet told (`Rig::report`,
+    /// `Rig::tell`). False once nothing will
     /// ever be written again (closing, or a record this process never writes: unreadable, unavailable).
     pub(crate) fn tick(&self, model: &(impl RigModel + ?Sized), now: Instant) -> bool {
         let began = Instant::now();
@@ -148,6 +149,7 @@ impl Rig {
         // The actions' timers (a load's settle above all) count from this turn's view, not from the
         // tick's start: `now` moves on by the real time the turn took so far.
         self.drive(model, now + began.elapsed());
+        self.report(model);
         // A notice the turn raised (a leftover marker's forget, once its commit answered) reaches the
         // pages now: the open that started the restore answered before it (the module doc's notice).
         self.tell();

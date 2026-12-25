@@ -223,6 +223,7 @@ impl Rig {
         let view = model.view();
         let started = self.keep(&seen, Some(&view));
         self.start(started);
+        self.report(model);
         self.answer(&seen, held)
     }
 
@@ -241,6 +242,7 @@ impl Rig {
             let held = model.gains();
             let started = self.keep(&seen, Some(&model.view()));
             self.start(started);
+            self.report(model);
             return Ok(self.answer(&seen, held));
         }
         self.keep(&seen, None);
@@ -270,6 +272,7 @@ impl Rig {
         // `present` after its commit is an open with that record: the plan is made and the restore starts.
         let started = self.keep(&seen, Some(&view));
         self.start(started);
+        self.report(model);
         match commit {
             Commit::Committed | Commit::Refused(Refusal::Present | Refusal::Unreadable | Refusal::Unavailable) => Ok(self.answer(&seen, held)),
             Commit::Failed { why, .. } => {
@@ -278,6 +281,18 @@ impl Rig {
             }
             Commit::Refused(why) => Err(format!("the rig record was not stored ({why:?})")),
         }
+    }
+
+    /// Tell the pages which slots still wait for saved units (the feed's `chains`), before an open or the import
+    /// answers and at each tick's end: an empty slot that waits is not the player's to fill yet. None waits where the
+    /// restore brings nothing more: with no host, or after an add that ended with no answer ([`Calls::lost`]).
+    pub(super) fn report(&self, model: &(impl RigModel + ?Sized)) {
+        let slots = {
+            let inner = lock(&self.inner);
+            let runs = self.host.is_some() && !lock(&self.calls).lost;
+            [0, 1].map(|slot| runs && inner.restore.on_the_way(slot))
+        };
+        model.restoring(slots);
     }
 
     /// Tell every page the restore's notice when the pages were not told of it yet ([`RestoreHost::told`],

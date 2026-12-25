@@ -1206,7 +1206,6 @@ fn a_settle_counts_from_the_turns_view() {
 /// The page hears which slot still waits for saved units, from before the open answers until each has its plate:
 /// a slow amp in A leaves B's empty chain waiting, not empty.
 #[test]
-#[should_panic(expected = "left == right")] // nobody tells the page yet
 fn a_slot_waits_until_its_saved_units_are_back() {
     let folder = Folder::new("waits");
     let rec = record(vec![amp(1, "slow")], vec![amp(2, "next"), echo_unit(3)]);
@@ -1231,7 +1230,6 @@ fn a_slot_waits_until_its_saved_units_are_back() {
 /// No slot waits longer than the restore does: not for a plugin the scan does not find, nor behind one whose setup
 /// never answers, nor after an add that ended with no answer.
 #[test]
-#[should_panic(expected = "left == right")] // nobody tells the page yet
 fn a_slot_the_restore_gave_up_on_waits_no_longer() {
     let folder = Folder::new("gives-up");
     let rec = record(vec![amp(1, "gone"), amp(2, "hangs")], vec![amp(3, "panics"), amp(4, "never")]);

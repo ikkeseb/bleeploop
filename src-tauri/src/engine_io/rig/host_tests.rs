@@ -736,7 +736,6 @@ fn read(folder: &Folder) -> RigRecord {
 /// (every write reads the settings' gain), stays through the add and the close, and the next launch
 /// (a fresh engine, its settings empty) answers it and seeds it.
 #[test]
-#[should_panic(expected = "left == right")] // nobody tells the page yet
 fn c1_c19_c24_file_holds_gesture_while_restore_held_and_after_restart() {
     let folder = Folder::new("host-gesture");
     let rec = record(vec![echo_unit(1)], Vec::new());
