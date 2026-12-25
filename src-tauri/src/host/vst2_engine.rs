@@ -12,7 +12,7 @@
 //! - `effStartProcess`/`effStopProcess` and `effMainsChanged` run on the OWNER; the unit's `stop`
 //!   calls nothing. The only dispatcher opcode the audio thread sends is `effProcessEvents`.
 //! - After `audioMasterIOChanged` the unit makes no plugin call at all until the owner has cycled
-//!   the plugin (`HostContext::halted`). The note-offs the engine sends meanwhile are discarded with
+//!   the plugin (`HostContext::halted`): it passes its input on. The note-offs the engine sends meanwhile are discarded with
 //!   everything else, so the unit keeps the keys it sent the plugin and releases them itself in the
 //!   first slice it processes after the cycle (`Vst2Unit::held`).
 //! - A dispatcher's return is its opcode's own: 0 from `effOpen`, `effMainsChanged`,
@@ -269,6 +269,14 @@ impl Vst2Unit {
     }
 }
 
+/// What a halted unit gives from frame `at` of a call: its input, which is silence for an instrument
+/// (`UnitProcessor::process`).
+fn pass_on(input: [&[f32]; 2], out: [&mut [f32]; 2], at: usize) {
+    for (out, input) in out.into_iter().zip(input) {
+        out[at..].copy_from_slice(&input[at..]);
+    }
+}
+
 impl UnitProcessor for Vst2Unit {
     fn info(&self) -> UnitInfo {
         UnitInfo { kind: UnitKind::Plugin, source: self.kind == SlotKind::Instrument, latency: self.latency }
@@ -278,10 +286,10 @@ impl UnitProcessor for Vst2Unit {
         let [out_l, out_r] = out;
         out_l.fill(0.0);
         out_r.fill(0.0);
-        // The plugin's layout is no longer the one these rows were built for: silence, and no call,
-        // until the owner has cycled it and rebuilt them.
+        // The plugin's layout is no longer the one these rows were built for: no call until the owner has
+        // cycled it and rebuilt them. A take's held edit can keep that waiting, so the input goes on.
         if self.ctx.halted() {
-            return;
+            return pass_on(input, [out_l, out_r], 0);
         }
         let rate = self.ctx.sample_rate();
         // SAFETY: the time info is the unit's own, written by this thread alone, and outlives the
@@ -296,7 +304,7 @@ impl UnitProcessor for Vst2Unit {
         // A call longer than the plugin's block size goes in slices; each note lands in its own.
         while at < n {
             if self.ctx.halted() {
-                return;
+                return pass_on(input, [out_l, out_r], at);
             }
             let len = (n - at).min(self.max_frames);
             // SAFETY: as above; the plugin reads it only from inside the calls below.
@@ -307,7 +315,7 @@ impl UnitProcessor for Vst2Unit {
                 // the unit's own and stay as they are for the call (`num_events` of them are set).
                 unsafe { (self.dispatcher)(self.effect, EFF_PROCESS_EVENTS, 0, 0, list.cast(), 0.0) };
                 if self.ctx.halted() {
-                    return;
+                    return pass_on(input, [out_l, out_r], at);
                 }
             }
             // The pair feeds the first two inputs (one declared input takes its mean); any other
@@ -409,7 +417,7 @@ impl Vst2Plugin {
     /// (and says so with `audioMasterIOChanged`). The ORDER after them is load-bearing: what the
     /// plugin reported from inside the two calls is consumed FIRST, and the layout is read after,
     /// so a report from another of its threads that lands after the read stays latched: the unit
-    /// is then installed halted, silent, and the owner cycles it on its next turn. Cleared after
+    /// is then installed halted, and the owner cycles it on its next turn. Cleared after
     /// the read, such a report would be lost with the rows built for the layout before it. A
     /// refusal leaves the plugin suspended and its metadata stale.
     fn resume(&mut self) -> Result<EffectInfo, String> {
@@ -771,7 +779,7 @@ impl OwnedPlugin for Vst2Plugin {
     const FORMAT: &'static str = "VST2";
 
     /// `audioMasterIOChanged` only raised latches (on any thread, the audio thread included) and
-    /// silenced the unit; the owner cycles the plugin before anything reads it by its counts.
+    /// halted the unit; the owner cycles the plugin before anything reads it by its counts.
     fn take_restart(&mut self) -> Option<String> {
         self.ctx.take_restart().then(|| "audioMasterIOChanged".to_string())
     }

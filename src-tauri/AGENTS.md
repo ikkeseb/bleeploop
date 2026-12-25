@@ -284,7 +284,8 @@ plugin-GUI work.
   - **Both pointer arrays of a process call ALWAYS hold 64 entries** (the bound `validate` accepts):
     a row per declared pin, every other entry at a scratch row, so a plugin that grows its pin count
     never reads or writes past an array. After `audioMasterIOChanged` the unit makes NO plugin call
-    (`HostContext::halted`) until the owner has cycled the plugin and rebuilt the rows. The engine's
+    (`HostContext::halted`) until the owner has cycled the plugin and rebuilt the rows: it passes its
+    input on (an instrument's is silence). The engine's
     note-offs are discarded with the rest, so the unit keeps the keys it sent and releases them in
     the first slice after the cycle. A resume consumes what the plugin reported from inside it
     BEFORE it reads the layout: a report that lands after the read stays latched, and the unit goes
