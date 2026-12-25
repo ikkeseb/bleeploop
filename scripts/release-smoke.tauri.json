@@ -14,5 +14,10 @@
         "fullscreen": false
       }
     ]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": []
+    }
   }
 }
