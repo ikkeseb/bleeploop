@@ -13,8 +13,7 @@ import { clamp, light, type StageViewDef, type Surface, type ViewDraw } from './
  *
  * The picture is as sharp as the machine holds: it starts at `MAX_PIXELS`, steps down while the stage misses
  * frames, and steps back where that did not help (a 30 Hz display, a busy page) or was long ago. Where a frame
- * holds the page itself (WebGL drawn in software), the look takes at most a quarter of its time, so the
- * controls keep the rest.
+ * holds the page itself (WebGL drawn in software) the whole picture is small and takes a tenth of the page's time.
  */
 export interface Picture {
   id: string;
@@ -31,6 +30,7 @@ export interface Picture {
 }
 
 const MAX_SIDE = 2048; // a browser that resists fingerprinting grants no more
+const SOFT_SIDE = 480; // the same on software GL
 const MAX_PIXELS = 2.1e6;
 const MIN_SCALE = 0.2;
 const SLOW_MS = 19; // a mean frame over this is a missed 60
@@ -160,6 +160,7 @@ function createPicture(def: Picture): ViewDraw {
   let good = 0;
   let wait = AGAIN;
   let held = 0;
+  let soft = false;
   let linked = false;
   let broken = false;
   let plain: ViewDraw | null = null;
@@ -217,6 +218,13 @@ function createPicture(def: Picture): ViewDraw {
     gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.tex, 0);
     return t;
+  }
+
+  function size(s: Surface): void {
+    const k = Math.min(1, (soft ? SOFT_SIDE : MAX_SIDE) / Math.max(s.dw, s.dh));
+    canvas.width = full.size[0] = Math.max(2, Math.round(s.dw * k));
+    canvas.height = full.size[1] = Math.max(2, Math.round(s.dh * k));
+    made = 0;
   }
 
   /** The march's target and the bloom's, each half the one before. */
@@ -335,10 +343,8 @@ function createPicture(def: Picture): ViewDraw {
       linear(s.pal.dub, rgb, DUB);
       linear(s.pal.rec, rgb, REC);
       linear(s.pal.cyan, rgb, LIVE);
-      const k = Math.min(1, MAX_SIDE / Math.max(s.dw, s.dh));
-      canvas.width = full.size[0] = Math.max(2, Math.round(s.dw * k));
-      canvas.height = full.size[1] = Math.max(2, Math.round(s.dh * k));
-      made = m.free = 0;
+      size(s);
+      m.free = 0;
       plain = null;
       s.ctx.fillStyle = s.pal.bg;
       s.ctx.fillRect(0, 0, s.dw, s.dh);
@@ -373,11 +379,13 @@ function createPicture(def: Picture): ViewDraw {
       s.ctx.globalAlpha = 1;
       s.ctx.drawImage(canvas, 0, 0, s.dw, s.dh);
       const took = performance.now() - from;
-      m.free = took > HELD_MS ? now + 4 * took : 0;
+      m.free = took > HELD_MS ? now + 10 * took : 0;
       held = took > HELD_MS ? held + 1 : 0;
       if (held < 3) return;
       held = 0;
-      m.scale = Math.max(MIN_SCALE, m.scale * 0.6);
+      if (soft) m.scale = Math.max(0.5, m.scale * 0.6);
+      soft = true;
+      size(s);
     },
     hit: (x, y) => plain?.hit(x, y) ?? -1,
     dispose() {

@@ -369,4 +369,5 @@ function create(): (s: Sound, u: Float32Array) => void {
   };
 }
 
-export const ferro = picture({ id: 'ferro', name: 'FERRO', frag: FRAG, size: 5 + RINGS, create });
+/** The costliest march of the three: at the full side a MacBook Air M4 misses frames at 2560x1440. */
+export const ferro = picture({ id: 'ferro', name: 'FERRO', frag: FRAG, size: 5 + RINGS, share: 0.85, create });
