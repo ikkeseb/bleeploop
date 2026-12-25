@@ -122,6 +122,10 @@ for (const slot of [0, 1] as const) {
   } else if (source !== null) setSlotIds((prev) => withAt(prev, slot, source));
 }
 
+/** Tell the player plugin `name` could not take its saved settings (the host logged why). */
+export const tellToneFailed = (name: string): void =>
+  notifyError(`Could not restore the saved settings of ${name}. Set it up again from its defaults.`);
+
 /** Slot `slot` holds a source now (a pick, or a plugin that loaded): it is no longer unset. */
 function settleUnset(slot: 0 | 1): void {
   if (slotUnset()[slot]) setSlotUnset((prev) => withAt(prev, slot, false));
@@ -623,7 +627,7 @@ async function doSelectPlugin(
   }
   // The host restored the plugin's stored tone inside the load; one it could not restore (the host
   // logged why) leaves the plugin at its defaults, and the player should know.
-  if (!named && tone === 'failed') notifyError(`Could not restore the saved settings of ${desc.name}. Set it up again from its defaults.`);
+  if (!named && tone === 'failed') tellToneFailed(desc.name);
   // The level this plugin last had in this slot, else the scan's kind's default.
   setEngineGain(slot, savedPluginLevel(slot, desc));
   // An instrument plugin makes its slot the MIDI/keys slot (a restored one only while `claimMidi` says

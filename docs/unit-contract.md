@@ -124,8 +124,9 @@ interface ChainHost {
 }
 ```
 
-A chain unit's window events are `chain:editor-closed`, `chain:param-changed` and `chain:params-changed`,
-each carrying `unit` (`engine_io/chain_cmds.rs`); `plugin:*` stays the legacy slots'. `reload` writes the
+A chain unit's window events are `chain:editor-closed`, `chain:param-changed`, `chain:params-changed` and
+`chain:tone-failed` (its load could not restore the stored tone; with the plugin's `name`), each carrying `unit`
+(`engine_io/chain_cmds.rs`); `plugin:*` stays the legacy slots'. `reload` writes the
 parked tone to the unit's file before it loads (`ToneStore::redeem`), so the outgoing instance's saves are
 refused while it loads; a fresh instance that never seats puts back what the redeem replaced (the unit file,
 its pin, the import count), so the still-seated one saves again. It answers `reloaded` only when its own

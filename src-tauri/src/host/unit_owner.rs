@@ -921,6 +921,11 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
         );
     }
 
+    // Every road a chain unit loads by comes here: the launch's restore, the player's add, a failed plate's retry.
+    if restored == Some(ToneRestore::Failed) {
+        sink(EngineSlotEvent::ToneFailed { name: name.clone() });
+    }
+
     let mut seat = Seat::Owed { unit, activated_at: Some(terms) };
     let mut ever_seated = false;
     let mut pending_restart: Option<String> = None;
@@ -1870,11 +1875,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::test_support::{spawn_fake_unit, FakePluginConfig};
-    use super::Answer;
+    use super::{Answer, EngineSlotEvent};
     use crate::engine_io::chain::PluginRef;
     use crate::engine_io::test_rig::TestDevice;
     use crate::engine_io::unit_host::Spec;
-    use crate::host::tone::{ToneBinding, ToneKey, ToneStore};
+    use crate::host::tone::{Tone, ToneBinding, ToneKey, ToneStore};
 
     /// P4 fix r2 item 6: an evicted source superseded by a newer source after a rebuild retires its
     /// tone (D1: replaced source promotes its unit file to the slot file), while the newer source
@@ -2002,6 +2007,47 @@ mod tests {
         host.shutdown();
         let _ = owner_a.stop();
         let _ = owner_b.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A plugin that refuses its stored tone seats at its defaults and says so once; one asked for that exact
+    /// tone fails its load instead and says nothing more; one that takes it says nothing.
+    #[test]
+    fn a_refused_stored_tone_is_told_once_and_an_exact_one_fails_the_load() {
+        let device = TestDevice::start(48_000, 256, Duration::from_millis(2), |_| 0.0);
+        let host = device.host().clone();
+        let dir = std::env::temp_dir().join(format!("bleeploop-tone-failed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = ToneStore::new(dir.clone());
+        let amp = PluginRef { format: "clap".into(), path: "C:\\plugins\\Amp.clap".into(), id: "amp".into() };
+
+        for (unit, refuses, required) in [(630, true, false), (631, true, true), (632, false, false)] {
+            let key = ToneKey::Unit { unit, slot: 0, identity: amp.clone() };
+            store.redeem(&key, Tone { identity: amp.clone(), name: "Amp".into(), state: b"dialed-in".to_vec() }).unwrap();
+            let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let events = told.clone();
+            let loaded = spawn_fake_unit(
+                host.unit(0, unit, Spec::Plugin(amp.clone()), 0, false).unwrap(),
+                Arc::new(move |event| events.lock().unwrap().push(event)),
+                Some(ToneBinding { store: store.clone(), key, imported: None, required }),
+                FakePluginConfig {
+                    name: "Amp".into(),
+                    adopt_tone: true,
+                    refuse_tone: Some(Arc::new(AtomicBool::new(refuses))),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(loaded.is_err(), required, "unit {unit}");
+            let want = if refuses && !required { vec![EngineSlotEvent::ToneFailed { name: "Amp".into() }] } else { Vec::new() };
+            assert_eq!(*told.lock().unwrap(), want, "unit {unit}");
+            if let Ok((owner, answer)) = loaded {
+                assert!(matches!(answer, Answer::Seated { .. }), "got {answer:?}");
+                let _ = host.remove_unit(unit);
+                let _ = owner.stop();
+            }
+        }
+        host.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

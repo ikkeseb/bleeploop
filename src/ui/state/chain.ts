@@ -11,7 +11,7 @@ import {
   type UnitSpec,
   type UnitState,
 } from '../../platform';
-import { activeSlot, availablePlugins, scannedPlugins, chooseChainUnit, claimKeysForSource, setActiveSlot, setSlotLevel, synthGains } from './instrument';
+import { activeSlot, availablePlugins, scannedPlugins, chooseChainUnit, claimKeysForSource, setActiveSlot, setSlotLevel, synthGains, tellToneFailed } from './instrument';
 import { takeHoldsDevice } from './engine-store';
 import { withAt } from './instrument-slots';
 import { samePluginDescriptor } from './plugin-descriptor';
@@ -88,12 +88,14 @@ function countInstanceChanges(prev: readonly ChainState[], next: readonly ChainS
 export const unitGeneration = (unit: UnitId): number => instanceChanges.get(unit) ?? 0;
 
 // The player closed a plugin's window by its own close (or it went with its unit): the plate's editor
-// press reads closed again (unit contract §2, `plugin:editor-closed` by unit).
-if (platform.chain.available)
+// press reads closed again (unit contract §2, `plugin:editor-closed` by unit). A plugin that could not take its
+// stored settings is told here, before the launch's restore starts (`rig.open`, at boot).
+if (platform.chain.available) {
   platform.chain.onEditorClosed((unit) => {
     if (editors().has(unit)) setEditors(new Set([...editors()].filter((id) => id !== unit)));
   });
-
+  platform.chain.onToneFailed(tellToneFailed);
+}
 
 // ── The keys slot follows a source (unit contract §4): a source newly applied at a chain's head makes its
 // slot the keys slot, the player's own add always, a failed one tried again unless another slot's source has
@@ -130,9 +132,10 @@ function keysFollowSources(prev: readonly ChainState[], next: [ChainState, Chain
 const picked = new Map<UnitId, { presses: number; answered: boolean }>();
 
 /** A plugin the player added starts itself once its add answered `seated` and the feed shows it so, in either order
- * (the feed may be first, and the host finds no unit to open an editor for before it answers): in a chain that takes input LIVE goes
- * on, unless the player pressed it meanwhile, and the chain's first plugin opens its editor. One that seats while
- * a lane records or waits to starts nothing, then or later: LIVE would put the microphone in the take. */
+ * (the feed may be first, and the host finds no unit to open an editor for before it answers): in a chain that
+ * takes input LIVE goes on, unless the player pressed it meanwhile, and the chain's first plugin opens its editor.
+ * One that seats while a lane records or waits to starts nothing, then or later: LIVE would put the microphone in
+ * the take. */
 function startPicked(next: [ChainState, ChainState]): void {
   for (const slot of [0, 1] as const) {
     const { units } = next[slot];

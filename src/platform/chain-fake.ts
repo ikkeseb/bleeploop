@@ -1072,6 +1072,8 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
       editorClosed.add(cb);
       return () => editorClosed.delete(cb);
     },
+    // The canned plugins take every tone.
+    onToneFailed: () => () => {},
     async listParams(unit): Promise<PluginParamDesc[]> {
       fake.calls.push(['listParams', unit]);
       guard();

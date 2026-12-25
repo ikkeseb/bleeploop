@@ -1409,7 +1409,7 @@ fn r2_b_failed_plugin_add_via_real_load_unit_marks_plate_failed_and_clears_affin
     }
 }
 
-/// R2 (c): `chain_event`'s three mappings, names and payload keys exact (`unit`, `id`, `value`).
+/// R2 (c): `chain_event`'s mappings, names and payload keys exact (`unit`, `id`, `value`, `name`).
 #[test]
 fn r2_c_chain_event_mappings_exact() {
     let (name, val) = chain_event(7, EngineSlotEvent::EditorClosed);
@@ -1426,6 +1426,10 @@ fn r2_c_chain_event_mappings_exact() {
     assert_eq!(name, PARAMS_CHANGED);
     assert_eq!(name, "chain:params-changed");
     assert_eq!(val, serde_json::json!({ "unit": 12 }));
+
+    let (name, val) = chain_event(13, EngineSlotEvent::ToneFailed { name: "Amp".to_string() });
+    assert_eq!(name, "chain:tone-failed");
+    assert_eq!(val, serde_json::json!({ "unit": 13, "name": "Amp" }));
 }
 
 /// R2 (d): Tone import with no seated match: `token: None`, slot file holds the tone. Another plugin's

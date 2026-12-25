@@ -98,6 +98,9 @@ pub(crate) const PARAM_CHANGED: &str = "chain:param-changed";
 /// The window event a unit's plugin sends when its parameter list/values changed wholesale.
 pub(crate) const PARAMS_CHANGED: &str = "chain:params-changed";
 
+/// The window event a unit sends when its load could not restore the plugin's stored settings.
+pub(crate) const TONE_FAILED: &str = "chain:tone-failed";
+
 /// Pure mapping from an owner's [`EngineSlotEvent`] to its `chain:*` window event name and payload.
 pub(crate) fn chain_event(unit: UnitId, event: EngineSlotEvent) -> (&'static str, serde_json::Value) {
     match event {
@@ -106,6 +109,7 @@ pub(crate) fn chain_event(unit: UnitId, event: EngineSlotEvent) -> (&'static str
             (PARAM_CHANGED, serde_json::json!({ "unit": unit, "id": id, "value": value }))
         }
         EngineSlotEvent::ParamsChanged => (PARAMS_CHANGED, serde_json::json!({ "unit": unit })),
+        EngineSlotEvent::ToneFailed { name } => (TONE_FAILED, serde_json::json!({ "unit": unit, "name": name })),
     }
 }
 

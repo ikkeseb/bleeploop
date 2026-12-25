@@ -1059,6 +1059,14 @@ await probe(async ({ open }) => {
     'onEditorClosed unsubscribe unlistens chain:editor-closed',
   );
 
+  // A plugin that refused its stored settings plays from its defaults: the player is told, by its name.
+  await chainPage.evaluate(() => window.__tauriEmitEvent('chain:tone-failed', { unit: 11, name: 'Fake Amp' }));
+  assert.deepEqual(
+    await chainPage.evaluate(() => window.__lf.notify.toasts().filter((t) => /saved settings/.test(t.message)).map((t) => t.message)),
+    ['Could not restore the saved settings of Fake Amp. Set it up again from its defaults.'],
+    'chain:tone-failed is one toast',
+  );
+
   // Rejected cross-slot duplicate add must not overwrite an existing unit's slot queue mapping.
   const crossSlotCheck = await chainPage.evaluate(async ([amp]) => {
     const chain = window.__lf.platform.chain;

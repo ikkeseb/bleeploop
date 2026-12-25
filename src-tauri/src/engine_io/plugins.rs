@@ -318,6 +318,8 @@ impl EngineApp {
                 EngineSlotEvent::ParamChanged { id, value } => events.emit("plugin:param-changed", ParamChanged { slot, id, value }),
                 EngineSlotEvent::ParamsChanged => events.emit("plugin:params-changed", slot),
                 EngineSlotEvent::EditorClosed => events.emit("plugin:editor-closed", slot),
+                // A chain unit's alone: this load answers its tone (`PluginInfo.tone`).
+                EngineSlotEvent::ToneFailed { .. } => return,
             };
         });
         // The editor host window is owner-less; a floating CLAP editor takes the main window as its

@@ -500,6 +500,9 @@ const tauriChainHost: ChainHost = {
   onEditorClosed(cb) {
     return subscribe<{ unit: UnitId }>('chain:editor-closed', ({ unit }) => cb(unit));
   },
+  onToneFailed(cb) {
+    return subscribe<{ unit: UnitId; name: string }>('chain:tone-failed', ({ name }) => cb(name));
+  },
   async listParams(unit) {
     return invoke<PluginParamDesc[]>('chain_list_params', { unit, frontendEpoch: requireEpoch() });
   },
