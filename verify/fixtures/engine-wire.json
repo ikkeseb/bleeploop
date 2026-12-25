@@ -536,7 +536,7 @@
       "reset": false,
       "chains": [
         { "units": [], "latency": 0, "held": false },
-        { "units": [], "latency": 0, "held": false }
+        { "units": [], "latency": 0, "held": false, "reseating": true }
       ],
       "events": [],
       "device": [{ "Lost": { "backend": "Asio", "reason": "the stream stopped" } }],

@@ -157,12 +157,13 @@ impl UnitProcessor for ClampingEcho {
 pub(crate) struct ClampingBuiltinFactory {
     latency: Frame,
     fail_kind: Option<(UnitKind, String)>,
+    fail_rate: Option<u32>,
     tracker: Option<Arc<BoxTracker>>,
 }
 
 impl ClampingBuiltinFactory {
     pub(crate) fn new() -> Self {
-        Self { latency: 0, fail_kind: None, tracker: None }
+        Self { latency: 0, fail_kind: None, fail_rate: None, tracker: None }
     }
 
     pub(crate) fn with_latency(mut self, latency: Frame) -> Self {
@@ -175,6 +176,12 @@ impl ClampingBuiltinFactory {
         self
     }
 
+    /// Refuses every build for a device at `rate`.
+    pub(crate) fn failing_rate(mut self, rate: u32) -> Self {
+        self.fail_rate = Some(rate);
+        self
+    }
+
     pub(crate) fn with_tracker(mut self, tracker: Arc<BoxTracker>) -> Self {
         self.tracker = Some(tracker);
         self
@@ -182,7 +189,10 @@ impl ClampingBuiltinFactory {
 }
 
 impl BuiltinFactory for ClampingBuiltinFactory {
-    fn build(&self, kind: UnitKind, params: &Params, _terms: Terms) -> Result<(Unit, Params), String> {
+    fn build(&self, kind: UnitKind, params: &Params, terms: Terms) -> Result<(Unit, Params), String> {
+        if self.fail_rate == Some(terms.rate) {
+            return Err(format!("no build at {} Hz", terms.rate));
+        }
         if let Some((fk, msg)) = &self.fail_kind {
             if kind == *fk {
                 return Err(msg.clone());
@@ -5648,6 +5658,97 @@ fn d5_a_string_openers_setup_timeout_keeps_its_owners_latch() {
     assert!(chains.affinity_held(&amp.path), "a setup timeout leaks its plugin file's affinity");
     wait_until(PATIENCE, "the owner's latch sets once it ends", || chains.exited(token));
 
+    chains.unload_all(host);
+    chains.join_all();
+}
+
+/// A reload whose setup outlasts its wait ends there: the plate is its seated unit's again and the next
+/// reload is taken, with the first one's owner still in plugin code; that owner's late end touches neither.
+#[test]
+fn a_reload_that_times_out_ends_its_reload() {
+    use unit_owner::test_support::{spawn_fake_unit, FakePluginConfig};
+    let device = start_device();
+    let host = device.host();
+    let doc_state = PluginHostState::default();
+    let epoch = doc_state.begin_frontend_session();
+    let chains = Chains::new();
+    let (store, dir) = temp_tone_store("reload-timeout");
+    let amp = fake_ref("HungReload");
+    let quick = |_: PluginFormat, _: &PluginRef, uh: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
+        spawn_fake_unit(uh, sink, tone, FakePluginConfig::default())
+    };
+    assert_eq!(
+        chains.add(host, (&doc_state, epoch), Some(&store), 0, 730, plugin_spec(&amp), 0, None, noop_sink(), &quick),
+        Ok(Added::Seated)
+    );
+    let rev = host.core.state.lock().unwrap().model.snapshot().rev;
+    host.chain_told(rev, 5);
+    let bytes = make_tone_bytes(&amp, "HungReload", b"tone");
+    let token = || {
+        let import = chains.tone_import(host, (&doc_state, epoch), Some(&store), 0, &bytes, &amp, Some(730));
+        import.unwrap().token.expect("a tone token")
+    };
+    let (first, second) = (token(), token());
+
+    let (gate, ended) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let held = gate.clone();
+    let hung = FakePluginConfig {
+        on_load: Some(Arc::new(move || {
+            let deadline = Instant::now() + PATIENCE;
+            while !held.load(Ordering::SeqCst) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        })),
+        exited_flag: Some(ended.clone()),
+        ..Default::default()
+    };
+    let slow = move |_: PluginFormat, _: &PluginRef, uh: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
+        spawn_fake_unit(uh, sink, tone, hung.clone())
+    };
+    unit_owner::set_load_wait(Duration::from_millis(300));
+    assert_eq!(
+        chains.reload(host, (&doc_state, epoch), Some(&store), 730, amp.clone(), 5, first, noop_sink(), &slow),
+        Ok(Reloaded::Failed)
+    );
+    unit_owner::set_load_wait(PATIENCE);
+    let playing = || {
+        let plate = plate_state(host, 730);
+        (plate.state, plate.reloading)
+    };
+    assert_eq!(playing(), (PlateState::Seated, false), "the plugin that plays on still read as reloading");
+    assert_eq!(
+        chains.reload(host, (&doc_state, epoch), Some(&store), 730, amp.clone(), 5, second, noop_sink(), &quick),
+        Ok(Reloaded::Reloaded)
+    );
+
+    gate.store(true, Ordering::SeqCst);
+    wait_until(PATIENCE, "the late owner ends", || ended.load(Ordering::SeqCst));
+    assert_eq!(playing(), (PlateState::Seated, false));
+    chains.unload_all(host);
+    chains.join_all();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A built-in that one device's rate refused parks there and plays again on the next device: nothing of its
+/// own could ask for that.
+#[test]
+fn a_builtin_one_devices_rate_refused_plays_on_the_next() {
+    let device = start_device();
+    let host = device.host();
+    let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new().failing_rate(44_100)));
+    assert!(typed_add(&chains, host, 0, 380, echo_spec(0.5, false), 0, &no_open).is_ok());
+    let plate = || {
+        host.drain_feed(&mut Vec::new());
+        plate_state(host, 380)
+    };
+
+    device.rebuild_at(44_100, 256);
+    wait_until(PATIENCE, "the echo parks", || plate().parked);
+    device.rebuild_at(96_000, 256);
+    wait_until(PATIENCE, "the echo plays again", || {
+        plate().state == PlateState::Seated && engine_chain_summary(&device, 0) == [(380, false)]
+    });
+    assert_eq!((plate().error, plate().parked), (None, false));
     chains.unload_all(host);
     chains.join_all();
 }

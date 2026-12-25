@@ -221,7 +221,9 @@ check('every reset frame carries chains, and non-reset frames both carry and omi
   assert.ok(fixture.feed.filter((f) => f.reset).every((f) => 'chains' in f), 'every reset frame carries chains');
   assert.ok(fixture.feed.some((f) => !f.reset && 'chains' in f), 'a non-reset frame carries chains');
   assert.ok(fixture.feed.some((f) => !f.reset && !('chains' in f)), 'a non-reset frame omits chains');
-  const units = fixture.feed.flatMap((f) => f.chains ?? []).flatMap((c) => c.units);
+  const chains = fixture.feed.flatMap((f) => f.chains ?? []);
+  assert.ok(chains.some((c) => c.reseating) && chains.some((c) => !('reseating' in c)), 'reseating present and absent');
+  const units = chains.flatMap((c) => c.units);
   for (const flag of ['parked', 'held', 'reloading', 'error']) {
     assert.ok(units.some((u) => flag in u) && units.some((u) => !(flag in u)), `${flag} present and absent`);
   }

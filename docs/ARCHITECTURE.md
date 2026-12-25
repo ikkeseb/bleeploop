@@ -351,15 +351,15 @@ Plugin **GUI embedding** inside the WebView2 window is hard: WebView2 is always
 top-most within its window (the "airspace" problem), so a child plugin HWND z-fights it.
 **Editors use separate top-level OS windows.** CLAP can use a plugin-owned floating window or embed
 into a host-owned top-level window; VST3 and VST2 embed into a host-owned top-level window. This is not a
-panel inside the WebView. Editor requests run on the per-slot owner thread, which also pumps hosted
+panel inside the WebView. Editor requests run on the unit's owner thread, which also pumps hosted
 window messages. Native thread ownership is defined in `src-tauri/AGENTS.md`:
-"Only a slot's owner thread touches its plugin instance and editor."
+"Only a unit's owner thread touches its plugin instance and editor."
 
 VST3 hosting is hand-written unsafe COM over `coupler-rs/vst3` (Rust has no turn-key VST3 host
 crate); CLAP goes through `clack-host`. VST2 is hosted for 64-bit plugins through the project's own
 declarations of its binary interface (`src-tauri/src/host/vst2_abi.rs`: written from the layout, no
 SDK header; `vst-rs` is archived). Its whole lifecycle, `effStartProcess` and `effStopProcess`
-included, runs on the slot's owner thread; the plugin calls the host from any thread, and from the
+included, runs on the unit's owner thread; the plugin calls the host from any thread, and from the
 processing thread and every foreign thread that callback only sets latches the owner drains. Only on
 the owner thread, outside a process call, does it act at once: an idle request pumps that thread's
 messages and an editor resize is applied (`src-tauri/src/host/vst2.rs`). Its tone is its bank

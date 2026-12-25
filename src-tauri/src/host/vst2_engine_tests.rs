@@ -437,8 +437,8 @@ fn an_io_change_reported_while_resuming_describes_the_state_just_read() {
 }
 
 /// A restart into a layout the host refuses (no output) parks the unit's plate with the plugin
-/// suspended. A device change then finds no unit in the engine and touches nothing; the plugin's
-/// next report, on a layout the host takes, brings it back at the NEW rate and block.
+/// suspended. A device at another rate and block asks it once more, and it is refused again; the
+/// plugin's next report, on a layout the host takes, brings it back at that device's terms.
 #[test]
 fn a_refused_restart_parks_the_unit_through_a_device_change_until_a_good_restart() {
     let _one = owned_plugin::one_engine_test_at_a_time();
@@ -459,10 +459,10 @@ fn a_refused_restart_parks_the_unit_through_a_device_change_until_a_good_restart
     assert_eq!(probe.count(EFF_MAINS_CHANGED, 1), 1, "never resumed on the refused layout");
     assert_eq!(probe.count(EFF_START_PROCESS, 0), 1);
 
-    let calls = probe.opcodes().len();
     device.rebuild_at(44_100, 1024);
     std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(probe.opcodes().len(), calls, "a device change does not retry a parked unit");
+    assert!(wait_for(|| handle.parked()), "the layout is refused on this device too");
+    assert_eq!(probe.count(EFF_SET_BLOCK_SIZE, 1024), 1, "a new device asks a parked unit once");
     assert_eq!(installed(&device, 0), None);
 
     // SAFETY: the unit is parked and the owner reads the effect only once the report below asks it to.
@@ -476,6 +476,31 @@ fn a_refused_restart_parks_the_unit_through_a_device_change_until_a_good_restart
     assert_eq!(probe.calls_while_halted.load(Relaxed), 0);
     handle.unload().unwrap();
     assert_eq!(probe.closes.load(Relaxed), 1);
+    assert_lifecycle_on_the_owner(probe);
+    assert_rendered_only_while_started(probe);
+}
+
+/// What one device's terms refused, the next device's may not: the parked plugin plays again there with no
+/// report of its own.
+#[test]
+fn a_parked_unit_plays_again_on_a_device_that_takes_it() {
+    let _one = owned_plugin::one_engine_test_at_a_time();
+    let device = device(48_000);
+    let probe = Probe::new();
+    probe.set_level(0.25);
+    let (handle, _) = load(&device, 0, instrument(probe));
+    assert!(wait_for(|| probe.processes.load(Relaxed) > 8 && sounding(&device)), "it plays");
+    probe.outputs_on_suspend.store(0, Relaxed);
+    assert_eq!(plugin_thread_calls_host(probe, AUDIO_MASTER_IO_CHANGED, 0, 0, 0.0), 1);
+    assert!(wait_for(|| handle.parked()), "the refused unit stays out of the engine");
+
+    // SAFETY: the unit is parked and the owner reads the effect only once the device below asks it to.
+    unsafe { probe.set_outputs(2) };
+    device.rebuild_at(44_100, 1024);
+    assert!(wait_for(|| sounding(&device)), "it plays again");
+    assert!(!handle.parked());
+    assert_eq!(f32::from_bits(probe.rate.load(Relaxed)), 44_100.0);
+    handle.unload().unwrap();
     assert_lifecycle_on_the_owner(probe);
     assert_rendered_only_while_started(probe);
 }
@@ -1490,7 +1515,7 @@ fn a_plugin_that_grows_its_pins_inside_a_process_call_reads_and_writes_only_the_
         assert!(out.iter().all(|&x| x == 0.3), "the slot's own output for the call it grew in is intact");
         out.fill(1.0);
         unit.process_mono(128, &input, &[], &mut out);
-        assert!(out.iter().all(|&x| x == 0.0), "the next call is halted: silence");
+        assert!(out.iter().all(|&x| x == 0.3), "the next call is halted: the effect's input, passed on");
         unit
     })
     .join()

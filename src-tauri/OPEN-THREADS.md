@@ -150,8 +150,8 @@
   `effBeginSetProgram`/`effEndSetProgram`; the plugin gets notes only (no CC, pitch bend or SysEx)
   and a time info without transport; `FAULT_PROCESS` has no VST2 site (its process call
   answers nothing).
-- A unit whose restart failed stays parked, bypassed, until the plugin's next restart request; a device
-  change does not retry it.
+- A unit whose restart failed stays parked, bypassed, until the plugin's next restart request or a device
+  at another rate or block.
 - An output callback that misses the engine lock reads as a duplex fault. Two ASIO overloads each
   reported to a different stream alone count once in `xruns` (`callback::Run::stream_error`).
 - The ASIO callback is not lock-free: asio-sys holds `BUFFER_CALLBACK.lock()` around every callback,

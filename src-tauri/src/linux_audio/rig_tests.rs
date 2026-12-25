@@ -1048,6 +1048,45 @@ fn u4_the_exit_keeps_an_edit_the_engine_owes_a_full_ring_at_a_jack_period() {
     assert_eq!(folder.param(10, ECHO_LEVEL), Some(0.3), "the edit the engine owed is in the record");
 }
 
+/// The exit with slot A live, a constant on its input and an effect that gives silence: nothing of the
+/// input is heard from the exit's start until the device closes. Red with the units taken out while the
+/// slot was live: the bare input played on from the effect's fade until the exit read that it had left.
+#[test]
+fn the_exit_lets_no_bare_input_through_as_a_live_slots_units_leave() {
+    let folder = Folder::new("exit-live");
+    folder.write(&empty_record());
+    let mut launch = Launch::running(&folder, scan_of(Vec::new()), FakeLoader::new(|_| FakePluginConfig { gain: 0.0, ..Default::default() }));
+    assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
+    assert_eq!(launch.add_plugin(0, 10, &plugin("silent"), 0), Ok(Added::Seated));
+    launch.host.core.jack.test.renders.store(true, SeqCst);
+    launch.input = 0.25;
+    launch.send(Command::SetSlotLive(0, true));
+    launch.render(16);
+    assert_eq!(launch.render_peak(16), 0.0, "live, the effect silences the input");
+
+    let feed = FeedThread::spawn(launch.host.clone()).expect("the feed thread");
+    let (host, rig, chains) = (launch.host.clone(), launch.rig.clone(), launch.chains.clone());
+    let exit = std::thread::spawn(move || run_shutdown(&host, &rig, &chains, || feed.stop()));
+    let (input, silent) = ([launch.input; BLOCK], [0.0f32; BLOCK]);
+    let (mut l, mut r, mut bare, mut blocks) = ([0.0f32; BLOCK], [0.0f32; BLOCK], 0, 0);
+    while !exit.is_finished() {
+        // The exit ends the engine as its device closes.
+        if let Some(engine) = lock(&launch.host.core.rt).engine.as_mut() {
+            let cx = ProcessContext { frame: launch.frame, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
+            engine.process_inputs(&cx, [[&input, &input], [&silent, &silent]], &mut l, &mut r);
+            launch.frame += BLOCK as i64;
+            blocks += 1;
+            bare += l.iter().filter(|x| x.abs() > 1e-4).count();
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    exit.join().expect("the exit");
+    launch.host.core.jack.test.renders.store(false, SeqCst);
+    assert!(blocks > 0, "the device played during the exit");
+    assert_eq!(bare, 0, "frames of bare input heard during the exit, of {} rendered", blocks * BLOCK);
+    assert_eq!(folder.ids(0), [10], "the record keeps the unit");
+}
+
 /// U4 at a JACK device switch: the edit owed a full ring ([`owed_edit`]), then the exit while the old
 /// device's stop has taken it and joins its callback ([`FakeJack::stop_joining`]): no device runs and the
 /// engine is not idle. Close's first pass frees the ring; its clock read waits out the handover, has

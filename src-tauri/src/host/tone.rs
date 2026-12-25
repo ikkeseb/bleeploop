@@ -662,7 +662,10 @@ impl ToneStore {
     /// (it never changed its tone) deletes its pin and leaves the slot's file as it is. Only while the unit
     /// file's import count is still `revision`, the one its owner loaded at, checked under the file's lock:
     /// a redeem that landed since belongs to a newer load and is left as it is (`Ok(())`, nothing touched).
-    pub(crate) fn retire(&self, key: &ToneKey, revision: u64) -> Result<(), String> {
+    /// `unrestored`: the file is a tone this load could not restore and nobody changed since. It becomes the
+    /// slot's only where the slot has none: a tone that works is not lost to it, and its bytes stay in the
+    /// unit's file.
+    pub(crate) fn retire(&self, key: &ToneKey, revision: u64, unrestored: bool) -> Result<(), String> {
         let ToneKey { unit, slot, identity } = key;
         let unit_file = ToneIdentity::unit_file_name(*unit);
         let unit_entry = self.entry_for(&unit_file);
@@ -687,6 +690,10 @@ impl ToneStore {
         // The complete unit file is already beside the slot file. Promote it without needing
         // space for another copy of a potentially large plugin state.
         let slot_path = self.path_for(&slot_file);
+        if unrestored && slot_path.exists() {
+            log::warn!("{} holds a tone its plugin did not take; {slot_file} stays as it is", unit_path.display());
+            return Ok(());
+        }
         std::fs::rename(&unit_path, &slot_path).map_err(|e| format!("{}: {e}", slot_path.display()))
     }
 
@@ -1003,7 +1010,7 @@ impl ToneKeeper {
             return;
         }
         let Some(b) = &self.binding else { return };
-        if let Err(e) = b.store.retire(&b.key, self.revision) {
+        if let Err(e) = b.store.retire(&b.key, self.revision, self.keep_stored) {
             log::warn!("tone retire failed: {e}");
         }
     }
@@ -1407,6 +1414,38 @@ mod tests {
         next.retire();
         assert!(!dir.0.join("unit-2.pin").exists());
         assert_eq!(dir.store().load(0, &identity()).unwrap().unwrap().state, b"dialed in");
+    }
+
+    /// Unit 1's own tone, refused by an updated plugin and left untouched, does not replace the slot's file,
+    /// which a later unit of the plugin wrote; changed, or with no slot file there, it retires as any other.
+    #[test]
+    fn a_refused_untouched_tone_never_replaces_the_slots_file_as_its_unit_leaves() {
+        let dir = TempDir::new("retire-refused");
+        let load = |unit| ToneKeeper::new(Some(dir.unit_binding(unit, 0, identity())), Arc::new(AtomicBool::new(false)));
+        let slot = || dir.store().load(0, &identity()).unwrap().map(|tone| tone.state);
+        let refused = |unit| {
+            let _ = load(unit).stored();
+            load(unit).save("Pro-Q 3", || Ok(Some(b"refused".to_vec()))).unwrap();
+            let mut keeper = load(unit);
+            assert_eq!(keeper.stored().unwrap().as_deref(), Some(&b"refused"[..]));
+            keeper.keep_stored();
+            keeper
+        };
+        refused(1).retire();
+        assert_eq!(slot().as_deref(), Some(&b"refused"[..]), "with no file for the slot it is kept as the slot's");
+
+        let mut works = load(2);
+        works.save("Pro-Q 3", || Ok(Some(b"works".to_vec()))).unwrap();
+        works.retire();
+        refused(3).retire();
+        assert_eq!(slot().as_deref(), Some(&b"works"[..]), "the slot keeps the tone that works");
+        assert_eq!(decode(&std::fs::read(dir.0.join("unit-3.tone")).unwrap()).unwrap().state, b"refused", "the refused one stays where it is");
+
+        let mut changed = refused(4);
+        changed.note_change(Instant::now());
+        changed.save("Pro-Q 3", || Ok(Some(b"changed".to_vec()))).unwrap();
+        changed.retire();
+        assert_eq!(slot().as_deref(), Some(&b"changed"[..]));
     }
 
     #[test]

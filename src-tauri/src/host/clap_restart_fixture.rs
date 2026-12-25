@@ -163,6 +163,9 @@ struct Observed {
     /// Armed by a test: the next `activate` tells it it is there, then waits (≤ 5 s) for its go.
     #[allow(clippy::type_complexity)]
     park_in_activate: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    /// Every `activate` asks the host for a restart from inside the call, as a plugin whose latency settles
+    /// there does.
+    restart_in_activate: AtomicBool,
     /// Runs once at the end of the next `save`, its state written, on the thread that called it.
     #[allow(clippy::type_complexity)]
     on_save: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -205,6 +208,10 @@ unsafe extern "C" fn activate(plugin: *const clap_plugin, rate: f64, _: u32, max
     s.activated_max_frames.store(max_frames, Relaxed);
     s.activations.fetch_add(1, Relaxed);
     s.main_thread_calls.lock().unwrap().push(std::thread::current().id());
+    if s.restart_in_activate.load(Relaxed) {
+        // SAFETY: the host lives while the plugin does; `request_restart` is thread-safe.
+        unsafe { ((*s.host).request_restart.unwrap())(s.host) };
+    }
     let parked = s.park_in_activate.lock().unwrap().take();
     if let Some((there, go)) = parked {
         let _ = there.send(());
@@ -1877,7 +1884,7 @@ mod unit_owner {
     }
 
     #[test]
-    fn a_restart_that_changes_latency_mid_take_reseats_after_the_take() {
+    fn a_restart_asked_mid_take_waits_for_the_take() {
         let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let feed = FeedStandIn::start_synced(device.host().clone(), device.blocks.clone());
@@ -1916,30 +1923,21 @@ mod unit_owner {
         obs.latency.store(128, Relaxed);
         request_restart(&obs);
 
-        assert!(
-            wait_for(|| obs.deactivations.load(Relaxed) == 1
-                && obs.activations.load(Relaxed) == 2
-                && feed.chain(0).held),
-            "withdrawal applies at once and reseat is held while the take lasts"
-        );
+        // Ten owner turns: the plugin plays on in the take, as it was.
+        assert!(device.wait_blocks(40));
+        let params = handle.list_params().expect("list_params answers while the restart waits");
+        assert_eq!(params.iter().map(|p| p.id).collect::<Vec<_>>(), vec![100, 101]);
         assert!(
             feed.lane(0).is_some_and(|l| l.state == LaneState::Recording),
             "the take is still recording"
         );
-        assert_eq!(obs.stops.load(Relaxed), 1);
-        assert_eq!(obs.starts.load(Relaxed), 1);
-
-        let params = handle.list_params().expect("list_params answers during the hold");
-        assert_eq!(params.iter().map(|p| p.id).collect::<Vec<_>>(), vec![100, 101]);
-
-        for _ in 0..10 {
-            assert!(device.wait_blocks(1));
-            assert_eq!(
-                installed(&device, 0),
-                Some((SlotKind::Effect, 0)),
-                "slot engine latency stays 0 on every read while the take lasts"
-            );
-        }
+        assert_eq!(
+            (obs.stops.load(Relaxed), obs.deactivations.load(Relaxed), obs.activations.load(Relaxed)),
+            (0, 0, 1),
+            "the plugin left the take it plays in"
+        );
+        assert!(!feed.chain(0).held);
+        assert_eq!(installed(&device, 0), Some((SlotKind::Effect, 0)));
 
         let processed_before = obs.processes.load(Relaxed);
         // Commit the take on the grid (`RecDub` closes a recording take into `Playing`).
@@ -1959,7 +1957,7 @@ mod unit_owner {
         );
 
         // Verify the take's loop length stayed on the grid (240 BPM @ 48 kHz = 12_000 frames/beat)
-        // and the held reseat landed on the first 256-frame block after the take ended.
+        // and the restart began after the take ended.
         let events = feed.events();
         let (commit_frame, loop_frames) = events
             .iter()
@@ -1986,32 +1984,18 @@ mod unit_owner {
             .expect("captured committed master loop length");
         assert_eq!(loop_frames, master, "lane loop length matches the master grid");
 
-        let wait_idx = events
-            .iter()
-            .position(|e| {
-                matches!(
-                    *e,
-                    Event::Seat { slot: 0, unit, op: SeatOp::Install, outcome: SeatOutcome::Waiting, .. }
-                        if unit == unit_id
-                )
-            })
-            .expect("captured the held reseat's Waiting Event::Seat");
-        let reseat_frame = events[wait_idx + 1..]
+        let withdrawn = events
             .iter()
             .find_map(|e| match *e {
-                Event::Seat { frame, slot: 0, unit, op: SeatOp::Install, outcome: SeatOutcome::Applied }
+                Event::Seat { frame, slot: 0, unit, op: SeatOp::Withdraw, outcome: SeatOutcome::Applied }
                     if unit == unit_id =>
                 {
                     Some(frame)
                 }
                 _ => None,
             })
-            .expect("captured the held reseat's Applied Event::Seat");
-        let first_block_after = ((commit_frame + 255) / 256) * 256;
-        assert_eq!(
-            reseat_frame, first_block_after,
-            "held reseat must land on the first block after the take ends (commit={commit_frame}, expected={first_block_after}, got={reseat_frame})"
-        );
+            .expect("captured the restart's withdrawal");
+        assert!(withdrawn >= commit_frame, "the restart waited for the take (commit={commit_frame}, withdrawn={withdrawn})");
 
         let Removal::Sent(rm_op) = device.host().remove_unit(unit_id).expect("remove_unit") else {
             panic!("seated unit removal must be Sent");
@@ -2067,7 +2051,7 @@ mod unit_owner {
             .expect("submit B");
         assert!(wait_for(|| b_host.poll(b_op) == OpState::Held && feed.chain(0).held), "B is held");
 
-        // Ask A's plugin to restart: its withdrawal queues behind B's held install.
+        // Ask A's plugin to restart: it waits for the take, as B's held install does.
         request_restart(&obs);
 
         let hold_until = Instant::now() + Duration::from_millis(1200);
@@ -2797,6 +2781,33 @@ mod unit_owner {
         retry.release();
     }
 
+    /// A restart asked from inside an activation describes the state just activated: the load's and a
+    /// re-activation's each answer their own, and the plugin is not withdrawn again for it.
+    #[test]
+    fn a_restart_asked_inside_an_activation_is_answered_by_it() {
+        let _one = owned_plugin::one_engine_test_at_a_time();
+        let device = device(48_000);
+        let unit_id: UnitId = 80;
+        let obs = Arc::new(Observed::default());
+        obs.inputs.store(2, Relaxed);
+        obs.restart_in_activate.store(true, Relaxed);
+        let settled = || {
+            let processed = obs.processes.load(Relaxed);
+            assert!(wait_for(|| obs.processes.load(Relaxed) > processed + 8), "it plays");
+            assert!(device.wait_blocks(40), "ten owner turns");
+            obs.activations.load(Relaxed)
+        };
+
+        let (handle, answer) = seat(&device, 0, unit_id, &obs, None);
+        assert!(matches!(answer, Answer::Seated { .. }), "{answer:?}");
+        let loaded = settled();
+        device.rebuild_at(44_100, 256);
+        assert!(wait_for(|| f64::from_bits(obs.activated_rate.load(Relaxed)) == 44_100.0), "the new device activates it again");
+        assert_eq!((loaded, settled()), (1, 2), "one activation for the load, one for the device");
+        assert!(!obs.contract_violation.load(Relaxed), "no contract violation");
+        remove(&device, unit_id, handle).expect("released in order");
+    }
+
     /// Round D3 (a), Sol's first half at owner level: while a reload candidate stands for A, A's
     /// plugin-asked restart is deferred (`Reloading`); the candidate submits behind another unit's
     /// held install in a take and is refused when the take ends. A's owner stays alive, the plate
@@ -2990,14 +3001,14 @@ mod unit_owner {
             let unit_file = dir.0.join(ToneIdentity::unit_file_name(unit_id));
             assert!(unit_file.exists(), "unit tone file exists before restart");
 
-            start_take(&device);
-
             let (there_tx, there_rx) = std::sync::mpsc::channel();
             let (go_tx, go_rx) = std::sync::mpsc::channel();
             *obs.park_in_activate.lock().unwrap() = Some((there_tx, go_rx));
 
+            // Withdrawn before the take begins: a restart asked during one waits for its end.
             request_restart(&obs);
             there_rx.recv_timeout(PATIENCE).expect("owner paused inside reactivate's activate");
+            start_take(&device);
 
             let Removal::Sent(rm_op) = device.host().remove_unit(unit_id).expect("remove_unit") else {
                 panic!("withdrawn seat removal must be Sent");
@@ -3067,8 +3078,8 @@ mod unit_owner {
         let unit_file = dir.0.join(ToneIdentity::unit_file_name(unit_id));
         assert!(unit_file.exists(), "unit tone file exists");
 
-        // Pause the owner inside save #1, stage a take + restart + save #2 so the owner sends
-        // `withdraw()` and then pauses inside save #2 before its next `take_back()`.
+        // Pause the owner inside save #1, stage a restart + save #2 so the owner sends `withdraw()`
+        // and then pauses inside save #2 before its next `take_back()`; the take begins there.
         let (there1_tx, there1_rx) = std::sync::mpsc::channel();
         let (go1_tx, go1_rx) = std::sync::mpsc::channel::<()>();
         *obs.on_save.lock().unwrap() = Some(Box::new(move || {
@@ -3080,7 +3091,6 @@ mod unit_owner {
             let saving1 = s.spawn(|| handle.take_tone());
             there1_rx.recv_timeout(PATIENCE).expect("owner paused in save #1");
 
-            start_take(&device);
             request_restart(&obs);
 
             let (there2_tx, there2_rx) = std::sync::mpsc::channel();
@@ -3093,6 +3103,7 @@ mod unit_owner {
 
             go1_tx.send(()).unwrap();
             there2_rx.recv_timeout(PATIENCE).expect("owner sent withdraw and paused in save #2");
+            start_take(&device);
 
             let Removal::Sent(rm_op) = device.host().remove_unit(unit_id).expect("remove_unit") else {
                 panic!("withdrawn unit removal must be Sent");

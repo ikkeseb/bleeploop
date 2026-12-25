@@ -139,6 +139,9 @@ export interface ChainState {
   units: UnitState[];
   latency: Frame;
   held: boolean;
+  /** A unit of it is on its way back into the engine (a device change, its own restart): no REC starts a
+   * take, which would hold it out to the take's end. */
+  reseating?: boolean;
 }
 /** The OTT face's band (low, mid, high): `gain` in dB at the frame's last sample, `gainMin`/`gainMax` its
  * range since the last frame, `level` the linked follower in dBFS (floor -120), `levelPeak` its largest. */
@@ -947,6 +950,7 @@ function decodeChainState(v: unknown, what: string): ChainState {
     units,
     latency: int(o.latency, `${what}.latency`),
     held: bool(o.held, `${what}.held`),
+    ...(o.reseating === undefined ? {} : { reseating: bool(o.reseating, `${what}.reseating`) }),
   };
 }
 

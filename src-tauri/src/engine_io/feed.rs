@@ -2378,7 +2378,7 @@ mod tests {
     }
 
     fn empty_chains() -> [super::super::chain::ChainState; SLOT_COUNT] {
-        std::array::from_fn(|_| super::super::chain::ChainState { restoring: false, units: Vec::new(), latency: 0, held: false })
+        std::array::from_fn(|_| super::super::chain::ChainState { restoring: false, units: Vec::new(), latency: 0, held: false, reseating: false })
     }
 
     fn test_plugin_ref(id: &str) -> super::super::chain::PluginRef {

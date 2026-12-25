@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js';
 import { clock, looper, sampleRate } from '../state/audio';
+import { slotChain } from '../state/chain';
 import { replacingChain } from '../state/instrument-slots';
 import { framesPerBar } from '../state/quantize';
 import type { Refusal } from '../../platform';
@@ -99,9 +100,12 @@ function retakeOpensEmpty(): boolean {
 
 export const SOUND_LOADING = 'Wait for the sound to finish loading.';
 
-// Both a lane button and a transport key can start a take during an asynchronous recall.
+// Both a lane button and a transport key can start a take during an asynchronous recall, or while a chain's
+// unit is on its way back into the engine.
 export function recallRefusal(i: number): string | undefined {
-  if (!replacingChain()) return;
+  // As native MIDI judges a pedal (`EngineSide::between_sounds`): a take that runs is past this.
+  const reseating = (slotChain(0).reseating || slotChain(1).reseating) && !otherCapturing();
+  if (!replacingChain() && !reseating) return;
   const state = looper.track(i)().state;
   if (state !== 'RECORDING' && state !== 'OVERDUBBING') return SOUND_LOADING;
 }

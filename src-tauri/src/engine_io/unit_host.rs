@@ -1103,10 +1103,10 @@ impl Table {
 
 /// A unit command held back from the ring (`SetUnitBypass`, `SetUnitParam`, `ToggleUnit`:
 /// `Command::unit`), or a kind toggle (`Toggle::Units`: `Command::kind_toggle`), in one send order. A
-/// unit command goes to the ring unless its id is reseating, or the gate already holds one for it or a
-/// kind toggle; a kind toggle goes unless the gate holds anything, or a plate of its kind is reseating
-/// (it switches every unit of the kind, so it waits until each is back: `docs/unit-contract.md` §2). So
-/// no command overtakes a kind toggle sent before it, and a kind toggle overtakes nothing. The gate
+/// unit command waits while its id is reseating, a kind toggle while a plate of its kind is (it switches
+/// every unit of the kind, so it waits until each is back: `docs/unit-contract.md` §2), and either behind
+/// a held one that touches a unit it touches ([`waits_behind`]). So two commands for one unit never pass
+/// each other, and those that touch no unit in common never wait for each other. The gate
 /// survives a second rebuild and is flushed only by [`flush_gate_locked`] (the feed's tick, and every send
 /// while it holds anything, so a held entry that may go takes a freed ring slot before the send). A row not submitted
 /// [`GATE_DEADLINE`] after a swap reads `failed`, and its commands drop; a later submit still seats it
@@ -1121,16 +1121,27 @@ fn gated(command: &Command) -> bool {
     command.unit().is_some() || command.kind_toggle().is_some()
 }
 
+/// Whether `command` waits behind one of `before`, the commands held ahead of it: one for its own unit, or,
+/// where either is a kind toggle, one of its kind.
+fn waits_behind<'a>(mut before: impl Iterator<Item = &'a TimedCommand>, command: &Command, model: &Model) -> bool {
+    let kind = |c: &Command| c.kind_toggle().or_else(|| model.find_plate(c.unit()?).map(|(_, p)| p.kind));
+    before.any(|held| match (held.command.unit(), command.unit()) {
+        (Some(ahead), Some(id)) => ahead == id,
+        _ => kind(command).is_some_and(|k| kind(&held.command) == Some(k)),
+    })
+}
+
 impl Gate {
     pub(crate) fn new() -> Gate {
         Gate { held: VecDeque::new() }
     }
 
+    #[cfg(test)]
     pub(crate) fn has(&self, id: UnitId) -> bool {
         self.held.iter().any(|c| c.command.unit() == Some(id))
     }
 
-    /// Whether a kind toggle waits here: every unit command sent after it waits behind it.
+    #[cfg(test)]
     pub(crate) fn holds_kind_toggle(&self) -> bool {
         self.held.iter().any(|c| c.command.kind_toggle().is_some())
     }
@@ -1217,17 +1228,13 @@ pub(crate) fn flush_gate_locked(core: &Core, settings: &mut Settings, ends: &mut
     if state.gate.is_empty() {
         return false;
     }
-    // In send order. Every entry before `i` is still held (a sent or dropped one leaves the gate), so a
-    // kind toggle goes only from the front, and a unit command only past no held entry of its own id
-    // and no held kind toggle.
+    // In send order. Every entry before `i` is still held (a sent or dropped one leaves the gate).
     let HostState { gate, model, .. } = state;
-    let mut held_ids: Vec<UnitId> = Vec::new();
-    let mut toggle_held = false;
     let mut i = 0;
     while let Some(&cmd) = gate.held.get(i) {
-        let send = match (cmd.command.unit(), cmd.command.kind_toggle()) {
+        let ready = match (cmd.command.unit(), cmd.command.kind_toggle()) {
             (Some(id), _) => match model.unit_gate_status(id) {
-                GateStatus::Seated => !toggle_held && !held_ids.contains(&id),
+                GateStatus::Seated => true,
                 GateStatus::Reseating => false,
                 GateStatus::Gone => {
                     // None of the id's entries is before `i`: the first one met drops them all.
@@ -1236,14 +1243,10 @@ pub(crate) fn flush_gate_locked(core: &Core, settings: &mut Settings, ends: &mut
                     continue;
                 }
             },
-            (None, Some(kind)) => i == 0 && !model.kind_reseating(kind),
+            (None, Some(kind)) => !model.kind_reseating(kind),
             (None, None) => unreachable!("the gate holds unit commands and kind toggles only"),
         };
-        if !send {
-            match cmd.command.unit() {
-                Some(id) => held_ids.push(id),
-                None => toggle_held = true,
-            }
+        if !ready || waits_behind(gate.held.iter().take(i), &cmd.command, model) {
             i += 1;
             continue;
         }
@@ -1286,9 +1289,8 @@ pub(crate) fn admit(core: &Core, state: &mut HostState, command: TimedCommand) -
                 core.gate_dropped.fetch_add(n, Relaxed);
             }
         }
-        // The gate keeps one send order (`unit_host::Gate`): a unit command waits behind
-        // its id's held ones and any held kind toggle; a kind toggle behind anything held
-        // and every plate of its kind reseating.
+        // The gate's rule (`unit_host::Gate`).
+        let behind = || waits_behind(state.gate.held.iter(), &command.command, &state.model);
         let hold = match (unit, kind) {
             (Some(id), _) => match state.model.unit_gate_status(id) {
                 GateStatus::Reseating => true,
@@ -1297,9 +1299,9 @@ pub(crate) fn admit(core: &Core, state: &mut HostState, command: TimedCommand) -
                     core.gate_dropped.fetch_add(n + 1, Relaxed);
                     return Admit::Dropped;
                 }
-                GateStatus::Seated => state.gate.has(id) || state.gate.holds_kind_toggle(),
+                GateStatus::Seated => behind(),
             },
-            (None, Some(kind)) => !state.gate.is_empty() || state.model.kind_reseating(kind),
+            (None, Some(kind)) => state.model.kind_reseating(kind) || behind(),
             (None, None) => false,
         };
         if hold {
@@ -1319,6 +1321,12 @@ pub(crate) fn begin_first_engine(core: &Core, next: u64) {
     let HostState { table, model, .. } = &mut *state;
     model.advance(next);
     model.restamp_reseats(Instant::now(), |id| table.box_returned(id));
+    model.retry_refused(engine_terms(core), Instant::now());
+}
+
+/// The rate and the largest block of the engine there is, or was last (a swap stores the new ones first).
+fn engine_terms(core: &Core) -> (u32, u32) {
+    (core.rate.load(Relaxed), core.max_block.load(Relaxed))
 }
 
 /// The rebuild handoff, in `rebuild.rs` `swap_engine` with every port held (P2 replaces `evict` with it):
@@ -1405,6 +1413,7 @@ pub(crate) fn rebuild_handoff(
         let mut state = core.state.lock().unwrap_or_else(|e| e.into_inner());
         let HostState { table, model, .. } = &mut *state;
         model.settle_rebuild(returned, table, Instant::now());
+        model.retry_refused(engine_terms(core), Instant::now());
     }
 
     clean
@@ -1987,6 +1996,11 @@ impl UnitHost {
         state.model.slot_held(self.slot) || state.table.staged.contains_key(&self.install)
     }
 
+    /// Whether a take runs (`rig/recall.rs` `take_runs`), which would hold a restarted unit out to its end.
+    pub fn take_runs(&self) -> bool {
+        super::rig::recall::take_runs(&EngineHost { core: self.core.clone() })
+    }
+
     /// The plugin asks for a restart: take its staged box back, so it restarts before the exchange and not
     /// under the player's hands after it. False when it is not staged.
     pub fn return_staged(&self) -> bool {
@@ -2003,7 +2017,15 @@ impl UnitHost {
         }
         // A parked owner stops retrying: it holds no place on the port.
         state.table.release_port_claim(self.install);
-        state.model.mark_parked(self.slot, self.id, why);
+        state.model.mark_parked(self.slot, self.id, why, engine_terms(&self.core));
+    }
+
+    /// A parked unit's owner: an engine at other terms than those that refused it wants it again
+    /// (`Model::retry_refused`).
+    pub fn asked_again(&self) -> bool {
+        let state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.table.row(self.install).is_some_and(|r| !r.superseded && !r.leave.is_leaving())
+            && state.model.find_plate(self.id).is_some_and(|(_, p)| p.reseating_since.is_some())
     }
 
     /// No seat: the plate reads `failed`, and the id is free (unless a removal for it is still pending).
@@ -2482,6 +2504,17 @@ impl EngineHost {
         state.table.set_reload_predecessor(token, predecessor);
         state.table.insert(Row::new(token, id, slot, Spec::Plugin(plugin), true));
         Ok(UnitHost::new(self.core.clone(), slot, id, token))
+    }
+
+    /// The load of `slot`'s reload candidate `token` under `id` failed: the reload ends here, not when an owner
+    /// still in the plugin's code comes out of it, which keeps the seated unit from its restarts and every
+    /// later reload out. A candidate that is in the port or the engine ends by its seat's answer.
+    pub(crate) fn end_reload(&self, slot: usize, id: UnitId, token: InstallToken) {
+        let mut state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
+        let out = state.table.row(token).is_some_and(|r| r.in_engine == RowEngineState::Out);
+        if out && state.table.fail_reload(token) {
+            state.model.cancel_reloading(slot, id);
+        }
     }
 
     /// Remove `id`: a failed add's plate goes at once ([`Removal::Plate`]); otherwise the removal is
