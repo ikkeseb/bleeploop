@@ -3,8 +3,8 @@
  * `src/ui/state/audio-devices.ts`) on the web engine fake (`src/platform/host.web.ts`, the engine-seam
  * pattern) with an instrumented plugin host installed before the app boots (`window.__lfDesktop`):
  *
- * - the saved buffer size and driver choice reach the engine's device open before plugins become
- *   selectable, and a manual rescan made while the host starts does not bypass startup;
+ * - the saved buffer size and driver choice reach the engine's device open, after the host's session began
+ *   and before the boot scan, and a manual rescan made while the host starts scans nothing;
  * - the last of two buffer picks is the one shown and saved;
  * - on WASAPI with ASIO offered and off, DEVICE's ASIO row says what the box does and what runs
  *   (`off · WASAPI runs`) at the other rows' height, and the Sample rate, one option under WASAPI, is a
@@ -17,8 +17,7 @@
  *   input pick offers the ASIO device's inputs; pruning an unplugged Windows endpoint leaves the slots'
  *   input picks alone; a pair saved on a device with more inputs goes to the startup open as saved and
  *   stays saved (the slot's window that names it with its fallback: `slot-sources`);
- * - a startup whose plugin host fails says so, leaves native selection closed and a following manual
- *   scan does nothing.
+ * - a startup whose plugin host fails says so, and a following manual scan does nothing.
  *
  * Cannot see the native host, the engine or a driver. logs/layout/audio-settings.png shows the panel.
  * Run: pnpm probe audio-settings-startup
@@ -46,7 +45,6 @@ function installHost() {
         if (window.__startupFail) return Promise.reject(new Error('Injected failed startup'));
         return new Promise((resolve) => (releaseInit = resolve));
       },
-      listLoaded: async () => [],
       listInputDevices: async () => [],
       listOutputDevices: async () => [],
       asioStatus: async () => ({ status: 'ready', detail: '' }),
@@ -79,7 +77,7 @@ await probe(async ({ open }) => {
     const earlyScan = calls.includes('scan');
     window.__startup.releaseInit();
     const deadline = Date.now() + 10000;
-    while (!instrument.nativeHostReady() || instrument.scanning() || !calls.includes('scan')) {
+    while (instrument.scanning() || !calls.includes('scan')) {
       if (Date.now() > deadline) throw new Error('native host boot did not finish');
       await pause(20);
     }
@@ -175,7 +173,7 @@ await probe(async ({ open }) => {
   });
   console.log(JSON.stringify(result));
   assert.equal(result.earlyScan, false, 'a manual rescan must not bypass startup');
-  assert.deepEqual(result.startup, ['open:Wasapi:128', 'init', 'scan'],
+  assert.deepEqual(result.startup, ['init', 'open:Wasapi:128', 'scan'],
     'the saved buffer and driver reach the device open before plugins become selectable');
   assert.deepEqual(result.final, { shown: 256, saved: 256 }, 'the last buffer pick is shown and saved');
   const w = result.wasapiUi;
@@ -221,6 +219,7 @@ await probe(async ({ open }) => {
     },
   });
   await lacking.page.waitForFunction(() => window.__startup.calls.includes('init'), undefined, { timeout: 10000 });
+  await lacking.page.evaluate(() => window.__startup.releaseInit());
   await lacking.page.waitForFunction(() => window.__startup.picks.length > 0, undefined, { timeout: 10000 });
   const unpruned = await lacking.page.evaluate(async () => {
     const { readAudioDeviceSettings } = await import('/src/ui/state/audio-settings.ts');
@@ -247,9 +246,9 @@ await probe(async ({ open }) => {
   const blocked = await failed.page.evaluate(async () => {
     const instrument = await import('/src/ui/state/instrument.ts');
     await window.__lf.scanForPlugins();
-    return { ready: instrument.nativeHostReady(), init: window.__startup.calls.includes('init'), scanned: window.__startup.calls.includes('scan') };
+    return { ready: instrument.libraryReady(), init: window.__startup.calls.includes('init'), scanned: window.__startup.calls.includes('scan') };
   });
   console.log(JSON.stringify({ blocked }));
-  assert.deepEqual(blocked, { ready: false, init: true, scanned: false }, 'a failed startup blocks the native host and a following manual scan');
+  assert.deepEqual(blocked, { ready: false, init: true, scanned: false }, 'a failed startup blocks a following manual scan');
   assert.equal(failed.consumeConsoleErrors('[app] engine boot failed Error: Injected failed startup').length, 1, 'the failed startup reaches the release log');
 }, { launch: {} });

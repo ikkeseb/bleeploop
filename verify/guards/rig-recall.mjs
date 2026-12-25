@@ -16,29 +16,28 @@ const OLD = { format: 'vst2', path: 'C:\\probe\\legacy.dll', id: 'probe.old', na
 const KEYS = { owner: 'lf.rigRecall', 'recall-restart': 'lf.probe.recall-restart.rigRecall', 'tone-recall': 'lf.probe.tone-recall.rigRecall', 'editor-smoke': 'lf.probe.editor-smoke.rigRecall' };
 
 let generation = 0;
-/** What a fresh launch under `probe` (undefined = the owner's build) reads of `seed`: the rig, and the bundles
- * boot scans for it. */
+/** The rig a fresh launch under `probe` (undefined = the owner's build) reads of `seed`. */
 async function read(probe, seed) {
   store.clear();
   for (const [who, rig] of Object.entries(seed)) store.set(KEYS[who], JSON.stringify(rig));
   globalThis.__importMetaEnv = probe === undefined ? { DEV: true } : { DEV: true, VITE_LF_PROBE: probe };
   const m = await import(`../../src/ui/state/rig-recall.ts?g=${++generation}`);
-  return { rig: m.savedRig(), paths: m.savedRigPaths() };
+  return m.savedRig();
 }
 
 const each = { owner: [FX, null], 'recall-restart': [null, SYN], 'tone-recall': [SYN, SYN], 'editor-smoke': [FX, SYN] };
 const cases = [
-  ["the owner's build reads the lf. keys", undefined, each, [FX, null], [FX.path]],
-  ['recall-restart reads its own', 'recall-restart', each, [null, SYN], [SYN.path]],
-  ['tone-recall reads its own; one bundle in both slots is scanned once', 'tone-recall', each, [SYN, SYN], [SYN.path]],
-  ['any other probe reads none', 'editor-smoke', each, [null, null], []],
-  ['a saved vst2 plugin is read', undefined, { owner: [OLD, FX] }, [OLD, FX], [OLD.path, FX.path]],
-  ['a saved format nobody knows is dropped, the other slot stays', undefined, { owner: [{ ...OLD, format: 'au' }, FX] }, [null, FX], [FX.path]],
+  ["the owner's build reads the lf. keys", undefined, each, [FX, null]],
+  ['recall-restart reads its own', 'recall-restart', each, [null, SYN]],
+  ['tone-recall reads its own', 'tone-recall', each, [SYN, SYN]],
+  ['any other probe reads none', 'editor-smoke', each, [null, null]],
+  ['a saved vst2 plugin is read', undefined, { owner: [OLD, FX] }, [OLD, FX]],
+  ['a saved format nobody knows is dropped, the other slot stays', undefined, { owner: [{ ...OLD, format: 'au' }, FX] }, [null, FX]],
 ];
 let failed = 0;
-for (const [name, probe, seed, rig, paths] of cases) {
+for (const [name, probe, seed, rig] of cases) {
   try {
-    assert.deepEqual(await read(probe, seed), { rig, paths });
+    assert.deepEqual(await read(probe, seed), rig);
   } catch (e) {
     failed++;
     console.error(`FAIL: ${name}\n  ${e.message}`);

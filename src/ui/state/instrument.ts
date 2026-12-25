@@ -495,17 +495,6 @@ export function selectPlugin(slot: 0 | 1, desc: PluginDescriptor): Promise<void>
 }
 
 /**
- * The rig recall's load (`rig-recall.ts`): `selectPlugin` into a slot the player has not chosen a
- * source for this launch, else nothing. Checked and enqueued in one synchronous step, so a pick made
- * while the other slot restores wins its slot. A restored instrument takes the MIDI slot only if the
- * player has chosen nothing by the time its load lands.
- */
-export function restorePlugin(slot: 0 | 1, desc: PluginDescriptor): Promise<void> {
-  if (!nativeHostReady() || chosenSource[slot]) return Promise.resolve();
-  return serializeSlot(slot, () => doSelectPlugin(slot, desc, nothingChosen));
-}
-
-/**
  * A load failure the plugin did not cause, in the native host's words: its setup ran past the host's
  * bound or its owner thread could not start, the command's task failed, the slot was busy (a load or an
  * unload still clearing it, a page a reload replaced, a poisoned slot lock; a unit still in the engine),
@@ -732,55 +721,10 @@ async function doClearPlugin(slot: 0 | 1): Promise<void> {
   if (outgoing) await unloadSlotPlugin(slot, outgoing, 'clear');
 }
 
-/**
- * Resync the native host with this module's slot state at startup (frontend-reload wedge). A WebView
- * reload (or crash-recovery) resets this module to its defaults while the Rust host keeps its
- * plugins loaded → every later load fails ("slot N already has a plugin loaded") and the
- * editor/GO-LIVE chrome never renders, with a full app restart the only exit.
- *
- * We query the host for the slots it still holds and UNLOAD each through the PRODUCTION unload path
- * (`platform.pluginHost.unloadPlugin`), exactly as a normal unload does. We do NOT route through
- * `doClearPlugin`: this module already thinks the slot is empty, so that path would early-return and
- * leave the native slot loaded. Adopting the loaded plugin instead (editor affinity + UI state) is
- * future work — unload-to-clean is the correct v1.
- *
- * Idempotent and cheap on a normal cold start: the host reports no loaded slots, so this is a single
- * query and zero unloads. No-op / empty in the browser build.
- */
-export async function resyncNativeSlots(): Promise<void> {
-  if (!platform.pluginHost.available) return;
-  let loaded: PluginInfo[];
-  try {
-    loaded = await platform.pluginHost.listLoaded();
-  } catch (e) {
-    console.error('[instrument] resync: list loaded slots failed', e);
-    notifyError('Could not check which plugins the host holds. Restart BleepLoop if a slot misbehaves.', e);
-    return;
-  }
-  for (const { slot, descriptor } of loaded) {
-    // Log as an error so it reaches the release log (the codebase's log channel) — recovering a
-    // stranded native slot is an abnormal-state event worth a field breadcrumb, not routine.
-    console.error(`[instrument] resync: unloading stranded plugin in slot ${slot} (${descriptor.name})`);
-    // Serialize on the slot's op chain so the unload can't interleave with any concurrent slot op.
-    await serializeSlot(slot, async () => {
-      try {
-        await platform.pluginHost.unloadPlugin(slot);
-      } catch (e) {
-        console.error('[instrument] resync: stranded-slot unload failed', e);
-        uncertainPaths.add(descriptor.path);
-        notifyError('Could not clear a plugin left in a slot. Restart BleepLoop.', e);
-      }
-    });
-  }
-}
-
-/**
- * Whether the plugin library can scan now (the command bar's Rescan): with the legacy plugin slots, once their
- * host started (`nativeHostReady`); a library without them (the JACK chain profile, whose shell answers the
- * scan with no slot host) at once.
- */
+/** Whether the plugin library can scan now (the command bar's Rescan): once this document's session with the native
+ * host began (`boot.ts`). */
 export function libraryReady(): boolean {
-  return platform.pluginHost.library && (!platform.pluginHost.available || nativeHostReady());
+  return platform.pluginHost.library && nativeHostReady();
 }
 
 /**

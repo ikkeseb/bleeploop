@@ -41,7 +41,7 @@
 import { platform, input, type EngineCommand, type FeedFrame, type InputItem, type MidiEvent } from '../platform';
 import { engineDevice, startEngineStore } from '../ui/state/engine-store';
 import { clock, looper, master } from '../ui/state/audio';
-import { activeSlot, libraryReady, setActiveSlot } from '../ui/state/instrument';
+import { activeSlot, setActiveSlot } from '../ui/state/instrument';
 import { bindings, devMidi, heldNotes, learn, learning, ports } from '../ui/state/midi';
 import { keyboardOctave } from '../ui/keyboard/Keyboard';
 import { revealKeyboardForSynth } from '../ui/layout/layout-store';
@@ -281,7 +281,6 @@ async function checkSlotSwitch(): Promise<string> {
 /** The first document: everything but the reload's second half. */
 async function firstDocument(): Promise<void> {
   await until('the engine device', () => engineDevice() !== null, 90);
-  await until('the plugin host', libraryReady, 90);
   const device = engineDevice()!;
   if (device.backend !== 'Wasapi') return log(`FAIL the device is ${device.backend}: this probe runs on WASAPI only`);
   // A SYNTH in each slot, slot A active, an empty looper; nothing sounds yet.
@@ -355,7 +354,6 @@ async function secondDocument(saved: Saved): Promise<void> {
     expect(heldEvents[0].notes.length === 0, `the subscribe's resync holds [${heldEvents[0].notes.join(',')}]: the old document's note 65 was not released at the subscribe`);
     expect(!heldEvents.some((e) => e.notes.includes(65)), 'an event of the new document holds note 65');
     await until('the engine device after the reload', () => engineDevice() !== null, 60);
-    await until('the plugin host after the reload', libraryReady, 60);
     const safe = await silence();
     await settle();
     expect(heldNotes().size === 0 && !lit(65), `held ${heldText()}, note 65 ${lit(65) ? 'lit' : 'dark'}`);

@@ -9,7 +9,7 @@ import { SessionTools } from './ui/transport/SessionTools';
 import { InstrumentSlot } from './ui/instrument/InstrumentSlot';
 import { fitRow } from './ui/instrument/row-fit';
 import { AudioSettings, settingsPageAvailable } from './ui/settings/AudioSettings';
-import { registerSettingsOpener, settingsPath, type SettingsPage } from './settings-opener';
+import { registerSettingsOpener, type SettingsPage } from './settings-opener';
 import { Help } from './ui/settings/Help';
 import { UpdatePanel } from './ui/settings/UpdatePanel';
 import { SplitStack, type StackPanel } from './ui/layout/SplitStack';
@@ -448,22 +448,16 @@ export function App() {
             <path d="M8 6v8M12 6v8M16 6v8" stroke-linecap="round" />
           </Tool>
           {/* Rescan — re-runs the native scan so a plugin installed after startup shows up without a
-              restart, in the slot picker and the chain's `+` alike. Hidden without a plugin library (the
+              restart, in the chain's `+`. Hidden without a plugin library (the
               web build); disabled + spinning while a scan runs (aria-busy reflects that; the plugin chip's
-              live-region announces completion), and, with legacy plugin slots, until their host started. */}
+              live-region announces completion) and until the plugin host started. */}
           <Show when={platform.pluginHost.library}>
             <button
               type="button"
               class="tool tool--rescan"
               classList={{ scanning: scanning() }}
               aria-label="Rescan plugins"
-              title={
-                libraryReady() || scanning()
-                  ? 'Rescan plugins'
-                  : !engineDevice() && engineOpenFailure()
-                    ? `Rescan plugins: no audio device is open, so the plugin host has not started (see ${settingsPath('device')})`
-                    : 'Rescan plugins: the plugin host is still starting'
-              }
+              title={libraryReady() || scanning() ? 'Rescan plugins' : 'Rescan plugins: the plugin host is still starting'}
               aria-busy={scanning()}
               disabled={scanning() || !libraryReady()}
               onClick={() => void scanForPlugins({ force: true })}

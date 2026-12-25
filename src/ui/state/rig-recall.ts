@@ -1,48 +1,29 @@
 /**
- * OWNS: rig recall — what each slot held when the app last ran, restored at launch, and the in-flight
- * marker that keeps a plugin which crashes or hangs the host at load from taking down every later launch.
- * Never an arm is kept, so GO LIVE stays one press. A plugin's tone comes back with it on the engine: the
- * native host keeps each plugin's state in its tone store and restores it inside every load
- * (`src-tauri/src/host/tone.rs`). Two modes, one per page (`platform.chain.available`):
- *
- * - **Legacy** (the fixed slots, which no Tauri build runs): `lf.rigRecall`, each slot's one plugin, restored through the normal load path
- *   (`recallRig`), marker `lf.rigRecallInFlight`. What the slot plays without its plugin (a synth, or Off)
- *   and the slot levels are kept by `instrument.ts`; each slot's input channel by `audio-settings.ts`. The
- *   record follows the slot: `instrument.ts` remembers a plugin when its load succeeds and forgets it when
- *   the slot's plugin unloads, a load into the slot fails or a synth or Off is picked for it. A WebView
- *   reload keeps the record (`resyncNativeSlots` unloads the stranded plugins without forgetting them), so
- *   the recall brings them back. A remembered plugin the recall's scan lacks is the slot's missing plugin
- *   (`missingPlugins`, drawn by `InstrumentSlot.tsx`) until the record forgets or replaces it.
- * - **Chain** (every Tauri build; `docs/unit-contract.md` §1, §6): the
- *   rig record, its writer, the restore and the crash marker are the native host's (`engine_io/rig/`, its rules
- *   `src-tauri/crates/lf-rig`), on Windows and on JACK alike.
- *   The page hands over the legacy keys' upgrade once (`openRig`, `importRig`; the record's shape and the
- *   upgrade: `rig-record.ts`) and never reads or writes a chain record itself. What the restore forgot or held
- *   back reaches the page in an answer or, raised after the open answered, as native's `rig:notice` event, which
- *   the page listens for before it opens; it shows each page once (`tellNotice`). With no native record
- *   (`platform.rig.available` off), the browser fake without `__lfRigFake` keeps no rig.
+ * OWNS: the page's side of rig recall (`docs/unit-contract.md` §1, §6). The rig record, its writer, the restore
+ * and the crash marker are the native host's (`engine_io/rig/`, its rules `src-tauri/crates/lf-rig`), on Windows
+ * and on JACK alike; never an arm is kept, so GO LIVE stays one press. The page hands over the old keys' upgrade
+ * once (`openRig`, `importRig`; the record's shape and the upgrade: `rig-record.ts`) and never reads or writes a
+ * record itself. What the restore forgot or held back reaches the page in an answer or, raised after the open
+ * answered, as native's `rig:notice` event, which the page listens for before it opens; it shows each page once
+ * (`tellNotice`). With no native record (`platform.rig.available` off), the browser fake without `__lfRigFake`
+ * keeps no rig.
  */
 import { createSignal } from 'solid-js';
 import { NATIVE_WAIT_MS, platform, TimedOut, within, type PluginDescriptor, type RigAnswer, type RigNotice, type UnitId } from '../../platform';
 import { notifyError } from '../../notify';
-import { samePluginDescriptor } from './plugin-descriptor';
 import { isPluginFormat } from './plugin-format';
 import { withAt } from './instrument-slots';
 import { storageReadFailed } from './persist';
 import { serializeRig, upgradeRig, type LegacySnapshot } from './rig-record';
 
-// Where the record and the marker live; null turns rig recall off. A DEV native probe (`VITE_LF_PROBE`)
-// starts from empty slots and stores nothing: a run killed mid-probe would hand its next run the
-// plugin that wedged it. Only the recall's own probes (`src/debug/recall-restart.ts`,
-// `src/debug/tone-recall.ts`) recall, each from keys of its own, so an agent's run never touches the rig
-// the owner's dev sessions restore.
+// Where the old record and its crash marker live; null: this page keeps no rig. A DEV native probe
+// (`VITE_LF_PROBE`) starts from empty slots and stores nothing. Only the recall's own probes
+// (`src/debug/recall-restart.ts`, `src/debug/tone-recall.ts`) recall, each from keys of its own, so an agent's
+// run never touches the rig the owner's dev sessions restore.
 const PROBE = import.meta.env.VITE_LF_PROBE as string | undefined;
 const RECALL_PROBES = ['recall-restart', 'tone-recall'];
 const PREFIX = !PROBE ? 'lf.' : RECALL_PROBES.includes(PROBE) ? `lf.probe.${PROBE}.` : null;
 const KEYS = PREFIX === null ? null : { record: `${PREFIX}rigRecall`, marker: `${PREFIX}rigRecallInFlight`, byRole: `${PREFIX}rigLevelByRole` };
-/** How long the marker outlives the last recalled load: a plugin that takes the host down in its
- * first moments of processing is a crash at load too. */
-const SETTLE_MS = 3000;
 
 type SavedPlugin = Pick<PluginDescriptor, 'format' | 'path' | 'id' | 'name'>;
 /** The legacy record: each slot's one plugin. */
@@ -92,12 +73,6 @@ function writeRig(rig: SavedRig): void {
 
 const label = (p: SavedPlugin) => `${p.name} (${p.format.toUpperCase()})`;
 
-/** The bundle paths of the plugins the rig remembers, for boot's scan of them alone
- * (`PluginHost.scanPluginPaths`) ahead of the full scan. */
-export function savedRigPaths(): string[] {
-  return [...new Set(readRig().flatMap((p) => (p ? [p.path] : [])))];
-}
-
 /** The legacy record as stored (the chain upgrade reads it). */
 export const savedRig = (): SavedRig => readRig();
 
@@ -133,23 +108,11 @@ export function recallInFlight(): boolean {
   }
 }
 
-function removeMarker(): void {
-  if (!KEYS) return;
-  try {
-    localStorage.removeItem(KEYS.marker);
-  } catch {
-    /* best-effort; a leftover marker only skips the next recall */
-  }
-}
-
-/** Whether the legacy recall's settle window runs now. */
-let settling = false;
 let finished = false;
 let finish!: () => void;
 const done = new Promise<void>((resolve) => (finish = () => ((finished = true), resolve())));
-/** This launch's recall has finished, the settle window included (the probes await it). Settles on every
- * launch whose device opens in chain mode (its handover, `importRig`: native's restore is not awaited); never
- * on one that runs no recall (no device, or legacy mode without a plugin host).
+/** This launch's handover has ended (`importRig`; native's restore is not awaited): every launch whose device
+ * opens settles it, one without a device never.
  * @public (the legacy-storage probe awaits it)
  */
 export function rigRecallDone(): Promise<void> {
@@ -158,81 +121,6 @@ export function rigRecallDone(): Promise<void> {
 /** Whether `rigRecallDone` has settled: the synchronous read the DEV recall probes poll. */
 export function rigRecallFinished(): boolean {
   return finished;
-}
-
-/**
- * The app is closing through its close button (`close-guard.ts`, just before it approves the close).
- * Once this launch's recalled loads have all come back, the host has lived through them: the legacy
- * marker goes now rather than at the end of
- * the settle window, so a close right after a restore brings the rig back at the next launch. A close while
- * a recalled load still runs keeps it, since a load that hangs the host looks just like that.
- */
-export function rigRecallOnClose(): void {
-  if (settling) removeMarker();
-}
-
-/**
- * Restore each slot's remembered plugin, slot 0 then slot 1, through `load` (`restorePlugin`: the slot
- * chain, the load token and the routing rules all apply, and a slot the player has already chosen a
- * source for keeps that choice), from this launch's scan `available`. Boot runs it once, on the scan of
- * the saved plugins' own paths (`savedRigPaths`), beside the full scan. A slot whose plugin is missing from the scan (file gone, plugin changed) is skipped with one
- * log line, names it (`missingPlugins`) and keeps its record for a launch where the plugin is back. A failed load reports through
- * the load path's own toast.
- *
- * The marker is stored before the first load and removed SETTLE_MS after the last, or at a close
- * through the close button once the loads are back (`rigRecallOnClose`). Found at the next launch, it
- * means that launch died or was stopped while restoring: nothing is restored, the whole record is
- * forgotten, and one log line plus one toast say so. A close while a load still runs, or a WebView
- * reload inside the window, counts as such a stop.
- */
-export async function recallRig(
-  available: readonly PluginDescriptor[],
-  load: (slot: 0 | 1, desc: PluginDescriptor) => Promise<void>,
-): Promise<void> {
-  try {
-    if (!KEYS) return;
-    let leftover: string | null;
-    try {
-      leftover = localStorage.getItem(KEYS.marker);
-    } catch {
-      return; // no storage: nothing was remembered either
-    }
-    if (leftover !== null) {
-      writeRig([null, null]);
-      removeMarker();
-      console.error(`[rig-recall] the last launch stopped while restoring ${leftover}; nothing restored, the slots are forgotten`);
-      notifyError('Could not restore the plugins. Pick a plugin again to load it.', `The last launch stopped while restoring ${leftover}.`);
-      return;
-    }
-    const rig = readRig();
-    const plan: [0 | 1, PluginDescriptor][] = [];
-    for (const slot of [0, 1] as const) {
-      const saved = rig[slot];
-      if (!saved) continue;
-      const desc = available.find((d) => samePluginDescriptor(d, saved));
-      if (desc) plan.push([slot, desc]);
-      else {
-        setMissing(slot, saved);
-        console.error(
-          `[rig-recall] slot ${slot + 1}: ${label(saved)} at ${saved.path} is not in this launch's plugin scan (file missing or plugin changed); left empty`,
-        );
-      }
-    }
-    if (!plan.length) return;
-    try {
-      localStorage.setItem(KEYS.marker, plan.map(([, d]) => label(d)).join(', '));
-    } catch (e) {
-      console.error('[rig-recall] could not store the in-flight marker; nothing restored', e);
-      return;
-    }
-    for (const [slot, desc] of plan) await load(slot, desc);
-    settling = true;
-    await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
-    removeMarker();
-  } finally {
-    settling = false;
-    finish();
-  }
 }
 
 /** `mint`, never answering an id it gave before. */
@@ -250,7 +138,7 @@ function freshMint(mint: () => UnitId): () => UnitId {
   };
 }
 
-// ── Chain mode with the native record: the handover (unit contract §1, §6; D12, D13) ────────────────────
+// ── The handover (unit contract §1, §6; D12, D13) ────────────────────────────────────────────────────────
 
 /** What the handover needs from the modules that own the fader (`src/app/boot.ts` wires it). */
 export interface RigHandoverDeps {

@@ -26,7 +26,7 @@ import { framesPerBar } from '../ui/state/quantize';
 import { openEngineDevice, engineDevice } from '../ui/state/engine-store';
 import { outputDevices, refreshOutputDevices } from '../ui/state/audio-devices';
 import { writeAudioDeviceSettings } from '../ui/state/audio-settings';
-import { libraryReady, setActiveSlot } from '../ui/state/instrument';
+import { setActiveSlot } from '../ui/state/instrument';
 import { input } from '../platform';
 import { clock, looper, master, session } from '../ui/state/audio';
 import { allEmpty, check, lane, logger, seat, sleep, until } from './probe-kit';
@@ -57,8 +57,6 @@ export async function runExportMaster(): Promise<void> {
 async function run(): Promise<void> {
   // ── Output: the virtual cable when there is one ─────────────────────────────────────────────────
   await until('the engine device', () => engineDevice() !== null, 90);
-  // host_init has given this document its epoch, without which native MIDI's router takes no note.
-  await until('the plugin host', libraryReady, 90);
   check(engineDevice()!.backend === 'Wasapi', `the device is ${engineDevice()!.backend}: this probe runs on WASAPI`);
   check(await refreshOutputDevices(), 'the outputs could not be listed');
   const cable = outputDevices().find((d) => /^CABLE Input\b/i.test(d.name));

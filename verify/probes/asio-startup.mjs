@@ -61,7 +61,6 @@ await probe(async ({ open }) => {
             window.__lfDesktop = ({ pluginHost: host, engine }) => {
               let status = { status: initial, detail: '' };
               host.init = async () => void calls.push('init');
-              host.listLoaded = async () => [];
               host.listInputDevices = async () => [];
               host.listOutputDevices = async () => [];
               host.asioDrivers = async () => [];

@@ -914,8 +914,6 @@ await probe(async ({ open }) => {
     init: (p) => p.addInitScript(installTauriBootSpy, { descriptors: [AMP_DESC, LOOK_DESC], resetChains: twoPluginChains }),
   });
   await chainPage.waitForFunction(() => window.__tauriInvokes?.some((i) => i.cmd === 'plugin_scan'), undefined, { timeout: 5000 });
-  const initialLoadInvokes = await chainPage.evaluate(() => window.__tauriInvokes.map((i) => i.cmd));
-  assert.equal(initialLoadInvokes.filter((c) => c === 'plugin_load').length, 0, 'initial boot skips recallRig (no plugin_load)');
   // Reload with the same two chain plugins on the host's reset frame.
   await chainPage.reload();
   await chainPage.waitForFunction(() => '__lf' in window && window.__tauriInvokes?.some((i) => i.cmd === 'plugin_scan'), undefined, { timeout: 10_000 });
@@ -931,8 +929,6 @@ await probe(async ({ open }) => {
   console.log('reload with two chain plugins', JSON.stringify(reloadCheck.invokes.map((i) => i.cmd)), reloadCheck.plateNames);
   assert.deepEqual([reloadCheck.kind, reloadCheck.available], ['tauri', true]);
   assert.ok(reloadCheck.invokes.some((i) => i.cmd === 'host_init'), 'reload boot invokes host_init');
-  assert.equal(reloadCheck.invokes.filter((i) => i.cmd === 'plugin_unload').length, 0, 'reload with chain plugins invokes no plugin_unload');
-  assert.equal(reloadCheck.invokes.filter((i) => i.cmd === 'plugin_load').length, 0, 'reload skips recallRig (no plugin_load)');
   assert.deepEqual(reloadCheck.chainIds, [0x101, 0x102], 'reset frame chains decoded into chain state');
   assert.deepEqual(reloadCheck.plateNames, ['Fake Amp', 'Fake Lookahead'], 'UI draws the reset frame chains');
 
