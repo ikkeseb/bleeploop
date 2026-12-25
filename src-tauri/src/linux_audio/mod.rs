@@ -736,6 +736,9 @@ impl EngineHost {
         drop(settings);
         drop(ports);
         run.frame = 0;
+        // It counts from 0: the frame the old engine stopped at would keep the tuner blank for as long as that ran.
+        self.core.tuner_fence.store(0, Relaxed);
+        self.core.tuner_breaks.fetch_add(1, Release);
         run.input.resend(self, fold);
         drop(run);
         if let Some(old) = old {
