@@ -632,8 +632,10 @@ await probe(async ({ browser, open }) => {
           + ' window.__rigImportSaw = { devices: window.__devicesAnswered ?? 0, hostInits: window.__hostInits ?? 0, at: performance.now() };'
           + ' return imp(text); };'
           + ' const seen = rig.seen; rig.seen = (id) => {'
-          + ' window.__rigSeenSaw = window.__lf?.notify.toasts().length ?? null;'
-          + ' return seen(id); }; }\n';
+          + ' window.__rigSeenSaw = seenToasts().length;'
+          + ' return seen(id); }; }\n'
+          // The store itself: a notice can come before the first render, which brings `__lf`.
+          + '\nimport { toasts as seenToasts } from "/src/notify.ts";\n';
         await route.fulfill({ response, body });
       }),
     ]),
