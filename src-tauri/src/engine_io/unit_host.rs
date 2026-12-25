@@ -1987,6 +1987,11 @@ impl UnitHost {
         state.model.slot_held(self.slot) || state.table.staged.contains_key(&self.install)
     }
 
+    /// Whether a take runs (`rig/recall.rs` `take_runs`), which would hold a restarted unit out to its end.
+    pub fn take_runs(&self) -> bool {
+        super::rig::recall::take_runs(&EngineHost { core: self.core.clone() })
+    }
+
     /// The plugin asks for a restart: take its staged box back, so it restarts before the exchange and not
     /// under the player's hands after it. False when it is not staged.
     pub fn return_staged(&self) -> bool {

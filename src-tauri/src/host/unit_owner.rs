@@ -395,7 +395,12 @@ fn note_restart<P: OwnedPlugin>(
         );
         *pending_restart = Some(why);
     }
-    apply_pending_restart(host, seat, pending_restart);
+    // A take holds a return at another latency to its end (`docs/unit-contract.md` § 7), so the withdrawal
+    // waits for it too and the unit plays on as it is. One between two layouts plays nothing: it goes now.
+    let waits = pending_restart.is_some() && matches!(seat, Seat::Seated) && !plugin.between_layouts() && host.take_runs();
+    if !waits {
+        apply_pending_restart(host, seat, pending_restart);
+    }
 }
 
 /// Act on a pending restart request against the current `seat`.
