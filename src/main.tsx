@@ -16,16 +16,10 @@ if (import.meta.env.PROD) {
   });
 }
 
-// First: pipe console.error + uncaught errors into the native log, so even a boot failure below is captured in
-// a release build (no visible WebView2 console otherwise).
-installFrontendLogPipe();
-// Native MIDI next, before anything sends: its subscribe answers the input epoch every command and note of this
-// page carries (the outbox holds them until then), and natively releases what an earlier page held. Its events,
-// what its bindings fire in the UI (`src/app/midi-actions.ts`).
-installMidiActions();
-// The engine's boot before the first render, which holds the main thread and with it every native answer: the
+// The engine's boot runs before the first render, which holds the main thread and with it every native answer: the
 // device opens while the page draws. The render waits for `bootEngine`'s word that the open is asked, at most
-// DRAW_WITHIN_MS (a slow ASIO start, a silent native side). All three live as long as the document.
+// DRAW_WITHIN_MS (a slow ASIO start, a silent native side); the timer goes first, so whatever throws below, the
+// window is drawn. All that starts here lives as long as the document.
 const DRAW_WITHIN_MS = 60;
 let drawn = false;
 const draw = () => {
@@ -34,4 +28,11 @@ const draw = () => {
   render(() => <App />, root);
 };
 setTimeout(draw, DRAW_WITHIN_MS);
+// Then pipe console.error + uncaught errors into the native log, so even a boot failure below is captured in a
+// release build (no visible WebView2 console otherwise).
+installFrontendLogPipe();
+// Native MIDI next, before anything sends: its subscribe answers the input epoch every command and note of this
+// page carries (the outbox holds them until then), and natively releases what an earlier page held. Its events,
+// what its bindings fire in the UI (`src/app/midi-actions.ts`).
+installMidiActions();
 bootEngine(draw);
