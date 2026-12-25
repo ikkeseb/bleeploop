@@ -33,7 +33,8 @@
  *   instrument plugin (an effect's add moves nothing), a restored one (a scripted report, no call) only while
  *   the player has chosen nothing this launch; keys a restore gave are no sound in a take until a note is played;
  * - a slot whose saved units are still to come (`ChainState.restoring`) says so while it is empty and refuses an
- *   add and a recall; what is back is the player's, and so is the slot once the restore is done with it;
+ *   add and a recall; what is back is the player's, and so is the slot once the restore is done with it; REC waits
+ *   for them only on a slot that is LIVE or whose notes the player chose;
  * - on a guitar-first install (a first launch), the keyboard waits hidden through an effect's add, and the
  *   `+` menu's built-in instrument shows it where it returns and spends the wait (the stored layout);
  * - the slot's level and the note target: `SetSlotGain`, `{ Slot: n }`, never
@@ -1676,6 +1677,10 @@ await probe(async ({ open }) => {
       const recall = page.evaluate(async (s) => (await import('/src/ui/state/sound-chain.ts')).applyChainSound(1, s).then(() => 'took it', (e) => e.message), sound);
       assert.equal(await recall, 'still restoring the plugins');
     });
+    const rec = page.locator('.lp-core').first();
+    const recSays = async () => ((await rec.isDisabled()) ? rec.getAttribute('title') : 'free');
+    const WAITS = 'Wait for the sound to finish loading.';
+    await check('REC does not wait for a slot nobody plays', async () => assert.equal(await recSays(), 'free'));
     await check('what is back is the player\'s while the rest is still to come', async () => {
       const lamp = page.getByRole('button', { name: 'REVERB on', exact: true });
       await lamp.click();
@@ -1685,6 +1690,7 @@ await probe(async ({ open }) => {
       await live.click();
       await page.waitForTimeout(150);
       assert.equal(await live.getAttribute('aria-pressed'), 'true', 'LIVE');
+      assert.equal(await recSays(), WAITS, 'a take would record slot A, whose saved units are still to come');
       await page.locator('.slot--a .unit .plate__menu').first().click();
       await page.getByRole('menuitem', { name: 'Remove' }).click();
       await page.waitForTimeout(150);
@@ -1694,8 +1700,14 @@ await probe(async ({ open }) => {
       await emit({ chains: [chain([]), chain([], true)] });
       await add('a', 'OTT');
       assert.equal(await page.locator('.slot--a .unit').count(), 1, 'slot A, while B still waits');
+      assert.equal(await recSays(), 'free', 'LIVE is on in A, which waits for nothing more');
+      await page.evaluate(async () => (await import('/src/ui/state/instrument.ts')).setActiveSlot(1));
+      assert.equal(await recSays(), WAITS, 'the player chose B\'s notes');
+      const told = await page.evaluate(() => window.__lf.native.inputSent.filter((e) => e.notesSlot !== undefined).at(-1));
+      assert.deepEqual(told, { notesSlot: 1 }, 'and native hears it, for a pedal\'s REC');
       await emit({ chains: [chain([]), chain([])] });
       assert.equal(await line('b'), '', 'B says nothing more, though nothing came');
+      assert.equal(await recSays(), 'free', 'nor does REC wait');
       await add('b', 'Lead');
       assert.equal(await page.locator('.slot--b .unit').count(), 1);
     });

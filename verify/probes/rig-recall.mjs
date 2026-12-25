@@ -24,7 +24,8 @@
  * blur never among them), while other commands queue, one log line at 10 s; a device that stops during the
  * scan or the bindings wait gets no import (one log line, one toast), and an import with no answer in 5 s is one toast
  * (a late answer still shows its levels and notice, a late rejection is told as any failed import), and an `absent`
- * that comes late still imports; chain edits wait until the handover is over (H12). An untouched plugin the scan did
+ * that comes late still imports; chain edits wait until the handover is over (H12), and a slot the old keys fill says
+ * so from the first picture until then, or until the player heard that it is late. An untouched plugin the scan did
  * not find takes an effect's level once it applies as one.
  *
  * The native load, the scan, the OS close and a real crash are out of reach here: `pnpm native:recall`
@@ -901,6 +902,23 @@ await probe(async ({ open }) => {
     assert.deepEqual((await rigRead()).toasts, [IN_TIME, told], `${status} late: the player hears that nothing is kept`);
   }
 
+  // The first start after the upgrade: the slot the old plugin goes to says so before native has answered the open, and
+  // on through the scan; the slot that stays empty does not. The import's answer ends it.
+  const line = (slot) => cp.locator(`.slot--${slot} .unit-line`).innerText({ timeout: 5000 });
+  const lines = async () => [await line('a'), await line('b')];
+  let first;
+  await chainLaunch({ seed: { 'lf.rigRecall': JSON.stringify([saved(AMP), null]), 'lf.slotSource.1': 'off' }, holdPaths: true, rig: { hold: ['open'] }, whileBoot: async () => {
+    first = await lines();
+    await cp.waitForFunction(() => '__lf' in window);
+    await cp.evaluate(() => window.__lf.native.rig.release('open'));
+  } });
+  assert.deepEqual(first, ['loading…', ''], 'the first picture');
+  await cp.waitForFunction(() => window.__recallProbe.calls.paths.length > 0);
+  assert.deepEqual(await lines(), ['loading…', ''], 'while the old plugin is looked up');
+  await cp.evaluate(() => window.__recallProbe.releasePaths());
+  await rigSettle();
+  assert.deepEqual(await lines(), ['', ''], 'imported: native says from here what is still to come');
+
   // H12. Chain edits wait for the handover: past the open's timeout, through the late `absent` that imports after
   // all, until the import answered. None reaches the host (it would cost the old plugin); each works after.
   await chainLaunch({ seed: { ...V089, 'lf.synthGain.organ': '0.4' }, rig: { hold: ['open', 'import'] } });
@@ -928,6 +946,7 @@ await probe(async ({ open }) => {
   });
   const waited = { asked: [], sound: 'refused', tag: true };
   assert.deepEqual(await cp.evaluate(() => window.__edits()), waited, 'the open unanswered: the edits wait');
+  assert.deepEqual(await lines(), ['', ''], 'the player heard it is late: no slot goes on saying it loads, nor holds REC');
   await cp.evaluate(() => window.__lf.native.rig.release('open'));
   await cp.waitForFunction(() => window.__rigImportSaw !== undefined, undefined, { timeout: 10_000 });
   const echo = (id, over) => ({ id, kind: 'echo', params: { echoTime: 1, echoFeedback: 0.4, echoLevel: 0.5 }, bypass: false, source: false, name: 'ECHO', latency: 0, state: 'seated', ...over });
