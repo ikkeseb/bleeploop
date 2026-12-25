@@ -160,30 +160,28 @@ function fft(re, im) {
     }
   }
 }
-/** The start of the steadiest 2^14 frames (the least spread of 10 ms RMS): a replay's capture holds the
- * loop's seam (the take's start, before the key went down), which is not the note's timbre. */
-function steadiest(s, rate, n) {
-  const hop = Math.floor(rate / 100);
-  let best = 0, spread = Infinity;
-  for (let start = 0; start + n <= s.length; start += n / 4) {
-    const r = [];
-    for (let i = start; i + hop <= start + n; i += hop) r.push(rms(s.subarray(i, i + hop)));
-    const mean = r.reduce((a, v) => a + v, 0) / r.length;
-    const now = mean ? (Math.max(...r) - Math.min(...r)) / mean : Infinity;
-    if (now < spread) [best, spread] = [start, now];
-  }
-  return best;
-}
-/** The magnitude spectrum (square root, so the overtones weigh beside the fundamental) of the capture's
- * steadiest 2^14 frames, Hann-windowed, up to 8 kHz: the timbre, whatever the phase the capture began at. */
+/** The magnitude spectrum (square root, so the overtones weigh beside the fundamental) of 2^14 of the capture's
+ * frames, Hann-windowed, up to 8 kHz: the timbre, whatever the phase the capture began at. Of the windows it is
+ * the one whose energy lies in the fewest lines: a replay's capture holds the loop's seam, where a held note's
+ * phase jumps with its level unchanged, and that smears every line. */
 export function spectrum(s, rate) {
   const n = 16384;
-  const start = steadiest(s, rate, n);
-  const re = new Float64Array(n), im = new Float64Array(n);
-  for (let i = 0; i < n; i++) re[i] = s[start + i] * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (n - 1)));
-  fft(re, im);
   const bins = Math.floor((8000 * n) / rate);
-  return Float64Array.from({ length: bins }, (_, k) => Math.sqrt(Math.hypot(re[k], im[k])));
+  let best = null, purest = -1;
+  for (let start = 0; start + n <= s.length; start += n / 4) {
+    const re = new Float64Array(n), im = new Float64Array(n);
+    for (let i = 0; i < n; i++) re[i] = s[start + i] * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (n - 1)));
+    fft(re, im);
+    let sum = 0, squares = 0;
+    for (let k = 0; k < bins; k++) {
+      const energy = re[k] * re[k] + im[k] * im[k];
+      sum += energy;
+      squares += energy * energy;
+    }
+    const purity = sum ? squares / (sum * sum) : 0;
+    if (purity > purest) [best, purest] = [Float64Array.from({ length: bins }, (_, k) => Math.sqrt(Math.hypot(re[k], im[k]))), purity];
+  }
+  return best;
 }
 /** Cosine similarity of two spectra (1: the same timbre). */
 export function similarity(a, b) {
