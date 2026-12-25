@@ -40,7 +40,7 @@ import {
 import { reportedSlotGains } from './engine-store';
 import { disarmEngineLive, disarmInputInternal, holdEngineLive, inputArmed, resumeEngineLive } from './native-io';
 import { noteFailedRead, readStoredNumber, writeStoredNumber } from './persist';
-import { forgetSlotPlugin, recallInFlight, rememberSlotPlugin, savedRig, type SavedRig } from './rig-recall';
+import { dropLevelByRole, forgetSlotPlugin, recallInFlight, rememberSlotPlugin, savedRig, type SavedRig } from './rig-recall';
 import { defaultPluginLevel, legacySlotVolume, SLOT_GAIN_MAX, storedSlotSource, type LegacySnapshot } from './rig-record';
 import { pluginDescriptorKey, reconcilePluginDescriptors, samePluginDescriptor } from './plugin-descriptor';
 import { appliedHead, headSynthPick, pickSynth } from './chain';
@@ -242,7 +242,7 @@ export function legacyRigSnapshot(
     const found = saved && scan.find((d) => samePluginDescriptor(d, saved));
     const stored = saved ? readStoredNumber(pluginGainKey(n, saved), Number.NaN, 0, SLOT_GAIN_MAX) : Number.NaN;
     return {
-      plugin: saved && { ref: { ...saved }, isEffect: found ? found.isEffect : null, stored: Number.isNaN(stored) ? null : stored },
+      plugin: saved && { ref: { ...saved }, isEffect: found?.isEffect, stored: Number.isNaN(stored) ? null : stored },
       savedSource: savedSource(n),
       defaultSynth: DEFAULT_IDS[n],
       inputGain: inputGains()[n],
@@ -857,6 +857,7 @@ export function slotLevel(slot: 0 | 1): number | null {
 export function setSlotLevel(slot: 0 | 1, value: number): void {
   const v = Math.max(0, Math.min(SLOT_GAIN_MAX, value));
   if (platform.chain.available) {
+    dropLevelByRole(slot);
     gestureLevel(slot, v);
     return;
   }

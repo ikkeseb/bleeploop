@@ -39,7 +39,7 @@ import { serializeRig, upgradeRig, type LegacySnapshot } from './rig-record';
 const PROBE = import.meta.env.VITE_LF_PROBE as string | undefined;
 const RECALL_PROBES = ['recall-restart', 'tone-recall'];
 const PREFIX = !PROBE ? 'lf.' : RECALL_PROBES.includes(PROBE) ? `lf.probe.${PROBE}.` : null;
-const KEYS = PREFIX === null ? null : { record: `${PREFIX}rigRecall`, marker: `${PREFIX}rigRecallInFlight` };
+const KEYS = PREFIX === null ? null : { record: `${PREFIX}rigRecall`, marker: `${PREFIX}rigRecallInFlight`, byRole: `${PREFIX}rigLevelByRole` };
 /** How long the marker outlives the last recalled load: a plugin that takes the host down in its
  * first moments of processing is a crash at load too. */
 const SETTLE_MS = 3000;
@@ -273,6 +273,38 @@ export interface RigImportDeps extends RigHandoverDeps {
   ready(): boolean;
 }
 
+/** Per slot, the imported plugin the scan did not find and whose level the player never set: imported at the
+ * quiet level, it gets an effect's once the feed shows it applied as one (`chain.ts` `levelByRole`). Kept in storage,
+ * since a plugin that does not come up this launch may at the next. */
+type ByRole = [UnitId | null, UnitId | null];
+function readByRole(): ByRole {
+  try {
+    const v: unknown = JSON.parse((KEYS && localStorage.getItem(KEYS.byRole)) ?? 'null');
+    if (Array.isArray(v)) return [v[0] ?? null, v[1] ?? null];
+  } catch {
+    /* none readable: the levels stay as they are */
+  }
+  return [null, null];
+}
+let byRole = readByRole();
+export const levelByRoleUnit = (slot: 0 | 1): UnitId | null => byRole[slot];
+/** Throws when storage does: an import must not go out without its entry. */
+function keepByRole(next: ByRole): void {
+  byRole = next;
+  if (!KEYS) return;
+  if (next.some((id) => id !== null)) localStorage.setItem(KEYS.byRole, JSON.stringify(next));
+  else localStorage.removeItem(KEYS.byRole);
+}
+/** Slot `slot`'s level is settled: by the plugin's role, or by the player. */
+export function dropLevelByRole(slot: 0 | 1): void {
+  if (byRole[slot] === null) return;
+  try {
+    keepByRole(withAt(byRole, slot, null));
+  } catch {
+    /* settled for this launch */
+  }
+}
+
 /** How long the import may take before the handover ends without its answer (D13: a commit that failed or
  * never came leaves no record, and the next launch answers `absent` and imports again). */
 const IMPORT_WAIT_MS = 5000;
@@ -429,6 +461,11 @@ export async function importRig(opened: RigAnswer | null, d: RigImportDeps): Pro
     };
     // An import made on a default read in place of a stored value would keep that default for good.
     if (storageReadFailed()) throw new Error('a saved setting could not be read');
+    const roleUnit = (n: 0 | 1): UnitId | null => {
+      const plugin = legacyMarker ? null : base.slots[n].plugin;
+      return plugin && plugin.stored === null && plugin.isEffect === undefined ? record.slots[n].units[0].id : null;
+    };
+    keepByRole([roleUnit(0), roleUnit(1)]);
     const call = platform.rig.import(serializeRig(record));
     let answer: RigAnswer;
     try {

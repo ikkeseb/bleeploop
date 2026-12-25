@@ -11,10 +11,11 @@ import {
   type UnitSpec,
   type UnitState,
 } from '../../platform';
-import { activeSlot, availablePlugins, scannedPlugins, chooseChainUnit, claimKeysForSource, setActiveSlot, synthGains } from './instrument';
+import { activeSlot, availablePlugins, scannedPlugins, chooseChainUnit, claimKeysForSource, setActiveSlot, setSlotLevel, synthGains } from './instrument';
 import { withAt } from './instrument-slots';
 import { samePluginDescriptor } from './plugin-descriptor';
-import { synthParams } from './rig-record';
+import { dropLevelByRole, levelByRoleUnit } from './rig-recall';
+import { defaultPluginLevel, synthParams } from './rig-record';
 import { keepUnitMeters } from '../units/unit-meters';
 
 /**
@@ -56,6 +57,7 @@ export function applyChains(next: [ChainState, ChainState], seq: number): void {
   forgetShownPicks(next);
   const ids = new Set(next.flatMap((c) => c.units.map((u) => u.id)));
   keysFollowSources(prev, next, ids);
+  levelByRole(next);
   keepUnitMeters(ids);
   // an editor's unit that left the chain, or no longer sounds (parked, withdrawn), has no window any more
   const live = new Set(next.flatMap((c) => c.units.filter((u) => u.state === 'seated' || u.state === 'leaving').map((u) => u.id)));
@@ -133,6 +135,17 @@ const isApplied = (u: UnitState): boolean =>
   u.state === 'seated' || u.state === 'leaving' || u.reloading === true || (u.state === 'failed' && u.parked === true);
 /** Whether applied `u` sounds: all of `isApplied` but a park (withdrawn, its seat kept silent). */
 const sounds = (u: UnitState): boolean => u.state === 'seated' || u.state === 'leaving' || u.reloading === true;
+
+/** The upgrade's untouched plugin the scan did not find came up: an effect takes its default level as the
+ * player's gesture would, a source keeps the quiet one it has. */
+function levelByRole(next: [ChainState, ChainState]): void {
+  for (const slot of [0, 1] as const) {
+    const u = next[slot].units.find((o) => o.id === levelByRoleUnit(slot));
+    if (!u || !isApplied(u)) continue;
+    if (u.source === true) dropLevelByRole(slot);
+    else setSlotLevel(slot, defaultPluginLevel(true));
+  }
+}
 
 /** The unit that heads slot `slot`'s chain as applied (unit contract §4: a source there makes it a source
  * chain), or undefined. */

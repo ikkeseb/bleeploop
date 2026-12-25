@@ -15,7 +15,7 @@ export const SLOT_GAIN_MAX = 1.5;
 /** A plugin's output level before the player sets one, by its scan kind: an amp-sim/FX is already
  * gain-staged, so its wet wants ~unity; a synth's default patches clip, so it starts conservative, and so
  * does a plugin the scan did not classify or did not find. */
-export const defaultPluginLevel = (isEffect: boolean | null): number => (isEffect === true ? 0.9 : 0.1);
+export const defaultPluginLevel = (isEffect?: boolean | null): number => (isEffect === true ? 0.9 : 0.1);
 
 /** A plugin as the record keeps it: its identity and its display name (§8's rig carries it), for logs. */
 export type RigPlugin = PluginRef & { name?: string };
@@ -67,8 +67,9 @@ export interface LegacySlot {
   /** `lf.rigRecall`'s plugin for the slot, with what this launch's scan of it says. */
   plugin: {
     ref: RigPlugin;
-    /** The scan's kind when it found the plugin; null when it did not, or could not classify it. */
-    isEffect: boolean | null;
+    /** The scan's kind of the plugin: null when it could not classify it (the releases played that at the quiet
+     * level, so it stays there), undefined when it did not find it (`rig-recall.ts` `ByRole`). */
+    isEffect?: boolean | null;
     /** `lf.pluginGain.<n>.<key>`, when stored and in range. */
     stored: number | null;
   } | null;

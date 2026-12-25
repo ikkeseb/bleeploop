@@ -991,6 +991,40 @@ await probe(async ({ browser, open }) => {
   r = await rigSettle();
   assert.deepEqual({ gains: r.gains, faders: r.faders }, { gains: [[1, 0.5]], faders: ['0.75', '0.5'] }, 'one plain SetSlotGain; the gesture kept over the import\'s answer');
 
+  // H5, by role. An untouched amp the scan did not find is imported at 0.1. It fails to come up at that
+  // launch; at the next it applies as an effect and takes 0.9, once. One that applies as an instrument keeps
+  // 0.1, and a level the player set first stays. One the scan found and could not classify played at 0.1 in the
+  // releases, so it stays there.
+  const unitFrame = (seq, over) => ({ ...resetFrame([
+    { units: [{ id: 1001, kind: 'plugin', plugin: saved(AMP), bypass: false, source: false, name: AMP.name, latency: 0, state: 'seated', ...over }], latency: 0, held: false },
+    { units: [], latency: 0, held: false },
+  ]), seq });
+  const upgradeUnfound = async (scan = []) => {
+    await chainLaunch({ seed: V089_NO_LEVEL, scan, rig: {} });
+    r = await rigSettle();
+    assert.equal(r.calls[1][1].slots[0].volume, 0.1);
+  };
+  const unitShows = async (seq, over) => {
+    await cp.evaluate((f) => window.__lf.native.emit(f), unitFrame(seq, over));
+    await cp.waitForTimeout(200);
+    return gainsSent();
+  };
+  await upgradeUnfound();
+  assert.deepEqual(await unitShows(2, { state: 'failed', error: 'injected' }), [], 'a plugin that failed says no role');
+  await chainLaunch({ rig: held(r) });
+  assert.deepEqual(await unitShows(2, { state: 'loading' }), [], 'nor one still loading');
+  assert.deepEqual(await unitShows(3), [[0, 0.9]], 'applied as an effect at the next launch: the amp\'s level');
+  assert.equal((await faderValues())[0], '0.9');
+  await chainLaunch({ rig: held(r) });
+  assert.deepEqual(await unitShows(2), [], 'once');
+  await upgradeUnfound();
+  assert.deepEqual(await unitShows(2, { source: true }), [], 'an instrument keeps the quiet level');
+  await upgradeUnfound([{ ...AMP, isEffect: null }]);
+  assert.deepEqual(await unitShows(2), [], 'found but unclassified: the level it always had');
+  await upgradeUnfound();
+  await fader('A').fill('0.3');
+  assert.deepEqual(await unitShows(2), [[0, 0.3]], 'the player\'s own level stays');
+
   // H5, refused. The fader stays where the player put it. A gesture the engine took (0.5), then a reset frame
   // replaying an older level (0.3) arrives late: the gesture stays. The next gesture (0.25) is refused while other
   // commands keep coming (each batch busy a while, so they queue): it stays shown and goes again in batches of its
