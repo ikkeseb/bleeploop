@@ -23,9 +23,9 @@ import './fxpanel.css';
  * A param's read-out, with its unit, formatted from the definition's `unit` and range (`fx-metadata.ts`):
  * Hz, kHz from 1000 (one decimal below 10 kHz); semitones signed (`+3 st`, `−3 st`, as the dB read-outs
  * sign); a unitless 0..1 amount in percent, as DUB FEEDBACK beside it; any other unitless value (the
- * filter's Reso) with two decimals. IN FX's sends read through it too (`src/ui/transport/InputFx.tsx`).
+ * filter's Reso) with two decimals.
  */
-export function formatVal(v: number, def: FxParamDef): string {
+function formatVal(v: number, def: FxParamDef): string {
   if (def.choices) return def.choices[Math.round(v)] ?? String(v);
   if (def.unit === 'Hz') {
     if (v < 1000) return `${Math.round(v)} Hz`;
@@ -44,9 +44,8 @@ export function formatVal(v: number, def: FxParamDef): string {
 
 function ParamControl(props: { index: number; fxIndex: number; fx: string; def: FxParamDef }) {
   const key = `fx${props.fxIndex}.${props.def.key}` as const;
-  // The control's name: track, effect and parameter ("Track 1 delay mix"), as IN FX names its sends'
-  // (`src/ui/transport/InputFx.tsx`). The wrapping label alone would give every effect's Mix the same
-  // name, with the numeric readout read into it.
+  // The control's name: track, effect and parameter ("Track 1 delay mix"). The wrapping label alone would give
+  // every effect's Mix the same name, with the numeric readout read into it.
   const name = `Track ${props.index + 1} ${props.fx.toLowerCase()} ${props.def.label.toLowerCase()}`;
   const value = () => looper.mixShown(props.index, key);
   const set = (v: number) => looper.setFxParam(props.index, props.fxIndex, props.def.key, v);

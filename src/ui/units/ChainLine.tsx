@@ -35,12 +35,10 @@ import { faceOpen, registerPlate, toggleFace, type FaceKind } from './face-store
 import { addOttMini } from './ott-loop';
 import { paramOf } from './UnitFace';
 import '../looper/fxpanel.css';
-import '../transport/input-fx.css';
 import './units.css';
 
 /**
- * A slot's chain on its signal line (`InstrumentSlot.tsx` draws it in place of the fixed topology while
- * `platform.chain.available`): one plate per unit in chain order, then the `+` bay. Every plate has the
+ * A slot's chain on its signal line (`InstrumentSlot.tsx`): one plate per unit in chain order, then the `+` bay. Every plate has the
  * row's one anatomy (`slot.css` `.plate`): its lamp (the bypass, `ToggleUnit`), its name, a small mark
  * (a plugin's format and its editor glyph, a built-in's miniature) and the menu chevron (Editor,
  * Parameters, Move left, Move right, Remove). A unit not seated says so under its name, never in a new
@@ -693,8 +691,7 @@ function UnitParams(props: { unit: () => UnitState }) {
 /**
  * Each plugin unit's parameter sends, by unit, apart from its drawer: a value the player dragged is sent
  * even if the drawer closes before its turn, while the unit stays seated (a unit no longer seated drops
- * what still waits). One `setParameter` in flight per unit, as the slot drawer's (`PluginControls.tsx`
- * `PluginParams`, which states the rule in full): two sets at once can reach the plugin in either order,
+ * what still waits). One `setParameter` in flight per unit: two sets at once can reach the plugin in either order,
  * and a plugin may echo a set back, so with one in flight the echo of the last set lands last. A drawer
  * opened again joins its unit's queue, so a closed drawer's sends and a new one's never overlap.
  */
@@ -750,7 +747,7 @@ async function sendWaiting(unit: number, q: ParamSends) {
   }
 }
 
-/** Rows a plugin's parameters preview shows at most (as the old drawer's). */
+/** Rows a plugin's parameters preview shows at most. */
 const PLUGIN_PARAMS = 12;
 
 /**
@@ -903,7 +900,7 @@ function AddBay(props: {
         <Icon name="plus" size={16} />
       </button>
       <RowPopoverPanel pop={pop} id={id} label={`Add to slot ${letter}`} role="menu" class="sound-pop">
-        <SoundLibrary slot={props.slot} chain plugins={pickerPlugins()} current="" effects={effects}
+        <SoundLibrary slot={props.slot} plugins={pickerPlugins()} effects={effects}
           synths={caps.sources && builtin('synth')} pick={pick} close={() => pop.close(false)} />
       </RowPopoverPanel>
     </>

@@ -273,10 +273,10 @@
   outline: 2px solid var(--cyan);
   outline-offset: 2px;
 }
-/* the slot's refusal tag hangs under the `+` (slot.css `.pc__err`, anchored as the plates' are); it sits
+/* the slot's refusal tag hangs under the `+` (slot.css `.pc__err`); it sits
    outside the line, whose fold may mask what scrolls */
 .slot.slot {
-  anchor-scope: --err-live, --err-plate, --err-add;
+  anchor-scope: --err-live, --err-add;
 }
 .slot .unit-add {
   anchor-name: --err-add;
@@ -291,6 +291,52 @@
 }
 .slot .unit-add[aria-expanded='true'] {
   anchor-name: --slot-pop, --slot-pop-plate, --err-add;
+}
+/* ---- a synth's or a plugin's parameters: a popover under the row (slot.css's `.slot-pop`), the lane FX panel's
+   sliders (fxpanel.css) on the floating panel tone. Label, slider and value sit in fixed columns ---- */
+.infx-pop .infx {
+  width: 440px;
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 6px 6px 4px;
+  background: none;
+  box-shadow: none;
+}
+.infx__head {
+  display: grid;
+  gap: 4px;
+  margin: 0 0 6px;
+}
+.infx__name {
+  font: 600 14px / 1 var(--font-legend);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+.infx__blurb {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--faint);
+}
+.infx-pop .fxp-mod__params {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+.infx-pop .fxp-param {
+  grid-template-columns: 48px 1fr 56px;
+  gap: 10px;
+  min-height: 28px;
+  align-items: center;
+}
+.infx-pop .fxp-param__label {
+  font-size: 12px;
+}
+.infx-pop .fxp-param__val {
+  min-width: 0;
+  font-size: 12px;
 }
 .unit-params__none {
   margin: 4px 2px;

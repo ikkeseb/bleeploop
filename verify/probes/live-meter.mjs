@@ -256,7 +256,7 @@ await probe(async ({ open }) => {
       await page.getByRole('button', { name: 'Live input for slot A', exact: true, pressed: false }).waitFor();
       await page.waitForFunction(() => !document.querySelector('[aria-label="Live input for slot A"]')?.disabled);
       assert.equal(await liveCap(1), 'off', 'a lost LIVE press leaves the slot not live');
-      assert.equal(consumeConsoleErrors('[PluginControls] go-live toggle failed').length, 1, 'the lost GO LIVE reaches the release log');
+      assert.equal(consumeConsoleErrors('[live] go-live toggle failed').length, 1, 'the lost GO LIVE reaches the release log');
       assert.deepEqual(await told(), ['Could not go live. Press LIVE again.'], 'a lost GO LIVE is told once, by GO LIVE');
       await live(1).click();
       await page.getByRole('button', { name: 'Live input for slot A', exact: true, pressed: true }).waitFor();
@@ -265,7 +265,7 @@ await probe(async ({ open }) => {
       await page.locator('.toast', { hasText: 'Could not stop the live input. Press LIVE again.' }).waitFor({ timeout: 5000 });
       await page.waitForFunction(() => !document.querySelector('[aria-label="Live input for slot A"]')?.disabled);
       assert.equal(await liveCap(1), 'on', 'a lost stop leaves the slot live');
-      assert.equal(consumeConsoleErrors('[PluginControls] go-live toggle failed').length, 1, 'the lost stop reaches the release log');
+      assert.equal(consumeConsoleErrors('[live] go-live toggle failed').length, 1, 'the lost stop reaches the release log');
       assert.deepEqual(
         (await told()).filter((m) => m !== 'Could not go live. Press LIVE again.'),
         ['Could not stop the live input. Press LIVE again.'],
@@ -282,7 +282,7 @@ await probe(async ({ open }) => {
       await page.evaluate(() => void (window.__lf.native.dropped = null));
       assert.equal(await liveCap(1), 'off', 'a stop the engine applied shows, whatever the batch answered');
       consumeConsoleErrors('[platform] native MIDI dropped input');
-      assert.equal(consumeConsoleErrors('[PluginControls] go-live toggle failed').length, 1);
+      assert.equal(consumeConsoleErrors('[live] go-live toggle failed').length, 1);
     }
     assert.deepEqual(consoleErrors, [], `${tag}: no console errors`);
     await page.context().close();

@@ -15,7 +15,7 @@
   --sig-w: 20px;
   --name-max: calc(220px * var(--ui));
   display: flex;
-  align-items: flex-start; /* an open drawer grows its own slot only */
+  align-items: flex-start;
   flex: 0 0 auto;
   min-width: 0;
   overflow-x: clip; /* a line too long for the row is folded (row-fit.ts), never drawn past it */
@@ -41,7 +41,7 @@
   box-shadow: 1px 0 0 rgba(255, 255, 255, 0.04);
 }
 
-/* ---- a slot: its line, then (in flow under it) the install hint and the parameters drawer ---- */
+/* ---- a slot: its line, then (in flow under it) the install hint ---- */
 .slot.slot {
   order: 1;
   flex: 2 1 0;
@@ -58,9 +58,8 @@
 .src:has(> .slot--a.slot--fold) > .slot--b {
   order: 1;
 }
-/* a folded slot (the row too narrow for both lines, or slot B's first run): its one plate, hugged */
-.slot.slot--fold,
-.slot.slot--folded {
+/* a folded slot (the row too narrow for both lines): its one plate, hugged */
+.slot.slot--fold {
   flex: 0 0 auto;
 }
 .slot__line {
@@ -125,14 +124,12 @@
   outline: 2px solid var(--cyan);
   outline-offset: 2px;
 }
-.slot__in option,
-.slot__source option {
+.slot__in option {
   background: var(--option);
   color: var(--text);
   font-weight: 500;
 }
-.slot__in option:checked,
-.slot__source option:checked {
+.slot__in option:checked {
   background: #2a2d35;
   color: #fff;
 }
@@ -146,26 +143,20 @@
 .slot__line {
   position: relative;
 }
-/* a refusal or a failure beside a control (the editor's, LIVE's): a small tag hanging under the control,
+/* a refusal or a failure beside a control (LIVE's, the `+`'s): a small tag hanging under the control,
    its right edge on the control's (flipped to the left edge near the window's), out of the line's flow, so
    it never makes the row refold under the hand that caused it. Fixed and anchored to the control it follows,
    as the row's popovers are: the slot row's pane clips what hangs past it (a tag positioned in the line
    was cut off under the row, and its static place was the chain's start, past the window's left edge).
    One anchor name per kind, scoped to its slot, so both slots' tags stand at once. */
 .slot {
-  anchor-scope: --err-live, --err-plate;
+  anchor-scope: --err-live;
 }
 .slot .slot__live:has(+ .pc__err) {
   anchor-name: --err-live;
 }
-.slot .plate:has(+ .pc__err) {
-  anchor-name: --err-plate;
-}
 .slot .slot__live + .pc__err {
   position-anchor: --err-live;
-}
-.slot .plate + .pc__err {
-  position-anchor: --err-plate;
 }
 .slot .pc__err {
   position: fixed;
@@ -251,38 +242,15 @@
 .plate--idle .plate__name {
   color: #c3c8cf;
 }
-/* bypassed (an input effect switched off): lamp dark, name secondary */
+/* bypassed: lamp dark, name secondary */
 .plate.plate--byp {
   background: linear-gradient(#1f2226, #1a1c20);
 }
 .plate--byp .plate__name {
   color: var(--dim);
 }
-/* empty (Off, a first run's ask, a change on its way): recessed, the picker's words in it */
-.plate.plate--empty {
-  min-width: calc(150px * var(--ui));
-  padding-right: calc(10px * var(--ui));
-  background: #0d0f11;
-  box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.95), inset 0 3px 7px rgba(0, 0, 0, 0.55), 0 1px 0 rgba(255, 255, 255, 0.05);
-}
-.plate--empty .plate__name {
-  color: var(--dim);
-  font-weight: 600;
-}
-.plate--empty:hover .plate__name,
-.plate--ask .plate__name {
-  color: var(--text);
-}
-.plate--empty > .plate__pick {
-  flex: 1 1 auto; /* the whole recessed plate picks */
-}
-.plate--empty > .plate__pick > .slot-icon {
-  margin-left: auto;
-  color: var(--dim);
-}
-
 /* the lamp: a round cap with a lens; lit, a tight bloom in the play green. A button where it switches the
-   unit (an input effect's power), an indicator where nothing can (a loaded source: lit while it plays) */
+   unit, an indicator on a folded slot */
 .plate__lamp {
   position: relative;
   flex: none;
@@ -327,16 +295,6 @@ button.plate__lamp:active {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 1px 0 #101215, 0 2px 2px rgba(0, 0, 0, 0.5);
 }
 
-/* the name: a unit's name, and on a source plate the slot's source picker (a transparent select laid
-   over it, opening the sound library) */
-.plate__pick {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  cursor: pointer;
-}
 .plate__name {
   min-width: 0;
   max-width: var(--name-max);
@@ -346,52 +304,10 @@ button.plate__lamp:active {
   font: 650 calc(16px * var(--ui)) / 1.2 var(--font-name);
   color: var(--text);
 }
-/* a missing plugin's plate: its name over its state, in tone (colour is sound) */
-.plate__lines {
-  display: flex;
-  flex-direction: column;
-  gap: calc(3px * var(--ui));
-  min-width: 0;
-}
-.plate .plate__lines > .plate__name {
-  line-height: 1.1;
-  color: var(--text);
-}
-.plate__state {
-  font: 600 calc(11px * var(--ui)) / 1 var(--font-legend);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  white-space: nowrap;
-  color: var(--dim);
-}
-.plate__state > b {
-  font-weight: inherit;
-  color: var(--text);
-}
 .plate__name--fx {
   font: 600 calc(14px * var(--ui)) / 1 var(--font-legend);
   letter-spacing: 0.06em;
   text-transform: uppercase;
-}
-.plate__pick:hover .plate__name {
-  color: var(--engaged);
-}
-.slot .plate__pick > .slot__source {
-  position: absolute;
-  inset: -6px -4px;
-  width: calc(100% + 8px);
-  height: calc(100% + 12px);
-  opacity: 0;
-  cursor: pointer;
-  font: inherit;
-}
-.slot .plate__pick > .slot__source:disabled {
-  cursor: default;
-}
-.plate__pick:has(> .slot__source:focus-visible) {
-  outline: 2px solid var(--cyan);
-  outline-offset: 3px;
-  border-radius: 3px;
 }
 /* the right end: what the unit is (a format mark, the keys of a synth) and the plugin's window */
 .plate__what {
@@ -571,14 +487,6 @@ button.plate__lamp:active {
   .slot .slot__vdb {
     min-width: 64px;
   }
-  /* With the knob already hidden, tighten the gaps around the meter on the legacy FX line. Both
-     slots' live input, source, meter and full dB readout fit the default window. */
-  .src:has(.plate--fx) .slot__out {
-    padding-left: 8px;
-  }
-  .src:has(.plate--fx) .slot__vol {
-    margin-left: 6px;
-  }
   .slot .slot__meter {
     width: 48px;
   }
@@ -605,13 +513,6 @@ button.plate__lamp:active {
 .slot--active .slot__fold-id {
   color: var(--engaged);
 }
-/* folded, a missing plugin's long name gives way to its state line */
-.slot__fold > .plate__lines {
-  text-align: left;
-}
-.slot__fold > .plate__lines > .plate__name {
-  max-width: calc(var(--name-max) * 0.64);
-}
 .slot__fold > .slot-icon {
   color: var(--dim);
 }
@@ -620,7 +521,7 @@ button.plate__lamp:active {
   margin-left: 2px;
 }
 
-/* ---- in flow under the line: the install hint and the parameters drawer ---- */
+/* ---- in flow under the line: the install hint ---- */
 .slot .slot__plugin-note {
   display: block;
   max-width: 64ch;
@@ -642,38 +543,19 @@ button.plate__lamp:active {
   }
 }
 /* the hint is a whole extra line: under the 600 px window floor it yields to the lanes' reach
-   (`verify/probes/layout-reachability.mjs --plugin-source`) */
+   (`verify/probes/layout-reachability.mjs`) */
 @media (max-height: 640px) {
   .slot .slot__plugin-note {
     display: none;
   }
 }
-.slot__drawer {
-  display: none;
-}
-.slot__drawer.slot__drawer--open {
-  display: block;
-  max-width: calc(880px * var(--ui));
-  margin: 2px 0 10px;
-  padding: 12px 16px 14px;
-  min-height: 0;
-  max-height: 40vh;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  border-radius: var(--r-well);
-  background: var(--surf-2);
-  box-shadow: inset 0 1px 0 var(--hair);
-  cursor: default;
-}
-
-/* ---- the row's popovers: a plate's menu, an input effect's settings. One open at a time; it hangs under
+/* ---- the row's popovers: a plate's menu, its parameters, the `+` menu. One open at a time; it hangs under
    its trigger (anchor positioning) and flips to the trigger's right edge near the window's ---- */
 .slot-pop__trigger[aria-expanded='true'] {
   anchor-name: --slot-pop;
 }
 /* its top hangs from the trigger's plate, whose bottom edge sits lower than the trigger's (a popover hung
    from the trigger covered the plate's lower edge) */
-.plate:has(.plate__pick > .slot-pop__trigger[aria-expanded='true']),
 .plate:has(> .slot-pop__trigger[aria-expanded='true']) {
   anchor-name: --slot-pop-plate;
 }
@@ -744,7 +626,7 @@ button.plate__lamp:active {
   background: var(--edge);
 }
 
-/* FORCED COLORS: the lamp's lit lens is a colour; an outline marks an input effect that is on */
+/* FORCED COLORS: the lamp's lit lens is a colour; an outline marks a unit that is on */
 @media (forced-colors: active) {
   .plate__lamp[aria-pressed='true'],
   .plate__lamp.is-on {
