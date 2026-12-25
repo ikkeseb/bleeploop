@@ -157,12 +157,13 @@ impl UnitProcessor for ClampingEcho {
 pub(crate) struct ClampingBuiltinFactory {
     latency: Frame,
     fail_kind: Option<(UnitKind, String)>,
+    fail_rate: Option<u32>,
     tracker: Option<Arc<BoxTracker>>,
 }
 
 impl ClampingBuiltinFactory {
     pub(crate) fn new() -> Self {
-        Self { latency: 0, fail_kind: None, tracker: None }
+        Self { latency: 0, fail_kind: None, fail_rate: None, tracker: None }
     }
 
     pub(crate) fn with_latency(mut self, latency: Frame) -> Self {
@@ -175,6 +176,12 @@ impl ClampingBuiltinFactory {
         self
     }
 
+    /// Refuses every build for a device at `rate`.
+    pub(crate) fn failing_rate(mut self, rate: u32) -> Self {
+        self.fail_rate = Some(rate);
+        self
+    }
+
     pub(crate) fn with_tracker(mut self, tracker: Arc<BoxTracker>) -> Self {
         self.tracker = Some(tracker);
         self
@@ -182,7 +189,10 @@ impl ClampingBuiltinFactory {
 }
 
 impl BuiltinFactory for ClampingBuiltinFactory {
-    fn build(&self, kind: UnitKind, params: &Params, _terms: Terms) -> Result<(Unit, Params), String> {
+    fn build(&self, kind: UnitKind, params: &Params, terms: Terms) -> Result<(Unit, Params), String> {
+        if self.fail_rate == Some(terms.rate) {
+            return Err(format!("no build at {} Hz", terms.rate));
+        }
         if let Some((fk, msg)) = &self.fail_kind {
             if kind == *fk {
                 return Err(msg.clone());
@@ -5717,4 +5727,28 @@ fn a_reload_that_times_out_ends_its_reload() {
     chains.unload_all(host);
     chains.join_all();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A built-in that one device's rate refused parks there and plays again on the next device: nothing of its
+/// own could ask for that.
+#[test]
+fn a_builtin_one_devices_rate_refused_plays_on_the_next() {
+    let device = start_device();
+    let host = device.host();
+    let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new().failing_rate(44_100)));
+    assert!(typed_add(&chains, host, 0, 380, echo_spec(0.5, false), 0, &no_open).is_ok());
+    let plate = || {
+        host.drain_feed(&mut Vec::new());
+        plate_state(host, 380)
+    };
+
+    device.rebuild_at(44_100, 256);
+    wait_until(PATIENCE, "the echo parks", || plate().parked);
+    device.rebuild_at(96_000, 256);
+    wait_until(PATIENCE, "the echo plays again", || {
+        plate().state == PlateState::Seated && engine_chain_summary(&device, 0) == [(380, false)]
+    });
+    assert_eq!((plate().error, plate().parked), (None, false));
+    chains.unload_all(host);
+    chains.join_all();
 }
