@@ -47,7 +47,7 @@ const OWNER_POLL: Duration = Duration::from_millis(20);
 const LOAD_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Bound for a stopping owner to collect a unit box already on its way back from the engine before
-/// declaring it abandoned (as `chain_cmds`' `REMOVE_TIMEOUT` outside the tests).
+/// declaring it abandoned (as long as `chain_cmds::REMOVE_TIMEOUT` outside the tests).
 const STOP_RETURN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The answer of a load whose setup outlasted its wait before it claimed: the owner may still be in

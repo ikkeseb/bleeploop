@@ -1968,7 +1968,7 @@ fn scan_one_vst3(path: &str) -> Result<ScanOutcome, String> {
 
 /// A VST3 factory's `Audio Module Class` descriptors, and whether its classes may change at the
 /// next load (`kClassesDiscardable` in its factory info: the outcome is never cached). The
-/// descriptor `id` is the class TUID hex-encoded — a stable id `plugin_load` parses back to
+/// descriptor `id` is the class TUID hex-encoded — a stable id the load (`vst3_engine`) parses back to
 /// `createInstance` the exact class.
 ///
 /// # Safety

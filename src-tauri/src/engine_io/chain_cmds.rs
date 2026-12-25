@@ -66,7 +66,8 @@ const BUILTIN_EXIT_WAIT: Duration = Duration::from_millis(200);
 /// Bound for stopping/joining a late entry that finished opening after `join_all` already completed.
 const LATE_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Unheld wait bound for `chain_remove` and `chain_move` (mirrors `host::owned_plugin::REMOVE_TIMEOUT`).
+/// Unheld wait bound for `chain_remove` and `chain_move`: a crossfade and a block, with room for a slow device.
+/// (Tests wait 10 s: the render thread of a `TestDevice` can starve for 2 s on a loaded machine.)
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 2 });
 
 /// How long an add waits for a leaving instance of the same plugin file ([`Chains::wait_departing`]).
@@ -3052,8 +3053,8 @@ pub async fn chain_tone_take(
 }
 
 /// Park a session's tone for the units it may go to. The raw request body is the tone file's bytes;
-/// headers: `slot`, `plugin` (`{ format, path, id }` as JSON, ASCII with `\u` escapes, as
-/// `plugin_tone_import`), `unit` (optional: the unit the session saved it for), `epoch`. The tone is
+/// headers: `slot`, `plugin` (`{ format, path, id }` as JSON, ASCII with `\u` escapes),
+/// `unit` (optional: the unit the session saved it for), `epoch`. The tone is
 /// checked against `plugin` and nothing is written unless no unit matches (then it becomes the slot's
 /// file, token `null`). With `named: 1` the tone is always parked for a new unit instead.
 #[tauri::command]

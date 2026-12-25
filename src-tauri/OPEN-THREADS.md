@@ -87,8 +87,8 @@
   already taken and go on to the device's close while the first still drops MIDI. Not new with the rig
   (the exit's caller is bounded by its 8 s `recv_timeout`). Next check: read `engine_io/mode.rs`'
   `shutdown` for a once-guard; a test that calls the shutdown twice.
-- Tone recall: an owner's save of plugin P in slot S waits on that tone's own in-flight store write (an
-  import of P into S under its write lock). A disk write that hangs therefore stalls that owner, and an
+- Tone recall: an owner's save of its unit's tone waits on that tone's own in-flight store write (a
+  redeem of it under its write lock). A disk write that hangs therefore stalls that owner, and an
   unload joins it without a timeout (the app's exit is bounded). Other tones' writes never block it; a
   store worker doing the file I/O would remove the wait.
 - Chain tones: an add's files and its import token do not follow every outcome (read from source, never
@@ -142,19 +142,10 @@
   stacks for `LdrpLoaderLock`.
 - A plugin binary removed between its add's file check (`refused_before_code`) and its load answers `Plugin`,
   not `Host`, so the next launch forgets that unit (a microsecond window). Next check: none planned.
-- An unload that gives up waiting (6 s) for a command still using the handle empties the slot while
-  that command's drop of the handle still tears the plugin down (read from source, never run; no
-  command found holds a handle that long: each owner round trip is ≤ 5 s). A load meanwhile fails on
-  "already holds a unit" (rig recall keeps the plugin) or wins the slot first; the late owner's unit
-  may sound for its crossfade. A load whose unit went in as its 15 s bound ran out, and whose report
-  then took 2 s more, frees the slot the same way (`engine_slot::LoadClaim`). Next check: a slot test
-  in `engine_io/plugins.rs` that holds a handle clone past the unload wait, then loads. A fix carries
-  an owner-ended flag in `Leaving`.
 - VST2 host gaps (read from source, none reproduced; the only real plugins tried are ReaJS and
   ReaStream, which load, open their editors and swap, and whose `native:tone-recall` fails because
   neither has a parameter that holds a value):
-  a restart whose unit the engine does not hand back within 2 s leaves the unit silent until the
-  plugin's next `audioMasterIOChanged`; `effSetChunk` answers no verdict, so a chunk the plugin
+  `effSetChunk` answers no verdict, so a chunk the plugin
   could not use is reported as restored; a program is selected without
   `effBeginSetProgram`/`effEndSetProgram`; the plugin gets notes only (no CC, pitch bend or SysEx)
   and a time info without transport; `FAULT_PROCESS` has no VST2 site (its process call
@@ -342,12 +333,6 @@
   accepts the add), so it can run ahead of a later add queued on that slot. Next check: a probe that
   queues an add behind a held remove during a take and times the add, then one that removes a loading
   unit with a second add queued behind it.
-- `chain_tests.rs`' `legacy_install_during_take_returns_within_settle_seats_on_end_and_surfaces_refusal`
-  is load-sensitive: its two wall bounds that are its claim (each held install returns within the
-  slot host's `SETTLE`, 2 s) failed once in a 479-test `cargo test -p app` run and pass alone; its waits
-  for something that must happen are `test_rig::PATIENCE`. Next check: if it fails on CI's loaded
-  runner, see which bound; a claim free of wall time needs the install's own outcome (returned on
-  `Held`, not on the `SETTLE` timeout), which `SlotHost::install` does not report.
 - A note can overtake a synth pick held at the unit gate (read from source, never run): across
   a device rebuild a queued `PickSynth` waits at the gate for its SYNTH's reseat; once the SYNTH is back in the
   engine but its `Seat` answer is still unread (the model says reseating), a fresh `NoteOn` through
@@ -378,7 +363,7 @@
   whether the held note sounds.
 - The shared CLAP owner sends notes only as CLAP note events (`host/clap_engine.rs`, the `NoteOnEvent` /
   `NoteOffEvent` arms): a CLAP instrument whose note port takes only MIDI would seat and stay silent, on
-  Windows, the ordinary Linux slots and the chain alike (read from source, never met). Next check: a
+  Windows and Linux alike (read from source, never met). Next check: a
   MIDI-only build of the LF Test Tone fixture played through a slot, or a look at which real CLAP
   instruments declare a MIDI-only note port.
 - The Windows `engine_io::tests::wasapi_joins_the_input_across_a_400_ppm_skew_without_starving` failed once
