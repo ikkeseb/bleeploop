@@ -11,9 +11,9 @@ import { wavLayout, writeWav, type WavSource } from './wav.ts';
 export type WavEntry = { name: string; wav: WavSource };
 export type ZipInput = ZipEntry | WavEntry;
 
-/** IEEE CRC-32, slicing by eight. Table k advances a byte's CRC by k more zero bytes. */
+/** IEEE CRC-32, slicing by sixteen. Table k advances a byte's CRC by k more zero bytes. */
 const CRC = (() => {
-  const tables = new Int32Array(8 * 256);
+  const tables = new Int32Array(16 * 256);
   for (let n = 0; n < 256; n++) {
     let c = n;
     for (let i = n; i < tables.length; i += 256) {
@@ -24,19 +24,28 @@ const CRC = (() => {
   return tables;
 })();
 
-/** CRC-32 of a byte array (unsigned 32-bit). */
+/** CRC-32 of a byte array (unsigned 32-bit). Bytes one at a time to the first aligned word, then four words a
+ * step (little-endian, as every machine the app runs on), then the rest: a saved jam is checked while the
+ * player waits for its loops. */
 export function crc32(bytes: Uint8Array): number {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let c = -1;
   let i = 0;
-  // ZIP payloads can start at any byte. Fold eight bytes per step on long WAVs.
-  for (; i + 8 <= bytes.length; i += 8) {
-    const a = c ^ view.getUint32(i, true);
-    const b = view.getUint32(i + 4, true);
-    c = CRC[0x700 + (a & 255)] ^ CRC[0x600 + ((a >>> 8) & 255)] ^ CRC[0x500 + ((a >>> 16) & 255)] ^ CRC[0x400 + (a >>> 24)]
-      ^ CRC[0x300 + (b & 255)] ^ CRC[0x200 + ((b >>> 8) & 255)] ^ CRC[0x100 + ((b >>> 16) & 255)] ^ CRC[b >>> 24];
+  const bytewise = (end: number) => {
+    for (; i < end; i++) c = CRC[(c ^ bytes[i]) & 255] ^ (c >>> 8);
+  };
+  // A short one goes bytewise whole: it may end before the first aligned word.
+  bytewise(bytes.length < 16 ? bytes.length : -bytes.byteOffset & 3);
+  const whole = ((bytes.length - i) >>> 2) & ~3;
+  const words = whole > 0 ? new Int32Array(bytes.buffer, bytes.byteOffset + i, whole) : [];
+  for (let w = 0; w < whole; w += 4) {
+    const x = c ^ words[w], y = words[w + 1], z = words[w + 2], v = words[w + 3];
+    c = CRC[0xf00 + (x & 255)] ^ CRC[0xe00 + ((x >>> 8) & 255)] ^ CRC[0xd00 + ((x >>> 16) & 255)] ^ CRC[0xc00 + (x >>> 24)]
+      ^ CRC[0xb00 + (y & 255)] ^ CRC[0xa00 + ((y >>> 8) & 255)] ^ CRC[0x900 + ((y >>> 16) & 255)] ^ CRC[0x800 + (y >>> 24)]
+      ^ CRC[0x700 + (z & 255)] ^ CRC[0x600 + ((z >>> 8) & 255)] ^ CRC[0x500 + ((z >>> 16) & 255)] ^ CRC[0x400 + (z >>> 24)]
+      ^ CRC[0x300 + (v & 255)] ^ CRC[0x200 + ((v >>> 8) & 255)] ^ CRC[0x100 + ((v >>> 16) & 255)] ^ CRC[v >>> 24];
   }
-  for (; i < bytes.length; i++) c = CRC[(c ^ bytes[i]) & 255] ^ (c >>> 8);
+  i += whole * 4;
+  bytewise(bytes.length);
   return ~c >>> 0;
 }
 
