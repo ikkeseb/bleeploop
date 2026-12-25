@@ -33,17 +33,39 @@ if (-not (Install $inf)) {
   $inf = 'vbMmeCable64_win7.inf'
   if (-not (Install $inf)) { throw 'no cable driver loads' }
 }
-# The card. Its publisher is trusted first, so the install asks nothing; the runner's image runs in test mode.
+# The card. Its own signature has lapsed and would stop at a dialog nobody answers, so it is signed again with
+# a certificate made here (the runner's image runs in test mode).
+function Shot($name) {
+  New-Item -ItemType Directory -Force out | Out-Null
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+  [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+  $bmp.Save((Join-Path (Resolve-Path out).Path "00-$name.png"))
+}
+function Bounded($exe, $arguments, $name) {
+  $p = Start-Process $exe -ArgumentList $arguments -PassThru -RedirectStandardOutput (Join-Path $dir "$name.txt")
+  if (-not $p.WaitForExit(60000)) { Shot "$name-hangs"; $p.Kill(); Write-Warning "${name}: no answer in 60 s" }
+  Get-Content (Join-Path $dir "$name.txt") | Out-Host
+}
 Expand-Archive (Join-Path $dir 'scream.zip') (Join-Path $dir 'scream')
 $drv = Join-Path $dir 'scream\Install\driver\x64'
-$sig = Get-AuthenticodeSignature (Join-Path $drv 'scream.cat')
-Write-Host "scream.cat: $($sig.Status), $($sig.SignerCertificate.Subject)"
-if ($sig.SignerCertificate) {
-  $cer = Join-Path $dir 'scream.cer'
-  [IO.File]::WriteAllBytes($cer, $sig.SignerCertificate.Export('Cert'))
-  foreach ($store in 'Root', 'TrustedPublisher') { certutil -addstore $store $cer | Out-Null }
+$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=win-journey scratch' -CertStoreLocation Cert:\LocalMachine\My
+$cer = Join-Path $dir 'scratch.cer'
+Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+foreach ($store in 'Root', 'TrustedPublisher') { certutil -addstore $store $cer | Out-Null }
+Set-AuthenticodeSignature (Join-Path $drv 'Scream.sys') $cert -HashAlgorithm SHA256 | Format-Table Status, Path | Out-Host
+Remove-Item (Join-Path $drv 'scream.cat')
+$inf2cat = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter Inf2Cat.exe -ErrorAction SilentlyContinue | Select-Object -Last 1
+if ($inf2cat) { & $inf2cat.FullName "/driver:$drv" /os:10_X64 /uselocaltime | Out-Host }
+if (-not (Test-Path (Join-Path $drv 'scream.cat'))) {
+  Write-Host 'no Inf2Cat: a plain file catalog'
+  New-FileCatalog -Path $drv -CatalogFilePath (Join-Path $dir 'scream.cat') -CatalogVersion 2.0 | Out-Null
+  Move-Item (Join-Path $dir 'scream.cat') $drv
 }
-& $devcon install (Join-Path $drv 'Scream.inf') '*Scream' | Out-Host
+Set-AuthenticodeSignature (Join-Path $drv 'scream.cat') $cert -HashAlgorithm SHA256 | Format-Table Status, Path | Out-Host
+Bounded $devcon @('install', "`"$(Join-Path $drv 'Scream.inf')`"", '*Scream') 'scream'
+Get-PnpDevice -Class MEDIA | Format-Table -AutoSize Status, FriendlyName, InstanceId | Out-String | Write-Host
 foreach ($svc in 'AudioEndpointBuilder', 'AudioSrv') { Restart-Service $svc -Force -ErrorAction Continue }
 # The runner's image denies the microphone, and so every input, to the user.
 reg add 'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone' /v Value /t REG_SZ /d Allow /f | Out-Host
