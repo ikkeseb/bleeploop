@@ -1,8 +1,8 @@
 // Boot's first step (`main.tsx` imports this before the app): the session worker asks the store for the latest
 // jam. WebKit starts a worker, and carries every step of its database request, over the page's own thread, so
 // one started once the app's modules and its first render hold that thread waits for them: some 200 ms, and the
-// loops with it. The rest of the app therefore waits here until the request is on its way, some ms, and never
-// past `ASKED_MS`. The jam itself is unpacked in the worker: on the page it would hold up the device's answer.
+// loops with it. The rest of the app therefore waits here until the request is on its way, some ms, or about
+// `ASKED_MS` when it does not say so. The jam itself is unpacked in the worker: on the page it would hold up the device's answer.
 import { platform, TIME_SIGNATURES } from '../platform';
 import { readLatestInWorker } from './recovery-encode';
 

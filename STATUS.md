@@ -60,7 +60,8 @@ it answered and refill this list from § Not heard yet: at most five, and the do
    a jump in level? Is it the right sound each time? Then open the amp's window. (dev only until heard; a build
    from before 2026-12-25 still goes silent for 0.1 to 0.3 s at each pick)
 3. **Close and reopen.** With loops playing, turn a knob on the amp and close the app at once. Are the loops, the
-   amp and that last turn back at the next start?
+   amp and that last turn back at the next start? The loops are read from the app's first moment since 2026-12-25:
+   do they come in together with the guitar, whole and from the top?
 4. **A take with something heavy starting beside it,** stopped just past a bar line. Does the take stay, with no
    hole you can hear? (dev only until heard)
 5. **ECHO on a held chord while you tap a new tempo,** before the first loop. The echo now bends for a moment where
