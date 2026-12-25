@@ -37,16 +37,12 @@ await probe(async ({ open }) => {
         if (!body.includes('available: false')) throw new Error('Could not enable simulated native chrome');
         // The reload case's stranded host: `window.__stranded` (set by an init script before the reload) is
         // what the host says it still holds at boot, and unloading such a slot fails.
-        const hooks = [
-          ['async listLoaded() {', 'async listLoaded() { if (window.__stranded) return window.__stranded;'],
-          ['async unloadPlugin() {', "async unloadPlugin(slot) { if (window.__stranded?.some((s) => s.slot === slot)) throw new Error('the stranded plugin would not unload (probe)');"],
-        ];
-        let patched = body.replace('available: false', 'available: true');
-        for (const [from, to] of hooks) {
-          if (!patched.includes(from)) throw new Error(`Could not hook the simulated plugin host: ${from}`);
-          patched = patched.replace(from, to);
-        }
-        await route.fulfill({ response, body: patched });
+        const stranded = `
+Object.assign(webPluginHost, {
+  listLoaded: async () => window.__stranded ?? [],
+  unloadPlugin: async (slot) => { if (window.__stranded?.some((s) => s.slot === slot)) throw new Error('the stranded plugin would not unload (probe)'); },
+});`;
+        await route.fulfill({ response, body: body.replace('available: false', 'available: true') + stranded });
       });
     },
   });

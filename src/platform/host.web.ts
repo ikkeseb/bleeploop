@@ -2,8 +2,9 @@
  * Browser implementation of the capability boundary. Zero Tauri/Rust dependency.
  * This is what `pnpm dev` runs against.
  */
-import type { AppUpdate, AppUpdates, EngineHost, ExportFiles, InputHost, LogFolder, MidiHost, Platform, PluginHost, RigAnswer, RigHost, RigNotice, RigStatus, UpdateProgress } from './host';
+import type { AppUpdate, AppUpdates, EngineHost, ExportFiles, InputHost, MidiHost, Platform, PluginHost, RigAnswer, RigHost, RigNotice, RigStatus, UpdateProgress } from './host';
 import { decodeRigAnswer, rigNoticeReader } from './host.ts'; // explicit .ts: Node guards import this file
+import { inertLogs, inertPluginHost } from './host.inert.ts';
 import {
   ENGINE_LANES,
   FOUR_FOUR,
@@ -32,10 +33,14 @@ import {
 import { decodeInputItem, decodeMidiEvent, type Dropped, type ImportReport, type InputEvent, type InputItem, type MidiEvent } from './midi-wire.ts';
 import { CANNED_PLUGINS, createChainFake, type ChainFake } from './chain-fake.ts';
 
-const NO_NATIVE_HOST =
-  'Native VST host is unavailable in the browser build. Use the built-in synths.';
-
-const webPluginHost: PluginHost = {
+/**
+ * The absent plugin host (`host.inert.ts`) with what a probe scripts over it. Made in a call marked pure: a
+ * spread at module scope counts as a side effect, and the production bundle would carry this file.
+ */
+const webPluginHost: PluginHost = /* @__PURE__ */ (() => ({
+  ...inertPluginHost,
+  // Written out here, and first in this file: a probe that stands in for the native host flips it in the
+  // served source.
   available: false,
   /** A probe's `window.__lfPluginLibrary`, when set, says it (true: the JACK chain's shell, a library with no
    * slot host; false: none); else the library comes with a native host (a probe that stands in for one flips
@@ -43,9 +48,6 @@ const webPluginHost: PluginHost = {
   get library() {
     const set = (globalThis as { __lfPluginLibrary?: unknown }).__lfPluginLibrary;
     return set === undefined ? this.available : set === true;
-  },
-  async init() {
-    /* no-op — no native host in the browser build */
   },
   async scanPlugins() {
     // The chain fake's canned plugins feed the picker when a probe's init script asks for them
@@ -58,93 +60,7 @@ const webPluginHost: PluginHost = {
     }
     return chainPluginsOn() ? CANNED_PLUGINS.map((p) => ({ ...p.descriptor })) : [];
   },
-  async scanPluginPaths() {
-    return [];
-  },
-  async pluginFolders() {
-    return { builtin: [], user: [], unsupported: [], failed: [] };
-  },
-  async addPluginFolder() {
-    return null; // no native folder dialog in the browser build
-  },
-  async removePluginFolder() {
-    return { builtin: [], user: [], unsupported: [], failed: [] };
-  },
-  async loadPlugin(_slot, _path, _id, _toneToken) {
-    throw new Error(NO_NATIVE_HOST);
-  },
-  async unloadPlugin() {
-    /* no-op */
-  },
-  async listLoaded() {
-    return []; // no native host in the browser build
-  },
-  async openEditor() {
-    throw new Error(NO_NATIVE_HOST);
-  },
-  async closeEditor() {
-    /* no-op */
-  },
-  async setParameter() {
-    /* no-op */
-  },
-  async listParams() {
-    return [];
-  },
-  onParamChanged() {
-    return () => {};
-  },
-  onParamsChanged() {
-    return () => {};
-  },
-  onEditorClosed() {
-    return () => {};
-  },
-  async takeTone() {
-    return null; // no plugin loads in the browser build, so none keeps a tone
-  },
-  async importTone() {
-    throw new Error(NO_NATIVE_HOST);
-  },
-  async forgetTone() {
-    throw new Error(NO_NATIVE_HOST);
-  },
-  async listInputDevices() {
-    return [];
-  },
-  async listOutputDevices() {
-    return [];
-  },
-  async asioStatus() {
-    return { status: 'not-compiled' as const, detail: '' };
-  },
-  async asioProbe() {
-    return { status: 'not-compiled' as const, detail: '' };
-  },
-  async asioSwitch() {
-    return { status: 'not-compiled' as const, detail: '' };
-  },
-  async asioDrivers() {
-    return [];
-  },
-  async asioDeviceInfo() {
-    return null;
-  },
-};
-
-const NO_LOG_FILE = 'The browser build writes no log file.';
-
-// Keep this below `webPluginHost`: probes that stand in for the native host flip the FIRST
-// `available: false` in this file, which must stay the plugin host's.
-const webLogFolder: LogFolder = {
-  available: false,
-  async path() {
-    throw new Error(NO_LOG_FILE);
-  },
-  async open() {
-    throw new Error(NO_LOG_FILE);
-  },
-};
+}))();
 
 /** A DEV probe's scripted export save (`verify/probes/export-context.mjs`), set as `window.__lfExportFake`. */
 interface ExportScript {
@@ -1304,7 +1220,7 @@ export const webPlatform: Platform = {
     return rigFake();
   },
   exports: webExports,
-  logs: webLogFolder,
+  logs: inertLogs,
   updates: webUpdates,
   midi: webMidi,
   input: webInput,
