@@ -10,7 +10,7 @@ import { setShownSlot, shownSlot, slotsFolded } from './row-fit';
 import './slot.css';
 import { openSettings, type SettingsPage } from '../../settings-opener';
 import { inputArmed } from '../state/native-io';
-import { appliedHead, chainTakesInput, slotChain } from '../state/chain';
+import { appliedHead, chainTakesInput, LOADING, slotChain, unitsToCome } from '../state/chain';
 import { ChainLine } from '../units/ChainLine';
 
 /**
@@ -36,7 +36,7 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
     const named = soundLabel(slotIdx);
     if (named) return named;
     const units = slotChain(slotIdx).units;
-    if (units.length === 0) return 'Empty';
+    if (units.length === 0) return unitsToCome(slotIdx) ? LOADING : 'Empty';
     const head = appliedHead(slotIdx) ?? units[0];
     const name = head.kind === 'synth' ? (SYNTHS[head.params?.instrument ?? 0]?.name ?? head.name) : head.name;
     return units.length > 1 ? `${name} +${units.length - 1}` : name;

@@ -8,6 +8,7 @@ import {
   chainRefusal,
   chooseSynth,
   editorOpen,
+  LOADING,
   moveRefusal,
   moveUnit,
   pickerPlugins,
@@ -19,6 +20,7 @@ import {
   toggleUnit,
   unitSeated,
   unitStatus,
+  unitsToCome,
 } from '../state/chain';
 import { SYNTHS } from '../state/instruments';
 import { availablePlugins } from '../state/instrument';
@@ -181,6 +183,12 @@ export function ChainLine(props: { slot: 0 | 1; live: boolean; returnFocus?: (el
               );
             }}
           </For>
+          <Show when={chain().units.length === 0 && unitsToCome(props.slot)}>
+            <span class="plate plate--byp" role="listitem">
+              <span class="plate__lamp is-busy" aria-hidden="true" />
+              <span class="unit__status">{LOADING}</span>
+            </span>
+          </Show>
           <Show when={drag()?.gap != null}>
             <i class="unit-drop" aria-hidden="true" style={{ left: `${dropX(line, drag()!.gap!)}px` }} />
           </Show>

@@ -13,7 +13,7 @@ import {
 } from '../../platform';
 import { notifyError } from '../../notify';
 import { activeSlot, availablePlugins, claimKeysForSource, playerChose, setActiveSlot, setSlotLevel } from './instrument';
-import { takeHoldsDevice } from './engine-store';
+import { engineOpenFailure, takeHoldsDevice } from './engine-store';
 import { withAt } from './instrument-slots';
 import { samePluginDescriptor } from './plugin-descriptor';
 import { RESTORING, restoringRig } from './rig-recall';
@@ -36,6 +36,13 @@ const [scanned, setScanned] = createSignal<PluginDescriptor[] | null>(null);
 
 /** Slot `slot`'s chain as last reported. */
 export const slotChain = (slot: 0 | 1): ChainState => chains()[slot];
+
+/** Slot `slot` still waits for saved units, which have no plate yet (`ChainState.restoring`). Not once the device
+ * failed to open: they come when one opens, and until then nothing loads. Reactive. */
+export const unitsToCome = (slot: 0 | 1): boolean => chains()[slot].restoring === true && engineOpenFailure() === null;
+/** Whether slot `slot` refuses an add and a recall: the rig's handover is not over, or saved units of the slot are
+ * still to come, whose place a source of the player's would take for good. */
+export const slotRestoring = (slot: 0 | 1): boolean => restoringRig() || unitsToCome(slot);
 
 /** The feed's `chains` from the frame numbered `seq` (the engine store's frame path, inside its batch;
  * natively every reset frame carries them). */
@@ -210,7 +217,7 @@ export const MAX_CHAIN = 8;
  * ninth unit that cannot resolve as the source replacing the applied one. A plugin's role is known only at
  * activation, so a plugin on a source chain is the host's to resolve. `null`: the host decides. */
 export function addRefusal(slot: 0 | 1, spec: UnitSpec): string | null {
-  if (restoringRig()) return RESTORING;
+  if (slotRestoring(slot)) return RESTORING;
   const units = chains()[slot].units;
   if (units.length < MAX_CHAIN) return null;
   const mayReplace = (spec.kind === 'plugin' || spec.kind === 'synth') && appliedHead(slot)?.source === true;
@@ -502,11 +509,13 @@ export async function scannedPickerPlugins(): Promise<PluginDescriptor[]> {
   return pickerPlugins();
 }
 
+/** What a unit that loads says, and an empty slot whose saved units are still to come. */
+export const LOADING = 'loading…';
 /** A unit's state words: what its plate says under its name, and its accessible name's tail. */
 export function unitStatus(u: UnitState, held: boolean): string | null {
   switch (u.state) {
     case 'loading':
-      return 'loading…';
+      return LOADING;
     case 'waiting':
       return held ? 'waits for the take' : 'waiting…';
     case 'leaving':

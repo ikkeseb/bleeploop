@@ -32,6 +32,8 @@
  * - the keys slot follows a source once it applies at a chain's head: the player's add of a SYNTH or of an
  *   instrument plugin (an effect's add moves nothing), a restored one (a scripted report, no call) only while
  *   the player has chosen nothing this launch; keys a restore gave are no sound in a take until a note is played;
+ * - a slot whose saved units are still to come (`ChainState.restoring`) says so while it is empty and refuses an
+ *   add and a recall; what is back is the player's, and so is the slot once the restore is done with it;
  * - on a guitar-first install (a first launch), the keyboard waits hidden through an effect's add, and the
  *   `+` menu's built-in instrument shows it where it returns and spends the wait (the stored layout);
  * - the slot's level and the note target: `SetSlotGain`, `{ Slot: n }`, never
@@ -1619,6 +1621,72 @@ await probe(async ({ open }) => {
       assert.equal(await rec(), '', 'an empty slot live is a bare microphone');
       for (let n = 0; n < 14; n++) await emit({ meter: { peak: [0.1, 0], clip: [false, false] } });
       assert.equal(await cue(), NOTHING, 'a guitar played into it is what the take misses');
+    });
+    await page.close();
+  }
+
+  // ── a launch's restore under way: slot A's amp is back, slot B's saved units are still to come ──
+  {
+    const { page } = await open({
+      viewport: { width: 1920, height: 1080 },
+      init: (p) =>
+        p.addInitScript(() => {
+          window.__lfEngineFake = true;
+        }),
+    });
+    current = page;
+    page.setDefaultTimeout(4000);
+    let seq = 10;
+    const emit = (frame) => page.evaluate((f) => window.__lf.native.emit(f), { seq: ++seq, reset: false, events: [], ...frame });
+    const amp = { id: 0x941, kind: 'reverb', params: { reverbLevel: 1 }, bypass: false, source: false, name: 'REVERB', latency: 0, state: 'seated' };
+    const chain = (units, restoring) => ({ units, latency: 0, held: false, ...(restoring && { restoring }) });
+    const line = (slot) => page.locator(`.slot--${slot} .unit-line`).innerText();
+    const tag = (slot) => page.locator(`.slot--${slot} .unit-err`).textContent({ timeout: 1000 });
+    const adds = () => page.evaluate(() => window.__lf.native.chain.calls.filter(([c]) => c === 'add').length);
+    const add = async (slot, label) => {
+      await page.locator(`.slot--${slot} .unit-add`).click();
+      await page.getByRole('menuitem', { name: new RegExp(`^${label}`) }).first().click();
+      await page.waitForTimeout(150);
+    };
+    await emit({ reset: true, settings: [], events: emptyLanes(), chains: [chain([amp], true), chain([], true)] });
+    await check('an empty slot whose saved units are still to come says so', async () => {
+      assert.equal(await line('b'), 'loading…', 'the words of a unit that loads');
+      assert.doesNotMatch(await line('a'), /loading/, 'a plate that is back speaks for itself');
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/chain-restoring-1920x1080.png` });
+    });
+    await check('an add and a recall into a slot whose saved units are still to come are refused, nothing sent', async () => {
+      const before = await adds();
+      await add('b', 'Lead');
+      assert.equal(await tag('b'), 'still restoring the plugins');
+      await add('a', 'OTT');
+      assert.equal(await tag('a'), 'still restoring the plugins');
+      assert.equal(await adds(), before);
+      const sound = { kind: 'chain', level: 1, units: [{ kind: 'reverb', params: { reverbLevel: 1 }, bypass: false, source: false, name: 'REVERB' }] };
+      const recall = page.evaluate(async (s) => (await import('/src/ui/state/sound-chain.ts')).applyChainSound(1, s).then(() => 'took it', (e) => e.message), sound);
+      assert.equal(await recall, 'still restoring the plugins');
+    });
+    await check('what is back is the player\'s while the rest is still to come', async () => {
+      const lamp = page.getByRole('button', { name: 'REVERB on', exact: true });
+      await lamp.click();
+      await page.waitForTimeout(150);
+      assert.equal(await lamp.getAttribute('aria-pressed'), 'false', 'its lamp');
+      const live = page.getByRole('button', { name: 'Live input for slot A', exact: true });
+      await live.click();
+      await page.waitForTimeout(150);
+      assert.equal(await live.getAttribute('aria-pressed'), 'true', 'LIVE');
+      await page.locator('.slot--a .unit .plate__menu').first().click();
+      await page.getByRole('menuitem', { name: 'Remove' }).click();
+      await page.waitForTimeout(150);
+      assert.equal(await page.locator('.slot--a .unit').count(), 0, 'and its removal');
+    });
+    await check('a slot the restore is done with is the player\'s, however it ended', async () => {
+      await emit({ chains: [chain([]), chain([], true)] });
+      await add('a', 'OTT');
+      assert.equal(await page.locator('.slot--a .unit').count(), 1, 'slot A, while B still waits');
+      await emit({ chains: [chain([]), chain([])] });
+      assert.equal(await line('b'), '', 'B says nothing more, though nothing came');
+      await add('b', 'Lead');
+      assert.equal(await page.locator('.slot--b .unit').count(), 1);
     });
     await page.close();
   }
