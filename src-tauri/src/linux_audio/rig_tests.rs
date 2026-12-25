@@ -1,5 +1,5 @@
 //! The rig record on the JACK chain profile: its engine seam (`rig_seam.rs`), its restore host
-//! (`engine_io/rig/host.rs`) and its place in the exit (`exit_in_order`), on the JACK host as `chain_tests.rs`
+//! (`engine_io/rig/host.rs`) and its place in the exit (`run_shutdown`), on the JACK host as `chain_tests.rs`
 //! drives it: an idle engine serviced and rendered by hand (no device; [`EngineHost::device`] counts one
 //! as running only once a test says so), a new engine only through the real handoff
 //! (`EngineHost::new_engine`), a fault only through `Core::retire_latched`, fake plugin owners
@@ -9,7 +9,7 @@
 //! the writer's quiet (`lf_rig::SAVE_QUIET`) and a plugin load's settle (`lf_rig::SETTLE`) cost no wait.
 //!
 //! A launch ([`Launch`]) is a new core, chain host and rig on one data folder ([`Folder`]); a crash drops
-//! the rig with no close ([`Launch::crash`]), an exit runs [`exit_in_order`] ([`Launch::exit`]). The
+//! the rig with no close ([`Launch::crash`]), an exit runs [`run_shutdown`] ([`Launch::exit`]). The
 //! plan's scenarios: U1 (the seed with no engine), U2 (the device and the barrier across generations),
 //! U3 (an ordinary restart), U4 (the exit's order, its bound, and its wait for what the engine owes a
 //! full event ring at a JACK period), U5 (a rebuild or a same-rate reopen during the
@@ -39,7 +39,8 @@ use crate::engine_io::rig::host::{AppHost, Loader};
 use crate::engine_io::rig::recall::{Recall, RecallUnit};
 use crate::engine_io::rig::{files, RestoreHost, Rig, RigModel, SeedTaken};
 use crate::engine_io::unit_host::{BuiltinFactory, Params, Terms, Unit, UnitHost, BEFORE_EXCHANGE};
-use super::{exit_app, exit_in_order, lock, App, EngineHost, FeedAt};
+use super::{lock, EngineHost, FeedAt};
+use crate::engine_io::mode::{run_shutdown, shutdown_within};
 use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneIdentity, ToneKey, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit_gated, FakePluginConfig};
@@ -66,7 +67,7 @@ const OTT_DEPTH: UnitParam = UnitParam::Send(InputSendParam::OttDepth);
 static ONE_LAUNCH: Mutex<()> = Mutex::new(());
 
 /// A data folder of its own under the system temp dir, with the tone store's `tones/` in it (as
-/// `linux_audio::setup` names them), removed on drop: declare it before the launches over it, so their
+/// `mode::EngineApp::setup` names them), removed on drop: declare it before the launches over it, so their
 /// rigs (and lock files) go first.
 pub(super) struct Folder(PathBuf);
 
@@ -318,7 +319,7 @@ impl Gate {
 }
 
 /// One process's rig over the JACK chain host: its core (the chain profile), chain host, tone store,
-/// restore host and rig on `folder`, as `chain_mode::EngineApp::setup` wires them.
+/// restore host and rig on `folder`, as `mode::EngineApp::setup` wires them.
 pub(super) struct Launch {
     pub(super) rig: Arc<Rig>,
     pub(super) restore: Arc<AppHost>,
@@ -554,7 +555,7 @@ impl Launch {
 
     /// The exit as the app runs it, with the real feed thread stopped in its place.
     pub(super) fn exit(&self, feed: FeedThread) {
-        exit_in_order(&self.host, Some((&self.rig, &self.chains)), || feed.stop());
+        run_shutdown(&self.host, &self.rig, &self.chains, || feed.stop(), || {});
     }
 
     /// [`Launch::exit`] with a feed thread of its own, as the app's runs.
@@ -711,7 +712,7 @@ fn drains_wait_for_close(host: &EngineHost) {
 
 /// U4: the exit keeps both the units and an edit the engine applied that the event ring still holds:
 /// the rig's close waits for the feed's passes while the feed runs, before the feed stops and before any
-/// unit leaves (`exit_in_order`). The feed drains nothing before close waits ([`drains_wait_for_close`]),
+/// unit leaves (`run_shutdown`). The feed drains nothing before close waits ([`drains_wait_for_close`]),
 /// so without that wait close's view lacks the edit (shown red with the wait removed). The two orders it
 /// rules out are the controls below.
 #[test]
@@ -796,20 +797,16 @@ fn u4_a_drain_under_way_when_close_reads_the_pass_count_is_in_that_count() {
     drain.join().expect("the drain");
 }
 
-/// The exit's bound, through every statement `shutdown` runs past its state lookup (`exit_app`, over an
-/// app state of the JACK host's own: its feed): while another thread holds
+/// The exit's bound (`shutdown_within`, over the exit's own steps): while another thread holds
 /// `device_op` past the bound, as a plugin stuck in its process callback holds `jack_client_close` and
 /// the device close above it, the exit's device close waits and is left to the process exit: the exit
 /// returns at the bound and touches nothing the worker holds. Control (red first): the handler's own
 /// `host.close()` after the bound waited on that lock until it was let go, 3 s (red again with that
-/// close put back after `exit_bounded` in `exit_app`).
+/// close put back after the wait).
 #[test]
 fn u4_the_exit_returns_at_its_bound_while_a_step_holds_the_device_lock() {
     let host = EngineHost::default();
-    let state = App {
-        host: host.clone(),
-        feed: Arc::new(FeedThread::spawn(host.clone()).expect("the feed thread")),
-    };
+    let feed = FeedThread::spawn(host.clone()).expect("the feed thread");
     let (held, done) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
     let (holder, holds, finished) = (host.clone(), held.clone(), done.clone());
     std::thread::spawn(move || {
@@ -824,11 +821,14 @@ fn u4_the_exit_returns_at_its_bound_while_a_step_holds_the_device_lock() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let began = Instant::now();
-    let in_time = exit_app(&state, Duration::from_secs(1));
+    let worker = host.clone();
+    let in_time = shutdown_within(Duration::from_secs(1), move || {
+        run_shutdown(&worker, &Rig::new(None, files()), &Chains::new(), || feed.stop(), || {});
+    });
     let took = began.elapsed();
     assert!(!in_time, "the device close outlasts the bound");
     assert!(took < Duration::from_millis(1500), "the exit returned {took:?} after it began, past its 1 s bound");
-    assert!(host.core.jack.exiting.load(Acquire), "the host is marked exiting");
+    assert!(host.core.closing.load(Acquire), "the host is marked closing, so no open starts");
     // The process would exit around the worker; the test waits for the lock to go.
     let until = Instant::now() + PATIENCE;
     while !done.load(SeqCst) {
@@ -1045,11 +1045,11 @@ fn u4_the_exit_keeps_an_edit_the_engine_owes_a_full_ring_at_a_jack_period() {
     jack.after_a_block();
     seen.armed.store(true, SeqCst);
     let feed = FeedThread::spawn(launch.host.clone()).expect("the feed thread");
-    exit_in_order(&launch.host, Some((&launch.rig, &launch.chains)), || {
+    run_shutdown(&launch.host, &launch.rig, &launch.chains, || {
         seen.closed.store(true, SeqCst);
         feed.stop();
         jack.stop();
-    });
+    }, || {});
     assert_eq!(folder.ids(0), [10]);
     assert_eq!(folder.param(10, ECHO_LEVEL), Some(0.3), "the edit the engine owed is in the record");
 }
@@ -1071,11 +1071,11 @@ fn u4_the_exit_keeps_an_edit_the_engine_owes_while_a_device_stop_joins_its_callb
     jack.after_a_block();
     let back = jack.stop_joining(&seen);
     let feed = FeedThread::spawn(launch.host.clone()).expect("the feed thread");
-    exit_in_order(&launch.host, Some((&launch.rig, &launch.chains)), || {
+    run_shutdown(&launch.host, &launch.rig, &launch.chains, || {
         seen.closed.store(true, SeqCst);
         back.join().expect("the engine back");
         feed.stop();
-    });
+    }, || {});
     assert_eq!(folder.ids(0), [10]);
     assert_eq!(folder.param(10, ECHO_LEVEL), Some(0.3), "the edit the engine owed is in the record");
 }
@@ -1132,7 +1132,7 @@ fn u4_close_gives_up_its_clock_read_at_its_deadline_while_run_is_held() {
 /// How U3's first launch ends.
 #[derive(Clone, Copy, PartialEq)]
 enum End {
-    /// The app's exit (`exit_in_order`): the rig closes first.
+    /// The app's exit (`run_shutdown`): the rig closes first.
     Exit,
     /// The process dies: no close.
     Crash,

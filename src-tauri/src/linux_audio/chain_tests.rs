@@ -192,7 +192,7 @@ impl Rig {
         self.plate(id).is_some_and(|p| p.seated_in_engine && p.state == PlateState::Seated)
     }
 
-    /// The JACK shutdown's chain steps in its order (`linux_audio::shutdown`, which needs the app's
+    /// The JACK shutdown's chain steps in its order (`mode::run_shutdown`, which closes a rig
     /// handle): closing and the unloads while the engine is there, then the close, the retained engine
     /// evicted, the owners joined.
     pub(super) fn shutdown(&self) {
@@ -645,7 +645,7 @@ fn shutdown_with_a_retained_engine_and_a_held_unload_joins_every_owner() {
     rig.host.set_closing();
     rig.chains.unload_all(&rig.host);
     let held = lock(&rig.host.core.state).model.slot_held(0);
-    rig.host.close();
+    rig.host.close().unwrap();
     assert!(lock(&rig.host.core.rt).engine.is_some(), "the close kept the engine");
     rig.host.shutdown();
     assert!(lock(&rig.host.core.rt).engine.is_none(), "the shutdown evicted it");

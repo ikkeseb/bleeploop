@@ -1331,9 +1331,9 @@ fn shutdown_mode_with_take_open_and_held_legacy_removal_ends_before_the_watchdog
     let mut remove_res = None;
     super::mode::run_shutdown(
         &host,
-        &feed,
-        || {},
-        || {},
+        &super::rig::Rig::new(None, super::rig::files()),
+        &super::chain_cmds::Chains::new(),
+        || feed.stop(),
         || {
             let _ = host.silence_slot(0, Duration::from_secs(1));
             let res = slot.remove(Duration::from_secs(10));

@@ -9,6 +9,7 @@ use crate::engine_io::midi::queue::{Out, Queue, Refused};
 use crate::engine_io::midi::router::{Owner, Router};
 use crate::engine_io::midi::ui_route::{ui_route, UiRoute};
 use crate::engine_io::wire::{InputEvent, InputItem, WireCommand};
+use crate::engine_io::mode::engine;
 use crate::engine_io::{lock, EngineHost, RebuildHook};
 
 /// The page's input under a lock of its own, which the page's sends, the feed's idle pass and an engine
@@ -218,4 +219,21 @@ impl Input {
         self.publish_held();
         Ok(dropped.or(queued))
     }
+}
+
+#[tauri::command]
+pub(crate) async fn midi_subscribe(origin: f64, channel: Channel<Value>) -> Result<u64, String> {
+    let host = engine()?.host()?;
+    let run = lock(&host.core.jack.run);
+    let mut input = lock(&host.core.jack.input.0);
+    Ok(input.subscribe(&host, origin, channel, run.device.is_some()))
+}
+
+#[tauri::command]
+pub(crate) async fn input_send(epoch: u64, items: Vec<InputItem>) -> Result<Option<&'static str>, String> {
+    let host = engine()?.host()?;
+    let run = lock(&host.core.jack.run);
+    let running = run.device.as_ref().is_some_and(|d| d.fault().is_none());
+    let mut input = lock(&host.core.jack.input.0);
+    input.send(&host, epoch, items, running)
 }

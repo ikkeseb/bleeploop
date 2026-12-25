@@ -391,10 +391,10 @@ echo "$?" > "$out/app-$$.status"
 `);
 chmodSync(wrapper, 0o755);
 const DRIVER = '/usr/bin/WebKitWebDriver';
-/** The log line of a native shutdown that failed or overran its bound (`linux_audio/mod.rs` `exit_bounded`):
+/** The log line of a native shutdown that failed or overran its bound (`engine_io/mode.rs` `shutdown_within`):
  * the process exits anyway, so its exit status alone cannot tell. Read from the launch's own driver log
  * (the app's stdout carries every log line), never by slicing the release log, which rotates. */
-const SHUTDOWN_FAILED = /the engine did not shut down within|could not start the engine's shutdown/;
+const SHUTDOWN_FAILED = /the engine did not shut down within|no thread for the engine's shutdown/;
 let wd = null; // the live session's driver
 let current = null; // { tag, driver session, wrapper pid, app pid }
 /** Each launched app's AppImage mount (`/tmp/.mount_…`), for the teardown's check. */

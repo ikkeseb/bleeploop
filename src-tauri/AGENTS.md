@@ -111,7 +111,7 @@ child leads a process group its guard kills (no Job Object), and no ASIO, Share 
   On Windows the `chain_*` commands stay off for players until chains reach them: registered in DEV
   only (`engine_io/chain_cmds.rs`, behind the DEV flag `lf.chainNative`). On Linux they are the slot host of
   every build, the same commands over the same `Core`
-  (`linux_audio/chain_mode.rs`: every built-in and CLAP/VST3 plugins, effects and instruments; the shared
+  (`linux_audio/mod.rs`: every built-in and CLAP/VST3 plugins, effects and instruments; the shared
   rig record, whose restore holds what JACK cannot seat, a VST2).
   Windows DEV and every Linux build register
   the rig record's `rig_open`, `rig_import` (the page's upgrade text and its `frontendEpoch`) and `rig_seen`
@@ -187,7 +187,7 @@ A dev start that names a build path from an old checkout location (a moved or re
 
 All in `src-tauri/src/host/`. The known-fragile area: read this whole section before any plugin or
 plugin-GUI work.
-- **The Linux plugin host supports CLAP and VST3, a chain per slot** (`linux_audio/chain_mode.rs`); the shared owners reach
+- **The Linux plugin host supports CLAP and VST3, a chain per slot** (`linux_audio/mod.rs`); the shared owners reach
   the chain host as `crate::engine_io::unit_host` on both systems (`engine_io` compiles on Linux too, its Windows-only modules gated). A `#[cfg(windows)]` edit here must keep the Linux build green (`cargo check`
   on Linux; the Windows half cross-checks from Linux too: `docs/VERIFY.md` § Linux plugin hosting).
   Linux loads a VST3 binary from `Contents/x86_64-linux/` with `dlopen` and `ModuleEntry`/`ModuleExit`.

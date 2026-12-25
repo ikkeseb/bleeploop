@@ -34,7 +34,7 @@
 //! | `frame_clock` | W: [`FrameClock`]: the callback's (time, frame) stamp, whether a device runs, the feed's anchor; DEV, the stamps' history a frame turns into time through |
 //! | `pipes` | W: [`pipes::PullPipe`]: frames pushed on one clock, pulled resampled on another (the WASAPI join, Share output) |
 //! | `feed` | the feed: what the UI reads back (events, device, status, anchor, meter, waveforms, the scope's columns), on its own thread |
-//! | `mode` | W; Linux: `linux_audio/chain_mode.rs`, `ipc.rs`: engine mode: the managed host, the tone store's folder, native MIDI's start and stop, the `engine_*` Tauri commands, shutdown on exit |
+//! | `mode` | engine mode: the managed host, the tone store's folder, native MIDI's start and stop, the `engine_*` Tauri commands, shutdown on exit |
 //! | `midi_mode` | W: native MIDI's Tauri commands: the UI's one ordered input path (`input_send`: its engine commands, through native MIDI's routing, and its note input), the document's subscription and input epoch (`midi_subscribe`), the learn UI's `midi_*` calls |
 //! | `rig` | chain mode's rig record on disk (`Rig`, one per process): its files and lock, the page's handover (`rig_*`), the writer's tick and the close at shutdown; its rules are `crates/lf-rig` |
 //! | `plugins` | W: engine mode's plugin slots: the `plugin_*` commands routed to the engine slot owners, and tone recall's (`host/tone.rs`) |
@@ -188,10 +188,7 @@ pub(crate) mod midi {
 pub mod midi_mode;
 #[cfg(all(windows, debug_assertions))]
 pub mod midi_bench;
-#[cfg(windows)]
 pub mod mode;
-#[cfg(target_os = "linux")]
-pub(crate) use crate::linux_audio::mode;
 #[cfg(windows)]
 mod owner;
 #[cfg(windows)]
@@ -233,6 +230,7 @@ pub(crate) use unit_host::drain;
 pub mod wire;
 
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::{AcqRel, Acquire, Relaxed, Release}};
+#[cfg(windows)]
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, LockResult, Mutex, MutexGuard};
 use std::panic::{catch_unwind, AssertUnwindSafe};

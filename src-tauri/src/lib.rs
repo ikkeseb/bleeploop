@@ -11,7 +11,7 @@ mod audio_output;
 // probe drives it too.
 // JACK opens no device owner, MIDI port, Share output or legacy slot: what is theirs alone goes unused there
 // (the Windows build judges it).
-#[cfg_attr(target_os = "linux", allow(dead_code, unused_imports))]
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 mod engine_io;
 // JACK's device, its transitions and its page input over `engine_io`'s host.
 #[cfg(target_os = "linux")]
@@ -343,14 +343,11 @@ pub fn run() {
                 if let Some(window) = app.get_webview_window("main") {
                     register_midi_permission_deny(&window);
                 }
-                // The native engine: its device owner, feed and native MIDI, once per launch.
-                engine_io::mode::EngineApp::setup(app.handle());
             }
             #[cfg(target_os = "linux")]
-            {
-                host::keep_main_window(app);
-                linux_audio::setup(app)?;
-            }
+            host::keep_main_window(app);
+            // The native engine: its device side, its feed and (Windows) native MIDI, once per launch.
+            engine_io::mode::EngineApp::setup(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -406,27 +403,9 @@ pub fn run() {
             host::plugin_list_input_devices,
             host::plugin_list_output_devices,
             #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_open,
+            linux_audio::input::midi_subscribe,
             #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_close,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_status,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_feed,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_feed_ack,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_set_slot_input_channel,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_set_share,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::midi_subscribe,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::input_send,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_snapshot,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_load_session,
+            linux_audio::input::input_send,
             // The ASIO tier: availability, cached driver, startup probe and driver switch.
             host::plugin_asio_device_info,
             host::plugin_asio_status,
@@ -434,26 +413,16 @@ pub fn run() {
             host::plugin_asio_switch,
             host::plugin_asio_drivers,
             // The native engine (`engine_io/mode.rs`).
-            #[cfg(windows)]
             engine_io::mode::engine_open,
-            #[cfg(windows)]
             engine_io::mode::engine_close,
-            #[cfg(windows)]
             engine_io::mode::engine_status,
-            #[cfg(windows)]
             engine_io::mode::engine_set_slot_input_channel,
-            #[cfg(windows)]
             engine_io::mode::engine_set_share,
-            #[cfg(windows)]
             engine_io::mode::engine_feed,
-            #[cfg(windows)]
             engine_io::mode::engine_feed_ack,
-            #[cfg(windows)]
             engine_io::mode::engine_snapshot,
-            #[cfg(windows)]
             engine_io::mode::engine_load_session,
-            // The ChainHost: DEV only on Windows (lf.chainNative); on JACK every build registers them
-            // (`engine_io` is the shim above, `linux_audio`'s chain host).
+            // The ChainHost: DEV only on Windows (lf.chainNative); on JACK every build registers them.
             #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_add,
             #[cfg(any(debug_assertions, target_os = "linux"))]
@@ -523,19 +492,11 @@ pub fn run() {
         ])
         .build(context)
         .expect("error while building tauri application")
-        .run(|app, event| {
+        .run(|_app, event| {
             // The engine closes its device and drops the engine on its own threads, not in a destructor.
-            let _ = app;
-            #[cfg(windows)]
             if let tauri::RunEvent::Exit = event {
                 engine_io::mode::EngineApp::shutdown();
             }
-            #[cfg(target_os = "linux")]
-            if let tauri::RunEvent::Exit = event {
-                linux_audio::shutdown(app);
-            }
-            #[cfg(not(any(windows, target_os = "linux")))]
-            let _ = event;
         });
 }
 

@@ -1,16 +1,20 @@
 //! The JACK device side of the native engine (briefing: `engine_io/mod.rs`): JACK owns the engine while the
 //! graph runs. The host keeps the rings and moves the same engine between devices of the same sample rate,
 //! so closing or changing a route preserves the loops. The state its threads share, the feed, the session
-//! bytes and the chain host are `engine_io`'s; here are the device ([`device`]), JACK's transitions, its page
-//! input ([`input`]) and its commands ([`ipc`]).
+//! bytes, the chain host and the app are `engine_io`'s; here are the device ([`device`]), JACK's transitions
+//! and its page input ([`input`]) with its two commands.
+//!
+//! The JACK chain seats what the Windows chain seats but VST2: every built-in (ECHO, REVERB, RING
+//! MOD, OTT and SYNTH), and CLAP or VST3 plugins the scan knows, effects and instruments alike.
+//! `Chains::admits` refuses the rest before anything is built. A plugin's role is its activation's, as
+//! on Windows: a source goes to the slot's head (replacing a seated one), and one that comes back a
+//! source behind another seat at a restart or a rebuild parks on `Placement` (`UnitHost::submit`).
+//! The rig record's restore finds only what its own scan does, and holds a VST2 the same way.
 
 #[cfg(test)]
 mod chain_tests;
 mod device;
-mod input;
-pub(crate) mod ipc;
-#[path = "chain_mode.rs"]
-pub(crate) mod mode;
+pub(crate) mod input;
 #[cfg(test)]
 mod plugin_tests;
 mod rig_seam;
@@ -20,118 +24,20 @@ mod rig_tests;
 pub(crate) use device::{in_rt_callback, list_inputs, list_outputs};
 
 use lf_engine::{Engine, EngineConfig, LaneState, SLOT_COUNT, TRACK_COUNT};
-use std::sync::atomic::{
-    AtomicBool,
-    Ordering::{Acquire, Relaxed, Release},
-};
+#[cfg(test)]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
 use std::sync::{Arc, Mutex};
-use tauri::Manager;
 
 use device::{Device, Prepared};
 
-use crate::engine_io::feed::FeedThread;
 use crate::engine_io::rebuild::{end_engine, swap_engine};
-use crate::engine_io::{chain_cmds, lock, rig, AudioBackend, Core, DeviceEvent, DeviceRequest, DeviceStatus, EngineHost, InputPick, OpenError};
-use crate::host::tone::ToneStore;
+use crate::engine_io::{lock, AudioBackend, Core, DeviceEvent, DeviceRequest, DeviceStatus, EngineHost, HostConfig, InputPick, OpenError};
 
-pub(crate) struct App {
-    host: EngineHost,
-    /// Shared with the exit's worker (`shutdown`), which stops it after the rig's close.
-    feed: Arc<FeedThread>,
-}
-
-pub(crate) fn setup(app: &tauri::App) -> std::io::Result<()> {
-    let host = EngineHost::default();
-    let feed = Arc::new(FeedThread::spawn(host.clone())?);
-    let data = app.path().app_local_data_dir().ok();
-    let tones = data.as_ref().map(|dir| ToneStore::new(dir.join("tones")));
-    mode::EngineApp::setup(app.handle(), host.clone(), tones, data);
-    app.manage(App { host, feed });
-    Ok(())
-}
-
-/// The exit: [`exit_in_order`], the device's close included, on a worker of its own, waited for at most
-/// `SHUTDOWN_WAIT` (the Windows app's bound, `engine_io/mode.rs`; [`exit_bounded`]): a plugin stuck in
-/// its release, or in its process callback while `jack_client_close` waits for that callback under
-/// `device_op`, is left to the process exit, its unit still in the engine. Only the state's lookup is
-/// here; the rest is [`exit_app`], which the tests run.
-pub(crate) fn shutdown(app: &tauri::AppHandle) {
-    let Some(state) = app.try_state::<App>() else { return };
-    // Once per process: an update's install runs it before the exit (`update.rs`), and an install that
-    // failed after it leaves the app to a later exit, which has nothing left to close.
-    if state.host.core.jack.exiting.load(Acquire) {
-        return;
-    }
-    exit_app(&state, mode::SHUTDOWN_WAIT);
-}
-
-/// [`shutdown`] past its state lookup, under `bound`: [`exit_in_order`] on the exit's worker
-/// ([`exit_bounded`]), and nothing after it (a step that outlasted the bound may still hold
-/// `device_op`); true when the exit finished in time.
-fn exit_app(state: &App, bound: std::time::Duration) -> bool {
-    let feed = state.feed.clone();
-    let chain = mode::engine().ok().map(|app| (app.rig.clone(), &*app.chains));
-    let worker = state.host.clone();
-    exit_bounded(&state.host, bound, move || {
-        exit_in_order(&worker, chain.as_ref().map(|(rig, chains)| (&**rig, &**chains)), move || feed.stop());
-    })
-}
-
-/// [`shutdown`] less what needs the `AppHandle`: mark `host` exiting, run `exit` on a worker of its own
-/// and wait for it at most `bound`; true when it finished in time. Past the bound this returns at once
-/// and touches nothing the worker may hold (`device_op` above all, which the worker's device close holds
-/// while JACK joins a stuck callback): the process exits around it.
-fn exit_bounded(host: &EngineHost, bound: std::time::Duration, exit: impl FnOnce() + Send + 'static) -> bool {
-    host.core.jack.exiting.store(true, Release);
-    let (done, waited) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new().name("lf-engine-shutdown".into()).spawn(move || {
-        exit();
-        let _ = done.send(());
-    });
-    match spawned.map(|_| waited.recv_timeout(bound)) {
-        Ok(Ok(())) => true,
-        Ok(Err(_)) => {
-            log::error!("[plugin_host] the engine did not shut down within {} s; exiting anyway", bound.as_secs());
-            false
-        }
-        Err(e) => {
-            log::error!("[plugin_host] could not start the engine's shutdown: {e}");
-            false
-        }
-    }
-}
-
-/// The exit's steps in their order, on the caller's thread (`shutdown`'s worker; a test drives it as it
-/// stands). With `chain` (the rig and the chain host; none when their setup did not run) the rig's close
-/// comes first (`rig::Rig::close`, D7): it waits until the feed brought in what the engine applied before it began,
-/// so an edit the engine applied and its event ring still holds (or owes a full ring) reaches the model
-/// before the copy it writes (the feed stopped first, it waits `chain::STASH_AFTER` and writes a model
-/// those events never reached), and it reads every unit before one leaves (after `unload_all` it writes
-/// an empty record). Then the feed stops (`stop_feed`), then the units go while the device plays (a held
-/// op stops waiting: `set_closing`); then the device closes, and the engine that close kept is evicted
-/// (a unit whose removal was held goes back to its owner before the owners are joined; `run` is not
-/// held by then, R5), and the owners joined. One worker under one bound: the unload never starts while a
-/// close that ran out of time may still read the model, and no step waits on one the bound gave up on.
-fn exit_in_order(host: &EngineHost, chain: Option<(&rig::Rig, &chain_cmds::Chains)>, stop_feed: impl FnOnce()) {
-    if let Some((rig, _)) = chain {
-        rig.close(host);
-    }
-    stop_feed();
-    if let Some((_, chains)) = chain {
-        host.set_closing();
-        chains.unload_all(host);
-    }
-    host.shutdown();
-    if let Some((_, chains)) = chain {
-        chains.join_all();
-    }
-}
-
+#[cfg(test)]
 impl Default for EngineHost {
     fn default() -> EngineHost {
-        let core = Core::new();
-        *lock(&core.rebuild_hook) = Some(core.jack.input.clone());
-        EngineHost { core: Arc::new(core) }
+        EngineHost::new(HostConfig::default()).expect("JACK's host starts no thread")
     }
 }
 
@@ -146,7 +52,7 @@ impl Default for EngineHost {
 #[derive(Default)]
 pub(crate) struct Jack {
     op: Mutex<()>,
-    exiting: AtomicBool,
+    config: HostConfig,
     pub(crate) run: Mutex<Run>,
     pub(crate) input: Arc<input::PageInput>,
     #[cfg(test)]
@@ -255,7 +161,16 @@ pub(crate) struct Run {
 }
 
 impl EngineHost {
-    fn open(&self, request: DeviceRequest, force: bool) -> Result<DeviceStatus, OpenError> {
+    /// No device opens and no engine exists until [`EngineHost::open`]. JACK's transitions run on their
+    /// caller's thread, so nothing starts here.
+    pub(crate) fn new(config: HostConfig) -> std::io::Result<EngineHost> {
+        let mut core = Core::new();
+        core.jack.config = config;
+        *lock(&core.rebuild_hook) = Some(core.jack.input.clone());
+        Ok(EngineHost { core: Arc::new(core) })
+    }
+
+    pub(crate) fn open(&self, request: DeviceRequest, force: bool) -> Result<DeviceStatus, OpenError> {
         self.open_with(request, force, Prepared::new)
     }
 
@@ -266,7 +181,7 @@ impl EngineHost {
         prepare: impl FnOnce(&DeviceRequest) -> Result<Prepared, String>,
     ) -> Result<DeviceStatus, OpenError> {
         let _op = lock(&self.core.jack.op);
-        if self.core.jack.exiting.load(Acquire) {
+        if self.core.closing.load(Acquire) {
             return Err("the app is closing".to_string().into());
         }
         self.retire_fault();
@@ -388,7 +303,7 @@ impl EngineHost {
     fn new_engine(&self, rate: u32) {
         // Pool allocation is off the run lock. A snapshot of the previous session still has
         // its retained engine here until this candidate takes over.
-        let new = Engine::new(EngineConfig::new(rate));
+        let new = Engine::new(EngineConfig { max_loop_seconds: self.core.jack.config.max_loop_seconds, ..EngineConfig::new(rate) });
         let old = {
             let mut run = lock(&self.core.jack.run);
             // One that faulted while idle is retired as that, so the page hears of it.
@@ -426,19 +341,20 @@ impl EngineHost {
         }
     }
 
-    fn close(&self) {
+    pub(crate) fn close(&self) -> Result<(), String> {
         let _op = lock(&self.core.jack.op);
         self.stop_device(None);
+        Ok(())
     }
 
     /// Close the device and drop the engine; a unit still in it goes back to its owner first.
-    fn shutdown(&self) {
-        self.close();
+    pub(crate) fn shutdown(&self) {
+        let _ = self.close();
         let _run = lock(&self.core.jack.run);
         end_engine(&self.core);
     }
 
-    fn set_channel(&self, slot: usize, channel: Option<InputPick>) -> Result<(), String> {
+    pub(crate) fn set_slot_input_channel(&self, slot: usize, channel: Option<InputPick>) -> Result<(), String> {
         let _op = lock(&self.core.jack.op);
         self.retire_fault();
         let mut run = lock(&self.core.jack.run);
@@ -448,6 +364,10 @@ impl EngineHost {
             request.input_channels[slot] = channel;
         }
         Ok(())
+    }
+
+    pub(crate) fn set_share(&self, endpoint: Option<String>) -> Result<(), String> {
+        endpoint.map_or(Ok(()), |_| Err("Share output is unavailable on JACK".into()))
     }
 
     pub(crate) fn status(&self) -> Option<DeviceStatus> {
@@ -665,7 +585,7 @@ mod tests {
             let close_host = host.clone();
             scope.spawn(move || {
                 closing_now.send(()).unwrap();
-                close_host.close();
+                close_host.close().unwrap();
                 closed.send(()).unwrap();
             });
             let play_host = host.clone();
