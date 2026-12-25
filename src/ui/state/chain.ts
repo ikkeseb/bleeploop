@@ -16,7 +16,7 @@ import { activeSlot, availablePlugins, claimKeysForSource, playerChose, setActiv
 import { engineOpenFailure, takeHoldsDevice } from './engine-store';
 import { withAt } from './instrument-slots';
 import { samePluginDescriptor } from './plugin-descriptor';
-import { RESTORING, restoringRig } from './rig-recall';
+import { RESTORING, restoringRig, upgradeToCome } from './rig-recall';
 import { defaultPluginLevel, dropLevelByRole, levelByRoleUnit, synthGains, synthParams } from './rig-record';
 import { keepUnitMeters } from '../units/unit-meters';
 import { livePresses, startLive } from '../instrument/live';
@@ -37,9 +37,11 @@ const [scanned, setScanned] = createSignal<PluginDescriptor[] | null>(null);
 /** Slot `slot`'s chain as last reported. */
 export const slotChain = (slot: 0 | 1): ChainState => chains()[slot];
 
-/** Slot `slot` still waits for saved units, which have no plate yet (`ChainState.restoring`). Not once the device
+/** Slot `slot` still waits for saved units, which have no plate yet (`ChainState.restoring`, and before the first
+ * import the old keys': `upgradeToCome`). Not once the device
  * failed to open: they come when one opens, and until then nothing loads. Reactive. */
-export const unitsToCome = (slot: 0 | 1): boolean => chains()[slot].restoring === true && engineOpenFailure() === null;
+export const unitsToCome = (slot: 0 | 1): boolean =>
+  (chains()[slot].restoring === true || upgradeToCome(slot)) && engineOpenFailure() === null;
 /** Whether slot `slot` refuses an add and a recall: the rig's handover is not over, or saved units of the slot are
  * still to come, whose place a source of the player's would take for good. */
 export const slotRestoring = (slot: 0 | 1): boolean => restoringRig() || unitsToCome(slot);

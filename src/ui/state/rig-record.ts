@@ -302,6 +302,20 @@ export function upgradeLevels(): [number, number] {
 
 // ── the upgrade as the import runs it ────────────────────────────────────────────────────────────────
 
+const oldKeys = (scan: readonly PluginDescriptor[], rig: SavedRig, bound: LegacySnapshot['bound'], legacyMarker: boolean): LegacySnapshot =>
+  ({ slots: oldSlots(scan, rig), guitarFirst: guitarFirstInstall(), synthGains: synthGains(), sends: storedInputSends(), bound, legacyMarker });
+
+/** Which slots the upgrade fills, as the old keys alone say it: a send kept only for its pedal is not known yet. */
+export function slotsToFill(): [boolean, boolean] {
+  try {
+    const { rig, marker } = savedRig();
+    const [a, b] = upgradeRig(oldKeys([], rig, boundKinds([]), marker), () => 1).slots.map((s) => s.units.length > 0 || s.pending !== undefined);
+    return [a, b];
+  } catch {
+    return [false, false]; // the import reads them again, and says so
+  }
+}
+
 /** What the upgrade needs from the modules that own them (`src/app/boot.ts` wires them). */
 export interface UpgradeDeps {
   /** This launch's scan of `paths` (the old rig's plugins); when it fails, the full scan. */
@@ -337,8 +351,9 @@ export async function upgradeOldKeys(d: UpgradeDeps): Promise<{ record: RigRecor
   const scan = await d.scan([...new Set(plugins.map((p) => p.path))]);
   const bound = await d.bound();
   const { marker } = savedRig();
-  const slots = oldSlots(scan, rig);
-  const record = upgradeRig({ slots, guitarFirst: guitarFirstInstall(), synthGains: synthGains(), sends: storedInputSends(), bound, legacyMarker: marker }, freshMint(d.mint));
+  const keys = oldKeys(scan, rig, bound, marker);
+  const { slots } = keys;
+  const record = upgradeRig(keys, freshMint(d.mint));
   const roleUnit = (n: 0 | 1): UnitId | null => {
     const plugin = marker ? null : slots[n].plugin;
     return plugin && plugin.stored === null && plugin.isEffect === undefined && !d.levelIsPlayers(n) ? record.slots[n].units[0].id : null;

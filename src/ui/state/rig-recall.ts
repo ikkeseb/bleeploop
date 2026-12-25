@@ -11,7 +11,7 @@ import { createSignal } from 'solid-js';
 import { NATIVE_WAIT_MS, platform, TimedOut, within, type RigAnswer, type RigNotice } from '../../platform';
 import { notifyError } from '../../notify';
 import { storageReadFailed } from './persist';
-import { keepByRole, keepsRig, serializeRig, upgradeOldKeys, type UpgradeDeps } from './rig-record';
+import { keepByRole, keepsRig, serializeRig, slotsToFill, upgradeOldKeys, type UpgradeDeps } from './rig-record';
 
 let finished = false;
 let finish!: () => void;
@@ -52,6 +52,11 @@ const IMPORT_WAIT_MS = 5000;
  * any old unit to a full chain), so chain edits are refused meanwhile (`chain.ts`, `sound-chain.ts`) with `RESTORING`. */
 const [restoringRig, setRestoringRig] = createSignal(false);
 export { restoringRig };
+/** The slots the old keys would fill (`slotsToFill`); none once the player was told that the rig is late. */
+const [oldRig, setOldRig] = createSignal<[boolean, boolean]>([false, false]);
+/** Slot `slot`'s old plugins or synth are still to come: a slot the player emptied since the upgrade says so too, for
+ * the moment until the open answers `present`. Reactive. */
+export const upgradeToCome = (slot: 0 | 1): boolean => restoringRig() && oldRig()[slot];
 export const RESTORING = 'still restoring the plugins';
 /** The handover is over, however it ended (boot's too, when it failed before the import). */
 export const endHandover = (): void => void setRestoringRig(false);
@@ -82,6 +87,7 @@ async function inTime(answer: Promise<unknown>, ms: number, what: string): Promi
     if (!(e instanceof TimedOut)) return true;
     console.error(`[rig-recall] ${what} got no answer in ${ms / 1000} s; a late one still counts`);
     notifyError(RIG_TOASTS.late, e);
+    setOldRig([false, false]);
     return false;
   }
   return true;
@@ -169,6 +175,7 @@ export interface RigOpening {
  */
 export function openRig(d: RigHandoverDeps): RigOpening {
   if (!keepsRig) return { answer: Promise.resolve(null), inTime: Promise.resolve(true) };
+  setOldRig(slotsToFill());
   setRestoringRig(true);
   const answer = listenNotices(NATIVE_WAIT_MS).then(() => platform.rig.open()).then(
     (opened) => {
