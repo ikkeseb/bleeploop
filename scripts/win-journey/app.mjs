@@ -114,6 +114,14 @@ export class App {
       };
       look();
       setInterval(look, 100);
+      // Every stretch the page answered nothing: a press or a drawing would have waited that long.
+      w.__stalls = [];
+      let last = performance.now();
+      setInterval(() => {
+        const now = performance.now();
+        if (now - last > 400) w.__stalls.push(Math.round(now - last));
+        last = now;
+      }, 50);
     });
     return `${version.Browser}, up in ${Date.now() - t0} ms, data folder ${args.match(/--user-data-dir="?([^"]*?)"? --/)?.[1] ?? args.slice(0, 300)}`;
   }
@@ -139,6 +147,11 @@ export class App {
   }
   toasts() {
     return this.page.evaluate(() => /** @type {any} */ (window).__toasts ?? []);
+  }
+
+  /** The page's stalls in ms since the last call. */
+  stalls() {
+    return this.page.evaluate(() => /** @type {any} */ (window).__stalls.splice(0));
   }
 
   async shot(label) {
@@ -281,15 +294,20 @@ export class App {
     const { copyFileSync, rmSync } = await import('node:fs');
     const t0 = Date.now();
     await this.btn('Export loops as a zip of WAV files').click();
-    const toast = this.page.locator('.toast', { hasText: /Exported |Could not export/ }).first();
-    await toast.waitFor({ state: 'visible', timeout: 150_000 });
-    const said = (await toast.innerText()).replace(/\s+/g, ' ');
-    const path = ((await toast.locator('.toast__detail').innerText()).split('as WAV. ')[1] ?? '').trim();
-    await toast.locator('.toast__close').click().catch(() => {});
+    // Read inside the page: a toast can be gone again before a second call from here reaches it.
+    const got = await this.page.waitForFunction(() => {
+      const t = [...document.querySelectorAll('.toast')].find((x) => /Exported |Could not export/.test(x.textContent ?? ''));
+      if (!t) return null;
+      const r = { said: /** @type {HTMLElement} */ (t).innerText.replace(/\s+/g, ' '), detail: t.querySelector('.toast__detail')?.textContent ?? '' };
+      /** @type {HTMLElement | null} */ (t.querySelector('.toast__close'))?.click();
+      return r;
+    }, undefined, { timeout: 150_000, polling: 100 });
+    const { said, detail } = /** @type {{ said: string, detail: string }} */ (await got.jsonValue());
+    const path = (detail.split('as WAV. ')[1] ?? '').trim();
     if (!said.includes('Exported ') || !existsSync(path)) throw Error(`export: ${said}`);
     copyFileSync(path, file);
     rmSync(path);
-    return `${Date.now() - t0} ms: ${said}`;
+    return `${Date.now() - t0} ms, stalls ${JSON.stringify(await this.stalls())}: ${said}`;
   }
 
   // ── what the player sees ──────────────────────────────────────────────────────────────────────
