@@ -23,8 +23,8 @@
 //                answered is named in the PASS line, not judged: the PC's interface changes, and a
 //                baseline belongs to the interface that made it (docs/VERIFY.md). `--driver=<substring>`
 //                pins it when a run must prove one particular interface.
-//   take         with CLICK on, FIXED 1 bar and slot A set to Off on input `--channel=` (0-based, default
-//                1 = input 2) and live, as a user takes the input dry in the slot header, a press on
+//   take         with CLICK on, FIXED 1 bar and slot A's chain emptied, on input `--channel=` (0-based,
+//                default 1 = input 2) and live, as a user takes the input dry in the slot header, a press on
 //                lane 1's record core takes the lane armed → rec → play, and its waveform canvas is not
 //                flat (lane 3, empty, is the control), nor run away (the record meter at −1 dBFS or more during the take, or
 //                more than half the bar's columns tall: the loop through the cable feeding back, always
@@ -40,7 +40,7 @@
 //                changed (a moved file counts at its old path), when src-tauri/Cargo.toml differs
 //                beyond its [package] version line, or when a cpal or asio-sys entry of
 //                src-tauri/Cargo.lock differs, came or went (scripts/release-changes.mjs asks git).
-//                Otherwise the synth take stands in: lane 1 cleared, slot A set to the Organ, the PC
+//                Otherwise the synth take stands in: lane 1 cleared, the Organ added to slot A, the PC
 //                keys A, D, G and K (a C major chord) held from before the record press until the lane
 //                plays, and the same bar for the waveform. The PASS line says which take passed
 //   feed         something on screen moves with the engine: the beat LEDs, the record-level meter, the
@@ -99,7 +99,7 @@ import { SMOKE_CONTEXT } from './release-smoke-rule.mjs';
 const OWNER_ID = 'com.bleeploop.app';
 /** The synth take's source and its chord: a sustained voice, so held notes fill the bar. Four of them (C
  * major on the PC keys; the voices sum) draw clear of the flat bar, where one note drew 13 of 69 px. */
-const SYNTH = { id: 'organ', name: 'Organ', keys: ['a', 'd', 'g', 'k'] };
+const SYNTH = { name: 'Organ', keys: ['a', 'd', 'g', 'k'] };
 const EXIT_WAIT_MS = 60_000;
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -534,10 +534,15 @@ try {
     await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
     must((await readBars()) === 1, `the take length reads "${await barsVal.textContent()}", not 1 bar`);
     const fixed = 'FIXED 1 bar';
-    // The input dry, as a user takes it: slot A Off, its input picked, GO LIVE.
-    const source = page.locator('select[aria-label="Source for slot A"]');
-    const sourceWas = await source.locator('option:checked').textContent();
-    await source.selectOption('off');
+    // The input dry, as a user takes it: slot A's chain emptied (a fresh profile's is, an older one's upgrade
+    // may have put a SYNTH there), its input picked, LIVE.
+    const plates = page.locator('.slot--a .unit');
+    const held = await plates.count();
+    for (let left = held; left > 0; left--) {
+      await plates.first().locator('button[aria-label^="Menu for "]').click();
+      await page.getByRole('menuitem', { name: 'Remove', exact: true }).click();
+      await page.waitForFunction((n) => document.querySelectorAll('.slot--a .unit').length < n, left, { timeout: 10_000 });
+    }
     const inputSel = page.locator('select[aria-label="Input for slot A"]');
     await inputSel.waitFor({ state: 'visible', timeout: 10_000 });
     await inputSel.selectOption(String(opts.channel));
@@ -603,7 +608,7 @@ try {
     );
     if (inputFlat === null) {
       return [
-        `input take passed: lane 1 ${lane1.join(' → ')} in ${recMs} ms (count-in numerals ${seen.counts.join(',') || 'none'}), ${fixed}, CLICK on, slot A ${sourceWas} → Off on "${input}", live for the take`,
+        `input take passed: lane 1 ${lane1.join(' → ')} in ${recMs} ms (count-in numerals ${seen.counts.join(',') || 'none'}), ${fixed}, CLICK on, slot A emptied (${held} units before) on "${input}", live for the take`,
         waveform(inkA),
         `screenshot ${join(out, 'after-take.png')}`,
       ];
@@ -618,15 +623,16 @@ try {
         `${inputFlat}\nplug the loopback cable from an output into "${input}" at a working level and run again`,
     );
 
-    // The synth take: lane 1 cleared, slot A on a built-in synth, a chord held across the whole take. Its
+    // The synth take: lane 1 cleared, a built-in synth added to slot A, a chord held across the whole take. Its
     // notes are PC keys, down before the record press (a pointer held on an on-screen key could not also
     // press the record core), so they sound from before the downbeat wherever the downbeat falls.
     await page.locator('button[aria-label="Track 1 clear"]').click();
     await page.locator('button[aria-label="Track 1 clear, press again to confirm"]').click({ timeout: 3000 });
     await page.waitForFunction(() => document.querySelectorAll('.lp-lane')[0]?.getAttribute('data-state') === 'empty', undefined, { timeout: 10_000 });
-    await source.selectOption(SYNTH.id);
+    await page.locator('button[aria-label="Add to slot A\'s chain"]').click();
+    await page.getByRole('menuitem', { name: SYNTH.name, exact: true }).click();
+    await page.locator('.slot--a .unit[data-state="seated"]', { hasText: SYNTH.name }).waitFor({ timeout: 10_000 });
     await page.locator('button[aria-label="Activate slot A"][aria-pressed="true"]').waitFor({ timeout: 10_000 });
-    must((await source.inputValue()) === SYNTH.id, `slot A's source reads "${await source.inputValue()}", not ${SYNTH.id}`);
     // The PC keys play only with the keyboard pane on screen and no field holding the focus.
     const keysToggle = page.locator('button[aria-label="On-screen keyboard"]');
     if ((await keysToggle.getAttribute('aria-pressed')) !== 'true') await keysToggle.click();
