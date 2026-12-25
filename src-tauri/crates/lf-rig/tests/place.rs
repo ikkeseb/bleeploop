@@ -46,18 +46,44 @@ fn head_role_by_kind_applied_source_or_hold() {
     assert_eq!(head_role(&[p, fx(2, UnitKind::Synth)], &d, &[]), HeadRole::Known(Role::Source), "the next unit decides");
 }
 
-/// An OTT record as the page writes it, parsed through the record's JSON (D12), so a stored default
+/// A send's record as the page writes it, parsed through the record's JSON (D12), so a stored default
 /// compares as the engine's own.
-fn ott(id: UnitId, params: &str, bypass: bool) -> UnitRecord {
-    let text = format!(r#"{{"version":1,"slots":[{{"units":[{{"id":{id},"kind":"ott","params":{params},"bypass":{bypass}}}]}},{{}}]}}"#);
+fn send(id: UnitId, kind: &str, params: &str, bypass: bool) -> UnitRecord {
+    let text = format!(r#"{{"version":1,"slots":[{{"units":[{{"id":{id},"kind":"{kind}","params":{params},"bypass":{bypass}}}]}},{{}}]}}"#);
     RigRecord::read(text.as_bytes()).expect("a v1 record").slots[0].units.remove(0)
+}
+
+fn ott(id: UnitId, params: &str, bypass: bool) -> UnitRecord {
+    send(id, "ott", params, bypass)
+}
+
+/// The other sends worked on the live input alone: behind a source each one the player changed keeps its
+/// values, switched off; one at its defaults is dropped, on or off.
+#[test]
+fn a_source_takes_every_tuned_send_switched_off() {
+    let tuned = [
+        ("ring", r#"{"ringFreq":300,"ringLevel":0.5}"#),
+        ("echo", r#"{"echoTime":1,"echoFeedback":0.6,"echoLevel":0.5}"#),
+        ("reverb", r#"{"reverbLevel":0.2}"#),
+    ];
+    let untouched = [
+        ("ring", r#"{"ringFreq":440,"ringLevel":0.5}"#),
+        ("echo", r#"{"echoTime":1,"echoFeedback":0.4,"echoLevel":0.5}"#),
+        ("reverb", r#"{"reverbLevel":0.5}"#),
+        ("echo", r#"{"reverbLevel":0.2}"#), // another kind's value is none of its own
+    ];
+    for off in [false, true] {
+        let of = |sends: &[(&str, &str)], bypass| (1..).zip(sends).map(|(id, (kind, params))| send(id, kind, params, bypass)).collect::<Vec<_>>();
+        assert_eq!(placed(&of(&tuned, off), Role::Source), of(&tuned, true), "stored off: {off}");
+        assert!(placed(&of(&untouched, off), Role::Source).is_empty(), "stored off: {off}");
+    }
 }
 
 #[test]
 fn a_source_takes_an_ott_that_is_on_or_tuned() {
     let pending = [fx(2, UnitKind::Ott), fx(3, UnitKind::Ring), fx(4, UnitKind::Echo)];
     assert_eq!(placed(&pending, Role::Input), pending);
-    assert_eq!(placed(&pending, Role::Source), [fx(2, UnitKind::Ott)], "an OTT that is on, the other sends dropped");
+    assert_eq!(placed(&pending, Role::Source), [fx(2, UnitKind::Ott)], "an OTT that is on, the others at their defaults dropped");
 
     // Off at the engine's defaults, written whole, as `{}` or with none listed: nothing to lose, dropped.
     let defaults = r#"{"ottDepth":0.5,"ottTime":0.5,"ottUpward":1,"ottDownward":1}"#;

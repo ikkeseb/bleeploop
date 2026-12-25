@@ -706,7 +706,7 @@ fn missing_then_found_next_launch_same_id() {
 }
 
 /// C7: a slot's role is its applied head's: a plugin the record holds as an effect that activates as a
-/// source places only the OTT (on) of the slot's `pending`, at the chain's end; the rest leaves.
+/// source takes the OTT that is on from the slot's `pending`, at the chain's end; an ECHO at its defaults leaves.
 #[test]
 fn scan_effect_activates_as_source_places_by_source() {
     let folder = Folder::new("source");

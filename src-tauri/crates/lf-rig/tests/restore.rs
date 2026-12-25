@@ -449,7 +449,7 @@ fn c7_head_role_from_applied_source_not_scan() {
     assert!(!rig.trace.contains(&Action::Commit));
     rig.set_plate(1, PlateState::Seated, true, true);
     assert!(rig.trace.contains(&Action::Commit));
-    assert_eq!(rig.adds(), [1, 2], "a source head takes the OTT alone");
+    assert_eq!(rig.adds(), [1, 2], "a source head takes the OTT that is on, not a RING MOD at its defaults");
     assert_eq!(rig.add_of(2).1, Place::End);
     assert_eq!(rig.m.plan().units[0].iter().map(|u| u.id).collect::<Vec<_>>(), [1, 2]);
     assert!(rig.m.plan().pending[0].is_empty());
@@ -478,8 +478,8 @@ fn c8_ott_on_placement_order() {
         record(slot(vec![fx(1, UnitKind::Synth)], vec![bypassed(fx(2, UnitKind::Ott)), fx(3, UnitKind::Ring)]), slot(vec![], sends)),
         MarkerRead::None,
     );
-    // Slot A: a SYNTH head takes only an OTT that is on or tuned, and this one is off at its defaults: nothing
-    // placed, pending cleared.
+    // Slot A: a SYNTH head takes a tuned send or an OTT that is on, and these are neither: nothing placed,
+    // pending cleared.
     // Slot B: input-fed, every send in its order, at the chain's end.
     assert_eq!(rig.adds(), [1, 4, 5, 6, 7]);
     for id in [4, 5, 6, 7] {
@@ -488,7 +488,7 @@ fn c8_ott_on_placement_order() {
     assert!(rig.m.plan().pending.iter().all(Vec::is_empty));
     assert!(rig.disposition(2).is_none() && rig.disposition(3).is_none());
 
-    // A SYNTH head with its OTT on: the OTT alone goes in, at the chain's end.
+    // A SYNTH head with its OTT on: it goes in at the chain's end, the RING MOD at its defaults does not.
     let mut rig = Rig::new();
     rig.open(record(slot(vec![fx(1, UnitKind::Synth)], vec![fx(2, UnitKind::Ott), fx(3, UnitKind::Ring)]), slot(vec![], vec![])), MarkerRead::None);
     assert_eq!(rig.adds(), [1, 2]);
@@ -749,7 +749,7 @@ fn waiting_head_reevaluated_on_apply_and_on_removal() {
     rig.set_plate(1, PlateState::Seated, true, false);
     assert_eq!(rig.adds(), [1, 2]);
 
-    // On removal: the next unit decides (a SYNTH: the OTT alone).
+    // On removal: the next unit decides (a SYNTH: the OTT that is on).
     let mut rig = Rig::new().answer(1, &[Ans::Waiting]);
     rig.open(record(slot(vec![plug(1), fx(2, UnitKind::Synth)], vec![fx(3, UnitKind::Ott), fx(4, UnitKind::Ring)]), slot(vec![], vec![])), MarkerRead::None);
     assert_eq!(rig.adds(), [1, 2]);

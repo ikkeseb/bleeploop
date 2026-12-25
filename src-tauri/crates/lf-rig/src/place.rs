@@ -12,10 +12,11 @@
 //!   next unit decide; one `Held` (a built-in too) keeps `pending` for the next launch. A slot with no
 //!   record unit reads the first plate the player put in, and an empty chain is input-fed.
 //! - **What the role takes** from `pending`: an input-fed chain all of it, in its order (the OTT, RING
-//!   MOD, ECHO, REVERB, as the upgrade wrote it); a source-headed chain the OTT alone, when it is on or,
-//!   off, holds a value the player moved from the engine's default (it is kept off, its values as
-//!   stored; an untouched off OTT is dropped). One commit moves it to the units' end and clears
-//!   `pending`, before any of its adds.
+//!   MOD, ECHO, REVERB, as the upgrade wrote it). A source-headed chain is one the page could not judge (it
+//!   places the sends itself where it knows the slot plays notes): it keeps every send holding a value the
+//!   player moved from the engine's default, and an OTT that is on; the rest is dropped. The OTT stays on or
+//!   off as stored, the others are switched off (they never reached a source's notes). One commit moves
+//!   what is taken to the units' end and clears `pending`, before any of its adds.
 //! - **The anchor** of a record unit is the record units before it ([`Place::After`]), resolved by the
 //!   app under its slot lock to the nearest one present; a placed unit goes to the chain's end.
 //! - **A match** is an **applied** live plate of the unit's slot with its id, kind and plugin identity,
@@ -31,7 +32,7 @@ use lf_engine::{InputSend, InstallToken, UnitId, UnitKind, UnitParam};
 
 use crate::add::Place;
 use crate::plan::Disposition;
-use crate::record::{Params, UnitBody, UnitRecord};
+use crate::record::{UnitBody, UnitRecord};
 use crate::view::{PlateState, PlateView, RigView};
 
 /// What a slot's chain is, for its `pending`.
@@ -95,33 +96,35 @@ fn plate_role(plate: &PlateView) -> HeadRole {
 }
 
 /// What `role` takes from a slot's `pending`, in its order: all of it for an input-fed chain; for a
-/// source-headed one (its sends never reached a source's notes) the OTT alone, when it is on or, off,
-/// [`tuned`]: the owner's call, so a move loses no setting and an untouched off OTT adds no clutter.
+/// source-headed one each [`tuned`] send, so a move loses no setting, and an OTT that is on. The OTT ran on
+/// the instruments too and stays as stored; the others worked on the live input alone and go in bypassed.
 pub fn placed(pending: &[UnitRecord], role: Role) -> Vec<UnitRecord> {
-    match role {
-        Role::Input => pending.to_vec(),
-        Role::Source => pending
-            .iter()
-            .filter(|u| match &u.body {
-                UnitBody::Builtin { kind: UnitKind::Ott, params } => !u.bypassed() || tuned(params.as_ref()),
-                _ => false,
-            })
-            .cloned()
-            .collect(),
+    if role == Role::Input {
+        return pending.to_vec();
     }
+    pending
+        .iter()
+        .filter_map(|u| match u.body {
+            UnitBody::Builtin { kind: UnitKind::Ott, .. } => (!u.bypassed() || tuned(u)).then(|| u.clone()),
+            _ => tuned(u).then(|| UnitRecord { bypass: Some(true), ..u.clone() }),
+        })
+        .collect()
 }
 
-/// Whether an OTT's params hold one of its four values away from the engine's default
+/// Whether a send unit holds one of its own kind's values away from the engine's default
 /// ([`lf_engine::InputSendParam::range`]); one it does not list is at the default. The comparison is
 /// exact: the defaults are exact in f32 and JSON and a stored default reads back exact (D12), so any
 /// difference, however small, is a setting the owner made.
-fn tuned(params: Option<&Params>) -> bool {
-    params.is_some_and(|params| {
-        params.iter().any(|&(param, value)| match param {
-            UnitParam::Send(p) if p.send() == InputSend::Ott => value != p.range().2,
-            _ => false,
-        })
-    })
+fn tuned(unit: &UnitRecord) -> bool {
+    let UnitBody::Builtin { kind, params: Some(params) } = &unit.body else { return false };
+    let send = match kind {
+        UnitKind::Ott => InputSend::Ott,
+        UnitKind::Ring => InputSend::Ring,
+        UnitKind::Echo => InputSend::Echo,
+        UnitKind::Reverb => InputSend::Reverb,
+        UnitKind::Synth | UnitKind::Plugin => return false,
+    };
+    params.iter().any(|&(param, value)| matches!(param, UnitParam::Send(p) if p.send() == send && value != p.range().2))
 }
 
 /// Where the record unit at `index` of its slot's `units` goes: after the record units before it that
