@@ -93,7 +93,7 @@ mod store;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed}};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::thread::JoinHandle;
@@ -138,6 +138,12 @@ pub trait EngineSide: Send + Sync {
     fn send(&self, command: TimedCommand) -> Result<(), String>;
     /// A device runs ([`super::FrameClock::running`]).
     fn running(&self) -> bool;
+    /// A slot's old sound has left, its new one is not in yet (`rig/recall.rs` `Gap`) and no take runs: a
+    /// take begun now would record silence to its end.
+    fn between_sounds(&self) -> bool {
+        false
+    }
+
     /// Register what an engine rebuild tells native MIDI; `None` removes it.
     fn set_rebuild_hook(&self, hook: Option<Arc<dyn RebuildHook>>);
 }
@@ -149,6 +155,10 @@ impl EngineSide for EngineHost {
 
     fn running(&self) -> bool {
         self.core.clock.running()
+    }
+
+    fn between_sounds(&self) -> bool {
+        self.core.sound_gaps.load(Acquire) > 0 && !super::rig::recall::take_runs(self)
     }
 
     fn set_rebuild_hook(&self, hook: Option<Arc<dyn RebuildHook>>) {
@@ -647,11 +657,13 @@ impl Core {
         admitted
     }
 
-    /// What a binding fired: its batch, then its UI events. A refused HOLD press holds nothing.
+    /// What a binding fired: its batch, then its UI events. A refused HOLD press holds nothing. A REC/DUB
+    /// that would start a take between two sounds is a bare looper press; one that ends a take always runs.
     fn fire(&self, st: &mut State, fire: Fire) {
-        let run = actions::run(fire);
+        let waits = actions::records(&fire) && self.engine.between_sounds();
+        let run = if waits { actions::press() } else { actions::run(fire) };
         let mut out = run.out;
-        if self.admit(st, &mut out).is_err() {
+        if self.admit(st, &mut out).is_err() || waits {
             if let Fire::HoldPress { control, .. } = fire {
                 st.learn.hold_refused(control);
             }

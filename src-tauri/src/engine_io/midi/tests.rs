@@ -20,6 +20,8 @@ const MS: Duration = Duration::from_millis(1);
 struct TestEngine {
     sent: Mutex<Vec<Command>>,
     running: AtomicBool,
+    /// A slot is between two sounds and no take runs.
+    between: AtomicBool,
     full: AtomicBool,
     /// While `full`, how many more sends the ring still takes.
     pass: AtomicU64,
@@ -38,6 +40,10 @@ impl EngineSide for TestEngine {
 
     fn running(&self) -> bool {
         self.running.load(Relaxed)
+    }
+
+    fn between_sounds(&self) -> bool {
+        self.between.load(Relaxed)
     }
 
     fn set_rebuild_hook(&self, hook: Option<Arc<dyn RebuildHook>>) {
@@ -851,6 +857,39 @@ fn in_a_device_gap_a_hold_release_passes_and_a_hold_press_is_dropped() {
     assert_eq!(r.take(), [Command::Action(Action::Release(0))]);
     r.send(A, &[[0xb0, 21, 127]]);
     assert_eq!(r.take(), [Command::Action(Action::Hold(0))]);
+}
+
+// Between two sounds a pedal starts no take: REC/DUB, on the selected lane or a named one, and a HOLD press
+// are a bare looper press, and that HOLD's release runs nothing. Every other press runs, a HOLD's release
+// from before the gap ends its take, and a REC/DUB while a take runs (no gap to `between_sounds`) ends it.
+#[test]
+fn between_two_sounds_a_pedal_starts_no_take_and_still_ends_one() {
+    let bound = |number, action, target| Binding { action, target, hold: false, ..hold_pedal("Probe a", number) };
+    let list = vec![
+        hold_pedal("Probe a", 20),
+        hold_pedal("Probe a", 21),
+        bound(22, ActionId::RecDub, None),
+        bound(23, ActionId::RecDub, Some(2)),
+        bound(24, ActionId::PlayStop, None),
+    ];
+    let r = Rig::with((holding(list), None), None, vec![port("Probe a", Some(A))]);
+    let tap = |number: u8| r.send(A, &[[0xb0, number, 127], [0xb0, number, 0]]);
+    r.send(A, &[[0xb0, 20, 127]]);
+    assert_eq!(r.take(), [Command::Action(Action::Hold(0))]);
+    r.engine.between.store(true, Relaxed);
+    r.send(A, &[[0xb0, 20, 0]]);
+    assert_eq!(r.take(), [Command::Action(Action::Release(0))], "a take's end passes");
+    r.events();
+    for number in [21, 22, 23] {
+        tap(number);
+        assert_eq!((r.take(), r.events()), (vec![Command::Press], vec![MidiEvent::Pressed]), "pedal {number}");
+    }
+    tap(24);
+    assert_eq!(r.take(), [Command::Action(Action::PlayStop)]);
+    r.engine.between.store(false, Relaxed);
+    tap(22);
+    tap(21);
+    assert_eq!(r.take(), [Action::RecDub, Action::Hold(0), Action::Release(0)].map(Command::Action));
 }
 
 // Decision 7: a new document (a reload, a recovery) subscribes, which releases the old one's holds and
