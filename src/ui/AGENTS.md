@@ -130,12 +130,11 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
 
 ## Open threads (non-gate)
 
-- **Linux: the page's process dies in WebKitGTK's drawing on a busy machine** (2026-12-25, four times in five runs of the
-  AppImage on an AMD card, load 20 to 30, each a `SIGILL` at the same place, libwebkit2gtk + 0x38fb2cb, a release assert
-  in the bookkeeping of a queue in its GPU drawing). It came on the main screen before the stage view had opened, on
-  leaving the stage view, and in a build without FOLD and FERRO, so no look is the cause. None is known
-  from a jam, and no run was made on a calm machine. Next check: one, then the same runs with WebKit's canvas drawn on the processor
-  (`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`), then with a newer WebKitGTK beside the bundled one.
+- **Linux: the page's process aborts as the app closes** (2026-12-25, twice in a day of short launches, with and
+  without 2D canvases on the graphics card, WebKitGTK 2.50.4). The page had just asked for the close, and the app
+  ended with status 0: glibc found the heap damaged as a thread of the page's process ended (`free(): corrupted
+  unsorted chunks` in the one whose message was read). Nothing was seen or lost, but what damages the heap is not
+  known. Next check: twenty launches and closes under `MALLOC_CHECK_=3`, then the same on a WebKitGTK of 2.52 or newer.
 - **Chain mode's activation.** Without its platform's opt-in, `tauriChainHost` rejects chain calls before IPC:
   Windows' is DEV only (`lf.chainNative`); JACK's is native's marker in every build, which
   also gives the chain the plugin library (`PluginHost.library`: Plugins page, Rescan, `+`) without a legacy slot host.
