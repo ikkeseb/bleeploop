@@ -383,7 +383,8 @@ function tellNotice(notice: RigNotice | null): void {
     missingShown = true;
     const names = notice.missing.join(', ');
     console.error(`[rig-recall] not in this launch's plugin scan: ${names}; kept in the rig record`);
-    notifyError(`Could not find ${names}. Install it again and restart BleepLoop to bring it back.`, 'Its place in the slot is still saved.');
+    // The scan may have failed or timed out on an installed plugin, and keeps that answer until a rescan.
+    notifyError(`Could not find ${names}. Use Rescan plugins, then restart BleepLoop.`, 'If it was removed, install it again first. Its place in the slot is still saved.');
   }
   platform.rig.seen(notice.id).catch((e: unknown) => {
     console.error('[rig-recall] could not confirm the rig notice; the next page shows it again', e);

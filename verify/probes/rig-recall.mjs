@@ -924,7 +924,8 @@ await probe(async ({ browser, open }) => {
   for (const id of [10, 11]) await cp.evaluate((n) => window.__lf.native.rig.raise(n), { ...NOTICE, id, pluginsHeld: true, missing: ['Gone Amp'] });
   await cp.waitForTimeout(300);
   r = await rigRead();
-  assert.deepEqual(r.toasts, [FORGOT, THIS_TIME, 'Could not find Gone Amp. Install it again and restart BleepLoop to bring it back. x1'], 'the missing plugin by its name');
+  assert.deepEqual(r.toasts, [FORGOT, THIS_TIME, 'Could not find Gone Amp. Use Rescan plugins, then restart BleepLoop. x1'], 'the missing plugin by its name');
+  assert.equal(await cp.evaluate(() => window.__lf.notify.toasts().at(-1).detail), 'If it was removed, install it again first. Its place in the slot is still saved.');
   assert.equal(chainApp.consumeConsoleErrors(/^\[rig-recall\] not in this launch's plugin scan: Gone Amp; kept in the rig record/).length, 1);
 
   // H4, both. The notice raised while the open is held (the event reaches the page first), then the open's answer
