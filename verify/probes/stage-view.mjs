@@ -18,7 +18,7 @@
  *   feed reports and its accessible name says the state; a REC and a DUB chip show the D14 rec lamp lit
  *   in their colour, a PLAY and an EMPTY chip none; the selected chip carries aria-current and the warm
  *   face; chips never move; no state word, dB, loop seconds or MUTE/REV flag is left in the view.
- * - pixels (per look): the canvas follows the feed: a PLAYING lane draws in the play colour, MUTED in
+ * - pixels (per look that draws lanes): the canvas follows the feed: a PLAYING lane draws in the play colour, MUTED in
  *   grey with no play colour, EMPTY near nothing, REC in rec-red, an overdub adds amber (on STRATA over
  *   a span of columns far wider than its amber playhead: the layer it has written); the warm-white
  *   selection mark moves when a digit selects another lane (down, inward on the ring looks, to the right
@@ -56,8 +56,10 @@
  *   across the loop boundary and the lit beat dot follows the scripted `Beat`; at rest it reads bar 1.
  * - controls: the two buttons hide after 3 s without the pointer and return on a pointer move and on a
  *   key; B still exits while they are hidden.
- * - pointer (per look): a press on lane 4's form sends `SelectTrack` 3; a press in Orbit's centre
+ * - pointer (per look that draws lanes): a press on lane 4's form sends `SelectTrack` 3; a press in Orbit's centre
  *   sends nothing, nor one beside the panel card (SCOPE, STRATA) at lane 4's height.
+ * - picture (FOLD, FERRO, PLUME): the look draws its form, so its shaders build, and a press on it sends nothing.
+ *   These draw no lanes: the pixels and pointer groups pass them by.
  * - in-meter: STRATA's IN cell (the head column over lane 1) lights its ladder in meter green while the
  *   input plays, every segment meter red while it clips, and nothing with the input silent; its light
  *   stays in the head column.
@@ -630,6 +632,9 @@ await probe(async ({ browser, open }) => {
     });
   };
   const VIEWS = await page.evaluate(() => import('/src/ui/stage/views.ts').then((m) => m.STAGE_VIEWS.map((v) => ({ id: v.id, name: v.name, wantsScope: v.wantsScope === true }))));
+  /** The looks that draw one raymarched form (`picture.ts`) and no lanes: the chips alone carry the lanes' states. */
+  const PICTURES = VIEWS.filter((v) => ['fold', 'ferro', 'plume'].includes(v.id));
+  const LANED = VIEWS.filter((v) => !PICTURES.includes(v));
   const view = () => page.evaluate(() => document.querySelector('.sv')?.dataset.view ?? null);
   const isOpen = () => page.evaluate(() => {
     const sv = document.querySelector('.sv');
@@ -1053,7 +1058,7 @@ await probe(async ({ browser, open }) => {
     assert.doesNotMatch(text, /STOP\b|EMPTY|PLAY|\bDUB\b|\bREC\b|MUTE|REV|dB|\d s\b|VOL|BARS?/, 'no state word, dB, loop seconds or MUTE/REV flag is left');
   });
 
-  for (const v of VIEWS) {
+  for (const v of LANED) {
     await group(`pixels-${v.id}`, async () => {
       await setOpen(true);
       await showView(v.id);
@@ -1793,7 +1798,7 @@ await probe(async ({ browser, open }) => {
     await expectOpen(false, 'B exits while the buttons are hidden');
   });
 
-  for (const v of VIEWS) {
+  for (const v of LANED) {
     await group(`pointer-${v.id}`, async () => {
       await setOpen(true);
       await showView(v.id);
@@ -1927,6 +1932,25 @@ await probe(async ({ browser, open }) => {
     assert.ok(still < 20, `reduced motion: the drawing holds still across a beat (${still} px)`);
     assert.equal(rec.animation, 'none', 'reduced motion: the recording chip does not pulse');
   });
+
+  // A shader that does not build leaves the plain ground, and nothing else here would say so.
+  for (const v of PICTURES) {
+    await group(`picture-${v.id}`, async () => {
+      await setOpen(true);
+      await showView(v.id);
+      await loops(5, 'Playing');
+      await page.waitForFunction(() => {
+        const c = document.querySelector('.sv-canvas');
+        const d = c.getContext('2d').getImageData(0, c.height * 0.2, c.width, c.height * 0.6).data;
+        let form = 0;
+        for (let p = 0; p < d.length; p += 4) if (Math.max(d[p], d[p + 1], d[p + 2]) > 60) form++;
+        return form > 500;
+      }, undefined, { timeout: 20000 });
+      await clearSent();
+      await page.mouse.click(640, 410);
+      assert.deepEqual(await sent(), [], `${v.id}: a press on the picture selects no lane`);
+    });
+  }
 
   for (const v of VIEWS) {
     await group(`legibility-${v.id}`, async () => {
