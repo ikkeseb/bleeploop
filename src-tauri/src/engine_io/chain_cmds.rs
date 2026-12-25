@@ -2611,6 +2611,10 @@ fn serve_builtin(
             }
         }
 
+        if matches!(seat.seat, BuiltinSeat::Parked { .. }) && host.asked_again() {
+            let unit = seat.seat.take_unit().expect("checked Parked");
+            seat.seat = BuiltinSeat::Owed { unit };
+        }
         if matches!(seat.seat, BuiltinSeat::Owed { .. }) {
             let unit = seat.seat.take_unit().expect("checked Owed");
             // Only an add still owed its first answer fails fast: one answered `Waiting` was accepted

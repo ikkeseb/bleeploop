@@ -1319,6 +1319,12 @@ pub(crate) fn begin_first_engine(core: &Core, next: u64) {
     let HostState { table, model, .. } = &mut *state;
     model.advance(next);
     model.restamp_reseats(Instant::now(), |id| table.box_returned(id));
+    model.retry_refused(engine_terms(core), Instant::now());
+}
+
+/// The rate and the largest block of the engine there is, or was last (a swap stores the new ones first).
+fn engine_terms(core: &Core) -> (u32, u32) {
+    (core.rate.load(Relaxed), core.max_block.load(Relaxed))
 }
 
 /// The rebuild handoff, in `rebuild.rs` `swap_engine` with every port held (P2 replaces `evict` with it):
@@ -1405,6 +1411,7 @@ pub(crate) fn rebuild_handoff(
         let mut state = core.state.lock().unwrap_or_else(|e| e.into_inner());
         let HostState { table, model, .. } = &mut *state;
         model.settle_rebuild(returned, table, Instant::now());
+        model.retry_refused(engine_terms(core), Instant::now());
     }
 
     clean
@@ -2008,7 +2015,15 @@ impl UnitHost {
         }
         // A parked owner stops retrying: it holds no place on the port.
         state.table.release_port_claim(self.install);
-        state.model.mark_parked(self.slot, self.id, why);
+        state.model.mark_parked(self.slot, self.id, why, engine_terms(&self.core));
+    }
+
+    /// A parked unit's owner: an engine at other terms than those that refused it wants it again
+    /// (`Model::retry_refused`).
+    pub fn asked_again(&self) -> bool {
+        let state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.table.row(self.install).is_some_and(|r| !r.superseded && !r.leave.is_leaving())
+            && state.model.find_plate(self.id).is_some_and(|(_, p)| p.reseating_since.is_some())
     }
 
     /// No seat: the plate reads `failed`, and the id is free (unless a removal for it is still pending).

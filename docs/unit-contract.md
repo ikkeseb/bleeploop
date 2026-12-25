@@ -242,7 +242,8 @@ today's `FADE_SECONDS`): lifecycle (undelayed input ↔ what the seat sounds), i
   goes back on the return ring, and the empty seat keeps its place, role, latency and line; the rest plays
   on. An install under that id reseats it; one with another latency or role is an edit (§7, held during a
   take). One that cannot be reseated (the reinstall fails, or a mid-chain effect came back an instrument)
-  **parks**: withdrawn, `failed` with the reason, until a restart reseats it or the player removes it. A
+  **parks**: withdrawn, `failed` with the reason, until a restart reseats it, an engine at another rate or
+  block has its owner try once more, or the player removes it. A
   restart, a park and a failed replacement never change LIVE.
 - **A restart asked during a take** waits for the take's end, the unit playing on as it is: its return at
   another latency would be held (§7) and the take would lose its sound. A VST2 that reported a new layout
