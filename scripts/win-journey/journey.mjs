@@ -2,7 +2,7 @@
 // on one Windows machine with a sound device and real plugins. It writes what each stage showed
 // (out/report.json, screenshots, exports, logs) and prints what differs between stages; a person judges.
 //
-//   node scripts/win-journey/journey.mjs --released=<app.exe> --trial=<exe> --out=<folder>
+//   node scripts/win-journey/journey.mjs --released=<app.exe> --trial=<exe> --out=<folder> [--rig=surge]
 
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -17,6 +17,11 @@ const NEW = 'com.bleeploop.trial';
 const local = process.env.LOCALAPPDATA;
 const released = () => new App({ name: 'v0100', exe: resolve(arg.released), id: OLD, port: 9333, out, chain: false });
 const trial = () => new App({ name: 'trial', exe: resolve(arg.trial), id: NEW, port: 9333, out, chain: true });
+
+/** Two rigs: this repo's amp in A and the Organ in B; a real third-party VST3 with an editor in A, the amp in B. */
+const SURGE = arg.rig === 'surge';
+const MAIN = SURGE ? 'Surge XT Effects' : 'BleepLoop Amp';
+const ADDED = SURGE ? 'BleepLoop Amp' : 'Surge XT Effects';
 
 const report = { steps: [] };
 const save = () => writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 1));
@@ -36,7 +41,11 @@ async function step(name, fn, app) {
     return r;
   } catch (e) {
     say(`FAIL ${name}: ${String(e instanceof Error ? e.message : e).split('\n').slice(0, 6).join(' | ')}`);
-    if (app?.page) await app.shot(`FAIL-${name.replace(/[^a-z0-9]+/gi, '-').slice(0, 40)}`);
+    if (app?.page) {
+      await app.shot(`FAIL-${name.replace(/[^a-z0-9]+/gi, '-').slice(0, 40)}`);
+      await app.escape().catch(() => {});
+      await app.escape().catch(() => {});
+    }
     return undefined;
   }
 }
@@ -56,11 +65,13 @@ function showDiff(label, a, b, skip = []) {
 async function snapped(app, key) {
   await step(`snapshot ${key}`, async () => {
     report[key] = await app.snap();
+    report[key].params = { A: await app.params('A').catch((e) => String(e)), B: await app.params('B').catch((e) => String(e)) };
     save();
     await app.shot(key);
     const { slots, page, glitches, badLog, pageErrors } = report[key];
     show('     slots', slots);
     show('     page', { ...page, storage: undefined });
+    show('     params', report[key].params);
     show('     jam', report[key].jam);
     show('     log', { glitches, badLog, pageErrors });
   }, app);
@@ -88,6 +99,7 @@ async function takeInput(app, i) {
   }, app);
 }
 async function takeChord(app, i) {
+  if (SURGE) return undefined; // no synth in this rig
   return step(`take of slot B's organ chord on track ${i + 1}`, async () => {
     await app.showSlot('A');
     await app.setPressed('Live input for slot A', false);
@@ -162,25 +174,39 @@ await step('pick the input and the output', async () => {
 }, app);
 show('     devices now', await app.devices().catch((e) => String(e)));
 
-await step('the amp in slot A', async () => {
+await step(`${MAIN} in slot A`, async () => {
   await app.showSlot('A');
   const src = app.page.locator('select[aria-label="Source for slot A"]');
-  await app.page.waitForFunction(() => /BleepLoop Amp/.test(document.querySelector('select[aria-label="Source for slot A"]')?.textContent ?? ''), undefined, { timeout: 90_000 });
+  await app.page.waitForFunction(() => /BleepLoop Amp.*Surge XT/.test(document.querySelector('select[aria-label="Source for slot A"]')?.textContent ?? ''), undefined, { timeout: 90_000 });
   show('     sources', await src.locator('option').allTextContents());
-  const key = await src.locator('option', { hasText: 'BleepLoop Amp' }).first().getAttribute('value');
+  const key = await src.locator('option', { hasText: MAIN }).first().getAttribute('value');
   await src.selectOption(key);
-  await app.page.locator('.slot--a .plate:not(.plate--empty)', { hasText: 'BleepLoop Amp' }).first().waitFor({ timeout: 30_000 });
-  await sleep(2000);
+  await app.page.locator('.slot--a .plate:not(.plate--empty)', { hasText: MAIN }).first().waitFor({ timeout: 30_000 });
+  await sleep(4000);
 }, app);
-await app.shot('amp-loaded');
-await step("the amp's Gain, Treble and Mid", async () => {
+await app.shot('plugin-loaded');
+if (SURGE) {
+  app.desktop('plugin-loaded');
+  await step('close its editor', async () => {
+    const ed = app.btn('Editor for slot A');
+    const open = await ed.getAttribute('aria-pressed');
+    if (open === 'true') await ed.click();
+    await sleep(1500);
+    return `it was ${open}`;
+  }, app);
+}
+await step('three of its parameters', async () => {
   await app.btn('Menu for slot A').click();
   await app.page.getByRole('menuitemcheckbox', { name: 'Parameters' }).click();
   await sleep(500);
-  for (const [n, v] of [['Gain', 8.2], ['Treble', 2.5], ['Mid', 7.1]]) await app.setRange(app.page.locator(`#slot-0-params input[aria-label="${n}"]`), v);
-  return app.page.locator('#slot-0-params input').evaluateAll((xs) => xs.map((x) => `${x.getAttribute('aria-label')} ${/** @type {HTMLInputElement} */ (x).value}`));
+  const names = SURGE ? Object.keys(await app.params('A')).slice(0, 3) : ['Gain', 'Treble', 'Mid'];
+  for (const [i, n] of names.entries()) {
+    const r = app.page.locator(`#slot-0-params input[aria-label="${n}"]`).first();
+    await app.setRange(r, SURGE ? [0.3, 0.62, 0.81][i] : [8.2, 2.5, 7.1][i]);
+  }
+  return app.params('A');
 }, app);
-await app.shot('amp-parameters');
+await app.shot('plugin-parameters');
 await step("slot A's level and input", async () => {
   await app.setRange(app.page.locator('input[aria-label="Volume for slot A"]'), 0.62);
   await app.page.locator('select[aria-label="Input for slot A"]').selectOption('0');
@@ -209,12 +235,14 @@ await step('ECHO and REVERB on, with their values', async () => {
   }
   return got;
 }, app);
-await step('the Organ in slot B, its level', async () => {
+await step(`${SURGE ? ADDED : 'the Organ'} in slot B, its level`, async () => {
   await app.showSlot('B');
-  await app.page.locator('select[aria-label="Source for slot B"]').selectOption('organ');
+  const src = app.page.locator('select[aria-label="Source for slot B"]');
+  await src.selectOption(SURGE ? await src.locator('option', { hasText: ADDED }).first().getAttribute('value') : 'organ');
   await sleep(1500);
   await app.showSlot('B');
   await app.setRange(app.page.locator('input[aria-label="Volume for slot B"]'), 0.75);
+  if (SURGE) await app.setRange(app.page.locator('#slot-1-params input[aria-label="Gain"]'), 3.4);
 }, app);
 await step('FIXED 1 bar, master 80', async () => {
   await app.fixedOneBar();
@@ -259,14 +287,10 @@ if (await up(app, 'on the copy')) {
   await snapped(app, 'trial');
   showDiff('v0.10.0 -> trial', report.old, report.trial, ['slots', 'rig', 'page.toasts']);
   show('     rig.json', report.trial?.rig);
-  await step("the amp's parameters in the trial", async () => {
-    await app.showSlot('A');
-    await app.page.locator('.slot--a .unit[data-kind="plugin"] .unit__name').first().click();
-    await sleep(1500);
-    const got = await app.page.locator('.infx-pop:visible input[type="range"]').evaluateAll((xs) => xs.map((x) => `${x.getAttribute('aria-label')} ${/** @type {HTMLInputElement} */ (x).value}`));
-    await app.shot('amp-parameters');
+  await step("its plugin's parameters, open", async () => {
+    await app.params('A', true);
+    await app.shot('plugin-parameters');
     await app.escape();
-    return got;
   }, app);
   await exported(app, 'trial-jam');
   await step('the jam plays', async () => {
@@ -276,6 +300,7 @@ if (await up(app, 'on the copy')) {
   }, app);
   await stopAll(app);
   // the same playing through the new build: does it sound the same?
+  await step('FIXED 1 bar', () => app.fixedOneBar(), app);
   await takeInput(app, 2);
   await takeChord(app, 3);
   await stopAll(app);
@@ -292,7 +317,7 @@ if (await up(app, 'on the copy')) {
     const before = (await unitsA()).length;
     await app.btn("Add to slot A's chain").click();
     await sleep(500);
-    await app.page.getByRole('menuitem', { name, exact: true }).first().click();
+    await app.page.getByRole('menuitem', { name: new RegExp(`^${name}`) }).first().click();
     await app.page.waitForFunction((n) => {
       const us = [...document.querySelectorAll('.slot--a .unit')];
       return us.length > n && us.every((u) => ['seated', 'failed'].includes(/** @type {HTMLElement} */ (u).dataset.state ?? ''));
@@ -306,11 +331,11 @@ if (await up(app, 'on the copy')) {
     await sleep(1500);
     return { lanes: await app.lanes(), glitches: app.glitches() };
   }, app);
-  await step('add Surge XT Effects while the loops play', async () => {
-    const units = await addPlugin('Surge XT Effects');
+  await step(`add ${ADDED} while the loops play`, async () => {
+    const units = await addPlugin(ADDED);
     await sleep(4000);
-    app.desktop('surge-added');
-    await app.shot('surge-added');
+    app.desktop('effect-added');
+    await app.shot('effect-added');
     return { units, lanes: await app.lanes(), glitches: app.glitches() };
   }, app);
   await step('its editor: close, open, close', async () => {
@@ -334,41 +359,37 @@ if (await up(app, 'on the copy')) {
     const units = [];
     for (let i = 0; i < 6; i++) {
       units.push((await unitsA()).map((u) => u.split(',')[0]).join(' > '));
-      if (units.at(-1).startsWith('Surge')) break;
-      await menu('Surge XT Effects', 'Move left');
+      if (units.at(-1).startsWith(ADDED)) break;
+      await menu(ADDED, 'Move left');
       await sleep(1500);
     }
-    await app.shot('surge-in-front');
+    await app.shot('effect-in-front');
     return { units, lanes: await app.lanes(), glitches: app.glitches() };
   }, app);
   await step('remove it', async () => {
-    await menu('Surge XT Effects', 'Remove');
-    await app.page.waitForFunction(() => ![...document.querySelectorAll('.slot--a .unit')].some((u) => /Surge/.test(u.getAttribute('aria-label') ?? '')), undefined, { timeout: 20_000 });
+    await menu(ADDED, 'Remove');
+    await app.page.waitForFunction((n) => ![...document.querySelectorAll('.slot--a .unit')].some((u) => (u.getAttribute('aria-label') ?? '').startsWith(n)), ADDED, { timeout: 20_000 });
     await sleep(1500);
     return { units: await unitsA(), lanes: await app.lanes(), glitches: app.glitches() };
   }, app);
-  await step('turn a knob on the amp, remove the amp, add it again', async () => {
-    const read = async () => {
-      await app.page.locator('.slot--a .unit[data-kind="plugin"] .unit__name').first().click();
-      await sleep(1200);
-      const got = await app.page.locator('.infx-pop:visible input[type="range"]').evaluateAll((xs) => xs.slice(0, 5).map((x) => `${x.getAttribute('aria-label')} ${/** @type {HTMLInputElement} */ (x).value}`));
-      return got;
-    };
-    const before = await read();
-    await app.setRange(app.page.locator('.infx-pop:visible input[aria-label="Bass"]'), 8);
+  await step(`turn a knob on ${MAIN}, remove it, add it again`, async () => {
+    const before = await app.params('A', true);
+    const knob = Object.keys(before ?? {})[1];
+    const max = await app.page.locator(`.infx-pop:visible input[aria-label="${knob}"]`).first().getAttribute('max');
+    await app.setRange(app.page.locator(`.infx-pop:visible input[aria-label="${knob}"]`).first(), Number(max) * 0.8);
     await app.escape();
     await sleep(2500);
-    await menu('BleepLoop Amp', 'Remove');
-    await app.page.waitForFunction(() => ![...document.querySelectorAll('.slot--a .unit')].some((u) => /BleepLoop Amp/.test(u.getAttribute('aria-label') ?? '')), undefined, { timeout: 20_000 });
+    await menu(MAIN, 'Remove');
+    await app.page.waitForFunction((n) => ![...document.querySelectorAll('.slot--a .unit')].some((u) => (u.getAttribute('aria-label') ?? '').startsWith(n)), MAIN, { timeout: 20_000 });
     await sleep(1000);
-    await app.shot('amp-removed');
-    const units = await addPlugin('BleepLoop Amp');
-    await sleep(2500);
+    await app.shot('plugin-removed');
+    const units = await addPlugin(MAIN);
+    await sleep(3000);
+    app.desktop('plugin-back');
     const toasts = await app.toasts();
-    const after = await read();
-    await app.escape();
-    await app.shot('amp-back');
-    return { before, after, units, toasts, live: await app.pressed('Live input for slot A'), lanes: await app.lanes(), glitches: app.glitches() };
+    const after = await app.params('A');
+    await app.shot('plugin-back');
+    return { knob, before, after, units, toasts, live: await app.pressed('Live input for slot A'), lanes: await app.lanes(), glitches: app.glitches() };
   }, app);
   await step('dub over the jam, and a new take on track 5', async () => {
     await app.page.locator('.lp-lane').nth(0).locator('.lp-core').click();
@@ -376,8 +397,13 @@ if (await up(app, 'on the copy')) {
     const during = await app.lanes();
     await app.page.locator('.lp-lane').nth(0).locator('.lp-core').click();
     await sleep(2500);
-    await app.record(4);
-    return { during, after: await app.lanes(), glitches: app.glitches() };
+    // an 8-bar take over the 1-bar loop
+    const key = app.btn('Fixed take length');
+    for (let k = 0; k < 7; k++) await key.press('ArrowUp');
+    await app.page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
+    await app.page.locator('.lp-lane').nth(4).locator('.lp-core').click();
+    await app.waitLane(4, 'play', 60_000);
+    return { during, bars: await key.locator('.k-key__v').textContent(), after: await app.lanes(), glitches: app.glitches() };
   }, app);
   await step('another input and a lower master', async () => {
     await app.page.locator('select[aria-label="Input for slot A"]').selectOption('1');
@@ -422,6 +448,7 @@ if (await up(app, 'after the trial')) {
   await snapped(app, 'back');
   showDiff('v0.10.0 before -> after the trial', report.old, report.back);
   await exported(app, 'v0100-back');
+  await step('FIXED 1 bar', () => app.fixedOneBar(), app);
   await takeInput(app, 2);
   await takeChord(app, 3);
   await stopAll(app);
@@ -432,6 +459,7 @@ if (await up(app, 'after the trial')) {
 // ── 7. the upgrade in place, by another road ────────────────────────────────────────────────────
 say('== the trial build on a fresh copy');
 await step('copy the untouched folder over the used one', () => {
+  if (existsSync(join(local, NEW, 'logs'))) cpSync(join(local, NEW, 'logs'), join(out, 'logs-trial-used'), { recursive: true });
   rmSync(join(local, NEW), { recursive: true, force: true });
   cpSync(kept, join(local, NEW), { recursive: true });
   return `${treeDiff(hashes, hashTree(join(local, NEW))).length} files differ from the original`;

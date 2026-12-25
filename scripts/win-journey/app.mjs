@@ -86,7 +86,11 @@ export class App {
     if (!this.page) throw Error(`${this.name}: CDP shows no page`);
     this.page.setDefaultTimeout(15_000);
     this.pageErrors = [];
-    this.seenToasts = [];
+    this.dialogs = [];
+    this.page.on('dialog', (d) => {
+      this.dialogs.push(`${d.type()}: ${d.message()}`);
+      void d.accept();
+    });
     const cdp = await this.page.context().newCDPSession(this.page);
     cdp.on('Runtime.exceptionThrown', ({ exceptionDetails: d }) => this.pageErrors.push(`uncaught: ${d.exception?.description ?? d.text}`));
     cdp.on('Runtime.consoleAPICalled', ({ type, args }) => {
@@ -172,6 +176,22 @@ export class App {
     await locator.fill(String(value));
     await sleep(150);
   }
+  /** The plugin in a slot, its first parameters as its own controls show them. */
+  async params(letter, keepOpen = false) {
+    await this.showSlot(letter);
+    const slot = letter === 'A' ? 0 : 1;
+    let box = this.page.locator(`#slot-${slot}-params input[type="range"]`);
+    if (this.chain) {
+      const name = this.page.locator(`.slot--${letter.toLowerCase()} .unit[data-kind="plugin"] .unit__name`).first();
+      if (!(await name.count())) return null;
+      await name.click();
+      await sleep(1200);
+      box = this.page.locator('.infx-pop:visible input[type="range"]');
+    } else if (!(await box.count())) return null;
+    const got = await box.evaluateAll((xs) => Object.fromEntries(xs.map((x) => [x.getAttribute('aria-label'), Number(/** @type {HTMLInputElement} */ (x).value)])));
+    if (this.chain && !keepOpen) await this.escape();
+    return got;
+  }
   escape() {
     return this.page.keyboard.press('Escape');
   }
@@ -223,16 +243,17 @@ export class App {
   }
   async exportTo(file) {
     const { copyFileSync, rmSync } = await import('node:fs');
+    const t0 = Date.now();
     await this.btn('Export loops as a zip of WAV files').click();
     const toast = this.page.locator('.toast', { hasText: /Exported |Could not export/ }).first();
-    await toast.waitFor({ state: 'visible', timeout: 60_000 });
+    await toast.waitFor({ state: 'visible', timeout: 150_000 });
     const said = (await toast.innerText()).replace(/\s+/g, ' ');
     const path = ((await toast.locator('.toast__detail').innerText()).split('as WAV. ')[1] ?? '').trim();
     await toast.locator('.toast__close').click().catch(() => {});
     if (!said.includes('Exported ') || !existsSync(path)) throw Error(`export: ${said}`);
     copyFileSync(path, file);
     rmSync(path);
-    return said;
+    return `${Date.now() - t0} ms: ${said}`;
   }
 
   // ── what the player sees ──────────────────────────────────────────────────────────────────────
@@ -312,7 +333,6 @@ export class App {
   /** Close it as the window's X does and wait until nothing holds its folder. */
   async close() {
     const t0 = Date.now();
-    await this.browser?.close().catch(() => {});
     const sent = ps(`$p = Get-Process -Id ${this.pid} -ErrorAction SilentlyContinue; if ($p) { $p.CloseMainWindow() } else { 'gone' }`);
     while (alive(this.pid) && Date.now() - t0 < 60_000) await sleep(200);
     const ms = Date.now() - t0;
@@ -321,13 +341,14 @@ export class App {
       this.desktop('hung-at-close');
       execFileSync('taskkill', ['/T', '/F', '/PID', String(this.pid)], { stdio: 'ignore' });
     }
+    await this.browser?.close().catch(() => {});
     let held = '1';
     for (let i = 0; i < 60 && held !== '0'; i++) {
       held = ps(`@(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -match '${this.id.replaceAll('.', '\\.')}' }).Count`);
       if (held !== '0') await sleep(500);
     }
     await sleep(1000);
-    return { sent, ms, hung, webviewsLeft: held, bad: this.badLog(), glitches: this.glitches(), last: this.log().slice(-3) };
+    return { sent, ms, hung, dialogs: this.dialogs, webviewsLeft: held, bad: this.badLog(), glitches: this.glitches(), last: this.log().slice(-3) };
   }
 }
 App.n = 0;
