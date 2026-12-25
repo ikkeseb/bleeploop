@@ -163,6 +163,9 @@ struct Observed {
     /// Armed by a test: the next `activate` tells it it is there, then waits (≤ 5 s) for its go.
     #[allow(clippy::type_complexity)]
     park_in_activate: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    /// Every `activate` asks the host for a restart from inside the call, as a plugin whose latency settles
+    /// there does.
+    restart_in_activate: AtomicBool,
     /// Runs once at the end of the next `save`, its state written, on the thread that called it.
     #[allow(clippy::type_complexity)]
     on_save: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -205,6 +208,11 @@ unsafe extern "C" fn activate(plugin: *const clap_plugin, rate: f64, _: u32, max
     s.activated_max_frames.store(max_frames, Relaxed);
     s.activations.fetch_add(1, Relaxed);
     s.main_thread_calls.lock().unwrap().push(std::thread::current().id());
+    if s.restart_in_activate.load(Relaxed) {
+        let host = s.host.load(Relaxed);
+        // SAFETY: the host lives while the plugin does; `request_restart` is thread-safe.
+        unsafe { ((*host).request_restart.unwrap())(host) };
+    }
     let parked = s.park_in_activate.lock().unwrap().take();
     if let Some((there, go)) = parked {
         let _ = there.send(());
@@ -2772,6 +2780,33 @@ mod unit_owner {
             .expect("id reservation must be released after spawn error");
         retry.failed("cleanup".to_string());
         retry.release();
+    }
+
+    /// A restart asked from inside an activation describes the state just activated: the load's and a
+    /// re-activation's each answer their own, and the plugin is not withdrawn again for it.
+    #[test]
+    fn a_restart_asked_inside_an_activation_is_answered_by_it() {
+        let _one = owned_plugin::one_engine_test_at_a_time();
+        let device = device(48_000);
+        let unit_id: UnitId = 80;
+        let obs = Arc::new(Observed::default());
+        obs.inputs.store(2, Relaxed);
+        obs.restart_in_activate.store(true, Relaxed);
+        let settled = || {
+            let processed = obs.processes.load(Relaxed);
+            assert!(wait_for(|| obs.processes.load(Relaxed) > processed + 8), "it plays");
+            assert!(device.wait_blocks(40), "ten owner turns");
+            obs.activations.load(Relaxed)
+        };
+
+        let (handle, answer) = seat(&device, 0, unit_id, &obs, None);
+        assert!(matches!(answer, Answer::Seated { .. }), "{answer:?}");
+        let loaded = settled();
+        device.rebuild_at(44_100, 256);
+        assert!(wait_for(|| f64::from_bits(obs.activated_rate.load(Relaxed)) == 44_100.0), "the new device activates it again");
+        assert_eq!((loaded, settled()), (1, 2), "one activation for the load, one for the device");
+        assert!(!obs.contract_violation.load(Relaxed), "no contract violation");
+        remove(&device, unit_id, handle).expect("released in order");
     }
 
     /// Round D3 (a), Sol's first half at owner level: while a reload candidate stands for A, A's
