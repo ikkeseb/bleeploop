@@ -138,7 +138,7 @@ No attribution is required; this entry credits the pack anyway.
 
 ### System libraries in the Linux AppImage
 
-The Linux AppImage bundles Ubuntu 22.04 system libraries (WebKitGTK, GTK, GStreamer, GLib, ICU,
+The Linux AppImage bundles Ubuntu 24.04 system libraries (WebKitGTK, GTK, GStreamer, GLib, ICU,
 GnuTLS, libsoup and others), each under its own licence, LGPL among them. Inside the AppImage, the
 `linux-bundled` folder beside the app's own licence texts lists them: `INDEX.txt` names each library's
 package, version and source package, and each package's copyright file sits beside it. Their sources are in Ubuntu's archive at

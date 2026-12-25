@@ -88,9 +88,6 @@ The owner at the 27" display with the installed release, or an agent's screensho
 settles.
 
 - From the guitar, can you read the bars left, the last four beats and the loop position? (2026-12-22)
-- Linux: 2D canvases are drawn on the processor (`src-tauri/src/webview_linux.rs`), since the graphics card's way
-  could kill the page mid-jam. At 2560x1440 the main screen keeps 60 frames a second, the stage view's Ember
-  falls from 60 to 42 and Orbit to about 51: is that smooth enough from where you stand? (2026-12-25)
 - ✕ ALL after clearing everything (or the last track's CLR) reads ↶ UNDO until the next take, an import or
   closing the app, and one press brings the loops back: does it read as the way back, and is it where you
   would look for it? (machine: `first-session`)
@@ -159,4 +156,4 @@ nothing is said.
 
 | # | Question | Default |
 |---|---|---|
-| 1 | Build the Linux AppImage on Ubuntu 24.04? Its WebKitGTK 2.52 has the upstream fix for the canvas crash, so the stage view keeps 60 frames a second there, but the app then needs Ubuntu 24.04 or as recent (glibc 2.39), not 22.04 (branch `linux-krasj-417-noble`) | Stay on 22.04, 2D canvases on the processor |
+| 1 | The Linux AppImage is built on Ubuntu 24.04 (decided). Its WebKitGTK 2.52 moves a player's saved jam, at the first launch, to a format v0.11.0 and older cannot open (`docs/VERIFY.md`, the newer WebKitGTK), so going back to an older version loses the jam unless its database is repaired by hand. Accept that change to how saved jams are stored, so that `main` may take the 24.04 build? (A release still needs its own word.) | `main` stops before the commit that builds on 24.04 |

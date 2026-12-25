@@ -7,8 +7,8 @@ use webkit2gtk::{glib::prelude::*, WebViewExt};
 const CANVAS_FIXED: (u32, u32) = (2, 52);
 const CANVAS_ACCELERATION: &str = "enable-2d-canvas-acceleration";
 
-/// 2D canvases drawn on the processor, on a WebKitGTK older than `CANVAS_FIXED` (the AppImage bundles
-/// Ubuntu 22.04's 2.50.4). There, a canvas on the graphics card gives each shown picture to the compositor's
+/// 2D canvases drawn on the processor, on a WebKitGTK older than `CANVAS_FIXED`: a build made on an older
+/// distribution (the AppImage bundles Ubuntu 24.04's 2.52, where this does nothing). There, a canvas on the graphics card gives each shown picture to the compositor's
 /// thread, which can also release it, into a Skia cache only the main thread may touch. That is the likely
 /// cause of the page's process dying (`SIGILL` in `GrResourceCache::refAndMakeResourceMRU`). WebGL and the
 /// page's own tiles are left as they were. `WEBKIT_SKIA_ENABLE_CPU_RENDERING` does not reach this: 2.50
