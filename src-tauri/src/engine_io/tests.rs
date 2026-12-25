@@ -996,21 +996,20 @@ fn a_yanked_wasapi_interface_falls_back_to_both_defaults_when_only_one_side_repo
 fn a_new_rate_hands_the_units_to_their_owners_and_the_new_engine_takes_them_back() {
     let h = Harness::new();
     h.open(asio(Some(256)));
-    let slot = h.host.slot(0);
     let (unit, calls, stops) = Unit::new(0.1);
-    assert!(slot.install(unit, RATE as u32).is_ok());
+    let seat = seat(&h, 0, unit);
     until("the unit renders", || calls.load(SeqCst) > 0);
 
     h.fake.asio.lock().unwrap().as_mut().unwrap().rate = 44_100;
     let status = h.open(asio(Some(128)));
     assert_eq!(status.sample_rate, 44_100);
-    assert_eq!(slot.rate(), Some(44_100), "what the owner re-activates the unit at");
-    let back = slot.take_evicted().expect("the evicted unit waits for its owner");
+    assert_eq!(seat.terms().map(|t| t.rate), Some(44_100), "what the owner re-activates the unit at");
+    let Some(Back::Evicted { unit: back, .. }) = seat.take_back() else { panic!("the evicted unit waits for its owner") };
     assert_eq!(stops.load(SeqCst), 1, "stopped once, before it left");
     let rendered = calls.load(SeqCst);
-    assert!(slot.install(back, 44_100).is_ok(), "the new engine takes it");
+    submit(&seat, back);
     until("the new engine renders the unit", || calls.load(SeqCst) > rendered);
-    let back = slot.remove(Duration::from_secs(2)).unwrap().expect("the unit comes back");
+    let back = take_out(&h, seat);
     assert_eq!(back.into_any().downcast::<Unit>().unwrap().level, 0.1);
     assert_eq!(h.host.diag().lock_misses, 0);
 }
@@ -1227,12 +1226,11 @@ fn a_unit_activated_at_a_replaced_rate_comes_back_for_re_activation() {
 fn a_shutdown_hands_an_installed_unit_back_to_its_owner_stopped() {
     let h = Harness::new();
     h.open(asio(Some(256)));
-    let slot = h.host.slot(1);
     let (unit, calls, stops) = Unit::new(0.1);
-    assert!(slot.install(unit, RATE as u32).is_ok());
+    let seat = seat(&h, 1, unit);
     until("the unit renders", || calls.load(SeqCst) > 0);
     h.host.shutdown();
-    let back = slot.remove(Duration::from_millis(100)).unwrap().expect("the unit comes back");
+    let Some(Back::Evicted { unit: back, .. }) = seat.take_back() else { panic!("the unit comes back") };
     assert_eq!(stops.load(SeqCst), 1, "stopped once, before the engine dropped");
     drop(back);
 }

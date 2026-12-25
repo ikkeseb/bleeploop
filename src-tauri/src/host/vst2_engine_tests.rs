@@ -3,7 +3,7 @@
 //! where the production `run_unit_with` owns it. The editor and the unit are also driven directly, with the test
 //! thread standing in for the owner. No audio device and no visible window: the device renders to
 //! memory and an editor's host window is never shown.
-use super::super::engine_slot::{self, EngineSlotEvent, GaveUp, PluginFormat, REMOVE_TIMEOUT};
+use super::super::engine_slot::{self, EngineSlotEvent, PluginFormat, REMOVE_TIMEOUT};
 use super::super::unit_owner::in_chain::{self, InChain, Seen};
 #[allow(unused_imports)]
 use crate::host::clap::ProcessMono;
@@ -221,29 +221,23 @@ fn a_loaded_slot_renders_in_the_engine_and_unloads_in_order() {
     assert_rendered_only_while_started(probe);
 }
 
-/// A load its caller gave up on is undone by its owner: given up before the install, the unit never
-/// enters the engine; given up after it, the report finds nobody and the unit leaves the engine.
-/// Either way the plugin is stopped, suspended and closed once, and the slot takes the next load.
+/// A load its caller gave up on before its install never enters the engine: its owner undoes it, the
+/// plugin torn down once and in order, and the slot takes the next load. (Given up on after it, a
+/// chain's load stands: `d5_an_unanswered_add_is_unresolved_and_seats_later_under_its_token`.)
 #[test]
 fn a_load_its_caller_gave_up_on_is_undone_and_frees_the_slot() {
     let _one = engine_slot::one_engine_test_at_a_time();
     let device = device(48_000);
-    for gave_up in [GaveUp::Before, GaveUp::After] {
-        let probe = Probe::new();
-        let (ended, report) = engine_slot::spawn_given_up(device.host().slot(0), gave_up, move |ctx| run_with(ctx, ID, opened(instrument(probe))));
-        assert_eq!(ended, Ok(()), "{gave_up:?}: the owner ends");
-        if gave_up == GaveUp::Before {
-            assert_eq!(report, Some(Err("plugin load cancelled".to_string())));
-        }
-        // A unit left in the engine would be engaged by now.
-        assert!(device.wait_blocks(4));
-        assert_eq!(installed(&device, 0), None, "{gave_up:?}: the slot is empty");
-        let undone = [load_calls(4096), vec![(EFF_STOP_PROCESS, 0), (EFF_MAINS_CHANGED, 0), (EFF_CLOSE, 0)]].concat();
-        assert_eq!(probe.opcodes(), undone, "{gave_up:?}: loaded, then stopped, suspended and closed");
-        assert_eq!((probe.instances.load(Relaxed), probe.closes.load(Relaxed)), (1, 1), "{gave_up:?}");
-        assert_lifecycle_on_the_owner(probe);
-        assert_rendered_only_while_started(probe);
-    }
+    let probe = Probe::new();
+    let run = in_chain::given_up(move |ctx| run_unit_with(ctx, ID, opened(instrument(probe))));
+    let (loaded, _) = in_chain::load(PluginFormat::Vst2, &device, 0, None, run);
+    assert_eq!(loaded.err().as_deref(), Some("plugin load cancelled"));
+    assert_eq!(probe.processes.load(Relaxed), 0, "it never played");
+    assert_eq!(installed(&device, 0), None);
+    let undone = [load_calls(4096), vec![(EFF_STOP_PROCESS, 0), (EFF_MAINS_CHANGED, 0), (EFF_CLOSE, 0)]].concat();
+    assert_eq!(probe.opcodes(), undone, "loaded, then stopped, suspended and closed");
+    assert_eq!((probe.instances.load(Relaxed), probe.closes.load(Relaxed)), (1, 1));
+    assert_lifecycle_on_the_owner(probe);
     let (handle, _) = load(&device, 0, instrument(Probe::new()));
     handle.unload().expect("the next load takes the slot");
 }

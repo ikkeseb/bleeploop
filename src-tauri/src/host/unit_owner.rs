@@ -1948,6 +1948,16 @@ pub(super) mod in_chain {
         (loaded, seen)
     }
 
+    /// `run` for a load whose caller gave up before the owner claimed it.
+    pub(in super::super) fn given_up(
+        run: impl FnOnce(UnitCtx) -> Result<(), String> + Send + 'static,
+    ) -> impl FnOnce(UnitCtx) -> Result<(), String> + Send + 'static {
+        move |ctx| {
+            assert!(ctx.claim.abandon());
+            run(ctx)
+        }
+    }
+
     /// The place a test loads a plugin it owns itself at: 48 kHz, the engine's largest block.
     pub(in super::super) fn place() -> impl Place {
         ChainPlace { slot: 0, terms: Terms { generation: 0, rate: 48_000, max_block: 4096 } }

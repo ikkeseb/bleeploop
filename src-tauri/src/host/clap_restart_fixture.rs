@@ -855,7 +855,7 @@ fn a_malformed_param_count_is_an_error_not_an_abort() {
 // ── the same plugin in a chain of a test device's engine (`unit_owner::in_chain`) ──────────────
 
 mod engine {
-    use super::super::engine_slot::{self, EngineSlotEvent, EngineSlotHandle, GaveUp, PluginFormat};
+    use super::super::engine_slot::{self, EngineSlotEvent, EngineSlotHandle, PluginFormat};
     use super::super::unit_owner::in_chain::{self, InChain, Seen};
     #[allow(unused_imports)]
     use crate::host::clap::ProcessMono;
@@ -954,29 +954,23 @@ mod engine {
         assert_eq!(obs.rt_calls_off_device.load(Relaxed), 0, "start, stop and process ran on the device thread");
     }
 
-    /// A load its caller gave up on is undone by its owner: given up before the install, the unit
-    /// never enters the engine; given up after it, the report finds nobody and the unit leaves the
-    /// engine. Either way the plugin is deactivated and destroyed, and the slot takes the next load.
+    /// A load its caller gave up on before its install never enters the engine: its owner undoes it, the
+    /// plugin torn down once and in order, and the slot takes the next load. (Given up on after it, a
+    /// chain's load stands: `d5_an_unanswered_add_is_unresolved_and_seats_later_under_its_token`.)
     #[test]
     fn a_load_its_caller_gave_up_on_is_undone_and_frees_the_slot() {
         let _one = engine_slot::one_engine_test_at_a_time();
         let device = device(48_000);
-        for gave_up in [GaveUp::Before, GaveUp::After] {
-            let obs = Arc::new(Observed::default());
-            let (ended, report) = engine_slot::spawn_given_up(device.host().slot(0), gave_up, owner(vec![obs.clone()]));
-            assert_eq!(ended, Ok(()), "{gave_up:?}: the owner ends");
-            if gave_up == GaveUp::Before {
-                assert_eq!(report, Some(Err("plugin load cancelled".to_string())));
-            }
-            // A unit left in the engine would be engaged by now.
-            assert!(device.wait_blocks(4));
-            assert_eq!(installed(&device, 0), None, "{gave_up:?}: the slot is empty");
-            assert_eq!((obs.activations.load(Relaxed), obs.deactivations.load(Relaxed)), (1, 1), "{gave_up:?}");
-            assert_eq!(obs.starts.load(Relaxed), obs.stops.load(Relaxed), "{gave_up:?}: stopped if it started");
-            let (deactivate, destroy) = (obs.deactivate_seq.load(Relaxed), obs.destroy_seq.load(Relaxed));
-            assert!(0 < deactivate && deactivate < destroy, "{gave_up:?}: deactivate {deactivate} → destroy {destroy}");
-            assert!(!obs.contract_violation.load(Relaxed), "{gave_up:?}");
-        }
+        let obs = Arc::new(Observed::default());
+        let run = in_chain::given_up(super::unit_owner::unit_runner(vec![obs.clone()], "bleeploop.restart-fixture", None));
+        let (loaded, _) = in_chain::load(PluginFormat::Clap, &device, 0, None, run);
+        assert_eq!(loaded.err().as_deref(), Some("plugin load cancelled"));
+        assert_eq!(installed(&device, 0), None);
+        assert_eq!((obs.activations.load(Relaxed), obs.deactivations.load(Relaxed)), (1, 1));
+        assert_eq!((obs.starts.load(Relaxed), obs.stops.load(Relaxed)), (0, 0), "it never played");
+        let (deactivate, destroy) = (obs.deactivate_seq.load(Relaxed), obs.destroy_seq.load(Relaxed));
+        assert!(0 < deactivate && deactivate < destroy, "deactivate {deactivate} → destroy {destroy}");
+        assert!(!obs.contract_violation.load(Relaxed));
         let (handle, _) = load(&device, 0, &Arc::new(Observed::default()));
         handle.unload().expect("the next load takes the slot");
     }

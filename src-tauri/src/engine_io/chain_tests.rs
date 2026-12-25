@@ -540,6 +540,44 @@ fn open_thread_refusal_after_settle_bound_reaches_owner() {
     u.release();
 }
 
+/// A removal that waits on the slot's port behind a rebuild: its owner gets the box the rebuild evicted as
+/// the removal's, once, and the id seats again in the new engine.
+#[test]
+fn a_removal_that_waits_out_a_rebuild_hands_its_owner_the_evicted_box() {
+    let device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
+    let host = device.host();
+    let stops = Arc::new(AtomicUsize::new(0));
+    let seat = |tag| {
+        let u = host.unit(0, 10, Spec::Plugin(plugin_ref("racer")), 0, false).unwrap();
+        let op = ok_op(u.submit(LatentUnit::new(tag, 0, stops.clone()), u.terms().unwrap()));
+        assert_eq!(host.wait_op(op, PATIENCE), Ok(OpState::Applied));
+        u
+    };
+    let u = seat(1);
+    let removal = std::thread::scope(|s| {
+        // Port 1 held: the rebuild takes port 0 and waits for port 1, and the removal waits on port 0.
+        let held = host.core.ports[1].lock().unwrap();
+        let rebuild = s.spawn(|| device.rebuild_at(44_100, 512));
+        let deadline = Instant::now() + PATIENCE;
+        while host.core.ports[0].try_lock().is_ok() {
+            assert!(Instant::now() < deadline, "the rebuild takes port 0");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let removal = s.spawn(|| host.remove_unit(10));
+        std::thread::sleep(Duration::from_millis(100));
+        drop(held);
+        rebuild.join().unwrap();
+        removal.join().unwrap()
+    });
+    assert_eq!(removal, Ok(Removal::Plate), "no unit of it is in the new engine");
+    let Some(Back::Removed(back)) = u.take_back() else { panic!("the removal gets the evicted unit") };
+    assert_eq!(back.into_any().downcast::<LatentUnit>().unwrap().tag, 1);
+    assert_eq!(stops.load(SeqCst), 1, "stopped once, as it was evicted");
+    assert!(u.take_back().is_none(), "and nothing more");
+    u.release();
+    seat(2).release();
+}
+
 /// 7. Two `ToggleUnit`s on two ids, one applied unanswered, one not taken, each flips once across
 ///    a rebuild.
 #[test]

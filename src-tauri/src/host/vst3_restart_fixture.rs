@@ -509,7 +509,7 @@ fn wait_for(pred: impl Fn() -> bool) -> bool {
 // ── engine mode: the same component as a unit inside a test device's engine (`engine_slot`) ─────
 
 mod engine {
-    use super::super::super::engine_slot::{self, EngineSlotEvent, GaveUp, PluginFormat};
+    use super::super::super::engine_slot::{self, EngineSlotEvent, PluginFormat};
     use super::super::super::unit_owner::in_chain::{self, InChain, Seen};
     #[allow(unused_imports)]
     use crate::host::clap::ProcessMono;
@@ -762,32 +762,26 @@ mod engine {
         assert_eq!(s.rt_calls_off_device.load(Relaxed), 0, "setProcessing and process ran on the device thread");
     }
 
-    /// A load its caller gave up on is undone by its owner: given up before the install, the unit
-    /// never enters the engine; given up after it, the report finds nobody and the unit leaves the
-    /// engine. Either way both halves are torn down in order, and the slot takes the next load.
+    /// A load its caller gave up on before its install never enters the engine: its owner undoes it, the
+    /// plugin torn down once and in order, and the slot takes the next load. (Given up on after it, a
+    /// chain's load stands: `d5_an_unanswered_add_is_unresolved_and_seats_later_under_its_token`.)
     #[test]
     fn a_load_its_caller_gave_up_on_is_undone_and_frees_the_slot() {
         let _one = engine_slot::one_engine_test_at_a_time();
         let device = device(48_000);
-        for gave_up in [GaveUp::Before, GaveUp::After] {
-            let made = Arc::new(Made::default());
-            let (ended, report) =
-                engine_slot::spawn_given_up(device.host().slot(0), gave_up, owner(made.clone(), FixtureFactory::new));
-            assert_eq!(ended, Ok(()), "{gave_up:?}: the owner ends");
-            if gave_up == GaveUp::Before {
-                assert_eq!(report, Some(Err("plugin load cancelled".to_string())));
-            }
-            // A unit left in the engine would be engaged by now.
-            assert!(device.wait_blocks(4));
-            assert_eq!(installed(&device, 0), None, "{gave_up:?}: the slot is empty");
-            let s = made.component();
-            assert_eq!((s.activations.load(Relaxed), s.deactivations.load(Relaxed)), (1, 1), "{gave_up:?}");
-            assert_eq!(s.starts.load(Relaxed), s.stops.load(Relaxed), "{gave_up:?}: stopped if it started");
-            let (deactivate, terminate) = (s.deactivate_seq.load(Relaxed), s.terminate_seq.load(Relaxed));
-            assert!(0 < deactivate && deactivate < terminate, "{gave_up:?}: setActive(0) {deactivate} → terminate {terminate}");
-            assert_eq!(made.controller().terminates.load(Relaxed), 1, "{gave_up:?}: the controller is terminated");
-            assert!(!s.contract_violation.load(Relaxed), "{gave_up:?}");
-        }
+        let made = Arc::new(Made::default());
+        let open = opened(made.clone(), FixtureFactory::new);
+        let run = in_chain::given_up(move |ctx| super::super::engine::run_unit_with(ctx, &component_id(), open));
+        let (loaded, _) = in_chain::load(PluginFormat::Vst3, &device, 0, None, run);
+        assert_eq!(loaded.err().as_deref(), Some("plugin load cancelled"));
+        assert_eq!(installed(&device, 0), None);
+        let s = made.component();
+        assert_eq!((s.activations.load(Relaxed), s.deactivations.load(Relaxed)), (1, 1));
+        assert_eq!((s.starts.load(Relaxed), s.stops.load(Relaxed)), (0, 0), "it never played");
+        let (deactivate, terminate) = (s.deactivate_seq.load(Relaxed), s.terminate_seq.load(Relaxed));
+        assert!(0 < deactivate && deactivate < terminate, "setActive(0) {deactivate} → terminate {terminate}");
+        assert_eq!(made.controller().terminates.load(Relaxed), 1, "the controller is terminated");
+        assert!(!s.contract_violation.load(Relaxed));
         let (handle, _, _) = load(&device, 0, 0, 0.0);
         handle.unload().expect("the next load takes the slot");
     }
