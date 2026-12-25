@@ -40,6 +40,23 @@ fn plate(id: UnitId, token: u64, value: f64) -> PlateView {
     }
 }
 
+/// The amp's plate, seated, applied and bypassed.
+fn amp_plate(id: UnitId, token: u64) -> PlateView {
+    PlateView {
+        id,
+        added_by: token,
+        kind: UnitKind::Plugin,
+        plugin: Some(amp()),
+        name: "Amp Sim".into(),
+        params: None,
+        bypass: true,
+        source: false,
+        state: PlateState::Seated,
+        applied: true,
+        failed_add: false,
+    }
+}
+
 fn with(mut p: PlateView, state: PlateState, applied: bool) -> PlateView {
     p.state = state;
     p.applied = applied;
@@ -296,7 +313,7 @@ fn a_renamed_plugin_is_a_value_change() {
     for name in [None, Some("Amp Sim (old)")] {
         let stored = UnitRecord { id: 1, body: UnitBody::Plugin(PluginRecord { plugin: amp(), name: name.map(str::to_owned) }), bypass: Some(true) };
         let r = record(vec![stored]);
-        let out = project(&r, &Plan::default(), &view(vec![amp_plate(1, 10, true)]), NONE);
+        let out = project(&r, &Plan::default(), &view(vec![amp_plate(1, 10)]), NONE);
         match &out.slots[0].units[0].body {
             UnitBody::Plugin(p) => assert_eq!(p.name.as_deref(), Some("Amp Sim"), "{name:?}"),
             other => panic!("the amp, got {other:?}"),
