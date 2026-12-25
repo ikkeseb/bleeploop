@@ -99,7 +99,7 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use lf_engine::{Command, NoteTarget, TimedCommand};
+use lf_engine::{Command, NoteTarget, TimedCommand, SLOT_COUNT};
 use serde::Serialize;
 
 pub use bindings::{ActionId, Binding, Target};
@@ -138,8 +138,9 @@ pub trait EngineSide: Send + Sync {
     fn send(&self, command: TimedCommand) -> Result<(), String>;
     /// A device runs ([`super::FrameClock::running`]).
     fn running(&self) -> bool;
-    /// A slot's old sound has left, its new one is not in yet (`rig/recall.rs` `Gap`) and no take runs: a
-    /// take begun now would record silence to its end.
+    /// A slot's old sound has left and its new one is not in yet (`rig/recall.rs` `Gap`), or a unit is on its way
+    /// back into its chain (`Model::reseating`), and no take runs: a take begun now would record without it to
+    /// its end.
     fn between_sounds(&self) -> bool {
         false
     }
@@ -158,7 +159,11 @@ impl EngineSide for EngineHost {
     }
 
     fn between_sounds(&self) -> bool {
-        self.core.sound_gaps.load(Acquire) > 0 && !super::rig::recall::take_runs(self)
+        let reseating = || {
+            let state = lock(&self.core.state);
+            (0..SLOT_COUNT).any(|slot| state.model.reseating(slot))
+        };
+        (self.core.sound_gaps.load(Acquire) > 0 || reseating()) && !super::rig::recall::take_runs(self)
     }
 
     fn set_rebuild_hook(&self, hook: Option<Arc<dyn RebuildHook>>) {

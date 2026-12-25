@@ -18,6 +18,9 @@ pub struct ChainState {
     pub units: Vec<UnitState>,
     pub latency: Frame,
     pub held: bool,
+    /// A unit of it is out of the engine and on its way back: no REC may start a take (`Model::reseating`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reseating: bool,
 }
 
 /// A plate's state on the wire (lowercase).

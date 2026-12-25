@@ -86,6 +86,23 @@ await probe(async ({ open }) => {
       )), 'neither the lane nor a transport key starts a take mid-replacement');
       assert.ok(await page.locator('.lp-core').first().isEnabled(), 'REC is available again after rollback');
       assert.deepEqual(await units(), [['reverb', null, false]], 'the prior chain survived a failed second add');
+      // After a device change the chain's unit is on its way back: a take begun now would record without it.
+      const recWhile = (reseating) => page.evaluate(async (on) => {
+        const { native } = window.__lf;
+        const [a, b] = native.chain.chains();
+        native.emit({ seq: 10, reset: false, events: [], chains: [on ? { ...a, reseating: true } : a, b] });
+        if (!on) return { off: document.querySelector('.lp-core').disabled };
+        const { runAction } = await import('/src/app/actions.ts');
+        const { laneCue } = await import('/src/ui/looper/gates.ts');
+        const from = native.sent.length;
+        runAction('recDub', 1);
+        const shown = { off: document.querySelector('.lp-core').disabled, cue: laneCue() };
+        for (let i = 0; i < 100 && native.sent.length === from; i++) await new Promise((r) => setTimeout(r, 10));
+        return { ...shown, sent: native.sent.slice(from) };
+      }, reseating);
+      assert.deepEqual(await recWhile(true), { off: true, cue: { track: 1, text: 'Wait for the sound to finish loading.' }, sent: ['Press'] },
+        'REC waits for the unit, on the lane and by key, and the lane says why');
+      assert.deepEqual(await recWhile(false), { off: false }, 'REC is back with the unit');
       // The amp's file now answers as another plugin; then a host that reads none of its saved settings.
       await page.evaluate(async () => {
         const { pluginHost } = (await import('/src/platform/index.ts')).platform;

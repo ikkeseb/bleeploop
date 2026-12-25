@@ -4239,10 +4239,12 @@ fn no_rec_starts_a_take_until_a_rebuilds_plugin_is_back() {
     device.rebuild_at(44_100, 256);
     let Back::Evicted { unit, .. } = u.take_back().expect("evicted") else { panic!("evicted") };
     assert!(host.between_sounds(), "the plugin is not back: a take would record without it to its end");
+    assert!(host.core.chain_snapshot().chains[0].reseating, "and the page's REC hears it");
 
     let op = ok_op(u.submit(unit, u.terms().unwrap()));
     assert_eq!(host.wait_op(op, Duration::from_secs(2)).unwrap(), OpState::Applied);
     assert!(!host.between_sounds(), "it is back");
+    assert!(!host.core.chain_snapshot().chains[0].reseating);
     u.release();
 }
 

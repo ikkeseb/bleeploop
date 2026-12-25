@@ -470,6 +470,7 @@ impl Model {
             units: Vec::new(),
             latency: 0,
             held: false,
+            reseating: false,
         }));
         Model {
             generation: 0,
@@ -585,7 +586,7 @@ impl Model {
                     }
                     units.push(plate.to_unit_state());
                 }
-                ChainState { units, latency, held: slot.held() }
+                ChainState { units, latency, held: slot.held(), reseating: self.reseating(s) }
             });
             self.cached_chains = Arc::new(chains);
             self.cached_rev = self.rev;
@@ -1710,6 +1711,13 @@ impl Model {
     /// in the gate until none is, so it switches every unit of its kind once each is back.
     pub(crate) fn kind_reseating(&self, kind: UnitKind) -> bool {
         self.slots.iter().flat_map(|s| &s.plates).any(|p| p.kind == kind && self.unit_gate_status(p.id) == GateStatus::Reseating)
+    }
+
+    /// Whether a unit that has played in `slot` is out of the engine and on its way back (a device change, its
+    /// own restart): a take begun meanwhile would hold it out to the take's end ([`ChainState::reseating`]).
+    /// At most the reseat deadline ([`Model::expire_reseats`]). A reload's old instance plays meanwhile.
+    pub(crate) fn reseating(&self, slot: usize) -> bool {
+        self.slots[slot].plates.iter().any(|p| p.applied && !p.reloading && self.unit_gate_status(p.id) == GateStatus::Reseating)
     }
 
     pub(crate) fn unit_gate_status(&self, id: UnitId) -> GateStatus {

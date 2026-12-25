@@ -177,7 +177,10 @@ interface FeedFrame {
   chains?: [ChainState, ChainState]; // as applied: on a reset frame and on change; absent = unchanged
   unitMeters?: UnitMeter[];          // one per unit with a range since the last frame; absent = none
 }
-interface ChainState { units: UnitState[]; latency: Frame; held: boolean }
+interface ChainState {
+  units: UnitState[]; latency: Frame; held: boolean;
+  reseating?: boolean; // a unit that played is on its way back (a rebuild, its restart): no REC, page or pedal, starts a take
+}
 type UnitState = UnitRecord & { // an interface cannot extend the union
   source: boolean; name: string; latency: Frame; error?: string;
   /** waiting: held until a take ends (§7); failed: no seat, or parked (§3), the plate in its place. */
