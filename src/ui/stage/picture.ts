@@ -371,8 +371,8 @@ function createPicture(def: Picture): ViewDraw {
         m.light = 1; // no fade in at a frame a second
       }
       soft = !soft;
-      held = quick = stuck = 0;
-      m.free = 0;
+      held = quick = stuck = frames = slow = steps = good = 0; // `pace` starts over too
+      m.free = m.sum = 0;
       m.scale = 1;
       size(s);
     },
