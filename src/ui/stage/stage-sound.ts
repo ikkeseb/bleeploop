@@ -42,7 +42,6 @@ export const voice = {
   /** 1 while it may sound: neither muted nor stopped. */
   open: new Float32Array(LANES + 1),
 };
-export type Voice = typeof voice;
 
 const STALE = 0.1; // s without a column: nothing sounds
 

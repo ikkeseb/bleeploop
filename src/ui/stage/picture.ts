@@ -1,4 +1,3 @@
-import { feed } from './stage-feed';
 import { rgbInto } from './horizon-gl';
 import { orbit } from './orbit';
 import { hearSound, resetSound, sound, type Sound } from './stage-sound';
@@ -24,8 +23,6 @@ export interface Picture {
   size: number;
   /** March this share of the picture's side: a soft form needs no more. */
   share?: number;
-  /** Make the look's own texture, bound to `TEXTURE_3D` on unit 1 (`uNoise`). */
-  texture?: (gl: WebGL2RenderingContext) => WebGLTexture;
   /** `rgb`: the state colours, three numbers each from `PLAY`, `DUB`, `REC` and `INPUT`. */
   create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void;
 }
@@ -49,30 +46,17 @@ void main() {
 
 const HEAD = `#version 300 es
 precision highp float;
-precision highp sampler3D;
 in vec2 vUv; out vec4 o;
 `;
 
-/** What the forms are made with: hashes, gradient noise, smooth minimum, a dither pattern. */
+/** What the forms are made with: a hash, a smooth minimum, a dither pattern. */
 const COMMON = `
 #define PI 3.14159265359
-#define TAU 6.28318530718
-uniform vec2 uRes; uniform vec3 uFloor, uWarm, uAccent;
+uniform vec2 uRes; uniform vec3 uFloor, uWarm;
 float sat(float x) { return clamp(x, 0.0, 1.0); }
 mat2 rot2(float a) { float c = cos(a), s = sin(a); return mat2(c, s, -s, c); }
-float hash11(float p) { p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
 float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
-vec3 hash33(vec3 p3) { p3 = fract(p3 * vec3(0.1031, 0.1030, 0.0973)); p3 += dot(p3, p3.yxz + 33.33); return fract((p3.xxy + p3.yxx) * p3.zyx); }
-float gnoise3(vec3 p) {
-  vec3 i = floor(p), f = fract(p), u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-  #define G(q) dot(hash33(i + q) * 2.0 - 1.0, f - q)
-  float r = mix(mix(mix(G(vec3(0,0,0)), G(vec3(1,0,0)), u.x), mix(G(vec3(0,1,0)), G(vec3(1,1,0)), u.x), u.y),
-                mix(mix(G(vec3(0,0,1)), G(vec3(1,0,1)), u.x), mix(G(vec3(0,1,1)), G(vec3(1,1,1)), u.x), u.y), u.z);
-  #undef G
-  return r * 1.6;
-}
 float smin(float a, float b, float k) { float h = max(k - abs(a - b), 0.0) / k; return min(a, b) - h * h * k * 0.25; }
-float smax(float a, float b, float k) { return -smin(-a, -b, k); }
 float ign(vec2 px) { return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715)))); }
 `;
 
@@ -126,7 +110,7 @@ interface Target {
   step: Float32Array;
 }
 
-const UNIFORMS = ['uRes', 'uFloor', 'uWarm', 'uAccent', 'uNoise', 'uSrc', 'uBloom', 'uStep', 'U'];
+const UNIFORMS = ['uRes', 'uFloor', 'uWarm', 'uSrc', 'uBloom', 'uStep', 'U'];
 /** The sound's colour: red while a lane records, amber over an overdub, green for loops, cyan for the live input alone. */
 export const PLAY = 0;
 export const DUB = 3;
@@ -144,7 +128,6 @@ function createPicture(def: Picture): ViewDraw {
   const u = new Float32Array(def.size * 4);
   const step = def.create();
   const rgb = new Float32Array(12);
-  const accent = new Float32Array(3);
   const floor = new Float32Array(3);
   const warm = new Float32Array(3);
   const full: Target = { fb: null, tex: null, size: new Float32Array(2), step: new Float32Array(4) };
@@ -186,8 +169,6 @@ function createPicture(def: Picture): ViewDraw {
     linked = broken = false;
     programs = [`${HEAD}${COMMON}uniform vec4 U[${def.size}];\n${def.frag}`, DOWN, UP, FINAL].map(program);
     gl.bindVertexArray(gl.createVertexArray());
-    gl.activeTexture(gl.TEXTURE1);
-    if (def.texture) gl.bindTexture(gl.TEXTURE_3D, def.texture(gl));
   }
 
   /** Take the programs once they are linked: asked without waiting where the browser can say, so a long build
@@ -205,7 +186,6 @@ function createPicture(def: Picture): ViewDraw {
       for (const name of UNIFORMS) at[name] = gl.getUniformLocation(p, name);
       gl.useProgram(p);
       gl.uniform1i(at.uBloom, 1);
-      gl.uniform1i(at.uNoise, 1);
     }
     linked = true;
   }
@@ -264,7 +244,6 @@ function createPicture(def: Picture): ViewDraw {
     gl.uniform4fv(form.at.U, u);
     gl.uniform3fv(form.at.uFloor, floor);
     gl.uniform3fv(form.at.uWarm, warm);
-    gl.uniform3fv(form.at.uAccent, accent);
     pass(form, null, targets[0]);
     gl.activeTexture(gl.TEXTURE0);
     for (let i = 0; i < LEVELS; i++) pass(down, targets[i], targets[i + 1]);
@@ -315,16 +294,6 @@ function createPicture(def: Picture): ViewDraw {
     } else if (steps === 4 || mean > m.before * 1.25) steps = 0; // that helped, but not enough; or it got worse since
   }
 
-  function tint(dt: number): void {
-    let from = INPUT;
-    for (let i = 0; i < feed.kind.length; i++) {
-      const kind = feed.kind[i];
-      from = kind === 'rec' ? REC : kind === 'dub' && from !== REC ? DUB : kind === 'play' && from === INPUT ? PLAY : from;
-    }
-    const k = 1 - Math.exp(-dt / 200);
-    for (let i = 0; i < 3; i++) accent[i] += (rgb[from + i] - accent[i]) * k;
-  }
-
   const onLost = (e: Event): void => e.preventDefault();
   canvas.addEventListener('webglcontextlost', onLost);
   canvas.addEventListener('webglcontextrestored', build);
@@ -358,7 +327,6 @@ function createPicture(def: Picture): ViewDraw {
       const dt = m.last === 0 ? 16 : Math.min(100, now - m.last);
       m.last = now;
       hearSound(dt);
-      tint(dt);
       step(sound, u, rgb);
       if (broken || gl.isContextLost()) {
         if (!plain) {
