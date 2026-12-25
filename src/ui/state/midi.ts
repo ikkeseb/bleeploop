@@ -5,7 +5,6 @@ import {
   platform,
   subscribeMidi,
   within,
-  type ImportReport,
   type LearnPick,
   type LearnRefusal,
   type ListedBinding,
@@ -245,10 +244,4 @@ export function setHold(index: number, hold: boolean): void {
 /** Run listed binding `index` on the present port `portId` from now on. */
 export function assign(index: number, portId: string): void {
   edit('assign', (epoch, seen) => platform.midi.assign(epoch, seen, index, portId));
-}
-
-/** Hand native MIDI the web build's bindings (`lf.midiLearn` verbatim) to import once, in turn; null when
- * native MIDI no longer counts this page as current. */
-export function importLegacyBindings(json: string): Promise<ImportReport | null> {
-  return queued('import', (epoch) => platform.midi.importLegacy(epoch, json));
 }

@@ -2,10 +2,9 @@
  * OWNS: the JSON between the UI and native MIDI (`src-tauri/src/engine_io/midi/mod.rs`, `MidiHost`):
  * the events it tells the UI on the `midi_subscribe` channel (`MidiEvent`) and the input epoch that
  * subscribe answers, the outbox's items `input_send` carries (`InputItem`: an engine command or an
- * `InputEvent` of a UI note source) and what it answers (`Dropped`), and what `midi_import_legacy`
- * answers (`ImportReport`). The Rust shapes are the module's serde types (`MidiEvent`, `ListedBinding`,
- * `PortInfo`, `Binding`, `Dropped`, `store.rs` `ImportReport`, `wire.rs` `InputItem`): camelCase names,
- * externally tagged enums. One fixture, `verify/fixtures/midi-wire.json`, pins this side
+ * `InputEvent` of a UI note source) and what it answers (`Dropped`). The Rust shapes are the module's
+ * serde types (`MidiEvent`, `ListedBinding`, `PortInfo`, `Binding`, `Dropped`, `wire.rs` `InputItem`):
+ * camelCase names, externally tagged enums. One fixture, `verify/fixtures/midi-wire.json`, pins this side
  * (`verify/guards/midi-wire.mjs`).
  *
  * As `engine-wire.ts`: what comes back passes a decoder that throws on a variant or a field it cannot
@@ -68,22 +67,15 @@ export interface MidiBinding {
   hold: boolean;
 }
 
-/** How a stored binding stands on the present ports (Rust `BindingState`): `live` runs; `blocked` waits for
- * the player's assignment (`ListedBinding.blocked` says why); `noPort`: no present port answers to it;
- * `severalPorts`: several present ports carry its name; `severalAbsent`: another stored, absent port
- * carries its name too. */
-export type BindingState = 'live' | 'blocked' | 'noPort' | 'severalPorts' | 'severalAbsent';
-const BINDING_STATES: readonly BindingState[] = ['live', 'blocked', 'noPort', 'severalPorts', 'severalAbsent'];
+/** How a stored binding stands on the present ports (Rust `BindingState`): `live` runs; `noPort`: no present
+ * port answers to it; `severalPorts`: several present ports carry its name; `severalAbsent`: another
+ * stored, absent port carries its name too. */
+export type BindingState = 'live' | 'noPort' | 'severalPorts' | 'severalAbsent';
+const BINDING_STATES: readonly BindingState[] = ['live', 'noPort', 'severalPorts', 'severalAbsent'];
 
-/** A stored binding as the list shows it (Rust `ListedBinding`, `Listed` flattened into it). */
+/** A stored binding as the list shows it (Rust `ListedBinding`). */
 export interface ListedBinding {
   binding: MidiBinding;
-  /** Learned natively, or imported from the web's `lf.midiLearn`. */
-  origin: 'native' | 'legacy';
-  /** Its port id is a legacy run's ordinal: the port name is its identity until it resolves. */
-  ordinal: boolean;
-  /** Why it waits for the player's assignment, when it does. */
-  blocked: string | null;
   /** The port as the player knows it. */
   displayName: string;
   state: BindingState;
@@ -165,21 +157,6 @@ export type InputItem = { engine: EngineCommand } | { input: InputEvent };
 export type Dropped = 'noDevice' | 'rebuilding' | 'full' | 'stale';
 const DROPPED: readonly Dropped[] = ['noDevice', 'rebuilding', 'full', 'stale'];
 
-/** What the one-time import of the web's `lf.midiLearn` did, by each record's position in that list. */
-export interface ImportReport {
-  /** The import had already run: nothing changed. */
-  already: boolean;
-  /** The document was not a JSON array: kept as one rejected entry. */
-  unreadable: string | null;
-  imported: number[];
-  /** Imported, waiting for the player's assignment. */
-  blocked: { index: number; why: string }[];
-  /** Not readable; kept as text. */
-  rejected: { index: number; reason: string }[];
-  /** The store already held a binding on that control. */
-  skipped: number[];
-}
-
 /** SYNTH's picks: the UI's `SYNTHS` (`src/ui/state/instruments.ts`; Rust `lf_engine::units::SYNTH_IDS`). */
 const SYNTH_PICKS = 6;
 
@@ -207,9 +184,6 @@ function decodeListed(v: unknown, what: string): ListedBinding {
   const o = obj(v, what);
   return {
     binding: decodeBinding(o.binding, `${what}.binding`),
-    origin: oneOf(o.origin, ['native', 'legacy'] as const, `${what}.origin`),
-    ordinal: bool(o.ordinal, `${what}.ordinal`),
-    blocked: nullable(o.blocked, (b) => str(b, `${what}.blocked`)),
     displayName: str(o.displayName, `${what}.displayName`),
     state: oneOf(o.state, BINDING_STATES, `${what}.state`),
   };
@@ -357,24 +331,4 @@ export function decodeInputEvent(raw: unknown): InputEvent {
       fail('unknown InputEvent variant', raw);
   }
   return raw as InputEvent;
-}
-
-/** Read `midi_import_legacy`'s answer. */
-export function decodeImportReport(raw: unknown): ImportReport {
-  const o = obj(raw, 'ImportReport');
-  const indices = (v: unknown, what: string) => array(v, `ImportReport.${what}`).map((i, n) => int(i, `ImportReport.${what}[${n}]`));
-  return {
-    already: bool(o.already, 'ImportReport.already'),
-    unreadable: nullable(o.unreadable, (u) => str(u, 'ImportReport.unreadable')),
-    imported: indices(o.imported, 'imported'),
-    blocked: array(o.blocked, 'ImportReport.blocked').map((b, i) => {
-      const e = obj(b, `ImportReport.blocked[${i}]`);
-      return { index: int(e.index, `ImportReport.blocked[${i}].index`), why: str(e.why, `ImportReport.blocked[${i}].why`) };
-    }),
-    rejected: array(o.rejected, 'ImportReport.rejected').map((r, i) => {
-      const e = obj(r, `ImportReport.rejected[${i}]`);
-      return { index: int(e.index, `ImportReport.rejected[${i}].index`), reason: str(e.reason, `ImportReport.rejected[${i}].reason`) };
-    }),
-    skipped: indices(o.skipped, 'skipped'),
-  };
 }

@@ -1,11 +1,11 @@
 // verify/guards/midi-wire.mjs — the TS half of native MIDI's wire (`src/platform/midi-wire.ts`, mirroring
-// the serde types of `src-tauri/src/engine_io/midi/mod.rs` and `store.rs`).
+// the serde types of `src-tauri/src/engine_io/midi/mod.rs`).
 //
 // `verify/fixtures/midi-wire.json` holds native MIDI's action ids (`ActionId::ALL`), one example of
-// every `MidiEvent` (every port state, binding state and origin, store problem, UI action and learn
+// every `MidiEvent` (every port state, binding state, store problem, UI action and learn
 // refusal; the list with its store revision), every `InputEvent` the UI sends, the outbox's `input_send`
 // items (an engine command or an input event) and that command's answers (nothing dropped, or why), the
-// input epochs `midi_subscribe` answers and the page ages it takes, and import reports, written from the Rust serde shapes. This
+// input epochs `midi_subscribe` answers and the page ages it takes, written from the Rust serde shapes. This
 // guard runs the REAL TS decoders over it: every event parses, every field the Rust side writes is one the
 // TS side reads (a field TS would ignore fails here), every variant is covered, each action id reads
 // (`src/app/midi-actions.ts`'s typecheck holds them equal to `src/app/actions.ts`'s), the UI's input
@@ -18,7 +18,6 @@ import { readFileSync } from 'node:fs';
 import {
   decodeDropped,
   decodeEpoch,
-  decodeImportReport,
   decodeInputEvent,
   decodeInputItem,
   decodeMidiEvent,
@@ -61,15 +60,14 @@ for (const e of fixture.midiEvents) {
 check('the fixture covers every event', () => assert.deepEqual(sorted(fixture.midiEvents.map((e) => tag(e)[0])), sorted(EVENTS)));
 const listed = fixture.midiEvents.flatMap((e) => e.bindings?.bindings ?? []);
 check('the fixture lists every binding state', () =>
-  assert.deepEqual(sorted(listed.map((l) => l.state)), sorted(['live', 'blocked', 'noPort', 'severalPorts', 'severalAbsent'])),
+  assert.deepEqual(sorted(listed.map((l) => l.state)), sorted(['live', 'noPort', 'severalPorts', 'severalAbsent'])),
 );
 check('the list comes with its store revision', () => {
   const event = fixture.midiEvents.find((e) => e.bindings);
   assert.ok(Number.isInteger(event.bindings.revision), 'the fixture names one');
   assert.equal(decodeMidiEvent(structuredClone(event)).revision, event.bindings.revision);
 });
-check('the fixture lists both origins, both kinds and a HOLD', () => {
-  assert.deepEqual(sorted(listed.map((l) => l.origin)), ['legacy', 'native']);
+check('the fixture lists both kinds and a HOLD', () => {
   assert.deepEqual(sorted(listed.map((l) => l.binding.kind)), ['cc', 'note']);
   assert.ok(listed.some((l) => l.binding.hold));
 });
@@ -145,16 +143,6 @@ check("the subscribe's origin is a page's performance.timeOrigin: a finite numbe
   assert.ok(Number.isFinite(performance.timeOrigin), 'what the page sends');
 });
 
-// ── Import reports ──────────────────────────────────────────────────────────────────────────────────
-for (const r of fixture.importReports) {
-  check(`import report ${JSON.stringify(r).slice(0, 60)}`, () => assert.deepEqual(decodeImportReport(structuredClone(r)), r));
-}
-check('the fixture has an import that ran, one already done and an unreadable one', () => {
-  assert.ok(fixture.importReports.some((r) => r.already));
-  assert.ok(fixture.importReports.some((r) => r.blocked.length && r.rejected.length && r.skipped.length && r.imported.length));
-  assert.ok(fixture.importReports.some((r) => r.unreadable !== null));
-});
-
 // ── A drifted name is refused, not silently read ─────────────────────────────────────────────────────
 const bindings = fixture.midiEvents.find((e) => e.bindings);
 const refused = {
@@ -174,7 +162,7 @@ const refused = {
   },
   'a binding state in another case': () => {
     const e = structuredClone(bindings);
-    e.bindings.bindings[2].state = 'no_port';
+    e.bindings.bindings[1].state = 'no_port';
     decodeMidiEvent(e);
   },
   'an event in PascalCase': () => decodeMidiEvent({ Held: { notes: [], changes: 0 } }),
@@ -191,7 +179,6 @@ const refused = {
   'a fractional synth pick': () => decodeInputEvent({ pickSynth: { slot: 0, unit: 7, instrument: 1.5 } }),
   'a synth pick by name': () => decodeInputEvent({ pickSynth: { slot: 0, unit: 7, instrument: 'bass' } }),
   'a synth pick in PascalCase': () => decodeInputEvent({ PickSynth: { slot: 0, unit: 7, instrument: 1 } }),
-  'an import report in snake_case': () => decodeImportReport({ ...fixture.importReports[0], already: undefined, already_done: true }),
   'a list without its revision': () => {
     const e = structuredClone(bindings);
     delete e.bindings.revision;

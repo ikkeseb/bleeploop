@@ -15,7 +15,7 @@
 //! runtime's pool); the UI sends them one at a time, in call order, and each only takes the MIDI lock
 //! briefly (the bindings are written on the port thread). Every argument is the least the call needs: an
 //! epoch and items, a page's age, an action id and a track, a list revision and an index, a present
-//! port's id, the legacy list's text, a flag.
+//! port's id, a flag.
 //!
 //! `midi_subscribe_chain` is DEV only (registered as the `chain_*` commands are, `src-tauri/AGENTS.md`
 //! § Release IPC surface): `midi_subscribe` for a page that runs chain mode, set in the same locked step
@@ -25,7 +25,7 @@
 
 use tauri::ipc::Channel;
 
-use super::midi::{router_command, ActionId, Dropped, ImportReport, MidiEvent, MidiHost};
+use super::midi::{router_command, ActionId, Dropped, MidiEvent, MidiHost};
 use super::mode::engine;
 use super::wire::{InputEvent, InputItem, WireCommand};
 
@@ -147,13 +147,6 @@ pub async fn midi_set_hold(epoch: u64, revision: u64, index: usize, on: bool) ->
 #[tauri::command]
 pub async fn midi_assign(epoch: u64, revision: u64, index: usize, port_id: String) -> Result<bool, String> {
     midi(|midi| midi.assign(epoch, revision, index, &port_id))?
-}
-
-/// Import the web's list once (`lf.midiLearn` as stored; `"[]"` when it has none); `null` from a page that
-/// is not the current one.
-#[tauri::command]
-pub async fn midi_import_legacy(epoch: u64, json: String) -> Result<Option<ImportReport>, String> {
-    midi(|midi| midi.import_legacy(epoch, &json))
 }
 
 #[cfg(test)]

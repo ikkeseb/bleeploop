@@ -34,7 +34,7 @@
 //! as `SelectInstrument` carries it, `{"pickSynth":{"slot":0,"unit":7,"instrument":2}}` (the UI's `SYNTHS`
 //! index; DEV builds and every Linux build, as the `chain_*` commands: a Windows release build refuses it), or `"allNotesOff"`; its answer is `null` or a `midi::Dropped`
 //! (`"noDevice"`, `"rebuilding"`, `"full"`, `"stale"`); `midi_subscribe` takes the page's age (`origin`,
-//! its `performance.timeOrigin`) and answers its input epoch, a number; `midi::MidiEvent` and `midi::ImportReport` keep the serde they derive where they are defined.
+//! its `performance.timeOrigin`) and answers its input epoch, a number; `midi::MidiEvent` keeps the serde it derives where it is defined.
 //! `verify/fixtures/midi-wire.json` holds both sides to that JSON as `engine-wire.json` does to this.
 
 use std::collections::BTreeMap;
@@ -1298,10 +1298,9 @@ mod tests {
 
     // Native MIDI's wire: `verify/fixtures/midi-wire.json`.
 
-    use super::super::midi::bindings::{Kind, Rejected};
+    use super::super::midi::bindings::Kind;
     use super::super::midi::{
-        ActionId, Binding, BindingState, Blocked, Dropped, ImportReport, LearnPick, LearnRefusal, Listed, ListedBinding, MidiEvent, Origin,
-        PortInfo, PortState, StoreProblem, UiAction,
+        ActionId, Binding, BindingState, Dropped, LearnPick, LearnRefusal, ListedBinding, MidiEvent, PortInfo, PortState, StoreProblem, UiAction,
     };
 
     const MIDI_FIXTURE: &str = include_str!("../../../verify/fixtures/midi-wire.json");
@@ -1373,10 +1372,9 @@ mod tests {
     fn binding_state_index(s: BindingState) -> usize {
         match s {
             BindingState::Live => 0,
-            BindingState::Blocked => 1,
-            BindingState::NoPort => 2,
-            BindingState::SeveralPorts => 3,
-            BindingState::SeveralAbsent => 4,
+            BindingState::NoPort => 1,
+            BindingState::SeveralPorts => 2,
+            BindingState::SeveralAbsent => 3,
         }
     }
 
@@ -1431,10 +1429,8 @@ mod tests {
         }
     }
 
-    fn listed(binding: Binding, origin: Origin, blocked: Option<&str>, state: BindingState) -> ListedBinding {
-        let display_name = binding.port_name.clone();
-        let ordinal = origin == Origin::Legacy;
-        ListedBinding { listed: Listed { binding, origin, ordinal, blocked: blocked.map(String::from), display_name }, state }
+    fn listed(binding: Binding, state: BindingState) -> ListedBinding {
+        ListedBinding { display_name: binding.port_name.clone(), binding, state }
     }
 
     /// The fixture's `midiEvents`, in its order, as the core makes them.
@@ -1453,11 +1449,10 @@ mod tests {
             MidiEvent::Bindings {
                 revision: 7,
                 bindings: vec![
-                    listed(pedal(), Origin::Native, None, BindingState::Live),
-                    listed(pad(), Origin::Legacy, Some("another record of this port binds the same message"), BindingState::Blocked),
-                    listed(click, Origin::Native, None, BindingState::NoPort),
-                    listed(Binding { number: 37, ..pad() }, Origin::Legacy, None, BindingState::SeveralPorts),
-                    listed(Binding { number: 38, ..pad() }, Origin::Legacy, None, BindingState::SeveralAbsent),
+                    listed(pedal(), BindingState::Live),
+                    listed(click, BindingState::NoPort),
+                    listed(Binding { number: 37, ..pad() }, BindingState::SeveralPorts),
+                    listed(Binding { number: 38, ..pad() }, BindingState::SeveralAbsent),
                 ],
             },
             MidiEvent::Learning { learning: Some(LearnPick { action: ActionId::Undo, target: Some(1) }) },
@@ -1615,7 +1610,7 @@ mod tests {
             MidiEvent::Bindings { bindings, .. } => Some(bindings.iter().map(|b| binding_state_index(b.state))),
             _ => None,
         });
-        covers("midiEvents (their binding states)", states.flatten(), 5);
+        covers("midiEvents (their binding states)", states.flatten(), 4);
         let problems = events.iter().filter_map(|e| match e {
             MidiEvent::Store { problem } => Some(store_problem_index(problem)),
             _ => None,
@@ -1632,23 +1627,5 @@ mod tests {
         for id in midi_fixture("actionIds") {
             serde_json::from_value::<ActionId>(id.clone()).unwrap_or_else(|e| panic!("midi_learn's action {id}: {e}"));
         }
-    }
-
-    #[test]
-    fn an_import_report_writes_as_the_midi_fixture() {
-        let report = ImportReport {
-            already: false,
-            unreadable: None,
-            imported: vec![0, 2],
-            blocked: vec![Blocked { index: 1, why: "another record of this port binds the same message".into() }],
-            rejected: vec![Rejected { index: 3, reason: "missing field `action`".into() }],
-            skipped: vec![4],
-        };
-        let entries = midi_fixture("importReports");
-        let written: Value = serde_json::to_value(&report).unwrap();
-        assert!(same(&written, &entries[0]), "the import report writes as {written}");
-        let unreadable = ImportReport { unreadable: Some("expected value at line 1 column 1".into()), ..ImportReport::default() };
-        assert!(same(&serde_json::to_value(&unreadable).unwrap(), &entries[1]));
-        assert!(same(&serde_json::to_value(ImportReport { already: true, ..ImportReport::default() }).unwrap(), &entries[2]));
     }
 }

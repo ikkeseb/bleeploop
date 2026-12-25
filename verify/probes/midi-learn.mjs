@@ -5,13 +5,11 @@
  * tells it is scripted with `__lf.native.midiEmit` (its serde JSON); what the UI sends the engine from
  * `__lf.native.sent`. The fake answers `learn` and `cancelLearn` with a `learning` event and nothing else.
  *
- * - boot: the UI subscribes first, then hands the web build's `lf.midiLearn` to `importLegacy` verbatim
- *   (the key stays); the import's answer is told once: a toast for the bindings that wait for a port
- *   picked here, one for those it could not read (with its release-log line); a launch that cannot read
- *   the key logs it and hands nothing over (an empty list would mark the import done for good); each toast's
- *   action (a button the keyboard reaches) and Help's MIDI PEDALS link open Audio Settings on MIDI PEDALS
- *   with focus in the panel, the toast gone and Help closed; every Help link into Audio Settings names
- *   the way as the rail names the page (Audio Settings → <the rail's page>);
+ * - boot: the UI subscribes and asks native MIDI nothing more; the toast for stored bindings native MIDI
+ *   could not read comes with its release-log line, and its action (a button the keyboard reaches) and
+ *   Help's MIDI PEDALS link open Audio Settings on MIDI PEDALS with focus in the panel, the toast gone and
+ *   Help closed; every Help link into Audio Settings names the way as the rail names the page (Audio
+ *   Settings → <the rail's page>);
  * - LEARN waits for an open port and says why in its title (no input open, or the input held by another
  *   program); a pick (a lane action on a named track, a global one without a track) and LEARN call
  *   `learn(action, target)` and show LISTENING at once; Esc ends LISTENING in the same task (before native
@@ -19,13 +17,12 @@
  *   panel cancel too; every native MIDI call waits for the one before it, so a cancel made while the learn
  *   is still on its way reaches native MIDI after it; a `learning: null` event ends LISTENING, an
  *   `awaitingRelease` event shows the learned message's hint until its null;
- * - the list renders native MIDI's `bindings` (action and message, pedal kind, HOLD on REC/DUB, ✕), and a
- *   line from the previous version says so; each line's kind switch, HOLD and ✕ call `setMomentary`, `setHold`
- *   and `forget` by its index and the store revision its list came with, and a refused edit (the list
- *   changed since) toasts nothing; a line that does not run says why (blocked with native MIDI's reason,
- *   not connected, several ports or another missing port of its name, its port held by another program);
- *   one no port can be found for alone (blocked, no port of its name, several ports, another missing
- *   port) offers a port select that starts on no port, with ASSIGN off until a port is picked
+ * - the list renders native MIDI's `bindings` (action and message, pedal kind, HOLD on REC/DUB, ✕); each
+ *   line's kind switch, HOLD and ✕ call `setMomentary`, `setHold` and `forget` by its index and the store
+ *   revision its list came with, and a refused edit (the list changed since) toasts nothing; a line that
+ *   does not run says why (not connected, several ports or another missing port of its name, its port held
+ *   by another program); one no port can be found for alone (no port of its name, several ports, another
+ *   missing port) offers a port select that starts on no port, with ASSIGN off until a port is picked
  *   (`assign(revision, index, portId)`); a live one offers none;
  * - a binding's `run` runs the UI's action with no second `Press` (native MIDI sent it): the stage view
  *   opens, steps its look and closes; two TAPs about 500 ms apart send their tapped `SetBpm` (the
@@ -38,8 +35,7 @@
  * logs/midi-learn/bindings.png shows the row and a list with every binding state, for the eye (the
  * assignment control is a taste item). What moved to Rust (`src-tauri/src/engine_io/midi/` tests): the
  * learn capture, consume-first, channel-mode CCs never learned, the momentary/latching read and its 10 s
- * release wait, HOLD's controls and their release, a port's bindings by identity, the legacy import and
- * the store, and which engine commands a binding fires. Cannot see a real controller, WebView2 or Tauri
+ * release wait, HOLD's controls and their release, a port's bindings by identity, the store, and which engine commands a binding fires. Cannot see a real controller, WebView2 or Tauri
  * IPC. Run: pnpm probe midi-learn
  */
 import assert from 'node:assert/strict';
@@ -50,34 +46,23 @@ import { probe } from '../harness/probe.ts';
 const LEARN = '[aria-label="Learn a MIDI control for this action"]';
 const PICK = '[aria-label="Action to learn"]';
 const TRACK = '[aria-label="Track the action acts on"]';
-const LEGACY = JSON.stringify([{ port: 'input-1', portName: 'FS-6 Pedal', channel: 0, kind: 'cc', number: 64, action: 'recDub', pressHigh: true, momentary: true }]);
 
 const binding = (extra) => ({ portId: 'pedal', portName: 'FS-6 Pedal', channel: 0, kind: 'cc', number: 64, action: 'recDub', target: null, pressHigh: true, momentary: true, hold: false, ...extra });
-const listed = (b, extra = {}) => ({ binding: b, origin: 'native', ordinal: false, blocked: null, displayName: b.portName, state: 'live', ...extra });
+const listed = (b, extra = {}) => ({ binding: b, displayName: b.portName, state: 'live', ...extra });
 const toastsOf = (page) => page.evaluate(() => window.__lf.notify.toasts().map((t) => [t.message, t.detail]));
 
 await probe(async ({ open }) => {
-  // ── The import's answer, told once; a key that cannot be read hands nothing over ─────────────────────
+  // ── Boot, and the ways into MIDI PEDALS ─────────────────────────────────────────────────────────────
   {
-    const answer = { already: false, unreadable: null, imported: [0], blocked: [{ index: 1, why: 'x' }, { index: 2, why: 'x' }], rejected: [{ index: 3, reason: 'missing field `action`' }], skipped: [] };
-    const told = await open({
-      init: async (p) => {
-        await p.addInitScript(() => void (window.__lfEngineFake = true));
-        await p.addInitScript((a) => void (window.__lfMidiImportAnswer = a), answer);
-      },
-    });
-    await told.page.waitForFunction(() => window.__lf.notify.toasts().length >= 2, undefined, { timeout: 5000 });
-    const toasts = await toastsOf(told.page);
-    console.log('import toasts', JSON.stringify(toasts));
-    assert.deepEqual(toasts, [
-      ['Could not run 2 MIDI bindings from the previous version. Pick their port.', undefined],
-      ['Could not read 1 MIDI binding from the previous version. Learn them again.', undefined],
-    ], 'the import tells what waits for a port and what it could not read');
-    assert.deepEqual(told.consumeConsoleErrors(/^\[midi\]/), [
-      '[midi] stored web binding 3 not imported: missing field `action`',
-      '[midi] 2 MIDI bindings from the previous version need a port picked in Audio Settings',
-    ]);
-    // Each toast offers the page it names as a real button; the keyboard reaches it, and pressing it
+    const told = await open({ init: (p) => p.addInitScript(() => void (window.__lfEngineFake = true)) });
+    await told.page.waitForFunction(() => window.__lf.native.opened.length === 1);
+    assert.deepEqual(await told.page.evaluate(() => window.__lf.native.midiCalls), [['subscribe']], 'the boot subscribes and asks nothing more');
+    assert.deepEqual(await toastsOf(told.page), [], 'and tells nothing');
+    await told.page.evaluate(() => window.__lf.native.midiEmit({ store: { problem: { rejected: { count: 1 } } } }));
+    await told.page.waitForFunction(() => window.__lf.notify.toasts().length === 1, undefined, { timeout: 5000 });
+    assert.deepEqual(await toastsOf(told.page), [['Could not read 1 stored MIDI binding. Learn them again.', 'They stay in the file, unused.']]);
+    assert.equal(told.consumeConsoleErrors(/^\[midi\] bindings store: /).length, 1, 'with its release-log line');
+    // The toast offers the page it names as a real button; the keyboard reaches it, and pressing it
     // opens Audio Settings on MIDI PEDALS, takes the toast away and puts focus in the panel.
     const shown = () => told.page.evaluate(() => ({
       open: !!document.getElementById('lf-audio-popover'),
@@ -87,13 +72,13 @@ await probe(async ({ open }) => {
       toasts: window.__lf.notify.toasts().length,
     }));
     const actions = await told.page.locator('.toast__action').allTextContents();
-    assert.deepEqual(actions, ['Audio Settings → MIDI PEDALS', 'Audio Settings → MIDI PEDALS'], 'each import toast offers the MIDI page');
+    assert.deepEqual(actions, ['Audio Settings → MIDI PEDALS'], 'the toast offers the MIDI page');
     await told.page.locator('.toast__action').first().focus();
     await told.page.keyboard.press('Enter');
     await told.page.waitForFunction(() => !!document.getElementById('lf-audio-popover'));
     const fromToast = await shown();
     console.log('toast action', JSON.stringify(fromToast));
-    assert.deepEqual(fromToast, { open: true, page: 'lf-settings-tab-midi', inPanel: true, help: false, toasts: 1 }, "a toast's action opens the MIDI page, and the toast goes");
+    assert.deepEqual(fromToast, { open: true, page: 'lf-settings-tab-midi', inPanel: true, help: false, toasts: 0 }, "a toast's action opens the MIDI page, and the toast goes");
     // Help's MIDI PEDALS line does the same, and closes Help.
     await told.page.evaluate(() => { window.__lf.ui.closeSettings(); window.__lf.ui.openHelp(); });
     // Every link into Audio Settings, on both tabs, by its accessible name.
@@ -113,47 +98,10 @@ await probe(async ({ open }) => {
     assert.ok(helpLinks.length >= 3, 'Help links into Audio Settings from both tabs');
     for (const name of helpLinks) assert.ok(rail.some((page) => name === `Audio Settings → ${page}`), `Help's "${name}" names a page of the rail (${rail.join(', ')})`);
     await told.page.close();
-
-    const unreadable = await open({
-      init: async (p) => {
-        await p.addInitScript(() => void (window.__lfEngineFake = true));
-        await p.addInitScript(() => {
-          const getItem = Storage.prototype.getItem;
-          Storage.prototype.getItem = function (key) {
-            if (key === 'lf.midiLearn') throw new Error('storage blocked');
-            return getItem.call(this, key);
-          };
-        });
-      },
-    });
-    await unreadable.page.waitForFunction(() => window.__lf.native.midiCalls.some((c) => c[0] === 'subscribe'));
-    await unreadable.page.waitForTimeout(200);
-    const calls = await unreadable.page.evaluate(() => window.__lf.native.midiCalls.map((c) => c[0]));
-    assert.ok(!calls.includes('importLegacy'), `a key that cannot be read hands nothing over: ${calls}`);
-    assert.equal(
-      unreadable.consumeConsoleErrors('[midi] the stored web bindings could not be read; none handed over this launch').length, 1,
-      `and the release log says so: ${JSON.stringify(unreadable.consoleErrors)}`,
-    );
-    assert.deepEqual((await toastsOf(unreadable.page)).map(([m]) => m), ['Could not read the MIDI bindings from the previous version. Learn them again.'], 'and the player hears it');
-    await unreadable.page.close();
-
-    const refused = await open({
-      init: async (p) => {
-        await p.addInitScript(() => void (window.__lfEngineFake = true));
-        await p.addInitScript(() => void (window.__lfMidiImportAnswer = 'fail'));
-      },
-    });
-    await refused.page.waitForFunction(() => window.__lf.notify.toasts().length >= 1, undefined, { timeout: 5000 });
-    assert.deepEqual((await toastsOf(refused.page)).map(([m]) => m), ['Could not read the MIDI bindings from the previous version. Learn them again.'], 'a refused import is told');
-    assert.equal(refused.consumeConsoleErrors('[midi] importing the stored web bindings failed').length, 1, 'with its release-log line');
-    await refused.page.close();
   }
 
   const { page, consumeConsoleErrors } = await open({
-    init: async (p) => {
-      await p.addInitScript(() => void (window.__lfEngineFake = true));
-      await p.addInitScript((legacy) => localStorage.setItem('lf.midiLearn', legacy), LEGACY);
-    },
+    init: (p) => p.addInitScript(() => void (window.__lfEngineFake = true)),
   });
   await page.waitForFunction(() => window.__lf.native.opened.length === 1);
   const lane = { state: 'Empty', length: 0, armed: false, autoArmed: false, canUndo: false, canReverse: false, reversed: false, stopAt: null, fading: false, retakePass: 0 };
@@ -195,15 +143,6 @@ await probe(async ({ open }) => {
   };
   const sentSince = (from) => page.evaluate((m) => window.__lf.native.sent.slice(m), from);
   const mark = () => page.evaluate(() => window.__lf.native.sent.length);
-
-  // ── Boot: the subscription and the legacy hand-over ─────────────────────────────────────────────────
-  await page.waitForFunction(() => window.__lf.native.midiCalls.some((c) => c[0] === 'importLegacy'));
-  const boot = await calls();
-  console.log('boot calls', JSON.stringify(boot));
-  assert.deepEqual(boot[0], ['subscribe'], 'the UI subscribes to native MIDI first');
-  assert.deepEqual(boot.filter((c) => c[0] === 'importLegacy'), [['importLegacy', LEGACY]], 'the web build\'s bindings go to native MIDI verbatim, once');
-  assert.equal(await page.evaluate(() => localStorage.getItem('lf.midiLearn')), LEGACY, 'the legacy key stays');
-  assert.deepEqual(await toastsOf(page), [], 'an import with nothing waiting tells nothing');
 
   // ── The learn row ───────────────────────────────────────────────────────────────────────────────────
   await openSettings();
@@ -304,35 +243,32 @@ await probe(async ({ open }) => {
   // ── The bindings list ───────────────────────────────────────────────────────────────────────────────
   await midi({ bindings: { revision: 7, bindings: [
     listed(binding({ hold: true })),
-    listed(binding({ portId: 'input-3', portName: 'Keystation 49', channel: 9, kind: 'note', number: 36, action: 'playStop', target: 2, momentary: false }),
-      { origin: 'legacy', ordinal: true, state: 'blocked', blocked: 'learned again in another run' }),
+    listed(binding({ portId: 'input-3', portName: 'Nano', channel: 9, kind: 'note', number: 36, action: 'playStop', target: 2, momentary: false }), { state: 'severalPorts' }),
     listed(binding({ portId: 'gone', portName: 'Launchkey', number: 21, action: 'clickToggle', momentary: false }), { state: 'noPort' }),
-    listed(binding({ portId: 'input-0', portName: 'Twin', number: 22, action: 'undo' }), { origin: 'legacy', ordinal: true, state: 'severalPorts' }),
-    listed(binding({ portId: 'input-1', portName: 'Twin', number: 23, action: 'mute', target: 4, momentary: false }), { origin: 'legacy', ordinal: true, state: 'severalAbsent' }),
-    listed(binding({ portId: 'keys', portName: 'Keystation 49', number: 24, action: 'stopAll', momentary: false }), { origin: 'legacy' }),
+    listed(binding({ portId: 'input-0', portName: 'Twin', number: 22, action: 'undo' }), { state: 'severalPorts' }),
+    listed(binding({ portId: 'input-1', portName: 'Twin', number: 23, action: 'mute', target: 4, momentary: false }), { state: 'severalAbsent' }),
+    listed(binding({ portId: 'keys', portName: 'Keystation 49', number: 24, action: 'stopAll', momentary: false })),
   ] } });
   const readLines = () => page.evaluate(() =>
     [...document.querySelectorAll('.audio-settings__binding')].map((li) => ({
       text: ['action', 'src'].map((part) => li.querySelector(`.audio-settings__binding-${part}`).textContent)
         .concat(li.querySelector('.audio-settings__chip').textContent.trim()).join(' | '),
-      origin: li.querySelector('.audio-settings__binding-origin')?.textContent ?? null,
       why: li.querySelector('.audio-settings__binding-idle')?.textContent ?? null,
       idle: li.classList.contains('is-idle'),
       assign: li.querySelector('[aria-label^="Assign"]') !== null,
     })),
   );
-  const PREVIOUS = 'from the previous version';
   const want = [
-    { text: 'Record / overdub | CC 64 · ch 1 | MOMENTARY', origin: null, why: null, idle: false, assign: false },
-    { text: 'Play / stop · Track 3 | note 36 · ch 10 | LATCHING', origin: PREVIOUS, why: 'learned again in another run', idle: true, assign: true },
-    { text: 'Click on / off | CC 21 · ch 1 | LATCHING', origin: null, why: 'Launchkey is not connected', idle: true, assign: true },
-    { text: 'Undo / redo | CC 22 · ch 1 | MOMENTARY', origin: PREVIOUS, why: 'several connected ports are named Twin', idle: true, assign: true },
-    { text: 'Mute / unmute · Track 5 | CC 23 · ch 1 | LATCHING', origin: PREVIOUS, why: 'another missing port is named Twin', idle: true, assign: true },
-    { text: 'Stop all | CC 24 · ch 1 | LATCHING', origin: PREVIOUS, why: 'Keystation 49 is held by another program', idle: true, assign: false },
+    { text: 'Record / overdub | CC 64 · ch 1 | MOMENTARY', why: null, idle: false, assign: false },
+    { text: 'Play / stop · Track 3 | note 36 · ch 10 | LATCHING', why: 'several connected ports are named Nano', idle: true, assign: true },
+    { text: 'Click on / off | CC 21 · ch 1 | LATCHING', why: 'Launchkey is not connected', idle: true, assign: true },
+    { text: 'Undo / redo | CC 22 · ch 1 | MOMENTARY', why: 'several connected ports are named Twin', idle: true, assign: true },
+    { text: 'Mute / unmute · Track 5 | CC 23 · ch 1 | LATCHING', why: 'another missing port is named Twin', idle: true, assign: true },
+    { text: 'Stop all | CC 24 · ch 1 | LATCHING', why: 'Keystation 49 is held by another program', idle: true, assign: false },
   ];
   const lines = await until(readLines, want);
   console.log('bindings', JSON.stringify(lines));
-  assert.deepEqual(lines, want, 'each line shows its binding and where it came from; one that does not run says why; only one no port is found for alone offers an assignment, one no present port answers to included');
+  assert.deepEqual(lines, want, 'each line shows its binding; one that does not run says why; only one no port is found for alone offers an assignment, one no present port answers to included');
   const row = (i) => page.locator('.audio-settings__binding').nth(i);
   await row(0).getByRole('button', { name: /momentary pedal, switch to latching/ }).click();
   await settles(lastCall, ['setMomentary', 7, 0, false], 'the kind switch reads the pedal the other way, on the list it was made against');

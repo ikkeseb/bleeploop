@@ -102,8 +102,7 @@ hands the UI the native MIDI events a probe scripts (`__lf.native.midiEmit`): th
 Rust's tests. Its seams lose a batch (`failSends`), answer what native MIDI dropped (`dropped`), hold a
 batch's answer (`sendHold`) or a MIDI call's (`midiHold`; one that never settles shows the UI giving it up),
 refuse an edit (`editAnswer`), and, set by an init script, hold the subscribe's epoch
-(`window.__lfMidiSubscribeHold`, read at each subscribe) or script the boot's import answer
-(`window.__lfMidiImportAnswer`, `'fail'` to refuse it). What still runs for real in the page: the recovery worker and IndexedDB, the export's archive. A snapshot's track carries the lane's mix as the fake's commands and events left it
+(`window.__lfMidiSubscribeHold`, read at each subscribe). What still runs for real in the page: the recovery worker and IndexedDB, the export's archive. A snapshot's track carries the lane's mix as the fake's commands and events left it
 (or the one a probe scripts). The export's master is the engine's; asked with the master, the fake
 answers a dry sum under those tracks' volume and mute and the master's the UI sent (NOT the engine's
 sound: no probe tests the master's sound).

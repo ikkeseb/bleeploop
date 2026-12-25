@@ -473,8 +473,6 @@ pub fn run() {
             engine_io::midi_mode::midi_set_hold,
             #[cfg(windows)]
             engine_io::midi_mode::midi_assign,
-            #[cfg(windows)]
-            engine_io::midi_mode::midi_import_legacy,
             // DEV: the subscribe of a page in chain mode (its IN FX pedals switch units), in lockstep
             // with the `chain_*` commands.
             #[cfg(all(windows, debug_assertions))]

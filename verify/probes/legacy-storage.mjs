@@ -96,7 +96,7 @@ const OLDER_INSTALL = {
   'lf.inputSend.ringLevel': '0.3',
   // stage-store.ts: the stage view's second look
   'lf.stageView': '1',
-  // the web build's learned MIDI, kept until native MIDI's store has it (midi-actions.ts)
+  // the web build's learned MIDI: nothing reads it any more, and nothing touches it
   'lf.midiLearn': JSON.stringify([{ port: 'input-1', portName: 'FS-6 Pedal', channel: 0, kind: 'cc', number: 64, action: 'recDub', pressHigh: true, momentary: true }]),
 };
 
@@ -108,7 +108,7 @@ const CHAIN_INSTALL = { ...OLDER_INSTALL, 'lf.inputSend.ringFreq': '440', 'lf.in
 /** Native MIDI's first `bindings` report for it: one REC/DUB pedal, no IN FX pedal. */
 const BINDINGS = { bindings: { revision: 1, bindings: [{
   binding: { portId: 'winmm:0:FS-6 Pedal', portName: 'FS-6 Pedal', channel: 0, kind: 'cc', number: 64, action: 'recDub', target: null, pressHigh: true, momentary: true, hold: false },
-  origin: 'native', ordinal: false, blocked: null, displayName: 'FS-6 Pedal', state: 'live',
+  displayName: 'FS-6 Pedal', state: 'live',
 }] } };
 
 

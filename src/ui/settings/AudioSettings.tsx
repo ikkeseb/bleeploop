@@ -208,8 +208,6 @@ function notLive(l: ListedBinding): string | null {
       if (!port || port.state === 'open') return null;
       return port.state === 'busy' ? `${l.displayName} is held by another program` : `${l.displayName} is not open`;
     }
-    case 'blocked':
-      return l.blocked ?? `waits for ${l.displayName}`;
     case 'noPort':
       return `${l.displayName} is not connected`;
     case 'severalPorts':
@@ -219,11 +217,11 @@ function notLive(l: ListedBinding): string | null {
   }
 }
 
-/** The player picks the port for a binding no port can be found for alone: one waiting for the player
- * (blocked), one whose name several ports carry, or one no present port answers to (its port may be away,
- * or carry another name than the one stored: a Web MIDI name WinMM spells otherwise). Unassigned, the last
- * runs once a port of its name is here, with no pick. */
-const ASSIGNABLE: readonly ListedBinding['state'][] = ['blocked', 'noPort', 'severalPorts', 'severalAbsent'];
+/** The player picks the port for a binding no port can be found for alone: one whose name several ports
+ * carry, or one no present port answers to (its port may be away, or carry another name than the one
+ * stored: a Web MIDI name WinMM spells otherwise). Unassigned, the last runs once a port of its name is
+ * here, with no pick. */
+const ASSIGNABLE: readonly ListedBinding['state'][] = ['noPort', 'severalPorts', 'severalAbsent'];
 
 /** Why LEARN cannot listen, or null when it can (a port is open). */
 function learnBlocked(): string | null {
@@ -278,7 +276,7 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
     midi: () => {
       const list = bindings();
       // Amber only for a binding that waits for the player's pick; one whose port is away just waits.
-      const waits = list.some((l) => l.state === 'blocked' || l.state === 'severalPorts' || l.state === 'severalAbsent');
+      const waits = list.some((l) => l.state === 'severalPorts' || l.state === 'severalAbsent');
       return { lamp: waits ? 'warn' : anyPortOpen() ? 'lit' : 'off', word: count(list.length, 'pedal', 'pedals') };
     },
     plugins: () => {
@@ -815,13 +813,10 @@ export function AudioSettings(props: { page: SettingsPage; onPage: (page: Settin
                     >
                       ✕
                     </button>
-                    {/* Second line: where it came from, why it does not run, and a port to run it on. */}
-                    <Show when={l.origin === 'legacy' || notLive(l) !== null}>
+                    {/* Second line: why it does not run, and a port to run it on. */}
+                    <Show when={notLive(l) !== null}>
                       <div class="audio-settings__binding-why">
-                        <Show when={l.origin === 'legacy'}>
-                          <span class="audio-settings__binding-origin">from the previous version</span>
-                        </Show>
-                        <Show when={notLive(l)}>{(why) => <span class="audio-settings__binding-idle">{why()}</span>}</Show>
+                        <span class="audio-settings__binding-idle">{notLive(l)}</span>
                         <Show when={ASSIGNABLE.includes(l.state) && ports().length > 0}>
                           <select
                             class="audio-settings__select audio-settings__select--assign"

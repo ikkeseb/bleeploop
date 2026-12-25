@@ -18,7 +18,7 @@
 //! | `actions` | what a binding runs, as engine commands and UI events (an IN FX pedal by the page's mode: the units of its kind in DEV chain mode, else the legacy send); which of the UI's commands join the queue | `src/app/actions.ts` |
 //! | `router` | note ownership for MIDI and UI owners, sustain, the wheels, the note target, the synth pick, the held-note set | `src/ui/state/input-router.ts` (removed), `instrument.ts` `routeEngine` |
 //! | `queue` | the one bounded FIFO into the engine's ring: reserved releases, whole batches, coalesced wheels, no-device admission, what a rebuild empties and folds | (new: nothing is stamped, the no-device rule, a rebuild needs no WebView) |
-//! | `store` | `midi-bindings.json` and the one-time import of the web's list | (new: bindings live native, the import never guesses) |
+//! | `store` | `midi-bindings.json` | (new: bindings live native) |
 //! | `ports` | midir connections, port identities, which port a stored binding answers to, the port thread | `midi.ts` `attachInputs` (removed) |
 //! | `liveness` | interface arrival and removal notifications, which open connections a removal ends, the arrival retry | (Web MIDI's `statechange`) |
 //!
@@ -55,20 +55,18 @@
 //!   sends nothing and calls no UI sink (its caller holds every slot port): the port thread, woken,
 //!   does both afterwards.
 //! - **Which stored bindings are live** is decided on one port snapshot (`ports::resolve`) at every
-//!   change of the port list or the bindings: exact ids first, by name only where it is unambiguous,
-//!   every ordinal (legacy) record of one name counting as one identity (the import never guesses). A
-//!   move is saved (`Store::reanchor`) before learn is handed anything; learn runs only records that
-//!   are neither blocked nor ordinal and whose id a present port has. An edit of learn's own (a learn,
-//!   a pedal read as momentary) goes back to the store (`Store::replace`), which keeps the records
-//!   learn does not run; the player's edits go to the store by listed index and reach learn through the
-//!   same hand-off, which releases a HOLD the edit ends.
+//!   change of the port list or the bindings: exact ids first, by name only where it is unambiguous. A
+//!   move is saved (`Store::reanchor`) before learn is handed anything; learn runs only bindings whose id
+//!   a present port has. An edit of learn's own (a learn, a pedal read as momentary) goes back to the
+//!   store (`Store::replace`), which keeps the bindings learn does not run; the player's edits go to the
+//!   store by listed index and reach learn through the same hand-off, which releases a HOLD the edit ends.
 //! - **An edit by index names the list it was made against:** the `bindings` event carries the store's
 //!   revision, and an edit made against another one is refused (nothing changes; the UI already has, or
 //!   is about to get, the list as it is), since its index may name another binding by now.
-//! - **A record learn does not run still owns its control on a port of its name** (a blocked one, one
-//!   on its legacy ordinal id, or an ambiguous one: several ports carry its name): that message is
-//!   consumed and runs nothing, so a pedal waiting for the player's assignment never plays the synth. A release the router still owes its owner passes (a
-//!   note-off of a held note, a pedal-up of a pedal down): the record may have arrived while it was held.
+//! - **An ambiguous binding still owns its control on a port of its name** (several ports, or several
+//!   absent ids, carry it): that message is consumed and runs nothing, so a pedal waiting for the player's
+//!   assignment never plays the synth. A release the router still owes its owner passes (a note-off of a
+//!   held note, a pedal-up of a pedal down): the binding may have turned ambiguous while it was held.
 //! - **The store is written on the port thread** (`Core::tick`), from a snapshot taken under the lock,
 //!   after it is released. A write refused or failed is a [`MidiEvent::Store`] and a release-log line,
 //!   never a panic; a failed one is tried again on a bounded backoff, and a later success clears it. Without the app's data folder nothing is written, and the UI hears it as read-only.
@@ -110,10 +108,6 @@ pub use bindings::{ActionId, Binding, Target};
 pub use learn::LearnRefusal;
 #[cfg(test)]
 pub use router::Held;
-pub use store::{ImportReport, Listed};
-/// For the wire fixture's test (`super::wire`), which builds a listed binding and an import report.
-#[cfg(test)]
-pub(crate) use store::{Blocked, Origin};
 
 use super::{lock, EngineHost, RebuildHook};
 use actions::UiRoute;
@@ -136,10 +130,6 @@ const LOG_EVERY: Duration = Duration::from_secs(1);
 /// [`WRITE_RETRY_MAX`].
 const WRITE_RETRY_FIRST: Duration = Duration::from_secs(1);
 const WRITE_RETRY_MAX: Duration = Duration::from_secs(60);
-/// The stored id an ordinal (legacy) record resolves under: no port's id, one for every such record,
-/// and of the legacy form, so its port name alone is its identity and every present port with that
-/// name counts (the import never guesses, `ports::resolve`).
-const ORDINAL: &str = "input-*";
 /// Why the bindings are not written without the app's data folder ([`StoreProblem::ReadOnly`]).
 const NO_FOLDER: &str = "no folder to keep MIDI bindings in";
 
@@ -195,13 +185,12 @@ pub enum PortState {
 pub enum BindingState {
     /// MIDI learn runs it: a present port has its id.
     Live,
-    /// It waits for the player's assignment ([`Listed::blocked`] says why).
-    Blocked,
     /// No present port answers to it.
     NoPort,
     /// Several present ports carry its name: none is guessed.
     SeveralPorts,
-    /// Another stored port with no present port carries its name too: none is guessed.
+    /// Another stored port with no present port carries its name too: none is guessed
+    /// ([`Unresolved::SeveralAbsent`], an imported binding's case too).
     SeveralAbsent,
 }
 
@@ -209,8 +198,9 @@ pub enum BindingState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ListedBinding {
-    #[serde(flatten)]
-    pub listed: Listed,
+    pub binding: Binding,
+    /// The port as the player knows it: the stored port name (the port id when the name is empty).
+    pub display_name: String,
     pub state: BindingState,
 }
 
@@ -313,9 +303,8 @@ pub fn router_command(command: &Command) -> bool {
     actions::ui_route(command) == UiRoute::Router
 }
 
-/// A stored record MIDI learn does not run (blocked, still on its legacy ordinal id, or ambiguous:
-/// [`BindingState::SeveralPorts`], [`BindingState::SeveralAbsent`]), by the control it names: on a port
-/// of its name, that message runs nothing.
+/// An ambiguous binding ([`BindingState::SeveralPorts`], [`BindingState::SeveralAbsent`]), by the control
+/// it names: on a port of its name, that message runs nothing.
 struct Unrun {
     port_name: String,
     channel: u8,
@@ -807,66 +796,43 @@ impl Core {
     /// the UI when the list changed.
     fn refresh(&self, st: &mut State) {
         let present: Vec<PortIdentity> = st.ports.iter().map(|p| p.identity.clone()).collect();
-        let listed = st.store.listed();
-        // A blocked record names no identity anyone can trust: it takes no part.
-        let candidates: Vec<usize> = (0..listed.len()).filter(|&i| listed[i].blocked.is_none()).collect();
-        let stored: Vec<(&str, &str)> = candidates
-            .iter()
-            .map(|&i| {
-                let l = &listed[i];
-                (if l.ordinal { ORDINAL } else { l.binding.port_id.as_str() }, l.binding.port_name.as_str())
-            })
-            .collect();
-        let mut resolved: Vec<Option<Resolution>> = vec![None; listed.len()];
-        let mut moves: Vec<(String, String, usize)> = Vec::new();
-        for (&i, r) in candidates.iter().zip(ports::resolve(&stored, &present)) {
-            resolved[i] = Some(r);
-            if let Resolution::Port { port, reanchor: true } = r {
-                let found = (listed[i].binding.port_id.clone(), listed[i].binding.port_name.clone(), port);
-                if !moves.contains(&found) {
-                    moves.push(found);
-                }
-            }
-        }
-        for (old_id, old_name, port) in moves {
-            let (new_id, new_name) = (&st.ports[port].id, &st.ports[port].identity.name);
-            let moved = st.store.reanchor(&old_id, &old_name, new_id, new_name);
-            if !moved.moved.is_empty() {
-                log::info!("[midi] {} binding(s) of {old_name:?} follow it to {new_id}", moved.moved.len());
-            }
-            if !moved.blocked.is_empty() {
-                log::warn!("[midi] {} binding(s) of {old_name:?} wait for the player: {new_id} binds their messages already", moved.blocked.len());
+        let stored: Vec<(&str, &str)> = st.store.bindings().iter().map(|b| (b.port_id.as_str(), b.port_name.as_str())).collect();
+        let resolved = ports::resolve(&stored, &present);
+        for (port, p) in st.ports.iter().enumerate() {
+            let moves = Resolution::Port { port, reanchor: true };
+            let moved: Vec<usize> = (0..resolved.len()).filter(|&i| resolved[i] == moves).collect();
+            if !moved.is_empty() {
+                st.store.reanchor(&moved, &p.id);
+                log::info!("[midi] {} binding(s) of {:?} follow it to {}", moved.len(), p.identity.name, p.id);
             }
         }
 
-        let listed = st.store.listed();
-        let mut live = Vec::new();
-        let mut states = Vec::with_capacity(listed.len());
-        for (i, l) in listed.iter().enumerate() {
-            states.push(match resolved[i] {
-                _ if l.blocked.is_some() => BindingState::Blocked,
-                None => BindingState::Blocked,
-                Some(Resolution::Port { port, .. }) if !l.ordinal && l.binding.port_id == st.ports[port].id => {
-                    live.push(i);
-                    BindingState::Live
-                }
-                Some(Resolution::Port { .. }) | Some(Resolution::Unresolved(Unresolved::NoPort)) => BindingState::NoPort,
-                Some(Resolution::Unresolved(Unresolved::SeveralPorts)) => BindingState::SeveralPorts,
-                Some(Resolution::Unresolved(Unresolved::SeveralAbsent)) => BindingState::SeveralAbsent,
-            });
-        }
+        let live: Vec<usize> = (0..resolved.len()).filter(|&i| matches!(resolved[i], Resolution::Port { .. })).collect();
+        let state = |r: Resolution| match r {
+            Resolution::Port { .. } => BindingState::Live,
+            Resolution::Unresolved(Unresolved::NoPort) => BindingState::NoPort,
+            Resolution::Unresolved(Unresolved::SeveralPorts) => BindingState::SeveralPorts,
+            Resolution::Unresolved(Unresolved::SeveralAbsent) => BindingState::SeveralAbsent,
+        };
+        let list = st.store.bindings();
+        let bindings: Vec<ListedBinding> = list
+            .iter()
+            .zip(resolved)
+            .map(|(b, r)| ListedBinding {
+                binding: b.clone(),
+                display_name: if b.port_name.is_empty() { &b.port_id } else { &b.port_name }.clone(),
+                state: state(r),
+            })
+            .collect();
         let before = st.learn.bindings().to_vec();
-        let fires = st.learn.set_bindings(live.iter().map(|&i| listed[i].binding.clone()).collect());
+        let fires = st.learn.set_bindings(live.iter().map(|&i| list[i].clone()).collect());
         st.live = live;
         self.release_bound(st, &before);
         for fire in fires {
             self.fire(st, fire);
         }
-        let bindings: Vec<ListedBinding> = listed.into_iter().zip(states).map(|(listed, state)| ListedBinding { listed, state }).collect();
-        let unrun = |l: &ListedBinding| {
-            l.listed.blocked.is_some() || l.listed.ordinal || matches!(l.state, BindingState::SeveralPorts | BindingState::SeveralAbsent)
-        };
-        st.unrun = bindings.iter().filter(|l| unrun(l)).map(|l| Unrun::of(&l.listed.binding)).collect();
+        let ambiguous = |l: &&ListedBinding| matches!(l.state, BindingState::SeveralPorts | BindingState::SeveralAbsent);
+        st.unrun = bindings.iter().filter(ambiguous).map(|l| Unrun::of(&l.binding)).collect();
         let revision = st.store.revision();
         if bindings != st.bindings || revision != st.heard_revision {
             st.bindings = bindings.clone();
@@ -1112,8 +1078,7 @@ impl MidiHost {
     /// Load the bindings from `data_dir` (`None`: they live in memory only), register the rebuild
     /// handshake on `engine` and start the port thread: every present input port opens now, and ports
     /// that come and go are followed by Windows' interface notifications, with a poll every second
-    /// (`ports::POLL`) as the backstop. The bindings load before any input can run them (the import
-    /// never guesses).
+    /// (`ports::POLL`) as the backstop. The bindings load before any input can run them.
     pub fn start(engine: Arc<dyn EngineSide>, data_dir: Option<PathBuf>) -> MidiHost {
         let (store, problem) = open_store(data_dir.as_deref());
         let (wake, woken) = mpsc::channel();
@@ -1285,14 +1250,13 @@ impl MidiHost {
 
     fn edit(&self, epoch: u64, revision: u64, index: usize, f: impl FnOnce(Binding) -> Result<Binding, String>) -> Result<bool, String> {
         self.listed_edit(epoch, revision, |st| {
-            let b = st.store.listed().into_iter().nth(index).ok_or_else(|| format!("no binding {index}"))?.binding;
+            let b = st.store.bindings().get(index).cloned().ok_or_else(|| format!("no binding {index}"))?;
             st.store.edit(index, f(b)?)
         })
     }
 
-    /// The player assigns listed binding `index` to the present port `port_id` ([`PortInfo::id`]): a
-    /// blocked or unresolved record runs there from now on. Refused when that port already binds its
-    /// message.
+    /// The player assigns listed binding `index` to the present port `port_id` ([`PortInfo::id`]): an
+    /// unresolved one runs there from now on. Refused when that port already binds its message.
     pub fn assign(&self, epoch: u64, revision: u64, index: usize, port_id: &str) -> Result<bool, String> {
         self.listed_edit(epoch, revision, |st| {
             let name = st.ports.iter().find(|p| p.id == port_id).map(|p| p.identity.name.clone()).ok_or_else(|| format!("no port {port_id}"))?;
@@ -1313,16 +1277,6 @@ impl MidiHost {
             Ok(true)
         });
         edited.unwrap_or(Ok(false))
-    }
-
-    /// Import the web's list (`lf.midiLearn` verbatim; `"[]"` when it has none), once; `None` from a page
-    /// that is not the current one.
-    pub fn import_legacy(&self, epoch: u64, json: &str) -> Option<ImportReport> {
-        self.core.current(epoch, |core, st| {
-            let report = st.store.import_legacy(json);
-            core.refresh(st);
-            report
-        })
     }
 }
 
