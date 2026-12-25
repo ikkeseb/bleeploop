@@ -2819,8 +2819,8 @@ fn serve_builtin(
     send_first_answer(&mut ready, Err((FailClass::Host(Retry::Launch), "the host is closing".to_string())));
 }
 
-/// A command's work on the runtime's blocking pool, reading the one shared `PluginHostState` there (as
-/// `host/commands.rs`' `blocking`). A task that failed (it panicked) is the host's fault.
+/// A command's work on the runtime's blocking pool, reading the one shared `PluginHostState` there.
+/// A task that failed (it panicked) is the host's fault.
 async fn blocking<T: Send + 'static>(
     app: tauri::AppHandle,
     op: &'static str,
