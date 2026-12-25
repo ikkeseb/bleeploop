@@ -125,23 +125,27 @@ function keysFollowSources(prev: readonly ChainState[], next: [ChainState, Chain
   }
 }
 
-/** The plugins the player just added here, each with its slot's GO LIVE presses at the add. */
-const picked = new Map<UnitId, number>();
+/** The plugins the player just added here, each with its slot's GO LIVE presses at the add and whether the add has
+ * answered `seated`. */
+const picked = new Map<UnitId, { presses: number; answered: boolean }>();
 
-/** A plugin the player added starts itself once the feed shows it seated: in a chain that takes input LIVE goes
+/** A plugin the player added starts itself once its add answered `seated` and the feed shows it so, in either order
+ * (the feed may be first, and the host finds no unit to open an editor for before it answers): in a chain that takes input LIVE goes
  * on, unless the player pressed it meanwhile, and the chain's first plugin opens its editor. One that seats while
  * a lane records or waits to starts nothing, then or later: LIVE would put the microphone in the take. */
 function startPicked(next: [ChainState, ChainState]): void {
   for (const slot of [0, 1] as const) {
     const { units } = next[slot];
     for (const { id, state } of units) {
-      const at = picked.get(id);
-      if (at === undefined || state !== 'seated') continue;
+      const pick = picked.get(id);
+      if (!pick || state !== 'seated') continue;
+      const takes = takeHoldsDevice();
+      if (!takes && !pick.answered) continue;
       picked.delete(id);
-      if (takeHoldsDevice()) continue;
+      if (takes) continue;
       const opens = !units.some((o) => o.kind === 'plugin' && o.id !== id && o.state === 'seated');
       void (async () => {
-        if (chainTakesInput(slot) && livePresses(slot) === at) await startLive(slot);
+        if (chainTakesInput(slot) && livePresses(slot) === pick.presses) await startLive(slot);
         if (opens && !editorOpen(id)) await toggleEditor(id);
       })();
     }
@@ -254,10 +258,16 @@ export async function addUnit(slot: 0 | 1, spec: UnitSpec): Promise<void> {
   chooseChainUnit(slot);
   const unit = mintUnitId();
   addedHere.set(unit, 'add');
-  if (spec.kind === 'plugin') picked.set(unit, livePresses(slot));
+  if (spec.kind === 'plugin') picked.set(unit, { presses: livePresses(slot), answered: false });
   try {
+    const answer = await platform.chain.add(slot, unit, spec, chains()[slot].units.length);
+    const pick = picked.get(unit);
     // one held back by a take seats long after the pick: it starts nothing
-    if ((await platform.chain.add(slot, unit, spec, chains()[slot].units.length)) === 'waiting') picked.delete(unit);
+    if (answer === 'waiting') picked.delete(unit);
+    else if (pick) {
+      pick.answered = true;
+      startPicked(chains());
+    }
   } catch (e) {
     addedHere.delete(unit);
     picked.delete(unit);

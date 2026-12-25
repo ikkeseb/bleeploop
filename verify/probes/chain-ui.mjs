@@ -27,7 +27,8 @@
  * - LIVE follows the applied head: a synth still loading does not take it away;
  * - a plugin added from `+` starts itself once seated: LIVE where the chain takes input, unless the player
  *   pressed LIVE since; the chain's first plugin opens its editor; one a take held back, one that seats while a
- *   lane records or waits to, or a restored one, nothing;
+ *   lane records or waits to, or a restored one, nothing; it starts once its add answered `seated` and the feed
+ *   shows it so, whichever comes first;
  * - the GO LIVE pedal passes a slot a SYNTH heads: it stops and starts the amp in the other slot;
  * - the keys slot follows a source once it applies at a chain's head: the player's add of a SYNTH or of an
  *   instrument plugin (an effect's add moves nothing), a restored one (a scripted report, no call) only while
@@ -1374,6 +1375,43 @@ await probe(async ({ open }) => {
         await settle();
         assert.deepEqual(await started(), { live: [], editors: [] }, 'after it');
       });
+    await check('a picked plugin starts once its add answered and the feed shows it seated, in either order', async () => {
+      await clear();
+      await started();
+      await page.evaluate(() => {
+        const { chain } = window.__lf.platform;
+        const add = chain.add.bind(chain);
+        const gate = new Promise((r) => (window.__answer = r));
+        chain.add = async (...args) => {
+          const answer = await add(...args);
+          await gate;
+          return answer;
+        };
+        window.__unpatch = () => (chain.add = add);
+      });
+      await add('a', 'Fake Amp');
+      const [first] = await units(0);
+      assert.equal(await page.locator('.slot--a .unit').getAttribute('data-state'), 'seated');
+      assert.deepEqual(await started(), { live: [], editors: [] }, 'seated in the feed, the add not answered');
+      await page.evaluate(() => window.__answer());
+      await settle();
+      assert.deepEqual(await started(), { live: [0], editors: [first] }, 'the add answered');
+      await page.evaluate(() => window.__unpatch());
+      await clear();
+      await started();
+      await page.evaluate(() => {
+        const { chain } = window.__lf.platform;
+        const add = chain.add.bind(chain);
+        chain.add = async (...args) => {
+          void add(...args);
+          return 'seated';
+        };
+        window.__unpatch = () => (chain.add = add);
+      });
+      await whileLoading(async () => assert.deepEqual(await started(), { live: [], editors: [] }, 'answered, the feed still loading'));
+      assert.deepEqual(await started(), { live: [0], editors: await units(0) }, 'the feed shows it seated');
+      await page.evaluate(() => window.__unpatch());
+    });
     await check('the GO LIVE pedal passes a slot a SYNTH heads: it stops and starts the amp in the other slot', async () => {
       await clear();
       const live = () => page.evaluate(async () => (await import('/src/ui/state/native-io.ts')).inputArmed());
