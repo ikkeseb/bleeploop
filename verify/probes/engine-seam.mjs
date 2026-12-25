@@ -8,14 +8,13 @@
  *   engine has; no AudioContext is ever built (the app has no Web Audio path);
  * - gesture → command: a step on the tempo, CLICK (the engine's toggle, shown from the `Toggled` the fake answers), the
  *   lane core (its pointerdown selects), Space (the engine's
- *   hands-free `Action`), a lane volume, no MIC (a slot set to Off goes live instead: `slot-sources.mjs`),
+ *   hands-free `Action`), a lane volume, no MIC (an empty slot goes live instead: `slot-sources.mjs`),
  *   a PC key (its note to native MIDI's router, `__lf.native.inputSent`, by its owner `key:<code>`), the
  *   FIXED key's bars over a committed loop (a bar at a time up to the loop, whole loops past it: F14; its bars
  *   take a step only while FIXED is on) and before one (what a lane holds at the tempo), the take chain
  *   (CHAIN only on an EMPTY lane while FIXED is on, sending `SetChain` and lit by the feed's `chained`,
  *   never its own flip; the chained wells, NEXT on the lane after
- *   the recording one through a scripted handoff; FIXED off: PLAY again, a waiting mark in its title), IN FX
- *   (ECHO, RING MOD and OTT switches and parameters, their persisted values, the engaged pill and an adopted OTT depth clamped on screen),
+ *   the recording one through a scripted handoff; FIXED off: PLAY again, a waiting mark in its title),
  *   ⧉ COPY and ↔ WIDE in the lane's EDIT menu (`Copy`, `CopyWide`; the `copyWide` action is the engine's
  *   `CopyWide`, on its own selection or a named track);
  * - frame → DOM: a count-in (ARMED, the numeral, the beat LED, the BPM lock), a beat LED shown when the
@@ -116,18 +115,20 @@ await probe(async ({ open }) => {
   const boot = await sentAtLeast(1);
   console.log('first reset sent', JSON.stringify(boot));
   for (const expected of [
-    { SetMasterVolume: 1 }, { SetClickVolume: 0.7 }, { SetInputSend: ['ott', false] },
-    { SetInputSendParam: ['ottDepth', 0.5] }, { SetInputSendParam: ['ottTime', 0.5] },
-    { SetInputSendParam: ['ottUpward', 1] }, { SetInputSendParam: ['ottDownward', 1] },
+    { SetMasterVolume: 1 }, { SetClickVolume: 0.7 },
   ]) {
     assert.ok(boot.some((c) => JSON.stringify(c) === JSON.stringify(expected)), `the first reset sends ${JSON.stringify(expected)}`);
   }
   const bootInput = await inputSent();
   assert.ok(
-    bootInput.some((e) => JSON.stringify(e) === JSON.stringify({ selectTarget: { slot: 0, target: { Builtin: 'lead' } } })),
-    `the first reset routes the notes to slot A's Lead: ${JSON.stringify(bootInput)}`,
+    bootInput.some((e) => JSON.stringify(e) === JSON.stringify({ selectTarget: { slot: 0, target: { Slot: 0 } } })),
+    `the first reset routes the notes to slot A: ${JSON.stringify(bootInput)}`,
   );
   assert.ok(!boot.some((c) => c.SetVolume || c.SetMetronome !== undefined), 'defaults the engine already has are not pushed');
+
+  // A synth in slot A: a take has something to hear, and the keys something to play.
+  await page.evaluate(() => window.__lf.selectSynth(0, 'lead'));
+  await page.locator('.slot--a .unit[data-state="seated"]').waitFor();
 
   // ── Gestures → commands ───────────────────────────────────────────────────────────────────────
   await clearSent();
@@ -279,107 +280,16 @@ await probe(async ({ open }) => {
   assert.deepEqual(played.at(-1), { owner: 'key:KeyA', note: on.note, velocity: 0, on: false }, 'its release lets go of it');
   assert.ok(!(await sent()).some((c) => c.NoteOn || c.NoteOff !== undefined), 'no note goes past the router (engine_send)');
 
-  // ── IN FX: the input sends, a rig setting the UI keeps ────────────────────────────────────────────
-  // Wide, the four are plates in slot A's line: each its power lamp (the send's toggle) and its settings
-  // under its chevron, saying what it acts on.
-  assert.equal(await page.getByRole('button', { name: 'Input effects' }).count(), 0, 'wide, the input effects show as four plates');
-  const echoLamp = page.getByRole('button', { name: 'Input echo', exact: true });
-  await clearSent();
-  await echoLamp.click();
-  assert.deepEqual(await sentAtLeast(1), [{ Action: { Toggle: { Send: 'echo' } } }], "ECHO's lamp sends the engine's toggle");
-  assert.equal(await echoLamp.getAttribute('aria-pressed'), 'true', "ECHO's lamp shows the engine's Toggled");
-  const echoSettings = page.getByRole('button', { name: 'Settings for input Echo', exact: true });
-  await echoSettings.click();
-  const echoPop = page.getByRole('dialog', { name: 'Input echo settings' });
-  await echoPop.waitFor();
-  assert.match(await echoPop.textContent(), /both slots/, 'its settings say it acts on both slots');
-  await clearSent();
-  await echoPop.getByRole('slider', { name: 'Echo level' }).fill('0.6');
-  assert.deepEqual(await sentAtLeast(1), [{ SetInputSendParam: ['echoLevel', 0.6] }], "the plate's level slider sends its value");
-  await page.keyboard.press('Escape');
-  await echoPop.waitFor({ state: 'detached' });
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Settings for input Echo', 'Escape returns focus to its chevron');
-  await clearSent();
-  await echoLamp.click();
-  assert.deepEqual(await sentAtLeast(1), [{ Action: { Toggle: { Send: 'echo' } } }], 'a second press switches it off');
-  assert.equal(await echoLamp.getAttribute('aria-pressed'), 'false');
-  // Narrow, the four fold into one IN FX plate whose popover holds them, lit while any is on.
-  await page.setViewportSize({ width: 1000, height: 900 });
-  const infx = page.getByRole('button', { name: 'Input effects' });
-  await infx.waitFor();
-  const engaged = () => infx.evaluate((el) => el.classList.contains('is-on'));
-  const dialog = page.getByRole('dialog', { name: 'Input effects' });
-  assert.equal(await engaged(), false, 'IN FX starts off');
-  await infx.click();
-  await dialog.waitFor();
-  const ott = dialog.getByRole('button', { name: 'Input OTT', exact: true });
-  const depth = dialog.getByRole('slider', { name: 'OTT depth' });
-  await clearSent();
-  await ott.click();
-  assert.deepEqual(await sentAtLeast(1), [{ Action: { Toggle: { Send: 'ott' } } }], "OTT sends the engine's toggle");
-  assert.equal(await ott.getAttribute('aria-pressed'), 'true');
-  assert.equal(await engaged(), true, 'OTT alone lights IN FX');
-  assert.equal(await page.evaluate(() => localStorage.getItem('lf.inputSend.ott')), '1');
-  await clearSent();
-  await depth.fill('0.8');
-  assert.deepEqual(await sentAtLeast(1), [{ SetInputSendParam: ['ottDepth', 0.8] }]);
-  // TIME, UP and DOWN send their own params and are kept, as DEPTH is, so a restart sends all four.
-  for (const [name, key, v] of [['OTT time', 'ottTime', '0.2'], ['OTT up', 'ottUpward', '0.3'], ['OTT down', 'ottDownward', '0.6']]) {
-    await clearSent();
-    await dialog.getByRole('slider', { name }).fill(v);
-    assert.deepEqual(await sentAtLeast(1), [{ SetInputSendParam: [key, Number(v)] }], `${name} sends ${key}`);
-  }
-  assert.deepEqual(
-    await page.evaluate(() => ['ottDepth', 'ottTime', 'ottUpward', 'ottDownward'].map((k) => localStorage.getItem(`lf.inputSend.${k}`))),
-    ['0.8', '0.2', '0.3', '0.6'],
-    'all four OTT controls are kept',
-  );
-  await clearSent();
-  await ott.click();
-  assert.deepEqual(await sentAtLeast(1), [{ Action: { Toggle: { Send: 'ott' } } }], 'a second press toggles it off');
-  assert.equal(await engaged(), false, 'disabling the only effect clears IN FX');
-  await clearSent();
-  await page.getByRole('button', { name: 'Input echo' }).click();
-  assert.deepEqual(await sentAtLeast(1), [{ Action: { Toggle: { Send: 'echo' } } }], "ECHO sends the engine's toggle");
-  assert.equal(await engaged(), true, 'IN FX reads engaged while a send is on');
-  await clearSent();
-  await page.getByRole('slider', { name: 'Echo level' }).fill('0.8');
-  assert.deepEqual(await sentAtLeast(1), [{ SetInputSendParam: ['echoLevel', 0.8] }], 'the level slider sends its value');
-  await clearSent();
-  await page.getByRole('combobox', { name: 'Echo time' }).selectOption({ label: '1/16' });
-  assert.deepEqual(await sentAtLeast(1), [{ SetInputSendParam: ['echoTime', 3] }], 'the division sends its index');
-  const kept = await page.evaluate(() => [localStorage.getItem('lf.inputSend.echo'), localStorage.getItem('lf.inputSend.echoLevel')]);
-  assert.deepEqual(kept, ['1', '0.8'], 'kept for the next launch');
-  // RING MOD: its toggle and its Freq slider, in whole Hz; kept as the echo is, then switched off again.
-  const ringToggle = page.getByRole('button', { name: 'Input ring mod' });
-  await clearSent();
-  await ringToggle.click();
-  assert.deepEqual(await sentAtLeast(1), [{ Action: { Toggle: { Send: 'ring' } } }], "RING MOD sends the engine's toggle");
-  assert.equal(await ringToggle.getAttribute('aria-pressed'), 'true', "RING MOD shows the engine's Toggled");
-  await clearSent();
-  const ringFreq = page.getByRole('slider', { name: 'Ring mod freq' });
-  await ringFreq.fill('900');
-  assert.deepEqual(await sentAtLeast(1), [{ SetInputSendParam: ['ringFreq', 900] }], 'the Freq slider sends its Hz');
-  const ringRead = await page.locator('.fxp-param', { has: ringFreq }).locator('.fxp-param__val').textContent();
-  assert.equal(ringRead, '900 Hz', 'the Freq reads whole Hz with its unit');
-  const keptRing = await page.evaluate(() => [localStorage.getItem('lf.inputSend.ring'), localStorage.getItem('lf.inputSend.ringFreq')]);
-  assert.deepEqual(keptRing, ['1', '900'], 'the ring is kept for the next launch');
-  await clearSent();
-  await ringToggle.click();
-  assert.deepEqual(await sentAtLeast(1), [{ Action: { Toggle: { Send: 'ring' } } }], 'RING MOD switches off');
-  assert.equal(await ringToggle.getAttribute('aria-pressed'), 'false', "and shows the engine's off");
-  await page.keyboard.press('Escape');
-  await dialog.waitFor({ state: 'detached' });
-  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Input effects', 'Escape returns focus to IN FX');
-  // The stage view (a pedal's press here: B with nothing focused) closes an open IN FX, whose portal it
-  // would otherwise leave focusable behind the stage.
-  await infx.click();
-  await dialog.waitFor();
+  // ── The stage view (a pedal's press here: B with nothing focused) closes an open plate's popover, which
+  // its portal would otherwise leave focusable behind the stage. ───────────────────────────────────────
+  await page.locator('.slot--a .unit .unit__name').click();
+  const popover = page.getByRole('dialog', { name: 'Lead parameters' });
+  await popover.waitFor();
   await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
   await clearSent();
   await page.keyboard.press('b');
   await page.locator('.sv').waitFor();
-  await dialog.waitFor({ state: 'detached' });
+  await popover.waitFor({ state: 'detached' });
   // The stage opens on SCOPE, the look that draws the engine's live columns, so the view asks for the
   // taps as it opens and lets them go as it closes. Nothing else in the app sends that command, and
   // the ask waits for the feed (the pre-feed assertion at the top of this probe is its other half).
@@ -395,8 +305,6 @@ await probe(async ({ open }) => {
     reset: true,
     settings: [
       { SetMasterVolume: 0.6 },
-      { SetInputSend: ['ott', true] },
-      { SetInputSend: ['echo', false] },
       { SetMetronome: true },
       { SetVolume: [0, 0.5] },
       { SetFxBypass: [0, 'filter', false] },
@@ -410,37 +318,11 @@ await probe(async ({ open }) => {
   assert.equal(await page.getByRole('slider', { name: 'Track 1 volume' }).inputValue(), '50', "the engine's lane volume is adopted");
   assert.equal(await page.getByRole('button', { name: 'Metronome click' }).getAttribute('aria-pressed'), 'true', "the engine's click is adopted");
   assert.equal(await page.getByRole('slider', { name: 'Master volume' }).getAttribute('aria-valuenow'), '60', "the engine's master volume is adopted");
-  await infx.click();
-  assert.equal(await ott.getAttribute('aria-pressed'), 'true', "the engine's OTT is adopted");
-  assert.equal(await page.evaluate(() => localStorage.getItem('lf.inputSend.ott')), '1', "the engine's OTT is kept");
   assert.ok(
-    !adopted.some((c) => c.SetVolume || c.SetMasterVolume !== undefined || c.SetInputSend?.[0] === 'ott' || c.SetMetronome !== undefined),
+    !adopted.some((c) => c.SetVolume || c.SetMasterVolume !== undefined || c.SetMetronome !== undefined),
     'adopted settings are not pushed back',
   );
-  assert.ok(adopted.some((c) => c.SetInputSendParam?.[0] === 'ottDepth' && c.SetInputSendParam[1] === 0.8), 'the kept OTT depth the engine lacks is sent');
   assert.ok(adopted.some((c) => c.SetClickVolume === 0.7), 'the persisted click volume the engine lacks is sent');
-  assert.equal(await engaged(), true, "the adopted OTT lights IN FX");
-  assert.equal(await dialog.getByRole('button', { name: 'Input echo' }).getAttribute('aria-pressed'), 'false');
-  assert.ok(!adopted.some((c) => c.SetInputSend?.[0] === 'echo'), 'the adopted send is not pushed back');
-  assert.ok(adopted.some((c) => JSON.stringify(c) === JSON.stringify({ SetInputSendParam: ['echoLevel', 0.8] })), 'the kept echo level the engine lacks is sent');
-  assert.equal(await page.evaluate(() => localStorage.getItem('lf.inputSend.echo')), '0', "the engine's echo is kept");
-
-  // The adopted depth is clamped in the store as well as on the slider.
-  await emit({
-    reset: true,
-    settings: [{ SetInputSendParam: ['ottDepth', 3] }],
-    events: [laneEvent(0, committed), transport(BAR, true, 120), { Selected: { frame: BAR, lane: 0 } }],
-    anchor: { frame: BAR, atMs: Date.now(), rate: RATE, grid: 0 },
-    meter: { peak: [0, 0], clip: [false, false] },
-  });
-  assert.equal(await page.evaluate(() => localStorage.getItem('lf.inputSend.ottDepth')), '1', 'an adopted OTT depth is clamped to one');
-  assert.equal(await depth.inputValue(), '1');
-  assert.equal(await depth.getAttribute('aria-valuetext'), '100 %');
-  assert.equal(await dialog.locator('.fxp-param', { has: page.getByRole('slider', { name: 'OTT depth' }) }).locator('.fxp-param__val').textContent(), '100 %');
-  await page.keyboard.press('Escape');
-  await dialog.waitFor({ state: 'detached' });
-  await page.setViewportSize({ width: 1600, height: 900 });
-
   // ── FIXED past the loop (F14 multiply): a bar at a time up to the loop, whole loops above it ─────
   await emit({ events: [laneEvent(0, lane('Playing', { length: 2 * BAR, canReverse: true })), transport(2 * BAR, true, 120)] });
   await clearSent();

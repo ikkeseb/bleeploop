@@ -1,6 +1,6 @@
 /**
  * The live/hot input meter, in engine mode on the web engine fake (the `engine-seam` pattern: feed frames
- * scripted with `__lf.native.emit`), with the desktop app's screens on (`window.__lfDesktop`). Both slots Off, so each takes its own input.
+ * scripted with `__lf.native.emit`). Both chains empty, so each slot takes its own input.
  *
  * Proves, at 1280×820 (the fake answers GO LIVE's toggle on the feed's `live`, as the engine does):
  * - each slot card meters its OWN input (the feed's `meter.peak[slot]`, the louder side of its pair): GO LIVE lights the card's meter
@@ -15,8 +15,7 @@
  *   and the badge follows the selection and GO LIVE off;
  * - a GO LIVE (or a stop) whose batch never reaches the host leaves the slot as it was and says so (a
  *   single toast, GO LIVE's and not the outbox's, and the release log); the cap is the feed's `live`, so a
- *   stop the engine applied though its batch answered false shows GO LIVE, and two lost MIC sets leave
- *   nothing live and answer false;
+ *   stop the engine applied though its batch answered false shows GO LIVE;
  * - at 1000×700, 1280×820 and 1920×1080: the CLIP lamp, the badge and the pill are at least their
  *   readable size (a size up at 1920), the "FROM A+B" source stays clear of the lane's lit key, the
  *   meter runs most of the card's width, and GO LIVE holds INPUT LIVE's box (going live changes neither
@@ -42,9 +41,7 @@ await probe(async ({ open }) => {
     const tag = `${width}x${height}`;
     const { page, consoleErrors, consumeConsoleErrors } = await open({
       viewport: { width, height },
-      init: async (p) => {
-        await p.addInitScript(() => Object.assign(window, { __lfEngineFake: true, __lfDesktop: true }));
-      },
+      init: (p) => p.addInitScript(() => { window.__lfEngineFake = true; }),
     });
     await page.waitForFunction(() => window.__lf.native.opened.length === 1, undefined, { timeout: 5000 });
     let seq = 0;
@@ -61,7 +58,6 @@ await probe(async ({ open }) => {
       ...meter(0, 0),
     });
 
-    const picker = (slot) => page.getByRole('combobox', { name: `Source for slot ${'AB'[slot - 1]}`, exact: true });
     const live = (slot) => page.getByRole('button', { name: `Live input for slot ${'AB'[slot - 1]}`, exact: true });
     const card = (slot) => page.locator('.slot').nth(slot - 1);
     /** Where the row folds one slot to a plate (a narrow window), show slot `slot`'s whole line. */
@@ -99,11 +95,7 @@ await probe(async ({ open }) => {
       }
     };
 
-    // Both slots Off: each takes its own input, so each card shows its meter, dark until it goes live.
-    await picker(1).selectOption('off');
-    await show(2);
-    await picker(2).selectOption('off');
-    await show(1);
+    // Each card shows its meter, dark until it goes live.
     await cardMeter(1).waitFor();
     await cardMeter(2).waitFor();
     await emit(meter(0.5, 0.25));
@@ -291,25 +283,6 @@ await probe(async ({ open }) => {
       assert.equal(await liveCap(1), 'off', 'a stop the engine applied shows, whatever the batch answered');
       consumeConsoleErrors('[platform] native MIDI dropped input');
       assert.equal(consumeConsoleErrors('[PluginControls] go-live toggle failed').length, 1);
-      // Two MIC sets in flight together (one batch), lost: neither reached the engine, so nothing is
-      // live, and each says so.
-      const answered = await page.evaluate(async () => {
-        window.__lf.native.failSends = 2;
-        return Promise.all([window.__lf.looper.setInput(true), window.__lf.looper.setInput(true)]);
-      });
-      assert.deepEqual(answered, [false, false], 'a lost MIC set answers false');
-      await page.waitForFunction(() => window.__lf.native.failSends === 0);
-      await page.waitForTimeout(100);
-      assert.deepEqual(
-        [await liveCap(1), await liveCap(2)],
-        ['off', 'off'],
-        'two lost MIC sets leave both slots as the engine has them',
-      );
-      assert.equal(consumeConsoleErrors('[platform] input batch failed').length, 1, 'the lost batch, logged');
-      assert.ok(
-        (await page.evaluate(() => window.__lf.native.batches.at(-1).items.filter((i) => i.engine?.SetSlotLive).length)) === 2,
-        'both sets rode in the lost batch',
-      );
     }
     assert.deepEqual(consoleErrors, [], `${tag}: no console errors`);
     await page.context().close();

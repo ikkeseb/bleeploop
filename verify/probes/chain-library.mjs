@@ -1,12 +1,11 @@
 /**
- * The plugin library on a chain page with no legacy plugin slots: the JACK chain profile's shape
- * (`pluginHost.library` without `pluginHost.available`, the JACK chain's caps; the platform's own fields are
+ * The plugin library on the JACK chain profile's page
+ * (the library without the desktop app's device settings, the JACK chain's caps; the platform's own fields are
  * `verify/guards/rig-upgrade.mjs`'s), on the browser engine and chain fakes (`__lfEngineFake`,
  * `__lfChainCaps = 'jack'`) with the web plugin host's library on (`__lfPluginLibrary`,
  * `src/platform/host.web.ts`). Drives the real command bar, Audio Settings and the `+` menu, on two pages:
  *
- * - boot's full scan done: the command bar's Rescan is shown and enabled, though no legacy plugin host ever
- *   started (`nativeHostReady` stays false), the Plugins page's rail lamp counts what the scan found, and `+`
+ * - boot's full scan done: the command bar's Rescan is shown and enabled, the Plugins page's rail lamp counts what the scan found, and `+`
  *   lists the scan's plugins in the formats the JACK chain takes (no VST2);
  * - boot's full scan failed (`__lfPluginScanFails`), the library empty: `+` still lists the plugins, from its
  *   own scan when it opens;
@@ -41,7 +40,7 @@ async function run(open, { bootScanFails }) {
   page.setDefaultTimeout(5000);
   try {
     await page.evaluate((events) => window.__lf.native.emit({ seq: 10, reset: true, settings: [], events }), [0, 1, 2, 3, 4].map(lane));
-    // Boot: the device open, then the library's full scan (or its failure), with no legacy host.
+    // Boot: the device open, then the library's full scan (or its failure).
     const booted = await page.evaluate(async (failed) => {
       const { platform } = await import('/src/platform/index.ts');
       const instrument = await import('/src/ui/state/instrument.ts');
@@ -59,17 +58,13 @@ async function run(open, { bootScanFails }) {
         await new Promise((r) => setTimeout(r, 20));
       }
       return {
-        chain: platform.chain.available,
-        slots: platform.pluginHost.available,
         library: platform.pluginHost.library,
         formats: platform.chain.caps.pluginFormats,
-        hostReady: instrument.nativeHostReady(),
         found: instrument.availablePlugins().map((p) => p.name),
         canned: window.__lf.native.chain.plugins.map((p) => p.descriptor.name),
       };
     }, bootScanFails);
     console.log(JSON.stringify({ tag, booted }));
-    assert.deepEqual([booted.chain, booted.slots, booted.hostReady], [true, false, false], `${tag}: chain mode, no legacy slots, no legacy host`);
     assert.deepEqual(booted.formats, ['clap', 'vst3'], `${tag}: the JACK chain's caps`);
 
     const rescan = page.getByRole('button', { name: 'Rescan plugins', exact: true });

@@ -2581,8 +2581,6 @@ await probe(async ({ browser, open }) => {
       });
       return seen;
     };
-    // Slot A plays its input, so its card has a meter.
-    await page.evaluate(() => import('/src/ui/state/instrument.ts').then((m) => m.selectOff(0)));
     for (const end of ['resize', 'takes', 'tempo']) {
       const open = await lanesAfter(null, end);
       assert.ok(open.drawn > 0, 'the count sees the lanes draw');

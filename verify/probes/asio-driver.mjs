@@ -45,7 +45,7 @@ await probe(async ({ open }) => {
       await p.addInitScript(() => {
         window.__lfEngineFake = true;
         window.__openError = 'fake: Buffer size 64 is not in the supported range 512..=512';
-        window.__lfDesktop = (_host, engine) => {
+        window.__lfDesktop = ({ engine }) => {
           const open = engine.open;
           engine.open = async (request, force) => {
             if (!window.__openError) return open(request, force);

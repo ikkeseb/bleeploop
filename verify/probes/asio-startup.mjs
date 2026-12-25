@@ -58,7 +58,7 @@ await probe(async ({ open }) => {
             };
             // What the saved preference read when each probe was called.
             const savedAtProbe = (window.__savedAtProbe = []);
-            window.__lfDesktop = (host, engine) => {
+            window.__lfDesktop = ({ pluginHost: host, engine }) => {
               let status = { status: initial, detail: '' };
               host.init = async () => void calls.push('init');
               host.listLoaded = async () => [];

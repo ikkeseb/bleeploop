@@ -33,7 +33,7 @@ function installHost() {
   const calls = [];
   let releaseInit = () => {};
   window.__startup = { calls, picks: [], releaseInit: () => releaseInit() };
-  window.__lfDesktop = (host, engine) => {
+  window.__lfDesktop = ({ pluginHost: host, engine }) => {
     const open = engine.open;
     engine.open = (request, force) => {
       calls.push('open:' + request.backend + ':' + request.buffer);
@@ -159,8 +159,6 @@ await probe(async ({ open }) => {
     const s = readAudioDeviceSettings();
     const afterWindowsPrune = { inputChannel: s.inputChannel, slotInputChannels: s.slotInputChannels };
 
-    instrument.selectOff(0);
-    while (instrument.slotPendingCounts()[0] > 0) await pause(10);
     window.__lf.ui.openSettings();
     await pause(100);
     const input = document.querySelector('[aria-label="Audio input device"]');

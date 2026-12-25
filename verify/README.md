@@ -105,7 +105,7 @@ answers a dry sum under those tracks' volume and mute and the master's the UI se
 sound: no probe tests the master's sound).
 The desktop app's own screens (the device settings, the plugin library) show with
 `window.__lfDesktop = true`. Where a probe needs another native answer (plugin host, ASIO, device lists), it
-sets a function there, called with the plugin host and the engine fake before the app boots, or substitutes
+sets a function there, called with the platform before the app boots, or substitutes
 the platform host in the page, so it proves the frontend's handling of that
 answer, never the native side. It sees Chromium, not WebView2 on the rig.
 

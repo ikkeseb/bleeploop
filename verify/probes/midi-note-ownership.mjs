@@ -11,7 +11,8 @@
  * - native MIDI's held set lights and clears the same on-screen key (a MIDI controller's note);
  * - a window blur sends `blur` (native MIDI lets go of this document's pointers and keys) and drops the
  *   keyboard's own lit keys; that key's later key-up sends nothing;
- * - hiding the keyboard while a key is held releases it under its own owner (no blur).
+ * - hiding the keyboard while a key is held releases it under its own owner (no blur);
+ * - the slot's source removed under a held key: the key goes dark at once and plays again at its next press.
  *
  * What moved to Rust with the router (`src-tauri/src/engine_io/midi/router.rs` tests): one port's or
  * channel's release never ending another's note, per-owner sustain (CC64), CC123, an unplugged port's
@@ -93,7 +94,7 @@ await probe(async ({ open }) => {
   const pressed = await since(from);
   console.log('PC key', JSON.stringify(pressed));
   const noteAt = pressed.findIndex((e) => e.note);
-  assert.deepEqual(pressed[noteAt - 1], { selectTarget: { slot: 0, target: { Builtin: 'organ' } } }, 'the active slot is routed before the note');
+  assert.deepEqual(pressed[noteAt - 1], { selectTarget: { slot: 0, target: { Slot: 0 } } }, 'the active slot is routed before the note');
   assert.equal(pressed[noteAt].note.owner, 'key:KeyA', 'a PC key is owned by its physical key');
   const heldNote = pressed[noteAt].note.note;
   const keyLit = () => page.evaluate((n) => !!document.querySelector(`.kb__key[data-note="${n}"].kb__key--down`), heldNote);
@@ -122,4 +123,20 @@ await probe(async ({ open }) => {
   assert.deepEqual(hidden.map((e) => e.note && { owner: e.note.owner, on: e.note.on }), [{ owner: 'key:KeyS', on: false }], 'hiding the keyboard releases its hold under its owner');
   await page.keyboard.up('s');
   await page.evaluate(() => window.__lf.layoutStore.setKeyboardPlacement('bottom'));
+
+  // The source removed under a held key: nothing stays lit, and the key is not dead at its next press.
+  await page.locator('.kb').waitFor();
+  await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
+  await page.keyboard.down('d');
+  await page.waitForFunction(() => document.querySelector('.kb__key--down'));
+  await page.evaluate(() => {
+    const { host, chains } = window.__lf.native.chain;
+    return host.remove(chains()[0].units[0].id);
+  });
+  await page.waitForFunction(() => !document.querySelector('.kb__key--down'), undefined, { timeout: 5000 });
+  await page.keyboard.up('d');
+  from = await mark();
+  await page.keyboard.down('d');
+  await page.waitForFunction((m) => window.__lf.native.inputSent.slice(m).some((e) => e.note?.on), from, { timeout: 5000 });
+  await page.keyboard.up('d');
 });

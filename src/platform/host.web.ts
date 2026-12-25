@@ -1180,9 +1180,9 @@ const webPlatform: Platform = {
 };
 
 /** The rig as the app gets it. A `__lfDesktop` function runs here, before the app reads a host: a probe replaces
- * the native answers it stands in for (the plugin host's, the engine fake's `open`). */
+ * the native answers it stands in for on the platform it is handed. */
 export function scriptedPlatform(): Platform {
   const script = (globalThis as { __lfDesktop?: unknown }).__lfDesktop;
-  if (typeof script === 'function') script(webPluginHost, webEngineFake);
+  if (typeof script === 'function') script(webPlatform);
   return webPlatform;
 }

@@ -57,7 +57,7 @@ function installDriver() {
   // than the one running is refused unless forced.
   const rateFor = (request) =>
     request.backend === 'Asio' && request.sampleRate !== null && driver.rates.includes(request.sampleRate) ? request.sampleRate : driver.rate;
-  window.__lfDesktop = (pluginHost, engine) => {
+  window.__lfDesktop = ({ pluginHost, engine }) => {
     Object.assign(pluginHost, rateHost);
     const open = engine.open;
     engine.open = async (request, force) => {
@@ -355,8 +355,6 @@ await probe(async ({ open }) => {
   assert.deepEqual(await page.evaluate(() => window.__lf.notify.toasts().filter((t) => t.message === 'Switched to another audio device').map((t) => t.kind)), ['note'], 'the fallback toasts as a note');
   // The slot's input pick lists the channels of the input that runs (WASAPI's four), not ASIO's two.
   const fallbackInputs = await page.evaluate(async () => {
-    const instrument = await import('/src/ui/state/instrument.ts');
-    instrument.selectOff(0);
     for (let t = 0; !document.querySelector('[aria-label="Input for slot A"]') && t < 100; t++) await new Promise((resolve) => setTimeout(resolve, 20));
     return [...document.querySelector('[aria-label="Input for slot A"]').options].map((o) => o.textContent.trim());
   });

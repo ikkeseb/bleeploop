@@ -1,8 +1,8 @@
 /**
  * pnpm probe named-sounds
  * Drive My sounds and a note slot's take label while the other slot is live.
- * Reload through IndexedDB, refuse a changed plugin before
- * touching the slot, restore the original bytes, open the recalled amp's editor, and roll back a half-loaded chain. An unsaved
+ * Reload through IndexedDB, refuse a changed plugin and one that takes no saved settings before touching the
+ * slot, restore the original bytes, open the recalled amp's editor, and roll back a half-loaded chain. An unsaved
  * sound a saved one replaced comes back by UNDO, from the note and from the library, its LIVE with it. LIVE stays on through a pick where it can. Scripted feed
  * and host replies only: no native plugin, real audio, or on-disk desktop upgrade.
  */
@@ -13,46 +13,17 @@ import { probe } from '../harness/probe.ts';
 const ampTone = 'QkxUTgEABAAAAHZzdDMUAAAAQzpcRmFrZVxGYWtlQW1wLnZzdDMIAAAAZmFrZS5hbXAIAAAARmFrZSBBbXADAAAAAP8fKHcVIYVRgjY=';
 
 await probe(async ({ open }) => {
-  for (const chain of [false, true]) {
     const { page, consumeConsoleErrors } = await open({
       viewport: { width: 1920, height: 1080 },
-      init: async (p) => {
-        await p.addInitScript((enabled) => {
-          window.__lfEngineFake = true;
-          window.__lfDesktop = !enabled;
-        }, chain);
-      },
+      init: (p) => p.addInitScript(() => { Object.assign(window, { __lfEngineFake: true, __lfDesktop: true }); }),
     });
     page.setDefaultTimeout(5000);
     const boot = async () => {
       await page.waitForFunction(() => window.__lf?.native.opened.length > 0);
-      if (!chain) await page.waitForFunction(async () => {
-        const slots = await import('/src/ui/state/instrument.ts');
-        return slots.nativeHostReady() && !slots.scanning();
-      });
       await page.evaluate(() => window.__lf.native.emit({ seq: 1, reset: true, settings: [], events: [] }));
     };
-    const scan = (id) => page.evaluate(async (id) => {
-      const { platform: { pluginHost: host } } = await import('/src/platform/index.ts');
-      const descriptor = { id, name: 'Probe Keys', path: '/probe/keys.clap', format: 'clap', isEffect: false };
-      window.loads ??= [];
-      host.scanPlugins = async () => [descriptor];
-      host.takeTone = async () => Uint8Array.of(0, 255, 31);
-      host.importTone = async (slot, bytes, plugin, named) => {
-        if (!named) throw new Error('Do not overwrite startup settings before a named tone is accepted');
-        window.loads.push(['import', slot, plugin.id, ...bytes]);
-        return { ...descriptor, reloadToken: 99 };
-      };
-      host.loadPlugin = async (slot, path, key, token) => {
-        window.loads.push(['load', slot, key, token]);
-        return { slot, descriptor, tone: window.refuse ? 'failed' : 'restored' };
-      };
-      host.unloadPlugin = host.openEditor = host.forgetTone = async () => {};
-      host.listParams = async () => [];
-      await (await import('/src/ui/state/instrument.ts')).scanForPlugins();
-    }, id);
     const library = page.locator('.sound-library');
-    const show = () => (chain ? page.locator('.slot--a .unit-add') : page.getByLabel('Source for slot A')).click();
+    const show = () => page.locator('.slot--a .unit-add').click();
     const pick = async (name) => {
       await show();
       await library.getByText(name, { exact: true }).click();
@@ -65,7 +36,6 @@ await probe(async ({ open }) => {
     };
 
     await boot();
-    if (chain) {
       await pick('Bass');
       await page.locator('.slot--a [data-kind="synth"]').waitFor();
       await pick('ECHO');
@@ -79,17 +49,12 @@ await probe(async ({ open }) => {
       await show();
       await library.getByRole('menuitem', { name: /Fake Amp/ }).click();
       await page.locator('.slot--a [data-kind="plugin"]').waitFor();
-    } else {
-      await scan('keys');
-      await pick('Probe Keys');
-    }
     await show();
     await library.getByRole('button', { name: /Save the sound/ }).click();
     const name = library.getByLabel('Name this sound');
     await name.fill('After dark');
     await name.press('Enter');
     await closed();
-    if (!chain) await pick('Bass'); // leave no plugin for automatic rig recall
     await page.reload();
     await boot();
 
@@ -97,7 +62,6 @@ await probe(async ({ open }) => {
     const units = () => page.evaluate(() => window.__lf.native.chain.chains()[0].units.map(
       (u) => [u.kind, u.params?.instrument ?? null, !!u.bypass],
     ));
-    if (chain) {
       await pick('REVERB');
       await page.locator('.slot--a [data-kind="reverb"]').waitFor();
       await page.evaluate(() => {
@@ -122,23 +86,32 @@ await probe(async ({ open }) => {
       )), 'neither the lane nor a transport key starts a take mid-replacement');
       assert.ok(await page.locator('.lp-core').first().isEnabled(), 'REC is available again after rollback');
       assert.deepEqual(await units(), [['reverb', null, false]], 'the prior chain survived a failed second add');
-    } else {
-      await scan('changed');
-      await show();
+      // The amp's file now answers as another plugin; then a host that reads none of its saved settings.
+      await page.evaluate(async () => {
+        const { pluginHost } = (await import('/src/platform/index.ts')).platform;
+        const { scanForPlugins } = await import('/src/ui/state/instrument.ts');
+        const scan = pluginHost.scanPlugins;
+        pluginHost.scanPlugins = async () => (await scan()).map((p) => ({ ...p, id: `${p.id}.v2` }));
+        await scanForPlugins(true);
+        window.__rescan = () => { pluginHost.scanPlugins = scan; return scanForPlugins(true); };
+      });
+      const asked = () => page.evaluate(() => window.__lf.native.chain.calls.filter(([name]) => name === 'recall').length);
+      const before = await asked();
       await saved.click();
-      await error(/Probe Keys.*rescan/i);
-      assert.deepEqual(await page.evaluate(() => window.loads), [], 'same name and path, different plugin');
-      await scan('keys');
-      await page.evaluate(() => { window.refuse = true; });
+      await error(/Fake Amp is missing or has changed.*Rescan plugins/);
+      await page.evaluate(() => {
+        const { host } = window.__lf.native.chain;
+        const importTone = host.importTone;
+        host.importTone = async () => { host.importTone = importTone; return { token: null, name: 'Fake Amp', matches: [] }; };
+        return window.__rescan();
+      });
       await saved.click();
-      await error(/without the saved settings/);
-      assert.equal(await page.evaluate(async () => (await import('/src/ui/state/instrument.ts')).slotPlugins()[0]), null);
-      await page.evaluate(() => { window.loads = []; window.refuse = false; });
-    }
+      await error(/Fake Amp could not restore its settings/);
+      assert.equal(await asked(), before, 'neither sound reached the chain');
+      assert.deepEqual(await units(), [['reverb', null, false]], 'the chain that played stands');
     await saved.click();
     await closed();
     const undo = page.locator('.toast').getByRole('button', { name: 'UNDO', exact: true });
-    if (chain) {
       const plays = (kinds) => page.waitForFunction((want) => {
         const now = window.__lf.native.chain.chains()[0].units;
         return now.map((u) => u.kind).join() === want && now.every((u) => u.state === 'seated');
@@ -212,6 +185,19 @@ await probe(async ({ open }) => {
         return bytes && btoa(String.fromCharCode(...bytes));
       });
       assert.equal(tone, ampTone, 'the recalled amp loaded the saved tone after a page reload');
+      // A take keeps a way back to the sound it was played with, the other slot live or not.
+      const feed = (seq, frame) => page.evaluate((f) => window.__lf.native.emit({ reset: false, events: [], ...f }), { seq, ...frame });
+      await feed(20, { live: [false, true] });
+      for (const [seq, state, length] of [[21, 'Recording', 0], [22, 'Playing', 96000]]) {
+        await feed(seq, { events: [{ Lane: { frame: length, lane: 0, info: { state, length, armed: false, autoArmed: false, canUndo: false,
+          canReverse: false, reversed: false, stopAt: null, fading: false, retakePass: 0 } } }] });
+      }
+      await feed(23, { live: [false, false] });
+      await pick('Lead');
+      await page.waitForFunction(() => window.__lf.native.chain.chains()[0].units[0].params.instrument === 0);
+      await page.locator('.lp-lane').first().locator('.lp-lane__sound').filter({ hasText: 'After dark' }).click();
+      await page.waitForFunction(() => window.__lf.native.chain.chains()[0].units[0]?.params?.instrument === 1);
+      await plays('synth,echo,plugin');
       // A knob turned in the drawer: the amp sends no echo of it, and the sound is still no longer the saved one.
       await page.evaluate(() => {
         const { chains, params } = window.__lf.native.chain;
@@ -228,6 +214,8 @@ await probe(async ({ open }) => {
       await page.keyboard.press('Escape');
       await page.locator('.slot--a [data-kind="echo"] .plate__lamp').click();
       await page.waitForFunction(() => !window.__lf.native.chain.chains()[0].units[1].bypass);
+      const volume = page.getByRole('slider', { name: 'Volume for slot A', exact: true });
+      await volume.fill('0.5');
       await show();
       await saved.click();
       await closed();
@@ -235,6 +223,7 @@ await probe(async ({ open }) => {
       await undo.click();
       await page.waitForFunction(() => document.querySelector('.slot--a .plate__name').textContent.trim() === 'After dark *');
       assert.deepEqual((await units())[1], ['echo', null, false], 'the edit is back');
+      assert.equal(await volume.inputValue(), '0.5', 'its level with it');
       // A name typed into the open menu is a search, spaces included: it adds nothing.
       await show();
       await page.keyboard.type('fake amp');
@@ -260,45 +249,4 @@ await probe(async ({ open }) => {
       await plays('echo');
       assert.deepEqual(await again(), [], 'the guitar stays live');
       await live(true);
-      continue;
-    }
-    const restored = await page.evaluate(() => window.loads);
-    console.log('Restored plugin:', restored);
-    assert.deepEqual(restored, [['import', 0, 'keys', 0, 255, 31], ['load', 0, 'keys', 99]]);
-
-    await page.evaluate(() => window.__lf.native.emit({ seq: 2, reset: false, events: [], live: [false, true] }));
-    await page.waitForFunction(async () => {
-      const { activeSlot } = await import('/src/ui/state/instrument.ts');
-      const { inputArmed } = await import('/src/ui/state/native-io.ts');
-      return activeSlot() === 0 && inputArmed()[1];
-    });
-    await page.evaluate(() => {
-      for (const [seq, state] of [[3, 'Recording'], [4, 'Playing']]) {
-        const length = state === 'Playing' ? 96000 : 0;
-        const info = { state, length, armed: false, autoArmed: false, canUndo: false, canReverse: false,
-          reversed: false, stopAt: null, fading: false, retakePass: 0 };
-        window.__lf.native.emit({ seq, reset: false, events: [{ Lane: { frame: length, lane: 0, info } }] });
-      }
-    });
-    await pick('Lead');
-    await page.locator('.lp-lane').first().locator('.lp-lane__sound').filter({ hasText: 'After dark' }).click();
-    await page.waitForFunction(() => window.loads.length >= 4);
-    assert.deepEqual(await page.evaluate(() => window.loads.slice(2)), restored, 'track recalled the original tone');
-    // A plugin over a slot set to Off, its level changed since: UNDO brings the plugin back, not Off.
-    await pick('Off');
-    await show();
-    await library.locator('.sound-library__source').filter({ hasText: 'Probe Keys' }).click();
-    await page.waitForFunction(async () => {
-      const { setSlotLevel, slotPlugins } = await import('/src/ui/state/instrument.ts');
-      if (!slotPlugins()[0]) return false;
-      setSlotLevel(0, 0.5);
-      return true;
-    });
-    await page.locator('.lp-lane').first().locator('.lp-lane__sound').filter({ hasText: 'After dark' }).click();
-    await undo.click();
-    await page.waitForFunction(async () => {
-      const { slotLevel, slotPlugins } = await import('/src/ui/state/instrument.ts');
-      return slotPlugins()[0]?.id === 'keys' && slotLevel(0) === 0.5;
-    });
-  }
 });

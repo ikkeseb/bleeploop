@@ -44,6 +44,7 @@
  *   stays on its way when a device-down batch beside it drops a press; a key pressed after a pick the router
  *   took, before the feed shows it, gets its note-off, and one held before it (released with the pick)
  *   sends none;
+ * - an editor opened before its slot folded is closed, not opened again, by the next press;
  * - the row's popovers hang from their plate (the name's Parameters, the `+` menu);
  * - the OTT face: a press on the plate's name opens it under the row; DEPTH by the keyboard and by a drag
  *   sends `SetUnitParam` and shows the feed's value; its glass (read-outs, NOW ladders, history, level
@@ -921,7 +922,7 @@ await probe(async ({ open }) => {
         const resent = (await sent()).slice(atReset).filter((c) => c.SetSlotGain);
         assert.deepEqual(resent, [], `a reset sends no slot level: ${JSON.stringify(resent)}`);
       });
-      await check('a synth choice on a slot a SYNTH heads is a pick on it: the + menu and the legacy picker; the drum layout follows the pick', async () => {
+      await check('a synth choice on a slot a SYNTH heads is a pick on it: from the + menu and beside it; the drum layout follows the pick', async () => {
         const inputSent = () => page.evaluate(() => JSON.parse(JSON.stringify(window.__lf.native.inputSent)));
         const picks = async (from) => (await inputSent()).slice(from).filter((e) => e.pickSynth).map((e) => e.pickSynth);
         const adds = async () => (await calls()).filter((x) => x[0] === 'add').length;
@@ -957,7 +958,7 @@ await probe(async ({ open }) => {
         await settle();
         assert.deepEqual(await picks(from), [], 'the same pick again: no pick sent');
         assert.equal(await adds(), addsBefore, 'and no add');
-        // the legacy picker's call in chain mode: a pick too
+        // the same choice from outside the menu: a pick too
         from = (await inputSent()).length;
         await page.evaluate(() => window.__lf.selectSynth(1, 'lead'));
         await settle();
@@ -1180,6 +1181,23 @@ await probe(async ({ open }) => {
         });
       });
       await page.setViewportSize({ width: W, height: H });
+      await check('a fold keeps an open editor: shown again, the next press closes the window', async () => {
+        await show('a');
+        const amp = await unitOf('plugin', 0);
+        const item = page.getByRole('menuitemcheckbox', { name: 'Editor', exact: true });
+        const press = async () => {
+          await plate(amp).locator('.plate__menu').click();
+          await item.click();
+        };
+        if (!(await page.evaluate((u) => window.__lf.native.chain.editorsOpen.has(u), amp))) await press();
+        await show('b');
+        assert.equal(await page.locator('.slot--a .slot__fold').count(), 1, 'slot A folded');
+        await show('a');
+        const from = (await calls()).length;
+        await press();
+        await settle();
+        assert.deepEqual((await calls()).slice(from), [['closeEditor', amp]]);
+      });
       await show('a');
     }
     await show('a');
