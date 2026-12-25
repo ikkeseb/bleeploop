@@ -1,0 +1,1219 @@
+[
+ {
+  "release": "v0.1.1",
+  "name": "amp-sim at a moved level, pad; echo on, reverb off at a changed level",
+  "storage": {
+   "lf.inputSend.echo": "1",
+   "lf.inputSend.echoFeedback": "0.55",
+   "lf.inputSend.echoLevel": "0.35",
+   "lf.inputSend.echoTime": "2",
+   "lf.inputSend.reverb": "0",
+   "lf.inputSend.reverbLevel": "0.6",
+   "lf.pluginGain.0.[\"vst3\",\"C:\\\\Program Files\\\\Common Files\\\\VST3\\\\Amp Sim.vst3\",\"5653544e616d7031616d702073696d00\"]": "0.7",
+   "lf.rigRecall": "[{\"format\":\"vst3\",\"path\":\"C:\\\\Program Files\\\\Common Files\\\\VST3\\\\Amp Sim.vst3\",\"id\":\"5653544e616d7031616d702073696d00\",\"name\":\"Amp Sim\"},null]",
+   "lf.slotSource.1": "pad",
+   "lf.synthGain.pad": "0.6"
+  },
+  "scan": [
+   {
+    "id": "5653544e616d7031616d702073696d00",
+    "name": "Amp Sim",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e6b657973706f6c7973796e74",
+    "name": "Poly Keys",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Poly Keys.vst3",
+    "isEffect": false
+   },
+   {
+    "id": "com.example.drive",
+    "name": "Drive",
+    "format": "clap",
+    "path": "C:\\Program Files\\Common Files\\CLAP\\Drive.clap",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e706c61696e756e6b6e6f776e",
+    "name": "Plain",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Plain.vst3",
+    "isEffect": null
+   }
+  ],
+  "showed": {
+   "slots": [
+    {
+     "source": {
+      "format": "vst3",
+      "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+      "id": "5653544e616d7031616d702073696d00"
+     },
+     "level": 0.7
+    },
+    {
+     "source": "pad",
+     "level": 0.6
+    }
+   ],
+   "sends": {
+    "echo": {
+     "params": {
+      "echoTime": 2,
+      "echoFeedback": 0.55,
+      "echoLevel": 0.35
+     },
+     "on": true
+    },
+    "reverb": {
+     "params": {
+      "reverbLevel": 0.6
+     },
+     "on": false
+    }
+   }
+  }
+ },
+ {
+  "release": "v0.1.1",
+  "name": "two synths; echo and reverb on, changed",
+  "storage": {
+   "lf.inputSend.echo": "1",
+   "lf.inputSend.echoFeedback": "0.55",
+   "lf.inputSend.echoLevel": "0.35",
+   "lf.inputSend.echoTime": "2",
+   "lf.inputSend.reverb": "1",
+   "lf.inputSend.reverbLevel": "0.65",
+   "lf.slotSource.0": "organ",
+   "lf.slotSource.1": "drum",
+   "lf.synthGain.drum": "0.8",
+   "lf.synthGain.organ": "1.2"
+  },
+  "scan": [
+   {
+    "id": "5653544e616d7031616d702073696d00",
+    "name": "Amp Sim",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e6b657973706f6c7973796e74",
+    "name": "Poly Keys",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Poly Keys.vst3",
+    "isEffect": false
+   },
+   {
+    "id": "com.example.drive",
+    "name": "Drive",
+    "format": "clap",
+    "path": "C:\\Program Files\\Common Files\\CLAP\\Drive.clap",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e706c61696e756e6b6e6f776e",
+    "name": "Plain",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Plain.vst3",
+    "isEffect": null
+   }
+  ],
+  "showed": {
+   "slots": [
+    {
+     "source": "organ",
+     "level": 1.2
+    },
+    {
+     "source": "drum",
+     "level": 0.8
+    }
+   ],
+   "sends": {
+    "echo": {
+     "params": {
+      "echoTime": 2,
+      "echoFeedback": 0.55,
+      "echoLevel": 0.35
+     },
+     "on": true
+    },
+    "reverb": {
+     "params": {
+      "reverbLevel": 0.65
+     },
+     "on": true
+    }
+   }
+  }
+ },
+ {
+  "release": "v0.6.0",
+  "name": "Off at an input level, an untouched instrument plugin; ring and echo on",
+  "storage": {
+   "lf.inputSend.echo": "1",
+   "lf.inputSend.echoFeedback": "0.55",
+   "lf.inputSend.echoLevel": "0.35",
+   "lf.inputSend.echoTime": "2",
+   "lf.inputSend.ring": "1",
+   "lf.inputSend.ringFreq": "220",
+   "lf.inputSend.ringLevel": "0.3",
+   "lf.rigRecall": "[null,{\"format\":\"vst3\",\"path\":\"C:\\\\Program Files\\\\Common Files\\\\VST3\\\\Poly Keys.vst3\",\"id\":\"5653544e6b657973706f6c7973796e74\",\"name\":\"Poly Keys\"}]",
+   "lf.slotInputGain.0": "1.3",
+   "lf.slotSource.0": "off"
+  },
+  "scan": [
+   {
+    "id": "5653544e616d7031616d702073696d00",
+    "name": "Amp Sim",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e6b657973706f6c7973796e74",
+    "name": "Poly Keys",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Poly Keys.vst3",
+    "isEffect": false
+   },
+   {
+    "id": "com.example.drive",
+    "name": "Drive",
+    "format": "clap",
+    "path": "C:\\Program Files\\Common Files\\CLAP\\Drive.clap",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e706c61696e756e6b6e6f776e",
+    "name": "Plain",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Plain.vst3",
+    "isEffect": null
+   }
+  ],
+  "showed": {
+   "slots": [
+    {
+     "source": "off",
+     "level": 1.3
+    },
+    {
+     "source": {
+      "format": "vst3",
+      "path": "C:\\Program Files\\Common Files\\VST3\\Poly Keys.vst3",
+      "id": "5653544e6b657973706f6c7973796e74"
+     },
+     "level": 0.1
+    }
+   ],
+   "sends": {
+    "echo": {
+     "params": {
+      "echoTime": 2,
+      "echoFeedback": 0.55,
+      "echoLevel": 0.35
+     },
+     "on": true
+    },
+    "reverb": {
+     "params": {
+      "reverbLevel": 0.5
+     },
+     "on": false
+    },
+    "ring": {
+     "params": {
+      "ringFreq": 220,
+      "ringLevel": 0.3
+     },
+     "on": true
+    }
+   }
+  }
+ },
+ {
+  "release": "v0.6.0",
+  "name": "two synths; echo and ring on, reverb off, all changed",
+  "storage": {
+   "lf.inputSend.echo": "1",
+   "lf.inputSend.echoFeedback": "0.55",
+   "lf.inputSend.echoLevel": "0.35",
+   "lf.inputSend.echoTime": "2",
+   "lf.inputSend.reverb": "0",
+   "lf.inputSend.reverbLevel": "0.2",
+   "lf.inputSend.ring": "1",
+   "lf.inputSend.ringFreq": "220",
+   "lf.inputSend.ringLevel": "0.3",
+   "lf.slotSource.1": "piano",
+   "lf.synthGain.lead": "0.7",
+   "lf.synthGain.piano": "1.3"
+  },
+  "scan": [
+   {
+    "id": "5653544e616d7031616d702073696d00",
+    "name": "Amp Sim",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e6b657973706f6c7973796e74",
+    "name": "Poly Keys",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Poly Keys.vst3",
+    "isEffect": false
+   },
+   {
+    "id": "com.example.drive",
+    "name": "Drive",
+    "format": "clap",
+    "path": "C:\\Program Files\\Common Files\\CLAP\\Drive.clap",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e706c61696e756e6b6e6f776e",
+    "name": "Plain",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Plain.vst3",
+    "isEffect": null
+   }
+  ],
+  "showed": {
+   "slots": [
+    {
+     "source": "lead",
+     "level": 0.7
+    },
+    {
+     "source": "piano",
+     "level": 1.3
+    }
+   ],
+   "sends": {
+    "echo": {
+     "params": {
+      "echoTime": 2,
+      "echoFeedback": 0.55,
+      "echoLevel": 0.35
+     },
+     "on": true
+    },
+    "reverb": {
+     "params": {
+      "reverbLevel": 0.2
+     },
+     "on": false
+    },
+    "ring": {
+     "params": {
+      "ringFreq": 220,
+      "ringLevel": 0.3
+     },
+     "on": true
+    }
+   }
+  }
+ },
+ {
+  "release": "v0.8.0",
+  "name": "an untouched VST2 amp, bass; ring on, echo off at changed values",
+  "storage": {
+   "lf.inputSend.echo": "0",
+   "lf.inputSend.echoFeedback": "0.7",
+   "lf.inputSend.ring": "1",
+   "lf.inputSend.ringFreq": "220",
+   "lf.inputSend.ringLevel": "0.3",
+   "lf.rigRecall": "[{\"format\":\"vst2\",\"path\":\"C:\\\\Program Files\\\\VSTPlugins\\\\Old Amp.dll\",\"id\":\"4f6c6441\",\"name\":\"Old Amp\"},null]",
+   "lf.synthGain.bass": "0.8"
+  },
+  "scan": [
+   {
+    "id": "5653544e616d7031616d702073696d00",
+    "name": "Amp Sim",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e6b657973706f6c7973796e74",
+    "name": "Poly Keys",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Poly Keys.vst3",
+    "isEffect": false
+   },
+   {
+    "id": "com.example.drive",
+    "name": "Drive",
+    "format": "clap",
+    "path": "C:\\Program Files\\Common Files\\CLAP\\Drive.clap",
+    "isEffect": true
+   },
+   {
+    "id": "4f6c6441",
+    "name": "Old Amp",
+    "format": "vst2",
+    "path": "C:\\Program Files\\VSTPlugins\\Old Amp.dll",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e706c61696e756e6b6e6f776e",
+    "name": "Plain",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Plain.vst3",
+    "isEffect": null
+   }
+  ],
+  "showed": {
+   "slots": [
+    {
+     "source": {
+      "format": "vst2",
+      "path": "C:\\Program Files\\VSTPlugins\\Old Amp.dll",
+      "id": "4f6c6441"
+     },
+     "level": 0.9
+    },
+    {
+     "source": "bass",
+     "level": 0.8
+    }
+   ],
+   "sends": {
+    "echo": {
+     "params": {
+      "echoTime": 1,
+      "echoFeedback": 0.7,
+      "echoLevel": 0.5
+     },
+     "on": false
+    },
+    "reverb": {
+     "params": {
+      "reverbLevel": 0.5
+     },
+     "on": false
+    },
+    "ring": {
+     "params": {
+      "ringFreq": 220,
+      "ringLevel": 0.3
+     },
+     "on": true
+    }
+   }
+  }
+ },
+ {
+  "release": "v0.8.0",
+  "name": "an untouched CLAP effect, a moved VST2; reverb on at its default",
+  "storage": {
+   "lf.inputSend.reverb": "1",
+   "lf.pluginGain.1.[\"vst2\",\"C:\\\\Program Files\\\\VSTPlugins\\\\Old Amp.dll\",\"4f6c6441\"]": "0.55",
+   "lf.rigRecall": "[{\"format\":\"clap\",\"path\":\"C:\\\\Program Files\\\\Common Files\\\\CLAP\\\\Drive.clap\",\"id\":\"com.example.drive\",\"name\":\"Drive\"},{\"format\":\"vst2\",\"path\":\"C:\\\\Program Files\\\\VSTPlugins\\\\Old Amp.dll\",\"id\":\"4f6c6441\",\"name\":\"Old Amp\"}]"
+  },
+  "scan": [
+   {
+    "id": "5653544e616d7031616d702073696d00",
+    "name": "Amp Sim",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e6b657973706f6c7973796e74",
+    "name": "Poly Keys",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Poly Keys.vst3",
+    "isEffect": false
+   },
+   {
+    "id": "com.example.drive",
+    "name": "Drive",
+    "format": "clap",
+    "path": "C:\\Program Files\\Common Files\\CLAP\\Drive.clap",
+    "isEffect": true
+   },
+   {
+    "id": "4f6c6441",
+    "name": "Old Amp",
+    "format": "vst2",
+    "path": "C:\\Program Files\\VSTPlugins\\Old Amp.dll",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e706c61696e756e6b6e6f776e",
+    "name": "Plain",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Plain.vst3",
+    "isEffect": null
+   }
+  ],
+  "showed": {
+   "slots": [
+    {
+     "source": {
+      "format": "clap",
+      "path": "C:\\Program Files\\Common Files\\CLAP\\Drive.clap",
+      "id": "com.example.drive"
+     },
+     "level": 0.9
+    },
+    {
+     "source": {
+      "format": "vst2",
+      "path": "C:\\Program Files\\VSTPlugins\\Old Amp.dll",
+      "id": "4f6c6441"
+     },
+     "level": 0.55
+    }
+   ],
+   "sends": {
+    "echo": {
+     "params": {
+      "echoTime": 1,
+      "echoFeedback": 0.4,
+      "echoLevel": 0.5
+     },
+     "on": false
+    },
+    "reverb": {
+     "params": {
+      "reverbLevel": 0.5
+     },
+     "on": true
+    },
+    "ring": {
+     "params": {
+      "ringFreq": 440,
+      "ringLevel": 0.5
+     },
+     "on": false
+    }
+   }
+  }
+ },
+ {
+  "release": "v0.8.9",
+  "name": "guitar-first install: an untouched amp-sim, slot B never chosen; echo on",
+  "storage": {
+   "lf.guitarFirst": "1",
+   "lf.inputSend.echo": "1",
+   "lf.inputSend.echoFeedback": "0.55",
+   "lf.inputSend.echoLevel": "0.35",
+   "lf.inputSend.echoTime": "2",
+   "lf.inputSend.reverb": "0",
+   "lf.inputSend.ring": "0",
+   "lf.meter": "0",
+   "lf.rigRecall": "[{\"format\":\"vst3\",\"path\":\"C:\\\\Program Files\\\\Common Files\\\\VST3\\\\Amp Sim.vst3\",\"id\":\"5653544e616d7031616d702073696d00\",\"name\":\"Amp Sim\"},null]",
+   "lf.slotSource.0": "off"
+  },
+  "scan": [
+   {
+    "id": "5653544e616d7031616d702073696d00",
+    "name": "Amp Sim",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e6b657973706f6c7973796e74",
+    "name": "Poly Keys",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Poly Keys.vst3",
+    "isEffect": false
+   },
+   {
+    "id": "com.example.drive",
+    "name": "Drive",
+    "format": "clap",
+    "path": "C:\\Program Files\\Common Files\\CLAP\\Drive.clap",
+    "isEffect": true
+   },
+   {
+    "id": "4f6c6441",
+    "name": "Old Amp",
+    "format": "vst2",
+    "path": "C:\\Program Files\\VSTPlugins\\Old Amp.dll",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e706c61696e756e6b6e6f776e",
+    "name": "Plain",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Plain.vst3",
+    "isEffect": null
+   }
+  ],
+  "showed": {
+   "slots": [
+    {
+     "source": {
+      "format": "vst3",
+      "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+      "id": "5653544e616d7031616d702073696d00"
+     },
+     "level": 0.9
+    },
+    {
+     "source": "unset",
+     "level": null
+    }
+   ],
+   "sends": {
+    "echo": {
+     "params": {
+      "echoTime": 2,
+      "echoFeedback": 0.55,
+      "echoLevel": 0.35
+     },
+     "on": true
+    },
+    "reverb": {
+     "params": {
+      "reverbLevel": 0.5
+     },
+     "on": false
+    },
+    "ring": {
+     "params": {
+      "ringFreq": 440,
+      "ringLevel": 0.5
+     },
+     "on": false
+    }
+   }
+  }
+ },
+ {
+  "release": "v0.8.9",
+  "name": "v0.8.0 profile updated: another synth in B, reverb turned on",
+  "storage": {
+   "lf.inputSend.echo": "0",
+   "lf.inputSend.echoFeedback": "0.7",
+   "lf.inputSend.reverb": "1",
+   "lf.inputSend.reverbLevel": "0.4",
+   "lf.inputSend.ring": "1",
+   "lf.inputSend.ringFreq": "220",
+   "lf.inputSend.ringLevel": "0.3",
+   "lf.meter": "0",
+   "lf.rigRecall": "[{\"format\":\"vst2\",\"path\":\"C:\\\\Program Files\\\\VSTPlugins\\\\Old Amp.dll\",\"id\":\"4f6c6441\",\"name\":\"Old Amp\"},null]",
+   "lf.slotSource.1": "organ",
+   "lf.synthGain.bass": "0.8",
+   "lf.synthGain.organ": "0.9"
+  },
+  "scan": [
+   {
+    "id": "5653544e616d7031616d702073696d00",
+    "name": "Amp Sim",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e6b657973706f6c7973796e74",
+    "name": "Poly Keys",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Poly Keys.vst3",
+    "isEffect": false
+   },
+   {
+    "id": "com.example.drive",
+    "name": "Drive",
+    "format": "clap",
+    "path": "C:\\Program Files\\Common Files\\CLAP\\Drive.clap",
+    "isEffect": true
+   },
+   {
+    "id": "4f6c6441",
+    "name": "Old Amp",
+    "format": "vst2",
+    "path": "C:\\Program Files\\VSTPlugins\\Old Amp.dll",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e706c61696e756e6b6e6f776e",
+    "name": "Plain",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Plain.vst3",
+    "isEffect": null
+   }
+  ],
+  "showed": {
+   "slots": [
+    {
+     "source": {
+      "format": "vst2",
+      "path": "C:\\Program Files\\VSTPlugins\\Old Amp.dll",
+      "id": "4f6c6441"
+     },
+     "level": 0.9
+    },
+    {
+     "source": "organ",
+     "level": 0.9
+    }
+   ],
+   "sends": {
+    "echo": {
+     "params": {
+      "echoTime": 1,
+      "echoFeedback": 0.7,
+      "echoLevel": 0.5
+     },
+     "on": false
+    },
+    "reverb": {
+     "params": {
+      "reverbLevel": 0.4
+     },
+     "on": true
+    },
+    "ring": {
+     "params": {
+      "ringFreq": 220,
+      "ringLevel": 0.3
+     },
+     "on": true
+    }
+   }
+  }
+ },
+ {
+  "release": "v0.9.0",
+  "name": "a moved amp-sim, an untouched unclassified plugin; OTT and ring on",
+  "storage": {
+   "lf.guitarFirst": "1",
+   "lf.inputSend.echo": "0",
+   "lf.inputSend.ott": "1",
+   "lf.inputSend.ottDepth": "0.8",
+   "lf.inputSend.ottDownward": "0.9",
+   "lf.inputSend.ottTime": "0.3",
+   "lf.inputSend.ottUpward": "0.7",
+   "lf.inputSend.reverb": "0",
+   "lf.inputSend.ring": "1",
+   "lf.inputSend.ringFreq": "220",
+   "lf.inputSend.ringLevel": "0.3",
+   "lf.meter": "0",
+   "lf.pluginGain.0.[\"vst3\",\"C:\\\\Program Files\\\\Common Files\\\\VST3\\\\Amp Sim.vst3\",\"5653544e616d7031616d702073696d00\"]": "0.8",
+   "lf.rigRecall": "[{\"format\":\"vst3\",\"path\":\"C:\\\\Program Files\\\\Common Files\\\\VST3\\\\Amp Sim.vst3\",\"id\":\"5653544e616d7031616d702073696d00\",\"name\":\"Amp Sim\"},{\"format\":\"vst3\",\"path\":\"C:\\\\Program Files\\\\Common Files\\\\VST3\\\\Plain.vst3\",\"id\":\"5653544e706c61696e756e6b6e6f776e\",\"name\":\"Plain\"}]",
+   "lf.slotSource.0": "off",
+   "lf.slotSource.1": "off"
+  },
+  "scan": [
+   {
+    "id": "5653544e616d7031616d702073696d00",
+    "name": "Amp Sim",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e6b657973706f6c7973796e74",
+    "name": "Poly Keys",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Poly Keys.vst3",
+    "isEffect": false
+   },
+   {
+    "id": "com.example.drive",
+    "name": "Drive",
+    "format": "clap",
+    "path": "C:\\Program Files\\Common Files\\CLAP\\Drive.clap",
+    "isEffect": true
+   },
+   {
+    "id": "4f6c6441",
+    "name": "Old Amp",
+    "format": "vst2",
+    "path": "C:\\Program Files\\VSTPlugins\\Old Amp.dll",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e706c61696e756e6b6e6f776e",
+    "name": "Plain",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Plain.vst3",
+    "isEffect": null
+   }
+  ],
+  "showed": {
+   "slots": [
+    {
+     "source": {
+      "format": "vst3",
+      "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+      "id": "5653544e616d7031616d702073696d00"
+     },
+     "level": 0.8
+    },
+    {
+     "source": {
+      "format": "vst3",
+      "path": "C:\\Program Files\\Common Files\\VST3\\Plain.vst3",
+      "id": "5653544e706c61696e756e6b6e6f776e"
+     },
+     "level": 0.1
+    }
+   ],
+   "sends": {
+    "echo": {
+     "params": {
+      "echoTime": 1,
+      "echoFeedback": 0.4,
+      "echoLevel": 0.5
+     },
+     "on": false
+    },
+    "reverb": {
+     "params": {
+      "reverbLevel": 0.5
+     },
+     "on": false
+    },
+    "ring": {
+     "params": {
+      "ringFreq": 220,
+      "ringLevel": 0.3
+     },
+     "on": true
+    },
+    "ott": {
+     "params": {
+      "ottDepth": 0.8,
+      "ottTime": 0.3,
+      "ottUpward": 0.7,
+      "ottDownward": 0.9
+     },
+     "on": true
+    }
+   }
+  }
+ },
+ {
+  "release": "v0.9.0",
+  "name": "two synths; OTT, echo, reverb and ring on, changed",
+  "storage": {
+   "lf.guitarFirst": "1",
+   "lf.inputSend.echo": "1",
+   "lf.inputSend.echoFeedback": "0.55",
+   "lf.inputSend.echoLevel": "0.35",
+   "lf.inputSend.echoTime": "2",
+   "lf.inputSend.ott": "1",
+   "lf.inputSend.ottDepth": "0.8",
+   "lf.inputSend.ottDownward": "0.9",
+   "lf.inputSend.ottTime": "0.3",
+   "lf.inputSend.ottUpward": "0.7",
+   "lf.inputSend.reverb": "1",
+   "lf.inputSend.reverbLevel": "0.65",
+   "lf.inputSend.ring": "1",
+   "lf.inputSend.ringFreq": "220",
+   "lf.inputSend.ringLevel": "0.3",
+   "lf.layout": "{\"stageSizes\":{\"keyboard\":0.55,\"looper\":2},\"keyboardPlacement\":\"bottom\",\"lastVisiblePlacement\":\"bottom\"}",
+   "lf.meter": "0",
+   "lf.slotSource.0": "bass",
+   "lf.slotSource.1": "pad",
+   "lf.synthGain.bass": "0.7",
+   "lf.synthGain.pad": "1.4"
+  },
+  "scan": [
+   {
+    "id": "5653544e616d7031616d702073696d00",
+    "name": "Amp Sim",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e6b657973706f6c7973796e74",
+    "name": "Poly Keys",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Poly Keys.vst3",
+    "isEffect": false
+   },
+   {
+    "id": "com.example.drive",
+    "name": "Drive",
+    "format": "clap",
+    "path": "C:\\Program Files\\Common Files\\CLAP\\Drive.clap",
+    "isEffect": true
+   },
+   {
+    "id": "4f6c6441",
+    "name": "Old Amp",
+    "format": "vst2",
+    "path": "C:\\Program Files\\VSTPlugins\\Old Amp.dll",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e706c61696e756e6b6e6f776e",
+    "name": "Plain",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Plain.vst3",
+    "isEffect": null
+   }
+  ],
+  "showed": {
+   "slots": [
+    {
+     "source": "bass",
+     "level": 0.7
+    },
+    {
+     "source": "pad",
+     "level": 1.4
+    }
+   ],
+   "sends": {
+    "echo": {
+     "params": {
+      "echoTime": 2,
+      "echoFeedback": 0.55,
+      "echoLevel": 0.35
+     },
+     "on": true
+    },
+    "reverb": {
+     "params": {
+      "reverbLevel": 0.65
+     },
+     "on": true
+    },
+    "ring": {
+     "params": {
+      "ringFreq": 220,
+      "ringLevel": 0.3
+     },
+     "on": true
+    },
+    "ott": {
+     "params": {
+      "ottDepth": 0.8,
+      "ottTime": 0.3,
+      "ottUpward": 0.7,
+      "ottDownward": 0.9
+     },
+     "on": true
+    }
+   }
+  }
+ },
+ {
+  "release": "v0.10.0",
+  "name": "guitar-first install: an untouched VST2, pad; OTT, ring and echo on, reverb off changed",
+  "storage": {
+   "lf.guitarFirst": "1",
+   "lf.inputSend.echo": "1",
+   "lf.inputSend.echoFeedback": "0.55",
+   "lf.inputSend.echoLevel": "0.35",
+   "lf.inputSend.echoTime": "2",
+   "lf.inputSend.ott": "1",
+   "lf.inputSend.ottDepth": "0.8",
+   "lf.inputSend.ottDownward": "0.9",
+   "lf.inputSend.ottTime": "0.3",
+   "lf.inputSend.ottUpward": "0.7",
+   "lf.inputSend.reverb": "0",
+   "lf.inputSend.reverbLevel": "0.75",
+   "lf.inputSend.ring": "1",
+   "lf.inputSend.ringFreq": "220",
+   "lf.inputSend.ringLevel": "0.3",
+   "lf.layout": "{\"stageSizes\":{\"keyboard\":0.55,\"looper\":2},\"keyboardPlacement\":\"bottom\",\"lastVisiblePlacement\":\"bottom\"}",
+   "lf.meter": "0",
+   "lf.rigRecall": "[{\"format\":\"vst2\",\"path\":\"C:\\\\Program Files\\\\VSTPlugins\\\\Old Amp.dll\",\"id\":\"4f6c6441\",\"name\":\"Old Amp\"},null]",
+   "lf.slotSource.0": "off",
+   "lf.slotSource.1": "pad",
+   "lf.synthGain.pad": "0.6"
+  },
+  "scan": [
+   {
+    "id": "5653544e616d7031616d702073696d00",
+    "name": "Amp Sim",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e6b657973706f6c7973796e74",
+    "name": "Poly Keys",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Poly Keys.vst3",
+    "isEffect": false
+   },
+   {
+    "id": "com.example.drive",
+    "name": "Drive",
+    "format": "clap",
+    "path": "C:\\Program Files\\Common Files\\CLAP\\Drive.clap",
+    "isEffect": true
+   },
+   {
+    "id": "4f6c6441",
+    "name": "Old Amp",
+    "format": "vst2",
+    "path": "C:\\Program Files\\VSTPlugins\\Old Amp.dll",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e706c61696e756e6b6e6f776e",
+    "name": "Plain",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Plain.vst3",
+    "isEffect": null
+   }
+  ],
+  "showed": {
+   "slots": [
+    {
+     "source": {
+      "format": "vst2",
+      "path": "C:\\Program Files\\VSTPlugins\\Old Amp.dll",
+      "id": "4f6c6441"
+     },
+     "level": 0.9
+    },
+    {
+     "source": "pad",
+     "level": 0.6
+    }
+   ],
+   "sends": {
+    "echo": {
+     "params": {
+      "echoTime": 2,
+      "echoFeedback": 0.55,
+      "echoLevel": 0.35
+     },
+     "on": true
+    },
+    "reverb": {
+     "params": {
+      "reverbLevel": 0.75
+     },
+     "on": false
+    },
+    "ring": {
+     "params": {
+      "ringFreq": 220,
+      "ringLevel": 0.3
+     },
+     "on": true
+    },
+    "ott": {
+     "params": {
+      "ottDepth": 0.8,
+      "ottTime": 0.3,
+      "ottUpward": 0.7,
+      "ottDownward": 0.9
+     },
+     "on": true
+    }
+   }
+  }
+ },
+ {
+  "release": "v0.10.0",
+  "name": "v0.1.1 profile updated: OTT on at its defaults",
+  "storage": {
+   "lf.inputSend.echo": "1",
+   "lf.inputSend.echoFeedback": "0.55",
+   "lf.inputSend.echoLevel": "0.35",
+   "lf.inputSend.echoTime": "2",
+   "lf.inputSend.ott": "1",
+   "lf.inputSend.reverb": "0",
+   "lf.inputSend.reverbLevel": "0.6",
+   "lf.inputSend.ring": "0",
+   "lf.meter": "0",
+   "lf.pluginGain.0.[\"vst3\",\"C:\\\\Program Files\\\\Common Files\\\\VST3\\\\Amp Sim.vst3\",\"5653544e616d7031616d702073696d00\"]": "0.7",
+   "lf.rigRecall": "[{\"format\":\"vst3\",\"path\":\"C:\\\\Program Files\\\\Common Files\\\\VST3\\\\Amp Sim.vst3\",\"id\":\"5653544e616d7031616d702073696d00\",\"name\":\"Amp Sim\"},null]",
+   "lf.slotSource.1": "pad",
+   "lf.synthGain.pad": "0.6"
+  },
+  "scan": [
+   {
+    "id": "5653544e616d7031616d702073696d00",
+    "name": "Amp Sim",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e6b657973706f6c7973796e74",
+    "name": "Poly Keys",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Poly Keys.vst3",
+    "isEffect": false
+   },
+   {
+    "id": "com.example.drive",
+    "name": "Drive",
+    "format": "clap",
+    "path": "C:\\Program Files\\Common Files\\CLAP\\Drive.clap",
+    "isEffect": true
+   },
+   {
+    "id": "4f6c6441",
+    "name": "Old Amp",
+    "format": "vst2",
+    "path": "C:\\Program Files\\VSTPlugins\\Old Amp.dll",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e706c61696e756e6b6e6f776e",
+    "name": "Plain",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Plain.vst3",
+    "isEffect": null
+   }
+  ],
+  "showed": {
+   "slots": [
+    {
+     "source": {
+      "format": "vst3",
+      "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+      "id": "5653544e616d7031616d702073696d00"
+     },
+     "level": 0.7
+    },
+    {
+     "source": "pad",
+     "level": 0.6
+    }
+   ],
+   "sends": {
+    "echo": {
+     "params": {
+      "echoTime": 2,
+      "echoFeedback": 0.55,
+      "echoLevel": 0.35
+     },
+     "on": true
+    },
+    "reverb": {
+     "params": {
+      "reverbLevel": 0.6
+     },
+     "on": false
+    },
+    "ring": {
+     "params": {
+      "ringFreq": 440,
+      "ringLevel": 0.5
+     },
+     "on": false
+    },
+    "ott": {
+     "params": {
+      "ottDepth": 0.5,
+      "ottTime": 0.5,
+      "ottUpward": 1,
+      "ottDownward": 1
+     },
+     "on": true
+    }
+   }
+  }
+ },
+ {
+  "release": "v0.10.0",
+  "name": "two Off slots at input levels; OTT off at a changed depth",
+  "storage": {
+   "lf.guitarFirst": "1",
+   "lf.inputSend.echo": "0",
+   "lf.inputSend.ott": "0",
+   "lf.inputSend.ottDepth": "0.2",
+   "lf.inputSend.reverb": "0",
+   "lf.inputSend.ring": "0",
+   "lf.meter": "0",
+   "lf.slotInputGain.0": "0.6",
+   "lf.slotInputGain.1": "1.2",
+   "lf.slotSource.0": "off",
+   "lf.slotSource.1": "off"
+  },
+  "scan": [
+   {
+    "id": "5653544e616d7031616d702073696d00",
+    "name": "Amp Sim",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Amp Sim.vst3",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e6b657973706f6c7973796e74",
+    "name": "Poly Keys",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Poly Keys.vst3",
+    "isEffect": false
+   },
+   {
+    "id": "com.example.drive",
+    "name": "Drive",
+    "format": "clap",
+    "path": "C:\\Program Files\\Common Files\\CLAP\\Drive.clap",
+    "isEffect": true
+   },
+   {
+    "id": "4f6c6441",
+    "name": "Old Amp",
+    "format": "vst2",
+    "path": "C:\\Program Files\\VSTPlugins\\Old Amp.dll",
+    "isEffect": true
+   },
+   {
+    "id": "5653544e706c61696e756e6b6e6f776e",
+    "name": "Plain",
+    "format": "vst3",
+    "path": "C:\\Program Files\\Common Files\\VST3\\Plain.vst3",
+    "isEffect": null
+   }
+  ],
+  "showed": {
+   "slots": [
+    {
+     "source": "off",
+     "level": 0.6
+    },
+    {
+     "source": "off",
+     "level": 1.2
+    }
+   ],
+   "sends": {
+    "echo": {
+     "params": {
+      "echoTime": 1,
+      "echoFeedback": 0.4,
+      "echoLevel": 0.5
+     },
+     "on": false
+    },
+    "reverb": {
+     "params": {
+      "reverbLevel": 0.5
+     },
+     "on": false
+    },
+    "ring": {
+     "params": {
+      "ringFreq": 440,
+      "ringLevel": 0.5
+     },
+     "on": false
+    },
+    "ott": {
+     "params": {
+      "ottDepth": 0.2,
+      "ottTime": 0.5,
+      "ottUpward": 1,
+      "ottDownward": 1
+     },
+     "on": false
+    }
+   }
+  }
+ }
+]
