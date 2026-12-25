@@ -131,7 +131,7 @@ await probe(async ({ browser, open }) => {
         } });
         await opened.page.waitForFunction(() => window.__lf.native.opened.length === 1, undefined, { timeout: 5000 });
         if (!firstLaunch) await opened.page.evaluate((v) => window.__lf.layoutStore.setKeyboardPlacement(v), kbd);
-        return [ctx, opened.page];
+        return [ctx, opened.page, opened.consumeConsoleErrors];
       };
       let [context, page] = await openPage(true);
       let seq = 0;
@@ -172,6 +172,7 @@ await probe(async ({ browser, open }) => {
         kbd: window.__lf.layoutStore.keyboardPlacement(),
         slots: [...document.querySelectorAll('.slot')].map((el) => ({
           units: [...el.querySelectorAll('.unit .plate__name')].map((n) => n.textContent.trim()).join(),
+          folds: el.classList.contains('slot--fold'), // to one plate, the row being narrow
           input: !!el.querySelector('.slot__in'),
           live: !!el.querySelector('.slot__live'),
           meter: !!el.querySelector('.slot__meter'),
@@ -217,7 +218,7 @@ await probe(async ({ browser, open }) => {
         const f = await firstLook();
         const problems = [
           f.kbd !== 'hidden' && `the keyboard is ${f.kbd}, not hidden`,
-          ...f.slots.map((s, i) => !(s.units === (i === 0 ? unitsA : '') && s.input && s.live && s.meter) && `slot ${'AB'[i]} reads ${JSON.stringify(s)}`),
+          ...f.slots.map((s, i) => !(s.units === (i === 0 ? unitsA : '') && (s.folds || (s.input && s.live && s.meter))) && `slot ${'AB'[i]} reads ${JSON.stringify(s)}`),
           f.start.join('|') !== startOn(0) && `the start line reads ${JSON.stringify(f.start)}, not on lane 1 alone`,
           ...f.slots.flatMap((s, i) => s.reach.map((r) => `slot ${'AB'[i]}: ${r}`)),
         ].filter(Boolean);
@@ -227,7 +228,7 @@ await probe(async ({ browser, open }) => {
       const add = async (letter, name) => {
         await page.locator(`.slot--${letter.toLowerCase()} .unit-add`).click();
         await page.getByRole('menuitem', { name: new RegExp(`^${name}`) }).first().click();
-        await page.locator(`.slot--${letter.toLowerCase()} .unit[data-state="seated"]`).last().waitFor();
+        await page.waitForFunction((s) => window.__lf.chainRow()[s].units.at(-1)?.state === 'seated', 'AB'.indexOf(letter));
       };
       const checkReach = async () => {
         for (const [i, s] of (await firstLook()).slots.entries()) for (const r of s.reach) fail(`${tag} ${scene}: slot ${'AB'[i]}: ${r}`);
@@ -644,7 +645,8 @@ await probe(async ({ browser, open }) => {
       await context.close();
 
       // The rest of the Windows app's scenes as a returning player .
-      [context, page] = await openPage();
+      let consume;
+      [context, page, consume] = await openPage();
       seq = 0;
       await reset();
 
@@ -801,15 +803,14 @@ await probe(async ({ browser, open }) => {
 
       // The amp-sim in both slots, live: the file's editor belongs to slot A's, loaded first (D29).
       scene = '15b-slots-refused';
-      await emit({ events: [laneEvent(2, lane('Playing', { length: 4 * RATE, canReverse: true }))] }); // the overdub would hold the add back
+      await emit({ events: [laneEvent(2, lane('Playing', { length: 4 * RATE, canReverse: true }))] }); // no take: the editor opens
       await showSlot('B');
       await add('B', 'Fake Amp');
-      await liveKey('B', true).waitFor();
       await showSlot('B');
-      const amp = page.locator('.slot--b .unit[data-kind="plugin"]');
-      await amp.locator('.plate__menu').click();
-      await page.getByRole('menuitemcheckbox', { name: 'Editor', exact: true }).click();
-      await page.locator('.slot--b .unit-err').waitFor();
+      await liveKey('B', true).waitFor();
+      await page.locator('.slot--b .unit-err').waitFor(); // the chain's first plugin opens its editor: refused
+      consume('[chain] open editor refused');
+      errors.splice(0, errors.length, ...errors.filter((e) => !e.text.startsWith('[chain] open editor refused')));
       await dismissToasts();
       await page.waitForTimeout(250);
       await shoot(scene);

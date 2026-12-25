@@ -1585,6 +1585,9 @@ await probe(async ({ browser, open }) => {
   });
 
   await group('count', async () => {
+    // a synth in slot A: a take has something to hear, so the line has nothing to warn of
+    await page.evaluate(() => window.__lf.selectSynth(0, 'lead'));
+    await page.waitForFunction(() => window.__lf.chainRow()[0].units[0]?.state === 'seated');
     await setOpen(true);
     for (const v of VIEWS) {
       await showView(v.id);
@@ -1644,6 +1647,8 @@ await probe(async ({ browser, open }) => {
     const drift = await moved(250);
     console.log(JSON.stringify({ countedLater: { count: counted.count, msg: counted.msg, movedPx: drift, ...rest } }));
     assert.ok(drift < 20, `under that count the loop is held at its start (${drift} px moved in 250 ms)`);
+    await boot(page);
+    await page.evaluate(() => { const { host, chains } = window.__lf.native.chain; return host.remove(chains()[0].units[0].id); });
   });
 
   await group('cue', async () => {
