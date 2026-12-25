@@ -6,6 +6,8 @@ import { platform } from '../platform';
 import { LATEST, openDatabase, readRecord, type RecoveryRecord } from './recovery-store';
 
 const ASKED_MS = 30;
+/** A read the store never answers: past this the restore reads for itself, so it and the saves after it go on. */
+const ANSWER_MS = 30_000;
 
 let asked: Promise<RecoveryRecord | null> | null = null;
 
@@ -13,7 +15,11 @@ let asked: Promise<RecoveryRecord | null> | null = null;
 export function latestAhead(): Promise<RecoveryRecord | null> {
   const record = asked ?? readRecord(LATEST);
   asked = null;
-  return record;
+  let timer: ReturnType<typeof setTimeout>;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('The saved jam did not answer')), ANSWER_MS);
+  });
+  return Promise.race([record, late]).finally(() => clearTimeout(timer));
 }
 
 if (platform.engine.available) {
