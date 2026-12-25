@@ -1430,6 +1430,8 @@ fn u5_a_rebuild_while_the_add_waits_for_the_slot_lock_holds_it_until_the_new_eng
     assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
     launch.run_until("ECHO 1's add passed its start gate", |_| add.entered());
     let q = plugin("player");
+    // The host refuses the player's new unit while the slot waits; what holds the lock is not this test's.
+    lock(&launch.host.core.state).model.set_restoring([false; 2]);
     std::thread::scope(|s| {
         let l = &launch;
         let player = s.spawn(move || l.add_plugin(0, 50, &q, 0));

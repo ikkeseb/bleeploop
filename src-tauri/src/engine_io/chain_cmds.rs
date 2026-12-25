@@ -1268,7 +1268,7 @@ impl Chains {
 
     /// Reserve `unit` under `order[slot]` (held by the caller) and mint its install token
     /// (`EngineHost::unit`, or `EngineHost::host_unit` for a host add's place, which may match a plate
-    /// instead): refused at once for the player while a recall has the slot, or as the host says (no slot, closing, the id reserved or still leaving, a full chain), each
+    /// instead): refused at once for the player while a recall has the slot or its saved units are still to come, or as the host says (no slot, closing, the id reserved or still leaving, a full chain), each
     /// before any unit code ran.
     #[allow(clippy::too_many_arguments)]
     fn mint(
@@ -1282,6 +1282,11 @@ impl Chains {
     ) -> Result<HostMint, AddFail> {
         if matches!(at, At::Index(_)) {
             self.not_recalled(slot).map_err(refused)?;
+            let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
+            // A new unit would take the place of saved ones still to come; a plate that is there may be retried.
+            if state.model.restoring(slot) && state.model.find_plate(unit).is_none() {
+                return Err(refused("still restoring the plugins".to_string()));
+            }
         }
         let _id_guard = self.id_guard.lock().unwrap_or_else(|e| e.into_inner());
         let minted = match at {

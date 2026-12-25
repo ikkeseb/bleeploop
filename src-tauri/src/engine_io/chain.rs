@@ -590,7 +590,6 @@ impl Model {
     }
 
     /// Whether `slot` still waits for saved units ([`ChainState::restoring`]).
-    #[cfg(windows)]
     pub(crate) fn restoring(&self, slot: usize) -> bool {
         self.restoring[slot]
     }
