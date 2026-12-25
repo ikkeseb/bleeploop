@@ -1861,6 +1861,99 @@ pub(crate) mod test_support {
     }
 }
 
+/// Test-only: a format's fixture in a chain of a test device's engine, through the production owner: how
+/// the CLAP, VST3 and VST2 fixtures load, serve and take out a plugin. No feed runs: a wait drains the
+/// engine's events itself (`unit_host::drain_if_stale`).
+#[cfg(all(test, windows))]
+pub(super) mod in_chain {
+    use super::*;
+    use crate::engine_io::test_rig::{TestDevice, PATIENCE};
+    use crate::engine_io::unit_host::{Removal, Spec};
+    use crate::host::tone::{ToneIdentity, ToneKey};
+
+    /// Every event a loaded plugin's sink heard.
+    pub(in super::super) type Seen = Arc<Mutex<Vec<EngineSlotEvent>>>;
+
+    /// A seated plugin, driven as its [`UnitOwner`].
+    pub(in super::super) struct InChain {
+        host: crate::engine_io::EngineHost,
+        id: UnitId,
+        owner: UnitOwner,
+        tone: Option<ToneRestore>,
+    }
+
+    impl std::ops::Deref for InChain {
+        type Target = UnitOwner;
+        fn deref(&self) -> &UnitOwner {
+            &self.owner
+        }
+    }
+
+    impl InChain {
+        /// What the load did with the stored tone (`None`: nothing was stored).
+        pub(in super::super) fn tone(&self) -> Option<ToneRestore> {
+            self.tone
+        }
+
+        /// Queue a request as the [`UnitOwner`]'s methods do, without waiting for its answer.
+        pub(in super::super) fn queue(&self, request: OwnerRequest) {
+            self.requests.send(request).expect("the owner is serving");
+        }
+
+        /// The player's removal, until the engine has let the unit go (at once if it has); its owner then
+        /// ends by itself.
+        pub(in super::super) fn take_out(&self) -> Result<(), String> {
+            match self.host.remove_unit(self.id) {
+                Ok(Removal::Sent(op)) => self.host.wait_op(op, Duration::from_secs(10)).map(drop),
+                Ok(Removal::Plate) | Err(_) => Ok(()),
+            }
+        }
+
+        /// Take the unit out and join its owner: its teardown's result.
+        pub(in super::super) fn unload(self) -> Result<(), String> {
+            if self.take_out().is_ok() {
+                let deadline = Instant::now() + PATIENCE;
+                while !self.is_finished() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            self.owner.stop()
+        }
+    }
+
+    /// Load what `run` owns (a format's `run_unit_with` over its fixture) at the head of chain `slot`,
+    /// under an id of its own. A slot's `tone` binding becomes the unit's, which starts from the slot's file.
+    pub(in super::super) fn load(
+        format: PluginFormat,
+        device: &TestDevice,
+        slot: usize,
+        tone: Option<ToneBinding>,
+        run: impl FnOnce(UnitCtx) -> Result<(), String> + Send + 'static,
+    ) -> (Result<InChain, String>, Seen) {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        let id = NEXT.fetch_add(1, Relaxed);
+        let plugin = tone.as_ref().map_or_else(
+            || ToneIdentity { format: format.as_str().into(), path: "fixture".into(), id: "fixture".into() },
+            |t| t.key.identity().clone(),
+        );
+        let tone = tone.map(|t| ToneBinding { key: ToneKey::Unit { unit: id, slot, identity: plugin.clone() }, ..t });
+        let (host, seen) = (device.host().clone(), Seen::default());
+        let unit = host.unit(slot, id, Spec::Plugin(plugin), 0, false).expect("the chain takes a unit");
+        let heard = seen.clone();
+        let sink: EventSink = Arc::new(move |e| heard.lock().unwrap().push(e));
+        let loaded = spawn_unit(format, unit, 0, sink, tone, run).map(|(owner, answer)| match answer {
+            Answer::Seated { tone, .. } => InChain { host, id, owner, tone },
+            other => panic!("the unit seats at once: {other:?}"),
+        });
+        (loaded, seen)
+    }
+
+    /// The place a test loads a plugin it owns itself at: 48 kHz, the engine's largest block.
+    pub(in super::super) fn place() -> impl Place {
+        ChainPlace { slot: 0, terms: Terms { generation: 0, rate: 48_000, max_block: 4096 } }
+    }
+}
+
 // The tests run on the Windows device fake (`engine_io::test_rig`).
 #[cfg(all(test, windows))]
 mod tests {

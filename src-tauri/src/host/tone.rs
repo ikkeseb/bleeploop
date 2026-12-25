@@ -1145,6 +1145,15 @@ impl TempDir {
         &self.1
     }
 
+    /// The tone the folder keeps of `identity`: a loaded chain unit's own file, else `slot`'s.
+    #[cfg(windows)]
+    pub(crate) fn kept(&self, slot: usize, identity: &ToneIdentity) -> Option<Tone> {
+        let unit = std::fs::read_dir(&self.0).into_iter().flatten().flatten().map(|f| f.path()).find(|p| {
+            p.extension().is_some_and(|e| e == "tone") && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("unit-"))
+        });
+        unit.and_then(|p| decode(&std::fs::read(p).ok()?).ok()).or_else(|| self.1.load(slot, identity).unwrap())
+    }
+
     /// A binding to the folder's store, for `identity` in `slot`.
     pub(crate) fn binding(&self, slot: usize, identity: ToneIdentity) -> ToneBinding {
         ToneBinding { store: self.1.clone(), key: ToneKey::Slot { slot, identity }, imported: None, required: false }
