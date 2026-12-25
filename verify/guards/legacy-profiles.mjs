@@ -100,7 +100,6 @@ async function open({ storage, scan }, generation) {
     rig_open: () => ({ status: 'absent', volumes: null, notice: null }),
     host_init: () => 7,
     midi_subscribe: subscribeMidi,
-    midi_subscribe_chain: subscribeMidi,
     engine_open: () => device,
     engine_status: () => device,
     engine_feed: () => new Promise(() => {}),

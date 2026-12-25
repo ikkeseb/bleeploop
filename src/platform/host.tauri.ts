@@ -344,12 +344,8 @@ const tauriMidi: MidiHost = {
       }
     };
     // The page's age: a newer page's subscribe wins over an older page's late one, whatever the order
-    // the two calls reach native code in. On Windows under the DEV flag `lf.chainNative` the page subscribes through
-    // `midi_subscribe_chain` (DEV builds only, beside the `chain_*` commands), which turns native MIDI's
-    // chain mode on for this epoch in the same step, so a learned IN FX pedal switches its built-in units
-    // (`Toggle.Units`) from the first event on; a plain subscribe (always so in a release build) turns it off.
-    const command = windowsChain ? 'midi_subscribe_chain' : 'midi_subscribe';
-    const epoch = invoke<unknown>(command, { channel, origin: performance.timeOrigin }).then(decodeEpoch);
+    // the two calls reach native code in.
+    const epoch = invoke<unknown>('midi_subscribe', { channel, origin: performance.timeOrigin }).then(decodeEpoch);
     epoch.catch((err: unknown) => {
       console.error('[host.tauri] MIDI subscribe failed', err);
       notifyError('Could not reach MIDI. Restart BleepLoop to get it back.', err);
