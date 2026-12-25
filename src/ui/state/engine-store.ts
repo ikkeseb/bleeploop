@@ -2334,7 +2334,11 @@ export function setEngineInputChannel(channel: string): void {
   for (const slot of [0, 1] as const) void setEngineSlotInputChannel(slot, channel === '' ? null : Number(channel));
 }
 
-/** Subscribe to the feed; its first frame is a reset (`adoptSettings`). Returns the unsubscribe. */
-export function startEngineStore(): () => void {
-  return platform.engine.subscribe(applyFrame);
+/** Subscribe to the feed; its first frame is a reset (`adoptSettings`). `applied` is called after each frame.
+ * Returns the unsubscribe. */
+export function startEngineStore(applied: () => void = () => {}): () => void {
+  return platform.engine.subscribe((f) => {
+    applyFrame(f);
+    applied();
+  });
 }

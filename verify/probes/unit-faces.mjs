@@ -1270,6 +1270,7 @@ await probe(async ({ open }) => {
           assert.ok(saved.at && saved.at.x > 400 && saved.at.y > 300, `a real move saved a place: ${JSON.stringify(saved)}`);
           await p2.setViewportSize({ width: 1000, height: 700 });
           await p2.reload();
+          await p2.waitForFunction(() => '__lf' in window);
           await openEchoIn(p2);
           const b1 = await p2.locator('.echo').boundingBox();
           const wantLeft = Math.max(8, Math.min(saved.at.x, 1000 - 8 - b1.width));
