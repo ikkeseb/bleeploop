@@ -480,7 +480,11 @@ fn activate(
     let inputs = query_ports(instance, true)?;
     let config =
         PluginAudioConfiguration { sample_rate: rate as f64, min_frames_count: 1, max_frames_count: max_frames };
-    let stopped = instance.activate(|_, _| (), config).map_err(|e| format!("activate failed: {e}"))?;
+    let activated = instance.activate(|_, _| (), config);
+    // A restart asked before here (the restored tone's, or from inside the call) describes the state just
+    // activated, which is read below; one that lands later stays raised.
+    instance.access_shared_handler(|s| s.restart_requested.store(false, Release));
+    let stopped = activated.map_err(|e| format!("activate failed: {e}"))?;
     let latency = reported_latency(instance);
     Ok((stopped, Terms { max_frames, inputs, outputs, latency }))
 }
@@ -600,9 +604,8 @@ fn load(
         instance = instantiate(&entry, id, &editor_closed, &hosted_hwnd)?.0;
         deliver_plugin_callback(&mut instance);
     }
-    // What the restore raised (a restart, a rescan, `mark_dirty`) describes the state just loaded,
-    // which the activation and the param listing after the load read anyway.
-    instance.access_shared_handler(|s| s.restart_requested.store(false, Release));
+    // What the restore raised (a rescan, `mark_dirty`) describes the state just loaded, which the param
+    // listing after the load reads anyway.
     let _ = take_params_rescan(&mut instance);
     instance.access_handler_mut(|m| m.state_dirty = false);
     let (stopped, terms) = activate(&mut instance, terms)?;

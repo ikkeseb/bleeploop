@@ -58,6 +58,9 @@ pub(crate) struct Plate {
     pub(crate) withdrawn: bool,
     /// Set at a rebuild while this unit has not yet reseated in the new engine (bounds `GATE_DEADLINE`).
     pub(crate) reseating_since: Option<Instant>,
+    /// The rate and largest block at which its owner parked the unit: an engine built at others asks it again
+    /// ([`Model::retry_refused`]).
+    pub(crate) refused_at: Option<(u32, u32)>,
     /// Model revision when this plate was added; used with `chain_told` to set `told_seq`.
     pub(crate) added_rev: u64,
     /// The first feed frame `seq` that carried this plate (`EngineHost::told`, reload's `since`).
@@ -143,6 +146,7 @@ impl Plate {
         self.held = false;
         self.error = None;
         self.reseating_since = None;
+        self.refused_at = None;
     }
 
     fn is_failed_add(&self) -> bool {
@@ -470,6 +474,7 @@ impl Model {
             units: Vec::new(),
             latency: 0,
             held: false,
+            reseating: false,
         }));
         Model {
             generation: 0,
@@ -585,7 +590,7 @@ impl Model {
                     }
                     units.push(plate.to_unit_state());
                 }
-                ChainState { units, latency, held: slot.held() }
+                ChainState { units, latency, held: slot.held(), reseating: self.reseating(s) }
             });
             self.cached_chains = Arc::new(chains);
             self.cached_rev = self.rev;
@@ -833,6 +838,7 @@ impl Model {
                 seated_in_engine: false,
                 withdrawn: false,
                 reseating_since: None,
+                refused_at: None,
                 added_rev,
                 told_seq: None,
                 seated_source: None,
@@ -915,8 +921,9 @@ impl Model {
         }
     }
 
-    pub(crate) fn mark_parked(&mut self, slot: usize, id: UnitId, why: String) {
+    pub(crate) fn mark_parked(&mut self, slot: usize, id: UnitId, why: String, at: (u32, u32)) {
         let Some(plate) = self.touch(slot, id) else { return };
+        plate.refused_at = Some(at);
         plate.state = PlateState::Failed;
         plate.parked = true;
         plate.error = Some(why);
@@ -1706,10 +1713,32 @@ impl Model {
         }
     }
 
+    /// A new engine runs at `terms` (its rate and largest block): each plate whose unit was parked at others
+    /// reseats, and its owner tries it again ([`super::unit_host::UnitHost::asked_again`]).
+    pub(crate) fn retry_refused(&mut self, terms: (u32, u32), now: Instant) {
+        let now = self.now(now);
+        for plate in self.slots.iter_mut().flat_map(|s| s.plates.iter_mut()) {
+            if plate.refused_at.take_if(|at| *at != terms).is_some() {
+                plate.state = PlateState::Loading;
+                plate.parked = false;
+                plate.error = None;
+                plate.reseating_since = Some(now);
+            }
+        }
+        self.bump_rev();
+    }
+
     /// Whether a plate of `kind` is reseating ([`GateStatus::Reseating`]): a `Toggle::Units(kind)` waits
     /// in the gate until none is, so it switches every unit of its kind once each is back.
     pub(crate) fn kind_reseating(&self, kind: UnitKind) -> bool {
         self.slots.iter().flat_map(|s| &s.plates).any(|p| p.kind == kind && self.unit_gate_status(p.id) == GateStatus::Reseating)
+    }
+
+    /// Whether a unit that has played in `slot` is out of the engine and on its way back (a device change, its
+    /// own restart): a take begun meanwhile would hold it out to the take's end ([`ChainState::reseating`]).
+    /// At most the reseat deadline ([`Model::expire_reseats`]). A reload's old instance plays meanwhile.
+    pub(crate) fn reseating(&self, slot: usize) -> bool {
+        self.slots[slot].plates.iter().any(|p| p.applied && !p.reloading && self.unit_gate_status(p.id) == GateStatus::Reseating)
     }
 
     pub(crate) fn unit_gate_status(&self, id: UnitId) -> GateStatus {

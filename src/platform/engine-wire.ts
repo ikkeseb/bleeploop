@@ -136,6 +136,9 @@ export interface ChainState {
   units: UnitState[];
   latency: Frame;
   held: boolean;
+  /** A unit of it is on its way back into the engine (a device change, its own restart): no REC starts a
+   * take, which would hold it out to the take's end. */
+  reseating?: boolean;
 }
 /** The OTT face's band (low, mid, high): `gain` in dB at the frame's last sample, `gainMin`/`gainMax` its
  * range since the last frame, `level` the linked follower in dBFS (floor -120), `levelPeak` its largest. */
@@ -939,7 +942,12 @@ function decodeChainState(v: unknown, what: string): ChainState {
   // Unit contract §4: at most `MAX_UNITS` units, plus the one install in flight that resolves at activation
   // as the source replacing the seated one (its plate shows `loading` beside the eight it may replace).
   if (units.length > MAX_UNITS + 1) fail(`${what}.units holds at most ${MAX_UNITS} and one install`, units.length);
-  return { units, latency: int(o.latency, `${what}.latency`), held: bool(o.held, `${what}.held`) };
+  return {
+    units,
+    latency: int(o.latency, `${what}.latency`),
+    held: bool(o.held, `${what}.held`),
+    ...(o.reseating === undefined ? {} : { reseating: bool(o.reseating, `${what}.reseating`) }),
+  };
 }
 
 function decodeBandMeter(v: unknown, what: string): BandMeter {

@@ -1756,8 +1756,10 @@ impl Chains {
         let inst = self.affinity.lock().unwrap_or_else(|e| e.into_inner()).claim(&plugin.path);
         match open(format, &plugin, unit_host, sink, Some(binding)).map_err(Into::into) {
             Err(LoadFail { why, exit, .. }) => {
-                // The candidate's owner released it before answering: no outcome is read after this.
+                // The candidate's owner released it before answering, or never answered in time: no outcome is
+                // read after this.
                 forget_reload_refusal(host, new_token);
+                host.end_reload(slot, unit, new_token);
                 {
                     let mut aff = self.affinity.lock().unwrap_or_else(|e| e.into_inner());
                     // The owner may still be in plugin code, or left its unit in the engine: its module
@@ -2609,6 +2611,10 @@ fn serve_builtin(
             }
         }
 
+        if matches!(seat.seat, BuiltinSeat::Parked { .. }) && host.asked_again() {
+            let unit = seat.seat.take_unit().expect("checked Parked");
+            seat.seat = BuiltinSeat::Owed { unit };
+        }
         if matches!(seat.seat, BuiltinSeat::Owed { .. }) {
             let unit = seat.seat.take_unit().expect("checked Owed");
             // Only an add still owed its first answer fails fast: one answered `Waiting` was accepted

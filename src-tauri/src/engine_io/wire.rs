@@ -1086,6 +1086,8 @@ mod tests {
         assert!(units.iter().any(|u| u.parked) && units.iter().any(|u| !u.parked), "parked present and absent");
         assert!(units.iter().any(|u| u.held) && units.iter().any(|u| !u.held), "held present and absent");
         assert!(units.iter().any(|u| u.reloading) && units.iter().any(|u| !u.reloading), "reloading present and absent");
+        let slots = || frames.iter().filter_map(|f| f.chains.as_ref()).flatten();
+        assert!(slots().any(|c| c.reseating) && slots().any(|c| !c.reseating), "reseating present and absent");
         assert!(units.iter().any(|u| u.error.is_some()) && units.iter().any(|u| u.error.is_none()), "error present and absent");
         let meters: Vec<_> = frames.iter().filter_map(|f| f.unit_meters.as_ref()).flatten().collect();
         assert!(meters.iter().any(|m| m.bands.is_some()) && meters.iter().any(|m| m.bands.is_none()), "an OTT's meter with bands and one without");

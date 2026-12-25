@@ -392,6 +392,9 @@ fn note_restart<P: OwnedPlugin>(
     seat: &mut Seat<P::Unit>,
     pending_restart: &mut Option<String>,
 ) {
+    if matches!(seat, Seat::Parked { .. }) && host.asked_again() {
+        *pending_restart = Some("a new device".to_string());
+    }
     if let Some(why) = plugin.take_restart() {
         log::info!(
             "[plugin_host] engine slot {} unit {}: plugin requested restart ({why})",
@@ -400,7 +403,12 @@ fn note_restart<P: OwnedPlugin>(
         );
         *pending_restart = Some(why);
     }
-    apply_pending_restart(host, seat, pending_restart);
+    // A take holds a return at another latency to its end (`docs/unit-contract.md` § 7), so the withdrawal
+    // waits for it too and the unit plays on as it is. One between two layouts plays nothing: it goes now.
+    let waits = pending_restart.is_some() && matches!(seat, Seat::Seated) && !plugin.between_layouts() && host.take_runs();
+    if !waits {
+        apply_pending_restart(host, seat, pending_restart);
+    }
 }
 
 /// Act on a pending restart request against the current `seat`.
@@ -534,6 +542,11 @@ fn submit_owed<P: OwnedPlugin>(
             Err((returned, why)) => {
                 if !ever_seated {
                     return Some(Exit::FailedBeforeSeat { unit: Some(returned), why, class: FailClass::Plugin });
+                }
+                // Another device came meanwhile: its terms are the ones to ask at.
+                if host.terms().is_some_and(|now| now != fresh) {
+                    *seat = Seat::Owed { unit: returned, activated_at: None };
+                    return None;
                 }
                 log::warn!(
                     "[plugin_host] engine slot {} unit {}: reactivate failed ({why}); parking",

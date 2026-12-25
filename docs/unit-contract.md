@@ -177,7 +177,10 @@ interface FeedFrame {
   chains?: [ChainState, ChainState]; // as applied: on a reset frame and on change; absent = unchanged
   unitMeters?: UnitMeter[];          // one per unit with a range since the last frame; absent = none
 }
-interface ChainState { units: UnitState[]; latency: Frame; held: boolean }
+interface ChainState {
+  units: UnitState[]; latency: Frame; held: boolean;
+  reseating?: boolean; // a unit that played is on its way back (a rebuild, its restart): no REC, page or pedal, starts a take
+}
 type UnitState = UnitRecord & { // an interface cannot extend the union
   source: boolean; name: string; latency: Frame; error?: string;
   /** waiting: held until a take ends (§7); failed: no seat, or parked (§3), the plate in its place. */
@@ -239,8 +242,12 @@ today's `FADE_SECONDS`): lifecycle (undelayed input ↔ what the seat sounds), i
   goes back on the return ring, and the empty seat keeps its place, role, latency and line; the rest plays
   on. An install under that id reseats it; one with another latency or role is an edit (§7, held during a
   take). One that cannot be reseated (the reinstall fails, or a mid-chain effect came back an instrument)
-  **parks**: withdrawn, `failed` with the reason, until a restart reseats it or the player removes it. A
+  **parks**: withdrawn, `failed` with the reason, until a restart reseats it, an engine at another rate or
+  block has its owner try once more, or the player removes it. A
   restart, a park and a failed replacement never change LIVE.
+- **A restart asked during a take** waits for the take's end, the unit playing on as it is: its return at
+  another latency would be held (§7) and the take would lose its sound. A VST2 that reported a new layout
+  goes at once, since it can play nothing until it is cycled.
 - **Reset** is a unit's audio state (lines, followers, tails, a carrier's phase), never its params: on
   entering an engine (a fresh build, a re-activation after an eviction), never while seated. No gesture
   resets a unit in this build, so the trait has no `reset`.
@@ -466,7 +473,8 @@ implement it for plugins (`host/clap_engine.rs`, `vst3_engine.rs`, `vst2_engine.
   compensation while a capture runs and the unit changes anyway. Now an install, removal or reseat that
   changes a chain's sum OR its role (input-fed ↔ source, in or out of the live set: a zero-latency source
   included) stays in its port, the slot's later messages behind it, until no capture holds the alignment,
-  answered `waiting` (`ChainState.held`); the engine judges it at a block start. So does every exchange,
+  answered `waiting` (`ChainState.held`); the engine judges it at a block start (a plugin's
+  own restart waits before it leaves: §3). So does every exchange,
   so a take keeps its sound and its level whole. Any other edit, a move and a bypass apply at once. After any edit that can move audio in time, AUTO REC's listening ignores
   the tap for a fade plus the longest delay any path to it had or has (`Rack::latch_record`): sound
   rendered at the old timing never starts a take.
