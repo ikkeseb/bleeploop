@@ -1,7 +1,7 @@
 //! The JACK chain profile's lifecycle on the shared chain host (`chain_cmds::Chains`, `unit_host`,
 //! `chain::Model`), as the JACK host drives it: an idle engine serviced and rendered by hand (no
 //! device), a new engine only through the real handoff (`EngineHost::new_engine`), a fault only through
-//! `Core::retire_engine`, fake plugin owners (`unit_owner::test_support`) and fake built-ins. The
+//! `Core::retire_latched`, fake plugin owners (`unit_owner::test_support`) and fake built-ins. The
 //! Windows tests (`engine_io/chain_tests.rs`, `chain_cmds_tests.rs`) prove the shared code on the
 //! Windows device fake; these prove the JACK adapter around it, and the cases only it meets (an
 //! interval with no engine, a close that keeps its engine).
@@ -21,11 +21,11 @@ use tauri::ipc::Channel;
 use crate::engine_io::chain::{GateStatus, PlateState, Plate, PluginRef, UnitSpec, WireParams};
 use crate::engine_io::chain_cmds::{Added, Chains, Reloaded};
 use crate::engine_io::ends::FeedDrain;
-use super::mode;
 use crate::engine_io::plugins::EngineSlot;
 use crate::engine_io::unit_host::{self, Admit, BuiltinFactory, OpState, Params, Terms, Unit, UnitHost};
 use crate::engine_io::wire::{InputEvent, InputItem, WireCommand};
 use super::{lock, DeviceEvent, EngineHost};
+use crate::engine_io::RebuildHook;
 use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::{decode as decode_tone, encode as encode_tone, TempDir, Tone, ToneBinding, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit, FakePluginConfig};
@@ -86,12 +86,7 @@ impl Rig {
 
     /// A new engine at `rate` through the device open's handoff; it stays idle (no device).
     pub(super) fn engine_at(&self, rate: u32) {
-        self.host
-            .new_engine(rate, |engine| {
-                self.host.core.park(Some(engine));
-                Ok(())
-            })
-            .expect("the new engine starts");
+        self.host.new_engine(rate);
     }
 
     /// The idle engine faults as a callback's would (`stop_device`'s faulted branch): no engine is left.
@@ -203,8 +198,7 @@ impl Rig {
     pub(super) fn shutdown(&self) {
         self.host.set_closing();
         self.chains.unload_all(&self.host);
-        self.host.close();
-        self.host.core.retire_idle();
+        self.host.shutdown();
         self.chains.join_all();
     }
 }
@@ -610,11 +604,11 @@ fn queued_page_unit_commands_reach_the_new_engine_in_send_order() {
     }
     assert!(filled, "the command ring fills");
     {
-        let mut run = lock(&rig.host.core.jack.run);
+        let mut input = lock(&rig.host.core.jack.input.0);
         // As beside a running device: a unit command is a one-shot the queue refuses with none.
-        let epoch = run.input.subscribe(&rig.host, 1.0, Channel::new(|_| Ok(())), true);
+        let epoch = input.subscribe(&rig.host, 1.0, Channel::new(|_| Ok(())), true);
         let items = [0.6, 0.9].map(|v| InputItem::Engine(WireCommand(Command::SetUnitParam(20, ECHO_LEVEL, v))));
-        assert_eq!(run.input.send(&rig.host, epoch, items.into(), true), Ok(None), "the page's queue takes both");
+        assert_eq!(input.send(&rig.host, epoch, items.into(), true), Ok(None), "the page's queue takes both");
     }
     rig.engine_at(OTHER);
     rig.until("the echo reseats", |r| r.seated(20));
@@ -653,7 +647,7 @@ fn shutdown_with_a_retained_engine_and_a_held_unload_joins_every_owner() {
     let held = lock(&rig.host.core.state).model.slot_held(0);
     rig.host.close();
     assert!(lock(&rig.host.core.rt).engine.is_some(), "the close kept the engine");
-    rig.host.core.retire_idle();
+    rig.host.shutdown();
     assert!(lock(&rig.host.core.rt).engine.is_none(), "the shutdown evicted it");
     rig.chains.join_all();
     let took = started.elapsed();
@@ -663,7 +657,7 @@ fn shutdown_with_a_retained_engine_and_a_held_unload_joins_every_owner() {
     assert_eq!(released.load(SeqCst), 2, "each owner released its plugin");
 }
 
-/// Between a fault's handoff and its retirement taking `settings` and `ends` (`Core::retire_engine`), a
+/// Between a fault's handoff and its retirement taking `settings` and `ends` (`swap_engine`), a
 /// feed tick or a send may win `settings`. The handoff has already settled every plate out of the engine
 /// (none `Seated`) and every kind that has a plate reseating, so the gate holds every unit command there
 /// (a kind toggle with nothing of its kind reseating does go into the old ring, which the retirement
@@ -797,6 +791,29 @@ fn effect_behind_a_seat_that_reactivates_as_a_source_at_a_rebuild_parks_on_place
     finish(rig, &exited);
 }
 
+/// A device that fails to start gives the engine back as it was: at its frame, so the loops resume in
+/// place, and serviced while idle, so its chain still answers.
+#[test]
+fn a_failed_hand_over_gives_the_engine_back_at_its_frame_and_serviced() {
+    let rig = Rig::new();
+    let exited = Arc::new(AtomicBool::new(false));
+    assert_eq!(rig.add(10, 0, exits(&exited)), Ok(Added::Seated));
+    let core = &rig.host.core;
+    core.frame.store(4096, Relaxed);
+    let refused = rig.host.hand_over(|engine, frame| {
+        assert_eq!(frame, 4096);
+        assert!(core.running.load(Acquire), "no idle service meets it on its way");
+        Err::<(), _>(("no route".to_string(), engine))
+    });
+    assert_eq!(refused, Err("no route".to_string()));
+    assert_eq!(rig.seat_ids(), [10], "the engine there was");
+    assert_eq!(rig.add_echo(20, 1, 0.5), Ok(Added::Seated), "its slots are serviced");
+    let (engine, frame) = core.take_idle(&mut lock(&core.jack.run)).expect("the engine is back");
+    assert_eq!(frame, 4096);
+    core.park(engine, false);
+    finish(rig, std::slice::from_ref(&exited));
+}
+
 /// An effect seated alone that re-activates as a source at a rebuild heads its chain: at the head a seat
 /// may change role, so it reseats in the next engine a source, as on Windows.
 #[test]
@@ -822,6 +839,18 @@ fn effect_alone_that_reactivates_as_a_source_at_a_rebuild_reseats_a_source() {
 /// ECHO seated would do nothing.
 #[test]
 fn kind_toggle_sent_while_a_fault_retires_the_engine_reaches_the_next_one() {
+    /// Runs its closure once, from the swap's `rebuild`: the old engine is out, its ends still there.
+    struct MidSwap<F>(Mutex<Option<F>>);
+    impl<F: FnOnce() + Send> RebuildHook for MidSwap<F> {
+        fn pause(&self) {}
+        fn rebuild(&self, _generation: u64) -> Vec<Command> {
+            if let Some(run) = lock(&self.0).take() {
+                run();
+            }
+            Vec::new()
+        }
+        fn resume(&self) {}
+    }
     let mut rig = Rig::new();
     let exited = Arc::new(AtomicBool::new(false));
     assert_eq!(rig.add(10, 0, exits(&exited)), Ok(Added::Seated));
@@ -829,7 +858,7 @@ fn kind_toggle_sent_while_a_fault_retires_the_engine_reaches_the_next_one() {
     let seen = Arc::new(Mutex::new(None));
     {
         let (host, seen) = (rig.host.clone(), seen.clone());
-        *lock(&rig.host.core.jack.test.before_retire_locks) = Some(Box::new(move || {
+        *lock(&rig.host.core.rebuild_hook) = Some(Arc::new(MidSwap(Mutex::new(Some(move || {
             let quiet = {
                 let state = lock(&host.core.state);
                 state.gate.is_empty() && !state.model.kind_reseating(UnitKind::Echo) && state.model.kind_reseating(UnitKind::Plugin)
@@ -838,7 +867,7 @@ fn kind_toggle_sent_while_a_fault_retires_the_engine_reaches_the_next_one() {
             let before = pushed();
             let sent = host.send(toggle);
             *lock(&seen) = Some((quiet, sent, before, pushed()));
-        }));
+        })))));
     }
     rig.fault();
     let (quiet, sent, before, after) = lock(&seen).take().expect("the retirement ran the hook");
@@ -2647,13 +2676,13 @@ impl Rig {
             }
             Ok(())
         });
-        let epoch = lock(&self.host.core.jack.run).input.subscribe(&self.host, 1.0, channel, true);
+        let epoch = lock(&self.host.core.jack.input.0).subscribe(&self.host, 1.0, channel, true);
         Page { epoch, held }
     }
 
     /// The page's batch through `input_send`, as beside a running device.
     fn input(&self, page: &Page, items: Vec<InputItem>) -> Result<Option<&'static str>, String> {
-        lock(&self.host.core.jack.run).input.send(&self.host, page.epoch, items, true)
+        lock(&self.host.core.jack.input.0).send(&self.host, page.epoch, items, true)
     }
 
     /// `unit`'s `param` as its plate reads it (the engine's applied value, through the feed).
@@ -2782,7 +2811,7 @@ fn a_pick_the_queue_refuses_is_sent_again() {
 #[test]
 fn a_synth_whose_id_is_reused_takes_the_next_pick() {
     let mut rig = Rig::new();
-    let midi = mode::MidiHost { host: rig.host.clone() };
+    let midi = rig.host.core.jack.input.clone();
     rig.seat_synth(0, 20, Vec::new());
     let page = rig.page();
     assert_eq!(rig.input(&page, vec![select(0), pick(0, 20, ORGAN)]), Ok(None));

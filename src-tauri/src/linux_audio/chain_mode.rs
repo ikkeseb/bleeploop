@@ -12,8 +12,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use lf_engine::{UnitId, SLOT_COUNT};
+use lf_engine::SLOT_COUNT;
 
+use super::input::PageInput;
 use crate::engine_io::chain_cmds::Chains;
 use crate::engine_io::plugins::EngineSlot;
 use crate::engine_io::rig::host::{AppHost, AppLoader};
@@ -65,28 +66,11 @@ impl EngineApp {
         Ok(self.host.clone())
     }
 
-    /// JACK's "MIDI host" is the page's input router (`input::Input`, under `run`): JACK runs no native
-    /// MIDI, the page's notes and picks come through `input_send`. Always there, so never the error the
-    /// Windows app answers when native MIDI does not run.
-    pub(crate) fn with_midi<R>(&self, f: impl FnOnce(&MidiHost) -> R) -> Result<R, String> {
-        Ok(f(&MidiHost { host: self.host.clone() }))
-    }
-}
-
-/// What `EngineApp::with_midi` hands a call: the page's input router, reached under `run`.
-pub(crate) struct MidiHost {
-    pub(crate) host: EngineHost,
-}
-
-impl MidiHost {
-    /// A slot's seated SYNTH may have changed (`chain_cmds::forget_picks`: a chain add on `slot`,
-    /// `unit`'s removal, a restore's add): the page's router forgets the picks it kept for them, so the
-    /// next is sent. Takes `run` as a leaf: every caller holds no lock when it calls (`chain_add`'s and
-    /// `chain_remove`'s blocking task, after `Chains` returned; the restore's detached `lf-rig-call`
-    /// thread, after `add_as_host` returned), so it adds no edge to the lock order. A forget may wait
-    /// behind a device op that holds `run` (a JACK open), delaying that add's answer.
-    pub(crate) fn forget_picks(&self, slot: Option<u8>, unit: UnitId) {
-        super::lock(&self.host.core.jack.run).input.forget_picks(slot, unit);
+    /// JACK's "MIDI host" is the page's input ([`PageInput`]): JACK runs no native MIDI, the page's notes
+    /// and picks come through `input_send`. Always there, so never the error the Windows app answers when
+    /// native MIDI does not run.
+    pub(crate) fn with_midi<R>(&self, f: impl FnOnce(&PageInput) -> R) -> Result<R, String> {
+        Ok(f(&self.host.core.jack.input))
     }
 }
 

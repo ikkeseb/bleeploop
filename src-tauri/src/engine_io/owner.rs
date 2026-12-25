@@ -9,7 +9,6 @@
 //! and once a `GLITCH_EVERY` it logs the fault counters and glitch diagnostics that moved, or a callback
 //! that ran past its period ([`GlitchWatch`]).
 
-use std::mem::ManuallyDrop;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering::{AcqRel, Acquire, Relaxed, Release}};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
@@ -18,13 +17,14 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use lf_engine::grid::Frame;
-use lf_engine::{Engine, EngineConfig, EngineHandle, TimedCommand, SLOT_COUNT};
+use lf_engine::{Engine, EngineConfig, SLOT_COUNT};
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use super::callback::{Run, Tap, TapEnd, JOIN_CHANNELS, LATENCY_SAMPLES, MAX_DEVICE_BLOCK};
 use super::driver::{Driver, Endpoints, Mirror, Spec, StartError, Streams, Wiring};
 use super::pipes::{self, PipeConfig};
-use super::{transition, unit_host, BlockLoad, Core, DeviceEvent, DeviceRequest, DeviceStatus, Ends, HostConfig, InputPick, IoDiag, OpenError, Rt};
+use super::rebuild::{end_engine, swap_engine};
+use super::{transition, BlockLoad, Core, DeviceEvent, DeviceRequest, DeviceStatus, HostConfig, InputPick, IoDiag, OpenError, Rt};
 use crate::asio_startup::AsioStatusReport;
 use crate::engine_io::AudioBackend;
 
@@ -52,118 +52,6 @@ pub(crate) const GLITCH_EVERY: Duration = Duration::from_secs(1);
 /// The owner thread's stack: engines are built and moved on it (`Engine` is ~20 KB inline; a Windows
 /// thread gets 1 MB by default), with room to spare.
 const STACK: usize = 4 << 20;
-/// Put a new engine (built at `config`'s rate) in place of the running one, with no device running,
-/// and hand back the old one for the caller to drop off the audio thread (`None` when there was none,
-/// or when a unit panicked on its way out and the old engine was leaked: `evict`). The old engine's
-/// units go to their plugin owners: pending installs land first, then every unit is evicted into
-/// `Core::evicted` (`SlotHost::take_evicted`). Every port is held across the swap, so a plugin owner
-/// cannot slip an install into the old engine, and the new terms are published before any unit is
-/// handed back, so its owner re-activates it at them. The input path's handshake brackets it
-/// ([`super::RebuildHook`]: paused first, told the new generation before the replay, resumed after it).
-/// The device owner's rebuild, and the test device's.
-pub(crate) fn swap_engine(core: &Core, engine: Engine, handle: EngineHandle, config: EngineConfig) -> Option<Engine> {
-    // Before any lock here: the hook takes its own, which comes before `settings`.
-    let hook = core.rebuild_hook.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if let Some(hook) = &hook {
-        hook.pause();
-    }
-    let EngineHandle { commands, events, slots, overview, session, scope, tuner, unit_meters } = handle;
-    let mut ports = core.ports.each_ref().map(|p| p.lock().unwrap_or_else(|e| e.into_inner()));
-    core.rate.store(config.sample_rate, Relaxed);
-    core.max_block.store(config.max_block as u32, Relaxed);
-    // Never dropped in here: handed back at the end, or leaked when a unit panicked on its way out (`evict`).
-    let mut old = {
-        let mut rt = rt(core);
-        rt.faulted = false;
-        core.fault.store(false, Relaxed);
-        rt.engine.replace(engine).map(ManuallyDrop::new)
-    };
-    core.rt.clear_poison();
-    // What it applied, read as it left the audio thread, before `rebuild_handoff`.
-    let applied = old.as_deref().and_then(Engine::applied_mixes);
-    let transport = old.as_deref().and_then(|e| e.applied_meter().map(|meter| (e.clock().bpm(), meter)));
-    let unsent: Vec<_> = old.as_deref().map(|e| e.unsent_toggles().collect()).unwrap_or_default();
-    // The generation this swap makes (only the swapping thread raises it).
-    let generation = core.engine_gen.load(Acquire) + 1;
-    let clean = match old.as_deref_mut() {
-        Some(old) => unit_host::rebuild_handoff(core, &mut ports, old, generation),
-        None => {
-            unit_host::begin_first_engine(core, generation);
-            true
-        }
-    };
-    for (port, new) in ports.iter_mut().zip(slots) {
-        **port = Some(new);
-    }
-    // What the input path still meant to send (the note target, the wheels, unit commands) joins
-    // the memory and gate before the replay.
-    let unsent_input = hook.as_ref().map(|hook| hook.rebuild(generation)).unwrap_or_default();
-    {
-        // The kept settings go in first, in order: they apply at the new engine's first block. Taken
-        // before `ends`, as a sender takes them, so no batch splits around the replay. The old engine's
-        // last mixes join them first, so the replay is the mix it applied: what its event ring still
-        // holds, then each lane's mix read from the engine itself (off the audio thread now), which a
-        // full ring may have refused (read before `evict`, so a leaked engine's counts too). One that
-        // has not taken all the commands queued ahead of its first block reads as nothing (its replay
-        // is not all applied). Its other events go with it, as its loops do.
-        let mut settings = core.settings.lock().unwrap_or_else(|e| e.into_inner());
-        let mut ends = core.ends.lock().unwrap_or_else(|e| e.into_inner());
-        // Its ring is peeked here, under both, in the section that replaces its ends: a send waits for
-        // that and goes to the new ring, so no tempo, meter or unit command lands in the old ring unread.
-        let unapplied: Vec<_> = old.as_deref_mut().map(|e| e.unapplied_transport().collect()).unwrap_or_default();
-        let unapplied_units: Vec<_> = old.as_deref_mut().map(|e| e.unapplied_unit_commands().collect()).unwrap_or_default();
-        let gen = core.engine_gen.load(Acquire);
-        {
-            let mut stash = core.stash.lock().unwrap_or_else(|e| e.into_inner());
-            stash.reset(generation);
-            let mut state = core.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(ends) = ends.as_mut() {
-                super::drain(&mut settings, &mut state, &mut ends.events, gen, &core.chain_protocol_errors, |_| {});
-            }
-            state.gate.on_rebuild(unapplied_units, unsent_input.iter().copied());
-        }
-        if let Some((frame, mixes)) = applied {
-            for (lane, mix) in mixes.iter().enumerate() {
-                settings.mixed(gen, frame, lane as u8, mix);
-            }
-        }
-        // Its tempo and meter as applied, which a full ring may have kept from the feed too.
-        if let Some((bpm, meter)) = transport {
-            settings.transported(gen, bpm, meter);
-        }
-        // A tempo or meter it was sent and never applied (a change while the device was stopped, or
-        // during this swap): kept as sent, for the new engine to weigh.
-        for command in &unapplied {
-            settings.unapplied(command);
-        }
-        // The answers its full ring refused, owed at each setting's applied value: newer than any it
-        // drained.
-        for (toggle, on) in unsent {
-            settings.toggled(gen, toggle, on);
-        }
-        for command in &unsent_input {
-            settings.record(command);
-        }
-        let scope_bin = lf_engine::scope::scope_bin_frames(config.sample_rate) as u32;
-        let ends = ends.insert(Ends { commands, pushed: 0, events, overview, session: Some(session), scope, scope_bin, tuner, rate: config.sample_rate, unit_meters });
-        let replay: Vec<_> = settings.replay().collect();
-        let made = core.engine_gen.fetch_add(1, Release) + 1;
-        debug_assert_eq!(made, generation, "another thread raised the engine generation mid-swap");
-        settings.follow(made);
-        for command in replay {
-            if ends.commands.push(TimedCommand { frame: None, command }).is_err() {
-                core.counters.commands_full.fetch_add(1, Relaxed);
-            } else {
-                ends.pushed += 1;
-                settings.pushed(&command);
-            }
-        }
-    }
-    if let Some(hook) = hook {
-        hook.resume();
-    }
-    old.filter(|_| clean).map(ManuallyDrop::into_inner)
-}
 
 /// WASAPI join: the ring's capacity and the fill it holds. The capacity holds the capture that runs
 /// before the output opens (the premise runs measured ~300 ms; the prime drops it) without a drop. The
@@ -757,8 +645,7 @@ impl<D: Driver> Owner<D> {
     fn build(&mut self, rate: u32, evict: bool) {
         let began = Instant::now();
         let config = EngineConfig { max_loop_seconds: self.config.max_loop_seconds, ..EngineConfig::new(rate) };
-        let (engine, handle) = Engine::new(config);
-        let old = swap_engine(&self.core, engine, handle, config);
+        let old = swap_engine(&self.core, Some(Engine::new(config)));
         debug_assert!(old.is_none() || evict, "an engine is replaced only for another rate or a fault");
         drop(old);
         log::info!("[engine_io] engine built at {rate} Hz in {} ms{}", began.elapsed().as_millis(), if evict { "; the old one's units wait for their owners" } else { "" });
@@ -1178,27 +1065,7 @@ impl<D: Driver> Owner<D> {
     /// first, stopped, as at a rebuild.
     fn shutdown(&mut self) {
         self.stop(true);
-        let engine = rt(&self.core).engine.take();
-        let mut ports = self.core.ports.each_ref().map(|p| p.lock().unwrap_or_else(|e| e.into_inner()));
-        let next = self.core.engine_gen.load(Acquire) + 1;
-        let engine = engine.and_then(|engine| {
-            let mut engine = ManuallyDrop::new(engine);
-            unit_host::rebuild_handoff(&self.core, &mut ports, &mut engine, next).then(|| ManuallyDrop::into_inner(engine))
-        });
-        for port in ports.iter_mut() {
-            **port = None;
-        }
-        self.core.rate.store(0, Relaxed);
-        self.core.max_block.store(0, Relaxed);
-        {
-            let mut ends = self.core.ends.lock().unwrap_or_else(|e| e.into_inner());
-            *ends = None;
-            let mut stash = self.core.stash.lock().unwrap_or_else(|e| e.into_inner());
-            stash.reset(next);
-            self.core.engine_gen.fetch_add(1, Release);
-        }
-        drop(ports);
-        drop(engine);
+        end_engine(&self.core);
         log::info!("[engine_io] the device owner stopped");
     }
 }

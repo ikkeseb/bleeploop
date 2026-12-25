@@ -524,25 +524,24 @@ impl Prepared {
     pub fn rate(&self) -> u32 {
         self.status.sample_rate
     }
+    /// What can still stop this route from taking an engine: the client failed, or a route went.
+    pub fn check(&self) -> Result<(), String> {
+        if let Some(why) = self.run.signals.failure() {
+            return Err(why.into());
+        }
+        if !self.run.routes_connected() {
+            return Err("A JACK route disappeared during device switching".into());
+        }
+        Ok(())
+    }
     pub fn start(
         mut self,
         engine: Box<Engine>,
         first_frame: i64,
     ) -> Result<Device, (String, Box<Engine>)> {
-        if let Some(why) = self.run.signals.failure() {
-            return Err((why.into(), engine));
-        }
-        if engine.config().sample_rate != self.rate() || engine.config().max_block == 0 {
-            return Err((
-                "Engine and JACK device configurations disagree".into(),
-                engine,
-            ));
-        }
-        if !self.run.routes_connected() {
-            return Err((
-                "A JACK route disappeared during device switching".into(),
-                engine,
-            ));
+        debug_assert!(engine.config().sample_rate == self.rate() && engine.config().max_block != 0);
+        if let Err(why) = self.check() {
+            return Err((why, engine));
         }
         self.run.sender.push((engine, first_frame)).map_err(
             |rtrb::PushError::Full((engine, _))| {

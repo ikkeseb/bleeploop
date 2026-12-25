@@ -16,7 +16,7 @@
 //! (before the first engine, or under one that has not taken all the commands queued ahead of its
 //! first block) the commands sent for it are kept
 //! instead, as bootstrap: replayed into the next engine, then replaced by its first `Mix` for the lane.
-//! A rebuild projects the replaced engine's last mixes before its replay (`owner.rs` `swap_engine`):
+//! A rebuild projects the replaced engine's last mixes before its replay (`rebuild.rs` `swap_engine`):
 //! what its event ring still holds, then each lane's mix read from the engine itself
 //! (`Engine::applied_mixes`), so a mix the full ring refused is not lost.
 //!

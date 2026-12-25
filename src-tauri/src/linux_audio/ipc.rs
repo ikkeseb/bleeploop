@@ -71,9 +71,8 @@ pub(crate) async fn midi_subscribe(
     origin: f64,
     channel: Channel<Value>,
 ) -> Result<u64, String> {
-    let mut run = lock(&state.host.core.jack.run);
-    let active = run.device.is_some();
-    Ok(run.input.subscribe(&state.host, origin, channel, active))
+    let run = lock(&state.host.core.jack.run);
+    Ok(lock(&state.host.core.jack.input.0).subscribe(&state.host, origin, channel, run.device.is_some()))
 }
 
 #[tauri::command]
@@ -82,9 +81,9 @@ pub(crate) async fn input_send(
     epoch: u64,
     items: Vec<InputItem>,
 ) -> Result<Option<&'static str>, String> {
-    let mut run = lock(&state.host.core.jack.run);
+    let run = lock(&state.host.core.jack.run);
     let running = run.device.as_ref().is_some_and(|d| d.fault().is_none());
-    run.input.send(&state.host, epoch, items, running)
+    lock(&state.host.core.jack.input.0).send(&state.host, epoch, items, running)
 }
 
 #[tauri::command]

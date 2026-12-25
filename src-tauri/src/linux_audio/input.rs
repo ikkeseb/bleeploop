@@ -1,13 +1,48 @@
 //! Page input uses the same ownership and bounded command queue as native MIDI on Windows.
+use std::sync::Mutex;
+
 use lf_engine::{Command, TimedCommand};
 use serde_json::{json, Value};
 use tauri::ipc::Channel;
 
-use crate::engine_io::midi::queue::{Fold, Out, Queue, Refused};
+use crate::engine_io::midi::queue::{Out, Queue, Refused};
 use crate::engine_io::midi::router::{Owner, Router};
 use crate::engine_io::midi::ui_route::{ui_route, UiRoute};
 use crate::engine_io::wire::{InputEvent, InputItem, WireCommand};
-use crate::engine_io::EngineHost;
+use crate::engine_io::{lock, EngineHost, RebuildHook};
+
+/// The page's input under a lock of its own, which the page's sends, the feed's idle pass and an engine
+/// swap share (`Jack` has its place in the lock order).
+#[derive(Default)]
+pub(crate) struct PageInput(pub(super) Mutex<Input>);
+
+impl PageInput {
+    /// A slot's seated SYNTH may have changed (`chain_cmds::forget_picks`: a chain add on `slot`,
+    /// `unit`'s removal, a restore's add): the router forgets the picks it kept for them, so the next is
+    /// sent, as native MIDI's router does on Windows. Every caller holds no lock when it calls.
+    pub(crate) fn forget_picks(&self, slot: Option<u8>, unit: lf_engine::UnitId) {
+        lock(&self.0).router.forget_picks(slot, unit);
+    }
+}
+
+/// The page input's part in an engine swap, as native MIDI's (`engine_io/midi/mod.rs`). The swap holds
+/// `run`, as every send does, so no send meets the pause.
+impl RebuildHook for PageInput {
+    fn pause(&self) {
+        lock(&self.0).queue.pause();
+    }
+
+    fn rebuild(&self, _generation: u64) -> Vec<Command> {
+        let mut input = lock(&self.0);
+        let (fold, units) = input.queue.rebuild();
+        input.router.engine_rebuilt();
+        fold.commands().chain(units).collect()
+    }
+
+    fn resume(&self) {
+        lock(&self.0).queue.resume();
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Input {
@@ -51,35 +86,8 @@ impl Input {
         }
     }
 
-    /// The engine was replaced: what the old one sounded or held is forgotten, and the queue empties into
-    /// the folded target and wheels (for [`Input::resend`]) and its unit commands and kind toggles in queue
-    /// order (for the chain host's gate, `Gate::on_rebuild`, as the Windows MIDI host's rebuild hands
-    /// them over). Called under `run`, in the section that installs the new engine.
-    pub(super) fn take_rebuilt(&mut self) -> (Fold, Vec<Command>) {
-        self.router.engine_rebuilt();
-        self.queue.rebuild()
-    }
-
-    /// Send the fold [`Input::take_rebuilt`] returned to the new engine, once the install has released
-    /// the ports (a send takes `settings`, then `ends`, then `state`).
-    pub(super) fn resend(&self, host: &EngineHost, fold: Fold) {
-        for command in fold.commands() {
-            let _ = host.send(TimedCommand {
-                frame: None,
-                command,
-            });
-        }
-    }
-
     pub(super) fn drain(&mut self, host: &EngineHost) {
         self.queue.drain(&mut |command| host.send(command).map_err(drop));
-    }
-
-    /// A chain add or removal may have changed a slot's seated SYNTH: the router forgets the picks
-    /// it kept for `slot` and `unit`, so the next is sent (`chain_cmds::forget_picks`, through
-    /// `mode::MidiHost`, as native MIDI's router forgets them on Windows).
-    pub(super) fn forget_picks(&mut self, slot: Option<u8>, unit: lf_engine::UnitId) {
-        self.router.forget_picks(slot, unit);
     }
 
     /// One batch into the queue, whole; a refused attack (or synth pick) is undone in the router,

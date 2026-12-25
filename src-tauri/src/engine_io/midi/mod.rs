@@ -115,7 +115,7 @@ pub use store::{ImportReport, Listed};
 #[cfg(test)]
 pub(crate) use store::{Blocked, Origin};
 
-use super::{EngineHost, RebuildHook};
+use super::{lock, EngineHost, RebuildHook};
 use actions::UiRoute;
 use bindings::Kind;
 use learn::{Fire, Learn};
@@ -497,11 +497,6 @@ pub(crate) struct Core {
     events: Events,
     /// Drains the engine refused (its ring was full): in the release log, at most a line a second.
     failed_sends: AtomicU64,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // A panic on a port callback is caught, so a lock may be poisoned: the state stays usable.
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Core {

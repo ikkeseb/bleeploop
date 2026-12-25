@@ -22,6 +22,7 @@
 //! | this file | [`EngineHost`] and the state its threads share ([`Core`]) |
 //! | `owner` | W: the device owner thread: every transition, one at a time, and the fallback on a loss |
 //! | `transition` | W: the owner's decisions as pure functions (the kernel), with their table tests |
+//! | `rebuild` | the engine swap: a new engine in place of the old, or none, with the units, the settings, the gate and the input path carried over |
 //! | `callback` | W: the callback bodies (ASIO and WASAPI, input and output) and a run's shared state |
 //! | `driver` | W: the seam the owner opens streams through; `cpal_driver` is the real one, `fake_driver` (tests) the hardware-free one |
 //! | `slot_host` | W: [`SlotHost`]: a legacy plugin slot's install/remove/eviction handshake, an adapter over `unit_host`'s table |
@@ -205,6 +206,7 @@ pub(crate) mod plugins {
         Empty,
     }
 }
+pub(crate) mod rebuild;
 // On Windows its commands are registered in DEV builds only (`lib.rs`); release keeps the close for shutdown.
 #[cfg_attr(all(windows, not(debug_assertions)), allow(dead_code))]
 pub mod rig;
@@ -668,6 +670,11 @@ pub(crate) struct Rt {
     pub(crate) tone: Option<Box<tone::ToneRig>>,
 }
 
+/// `mutex`, a poisoned one too: its state is still its owner's to clean up.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Who takes `settings` or `ends` (`lock_at`): the input path (`EngineHost::send_all`), the feed
 /// (`drain_feed`), or another reader.
 #[derive(Clone, Copy, Debug)]
@@ -786,12 +793,14 @@ pub(crate) struct Core {
     pub(crate) jack: crate::linux_audio::Jack,
 }
 
-/// What an engine rebuild tells the input path: native MIDI's one queue (`midi`), whose commands were
-/// made for the engine being replaced (`docs/ARCHITECTURE.md` § Decided: native MIDI, a rebuild needs
-/// no WebView). `owner.rs` `swap_engine` calls it on whatever thread swaps (the device owner), never on
-/// the audio thread and never under `settings` or `ends` (the input path sends under its own lock,
-/// which comes before them): [`RebuildHook::pause`] before the swap, [`RebuildHook::rebuild`] once the
-/// new engine is in, [`RebuildHook::resume`] once its settings replay is queued. It needs nothing of
+/// What an engine rebuild tells the input path: native MIDI's one queue (`midi`; on JACK the page
+/// input's, `linux_audio/input.rs`), whose commands were made for the engine being replaced
+/// (`docs/ARCHITECTURE.md` § Decided: native MIDI, a rebuild needs no WebView). `rebuild.rs` `swap_engine`
+/// calls it on whatever thread swaps, never on the audio thread and never under `settings` or `ends` (the
+/// input path sends under its own lock, which comes before them): [`RebuildHook::pause`] before the swap,
+/// [`RebuildHook::rebuild`] once the new engine is in, [`RebuildHook::resume`] once its settings replay is
+/// queued. It calls all three when it leaves no engine too (a fault on JACK, the shutdown): the engine the
+/// queue's commands were made for is gone either way. It needs nothing of
 /// the WebView, so a stalled UI cannot hold a recovery up. Its methods change the input path's own
 /// state and nothing else: the caller holds every slot port, so they send nothing and call no UI sink
 /// (one that reached `SlotHost::remove` would wait on a lock its own thread holds); the input path's
@@ -799,7 +808,7 @@ pub(crate) struct Core {
 pub trait RebuildHook: Send + Sync {
     /// Hold back fresh input and stop sending.
     fn pause(&self);
-    /// The engine of generation `generation` replaced the old one. Returns what the input path meant to
+    /// The old engine is out, and the generation is `generation` from here on. Returns what the input path meant to
     /// send and never did that survives the swap: the latest note target and wheels for the settings
     /// memory (recorded before the replay, so the new engine gets them through the replay alone) and
     /// any queued unit commands and kind toggles in queue order for the host's unit-command gate.
@@ -991,7 +1000,7 @@ impl Core {
         #[cfg(target_os = "linux")]
         {
             drop(guard);
-            self.retire_latched(&mut crate::linux_audio::lock(&self.jack.run));
+            self.retire_latched(&mut lock(&self.jack.run));
         }
     }
 

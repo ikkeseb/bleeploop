@@ -19,22 +19,19 @@ mod rig_tests;
 
 pub(crate) use device::{in_rt_callback, list_inputs, list_outputs};
 
-use lf_engine::{
-    Engine, EngineConfig, EngineHandle, LaneState, SlotPort, TimedCommand, SLOT_COUNT, TRACK_COUNT,
-};
+use lf_engine::{Engine, EngineConfig, LaneState, SLOT_COUNT, TRACK_COUNT};
 use std::sync::atomic::{
     AtomicBool,
     Ordering::{Acquire, Relaxed, Release},
 };
-use std::mem::ManuallyDrop;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
 use device::{Device, Prepared};
 
-use crate::engine_io::ends::Ends;
 use crate::engine_io::feed::FeedThread;
-use crate::engine_io::{chain_cmds, rig, unit_host, AudioBackend, Core, DeviceEvent, DeviceRequest, DeviceStatus, EngineHost, InputPick, OpenError};
+use crate::engine_io::rebuild::{end_engine, swap_engine};
+use crate::engine_io::{chain_cmds, lock, rig, AudioBackend, Core, DeviceEvent, DeviceRequest, DeviceStatus, EngineHost, InputPick, OpenError};
 use crate::host::tone::ToneStore;
 
 pub(crate) struct App {
@@ -113,7 +110,7 @@ fn exit_bounded(host: &EngineHost, bound: std::time::Duration, exit: impl FnOnce
 /// an empty record). Then the feed stops (`stop_feed`), then the units go while the device plays (a held
 /// op stops waiting: `set_closing`); then the device closes, and the engine that close kept is evicted
 /// (a unit whose removal was held goes back to its owner before the owners are joined; `run` is not
-/// held here, R5), and the owners joined. One worker under one bound: the unload never starts while a
+/// held by then, R5), and the owners joined. One worker under one bound: the unload never starts while a
 /// close that ran out of time may still read the model, and no step waits on one the bound gave up on.
 fn exit_in_order(host: &EngineHost, chain: Option<(&rig::Rig, &chain_cmds::Chains)>, stop_feed: impl FnOnce()) {
     if let Some((rig, _)) = chain {
@@ -124,20 +121,17 @@ fn exit_in_order(host: &EngineHost, chain: Option<(&rig::Rig, &chain_cmds::Chain
         host.set_closing();
         chains.unload_all(host);
     }
-    host.close();
+    host.shutdown();
     if let Some((_, chains)) = chain {
-        host.core.retire_idle();
         chains.join_all();
     }
 }
 
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 impl Default for EngineHost {
     fn default() -> EngineHost {
-        EngineHost { core: Arc::new(Core::new()) }
+        let core = Core::new();
+        *lock(&core.rebuild_hook) = Some(core.jack.input.clone());
+        EngineHost { core: Arc::new(core) }
     }
 }
 
@@ -145,14 +139,16 @@ impl Default for EngineHost {
 ///
 /// Only open, close, fault teardown and channel changes take `op`. The controls and feed keep reading the
 /// previous device while a silent candidate negotiates with JACK. Lock order in a transition is `op` →
-/// `session_busy` (only across a rate change) → `run`, then the shared chain host's order, ports →
-/// settings → ends → stash → state (`unit_host.rs`). `Core::rt` holds the engine while it is idle and is
-/// taken last, or alone. No audio callback takes these locks.
+/// `session_busy` (only across a rate change) → `run`, then an engine swap's, ports → page input →
+/// settings → ends → stash → state (`rebuild.rs`, `unit_host.rs`). A send holds `run` and the page input
+/// together, so it stays in one piece against a device's stop. `Core::rt` holds the engine while it is
+/// idle and is taken last, or alone. No audio callback takes these locks.
 #[derive(Default)]
 pub(crate) struct Jack {
     op: Mutex<()>,
     exiting: AtomicBool,
     pub(crate) run: Mutex<Run>,
+    pub(crate) input: Arc<input::PageInput>,
     #[cfg(test)]
     test: TestHooks,
 }
@@ -172,9 +168,6 @@ struct TestHooks {
     device: AtomicBool,
     /// The test renders the engine as a callback would, so nothing is applied idle, unfaded.
     renders: AtomicBool,
-    /// Called once by `retire_engine` after the handoff, before it takes `settings`, where a test sends
-    /// through the real path into the window.
-    before_retire_locks: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// Run at each [`FeedAt`] (outside this lock), where a test holds a feed pass against the rig's close.
     feed: Mutex<Option<Arc<dyn Fn(FeedAt) + Send + Sync>>>,
     /// A fake device's block clock, which `EngineHost::feed_anchor` and `EngineHost::block_clock` read
@@ -228,96 +221,30 @@ impl Core {
     }
 
     /// The device is gone (or never started): its engine is idle again, and `running` goes down after it.
-    fn park(&self, engine: Option<Box<Engine>>) {
+    /// One whose callback panicked is latched `faulted` with it, so nobody services it.
+    fn park(&self, engine: Box<Engine>, faulted: bool) {
         let mut rt = lock(&self.rt);
-        rt.engine = engine.map(|engine| *engine);
+        rt.engine = Some(*engine);
+        if faulted {
+            self.latch_fault(&mut rt);
+        }
         self.running.store(false, Release);
     }
 
-    /// Retire an engine that panicked while idle (`Core::latch_fault`), as a callback's fault does: its
-    /// units go back to their owners.
+    /// Retire an engine that panicked, in a device's callback or while idle (`Core::latch_fault`): its
+    /// units go back to their owners, and no engine is left until the next open.
     pub(crate) fn retire_latched(&self, run: &mut Run) {
-        let engine = {
-            let mut rt = lock(&self.rt);
-            if !rt.faulted {
-                return;
-            }
-            rt.faulted = false;
-            self.fault.store(false, Relaxed);
-            rt.engine.take().map(Box::new)
-        };
-        log::error!("[plugin_host] the idle engine panicked");
+        let _ = run;
+        if !lock(&self.rt).faulted {
+            return;
+        }
+        log::error!("[plugin_host] the engine panicked");
         self.device_event(DeviceEvent::EngineFaulted);
-        self.frame.store(0, Relaxed);
-        self.retire_engine(run, engine);
+        drop(swap_engine(self, None));
     }
 
     fn device_event(&self, event: DeviceEvent) {
         lock(&self.device_events).push(event);
-    }
-
-    /// Leave no engine: a fault's (`stop_device`, the idle service's panic) or the shutdown's. Every unit
-    /// goes back to its owner (or leaks with an engine that panicked while evicting it), and the engine's
-    /// ends go. Under the caller's `run`.
-    ///
-    /// It is the shared rebuild handoff into a generation with no engine: each owner
-    /// holds its box until the next engine's terms (`UnitHost::terms` is `None` meanwhile). The old ring
-    /// is drained before its ends go (R4): its `Seat`, `Chain` and `UnitParam` events reach the model,
-    /// and the unit commands it never applied join the gate, ahead of the ones held there.
-    fn retire_engine(&self, run: &mut Run, engine: Option<Box<Engine>>) {
-        let _ = run;
-        let mut ports = self.ports.each_ref().map(lock);
-        let next = self.engine_gen.load(Acquire) + 1;
-        // Never dropped while a unit may still be in it: leaked when the handoff left one there.
-        let mut old = engine.map(ManuallyDrop::new);
-        let clean = match old.as_deref_mut() {
-            Some(engine) => unit_host::rebuild_handoff(self, &mut ports, engine, next),
-            None => true,
-        };
-        for port in ports.iter_mut() {
-            **port = None;
-        }
-        #[cfg(test)]
-        if let Some(hook) = lock(&self.jack.test.before_retire_locks).take() {
-            hook();
-        }
-        {
-            let mut settings = lock(&self.settings);
-            let mut ends = lock(&self.ends);
-            // Read under `settings` and `ends`, which every sender holds while it pushes (as the Windows
-            // retirement and `new_engine` read it): after the handoff the gate holds each unit command,
-            // but lets a kind toggle with nothing of its kind reseating into the old ring, and one pushed
-            // after an earlier read would go with this engine (invariant 2).
-            let unapplied: Vec<_> = old.as_deref_mut().map(|e| e.unapplied_unit_commands().collect()).unwrap_or_default();
-            let mut stash = lock(&self.stash);
-            let mut state = lock(&self.state);
-            let gen = self.engine_gen.load(Acquire);
-            if let Some(ends) = ends.as_mut() {
-                unit_host::drain(&mut settings, &mut state, &mut ends.events, gen, &self.chain_protocol_errors, |_| {});
-            }
-            stash.reset(next);
-            state.gate.on_rebuild(unapplied, []);
-            *ends = None;
-            self.engine_gen.fetch_add(1, Release);
-        }
-        drop(ports);
-        if let Some(engine) = old {
-            if clean {
-                drop(ManuallyDrop::into_inner(engine));
-            }
-        }
-    }
-
-    /// The shutdown's: evict the engine a close kept (`retire_engine`) and withdraw the chain units' terms.
-    fn retire_idle(&self) {
-        let mut run = lock(&self.jack.run);
-        let engine = self.take_idle(&mut run).map(|(engine, _)| engine);
-        self.retire_engine(&mut run, engine);
-        self.park(None);
-        self.frame.store(0, Relaxed);
-        drop(run);
-        self.rate.store(0, Relaxed);
-        self.max_block.store(0, Relaxed);
     }
 }
 
@@ -325,23 +252,6 @@ impl Core {
 pub(crate) struct Run {
     device: Option<Device>,
     request: Option<DeviceRequest>,
-    input: input::Input,
-}
-
-fn engine_ends(handle: EngineHandle, rate: u32) -> (Ends, [SlotPort; SLOT_COUNT]) {
-    let ends = Ends {
-        commands: handle.commands,
-        pushed: 0,
-        events: handle.events,
-        overview: handle.overview,
-        session: Some(handle.session),
-        scope: handle.scope,
-        scope_bin: lf_engine::scope::scope_bin_frames(rate) as u32,
-        tuner: handle.tuner,
-        rate,
-        unit_meters: handle.unit_meters,
-    };
-    (ends, handle.slots)
 }
 
 impl EngineHost {
@@ -443,27 +353,19 @@ impl EngineHost {
     // join: a poisoned engine was discarded, so even a same-rate candidate gets a fresh one.
     fn install(&self, route: Prepared, request: DeviceRequest) -> Result<DeviceStatus, String> {
         let rate = route.rate();
-        let retained = {
+        let kept = {
             let mut run = lock(&self.core.jack.run);
-            if self.core.engine_rate() == Some(rate) {
-                self.core.take_idle(&mut run)
-            } else {
-                None
-            }
+            self.core.retire_latched(&mut run);
+            self.core.engine_rate() == Some(rate)
         };
-        let device = if let Some((engine, frame)) = retained {
-            match route.start(engine, frame) {
-                Ok(device) => device,
-                Err((why, engine)) => {
-                    self.core.park(Some(engine));
-                    return Err(why);
-                }
-            }
-        } else {
-            // start only validates the ready route and submits the engine; every graph wait
-            // and the old client's close completed before this short handoff.
-            self.new_engine(rate, |engine| route.start(engine, 0).map_err(|(why, _)| why))?
-        };
+        if !kept {
+            // While the engine there is still can stay: from here on it is gone, whatever the start says.
+            route.check()?;
+            self.new_engine(rate);
+        }
+        // start only validates the ready route and submits the engine; every graph wait
+        // and the old client's close completed before this short handoff.
+        let device = self.hand_over(|engine, frame| route.start(engine, frame))?;
         let status = device.status();
         let mut run = lock(&self.core.jack.run);
         run.device = Some(device);
@@ -471,101 +373,32 @@ impl EngineHost {
         Ok(status)
     }
 
-    /// A new engine at `rate` in place of the idle one (if any), which `start` takes over (a device's
-    /// start; a test parks it). The settings replay is in its ring before `start`, so it
-    /// applies ahead of the first callback, and a failed `start` publishes nothing: the idle engine
-    /// stays. Then the replaced engine's units go back to their owners, who re-activate them at the
-    /// new terms.
-    ///
-    /// That is the shared rebuild handoff (`unit_host::rebuild_handoff`, or
-    /// `begin_first_engine` when no engine was left), with every port held through the publication of
-    /// the new terms, ports, ends and generation (R3), so no owner submits into a new port under the old
-    /// generation. The gate becomes the old engine's unapplied unit commands, the gate as it was, then
-    /// the page's queued ones (R4). The old ring is not popped: its unit events reached the model in the
-    /// handoff (peeked), and the settings memory refuses its mixes once it follows the new generation.
-    fn new_engine<D>(&self, rate: u32, start: impl FnOnce(Box<Engine>) -> Result<D, String>) -> Result<D, String> {
+    /// The idle engine to a device's `start`, with the frame it stopped at. One that fails gives it back,
+    /// and it is idle again as it was.
+    fn hand_over<D>(&self, start: impl FnOnce(Box<Engine>, i64) -> Result<D, (String, Box<Engine>)>) -> Result<D, String> {
+        let taken = self.core.take_idle(&mut lock(&self.core.jack.run));
+        let (engine, frame) = taken.ok_or("the audio engine stopped while the device opened")?;
+        start(engine, frame).map_err(|(why, engine)| {
+            self.core.park(engine, false);
+            why
+        })
+    }
+
+    /// A new engine at `rate` in place of the idle one (if any), idle in `Core::rt` until a device takes it.
+    fn new_engine(&self, rate: u32) {
         // Pool allocation is off the run lock. A snapshot of the previous session still has
         // its retained engine here until this candidate takes over.
-        let config = EngineConfig::new(rate);
-        let max_block = config.max_block;
-        let (engine, handle) = Engine::new(config);
-        let (mut ends, new_ports) = engine_ends(handle, rate);
-        let mut run = lock(&self.core.jack.run);
-        // Before the locks below: one that faulted while idle is retired here, and that takes them.
-        let old = self.core.take_idle(&mut run).map(|(engine, _)| engine);
-        // Up before a first engine reaches a device too; a failed start parks the old one, which clears it.
-        self.core.running.store(true, Release);
-        // Lock order: run → ports → settings (`Core`).
-        let mut ports = self.core.ports.each_ref().map(lock);
-        let mut settings = lock(&self.core.settings);
-        let replay: Vec<_> = settings.replay().collect();
-        for &command in &replay {
-            if ends.commands.push(TimedCommand { frame: None, command }).is_err() {
-                self.core.park(old);
-                return Err("settings exceed the engine command ring".to_string());
-            }
-            ends.pushed += 1;
-        }
-        let started = match start(Box::new(engine)) {
-            Ok(started) => started,
-            Err(why) => {
-                self.core.park(old);
-                return Err(why);
-            }
+        let new = Engine::new(EngineConfig::new(rate));
+        let old = {
+            let mut run = lock(&self.core.jack.run);
+            // One that faulted while idle is retired as that, so the page hears of it.
+            self.core.retire_latched(&mut run);
+            let old = swap_engine(&self.core, Some(new));
+            self.core.frame.store(0, Relaxed);
+            self.core.break_tuner(0);
+            old
         };
-        let next = self.core.engine_gen.load(Acquire) + 1;
-        // The terms a unit handed back re-activates at, under every port (`UnitHost::terms`).
-        self.core.rate.store(rate, Relaxed);
-        self.core.max_block.store(max_block as u32, Relaxed);
-        // Never dropped while a unit may still be in it: leaked when the handoff left one there.
-        let mut old = old.map(ManuallyDrop::new);
-        let clean = match old.as_deref_mut() {
-            Some(old) => unit_host::rebuild_handoff(&self.core, &mut ports, old, next),
-            None => {
-                unit_host::begin_first_engine(&self.core, next);
-                true
-            }
-        };
-        // The gain an exchange brought the old engine unseen: the replay above read the settings before it.
-        for command in lock(&self.core.state).model.take_levels() {
-            settings.record(&command);
-            if ends.commands.push(TimedCommand { frame: None, command }).is_ok() {
-                ends.pushed += 1;
-            }
-        }
-        let unapplied: Vec<_> = old.as_deref_mut().map(|e| e.unapplied_unit_commands().collect()).unwrap_or_default();
-        let (fold, input_units) = run.input.take_rebuilt();
-        for (port, new) in ports.iter_mut().zip(new_ports) {
-            **port = Some(new);
-        }
-        {
-            let mut existing = lock(&self.core.ends);
-            {
-                let mut stash = lock(&self.core.stash);
-                stash.reset(next);
-                let mut state = lock(&self.core.state);
-                state.gate.on_rebuild(unapplied, input_units);
-            }
-            *existing = Some(ends);
-            let gen = self.core.engine_gen.fetch_add(1, Release) + 1;
-            debug_assert_eq!(gen, next, "another thread raised the engine generation mid-install");
-            settings.follow(gen);
-            for command in replay {
-                settings.pushed(&command);
-            }
-        }
-        drop(settings);
-        drop(ports);
-        self.core.frame.store(0, Relaxed);
-        self.core.break_tuner(0);
-        run.input.resend(self, fold);
-        drop(run);
-        if let Some(old) = old {
-            if clean {
-                drop(ManuallyDrop::into_inner(old));
-            }
-        }
-        Ok(started)
+        drop(old);
     }
 
     // The caller owns device_op. During jack_client_close the old rings stay reachable,
@@ -577,18 +410,13 @@ impl EngineHost {
         };
         let (mut engine, frame, faulted) = device.stop();
         if faulted {
-            let mut run = lock(&self.core.jack.run);
-            self.core.device_event(DeviceEvent::EngineFaulted);
-            self.core.frame.store(0, Relaxed);
-            // Never drop a plugin unit with the engine: it goes back to its owner (or leaks). The page's
-            // queue is left as it is: the next engine's install rebuilds it.
-            self.core.retire_engine(&mut run, Some(engine));
-            self.core.park(None);
+            self.core.park(engine, true);
+            self.core.retire_latched(&mut lock(&self.core.jack.run));
             return;
         }
         engine.punch_out();
         self.core.frame.store(frame, Relaxed);
-        self.core.park(Some(engine));
+        self.core.park(engine, false);
         self.core.break_tuner(frame);
         if let Some(why) = reason {
             self.core.device_event(DeviceEvent::Lost {
@@ -601,6 +429,13 @@ impl EngineHost {
     fn close(&self) {
         let _op = lock(&self.core.jack.op);
         self.stop_device(None);
+    }
+
+    /// Close the device and drop the engine; a unit still in it goes back to its owner first.
+    fn shutdown(&self) {
+        self.close();
+        let _run = lock(&self.core.jack.run);
+        end_engine(&self.core);
     }
 
     fn set_channel(&self, slot: usize, channel: Option<InputPick>) -> Result<(), String> {
@@ -659,7 +494,7 @@ impl EngineHost {
             let mut run = lock(&self.core.jack.run);
             // No owner thread sees a fault latched while idle (`publish_if_idle`, a session job).
             self.core.retire_latched(&mut run);
-            run.input.drain(self);
+            lock(&self.core.jack.input.0).drain(self);
         }
         self.core.service_slots_if_idle();
     }
@@ -688,8 +523,8 @@ mod tests {
         let host = EngineHost::default();
         let mut config = EngineConfig::new(RATE);
         config.max_loop_seconds = 3.0;
-        let (mut engine, handle) = Engine::new(config);
-        *lock(&host.core.ends) = Some(engine_ends(handle, RATE).0);
+        drop(swap_engine(&host.core, Some(Engine::new(config))));
+        let (mut engine, _) = host.core.take_idle(&mut lock(&host.core.jack.run)).unwrap();
         let mut input = input::Input::default();
         let epoch = input.subscribe(&host, 1.0, Channel::new(|_| Ok(())), true);
         let mut send = |payload: Value| {
@@ -752,7 +587,7 @@ mod tests {
             played > 1.0,
             "the loop must remain audible with its input silenced: {played}"
         );
-        lock(&host.core.rt).engine = Some(engine);
+        host.core.park(engine, false);
         let bytes = host.snapshot(false).unwrap();
         let size = u32::from_le_bytes(bytes[..4].try_into().unwrap()) as usize;
         let header: Value = serde_json::from_slice(&bytes[4..4 + size]).unwrap();
@@ -789,18 +624,16 @@ mod tests {
         let host = EngineHost::default();
         let mut config = EngineConfig::new(16_000);
         config.max_loop_seconds = 1.0;
-        let (mut engine, handle) = Engine::new(config);
-        *lock(&host.core.ends) = Some(engine_ends(handle, 16_000).0);
+        drop(swap_engine(&host.core, Some(Engine::new(config))));
+        let (mut engine, _) = host.core.take_idle(&mut lock(&host.core.jack.run)).unwrap();
         let epoch = {
-            let mut run = lock(&host.core.jack.run);
-            let epoch = run
-                .input
-                .subscribe(&host, 1.0, Channel::new(|_| Ok(())), true);
+            let mut input = lock(&host.core.jack.input.0);
+            let epoch = input.subscribe(&host, 1.0, Channel::new(|_| Ok(())), true);
             let press = serde_json::from_value(
                 json!([{"input":{"note":{"owner":"key:A","note":60,"velocity":90,"on":true}}}]),
             )
             .unwrap();
-            assert_eq!(run.input.send(&host, epoch, press, true).unwrap(), None);
+            assert_eq!(input.send(&host, epoch, press, true).unwrap(), None);
             epoch
         };
         let cx = ProcessContext {
@@ -811,7 +644,7 @@ mod tests {
             input_frames: 0,
         };
         engine.process(&cx, &[0.0; 128], &mut [0.0; 128], &mut [0.0; 128]);
-        lock(&host.core.rt).engine = Some(engine);
+        host.core.park(engine, false);
 
         let req: DeviceRequest = serde_json::from_value(json!({"backend":"Jack","inputChannels":[0,0]})).unwrap();
         let (started, preparing) = mpsc::sync_channel(0);
@@ -844,8 +677,7 @@ mod tests {
                     json!([{"input":{"note":{"owner":"key:A","note":60,"velocity":0,"on":false}}}]),
                 )
                 .unwrap();
-                let result = lock(&play_host.core.jack.run)
-                    .input
+                let result = lock(&play_host.core.jack.input.0)
                     .send(&play_host, epoch, release, false)
                     .unwrap();
                 let ends = lock(&play_host.core.ends);
