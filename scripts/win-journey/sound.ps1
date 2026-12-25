@@ -1,0 +1,45 @@
+# Two virtual sound cables (VB-CABLE), as LABSN/sound-ci-helpers installs one: the first carries a test
+# signal into the app's input, the second takes the app's output, so nothing feeds back.
+$ErrorActionPreference = 'Stop'
+$dir = Join-Path $env:RUNNER_TEMP 'cable'
+New-Item -ItemType Directory -Force $dir | Out-Null
+$helpers = 'https://raw.githubusercontent.com/LABSN/sound-ci-helpers/19599c3a177e6420c061a473b5aa63d1bc73c925/windows'
+$files = @(
+  @("$helpers/devcon.exe", 'devcon.exe', '97cff42f8c0fe4fbdf991273159516bf78090625a933c3983ebd6f62284e329a'),
+  @("$helpers/vbcable.cer", 'vbcable.cer', 'db9f6f54a13ef2ede5a8a7ba69dc841dc0711ba77ae7b173dd093e8455a4ed7e'),
+  @('https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip', 'vbcable.zip', 'bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90')
+)
+foreach ($f in $files) {
+  $to = Join-Path $dir $f[1]
+  Invoke-WebRequest $f[0] -OutFile $to
+  $sha = (Get-FileHash $to -Algorithm SHA256).Hash.ToLower()
+  if ($sha -ne $f[2]) { throw "$($f[1]) sha256 mismatch: $sha" }
+}
+Expand-Archive (Join-Path $dir 'vbcable.zip') (Join-Path $dir 'vbcable')
+$devcon = Join-Path $dir 'devcon.exe'
+function Cables { @(Get-PnpDevice -Class MEDIA -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains 'VBAudioVACWDM' }) }
+function Install($inf) {
+  & $devcon install (Join-Path $dir "vbcable\$inf") VBAudioVACWDM | Out-Host
+  $c = Cables
+  $c | Format-Table -AutoSize Status, FriendlyName, InstanceId | Out-String | Write-Host
+  return ($c.Count -gt 0) -and -not ($c | Where-Object Status -NE 'OK')
+}
+$inf = 'vbMmeCable64_win10.inf'
+if (-not (Install $inf)) {
+  & $devcon remove VBAudioVACWDM | Out-Host
+  certutil -addstore TrustedPublisher (Join-Path $dir 'vbcable.cer') | Out-Host
+  $inf = 'vbMmeCable64_win7.inf'
+  if (-not (Install $inf)) { throw 'no cable driver loads' }
+}
+# A second one, for the app's output.
+if (-not (Install $inf)) { Write-Warning 'the second cable is not OK' }
+foreach ($svc in 'AudioEndpointBuilder', 'AudioSrv') { Restart-Service $svc -Force -ErrorAction Continue }
+# The runner's image denies the microphone, and so every input, to the user.
+reg add 'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone' /v Value /t REG_SZ /d Allow /f | Out-Host
+reg add 'HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged' /v Value /t REG_SZ /d Allow /f | Out-Host
+Start-Sleep 5
+Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | Format-Table -AutoSize Status, FriendlyName, InstanceId | Out-String -Width 200 | Write-Host
+try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Warning "resolution: $_" }
+Add-Type -AssemblyName System.Windows.Forms
+Write-Host "screen $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+exit 0
