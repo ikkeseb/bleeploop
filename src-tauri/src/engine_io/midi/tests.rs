@@ -892,6 +892,30 @@ fn between_two_sounds_a_pedal_starts_no_take_and_still_ends_one() {
     assert_eq!(r.take(), [Action::RecDub, Action::Hold(0), Action::Release(0)].map(Command::Action));
 }
 
+// The page's own gate hears of a gap a feed frame late, so its REC meets the pedal's check here too: a bare
+// looper press and the lane's reason, the rest of its batch as sent. A take that runs is ended as before.
+#[test]
+fn between_two_sounds_the_pages_rec_starts_no_take() {
+    let r = Rig::new();
+    r.take();
+    r.events();
+    let recs = [
+        (Command::RecDub(1), Some(1)),
+        (Command::Action(Action::RecDub), None),
+        (Command::ActionOn(2, Action::RecDub), Some(2)),
+        (Command::ActionOn(3, Action::Hold(0)), Some(3)),
+    ];
+    for (rec, target) in recs {
+        r.engine.between.store(true, Relaxed);
+        assert_eq!(r.host.ui_commands(vec![Command::SelectTrack(4), rec, Command::Action(Action::PlayStop)]), Ok(None));
+        assert_eq!(r.take(), [Command::SelectTrack(4), Command::Press, Command::Action(Action::PlayStop)], "{rec:?}");
+        assert_eq!(r.events(), [MidiEvent::RecWaits { target }], "{rec:?}");
+        r.engine.between.store(false, Relaxed);
+        assert_eq!(r.host.ui_commands(vec![rec]), Ok(None));
+        assert_eq!((r.take(), r.events()), (vec![rec], vec![]), "no gap, or a take that runs");
+    }
+}
+
 // Decision 7: a new document (a reload, a recovery) subscribes, which releases the old one's holds and
 // refuses its late input of every kind (a note, a slot pick, a panic, a blur), and cancels a learn
 // the old page left listening (an unload runs no cleanup); a blur releases the document's holds;
