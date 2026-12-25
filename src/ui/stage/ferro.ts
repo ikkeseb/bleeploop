@@ -1,373 +1,390 @@
-import { picture } from './picture';
-import { spring, type Sound } from './stage-sound';
+import { LANES, feed } from './stage-feed';
+import { DUB, INPUT, PLAY, REC, picture } from './picture';
+import { LIVE, spring, trail, voice, type Sound } from './stage-sound';
 
 /**
- * FERRO: a mound of glossy black ferrofluid on a satin plate in studio light, the music the magnet under it.
- * Each note sends a ripple ring from the crown out across the dome, the bass raises the spikes, the drums
- * shoot the centre spires up on the kick and make the tips quiver, the pad swells the dome and brightens the
- * softboxes, the lead lights the LED ring and its pool on the plate. In silence it melts back into a smooth
- * breathing mirror dome.
+ * FERRO: a black lake of ferrofluid in studio light with a magnet under it for each lane. The lanes stand in an arc,
+ * lane 1 at the left, and the live input in front of them, a player before the band. All that a crown does is its
+ * own lane's: a sound shoots its middle spikes up, runs out through the rest and on over the lake as rings, with
+ * light in the state's colour welling up between them. A low voice raises few and heavy spikes, a high one many
+ * fine ones. Muted or stopped it melts flat and leaves its place open; an empty lane has none, so one loop fills
+ * the picture.
  */
-const RINGS = 4; // ripple rings alive at once, the oldest reused
-const RING = 20;
-const RING_START = 0.16; // rad of polar angle from the top
-const RING_V = 2.1; // rad/s
+const CROWNS = LANES + 1;
+const APART = 1; // between two lanes' magnets, and how far they step back and forth
+const STEP = 0.52;
+const SPAN = 3.1; // how far out a sound is followed
+const SPEED = 1.55; // its way out, units/s
+const SAMPLES = 32;
+/** In `U`: four vec4s a crown from `CROWN`, then its swell, four samples a vec4, from `SWELL`. */
+const CROWN = 2;
+const SWELL = CROWN + 4 * CROWNS;
+const SIZE = SWELL + (CROWNS * SAMPLES) / 4;
 
-const FRAG = `#define uField U[0].x     // spike height drive
-#define uKick U[0].y      // the centre spires shoot up most
-#define uQuiver U[0].z    // signed
-#define uCrown U[0].w     // crown rotation (rad)
-#define uRipple U[1].xy   // the beat's ripple over the spikes: front (polar rad), amplitude
-#define uDensity U[1].z
-#define uSharp U[1].w
-#define uRad U[2].xyx     // dome radii
-#define uWob U[2].z
-#define uFull U[2].w
-#define uRing U[3].x      // LED ring
-#define uPool U[3].y      // pool light on the plate
-#define uStrip U[3].z     // softbox gain
-#define uPh U[3].w        // slow phase of the wobble
-#define uAz U[4].x
-#define uEl U[4].y
-#define uArpOn U[4].z     // any ring alive
-#define uArp(i) U[5 + (i)].xy // a note's ring: front (polar rad), height
-vec3 uCamPos, uCamF, uCamR, uCamU;
-const float NSP = 190.0;           // spherical Fibonacci points over the full sphere (upper half = crown)
-const float HMAX = 0.6;            // spike height at field 1, centre of the crown
-const float GCAP = 1.15;           // soft cap on field x ripple x quiver
-const float SINK = 0.11;           // rest apex depth below the dome (keeps the rest dome smooth)
-const float SPIKE_K = 0.08;        // smin fillet spike -> dome
-const float SPIKE_UP = 0.9;        // how far spikes lean toward vertical (0 = along the dome normal)
-const float SIN_A = 0.33, COS_A = 0.944; // spike half angle
-const float PLATE_R = 1.5, PLATE_Y = -0.07;
-const float STRIP_I = 9.0;         // softbox radiance
-const float PHI = 1.61803398875;
+const FRAG = `#define uAz U[0].x
+#define uEl U[0].y
+#define uWide U[0].z  // half the width the crowns take, and half the depth
+#define uDeep U[0].w
+#define uStrip U[1].x // softbox gain
+#define uMid U[1].y   // the middle of the depth
+#define uTall U[1].z  // the tallest crown
+#define PLACE(i) U[${CROWN} + 4 * (i)]     // x, z, radius, how high it may reach
+#define SHAPE(i) U[${CROWN + 1} + 4 * (i)] // the mound's height, the spikes', their spacing, the crown's turn
+#define LEAN(i) U[${CROWN + 2} + 4 * (i)]  // the way the spikes lean (x, z), their quiver, their twist (rad a unit up)
+#define TONE(i) U[${CROWN + 3} + 4 * (i)]  // the state's light, open (0 melted)
+const float SPLAY = 0.3;   // the field's lines spread: outer spikes lean out
+const float FOCAL = 2.4;
+const float STRIP_I = 9.0;
+float uPix;        // a pixel's size at distance 1
+vec3 uCamPos, uCamF, uCamR, uCamU, S1C, S2C, PC, RC;
+int gI;            // the crown whose cell this is
+float gD, gUp, gR, gCell; // (gCell: as far as a step may go before spikes not looked at may stand there)
+// distance to the fluid; height over the mound, of its radius; distance from its middle, of its radius
 
 float sq(float x) { return x * x; }
-
-float sdEll(vec3 p, vec3 r) {
-  float k0 = length(p / r), k1 = max(length(p / (r * r)), 1e-5);
-  return k0 * (k0 - 1.0) / k1;
+float swell(int i, float r) {
+  float x = min(r * ${((SAMPLES - 1) / SPAN).toFixed(5)}, ${(SAMPLES - 1.001).toFixed(3)});
+  int k = int(x), at = ${SWELL} + i * ${SAMPLES / 4};
+  return mix(U[at + (k >> 2)][k & 3], U[at + ((k + 1) >> 2)][(k + 1) & 3], x - float(k));
 }
 
-float sdPlate(vec3 p) {
-  const float er = 0.035;
-  vec2 d = vec2(length(p.xz) - PLATE_R + er, abs(p.y - PLATE_Y * 0.5) + PLATE_Y * 0.5 + er);
-  return min(max(d.x, d.y), 0.0) + length(max(d, 0.0)) - er;
+// A cone from a sphere of r1 at the origin to one of r2 at h along +y (Quilez).
+float cone(vec2 q, float r1, float r2, float h) {
+  if (h <= r1 - r2) return length(q) - r1;
+  float b = (r1 - r2) / h, a = sqrt(1.0 - b * b), k = dot(q, vec2(-b, a));
+  if (k < 0.0) return length(q) - r1;
+  if (k > a * h) return length(q - vec2(0.0, h)) - r2;
+  return dot(q, vec2(a, b)) - r1;
 }
 
-// One spike: index i of the spherical Fibonacci set, p in the crown's rotated frame.
-float spike(vec3 p, float i, float tipR) {
-  float m = 1.0 - 1.0 / NSP;
-  float ph = TAU * fract(i * PHI);
-  float ct = m - 2.0 * i / NSP;
-  float st = sqrt(max(0.0, 1.0 - ct * ct));
-  vec3 q = vec3(cos(ph) * st, ct, sin(ph) * st);
-  float th = acos(clamp(ct, -1.0, 1.0));             // polar angle from the top
-  // graded crown: a tall central spire cluster stepping down in rings. uFull (phrase swell) lifts the
-  // centre most and the rings only a little, so a peak reads as a taller crown, not an even spike field
-  float crown = mix(0.14 + 0.1 * uFull, 1.0, pow(smoothstep(1.2, 0.0, th), mix(1.7, 1.3, uFull)))
-              * (1.0 - smoothstep(0.82, 1.08, th));
-  float h0 = hash11(i * 1.37 + 0.5);
-  // outer rings thin out: past ~0.45 rad a growing share of points stays sunk, keeping the shoulder smooth
-  float keep = smoothstep(0.0, 0.12, mix(1.15, -0.2, smoothstep(0.45, 0.98, th)) - hash11(i * 2.71 + 0.3));
-  float thr = 0.78 * th / 1.2 + 0.16 * h0;            // the crown grows outward from the top
-  float dEff = uDensity - 0.55 * max(uDensity - 0.6, 0.0);   // rich peaks fill in the top, not the shoulder
-  float dens = smoothstep(thr - 0.14, thr + 0.14, dEff) * keep;
-  float rip = 1.0 + uRipple.y * exp(-sq((th - uRipple.x) / 0.24));
-  float quiv = 1.0 + uQuiver * (h0 * 2.0 - 1.0);
-  float vari = 0.88 + 0.12 * sin(uPh * 1.1 + h0 * TAU);
-  float kickW = mix(0.3, 1.35, smoothstep(1.05, 0.0, th));
-  float g = smin(max(uField + uKick * kickW, -0.2) * rip * quiv, GCAP, 0.35);   // soft cap keeps kick peaks below the HUD band
-  float h = HMAX * g * crown * dens * vari;
-  vec3 b = q * uRad;
-  vec3 ax = normalize(normalize(q / uRad) + vec3(0.0, SPIKE_UP, 0.0));  // field lines lean spikes upright
-  vec3 apex = b + ax * (h - SINK - tipR);            // rounded tip top at h - SINK
-  vec3 lp = p - apex;
-  float along = dot(lp, ax);
-  vec2 q2 = vec2(length(lp - ax * along), -along);
-  const vec2 c = vec2(SIN_A, COS_A);
-  float d = length(q2 - c * max(dot(q2, c), 0.0));
-  d *= (q2.x * c.y - q2.y * c.x < 0.0) ? -1.0 : 1.0;
-  d = max(d - tipR, -dot(p - b, ax) - 0.22);           // cap the cone inside the dome
-  return d;
-}
-
-// Nearest spikes via the inverse spherical Fibonacci lattice (Keinert et al. 2015): 4 candidates.
-float spikes(vec3 p) {
-  vec3 dir = normalize(p / uRad);
-  vec3 P = vec3(dir.x, dir.z, dir.y);
-  float n = NSP, m = 1.0 - 1.0 / n;
-  float phi = min(atan(P.y, P.x), PI), cosT = P.z;
-  float k = max(2.0, floor(log(max(n * PI * sqrt(5.0) * (1.0 - cosT * cosT), 1e-6)) / log(PHI * PHI)));
-  float Fk = pow(PHI, k) / sqrt(5.0);
-  vec2 F = vec2(round(Fk), round(Fk * PHI));
-  vec2 ka = 2.0 * F / n;
-  vec2 kb = TAU * (fract((F + 1.0) * PHI) - (PHI - 1.0));
-  mat2 iB = mat2(ka.y, -ka.x, kb.y, -kb.x) / (ka.y * kb.x - ka.x * kb.y);
-  vec2 cc = floor(iB * vec2(phi, cosT - m));
-  float tipR = mix(0.034, 0.016, uSharp);
-  float d = 1e5;
-  for (int s = 0; s < 4; s++) {
-    vec2 uv = vec2(float(s - 2 * (s / 2)), float(s / 2));
-    float i = clamp(round(dot(F, uv + cc)), 0.0, n - 1.0);
-    d = min(d, spike(p, i, tipR));
+// A crown at p, from its own middle: a mound with a field of spikes on it.
+float crown(int i, vec3 p) {
+  vec4 at = PLACE(i), s = SHAPE(i), lean = LEAN(i);
+  float r = length(p.xz) / at.z, in1 = max(1.0 - r * r, 0.0);
+  float b = s.x * in1 * sqrt(in1);
+  float d = (p.y - b) / sqrt(1.0 + sq(3.0 * s.x / at.z * r * sqrt(in1)));
+  gUp = (p.y - b) / at.z; gR = r; gCell = 1e5;
+  if (s.y < 0.004 || r > 1.35) return d;
+  // the spikes stand on a hexagonal lattice, as ferrofluid's do; look the point up where its field line starts
+  float w = s.w + lean.w * p.y;
+  vec2 turn = vec2(cos(w), sin(w));
+  vec2 l = p.xz / at.z, ln = lean.xy;
+  l = vec2(turn.x * l.x + turn.y * l.y, turn.x * l.y - turn.y * l.x);
+  ln = vec2(turn.x * ln.x + turn.y * ln.y, turn.x * ln.y - turn.y * ln.x);
+  float y = p.y / at.z, dy = max(gUp, 0.0), g = s.z;
+  vec2 c0 = (l - ln * dy) / (1.0 + SPLAY * dy);
+  for (int k = 0; k < 2; k++) {
+    float inc = max(1.0 - dot(c0, c0), 0.0);
+    dy = max(y - s.x / at.z * inc * sqrt(inc), 0.0);
+    c0 = (l - ln * dy) / (1.0 + SPLAY * dy);
   }
-  return d;
+  float rc0 = length(c0);
+  gCell = at.z * (0.34 * g + 0.6 * max(dy - 1.45 * s.y / at.z * (0.22 + 0.78 * sq(1.0 - min(rc0, 1.0))), 0.0) + 0.6 * max(rc0 - 0.8, 0.0));
+  c0 /= g;
+  vec2 ax = vec2(c0.x - 0.57735 * c0.y, 1.1547 * c0.y), f = fract(ax);
+  ax = floor(ax);
+  float far = step(1.0, f.x + f.y), sp = 1e5;
+  for (int v = 0; v < 3; v++) {
+    vec2 id = ax + (v == 0 ? vec2(far) : v == 1 ? vec2(1, 0) : vec2(0, 1));
+    float h0 = hash12(id + float(i) * 17.0 + 40.0), h1 = hash12(id.yx * 1.7 + float(i) * 9.0 + 80.0);
+    vec2 c = (vec2(id.x + 0.5 * id.y, 0.866025 * id.y) + 0.2 * (vec2(h0, h1) - 0.5)) * g;
+    float rc = length(c), edge = 1.0 - smoothstep(0.42, 0.74, rc);
+    if (edge <= 0.0) continue;
+    // tall in the middle, stepping down; each takes the sound as it comes by
+    float tall = s.y * edge * (0.22 + 0.78 * sq(1.0 - rc)) * (0.75 + 0.35 * h0);
+    tall *= max(swell(i, rc * at.z) + lean.z * (h1 - 0.5), 0.0) / at.z;
+    float r1 = 0.4 * g, r2 = 0.08 * g, in2 = max(1.0 - rc * rc, 0.0);
+    vec3 axis = normalize(vec3(c.x * SPLAY + ln.x, 1.0, c.y * SPLAY + ln.y).xyz);
+    vec3 q = vec3(l.x - c.x, y - s.x / at.z * in2 * sqrt(in2) + r1 * (1.35 + 0.5 * (1.0 - sat(tall / g))), l.y - c.y);
+    float al = dot(q, axis);
+    sp = smin(sp, cone(vec2(length(q - axis * al), al), r1, r2, tall + r1), 0.1 * g);
+  }
+  return smin(d, sp * at.z, 0.45 * g * at.z);
 }
 
-float mound(vec3 p) {
-  vec3 dir = normalize(p / uRad + vec3(0.0, 1e-4, 0.0));
-  float wob = uWob * (sin(dir.x * 3.1 + uPh * 1.3) * sin(dir.z * 2.7 - uPh * 0.9 + 1.0)
-                    + 0.6 * sin(dir.y * 4.0 + dir.x * 2.0 - uPh * 1.1));
-  float d = sdEll(p, uRad) - wob;
-  // arp ripple rings: a crest with a shallow trough behind it, running out from the crown
-  // (only near the surface: farther out the ~0.02 bump cannot change where the march lands)
-  if (uArpOn > 0.0 && d < 0.06) {
-    float th = acos(clamp(dir.y, -1.0, 1.0)), rp = 0.0;
-    for (int k = 0; k < ${RINGS}; k++) {
-      float x = (th - uArp(k).x) / 0.12;
-      if (uArp(k).y > 0.0 && abs(x) < 2.6) rp += uArp(k).y * 1.6 * (x + 0.35) * exp(-x * x);
-    }
-    d -= rp * smoothstep(1.55, 1.15, th);
+// A safe step along a ray. A point meets one crown, and only looks as far as the next one's cell.
+float fluid(vec3 p) {
+  float first = 1e5, second = 1e5;
+  gI = 0;
+  for (int i = 0; i < ${CROWNS}; i++) {
+    vec4 at = PLACE(i);
+    if (at.z < 0.02) continue;
+    float e = max(length(p.xz - at.xy) - 1.12 * at.z, p.y - at.w);
+    if (e < first) { second = first; first = e; gI = i; }
+    else second = min(second, e);
   }
-  if (uField + max(uKick, 0.0) > 0.02 && d < HMAX * 1.8 + 0.05) {
-    vec3 pr = p; pr.xz = rot2(uCrown) * pr.xz;
-    d = smin(d, spikes(pr), SPIKE_K);
-  }
-  return d;
+  if (first > 0.08) { gD = p.y; gR = 9.0; gUp = 0.0; return min(p.y, first + 0.02); }
+  vec4 at = PLACE(gI);
+  gD = crown(gI, p - vec3(at.x, 0.0, at.y));
+  return min(min(gD, gCell), max(second, 0.0) + 0.03);
 }
+float solid(vec3 p) { fluid(p); return gD; }
 
-float map(vec3 p) { return smin(mound(p), sdPlate(p), 0.07); }
-
-vec3 calcN(vec3 p) {
-  const vec2 k = vec2(1.0, -1.0); const float e = 0.0015;
-  return normalize(k.xyy * map(p + k.xyy * e) + k.yyx * map(p + k.yyx * e) +
-                   k.yxy * map(p + k.yxy * e) + k.xxx * map(p + k.xxx * e));
+vec3 calcN(vec3 p, float e) {
+  const vec2 k = vec2(1.0, -1.0);
+  return normalize(k.xyy * solid(p + k.xyy * e) + k.yyx * solid(p + k.yyx * e) +
+                   k.yxy * solid(p + k.yxy * e) + k.xxx * solid(p + k.xxx * e));
 }
 
 float calcAO(vec3 p, vec3 n) {
   float occ = 0.0, sca = 1.0;
-  for (int i = 0; i < 5; i++) {
-    float h = 0.02 + 0.075 * float(i);
-    occ += (h - map(p + n * h)) * sca;
-    sca *= 0.75;
+  for (int i = 0; i < 4; i++) {
+    float h = 0.015 + 0.045 * float(i);
+    occ += (h - solid(p + n * h)) * sca;
+    sca *= 0.72;
   }
-  return sat(1.0 - 2.2 * occ);
+  return sat(1.0 - 3.2 * occ);
 }
 
-float softShadow(vec3 ro, vec3 rd) {
-  float res = 1.0, t = 0.04;
-  for (int i = 0; i < 22; i++) {
-    float h = mound(ro + rd * t);
-    res = min(res, 9.0 * h / t);
-    t += clamp(h, 0.03, 0.3);
-    if (res < 0.002 || t > 3.0) break;
-  }
-  return sat(res);
-}
-
-// Studio: two warm softbox strips, one big faint cool panel, an accent LED ring low around the plate.
-const vec3 S1C = normalize(vec3(-0.62, 0.72, 0.32));   // key strip, above left
-const vec3 S2C = normalize(vec3(0.66, 0.52, -0.54));   // second strip, above right, behind
-const vec3 PC  = normalize(vec3(0.75, 0.25, 0.62));    // cool panel, front right, low
-const vec3 RC  = normalize(vec3(0.0, -0.22, -1.0));    // rim strip: a lit sweep low behind the subject
+// Studio: two warm softbox strips, a faint cool panel, a lit sweep low behind.
 float panel(vec3 r, vec3 c, vec3 longAx, vec2 hs, float soft) {
   float z = dot(r, c);
   if (z <= 0.05) return 0.0;
   vec3 u = normalize(longAx - c * dot(longAx, c)), v = cross(c, u);
   vec2 q = vec2(dot(r, u), dot(r, v)) / z;
-  vec2 e = abs(q) - hs;
-  // a real softbox: soft edges and a hot centre falling off toward the ends and sides
-  float fall = (1.0 - 0.55 * sq(sat(abs(q.x) / hs.x))) * (1.0 - 0.35 * sq(sat(abs(q.y) / hs.y)));
-  return fall * (1.0 - smoothstep(-soft * 1.6, soft * 1.6, e.x)) * (1.0 - smoothstep(-soft, soft * 1.4, e.y));
+  return exp(-1.6 * sq(q.x / hs.x) - 1.8 * sq(q.y / (hs.y + soft)));
 }
 vec3 env(vec3 r, float rough) {
   float s = 0.014 + rough;
-  vec3 c = uFloor * (0.5 + 1.3 * sat(r.y));                        // dark studio ceiling: the fluid stays black
-  c += uWarm * STRIP_I * uStrip * panel(r, S1C, vec3(0.25, 0.0, 1.0), vec2(1.25, 0.11), s);
-  c += uWarm * STRIP_I * uStrip * 0.75 * panel(r, S2C, vec3(0.0, 1.0, 0.0), vec2(0.9, 0.1), s);
+  vec3 c = uFloor * (0.5 + 1.3 * sat(r.y)) + vec3(0.03, 0.036, 0.05);
+  c += uWarm * STRIP_I * uStrip * panel(r, S1C, uCamR * 0.25 - uCamF, vec2(1.25, 0.1), s);
+  c += uWarm * STRIP_I * uStrip * 0.75 * panel(r, S2C, vec3(0.0, 1.0, 0.0), vec2(0.9, 0.09), s);
   c += vec3(0.55, 0.68, 0.95) * 0.16 * panel(r, PC, vec3(0.0, 1.0, 0.0), vec2(0.9, 0.7), s + 0.15);
-  c += uAccent * uRing * 0.45 * exp(-sq((r.y - 0.06) / (0.022 + rough * 0.4)));   // LED ring: a crisp line, not a tint
-  // below the horizon: the dark plate, with the accent pool near the mound
-  float below = smoothstep(0.02, -0.08, r.y);
-  c = mix(c, uFloor * 1.2 + uAccent * uPool * 0.04, below);
-  // rim: grazing reflections catch a cool-white sweep behind, so the silhouette reads against the stage
-  c += vec3(0.62, 0.7, 0.82) * 0.9 * panel(r, RC, vec3(1.0, 0.0, 0.0), vec2(2.6, 0.45), s + 0.12);
+  c += vec3(0.62, 0.7, 0.82) * 0.9 * panel(r, RC, uCamR, vec2(2.6, 0.45), s + 0.12);
   return c;
 }
 
-/** The camera looks at the mound from some 28 degrees above the plate. */
+// The light a crown sends up between its spikes, at the point the last solid() met.
+vec3 well(int i, float up, float r, float deep) {
+  vec4 tone = TONE(i);
+  float e = swell(i, r * PLACE(i).z), hot = deep * deep * e * e;
+  vec3 c = tone.rgb * tone.w * (0.01 + e * e) * deep * deep * exp(-max(up, 0.0) * 7.0);
+  return (c * 3.4 + uWarm * hot * deep * 0.5 * exp(-max(up, 0.0) * 12.0)) * (1.0 - smoothstep(0.7, 1.1, r));
+}
+
+// Black fluid: a clear coat over next to nothing.
+vec3 look(int i, vec3 p, vec3 n, vec3 rd, float ao, float form, float up) {
+  float nv = max(-dot(n, rd), 0.0);
+  float F = 0.045 + 0.955 * pow(1.0 - nv, 5.0);
+  vec3 c = 0.006 * (uWarm * max(dot(n, S1C), 0.0) * 0.3 * form + 0.05) * ao;
+  vec3 r = reflect(rd, n);
+  vec4 tone = TONE(i);
+  // where a spike runs into the mound the bent fluid mirrors the softboxes as small crescents: damp them
+  vec4 at = PLACE(i);
+  vec2 q = (p.xz - at.xy) / at.z;
+  float in1 = max(1.0 - dot(q, q), 0.0);
+  vec3 dome = normalize(vec3(q.x, 0.0, q.y) * 3.0 * SHAPE(i).x / at.z * sqrt(in1) + vec3(0.0, 1.0, 0.0));
+  float bent = form * smoothstep(0.03, 0.25, 1.0 - dot(n, dome)) * (1.0 - smoothstep(0.04, 0.3, up));
+  c += env(r, 0.008) * F * mix(0.12, 1.0, ao * ao) * (1.0 - 0.9 * bent);
+  // the flanks catch the state's light off the lake
+  return c + tone.rgb * tone.w * swell(i, 0.1) * form * F * 2.6 * exp(-sq((r.y + 0.02) / 0.16) - 1.4 * max(up, 0.0)) * ao;
+}
+
+/** The camera looks over the lake from the player's side; an upright window looks along the arc instead. */
 void aim() {
-  vec3 dir = vec3(cos(uEl) * sin(uAz), sin(uEl), cos(uEl) * cos(uAz));
-  uCamPos = vec3(0.0, 0.1, 0.0) + 4.5 * dir;
+  float aspect = uRes.x / uRes.y, up = sat((1.0 - aspect) / 0.2);
+  float az = uAz + 0.5 * PI * up, el = mix(uEl, 0.95, up);
+  float wide = mix(uWide, uDeep + 0.5, up), high = mix(0.55 * uTall + 0.45 * uDeep, uWide * 0.85, up);
+  float dist = FOCAL * 2.0 * max(wide / aspect, high) + mix(uDeep * 0.5, 0.6, up);
+  vec3 dir = vec3(cos(el) * sin(az), sin(el), cos(el) * cos(az));
   uCamF = -dir;
   uCamR = normalize(cross(uCamF, vec3(0, 1, 0)));
   uCamU = cross(uCamR, uCamF);
+  uCamPos = vec3(0.0, 0.4 * uTall, uMid) + dist * dir;
+  uPix = 1.0 / (uRes.y * FOCAL);
+  mat3 cam = mat3(uCamR, vec3(0, 1, 0), normalize(vec3(dir.x, 0.0, dir.z)));
+  S1C = cam * normalize(vec3(-0.62, 0.72, 0.32));
+  S2C = cam * normalize(vec3(0.66, 0.52, -0.54));
+  PC = cam * normalize(vec3(0.75, 0.25, 0.62));
+  RC = cam * normalize(vec3(0.0, -0.22, -1.0));
+}
+
+// near: the closest the ray came to a spike it missed, in pixels.
+float march(vec3 ro, vec3 rd, float t, float end, out float near) {
+  near = 9.0;
+  for (int i = 0; i < 120; i++) {
+    float d = fluid(ro + rd * t);
+    if (gD < 0.0006 * t) return t;
+    if (gUp > 0.04 && gR < 2.0) near = min(near, gD / (t * uPix));
+    t += d * 0.85;
+    if (t > end) break;
+  }
+  return -1.0;
+}
+
+// One sample. edge: how much the point's silhouette may alias (its depth, its crown).
+vec3 render(vec2 fc, out vec2 edge) {
+  vec2 sp = (fc / uRes - vec2(0.5, 0.52)) * vec2(uRes.x / uRes.y, 1.0);
+  vec3 rd = normalize(sp.x * uCamR + sp.y * uCamU + FOCAL * uCamF), ro = uCamPos;
+  vec3 bg = uFloor * (0.4 + 0.3 * exp(-dot(sp, sp) * 2.0)), col = bg;
+  float top = uTall + 0.05;
+  edge = vec2(0.0);
+  if (rd.y > -0.01) return bg;
+  float start = max((top - ro.y) / rd.y, 0.0), lake = -ro.y / rd.y;
+  float near;
+  float t = march(ro, rd, start, lake + 0.01, near);
+  if (t < 0.0) t = lake;
+  vec3 p = ro + rd * t;
+  solid(p);
+  int id = gI;
+  float up = gUp, r = gR;
+  // how much of the point is open lake: its rings are light on a mirror, not form
+  float open = max(smoothstep(0.86, 1.1, r), 1.0 - TONE(id).w);
+  vec3 n = calcN(p, 0.0012 + 0.0002 * t), rings = vec3(0.0);
+  if (open > 0.0) {
+    vec2 tilt = vec2(0.0);
+    for (int i = 0; i < ${CROWNS}; i++) {
+      vec4 at = PLACE(i);
+      if (at.z < 0.02) continue;
+      vec2 to = p.xz - at.xy;
+      float d = length(to), e = swell(i, d), fall = exp(-1.1 * max(d - at.z, 0.0)) * smoothstep(0.86, 1.1, d / at.z) * TONE(i).w;
+      float front = (swell(i, d + 0.06) - swell(i, max(d - 0.06, 0.0))) * fall;
+      tilt += to / max(d, 0.01) * front;
+      rings += TONE(i).rgb * TONE(i).w * (sq(front) * 7.0 + 0.02 * e * e * fall) + uWarm * sq(sq(front)) * 5.0 * TONE(i).w;
+    }
+    n = normalize(n - vec3(tilt.x, 0.0, tilt.y) * 0.32 * open);
+  }
+  // a silhouette: a near miss, or a spike's flank turned away
+  edge = vec2(t, near < 1.2 || (up > 0.04 && -dot(n, rd) < 0.4) ? 2.0 : 1.0 - open);
+  float ao = open < 1.0 ? mix(calcAO(p, n), 1.0, open) : 1.0;
+  col = look(id, p, n, rd, ao, 1.0 - open, up);
+  col += rings * 0.085 * open;
+  col += well(id, up, r, 1.0 - ao);
+  // the lake runs out into the dark
+  float away = length((p.xz - vec2(0.0, uMid)) / vec2(uWide + 0.9, uDeep + 1.3));
+  return mix(col, bg, smoothstep(0.75, 1.5, away));
 }
 
 void main() {
   aim();
-  vec2 px = vUv * uRes;
-  float scale = min(uRes.y, uRes.x / 1.3);
-  vec2 sp = (px - vec2(0.5, 0.45) * uRes) / scale;
-  vec3 rd = normalize(sp.x * uCamR + sp.y * uCamU + 2.05 * uCamF);
-  vec3 ro = uCamPos;
-
-  // background: near-black stage, a faint radial lift behind the form (the rim light separates it)
-  vec3 bg = uFloor * (0.46 + 0.42 * exp(-dot(sp, sp) * 3.0));
-  vec3 col = bg;
-
-  // bounding sphere around plate + crown
-  vec3 bc = vec3(0.0, 0.25, 0.0); const float br = 1.75;
-  vec3 oc = ro - bc;
-  float bb = dot(oc, rd), cq = dot(oc, oc) - br * br, disc = bb * bb - cq;
-  if (disc > 0.0) {
-    float t = max(-bb - sqrt(disc), 0.0), tEnd = -bb + sqrt(disc);
-    bool hit = false;
-    for (int i = 0; i < 100; i++) {
-      float d = map(ro + rd * t);
-      if (d < 0.0007 * t) { hit = true; break; }
-      t += d * 0.85;
-      if (t > tEnd) break;
+  vec2 edge, e2;
+  vec3 col = render(gl_FragCoord.xy, edge);
+  // a silhouette or a hard highlight gets three more samples (rotated grid)
+  float l = sqrt(dot(1.0 - exp(-col), vec3(0.3, 0.59, 0.11)));
+  float step1 = fwidth(edge.x), hard = fwidth(l) * edge.y;
+  if (edge.y > 1.5 || step1 * edge.y > 0.05 || hard > 0.1) {
+    col = col / (1.0 + dot(col, vec3(0.33)));
+    for (int i = 0; i < 3; i++) {
+      vec2 off = i == 0 ? vec2(0.406, 0.109) : i == 1 ? vec2(-0.297, 0.297) : vec2(-0.109, -0.406);
+      vec3 c = render(gl_FragCoord.xy + off, e2);
+      col += c / (1.0 + dot(c, vec3(0.33)));
     }
-    if (hit) {
-      vec3 p = ro + rd * t;
-      vec3 n = calcN(p);
-      vec3 v = -rd;
-      float ao = calcAO(p, n);
-      float dm = mound(p), dp = sdPlate(p);
-      float isPlate = smoothstep(-0.015, 0.015, dm - dp);
-      float rr = length(p.xz);
-      float nv = max(dot(n, v), 0.0);
-      vec3 r = reflect(rd, n);
-      float key = max(dot(n, S1C), 0.0);
-
-      // black ferrofluid: clear-coat dielectric over albedo ~0.01
-      // fillets (near the dome surface, normal bent away from the dome's) mirror the softboxes as dozens of
-      // small crescents: damp them so only the dome streak and a few spike-flank highlights stay
-      float nearDome = 1.0 - smoothstep(0.015, 0.17, sdEll(p, uRad));
-      float bent = smoothstep(0.04, 0.3, 1.0 - dot(n, normalize(p / (uRad * uRad))));
-      float fillet = nearDome * bent;
-      float Ff = 0.045 + 0.955 * pow(1.0 - nv, 5.0);
-      vec3 fluid = 0.006 * (uWarm * key * 0.9 + 0.05) * ao;
-      fluid += env(r, 0.008) * Ff * mix(0.2, 1.0, ao * ao) * (1.0 - 0.88 * fillet);
-      fluid += uAccent * uPool * 0.025 * exp(-max(p.y, 0.0) * 18.0) * ao;  // pool spill at the foot only
-
-      // satin plate: graphite, key shadow, contact AO, accent pool at the mound's edge
-      // (shaded only where the plate shows: the shadow march is the costliest step, and fluid needs none)
-      col = fluid;
-      if (isPlate > 0.0) {
-        float sh = softShadow(p + n * 0.01, S1C);
-        float Fp = 0.03 + 0.5 * pow(1.0 - nv, 5.0);
-        vec3 plate = 0.007 * uWarm * key * sh + uFloor * 0.45;   // faint key: a near-black stage, the shadow still reads
-        plate += env(r, 0.32) * Fp * (0.35 + 0.65 * sh) * 0.4;   // dim satin sheen: the stage stays near-black
-        plate *= ao;
-        float edge = max(rr - uRad.x, 0.0);
-        plate += uAccent * uPool * exp(-edge * 8.0) * ao * 0.05;
-        float fade = smoothstep(PLATE_R - 0.4, PLATE_R - 0.02, rr);
-        plate = mix(plate, bg * mix(0.6, 1.0, sh), fade);
-        col = mix(fluid, plate, isPlate);
-      }
-    } else if (rd.y < 0.0) {
-      // the floor plane under the plate, with the mound's soft key shadow
-      vec3 pf = ro + rd * (PLATE_Y - ro.y) / rd.y;
-      col *= mix(0.7, 1.0, softShadow(pf + vec3(0.0, 0.01, 0.0), S1C));
-    }
+    col /= 4.0;
+    col /= max(1.0 - dot(col, vec3(0.33)), 0.05);
   }
   o = vec4(max(col, 0.0), 1.0);
 }`;
 
-/** An envelope follower: `a` seconds up, `r` down. */
-const follow = (x: number, to: number, dt: number, a: number, r: number) => x + (to - x) * (1 - Math.exp(-dt / (to > x ? a : r)));
-const sat = (x: number) => Math.min(1, Math.max(0, x));
+const clamp01 = (x: number): number => Math.min(1, Math.max(0, x));
+const ease = (dt: number, s: number): number => 1 - Math.exp(-dt / s);
 
-function create(): (s: Sound, u: Float32Array) => void {
-  const field = spring(1.1, 0.8); // swells and settles with the phrase, no jitter per hit
-  const kick = spring(3, 0.62); // a punchy rise, one soft rebound
-  const full = spring(0.35, 1);
-  const quiver = spring(8, 0.32);
-  const crown = spring(1.3, 0.8);
-  const swell = spring(1.6, 0.5);
-  const wob = spring(1, 1);
-  const az = spring(0.4, 1);
-  const m = { bass: 0.5, drums: 0.5, pad: 0.5, lead: 0.5, turn: 0.5, ph: 0.5 };
-  m.bass = m.drums = m.pad = m.lead = m.turn = m.ph = 0;
-  let next = 0;
-  let started = false;
+function create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void {
+  const az = spring(0.2, 1);
+  const wide = spring(0.5, 1, 0.8);
+  const deep = spring(0.5, 1, 0.6);
+  const mid = spring(0.5, 1);
+  const tall = spring(0.5, 1, 1);
+  const crowns = Array.from({ length: CROWNS }, () => ({
+    share: spring(1.1, 0.85), open: spring(1.4, 0.6), jump: spring(8, 0.42), quiver: spring(9, 0.2), twist: spring(1.5, 0.28), body: spring(1.6, 0.5), grain: 0.5, was: 0.5, turn: 0.5, way: 1, low: true,
+  }));
+  crowns.forEach((c, i) => {
+    c.was = 0;
+    c.turn = i * 1.1;
+  });
+  const past = trail(CROWNS);
+  const heard = new Float32Array(CROWNS);
 
-  return (s, u) => {
-    const { dt, t, part, energy } = s;
-    const on = 1 - s.silence;
-    m.bass = follow(m.bass, part[1], dt, 0.25, 1.2);
-    m.drums = follow(m.drums, part[2], dt, 0.02, 0.6); // gone within a beat or two of a mute
-    m.pad = follow(m.pad, part[3], dt, 0.7, 1.6);
-    m.lead = follow(m.lead, part[4], dt, 0.05, 0.45);
-    const bass = sat(m.bass * 1.5);
-    const drums = sat((m.drums - 0.08) / 0.22);
-    const pad = sat(m.pad * 1.6) * on;
-    const lead = sat(m.lead * 1.4) * on;
-
-    // Drums without bass keep a low crown just under the surface for the kicks to punch up.
-    field.step((bass * (0.55 + 0.65 * energy) + 0.3 * drums * (1 - bass)) * on, dt);
-    u[0] = Math.max(-0.2, field.x);
-    const height = Math.min(1, u[0]);
-    kick.step(0, dt);
-    if (s.kickNow > 0) kick.v += 13 * s.kickNow * (1.5 - 0.5 * height); // a low crown takes a bigger punch
-    u[1] = kick.x;
-    quiver.step(0, dt);
-    if (s.hitNow > 0) quiver.v += 2.4 * s.hitNow * (0.5 + s.high);
-    u[2] = quiver.x;
-    // The crown turns about one spike step on the bar; every beat runs a small wave out over the spikes.
-    if (s.beatNow === 1) m.turn += 0.2618;
-    u[3] = crown.step(m.turn, dt);
-    if (m.turn > 100) {
-      m.turn -= Math.PI * 32;
-      crown.x -= Math.PI * 32;
+  return (s, u, rgb) => {
+    const { dt, t } = s;
+    const breath = 0.5 + 0.5 * Math.sin((t * Math.PI * 2) / 6.5);
+    let lanes = 0;
+    let total = 0;
+    for (let i = 0; i < LANES; i++) lanes += voice.there[i];
+    // With no loop the lake is the live input's, and at rest it breathes.
+    const alone = lanes === 0;
+    for (let i = 0; i < CROWNS; i++) {
+      const it = crowns[i];
+      it.share.step(i === LIVE && alone ? 1 : voice.there[i], dt);
+      if (i < LANES) total += Math.max(0, it.share.x);
+      it.open.step(i === LIVE && alone ? 1 : voice.open[i], dt);
+      const e = voice.shape[i];
+      it.jump.step(e, dt);
+      // A blow twists the crown, one way and then the other.
+      const blow = Math.max(0, e - it.was);
+      it.quiver.v += 7 * blow;
+      it.twist.v += 11 * blow * it.way;
+      if (e > 0.7 && it.low) it.way = -it.way;
+      it.low = e > 0.7 ? false : it.low || e < 0.45;
+      it.was = e;
+      it.twist.step(0, dt);
+      it.quiver.step(0, dt);
+      it.body.step(voice.level[i], dt);
+      it.grain += (clamp01((voice.low[i] - 0.08) / 0.5) - it.grain) * ease(dt, it.share.x < 0.3 ? 0.1 : 3);
+      // A sound that stands still rolls outward, a wave a beat.
+      const roll = 0.16 * voice.level[i] * Math.sin((t / s.beat + 0.21 * i) * Math.PI * 2);
+      heard[i] = Math.min(1.25, Math.max(0, it.jump.x + roll));
     }
-    if (s.beatNow > 0) {
-      u[4] = 0;
-      u[5] = 0.3 * s.beatNow;
-    }
-    u[4] += 3.2 * dt;
-    u[5] *= Math.exp(-dt / 0.5);
-    u[6] = Math.min(1, 0.08 + 0.7 * s.rich + 0.25 * energy);
-    u[7] = sat((s.bright - 0.2) / 0.7);
+    past.push(t, heard);
 
-    swell.step(0, dt);
-    if (s.beatNow > 0) swell.v += (s.beatNow === 1 ? 0.5 : 0.18) * Math.max(drums, bass);
-    if (s.kickNow > 0) swell.v -= 0.06 * s.kickNow; // fluid pulled into the spikes
-    const breath = 0.035 * Math.sin((t * Math.PI * 2) / 5.5) * (0.3 + 0.7 * Math.max(s.silence, sat(m.pad * 1.6)));
-    u[8] = (1 + 0.02 * swell.x - 0.015 * breath + 0.025 * pad) * (1 - 0.03 * height);
-    u[9] = 0.6 * (1 + breath + 0.08 * swell.x + 0.07 * pad) * (1 - 0.06 * height);
-    u[10] = wob.step(0.004 + 0.004 * on + 0.016 * pad, dt); // a near-still mirror without the pad
-    u[11] = full.step(sat((energy - 0.3) / 0.45) * on * bass, dt); // peak phrases fill the crown out
-    u[12] = 3 * lead;
-    u[13] = 1.4 * lead;
-    u[14] = 0.72 + 0.5 * Math.max(pad, 0.5 * s.silence);
-    m.ph += dt * (0.45 + 0.9 * energy);
-    u[15] = m.ph;
-    // The camera sways around the mound over the loop.
-    const sway = 0.34 * Math.sin(Math.PI * 2 * s.phase);
-    if (!started) az.x = sway;
-    started = true;
-    u[16] = az.step(sway, dt);
-    u[17] = 0.49 + 0.03 * Math.sin(t * 0.21);
-
-    if (s.noteNow > 0) {
-      u[RING + 4 * next] = RING_START;
-      u[RING + 4 * next + 1] = 0.021 * (0.5 + 0.5 * s.noteNow);
-      next = (next + 1) % RINGS;
+    const loop = Math.PI * 2 * s.phase;
+    const front = clamp01(crowns[LIVE].share.x) * clamp01(total);
+    let x = -total / 2;
+    let high = 0;
+    let least = 9;
+    let most = -9;
+    let side = 0;
+    for (let i = 0; i < CROWNS; i++) {
+      const it = crowns[i];
+      const g = 4 * (CROWN + 4 * i);
+      const share = Math.max(0, it.share.x);
+      const open = clamp01(it.open.x);
+      const r = share * (0.54 + 0.2 * it.grain);
+      let z = 0;
+      if (i < LANES) {
+        x += share / 2;
+        const a = x;
+        x += share / 2;
+        u[g] = a * APART;
+        z = -STEP * Math.cos(Math.PI * (a + total / 2 - 0.5)) + 0.07 * a * a;
+      } else {
+        u[g] = 0;
+        z = 1.5 * clamp01(total);
+      }
+      u[g + 1] = z;
+      u[g + 2] = r;
+      const body = r * (0.05 + open * (0.15 + 0.34 * clamp01(it.body.x) + (alone ? 0.05 * breath : 0)));
+      const spikes = r * open * (0.9 + 0.45 * clamp01(it.body.x) + 0.3 * it.grain) * clamp01(4 * it.body.x) * clamp01(2 * share - 0.9);
+      u[g + 4] = body;
+      u[g + 5] = spikes;
+      u[g + 6] = 0.24 + 0.24 * it.grain;
+      it.turn = (it.turn + dt * 0.05) % (Math.PI * 200);
+      u[g + 7] = it.turn;
+      u[g + 3] = body + spikes * 1.5 + 0.04;
+      u[g + 8] = (0.08 + 0.12 * it.body.x) * Math.sin(it.turn * 14 + i * 1.3);
+      u[g + 9] = (0.08 + 0.12 * it.body.x) * Math.cos(it.turn * 14 + i * 2.1);
+      u[g + 10] = 0.5 * it.quiver.x;
+      u[g + 11] = Math.max(-1.6, Math.min(1.6, it.twist.x));
+      const kind = i < LANES ? feed.kind[i] : 'live';
+      const c = kind === 'live' ? INPUT : kind === 'rec' ? REC : kind === 'dub' ? DUB : PLAY;
+      for (let k = 0; k < 3; k++) u[g + 12 + k] += (rgb[c + k] - u[g + 12 + k]) * ease(dt, 0.1);
+      u[g + 15] = open * clamp01(share);
+      if (share > 0.05) {
+        high = Math.max(high, r * 1.7);
+        least = Math.min(least, z - r);
+        most = Math.max(most, z + r);
+        side = Math.max(side, Math.abs(u[g]) + r * 1.15);
+      }
+      past.fill(i, u, 4 * SWELL + i * SAMPLES, SAMPLES, SPAN / (SAMPLES - 1) / SPEED);
     }
-    u[18] = 0;
-    for (let i = RING; i < RING + 4 * RINGS; i += 4) {
-      u[i] += RING_V * dt;
-      u[i + 1] *= Math.exp(-dt / 0.42);
-      if (u[i] >= RING_START + RING_V * 1.2 || u[i + 1] <= 2e-4) u[i + 1] = 0;
-      else u[18] = 1;
-    }
+    if (high === 0) least = most = side = 0;
+    u[0] = az.step(0.16 * Math.sin(loop), dt);
+    u[1] = 0.56 + 0.04 * Math.sin(t * 0.21) + 0.04 * front;
+    u[2] = wide.step(Math.max(0.8, side), dt);
+    u[3] = deep.step(Math.max(0.5, (most - least) / 2), dt);
+    u[4] = 0.8;
+    u[5] = mid.step((most + least) / 2, dt);
+    u[6] = tall.step(Math.max(0.8, high), dt);
   };
 }
 
-/** The costliest march of the three: at the full side a MacBook Air M4 misses frames at 2560x1440. */
-export const ferro = picture({ id: 'ferro', name: 'FERRO', frag: FRAG, size: 5 + RINGS, share: 0.85, create });
+export const ferro = picture({ id: 'ferro', name: 'FERRO', frag: FRAG, size: SIZE, share: 0.75, create });

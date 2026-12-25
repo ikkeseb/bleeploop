@@ -290,3 +290,33 @@ export function spring(hz: number, zeta: number, x = 0.0) {
     },
   };
 }
+
+const FRAMES = 256; // of level kept
+
+/** What each of `n` voices was, for a picture where a sound travels: `fill` writes its last values, `every` seconds apart. */
+export function trail(n: number) {
+  const past = new Float32Array(n * FRAMES);
+  const at = new Float64Array(FRAMES).fill(-1e9);
+  let head = 0;
+  return {
+    push(t: number, levels: Float32Array): void {
+      head = (head + 1) % FRAMES;
+      at[head] = t;
+      for (let i = 0; i < n; i++) past[i * FRAMES + head] = levels[i];
+    },
+    fill(i: number, to: Float32Array, from: number, count: number, every: number): void {
+      let j = head;
+      for (let k = 0; k < count; k++) {
+        const when = at[head] - k * every;
+        let next = (j + FRAMES - 1) % FRAMES;
+        while (at[next] > when && next !== head) {
+          j = next;
+          next = (j + FRAMES - 1) % FRAMES;
+        }
+        const gap = at[j] - at[next];
+        const f = next === head || gap <= 0 || gap > 1 ? 0 : clamp((at[j] - when) / gap, 0, 1);
+        to[from + k] = past[i * FRAMES + j] * (1 - f) + past[i * FRAMES + next] * f;
+      }
+    },
+  };
+}

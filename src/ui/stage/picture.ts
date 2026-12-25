@@ -36,6 +36,7 @@ const MAX_PIXELS = 2.1e6;
 const MIN_SCALE = 0.2;
 const SLOW_MS = 19; // a mean frame over this is a missed 60
 const HELD_MS = 16; // a draw that holds the page this long is software GL
+const STUCK_MS = 100;
 const AGAIN = 60; // half seconds of full pace before a sharper picture is tried again, twice as many each time
 const LEVELS = 5;
 
@@ -380,12 +381,15 @@ function createPicture(def: Picture): ViewDraw {
       s.ctx.globalAlpha = 1;
       s.ctx.drawImage(canvas, 0, 0, s.dw, s.dh);
       const took = performance.now() - from;
-      m.free = took > HELD_MS ? now + 10 * took : 0;
+      m.free = took > HELD_MS ? now + (soft ? 10 * took : Math.min(10 * took, 500)) : 0;
       held = took > HELD_MS ? held + 1 : 0;
-      if (held < 3) return;
+      // One long draw may be a GPU building its pipeline; two that long are software GL.
+      if (held < (!soft && took > STUCK_MS ? 2 : 3)) return;
       held = 0;
       if (soft) m.scale = Math.max(0.5, m.scale * 0.6);
+      else m.free = 0;
       soft = true;
+      m.light = 1; // no fade in at a frame a second
       size(s);
     },
     hit: (x, y) => plain?.hit(x, y) ?? -1,
