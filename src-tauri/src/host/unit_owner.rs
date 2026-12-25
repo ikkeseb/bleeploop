@@ -925,6 +925,11 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
     let mut seat = Seat::Owed { unit, activated_at: Some(terms) };
     let mut ever_seated = false;
     let mut pending_restart: Option<String> = None;
+    // A request meets the plugin past its restart, not halfway into it (a VST2 between two layouts lists
+    // no parameter, and every set is refused until the next listing): it waits here for the unit to come
+    // out, but not across a take that holds the unit in.
+    let mut waiting: Option<OwnerRequest> = None;
+    let leaving = |seat: &Seat<P::Unit>| matches!(seat, Seat::Withdrawing { .. }) && !host.held();
     let save = |tone: &mut ToneKeeper, plugin: &mut P, why: &str| keep_tone(tone, slot, why, &name, || plugin.state());
 
     // A panic in the loop must not unwind past a unit the engine still runs (dropping the plugin
@@ -1019,7 +1024,12 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
                 let _ = save(&mut tone, &mut plugin, "editor closed");
             }
 
-            let request = if plugin.editor() == Editor::Hosted {
+            let mut request = if leaving(&seat) {
+                std::thread::sleep(Duration::from_millis(1));
+                None
+            } else if waiting.is_some() {
+                waiting.take()
+            } else if plugin.editor() == Editor::Hosted {
                 wait_for_input(20);
                 requests.try_recv().ok()
             } else {
@@ -1031,6 +1041,9 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
             };
             if request.is_some() {
                 note_restart(&host, &mut plugin, &mut seat, &mut pending_restart);
+                if leaving(&seat) {
+                    waiting = request.take();
+                }
             }
             if let Some(request) = request.and_then(|r| take_uncancelled(r, slot as u8)) {
                 match request {
