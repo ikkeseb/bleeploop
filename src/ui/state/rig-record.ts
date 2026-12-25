@@ -137,6 +137,13 @@ const SYNTH_GAIN: Record<string, UnitParamId> = {
   lead: 'gainLead', bass: 'gainBass', pad: 'gainPad', piano: 'gainPiano', organ: 'gainOrgan', drum: 'gainDrum',
 };
 
+/** A SYNTH's parameters: its instrument (an index in `SYNTHS`) and every instrument's old level, `lf.synthGain.<id>`,
+ * for the upgrade's SYNTH and each one added later (`chain.ts` `chooseSynth`): a slot that held none at the upgrade
+ * has no other home for them. */
+export function synthParams(instrument: number, gains: Readonly<Record<string, number>>): Partial<Record<UnitParamId, number>> {
+  return { instrument, ...Object.fromEntries(SYNTHS.map((s) => [SYNTH_GAIN[s.id], gains[s.id] ?? 1])) };
+}
+
 /** A slot's volume as the upgrade derives it from its old keys: the legacy recall's
  * plugin's saved level, else the scan kind's default (decision f); else unity for a SYNTH, the input level
  * for Off. `instrument.ts` shows it on the slot's fader until the native record answers. */
@@ -174,8 +181,7 @@ export function upgradeRig(snap: LegacySnapshot, mint: () => UnitId): RigRecord 
       const source = storedSlotSource(legacy.savedSource, snap.guitarFirst) ?? legacy.defaultSynth;
       if (source === 'off' || source === 'unset') units = [];
       else {
-        const params: Partial<Record<UnitParamId, number>> = { instrument: SYNTHS.findIndex((s) => s.id === source) };
-        for (const s of SYNTHS) params[SYNTH_GAIN[s.id]] = snap.synthGains[s.id] ?? 1;
+        const params = synthParams(SYNTHS.findIndex((s) => s.id === source), snap.synthGains);
         units = [{ id: mint(), kind: 'synth', params, bypass: false }];
       }
     }

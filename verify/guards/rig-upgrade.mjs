@@ -18,7 +18,7 @@
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { boundKinds, defaultPluginLevel, serializeRig, storedSlotSource, upgradeRig } from '../../src/ui/state/rig-record.ts';
+import { boundKinds, defaultPluginLevel, serializeRig, storedSlotSource, synthParams as synthUnitParams, upgradeRig } from '../../src/ui/state/rig-record.ts';
 
 let passed = 0;
 let failed = 0;
@@ -105,6 +105,11 @@ check('a SYNTH from lf.slotSource: the instrument index in SYNTHS order and ever
   const r = upgradeRig(snap({ slots: [slot({ savedSource: 'pad' }), slot({ savedSource: 'drum', defaultSynth: 'bass' })] }), counter());
   assert.deepEqual(r.slots[0], { volume: 1, units: [{ id: 101, kind: 'synth', params: synthParams(2), bypass: false }] });
   assert.deepEqual(r.slots[1], { volume: 1, units: [{ id: 102, kind: 'synth', params: synthParams(5), bypass: false }] });
+});
+
+check('a SYNTH added later starts at the levels the upgrade gives one; a level never stored is unity', () => {
+  assert.deepEqual(synthUnitParams(2, SYNTH_GAINS), synthParams(2));
+  assert.equal(synthUnitParams(0, {}).gainDrum, 1);
 });
 
 check('unset sources: Lead in A, Bass in B; an unknown stored source reads the default too', () => {

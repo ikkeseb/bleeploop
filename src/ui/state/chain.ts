@@ -11,9 +11,10 @@ import {
   type UnitSpec,
   type UnitState,
 } from '../../platform';
-import { activeSlot, availablePlugins, scannedPlugins, chooseChainUnit, claimKeysForSource, setActiveSlot } from './instrument';
+import { activeSlot, availablePlugins, scannedPlugins, chooseChainUnit, claimKeysForSource, setActiveSlot, synthGains } from './instrument';
 import { withAt } from './instrument-slots';
 import { samePluginDescriptor } from './plugin-descriptor';
+import { synthParams } from './rig-record';
 import { keepUnitMeters } from '../units/unit-meters';
 
 /**
@@ -386,9 +387,9 @@ export function pickSynth(slot: 0 | 1, instrument: number): boolean {
 }
 
 /** The `+` menu's built-in instrument: a pick on the SYNTH seated at the slot's head (`pickSynth`), else a
- * SYNTH added with that pick (it lands at the head, replacing a source there). */
+ * SYNTH added with that pick and the player's old levels (it lands at the head, replacing a source there). */
 export function chooseSynth(slot: 0 | 1, instrument: number): void {
-  if (!pickSynth(slot, instrument)) void addUnit(slot, { kind: 'synth', params: { instrument } });
+  if (!pickSynth(slot, instrument)) void addUnit(slot, { kind: 'synth', params: synthParams(instrument, synthGains()) });
 }
 
 /** A built-in unit's parameter, while it is seated; the feed's `chains` brings back the value it took. */

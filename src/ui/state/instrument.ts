@@ -133,6 +133,7 @@ const [inputGains, setInputGains] = createSignal<[number, number]>([
   readStoredNumber(inputGainKey(0), 1, 0, SLOT_GAIN_MAX),
   readStoredNumber(inputGainKey(1), 1, 0, SLOT_GAIN_MAX),
 ]);
+export { synthGains };
 const [synthGains, setSynthGains] = createSignal<Readonly<Record<string, number>>>(
   Object.fromEntries(SYNTHS.map((s) => [s.id, readStoredNumber(synthGainKey(s.id), 1, 0, SLOT_GAIN_MAX)])),
 );
