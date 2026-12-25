@@ -677,7 +677,7 @@ fn lock_at<T>(mutex: &Mutex<T>, site: LockSite) -> LockResult<MutexGuard<'_, T>>
     guard
 }
 
-/// State shared by the device owner, the callbacks, the slot hosts and the command threads.
+/// State shared by the device owner, the callbacks, the unit owners and the command threads.
 pub(crate) struct Core {
     /// The callback only `try_lock`s it (Windows). JACK's callback owns the engine it plays and takes no
     /// lock: `rt` holds it only while no device does (`linux_audio`, `Core::take_idle` and `Core::park`).
@@ -710,7 +710,7 @@ pub(crate) struct Core {
     /// `Rt::faulted` was latched: the owner replaces the engine at its next poll.
     pub(crate) fault: AtomicBool,
     /// A device callback runs or is about to: the owner sets it just before the streams start and
-    /// clears it just after they drop. While it is false, a slot host may take the engine lock itself
+    /// clears it just after they drop. While it is false, a unit owner may take the engine lock itself
     /// (`service_slots_if_idle`); while it is true, it waits for the callback to service its port. On JACK it is up
     /// from before the engine leaves `rt` for a device until after it is back.
     pub(crate) running: AtomicBool,
@@ -1120,7 +1120,7 @@ impl EngineHost {
 
     /// Open a device, or switch to one: blocks until its streams run or the open fails (≤ 15 s). The
     /// first open builds the engine at the device's rate; a later open at another rate builds a new
-    /// engine and evicts the plugin units into their slot hosts, and the loops go with the old engine,
+    /// engine and evicts the plugin units to their owners, and the loops go with the old engine,
     /// so while it holds audio that switch is refused ([`OpenError::RateChange`]) unless `force`. A
     /// switch that fails to start reopens the device it replaced; a request for the running device only
     /// changes its channels. A slot's pick the device lacks reads auto (the status says which).
@@ -1350,7 +1350,7 @@ impl EngineHost {
     }
 
     /// With no device running nothing renders, so nothing offers again what the full event ring refused at
-    /// the stop (`Engine::publish_idle`): do it here, under the engine lock, as a slot host services its
+    /// the stop (`Engine::publish_idle`): do it here, under the engine lock, as a waiting owner services its
     /// port (`Core::service_slots_if_idle`). The feed calls it every tick, before it drains.
     pub(crate) fn publish_if_idle(&self) {
         #[cfg(target_os = "linux")]

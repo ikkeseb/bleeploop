@@ -56,9 +56,8 @@ pub(super) struct ClapUnit {
     edited: Arc<AtomicBool>,
 }
 
-// CLAP reports editor changes from process(). Keep only a bounded batch for the drawer's owner
-// (a slot's or a chain unit's: each owner reports through its own sink). A gesture end still
-// dirties the tone.
+// CLAP reports editor changes from process(). Keep only a bounded batch for the drawer
+// (the owner's sink takes it there). A gesture end still dirties the tone.
 const EDIT_CAP: usize = 32;
 const MAX_EDITS_PER_TURN: usize = 8;
 const OVERFLOW_INTERVAL: Duration = Duration::from_millis(250);

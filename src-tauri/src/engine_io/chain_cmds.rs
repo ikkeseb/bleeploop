@@ -18,7 +18,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use lf_engine::{InstallToken, SeatRefusal, UnitId, UnitKind, SLOT_COUNT};
+use lf_engine::{InstallToken, UnitId, UnitKind, SLOT_COUNT};
 use lf_rig::{AddFail, AddOk, AddState, Retry};
 use serde::Serialize;
 use tauri::Emitter;
@@ -32,7 +32,7 @@ use super::unit_host::{
 use super::EngineHost;
 use crate::host::owned_plugin::{PluginEvent, EventSink, PluginFormat};
 use crate::host::tone::{Saved, ToneBinding, ToneKey, ToneStore, ToneTokens};
-use crate::host::unit_owner::{self, Answer, ExitLatch, FailClass, LoadFail, UnitOwner};
+use crate::host::unit_owner::{self, refusal_reason, submit_error_reason, Answer, ExitLatch, FailClass, LoadFail, UnitOwner};
 use crate::host::{ParamDesc, PluginHostState};
 
 /// The plugin scan JACK's adds read: `paths` in, the bundles found (`host::scan_paths` in the app, a list in a test).
@@ -2414,33 +2414,6 @@ fn builtin_display_name(kind: UnitKind) -> &'static str {
         UnitKind::Ring => "RING MOD",
         UnitKind::Synth => "SYNTH",
         UnitKind::Plugin => "PLUGIN",
-    }
-}
-
-pub(super) fn refusal_reason(why: SeatRefusal) -> String {
-    match why {
-        SeatRefusal::Full => "the chain already seats the maximum number of units (Full)".to_string(),
-        SeatRefusal::Latency => "the chain latency exceeds the maximum allowed (Latency)".to_string(),
-        SeatRefusal::Id => "the unit id is invalid or already seated (Id)".to_string(),
-        SeatRefusal::Placement => "the unit cannot be placed at that position in the chain (Placement)".to_string(),
-        SeatRefusal::Unknown => "the engine refused the unit (Unknown)".to_string(),
-    }
-}
-
-fn submit_error_reason(err: SubmitError) -> String {
-    match err {
-        SubmitError::Stale => "engine terms changed before submit".to_string(),
-        SubmitError::PortFull => "the slot's engine port is full".to_string(),
-        SubmitError::Superseded => "the unit was superseded before seating".to_string(),
-        SubmitError::Replaced => "a newer source replaced this unit".to_string(),
-        SubmitError::Behind => "a newer source is queued ahead of this unit".to_string(),
-        SubmitError::Refused(why) => refusal_reason(why),
-        SubmitError::Late => "built-in unit could not submit before timeout".to_string(),
-        SubmitError::Removing => "the unit is being removed".to_string(),
-        SubmitError::Reloading => "the unit is reloading".to_string(),
-        SubmitError::Closing => "the audio host is closing".to_string(),
-        SubmitError::NoEngine => "no audio device is open".to_string(),
-        SubmitError::SourceTaken => unit_owner::SOURCE_TAKEN.to_string(),
     }
 }
 

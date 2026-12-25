@@ -54,12 +54,13 @@ use serde::Deserialize;
 use super::host::{unit_spec, AppLoader, Loader};
 use super::restore::Turn;
 use super::super::chain::{PlateState, PluginRef, UnitSpec, UnitState};
-use super::super::chain_cmds::{binds_window, current_document, fail_why, refusal_reason, Chains, LoadTone};
+use super::super::chain_cmds::{binds_window, current_document, fail_why, Chains, LoadTone};
 use super::super::unit_host::{drain_if_stale, service_if_idle, Op, OpState, Spec, UnitHost, GATE_DEADLINE};
 use super::super::EngineHost;
 use super::{blocking, lock, Rig, RigModel};
 use crate::host::owned_plugin::{EventSink, PluginFormat};
 use crate::host::tone::{NotStored, ToneBinding, ToneKey, ToneStore};
+use crate::host::unit_owner::refusal_reason;
 use crate::host::PluginHostState;
 
 /// How long a recall waits for the launch's restore to end. A plugin's load leaves the crash marker

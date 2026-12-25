@@ -339,7 +339,8 @@ enum Exit<U> {
     FailedBeforeSeat { unit: Option<Box<U>>, why: String, class: FailClass },
 }
 
-fn refusal_reason(why: SeatRefusal) -> String {
+/// Why the engine refused a seat, for the player.
+pub(crate) fn refusal_reason(why: SeatRefusal) -> String {
     match why {
         SeatRefusal::Full => "the chain already seats the maximum number of units (Full)".to_string(),
         SeatRefusal::Latency => "the chain latency exceeds the maximum allowed (Latency)".to_string(),
@@ -349,7 +350,8 @@ fn refusal_reason(why: SeatRefusal) -> String {
     }
 }
 
-fn submit_error_reason(err: SubmitError) -> String {
+/// Why a submit sent nothing, for the player.
+pub(crate) fn submit_error_reason(err: SubmitError) -> String {
     match err {
         SubmitError::Stale => "engine terms changed before submit".to_string(),
         SubmitError::PortFull => "the slot's engine port is full".to_string(),
