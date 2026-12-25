@@ -126,8 +126,9 @@ A chain unit's window events are `chain:editor-closed`, `chain:param-changed`, `
 `chain:tone-failed` (its load could not restore the stored tone; with the plugin's `name`), each carrying `unit`
 (`engine_io/chain_cmds.rs`). `reload` writes the
 parked tone to the unit's file before it loads (`ToneStore::redeem`), so the outgoing instance's saves are
-refused while it loads; a fresh instance that never seats puts back what the redeem replaced (the unit file,
-its pin, the import count), so the still-seated one saves again. It answers `reloaded` only when its own
+refused while it loads, and a change of its that waits is saved first; a fresh instance that never seats, or whose
+setup outlasts its wait, gives back what the redeem replaced (the unit file, its pin, the import count), so the
+still-seated one saves again, the change made meanwhile included. It answers `reloaded` only when its own
 candidate took the seat.
 A new `chain` module in `engine_io` (the chain host) keeps the run's model: per slot the ordered ids,
 kinds, plugin identities, each param and bypass **as applied**: it records a built-in's params as the unit

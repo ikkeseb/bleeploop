@@ -35,8 +35,8 @@
 //! - a session import is checked first against the plugin session.json names, and a failed write changes
 //!   nothing. One for a unit that plays the plugin is parked under a reload token ([`ToneTokens`]) and
 //!   redeemed by that unit's reload ([`ToneStore::redeem`]): written to the unit's file and counted under its
-//!   write lock, which every write of that file takes, so no save interleaves with it. From then on the
-//!   unit's outgoing load saves nothing more to the store, and the reload restores the bytes it was handed
+//!   write lock, which every write of that file takes, so no save interleaves with it. While that stands the
+//!   unit's outgoing load saves nothing to the store (its change waits, should the reload fail), and the reload restores the bytes it was handed
 //!   ([`ToneBinding::imported`]). One no unit matches becomes the slot's file ([`ToneStore::import`]).
 //!
 //! An owner's turn reads the import count without waiting on any lock held across disk I/O
