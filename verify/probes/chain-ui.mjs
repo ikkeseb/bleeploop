@@ -26,7 +26,8 @@
  *   add's lamp adds the same unit again at its place, bypassed if it was, and failing again leaves it failed;
  * - LIVE follows the applied head: a synth still loading does not take it away;
  * - a plugin added from `+` starts itself once seated: LIVE where the chain takes input, unless the player
- *   pressed LIVE since; the chain's first plugin opens its editor; one a take held back, or restored, nothing;
+ *   pressed LIVE since; the chain's first plugin opens its editor; one a take held back, one that seats while a
+ *   lane records or waits to, or a restored one, nothing;
  * - the GO LIVE pedal passes a slot a SYNTH heads: it stops and starts the amp in the other slot;
  * - the keys slot follows a source once it applies at a chain's head: the player's add of a SYNTH or of an
  *   instrument plugin (an effect's add moves nothing), a restored one (a scripted report, no call) only while
@@ -1339,6 +1340,40 @@ await probe(async ({ open }) => {
       await settle();
       assert.deepEqual(await started(), { live: [], editors: [] }, 'restored');
     });
+    /** Lane 2 as a take leaves it: recording, counting in (`armed`), listening (`autoArmed`), overdubbing, or empty. */
+    const take = (state, info = {}) => emit({ events: [{ Lane: { frame: 0, lane: 1, info: { ...lane(state), ...info } } }] });
+    /** Hold the plugin's load, run `during`, and let it seat. */
+    const whileLoading = async (during) => {
+      await page.evaluate(() => {
+        window.__lf.native.chain.holdLoading = new Promise((r) => (window.__release = r));
+      });
+      try {
+        await add('a', 'Fake Amp');
+        await during();
+      } finally {
+        await page.evaluate(() => {
+          window.__lf.native.chain.holdLoading = null;
+          window.__release?.();
+        });
+      }
+      await settle();
+      assert.equal(await page.locator('.slot--a .unit').getAttribute('data-state'), 'seated');
+    };
+    for (const [what, state, info] of [
+      ['records', 'Recording'],
+      ['counts in', 'Recording', { armed: true }],
+      ['listens', 'Recording', { autoArmed: true }],
+      ['overdubs', 'Overdubbing', { length: 96000 }],
+    ])
+      await check(`a picked plugin that seats while a lane ${what} starts nothing, then or after the take`, async () => {
+        await clear();
+        await started();
+        await whileLoading(() => take(state, info));
+        assert.deepEqual(await started(), { live: [], editors: [] }, 'in the take');
+        await take('Empty');
+        await settle();
+        assert.deepEqual(await started(), { live: [], editors: [] }, 'after it');
+      });
     await check('the GO LIVE pedal passes a slot a SYNTH heads: it stops and starts the amp in the other slot', async () => {
       await clear();
       const live = () => page.evaluate(async () => (await import('/src/ui/state/native-io.ts')).inputArmed());

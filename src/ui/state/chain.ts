@@ -12,6 +12,7 @@ import {
   type UnitState,
 } from '../../platform';
 import { activeSlot, availablePlugins, scannedPlugins, chooseChainUnit, claimKeysForSource, setActiveSlot, setSlotLevel, synthGains } from './instrument';
+import { takeHoldsDevice } from './engine-store';
 import { withAt } from './instrument-slots';
 import { samePluginDescriptor } from './plugin-descriptor';
 import { dropLevelByRole, levelByRoleUnit, RESTORING, restoringRig } from './rig-recall';
@@ -128,7 +129,8 @@ function keysFollowSources(prev: readonly ChainState[], next: [ChainState, Chain
 const picked = new Map<UnitId, number>();
 
 /** A plugin the player added starts itself once the feed shows it seated: in a chain that takes input LIVE goes
- * on, unless the player pressed it meanwhile, and the chain's first plugin opens its editor. */
+ * on, unless the player pressed it meanwhile, and the chain's first plugin opens its editor. One that seats while
+ * a lane records or waits to starts nothing, then or later: LIVE would put the microphone in the take. */
 function startPicked(next: [ChainState, ChainState]): void {
   for (const slot of [0, 1] as const) {
     const { units } = next[slot];
@@ -136,6 +138,7 @@ function startPicked(next: [ChainState, ChainState]): void {
       const at = picked.get(id);
       if (at === undefined || state !== 'seated') continue;
       picked.delete(id);
+      if (takeHoldsDevice()) continue;
       const opens = !units.some((o) => o.kind === 'plugin' && o.id !== id && o.state === 'seated');
       void (async () => {
         if (chainTakesInput(slot) && livePresses(slot) === at) await startLive(slot);
