@@ -33,8 +33,9 @@ import { autosave } from '../session/autosave';
  * Everything that needs a running engine waits for the first device: Share output, local recovery (its restore
  * loads into an engine at the device's rate), and, only when native has no record, one scan of the old keys'
  * plugins, their upgrade and its one import while the device still runs (`importRig`). So a launch whose device does
- * not open never imports the rig. Last, once the saved plugins were looked up, a scan of every installed plugin fills the `+` picker. The browser build has
- * no engine (unless a DEV probe forces the fake on): it boots nothing and stays silent. Returns the dispose fn.
+ * not open never imports the rig. Last, once the saved plugins were looked up, a scan of every installed plugin
+ * fills the `+` picker. The browser build has no engine (unless a DEV probe forces the fake on): it boots nothing
+ * and stays silent. Returns the dispose fn.
  */
 export function bootEngine(): () => void {
   if (!platform.engine.available) return () => {};

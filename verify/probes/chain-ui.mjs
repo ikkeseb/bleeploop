@@ -1605,6 +1605,17 @@ await probe(async ({ open }) => {
       await held();
       assert.equal(await cue(), '', 'and after it');
     });
+    await check('a key let go as the keys move to the restored SYNTH is no note on it', async () => {
+      await page.reload();
+      await page.waitForFunction(() => window.__lf?.native);
+      await launch([amp], []);
+      await held();
+      await held(60); // on slot A, which has no source yet
+      await emit({ chains: [[amp], [synth]].map((units) => ({ units, latency: 0, held: false })) });
+      await held();
+      assert.equal(await page.evaluate(() => window.__lf.activeSlot()), 1);
+      assert.equal(await rec(), NOTHING);
+    });
     await check('REC says nothing once LIVE is on', async () => {
       await page.reload();
       await page.waitForFunction(() => window.__lf?.native);

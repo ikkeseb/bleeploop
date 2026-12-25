@@ -159,7 +159,8 @@ function onEvent(ev: MidiEvent): void {
       break;
     }
     case 'held':
-      if (ev.notes.length > 0 || (heldChanges !== null && ev.changes > heldChanges)) setNotesSlot(activeSlot());
+      // not a release: a restore that moves the keys lets go of a note the other slot had
+      if (ev.notes.length > 0 || (heldNotes().size === 0 && heldChanges !== null && ev.changes > heldChanges)) setNotesSlot(activeSlot());
       heldChanges = ev.changes;
       setHeldNotes(new Set(ev.notes));
       break;
