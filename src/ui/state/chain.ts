@@ -94,7 +94,8 @@ if (platform.chain.available) {
   platform.chain.onEditorClosed((unit) => {
     if (editors().has(unit)) setEditors(new Set([...editors()].filter((id) => id !== unit)));
   });
-  platform.chain.onToneFailed(tellToneFailed);
+  // wrapped: this module and `instrument.ts` import each other, so its export may not be there yet
+  platform.chain.onToneFailed((name) => tellToneFailed(name));
 }
 
 // ── The keys slot follows a source (unit contract §4): a source newly applied at a chain's head makes its
