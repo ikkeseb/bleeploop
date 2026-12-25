@@ -1417,7 +1417,7 @@ pub(crate) fn begin_first_engine(core: &Core, next: u64) {
     model.restamp_reseats(Instant::now(), |id| table.box_returned(id));
 }
 
-/// The rebuild handoff, in `owner.rs` `swap_engine` with every port held (P2 replaces `evict` with it):
+/// The rebuild handoff, in `rebuild.rs` `swap_engine` with every port held (P2 replaces `evict` with it):
 /// read the old engine's chains (`Engine::chain`) and unsent params (`Engine::unsent_unit_params`);
 /// begin the model's rebuild at `next` (from then on it ignores the old generation's events, its
 /// eviction `Chain` included); `evict` until every row the table says is in this engine or queued is

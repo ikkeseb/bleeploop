@@ -547,7 +547,7 @@ impl Router {
         self.publish();
     }
 
-    /// The engine was rebuilt (`owner.rs` `swap_engine`): it sounds nothing. The owners and pedals stay,
+    /// The engine was rebuilt (`rebuild.rs` `swap_engine`): it sounds nothing. The owners and pedals stay,
     /// so a later release is harmless; the deferred releases go with the voices they deferred. The
     /// target and the wheels stay as sent: the settings replay hands them over, once.
     pub fn engine_rebuilt(&mut self) {

@@ -1209,8 +1209,7 @@ impl EngineSide for Recorded {
 /// The device owner's rebuild: a new engine in place of the old, through `swap_engine`.
 fn rebuild(io: &super::super::Core) {
     let config = lf_engine::EngineConfig { max_loop_seconds: 1.0, ..lf_engine::EngineConfig::new(48_000) };
-    let (engine, handle) = lf_engine::Engine::new(config);
-    drop(super::super::owner::swap_engine(io, engine, handle, config));
+    drop(super::super::rebuild::swap_engine(io, Some(lf_engine::Engine::new(config))));
 }
 
 // Review fix: the rebuild's handshake runs while its caller holds every slot port, so it hands the UI

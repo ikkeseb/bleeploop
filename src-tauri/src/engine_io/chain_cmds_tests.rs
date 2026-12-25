@@ -13,7 +13,7 @@ use lf_engine::{
 };
 
 use super::{chain_event, chain_units_exist, Added, Affinity, Chains, Reloaded, EDITOR_CLOSED, PARAM_CHANGED, PARAMS_CHANGED};
-use crate::audio_output::AudioBackend;
+use crate::engine_io::AudioBackend;
 use crate::engine_io::builtins::Builtins;
 use crate::engine_io::chain_tests::Unforeseen;
 use crate::engine_io::chain::{PlateState, PluginRef, UnitSpec, UnitState, WireParams};

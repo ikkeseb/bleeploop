@@ -69,7 +69,7 @@ other clients, so the initial setting follows the server. JACK graph xruns and s
 frames are counted separately. A discontinuity in this client's frame clock invalidates an
 overlapping capture. A graph-only xrun invalidates a take when a live slot could have supplied
 external samples. A frame-contiguous built-in synth can still finish its take. Its CLAP/VST3 plugins
-are chain units on the shared chain host (`engine_io/chain_cmds.rs`, `linux_audio/chain_mode.rs`); it opens no MIDI
+are chain units on the shared chain host (`engine_io/chain_cmds.rs`, `linux_audio/mod.rs`); it opens no MIDI
 input.
 
 ## Audio architecture

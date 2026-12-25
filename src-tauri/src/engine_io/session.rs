@@ -11,8 +11,9 @@
 //! (a reversed lane's loop as it is heard; `reversed` is its flag). A snapshot writes `channels` 2 for
 //! every track, the lane's two sides as they are (`docs/unit-contract.md` §8: format v3); a load takes
 //! 2, or 1 (a v1 or v2 session's mono stem), which goes to both sides bit for bit. A snapshot's header:
-//! `{"rate","masterLengthFrames","bpm","meter","tracks":[{"index","frames","channels","reversed","state","mix"}]}`,
-//! `meter` the master's (`{"num","den","beats"}`, `wire`'s `meter_obj`), the
+//! `{"engine","rate","masterLengthFrames","bpm","meter","tracks":[{"index","frames","channels","reversed","state","mix"}]}`,
+//! `engine` the engine's generation, as the feed's reset frame numbers it (`Core::engine_gen`: recovery
+//! tells a new engine's loops from the ones the page still shows), `meter` the master's (`{"num","den","beats"}`, `wire`'s `meter_obj`), the
 //! committed lanes ascending, `state` `"Playing"` | `"Stopped"` | `"Overdubbing"` (an overdubbing lane
 //! gives its loop as committed before the layer in flight), `mix` the lane's volume, mute, DUB FEEDBACK,
 //! pan and FX as the engine applied them on the frame the snapshot pinned the loops (`wire::WireLaneMix`;
@@ -37,9 +38,7 @@
 //! crosses only inside a session export or import (`plugin_tone_take` / `plugin_tone_import`).
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::Ordering::Acquire;
-#[cfg(windows)]
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::Ordering::{Acquire, Relaxed};
 use std::time::{Duration, Instant};
 
 use lf_engine::grid::{frames_per_bar, Frame, Meter};
@@ -80,6 +79,7 @@ pub(super) struct TrackHeader {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct SnapshotHeader {
+    engine: u64,
     rate: u32,
     master_length_frames: Frame,
     bpm: u32,
@@ -125,7 +125,7 @@ impl EngineHost {
     /// time (`Core::master_render`): a second export waits for the first's render, never refused, so
     /// at most one render engine and its lane pool exist beside the live engine.
     pub fn snapshot(&self, master: bool) -> Result<Vec<u8>, String> {
-        let s = self.copy_loops()?;
+        let (s, engine) = self.copy_loops()?;
         // The master's volume and mute as the stems were copied: a change while this export waits for
         // another's render is not in this one's master.
         let settings = master.then(|| self.settings());
@@ -133,11 +133,11 @@ impl EngineHost {
             let _one = self.core.master_render.lock().unwrap_or_else(|e| e.into_inner());
             self.render_master(&s, &settings)
         });
-        Ok(snapshot_bytes(&s, wet))
+        Ok(snapshot_bytes(&s, engine, wet))
     }
 
-    /// The engine's committed loops, copied out.
-    fn copy_loops(&self) -> Result<Snapshot, String> {
+    /// The engine's committed loops, copied out, and that engine's generation.
+    fn copy_loops(&self) -> Result<(Snapshot, u64), String> {
         let mut stale = self.core.session_busy.lock().unwrap_or_else(|e| e.into_inner());
         let mut need = self.snapshot_estimate()?;
         for _ in 0..ATTEMPTS {
@@ -148,7 +148,7 @@ impl EngineHost {
                 return Err("the engine answered a snapshot with a load".to_string());
             };
             match s.result {
-                Some(Ok(())) => return Ok(s),
+                Some(Ok(())) => return Ok((s, stale.0)), // the engine the job ran in (`session_job`)
                 Some(Err(SessionError::TooSmall(more))) => need = more,
                 Some(Err(SessionError::Changed)) => {}
                 Some(Err(e)) => return Err(e.text()),
@@ -350,8 +350,9 @@ impl EngineHost {
 
     /// With no device running nothing services the port: do it here, under the engine lock, as a slot
     /// host does (`SlotHost::service_if_idle`).
-    #[cfg(windows)]
     fn service_session_if_idle(&self) {
+        #[cfg(target_os = "linux")]
+        self.poll_fault();
         if self.core.running.load(Acquire) {
             return;
         }
@@ -404,7 +405,7 @@ fn split(bytes: &[u8]) -> Result<(&[u8], &[u8]), String> {
     Ok((header, &bytes[4 + len..]))
 }
 
-fn snapshot_bytes(s: &Snapshot, wet: Option<Result<WetMaster, String>>) -> Vec<u8> {
+fn snapshot_bytes(s: &Snapshot, engine: u64, wet: Option<Result<WetMaster, String>>) -> Vec<u8> {
     let master = s.master as usize;
     let tracks = s.tracks[..s.count]
         .iter()
@@ -429,6 +430,7 @@ fn snapshot_bytes(s: &Snapshot, wet: Option<Result<WetMaster, String>>) -> Vec<u
         None => (None, None),
     };
     let header = SnapshotHeader {
+        engine,
         rate: s.rate,
         master_length_frames: s.master,
         bpm: s.bpm,

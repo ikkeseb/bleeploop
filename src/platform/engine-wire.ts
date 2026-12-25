@@ -574,6 +574,9 @@ export interface FeedFrame {
   seq: number;
   /** The first frame after a subscribe or a new engine: the UI replaces its state with this one. */
   reset: boolean;
+  /** Reset frames only: the engine this state is of. A new engine has another number, and a snapshot names
+   * the one it was read from. */
+  engine?: number;
   /** Ordered missed events and changed peaks after a hold or withhold, without replacing the view. */
   catchUp: boolean;
   /** Reset frames only: the settings the engine remembers, in replay order, as the UI sent them; a
@@ -898,6 +901,7 @@ export function decodeFeedFrame(raw: unknown): FeedFrame {
     // Absent on the wire unless the tuner is on and the host's detector read a window this tick.
     tuner: o.tuner === undefined || o.tuner === null ? null : decodeTuner(o.tuner),
   };
+  if (o.engine !== undefined) out.engine = int(o.engine, 'feed.engine');
   if ('status' in o) out.status = o.status === null ? null : decodeDeviceStatus(o.status);
   if (o.settings !== undefined) out.settings = array(o.settings, 'feed.settings').map(decodeCommand);
   if (o.live !== undefined) {
@@ -1205,6 +1209,8 @@ export interface SnapshotTrack {
 
 /** `engine_snapshot`'s header. */
 export interface SnapshotHeader {
+  /** The engine it was read from, as the feed's reset frame numbers it (`FeedFrame.engine`). */
+  engine: number;
   rate: number;
   masterLengthFrames: number;
   bpm: number;
@@ -1403,6 +1409,8 @@ export function decodeSnapshot(buffer: ArrayBuffer): { header: SnapshotHeader; p
     return track;
   });
   const decoded: SnapshotHeader = {
+    // As the meter below: a scripted snapshot may leave it out, and so may a scripted reset frame.
+    engine: o.engine === undefined ? 0 : int(o.engine, 'snapshot.engine'),
     rate: int(o.rate, 'snapshot.rate', 1),
     masterLengthFrames: length,
     bpm: int(o.bpm, 'snapshot.bpm', 1),

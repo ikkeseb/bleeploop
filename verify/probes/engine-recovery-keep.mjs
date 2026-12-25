@@ -7,6 +7,7 @@
  * - reset: a reset frame that blanks every lane (a new engine: another rate, a fault) keeps the saved
  *   jam, through the close guard's flush and a CLEAR ALL on the empty lanes;
  * - fault: the first take after an engine fault preserves its predecessor unless the player cleared it;
+ * - fault-unheard: a take in the new engine that a save reads before the fault's frame comes keeps it too;
  * - partial: a CLEAR of one lane, or a CLEAR ALL followed by a new jam, lets no empty snapshot delete
  *   the jam (a new engine's, read before its reset frame arrives); the CLEAR of the last loop does;
  * - launch: a launch whose device runs at another rate keeps the jam and says why (a note toast, no "Done"); a new jam there
@@ -88,19 +89,19 @@ const init = (p) =>
     window.__probe = {
       sig,
       /** `lanes` of a jam at `rate` (lane 0 playing, lane 1 stopped) as the engine would hold them: the
-       * bytes of their snapshot, and each lane's signature. */
-      async snapshot(rate, seed, lanes = [0, 1]) {
+       * bytes of their snapshot (of the engine numbered `engine`), and each lane's signature. */
+      async snapshot(rate, seed, lanes = [0, 1], engine = undefined) {
         const { encodeSessionBytes } = await import('/src/platform/engine-wire.ts');
         const frames = 2 * rate;
         const pcm = lanes.map((k) =>
           Float32Array.from({ length: frames }, (_, i) => 0.3 * Math.sin((2 * Math.PI * (220 + 110 * seed + 55 * k) * i) / rate)),
         );
         const tracks = lanes.map((k) => ({ index: k, frames, reversed: false, state: k === 0 ? 'Playing' : 'Stopped' }));
-        return { bytes: encodeSessionBytes({ rate, masterLengthFrames: frames, bpm: 120, tracks }, pcm).buffer, sigs: pcm.map(sig) };
+        return { bytes: encodeSessionBytes({ rate, engine, masterLengthFrames: frames, bpm: 120, tracks }, pcm).buffer, sigs: pcm.map(sig) };
       },
       /** The engine's snapshot answers `lanes` of the jam; their signatures. */
-      async jam(rate, seed, lanes = [0, 1]) {
-        const { bytes, sigs } = await window.__probe.snapshot(rate, seed, lanes);
+      async jam(rate, seed, lanes = [0, 1], engine = undefined) {
+        const { bytes, sigs } = await window.__probe.snapshot(rate, seed, lanes, engine);
         window.__lf.native.snapshotBytes = bytes;
         return sigs;
       },
@@ -610,6 +611,43 @@ const cases = {
       assert.deepEqual((await slot(page, 'latest'))?.stems, next);
       assert.deepEqual(previous?.stems ?? null, cleared ? null : original);
       assert.equal(consumeConsoleErrors('engine faulted').length, 1);
+      await context.close();
+    }
+  },
+
+  async 'fault-unheard'({ browser, open }) {
+    for (const how of ['flush', 'quitSave', 'clearPress']) {
+      const { page, context, consumeConsoleErrors } = await boot(browser, open);
+      await emptyEngine(page, 48000);
+      const original = await commitJam(page, 48000, 24);
+      await page.evaluate(() => window.__lf.autosave.flush());
+      await holdPolls(page, true);
+      // The engine faulted, a new one was built, and a take closed in it, all before its reset frame came.
+      const next = await page.evaluate(() => window.__probe.jam(48000, 26, [0, 1], 1));
+      if (how !== 'clearPress') await page.evaluate((save) => window.__lf.autosave[save](), how);
+      const unheard = { latest: (await slot(page, 'latest'))?.stems, kept: (await slot(page, [48000, 1]))?.stems };
+      console.log('before the fault is heard', how, unheard);
+      if (how !== 'quitSave') {
+        // The frame that tells of it all; with `clearPress`, of a first CLEAR too, which saves at once.
+        await emit(page, {
+          reset: true,
+          engine: 1,
+          status: fallback(48000),
+          device: ['EngineFaulted'],
+          events: [
+            { Transport: { frame: 0, master: bar(48000), bpm: 120, locked: true } },
+            laneEvent(0, lane('Playing', bar(48000))),
+            laneEvent(1, lane('Stopped', bar(48000))),
+            ...(how === 'clearPress' ? [{ Refused: { frame: 0, lane: 0, reason: 'ConfirmClear' } }] : []),
+          ],
+          peaks: [wave(0, 26), wave(1, 26)],
+        });
+        await holdPolls(page, false);
+        await saved(page, next, 'the new take');
+        assert.equal(consumeConsoleErrors('engine faulted').length, 1);
+      }
+      assert.deepEqual((await slot(page, 'latest'))?.stems, next, `${how}: the new take is the latest`);
+      assert.deepEqual((await slot(page, [48000, 1]))?.stems, original, `${how}: the faulted engine's jam is kept`);
       await context.close();
     }
   },

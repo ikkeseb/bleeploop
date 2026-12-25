@@ -74,8 +74,8 @@ assert(XVFB && isAbsolute(XVFB) && statSync(XVFB, { throwIfNoEntry: false })?.is
 /** The take FIXED at one bar, as the transport's engine-fed LOOP readout titles it (120 BPM, 4/4). */
 const ONE_BAR = 'Master loop length: 1 bar, 2.0 s';
 const BOUND = { session: 30000, start: 20000, offer: 20000, install: 60000, relaunch: 30000 };
-/** A native shutdown that failed or overran its bound (`linux_audio/mod.rs` `exit_bounded`). */
-const SHUTDOWN_FAILED = /the engine did not shut down within|could not start the engine's shutdown/;
+/** A native shutdown that failed or overran its bound (`engine_io/mode.rs` `shutdown_within`). */
+const SHUTDOWN_FAILED = /the engine did not shut down within|no thread for the engine's shutdown/;
 
 // ── The run's directory, the staged files, the profile ──────────────────────────────────────────────────
 const dir = outArg ? resolve(outArg) : mkdtempSync(join(tmpdir(), 'bleeploop-appimage-update-'));

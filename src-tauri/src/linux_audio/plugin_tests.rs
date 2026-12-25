@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use lf_engine::{Command, NoteTarget, UnitId, UnitKind};
 
-use super::chain::{PluginRef, UnitSpec};
-use super::chain_cmds::{Added, LoadTone};
+use crate::engine_io::chain::{PluginRef, UnitSpec};
+use crate::engine_io::chain_cmds::{Added, LoadTone};
 use super::chain_tests::{Rig, BLOCK, OTHER};
-use super::unit_host::UnitHost;
+use crate::engine_io::unit_host::UnitHost;
 use crate::host::engine_slot::{EngineSlotEvent, EventSink, PluginFormat};
 use crate::host::tone::{encode, TempDir, Tone, ToneBinding, ToneIdentity, ToneStore};
 use crate::host::{unit_owner, ParamDesc, PluginDescriptor};
@@ -271,7 +271,7 @@ fn a_second_amp_takes_over_and_opens_its_editor() {
     };
     rig.chains.stage(&rig.host, &rig.slots, Some(tones.store()), 0, AGAIN, spec, LoadTone::Stored, Arc::new(|_| {}), &open).expect("a second amp loads");
     assert!(rig.plate(AGAIN).is_none(), "prepared, and not in the chain");
-    rig.host.core.test_renders.store(true, SeqCst);
+    rig.host.core.jack.test.renders.store(true, SeqCst);
     let settled = rig.render_input(1, sine);
     let (_, out) = rig.chains.exchange(&rig.host, 0, &[(AGAIN, Some(false))], 1.0).expect("the exchange").expect("ready");
     let heard = rig.render_input(128, sine);
@@ -280,7 +280,7 @@ fn a_second_amp_takes_over_and_opens_its_editor() {
     eprintln!("the change: at most {off} off a sound that peaks at {loud}");
     assert!(loud > 0.001 && off < loud * 0.02, "{off} off a sound that peaks at {loud}");
     rig.until("the amp plays", |r| r.seated(AGAIN));
-    rig.host.core.test_renders.store(false, SeqCst);
+    rig.host.core.jack.test.renders.store(false, SeqCst);
     let taken = rig.chains.taken_out(&out);
     rig.chains.wait_departed(&rig.host, &taken);
     rig.load(AGAIN + 1, PluginFormat::Clap, path, id, Some(tones.store()));

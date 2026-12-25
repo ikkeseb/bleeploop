@@ -16,7 +16,7 @@ use super::owner::Request;
 use super::{DeviceEvent, DeviceRequest, DeviceStatus, EngineHost, HostConfig, InputPick, OpenError, LOAD_BINS};
 use InputPick::{Mono, Pair};
 use crate::asio_startup::{AsioStartupStatus, AsioStatusReport};
-use crate::audio_output::AudioBackend;
+use crate::engine_io::AudioBackend;
 
 /// The longest any wait here takes: the fake plays faster than real time, so a wait that runs this long
 /// is a failure, not a slow machine.
@@ -2194,7 +2194,7 @@ fn a_tempo_and_meter_sent_while_a_rebuild_swaps_the_engine_reach_the_new_one() {
     use lf_engine::grid::Meter;
     use std::sync::Weak;
     /// The UI's tempo and meter, which bypass the input path's pause: sent from the hook's `rebuild`,
-    /// once the old engine is out and before its ends are replaced (`owner::swap_engine`), once.
+    /// once the old engine is out and before its ends are replaced (`rebuild::swap_engine`), once.
     struct SendsMidSwap(Weak<super::Core>, Mutex<Vec<Command>>);
     impl super::RebuildHook for SendsMidSwap {
         fn pause(&self) {}

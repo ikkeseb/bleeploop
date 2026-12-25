@@ -590,7 +590,7 @@ impl Engine {
 
     /// Each lane's mix as the engine applies it ([`Looper::mix`], as its [`Event::Mix`] carries it) and
     /// the frame the next block would start at; `None` until the commands queued ahead of the first
-    /// block are all taken (`replayed`). The host reads it from an engine it replaced (`owner.rs` `swap_engine`): a
+    /// block are all taken (`replayed`). The host reads it from an engine it replaced (`rebuild.rs` `swap_engine`): a
     /// mix the full event ring refused is in it. Not for the audio thread.
     pub fn applied_mixes(&self) -> Option<(Frame, [CompactMix; TRACK_COUNT])> {
         self.replayed.then(|| (self.next_frame, std::array::from_fn(|i| CompactMix::from(&self.looper.mix(i, &self.fx)))))
@@ -598,7 +598,7 @@ impl Engine {
 
     /// The `Toggled` events the engine still owes for kept settings, one per answer the full ring
     /// refused, each at the setting's current value. The host reads it from an engine it replaced,
-    /// after draining its event ring (`owner.rs` `swap_engine`), so a toggle accepted just before a
+    /// after draining its event ring (`rebuild.rs` `swap_engine`), so a toggle accepted just before a
     /// rebuild survives it however full the ring was. Excludes [`Toggle::Units`], which is no kept
     /// setting (no setter, its `Toggled` is never replayed; a rebuild restores every seat's own
     /// bypass instead). Not for the audio thread.

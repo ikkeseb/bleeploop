@@ -97,7 +97,7 @@
 //! [`Rig::close`], which then has nothing to write.
 
 mod disk;
-pub(super) mod host;
+pub(crate) mod host;
 pub mod recall;
 #[cfg(all(test, windows))]
 mod host_tests;
@@ -112,13 +112,13 @@ mod writer;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::{AcqRel, Acquire, Relaxed}};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex};
 
 use lf_rig::marker::{self, MarkerRead};
 use lf_rig::{Action, Commit, Event, Files, ImportError, NoticeId, Opened, Refusal, Restore, RigAnswer, RigRecord, RigStatus, RigView, Store, Volumes, IMPORT_STALE};
 
 use super::mode::{engine, EngineApp};
-use super::EngineHost;
+use super::{lock, EngineHost};
 use crate::host::PluginHostState;
 pub(crate) use disk::files;
 use disk::FileDisk;
@@ -194,10 +194,6 @@ struct Seen {
     at: u64,
     marker: MarkerRead,
     adopted: Option<RigView>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Rig {

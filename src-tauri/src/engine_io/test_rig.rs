@@ -208,8 +208,7 @@ impl TestDevice {
     /// renders nothing during the swap, which counts lock misses).
     pub(crate) fn rebuild_at(&self, rate: u32, max_block: usize) {
         let config = EngineConfig { max_loop_seconds: 2.0, max_block, ..EngineConfig::new(rate) };
-        let (engine, handle) = Engine::new(config);
-        drop(super::owner::swap_engine(&self.host.core, engine, handle, config));
+        drop(super::rebuild::swap_engine(&self.host.core, Some(Engine::new(config))));
     }
 
     /// Stop rendering (the device is gone; the engine and its slots stay). The render thread is joined

@@ -1,6 +1,6 @@
 //! Native audio output devices and the ASIO tier's driver cache (cpal): the output-device list
 //! (`plugin_list_output_devices`), the WASAPI pick and config the engine's device side opens
-//! (`engine_io::cpal_driver`, Share output), the backend type, and the one ASIO startup coordinator
+//! (`engine_io::cpal_driver`, Share output) and the one ASIO startup coordinator
 //! with its cached duplex device (`asio_startup.rs` owns the rules).
 //!
 //! cpal 0.18 facts: `StreamConfig` is `Copy`/by-value; `sample_rate` is a bare `u32` alias;
@@ -162,20 +162,6 @@ pub fn asio_driver_names() -> Vec<String> {
     #[cfg(not(feature = "asio"))]
     {
         Vec::new()
-    }
-}
-
-/// The device backend a request asks for and a running device reports (`engine_io::DeviceRequest`,
-/// `DeviceStatus`); on the wire as `"Wasapi"` / `"Asio"`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum AudioBackend {
-    Wasapi,
-    Asio,
-}
-
-impl AudioBackend {
-    pub fn is_asio(self) -> bool {
-        self == Self::Asio
     }
 }
 

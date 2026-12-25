@@ -11,7 +11,7 @@ use lf_engine::SLOT_COUNT;
 use super::callback::PICK_CHANNELS;
 use super::driver::Spec;
 use super::{DeviceRequest, InputPick, SAMPLE_RATES};
-use crate::audio_output::AudioBackend;
+use crate::engine_io::AudioBackend;
 
 /// What a transition does, in this order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

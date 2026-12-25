@@ -427,6 +427,8 @@ const plain = {
   /** Reset frames applied: the engine this view follows (a new one: another rate, a fault; or a new
    * subscriber, a WebView reload). */
   resets: 0,
+  /** The engine the last reset frame showed (`FeedFrame.engine`). */
+  engine: 0,
   /** Per lane: a `Cleared` took its loop and its own `Lane` event has not arrived yet (a feed tick may
    * split them). */
   clearing: Array.from({ length: ENGINE_LANES }, () => false),
@@ -1062,6 +1064,8 @@ function applyFrameNow(f: FeedFrame): void {
   noteClear();
   // EngineFaulted carries no rate. It belongs to the departing engine, even on a new device.
   for (const d of f.device) applyDeviceEvent(d, beforeReset, taking);
+  // Last: a save this frame's events asked for stands ahead of what a fault just queued (`protectDepartedJam`).
+  if (f.reset) plain.engine = f.engine ?? 0;
   if (f.status) setEngineRate(f.status.sampleRate);
   // No meter: no device runs, so the input reads silent.
   plain.recordLevel = f.meter?.record ?? 0;
@@ -1690,6 +1694,7 @@ async function exportSnapshot(options: { master?: boolean } = {}): Promise<StemS
   return {
     ...(master ? { master } : {}),
     ...(header.masterError !== undefined ? { masterError: header.masterError } : {}),
+    engine: header.engine,
     sampleRate: header.rate,
     masterLengthFrames: header.masterLengthFrames,
     bpm: header.bpm,
@@ -1759,6 +1764,7 @@ export const engineSession: SessionSource = {
     if (plain.clear === token) plain.clear = null;
   },
   masterFramesValue: () => plain.master,
+  engine: () => plain.engine,
   exportSnapshot,
   async loadSession(payload) {
     if (!plain.state.every((s) => s === 'EMPTY')) {

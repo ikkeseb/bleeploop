@@ -34,7 +34,7 @@
 //! drops what the old one's units folded.
 //!
 //! The feed is the only reader of the engine's event ring and of the device events, but for a rebuild,
-//! which drains the replaced engine's ring into the settings memory (`owner.rs` `swap_engine`). So it
+//! which drains the replaced engine's ring into the settings memory (`rebuild.rs` `swap_engine`). So it
 //! keeps a mirror of the lanes, the transport, the selection, the current count-in and whether the tuner
 //! is on (a reset carries its `Event::Tuner` while it is, and nothing when off): a new subscriber
 //! (a WebView reload) and a new engine (another sample rate, a fault) get a `reset` frame carrying it, with the
@@ -466,7 +466,7 @@ impl Feed {
         self.sent = Some(Instant::now());
         let seq = self.seq;
         self.seq += 1;
-        let frame = FeedFrame { seq, reset, catch_up, events, device, status, anchor, meter, live, chains, unit_meters, peaks, scope, tuner, settings };
+        let frame = FeedFrame { seq, reset, engine: self.gen.filter(|_| reset), catch_up, events, device, status, anchor, meter, live, chains, unit_meters, peaks, scope, tuner, settings };
         if frame.chains.is_some() {
             self.chains_sent = Some((chain_rev.rev, chain_rev.chains));
             self.host.chain_told(chain_rev.rev, seq);
@@ -1940,8 +1940,7 @@ mod tests {
 
     fn install(core: &Arc<super::super::Core>, rate: u32) {
         let config = lf_engine::EngineConfig { max_loop_seconds: 2.0, ..lf_engine::EngineConfig::new(rate) };
-        let (engine, handle) = lf_engine::Engine::new(config);
-        drop(super::super::owner::swap_engine(core, engine, handle, config));
+        drop(super::super::rebuild::swap_engine(core, Some(lf_engine::Engine::new(config))));
     }
 
     impl TunerRig {

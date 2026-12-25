@@ -10,7 +10,8 @@
  *   committed audio that fails, never for a mix, and once more when a save works again.
  * - Only the player's clear that emptied the looper empties the recovery (`SessionSource.clearToken`,
  *   spent by the deletion). A looper that went empty because it was replaced (another sample rate, a
- *   fault) keeps its last jam in recovery.
+ *   fault) keeps its last jam in recovery, also from a take in the new engine that a save reads before the
+ *   feed tells of the change (`SessionSource.engine`).
  * - Each sample rate has its own jam. The engine cannot play loops at another rate (no resampling), so a
  *   jam waits for a device at its own rate. `LATEST` holds the most recent jam, and each other rate's waits
  *   under its own key (`keptKey`). A save supersedes the jam kept at its rate and moves a latest at
@@ -272,8 +273,9 @@ async function forgetJam(): Promise<void> {
 }
 
 /** Persist the jam. `seen` was read before the snapshot is taken, so whatever changes from then on moves
- * `changes` past it, and the jam stays dirty. */
-async function persistCurrent(seen = inspectJam()): Promise<void> {
+ * `changes` past it, and the jam stays dirty. `engine`: the one the lanes showed as the save was queued; the
+ * loops of another are not saved ('unheard'), and the jam stays dirty. */
+async function persistCurrent(engine: number, seen = inspectJam()): Promise<void | 'unheard'> {
   if (seen.changes === failedRestoreAt) return;
   // "Nothing committed" is decided BEFORE the grid is validated. A first take in flight has no loop and
   // the master grid is still 0 frames: the whole-bar check below would reject that as a save failure and
@@ -281,6 +283,9 @@ async function persistCurrent(seen = inspectJam()): Promise<void> {
   if (!seen.committed) return forgetJam();
   const committed = await jam().exportSnapshot();
   if (committed.tracks.length === 0) return forgetJam();
+  // Another engine's loops, before the whole frame that tells of it: that frame queues what protects the saved
+  // jam (`loopsDropped`), and the next poll saves behind it.
+  if (committed.engine !== engine) return 'unheard';
   // The first save after a restore keeps the archive when the jam did not move, and only then.
   await saveSnapshot(committed, restoredUnchecked);
   restoredUnchecked = false;
@@ -553,8 +558,10 @@ function start(from: SessionSource): () => void {
 
       const save = (current: JamView): void => {
         saving = true;
-        void serialized(() => persistCurrent(current))
-          .then(() => {
+        const engine = from.engine();
+        void serialized(() => persistCurrent(engine, current))
+          .then((unheard) => {
+            if (unheard) return;
             saved = current.changes;
             urgent = false;
             retryDelay = 0;
@@ -667,7 +674,8 @@ async function undoClearImpl(): Promise<void> {
 async function flush(): Promise<void> {
   if (!started) return;
   await readyPromise;
-  await serialized(async () => void (await persistCurrent()));
+  const engine = jam().engine();
+  await serialized(async () => void (await persistCurrent(engine)));
 }
 
 /**
@@ -678,6 +686,7 @@ async function flush(): Promise<void> {
 async function saveBefore(reason: 'quit' | 'deviceSwitch'): Promise<void> {
   if (!started) return;
   await readyPromise;
+  const engine = jam().engine();
   await serialized(async () => {
     const token = jam().clearToken();
     const committed = await jam().exportSnapshot();
@@ -685,6 +694,8 @@ async function saveBefore(reason: 'quit' | 'deviceSwitch'): Promise<void> {
       if (reason === 'quit') await forgetJam();
       return;
     }
+    // As in `persistCurrent`, but no later save may come: this one keeps the jam the old engine left.
+    if (committed.engine !== engine && !token) unrestoredRates.add(committed.sampleRate);
     await saveSnapshot(committed);
     // A clear from before this loop can no longer delete it. A newer clear still stands.
     if (token) spendClear(token);

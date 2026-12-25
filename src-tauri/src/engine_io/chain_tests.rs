@@ -16,7 +16,7 @@ use super::fake_driver::{Fake, FakeDriver};
 use super::test_rig::{start_take, stop_take, TestDevice, PATIENCE};
 use super::unit_host::{Activated, Back, BuiltinFactory, Op, OpState, Params, Removal, Spec, SubmitError, Terms, Unit, GATE_DEADLINE};
 use super::{DeviceRequest, EngineHost, HostConfig};
-use crate::audio_output::AudioBackend;
+use crate::engine_io::AudioBackend;
 
 fn ok_op(res: Result<Op, (Unit, SubmitError)>) -> Op {
     res.unwrap_or_else(|(_, e)| panic!("submit failed: {e:?}"))
@@ -1331,9 +1331,9 @@ fn shutdown_mode_with_take_open_and_held_legacy_removal_ends_before_the_watchdog
     let mut remove_res = None;
     super::mode::run_shutdown(
         &host,
-        &feed,
-        || {},
-        || {},
+        &super::rig::Rig::new(None, super::rig::files()),
+        &super::chain_cmds::Chains::new(),
+        || feed.stop(),
         || {
             let _ = host.silence_slot(0, Duration::from_secs(1));
             let res = slot.remove(Duration::from_secs(10));
