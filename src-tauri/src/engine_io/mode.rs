@@ -113,6 +113,8 @@ impl EngineApp {
         let engine = match started {
             Ok((host, feed)) => {
                 log::info!("[engine_io] engine mode: the native engine owns the audio device");
+                #[cfg(target_os = "linux")]
+                host.build_ahead();
                 // DEV: the MIDI latency benchmark and the lock-wait log, when an environment variable asks.
                 #[cfg(all(windows, debug_assertions))]
                 super::midi_bench::start_from_env(&host);

@@ -127,6 +127,19 @@ pub fn list_outputs() -> Result<Vec<Endpoint>, String> {
     endpoints(false)
 }
 
+/// The graph's rate, as a client that never runs reads it: the open may still find another.
+pub fn graph_rate() -> Result<u32, String> {
+    let client = Client::open(c"BleepLoop-rate")?;
+    supported(unsafe { jack::jack_get_sample_rate(client.raw()) })
+}
+fn supported(rate: u32) -> Result<u32, String> {
+    if (8000..=192000).contains(&rate) {
+        Ok(rate)
+    } else {
+        Err(format!("Unsupported JACK sample rate: {rate} Hz"))
+    }
+}
+
 fn channels(count: usize, asks: [Option<InputPick>; SLOT_COUNT]) -> [InputPick; SLOT_COUNT] {
     let auto = InputPick::Mono(u32::from(count >= 2));
     asks.map(|ask| {
@@ -461,9 +474,7 @@ impl Prepared {
                 break rate;
             }
         };
-        if !(8000..=192000).contains(&rate) {
-            return Err(format!("Unsupported JACK sample rate: {rate} Hz"));
-        }
+        supported(rate)?;
         if request.sample_rate.is_some_and(|r| r != rate) {
             return Err(format!("JACK is running at {rate} Hz. Change the server rate or choose the server default."));
         }
