@@ -3,19 +3,21 @@
 use std::any::Any;
 use std::sync::mpsc::channel;
 
-use lf_engine::SlotEvent;
+use lf_engine::{grid::Frame, SlotEvent};
 
 use super::in_chain::{self, InChain};
 use super::*;
 use crate::host::owned_plugin::one_engine_test_at_a_time;
-use crate::engine_io::test_rig::{TestDevice, PATIENCE};
+use crate::engine_io::test_rig::{start_take, stop_take, TestDevice, PATIENCE};
+use crate::engine_io::unit_host::{Removal, Spec};
+use crate::host::tone::ToneIdentity;
 
-/// The fake's unit: a silent instrument.
-struct Silent;
+/// The fake's unit: a silent instrument, or with a latency (its frames) an effect of that latency.
+struct Silent(Frame);
 
 impl UnitProcessor for Silent {
     fn info(&self) -> lf_engine::UnitInfo {
-        lf_engine::UnitInfo { kind: lf_engine::UnitKind::Plugin, source: true, latency: 0 }
+        lf_engine::UnitInfo { kind: lf_engine::UnitKind::Plugin, source: self.0 == 0, latency: self.0 }
     }
     fn process(&mut self, _cx: &lf_engine::UnitCx, _input: [&[f32]; 2], _events: &[SlotEvent], out: [&mut [f32]; 2]) {
         for o in out {
@@ -62,6 +64,8 @@ struct Shared {
     closes: AtomicU32,
     /// The states read; none can be between two layouts.
     states: AtomicU32,
+    /// The states asked for between two layouts.
+    refused: AtomicU32,
     /// Taken by the next `editor` query: armed between two turns, the one before the turn's wait.
     before_wait: Hold,
     /// Taken inside the next `reactivate`, the restart's activation.
@@ -105,6 +109,7 @@ impl OwnedPlugin for Fake {
     }
     fn state(&mut self) -> Result<Option<Vec<u8>>, String> {
         if self.between_layouts() {
+            self.0.refused.fetch_add(1, Relaxed);
             return Err("between two layouts".to_string());
         }
         self.0.states.fetch_add(1, Relaxed);
@@ -135,7 +140,7 @@ fn load_fake(format: PluginFormat, device: &TestDevice, shared: &Arc<Shared>) ->
     let run = move |ctx| {
         serve_unit(ctx, move |setup| {
             *shared.ring.lock().unwrap() = Some(setup.params);
-            Ok(Loaded { plugin: Fake(shared), unit: Box::new(Silent), name: "Fake".to_string(), tone: None })
+            Ok(Loaded { plugin: Fake(shared), unit: Box::new(Silent(0)), name: "Fake".to_string(), tone: None })
         })
     };
     in_chain::load(format, device, 0, None, run).0.expect("the fake loads")
@@ -237,6 +242,55 @@ fn a_plugin_that_never_settles_on_a_layout_still_gets_its_requests() {
     }
     assert_eq!(shared.states.load(Relaxed), 1, "the close's tone save is made");
     handle.unload().expect("it unloads");
+}
+
+/// A plugin that reports a new layout while a take holds an edit in its slot stays between the two layouts to
+/// the take's end. Neither its editor's close nor an edit gone quiet can be saved meanwhile: the save stays
+/// owed and is made once the plugin can be read.
+#[test]
+fn a_save_refused_between_layouts_under_a_held_edit_is_made_after_the_take() {
+    let _one = one_engine_test_at_a_time();
+    for by_editor in [true, false] {
+        let device = TestDevice::start(48_000, 256, Duration::from_millis(5), |_| 0.0);
+        let shared = Arc::new(Shared::default());
+        let handle = load_fake(PluginFormat::Vst2, &device, &shared);
+        assert_eq!(handle.open_editor(), Ok(()));
+        start_take(&device);
+        // Another latency is an edit the take holds, and the plugin's withdrawal waits behind it.
+        let plugin = ToneIdentity { format: "clap".into(), path: "held".into(), id: "held".into() };
+        let held = device.host().unit(0, 900, Spec::Plugin(plugin), 1, false).expect("a place behind the plugin");
+        held.activated(Activated { name: "held".into(), source: false, latency: 64 });
+        assert!(held.submit(Box::new(Silent(64)), held.terms().expect("a device runs")).is_ok());
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + PATIENCE;
+            while !done() {
+                device.host().drain_feed(&mut Vec::new());
+                assert!(Instant::now() < deadline, "timed out waiting for: {what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        until("the take holds the edit", &|| held.held());
+        shared.restart.store(true, Relaxed);
+        until("the plugin reports a new layout", &|| shared.between_layouts.load(Relaxed));
+
+        if by_editor {
+            assert_eq!(handle.close_editor(), Ok(()));
+        } else {
+            handle.set_param(7, 0.5).expect("a listed parameter");
+        }
+        until("the save is tried and refused", &|| shared.refused.load(Relaxed) > 0);
+        assert!(device.wait_blocks(40), "owner turns go by");
+        assert!(shared.between_layouts.load(Relaxed), "still between the two");
+        assert_eq!(shared.states.load(Relaxed), 0);
+
+        stop_take(&device);
+        until("the owed save is made", &|| shared.states.load(Relaxed) == 1);
+        handle.unload().expect("it unloads");
+        let Ok(Removal::Sent(op)) = device.host().remove_unit(900) else { panic!("the held unit is seated") };
+        device.host().wait_op(op, PATIENCE).expect("it leaves");
+        until("its box is back", &|| held.take_back().is_some());
+        held.release();
+    }
 }
 
 /// An open request that waited through a restart whose cycle outlasted its caller's 5 s: the

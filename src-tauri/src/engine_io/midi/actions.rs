@@ -106,6 +106,15 @@ pub(crate) fn rec_target(fire: &Fire) -> Option<Target> {
     }
 }
 
+/// [`rec_target`] of a command the page sends.
+pub(crate) fn page_rec_target(command: &Command) -> Option<Target> {
+    match *command {
+        Command::RecDub(i) | Command::ActionOn(i, Action::RecDub | Action::Hold(_)) => Some(Some(i)),
+        Command::Action(Action::RecDub | Action::Hold(_)) => Some(None),
+        _ => None,
+    }
+}
+
 /// A REC/DUB on `target` that may not start its take yet: a bare looper press, and the lane says why, as
 /// the page's own refused REC press.
 pub(crate) fn rec_waits(target: Target) -> Run {

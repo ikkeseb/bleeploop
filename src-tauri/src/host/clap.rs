@@ -103,6 +103,8 @@ pub enum OwnerRequest {
     /// Save the plugin's tone now (a session export takes it fresh), keep it in the store, and reply
     /// with what the save did (the tone file's bytes, and whether the store took them).
     SaveTone(std::sync::mpsc::SyncSender<Result<super::tone::Saved, String>>),
+    /// [`OwnerRequest::SaveTone`], only when a change waits to be saved: replied to at once when none does.
+    SaveWaiting(std::sync::mpsc::SyncSender<Result<(), String>>),
     ListParams(std::sync::mpsc::SyncSender<Result<Vec<ParamDesc>, String>>),
     /// VST3 only: mirror a HOST-originated parameter set (`UnitOwner::set_param`) to the edit
     /// controller with `IEditController::setParamNormalized`. The processor already gets the value

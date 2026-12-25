@@ -285,8 +285,8 @@ pub enum MidiEvent {
     Learned { binding: Binding },
     /// MIDI learn consumed a press and ran nothing.
     Refused { reason: LearnRefusal },
-    /// A binding's REC/DUB on `target` (`None`: the selected track) started no take, since a slot is
-    /// between two sounds (the lane says so).
+    /// A binding's REC/DUB, or the page's, on `target` (`None`: the selected track) started no take, since a slot
+    /// is between two sounds (the lane says so).
     RecWaits { target: Target },
     /// A binding fired an action the UI runs.
     Run { action: UiAction },
@@ -1192,7 +1192,8 @@ impl MidiHost {
     /// live operation overtakes another (`actions::UiRoute::Live`); dropped while no device runs or the
     /// ring is full. A note, a wheel, the note target, a synth pick or a panic is
     /// refused, the whole batch with it before any of it runs: those go through [`MidiHost::ui_note`],
-    /// [`MidiHost::select_target`], `MidiHost::pick_synth` and [`MidiHost::all_notes_off`]. Answers why a command was dropped,
+    /// [`MidiHost::select_target`], `MidiHost::pick_synth` and [`MidiHost::all_notes_off`]. A REC between two
+    /// sounds is a pedal's there: a bare press, and the lane says why. Answers why a command was dropped,
     /// the first one's reason; the rest of the batch ran.
     pub fn ui_commands(&self, commands: Vec<Command>) -> Result<Option<Dropped>, String> {
         if let Some(command) = commands.iter().find(|c| router_command(c)) {
@@ -1206,7 +1207,11 @@ impl MidiHost {
                 continue;
             }
             if route == UiRoute::Queue {
-                run.push(Out::new(command));
+                let waits = actions::page_rec_target(&command).filter(|_| self.core.engine.between_sounds());
+                if let Some(target) = waits {
+                    self.core.emit(MidiEvent::RecWaits { target });
+                }
+                run.push(Out::new(if waits.is_some() { Command::Press } else { command }));
                 continue;
             }
             let queued = self.ui_run(&mut run);
