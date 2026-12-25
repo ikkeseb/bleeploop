@@ -1135,7 +1135,7 @@ mod engine {
                 // SAFETY: the host's own callback, called as a plugin calls it (any thread).
                 unsafe { (gui.closed.unwrap())(host, true) };
                 if unload {
-                    handle.take_out().expect("the engine lets the unit go");
+                    handle.take_out(&device);
                     go.send(()).unwrap();
                 } else {
                     assert_eq!(handle.close_editor(), Ok(()), "the close is served");
@@ -1291,7 +1291,7 @@ mod engine {
         // SAFETY: the host lives while the plugin is loaded; `request_callback` is thread-safe.
         unsafe { ((*host).request_callback.unwrap())(host) };
         // The unit leaves before the owner gets on: its loop ends without another turn.
-        handle.take_out().expect("the engine lets the unit go");
+        handle.take_out(&device);
         release.send(()).unwrap();
         let export = tone::decode(&export.recv_timeout(PATIENCE).unwrap().unwrap().bytes).unwrap();
         assert_eq!(export.state, b"state v", "the export took the state before the change");

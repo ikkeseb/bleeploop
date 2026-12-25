@@ -456,7 +456,7 @@ fn a_refused_restart_parks_the_unit_through_a_device_change_until_a_good_restart
         "the cycle suspended it and the slot went silent"
     );
     std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(installed(&device, 0), None, "the refused unit stays out of the engine");
+    assert!(handle.parked(), "the refused unit stays out of the engine");
     assert_eq!(probe.count(EFF_MAINS_CHANGED, 1), 1, "never resumed on the refused layout");
     assert_eq!(probe.count(EFF_START_PROCESS, 0), 1);
 
@@ -464,7 +464,7 @@ fn a_refused_restart_parks_the_unit_through_a_device_change_until_a_good_restart
     device.rebuild_at(44_100, 1024);
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(probe.opcodes().len(), calls, "a device change does not retry a parked unit");
-    assert_eq!(installed(&device, 0), None);
+    assert!(handle.parked());
 
     // SAFETY: the unit is parked and the owner reads the effect only once the report below asks it to.
     unsafe { probe.set_outputs(2) };
@@ -1157,7 +1157,7 @@ fn a_layout_the_host_refuses_settled_inside_the_resume_leaves_the_plugin_suspend
     assert_eq!(probe.opcodes()[load_calls(4096).len()..], refused);
     let processed = probe.processes.load(Relaxed);
     std::thread::sleep(Duration::from_millis(200));
-    assert_eq!(installed(&device, 0), None, "the unit stays out of the engine");
+    assert!(handle.parked(), "the unit stays out of the engine");
     assert_eq!(probe.processes.load(Relaxed), processed, "and the plugin is not processed");
     assert_eq!(probe.opcodes().len(), load_calls(4096).len() + refused.len(), "nor called");
     handle.unload().unwrap();
@@ -1343,7 +1343,7 @@ fn automation_reported_after_the_last_owner_turn_is_in_the_tone_the_unload_store
     probe.values[1].store(0.6f32.to_bits(), Relaxed);
     assert_eq!(plugin_thread_calls_host(probe, AUDIO_MASTER_AUTOMATE, 1, 0, 0.6), 0);
     // The unload is asked for before the owner gets on: its loop ends without another drain.
-    handle.take_out().expect("the engine lets the unit go");
+    handle.take_out(&device);
     release.send(()).unwrap();
     handle.unload().expect("it unloads");
     assert_eq!(stored(&dir), Some(Vst2State::Params { program: 0, values: vec![0.0, 0.6, 0.0] }), "the moved value is kept");

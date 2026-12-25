@@ -869,7 +869,7 @@ mod engine {
         // The cycle runs on the owner in one turn; past it, a reactivation would have shown by now.
         std::thread::sleep(Duration::from_millis(200));
         assert!(rendered_near(&device, 0.0), "still silent");
-        assert_eq!(installed(&device, 0), None, "the refused unit stays out of the engine");
+        assert!(handle.parked(), "the refused unit stays out of the engine");
         assert_eq!(s.activations.load(Relaxed), 1, "setActive(1) never ran on the refused layout");
         assert_eq!(s.setups.load(Relaxed), 1, "refused at the bus read-back, before setupProcessing");
         assert!(!s.active.load(Relaxed), "the component is left inactive");
@@ -1126,7 +1126,7 @@ mod engine {
         let reported = unsafe { plugin_side_handler(&made).restartComponent(RestartFlags_::kParamValuesChanged) };
         assert_eq!(reported, kResultOk);
         // The unit leaves before the owner gets on: its loop ends without another turn.
-        handle.take_out().expect("the engine lets the unit go");
+        handle.take_out(&device);
         release.send(()).unwrap();
         let export = tone::decode(&export.recv_timeout(PATIENCE).unwrap().unwrap().bytes).unwrap();
         let v = framed(b"component v");

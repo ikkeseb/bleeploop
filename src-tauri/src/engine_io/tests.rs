@@ -264,11 +264,23 @@ fn submit(seat: &UnitHost, unit: Box<dyn UnitProcessor>) {
     assert!(sent.is_ok(), "{:?}", sent.err().map(|(_, e)| e));
 }
 
+/// What the engine hands the owner of `seat` next.
+fn returned(seat: &UnitHost) -> Back {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        if let Some(back) = seat.take_back() {
+            return back;
+        }
+        assert!(Instant::now() < deadline, "the unit comes back");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// The unit as the player's removal hands it back to its owner.
 fn take_out(h: &Harness, seat: UnitHost) -> Box<dyn UnitProcessor> {
     let Ok(Removal::Sent(op)) = h.host.remove_unit(seat.id()) else { panic!("a seated unit's removal is sent") };
     assert_eq!(h.host.wait_op(op, PATIENCE), Ok(OpState::Applied));
-    let Some(Back::Removed(unit)) = seat.take_back() else { panic!("the unit comes back") };
+    let Back::Removed(unit) = returned(&seat) else { panic!("the unit comes back") };
     seat.release();
     unit
 }
@@ -1004,7 +1016,7 @@ fn a_new_rate_hands_the_units_to_their_owners_and_the_new_engine_takes_them_back
     let status = h.open(asio(Some(128)));
     assert_eq!(status.sample_rate, 44_100);
     assert_eq!(seat.terms().map(|t| t.rate), Some(44_100), "what the owner re-activates the unit at");
-    let Some(Back::Evicted { unit: back, .. }) = seat.take_back() else { panic!("the evicted unit waits for its owner") };
+    let Back::Evicted { unit: back, .. } = returned(&seat) else { panic!("the evicted unit waits for its owner") };
     assert_eq!(stops.load(SeqCst), 1, "stopped once, before it left");
     let rendered = calls.load(SeqCst);
     submit(&seat, back);
@@ -1153,7 +1165,7 @@ fn a_units_removal_for_a_restart_leaves_its_slot_live() {
     until("the unit renders", || calls.load(SeqCst) > 4);
     let op = seat.withdraw().expect("the withdrawal is sent");
     assert_eq!(h.host.wait_op(op, PATIENCE), Ok(OpState::Applied));
-    let Some(Back::Withdrawn { unit, .. }) = seat.take_back() else { panic!("the unit comes back") };
+    let Back::Withdrawn { unit, .. } = returned(&seat) else { panic!("the unit comes back") };
     let rendered = calls.load(SeqCst);
     submit(&seat, unit);
     until("the reseated unit renders", || calls.load(SeqCst) > rendered);
@@ -1174,7 +1186,7 @@ fn a_panicking_unit_faults_the_engine_and_the_owner_replaces_it_at_the_same_rate
     until("the unit panics", || h.host.diag().panics == 1);
     let events = h.device_events(1);
     assert!(matches!(events[..], [DeviceEvent::EngineFaulted]), "{events:?}");
-    let Some(Back::Evicted { unit: back, .. }) = seat.take_back() else { panic!("the unit waits for its owner") };
+    let Back::Evicted { unit: back, .. } = returned(&seat) else { panic!("the unit waits for its owner") };
     assert_eq!((calls.load(SeqCst), stops.load(SeqCst)), (50, 1), "not called again; stopped on its way out");
     drop(back);
     until("the device runs again", || h.host.status().is_some());
@@ -1198,7 +1210,7 @@ fn a_unit_that_panics_in_the_idle_slot_service_faults_the_engine_without_poisoni
     h.host.close().unwrap();
     // No device runs: the removal is serviced on this thread, and the unit's stop panics there.
     let Ok(Removal::Sent(op)) = h.host.remove_unit(seat.id()) else { panic!("a seated unit's removal is sent") };
-    assert_ne!(h.host.wait_op(op, Duration::from_millis(200)), Ok(OpState::Applied));
+    let _ = h.host.wait_op(op, Duration::from_millis(200));
     assert!(!matches!(seat.take_back(), Some(Back::Removed(_))), "a unit that cannot stop does not come back");
     assert!(!h.host.core.rt.is_poisoned());
     assert!(h.host.diag().panics >= 1);
@@ -1230,7 +1242,7 @@ fn a_shutdown_hands_an_installed_unit_back_to_its_owner_stopped() {
     let seat = seat(&h, 1, unit);
     until("the unit renders", || calls.load(SeqCst) > 0);
     h.host.shutdown();
-    let Some(Back::Evicted { unit: back, .. }) = seat.take_back() else { panic!("the unit comes back") };
+    let Back::Evicted { unit: back, .. } = returned(&seat) else { panic!("the unit comes back") };
     assert_eq!(stops.load(SeqCst), 1, "stopped once, before the engine dropped");
     drop(back);
 }

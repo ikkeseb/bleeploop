@@ -1867,6 +1867,7 @@ pub(crate) mod test_support {
 #[cfg(all(test, windows))]
 pub(super) mod in_chain {
     use super::*;
+    use crate::engine_io::chain::PlateState;
     use crate::engine_io::test_rig::{TestDevice, PATIENCE};
     use crate::engine_io::unit_host::{Removal, Spec};
     use crate::host::tone::{ToneIdentity, ToneKey};
@@ -1900,18 +1901,28 @@ pub(super) mod in_chain {
             self.requests.send(request).expect("the owner is serving");
         }
 
-        /// The player's removal, until the engine has let the unit go (at once if it has); its owner then
-        /// ends by itself.
-        pub(in super::super) fn take_out(&self) -> Result<(), String> {
+        /// Whether the owner keeps the unit out: its restart failed, its plate reads failed and parked.
+        pub(in super::super) fn parked(&self) -> bool {
+            let chains = self.host.core.chain_snapshot().chains;
+            chains.iter().flat_map(|c| &c.units).any(|u| u.id == self.id && u.state == PlateState::Failed && u.parked)
+        }
+
+        /// The player's removal, until the engine has handed the unit back: the owner ends at its next turn.
+        pub(in super::super) fn take_out(&self, device: &TestDevice) {
+            self.remove().expect("the engine lets the unit go");
+            assert!(device.wait_blocks(8), "the unit's fade ends and its box is back");
+        }
+
+        fn remove(&self) -> Result<(), String> {
             match self.host.remove_unit(self.id) {
                 Ok(Removal::Sent(op)) => self.host.wait_op(op, Duration::from_secs(10)).map(drop),
                 Ok(Removal::Plate) | Err(_) => Ok(()),
             }
         }
 
-        /// Take the unit out and join its owner: its teardown's result.
+        /// Take the unit out, if it still is in, and join its owner: its teardown's result.
         pub(in super::super) fn unload(self) -> Result<(), String> {
-            if self.take_out().is_ok() {
+            if self.remove().is_ok() {
                 let deadline = Instant::now() + PATIENCE;
                 while !self.is_finished() && Instant::now() < deadline {
                     std::thread::sleep(Duration::from_millis(1));
