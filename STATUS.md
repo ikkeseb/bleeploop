@@ -122,6 +122,14 @@ anything else that needs the interface or a real plugin.
 - Windows and Linux now run the same host around the engine. Change the buffer and the sample rate in Audio Settings with
   the guitar LIVE, on each system: does the guitar come back with its sound, level and LIVE as they were?
   (2026-12-25, dev only until heard; machine: `linux-audio-probe`, `rust-test`)
+- Start the app with a heavy amp saved. Its slot says «loading…» until the amp is there and takes no new unit
+  meanwhile; press REC with LIVE on before then and the lane says to wait for the sound. Do you see why, and is it ever
+  in the way? (2026-12-25, dev only until heard; machine: `chain-ui`, `rig-recall`)
+- Add an amp to an empty slot: LIVE goes on and its window opens by itself, but not while a track records. Is that
+  what you want each time, or is the guitar suddenly loud? (2026-12-25; Windows; dev only until heard; machine:
+  `chain-ui`)
+- ECHO ahead of REVERB in a chain: the reverb now gets the repeats too, where the old input effects ran side by side.
+  Does it sound right? (2026-12-25; Windows; dev only until heard)
 - A pedal learned before the update still does what it did. (2026-12-25; Windows; dev only until heard; machine:
   `engine_io/midi/tests.rs`)
 - Pull the interface's cable while a loop plays, count to five, put it back. Do the loops, LIVE and the guitar's sound come back without a press? And does BleepLoop find the interface when it is switched on after the app? (2026-12-24; Linux; machine: `audio-settings` guard)

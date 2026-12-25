@@ -38,6 +38,9 @@ added a line.
   (`docs/unit-contract.md`), and the OTT face is the start he accepted. An own plugin outside BleepLoop
   can share `lf-engine`'s DSP through a VST3 shell (`nih-plug` is in maintenance mode; its community fork
   and Coupler's MIT/Apache `vst3` bindings are the candidates; the VST 3 SDK is MIT since 3.8). (kept 2026-12-09)
+- **After the chain is on both systems:** a DELAY unit beside ECHO (free or synced time with a tap of its own,
+  feedback, dry/wet; then ping-pong and tone in the feedback path), the pedalboard drawing of the chain, and the
+  OTT as a VST3 of its own, null-tested against the native one. (2026-12-25)
 - **Not built on purpose** (no owner or tester ask; each would add its own lap): a FREE tempo-setting
   first take (it meets the bar math every meter shares, `grid.rs`); more built-in
   synths (they fill layers, they do not compete with

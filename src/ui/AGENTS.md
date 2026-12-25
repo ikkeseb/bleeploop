@@ -139,8 +139,9 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   engine's four old sends off (`state/engine-store.ts`). Left in the engine: step 1b (`Builtin`,
   `SetInstrumentGain` and `Instruments`, which the page's wire still mirrors) and `input_fx.rs`' retirement
   (contract §9, E3). Next check: a native restore on Windows
-  (a release build over a v0.8.9 profile: the upgrade, a restart bringing each unit back
-  under its id with its tone, a learned IN FX pedal on `Toggle.Units`).
+  (a release build over a v0.8.9 profile: the upgrade, a reload during the restore, a restart and a crash, each
+  bringing every unit back under its id with its tone and level, a learned IN FX pedal on `Toggle.Units`; then a
+  drag, a SYNTH, an editor and a recording), and `pnpm rust:check` there, since CI compiles no `--features asio`.
 
 - **The chain's edges on the fake, left at the branch's third review** (each read from source by a
   reviewer, none reproduced; the next engine step rewrites held edits and moves, so they are judged there):

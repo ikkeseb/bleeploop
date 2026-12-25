@@ -1,14 +1,14 @@
 # BleepLoop architecture
 
 A standalone desktop app for Windows and Linux for instant musical jamming: an **instrument host**
-(two native plugin slots + six built-in synths) sitting over an **RC-505 MK II–style 5-track
+(two slots, each a chain of plugins and built-in synths and effects) sitting over an **RC-505 MK II–style 5-track
 looper**, all in **one native audio engine**. Built on **Tauri v2**: Rust for the engine and the
 plugin hosts, a system WebView frontend for the UI (WebView2 on Windows, WebKitGTK on Linux).
 
 ## The load-bearing idea: one engine, a UI that only asks
 
 Every sample is the engine's: the click, the looper, the synths, the FX, the mixer, the limiter and
-the two plugin slots run in ONE device callback, clocked by the audio interface
+the two slots' chains run in ONE device callback, clocked by the audio interface
 (`src-tauri/crates/lf-engine`, pure; its device side `src-tauri/src/engine_io`). The WebView is the
 UI: it sends commands (in its one ordered `input_send` path, § Decided: native MIDI) and reads a feed (~60 frames/s: transport,
 lanes, the grid anchor, the meter, waveform peaks, the live scope columns while a look that draws
@@ -154,13 +154,13 @@ empties the looper deletes its saved jam, bringing back any predecessor at that 
 (`src/session/autosave.ts`). Orderly native close flushes before exit. Recovery is not a synchronous
 durability guarantee.
 
-**Tone recall:** a tone is a plugin's saved state, one per slot and plugin identity
-(format, path, id), so the same plugin in both slots keeps two tones; owned by
+**Tone recall:** a tone is a plugin's saved state, one per chain unit, so two copies of a plugin in one
+slot keep two; a new unit starts from the one its slot last kept for that plugin (format, path, id). Owned by
 `src-tauri/src/host/tone.rs`, restored only inside a load, before activation. A load that
 could not restore its tone never writes the plugin's defaults over it until the player changes
 something; a plugin that refuses is created again, so it runs at its real defaults. A session import is
 checked against the plugin session.json names and written under the store's lock; no earlier load of
-that plugin in that slot stores over it.
+that unit stores over it.
 
 **ASIO startup:** resolving the ASIO device loads and initialises the third-party driver DLL
 in-process (asio-sys → `CoCreateInstance` + `ASIOInit`), and a broken driver hangs or crashes there
@@ -283,8 +283,8 @@ input port may be exclusive: the WebView's Web MIDI permission is denied (`src-t
   and computer-keyboard owners share note ownership, sustain, the wheels and the note target. The UI
   forwards gestures (`InputHost`) and keeps only a highlight overlay of its own holds; MIDI holds reach
   it through the router's held-note set (physically held, not sustained). A slot pick is a router
-  command: what sounds is released, then the target switches. While a plugin swap unloads the old
-  plugin, notes go nowhere (not to the slot's built-in synth).
+  command: what sounds is released, then the target switches. The notes go to the slot's chain, whatever
+  heads it; one that takes a source's place starts with none held.
 - **One ordered path from the UI** (`src/platform/index.ts`'s outbox, `engine_io/midi_mode.rs`): its
   engine commands and its note sources' events leave in one `input_send` batch at a time, the next
   once that one settled, since Tauri's IPC does not keep two calls in order (a round trip per batch,

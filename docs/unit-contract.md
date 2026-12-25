@@ -383,7 +383,11 @@ below reads an old key through the resolver that reads it today, so a missing ke
   or the import is over, the page refuses chain edits: the restore yields to what the chain already holds. From
   then on a slot whose saved units have not all got their plates (`ChainState.restoring`, told at each tick of the
   restore) refuses an add and a recall alone, and says `loading…` while it is empty; what has come back is the
-  player's at once. It ends with the restore, however that ends. A unit the player did
+  player's at once. It ends with the restore, however that ends. Before the import the old keys say which slots
+  will be filled (`rig-record.ts` `slotsToFill`), and those say it from the first picture until the import answered
+  or the player heard that it is late. REC and a REC pedal wait for them on a slot that is LIVE or whose notes the
+  player chose this launch, and on no other (`EngineSide::between_sounds`; a pedal not before the import, which
+  native knows nothing of). A unit the player did
   put in before the import (a page whose import failed) stays, and the restore adds the old ones beside it: an
   effect of theirs ends up behind the old plugin; a full chain keeps the old plugin in the record for a later launch; an old
   source yields to a source of the player's. The upgrade runs after a scan of the legacy recall's plugin paths: each slot's plugin a
