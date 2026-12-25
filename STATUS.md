@@ -113,9 +113,9 @@ Guitar in, ASIO or JACK, a pedal where named: feel, latency, devices, drivers, p
 anything else that needs the interface or a real plugin.
 
 - Fill all five lanes with 60-second takes and play on for a long while, moving faders as you go. Does the screen keep moving while the jam saves itself, REC answer at once, and the app stay up? (2026-12-24; Linux; machine: `feed-channel` guard, `appimage-chain` P0.rt-limit, `recovery-playback`)
-- Open the app with a jam saved: the loops come in about a quarter of a second sooner. Is everything there, the guitar's
-  sound right from the first note, and nothing cut at the start? (2026-12-25; Linux; dev only until heard; machine:
-  `recovery-playback`)
+- Open the app with a jam saved, a few times, the interface on: the guitar and the loops come in sooner than before. Does
+  it open the interface every time, is everything there, the guitar's sound right from the first note, and nothing cut at
+  the start? (2026-12-25; Linux; dev only until heard; machine: `recovery-playback`, `linux-audio-probe`)
 - Windows and Linux now run the same host around the engine. Change the buffer and the sample rate in Audio Settings with
   the guitar LIVE, on each system: does the guitar come back with its sound, level and LIVE as they were?
   (2026-12-25, dev only until heard; machine: `linux-audio-probe`, `rust-test`)
