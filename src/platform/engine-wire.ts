@@ -97,8 +97,7 @@ export type NoteTarget = { Builtin: InstrumentId } | { Slot: number } | 'Off';
 export type AudioBackend = 'Wasapi' | 'Asio' | 'Jack';
 
 // ── The chain per slot (`docs/unit-contract.md` §2): the wire's unit shapes ─────────────────────────
-// The native host takes these when the DEV flag `lf.chainNative` is on (`host.tauri.ts`). The browser
-// fake (`chain-fake.ts`) answers all of them as the contract says the engine will.
+// The browser fake (`chain-fake.ts`) answers all of them as the contract says the engine will.
 
 /** A unit's id: an opaque non-zero u32, minted by whoever asks for the unit (`mintUnitId`). */
 export type UnitId = number;
@@ -356,10 +355,7 @@ export function isKindToggle(c: EngineCommand): boolean {
 
 /**
  * A batch command only a chain host takes (unit contract §2): `SetUnitBypass`, `SetUnitParam`, and the
- * actions `ToggleUnit` and `Toggle.Units` (pressed or `ActionOn`). The native host takes these when the
- * DEV flag `lf.chainNative` is on (`host.tauri.ts`). Wherever `ChainHost.available` is false, the outbox
- * drops them before queuing (`src/platform/index.ts`) and `host.tauri.ts`'s `input_send` refuses a batch
- * that carries one.
+ * actions `ToggleUnit` and `Toggle.Units` (pressed or `ActionOn`).
  */
 export function isUnitCommand(c: EngineCommand): boolean {
   if (typeof c !== 'object') return false;

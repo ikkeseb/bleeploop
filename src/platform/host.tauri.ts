@@ -25,7 +25,7 @@ import type {
   UpdateProgress,
 } from './host';
 import { decodeRigAnswer, FULL_CHAIN_CAPS, JACK_CHAIN_CAPS, offersBuiltin, rigNoticeReader } from './host';
-import { decodeDeviceStatus, decodeFeedFrame, isUnitCommand, type PluginRef, type UnitId } from './engine-wire';
+import { decodeDeviceStatus, decodeFeedFrame, type PluginRef, type UnitId } from './engine-wire';
 import { decodeDropped, decodeEpoch, decodeMidiEvent } from './midi-wire';
 // notify.ts is a ROOT-level module (src/notify.ts), not an app layer, so importing it from a platform/
 // file is boundary-clean: verify/guards/boundary.mjs's leak regex flags only the app layers above platform/. It's the one user-visible error surface, imported here so a native transport failure below
@@ -75,20 +75,6 @@ function requireEpoch(): number {
 
 /** Present before the app loads in the Linux JACK shell. A browser on Linux still uses its own platform. */
 export const jackHost = '__LF_JACK__' in globalThis;
-
-/** Windows DEV opt-in, read once per page. JACK always runs the chain. */
-function readWindowsChain(): boolean {
-  if (jackHost || !import.meta.env.DEV) return false;
-  if (import.meta.env.VITE_LF_PROBE) return true; // the native probes drive the chain; goes with this flag
-  try {
-    return typeof localStorage !== 'undefined' && localStorage.getItem('lf.chainNative') === '1';
-  } catch {
-    return false;
-  }
-}
-
-const windowsChain = readWindowsChain();
-const chainNative = windowsChain || jackHost;
 
 const tauriPluginHost: PluginHost = {
   available: !jackHost,
@@ -380,9 +366,6 @@ const tauriMidi: MidiHost = {
 /** The outbox's batches over Tauri IPC (`input_send`, synchronous on the main thread natively). */
 const tauriInput: InputHost = {
   async send(epoch, items) {
-    // Unit contract §2: unit commands reach `input_send` only with the chain host on. The outbox also
-    // drops them when the chain host is off (`src/platform/index.ts` `enqueueEngine`).
-    if (!chainNative && items.some((item) => 'engine' in item && isUnitCommand(item.engine))) throw new Error(NO_CHAIN);
     return decodeDropped(await invoke<unknown>('input_send', { epoch, items }));
   },
 };
@@ -436,11 +419,6 @@ const tauriUpdates: AppUpdates = {
   },
 };
 
-const NO_CHAIN = 'The native chain host is off (enable lf.chainNative in DEV).';
-const noChain = async (): Promise<never> => {
-  throw new Error(NO_CHAIN);
-};
-
 // Tauri does not guarantee two async commands start in the order sent, so structural calls on one
 // slot run one after another (mirroring `chain-fake.ts`'s `onSlot`).
 const chainSlotTails: [Promise<unknown>, Promise<unknown>] = [Promise.resolve(), Promise.resolve()];
@@ -455,165 +433,130 @@ function onChainUnit<T>(unit: UnitId, op: () => Promise<T>): Promise<T> {
   return slot === undefined ? op() : onChainSlot(slot, op);
 }
 
-/** Keyed on the shell, not on the chain's availability: the UI draws the same chain controls either way. */
 const chainCaps = jackHost ? JACK_CHAIN_CAPS : FULL_CHAIN_CAPS;
 
-const noChainEditor = { openEditor: noChain, closeEditor: noChain, onEditorClosed: () => () => {} };
-const noChainParams = { listParams: noChain, setParameter: noChain, onParamChanged: () => () => {}, onParamsChanged: () => () => {} };
-const noChainTones = { reload: noChain, importTone: noChain, forgetTone: noChain };
-const noChainTake = { takeTone: noChain };
-
-/** The chain per slot over Tauri IPC (unit contract §2); a call `chainCaps` leaves out answers `noChain`. */
-const tauriChainHost: ChainHost = chainNative
-  ? {
-      available: true,
-      caps: chainCaps,
-      async add(slot, unit, spec, at, toneToken) {
-        const offered = spec.kind === 'plugin' ? chainCaps.pluginFormats.includes(spec.plugin.format) : offersBuiltin(chainCaps, spec.kind);
-        if (!offered) throw new Error('On Linux a slot takes the built-ins and CLAP or VST3 plugins.');
-        const frontendEpoch = requireEpoch();
-        return onChainSlot(slot, async () => {
-          const res = await invoke<'seated' | 'waiting'>('chain_add', {
-            slot,
-            unit,
-            spec,
-            at,
-            toneToken: toneToken ?? null,
-            frontendEpoch,
-          });
-          chainUnitSlots.set(unit, slot);
-          return res;
-        });
-      },
-      async remove(unit) {
-        const frontendEpoch = requireEpoch();
-        const slot = chainUnitSlots.get(unit);
-        return onChainUnit(unit, async () => {
-          await invoke('chain_remove', { unit, frontendEpoch });
-          if (slot !== undefined && chainUnitSlots.get(unit) === slot) chainUnitSlots.delete(unit);
-        });
-      },
-      async recall(slot, units, level, quiet) {
-        const frontendEpoch = requireEpoch();
-        return onChainSlot(slot, async () => {
-          if (!await invoke<boolean>('chain_recall', { slot, units, level, quiet, frontendEpoch })) return false;
-          for (const [unit, at] of chainUnitSlots) if (at === slot) chainUnitSlots.delete(unit);
-          for (const { id } of units) chainUnitSlots.set(id, slot);
-          return true;
-        });
-      },
-      async reload(unit, plugin, since, toneToken) {
-        const frontendEpoch = requireEpoch();
-        return onChainUnit(unit, () =>
-          invoke<'reloaded' | 'moved' | 'failed'>('chain_reload', {
-            unit,
-            plugin,
-            since,
-            toneToken,
-            frontendEpoch,
-          }),
-        );
-      },
-      async move(unit, to) {
-        const frontendEpoch = requireEpoch();
-        return onChainUnit(unit, async () => {
-          await invoke('chain_move', { unit, to, frontendEpoch });
-        });
-      },
-      async openEditor(unit) {
-        await invoke('chain_open_editor', { unit, frontendEpoch: requireEpoch() });
-      },
-      async closeEditor(unit) {
-        await invoke('chain_close_editor', { unit, frontendEpoch: requireEpoch() });
-      },
-      onEditorClosed(cb) {
-        return subscribe<{ unit: UnitId }>('chain:editor-closed', ({ unit }) => cb(unit));
-      },
-      async listParams(unit) {
-        return invoke<PluginParamDesc[]>('chain_list_params', { unit, frontendEpoch: requireEpoch() });
-      },
-      async setParameter(unit, paramId, value) {
-        await invoke('chain_set_param', { unit, paramId, value, frontendEpoch: requireEpoch() });
-      },
-      onParamChanged(cb) {
-        return subscribe<{ unit: UnitId; id: number; value: number }>('chain:param-changed', cb);
-      },
-      onParamsChanged(cb) {
-        return subscribe<{ unit: UnitId }>('chain:params-changed', ({ unit }) => cb(unit));
-      },
-      async takeTone(unit) {
-        const bytes = await invoke<ArrayBuffer>('chain_tone_take', { unit, frontendEpoch: requireEpoch() });
-        return bytes.byteLength > 0 ? new Uint8Array(bytes) : null;
-      },
-      async importTone(slot, bytes, plugin, unit, named) {
-        const headers: Record<string, string> = {
-          slot: String(slot),
-          plugin: asciiPluginHeader(plugin),
-          epoch: String(requireEpoch()),
-        };
-        if (unit !== undefined) headers.unit = String(unit);
-        if (named) headers.named = '1';
-        return invoke<{ token: number | null; name: string; matches: UnitId[] }>('chain_tone_import', bytes, { headers });
-      },
-      async forgetTone(token) {
-        await invoke('chain_tone_forget', { token, frontendEpoch: requireEpoch() });
-      },
-      ...(chainCaps.editor ? {} : noChainEditor),
-      ...(chainCaps.params ? {} : noChainParams),
-      ...(chainCaps.tones ? {} : noChainTones),
-      ...(chainCaps.exportTones ? {} : noChainTake),
-    }
-  : {
-      available: false,
-      caps: chainCaps,
-      add: noChain,
-      remove: noChain,
-      recall: noChain,
-      move: noChain,
-      ...noChainEditor,
-      ...noChainParams,
-      ...noChainTones,
-      ...noChainTake,
+/** The chain per slot over Tauri IPC (unit contract §2). */
+const tauriChainHost: ChainHost = {
+  available: true,
+  caps: chainCaps,
+  async add(slot, unit, spec, at, toneToken) {
+    const offered = spec.kind === 'plugin' ? chainCaps.pluginFormats.includes(spec.plugin.format) : offersBuiltin(chainCaps, spec.kind);
+    if (!offered) throw new Error('On Linux a slot takes the built-ins and CLAP or VST3 plugins.');
+    const frontendEpoch = requireEpoch();
+    return onChainSlot(slot, async () => {
+      const res = await invoke<'seated' | 'waiting'>('chain_add', {
+        slot,
+        unit,
+        spec,
+        at,
+        toneToken: toneToken ?? null,
+        frontendEpoch,
+      });
+      chainUnitSlots.set(unit, slot);
+      return res;
+    });
+  },
+  async remove(unit) {
+    const frontendEpoch = requireEpoch();
+    const slot = chainUnitSlots.get(unit);
+    return onChainUnit(unit, async () => {
+      await invoke('chain_remove', { unit, frontendEpoch });
+      if (slot !== undefined && chainUnitSlots.get(unit) === slot) chainUnitSlots.delete(unit);
+    });
+  },
+  async recall(slot, units, level, quiet) {
+    const frontendEpoch = requireEpoch();
+    return onChainSlot(slot, async () => {
+      if (!await invoke<boolean>('chain_recall', { slot, units, level, quiet, frontendEpoch })) return false;
+      for (const [unit, at] of chainUnitSlots) if (at === slot) chainUnitSlots.delete(unit);
+      for (const { id } of units) chainUnitSlots.set(id, slot);
+      return true;
+    });
+  },
+  async reload(unit, plugin, since, toneToken) {
+    const frontendEpoch = requireEpoch();
+    return onChainUnit(unit, () =>
+      invoke<'reloaded' | 'moved' | 'failed'>('chain_reload', {
+        unit,
+        plugin,
+        since,
+        toneToken,
+        frontendEpoch,
+      }),
+    );
+  },
+  async move(unit, to) {
+    const frontendEpoch = requireEpoch();
+    return onChainUnit(unit, async () => {
+      await invoke('chain_move', { unit, to, frontendEpoch });
+    });
+  },
+  async openEditor(unit) {
+    await invoke('chain_open_editor', { unit, frontendEpoch: requireEpoch() });
+  },
+  async closeEditor(unit) {
+    await invoke('chain_close_editor', { unit, frontendEpoch: requireEpoch() });
+  },
+  onEditorClosed(cb) {
+    return subscribe<{ unit: UnitId }>('chain:editor-closed', ({ unit }) => cb(unit));
+  },
+  async listParams(unit) {
+    return invoke<PluginParamDesc[]>('chain_list_params', { unit, frontendEpoch: requireEpoch() });
+  },
+  async setParameter(unit, paramId, value) {
+    await invoke('chain_set_param', { unit, paramId, value, frontendEpoch: requireEpoch() });
+  },
+  onParamChanged(cb) {
+    return subscribe<{ unit: UnitId; id: number; value: number }>('chain:param-changed', cb);
+  },
+  onParamsChanged(cb) {
+    return subscribe<{ unit: UnitId }>('chain:params-changed', ({ unit }) => cb(unit));
+  },
+  async takeTone(unit) {
+    const bytes = await invoke<ArrayBuffer>('chain_tone_take', { unit, frontendEpoch: requireEpoch() });
+    return bytes.byteLength > 0 ? new Uint8Array(bytes) : null;
+  },
+  async importTone(slot, bytes, plugin, unit, named) {
+    const headers: Record<string, string> = {
+      slot: String(slot),
+      plugin: asciiPluginHeader(plugin),
+      epoch: String(requireEpoch()),
     };
-
-const NO_RIG = 'The native rig record is off (enable lf.chainNative in DEV).';
+    if (unit !== undefined) headers.unit = String(unit);
+    if (named) headers.named = '1';
+    return invoke<{ token: number | null; name: string; matches: UnitId[] }>('chain_tone_import', bytes, { headers });
+  },
+  async forgetTone(token) {
+    await invoke('chain_tone_forget', { token, frontendEpoch: requireEpoch() });
+  },
+};
 
 /** The event native tells every page a restore notice with (`src-tauri/src/engine_io/rig/host.rs` `RIG_NOTICE`). */
 const RIG_NOTICE = 'rig:notice';
 
 /**
- * Chain mode's rig record over Tauri IPC (`rig_open`, `rig_import`, `rig_seen`, the `rig:notice` event), on
- * Windows and on the JACK chain profile alike. The import carries this document's epoch (`host_init`), so a
+ * The rig record over Tauri IPC (`rig_open`, `rig_import`, `rig_seen`, the `rig:notice` event). The import carries this document's epoch (`host_init`), so a
  * replaced page's import is refused (`'stale'`). `onNotice` resolves once `listen()` registered the listener.
  */
-const tauriRig: RigHost = chainNative
-  ? {
-      available: true,
-      async open() {
-        return decodeRigAnswer(await invoke<unknown>('rig_open'), 'open');
-      },
-      async import(text) {
-        return decodeRigAnswer(await invoke<unknown>('rig_import', { text, frontendEpoch: requireEpoch() }), 'import');
-      },
-      async seen(id) {
-        await invoke('rig_seen', { id });
-      },
-      onNotice(cb) {
-        const read = rigNoticeReader(cb);
-        return listen<unknown>(RIG_NOTICE, (e) => read(e.payload));
-      },
-    }
-  : {
-      available: false,
-      open: () => Promise.reject(new Error(NO_RIG)),
-      import: () => Promise.reject(new Error(NO_RIG)),
-      seen: () => Promise.reject(new Error(NO_RIG)),
-      onNotice: () => Promise.reject(new Error(NO_RIG)),
-    };
+const tauriRig: RigHost = {
+  available: true,
+  async open() {
+    return decodeRigAnswer(await invoke<unknown>('rig_open'), 'open');
+  },
+  async import(text) {
+    return decodeRigAnswer(await invoke<unknown>('rig_import', { text, frontendEpoch: requireEpoch() }), 'import');
+  },
+  async seen(id) {
+    await invoke('rig_seen', { id });
+  },
+  onNotice(cb) {
+    const read = rigNoticeReader(cb);
+    return listen<unknown>(RIG_NOTICE, (e) => read(e.payload));
+  },
+};
 
 /**
- * Tauri platform: the native CLAP/VST3/VST2 `pluginHost`, the native `engine`, its `chain` and `rig` (DEV with
- * `lf.chainNative`), native `midi` and `input`,
+ * Tauri platform: the native CLAP/VST3/VST2 `pluginHost`, the native `engine`, its `chain` and `rig`, native `midi` and `input`,
  * the export's save (`exports`), the release log's folder (`logs`) and the updater (`updates`).
  */
 export const tauriPlatform: Platform = {

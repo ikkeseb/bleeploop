@@ -79,7 +79,7 @@ function held(record, storage) {
 
 /** One launch of today's Windows chain page over `storage`: the text of its one import, parsed. */
 async function open({ storage, scan }, generation) {
-  const store = new Map(Object.entries({ ...storage, 'lf.chainNative': '1' }));
+  const store = new Map(Object.entries(storage));
   globalThis.localStorage = {
     get length() { return store.size; },
     key: (i) => [...store.keys()][i] ?? null,
@@ -121,7 +121,7 @@ async function open({ storage, scan }, generation) {
       return answers[command](args);
     },
   } };
-  globalThis.__importMetaEnv = { DEV: true };
+  globalThis.__importMetaEnv = { DEV: false };
   globalThis.isTauri = true;
   const errors = [];
   const consoleError = console.error;

@@ -5,7 +5,7 @@
  */
 import { isTauri } from '@tauri-apps/api/core';
 import type { MidiSubscription, Platform } from './host';
-import { isUnitCommand, type EngineCommand, type NoteTarget, type UnitId } from './engine-wire';
+import type { EngineCommand, NoteTarget, UnitId } from './engine-wire';
 import { encodeInput, encodeItem, type Dropped, type InputItem, type MidiEvent } from './midi-wire';
 import { tauriInstallFrontendLogPipe } from './logging';
 import { webEngineFake, webPlatform, type EngineFake } from './host.web';
@@ -326,31 +326,20 @@ async function submit(items: InputItem[], toastLost: boolean, alone: boolean): P
  * a command the engine did take brings the value back through its lane's `Mix` (`engine-store.ts`).
  */
 export function sendEngine(...commands: EngineCommand[]): Promise<boolean> {
-  return enqueueEngine(commands, false);
+  return enqueue(commands.map(encodeItem.engine), false);
 }
 
 /** `sendEngine` for a caller that names its own loss to the player (GO LIVE's press): a lost batch that
  * carried only such commands is logged but not toasted here. */
 export function sendEngineReported(...commands: EngineCommand[]): Promise<boolean> {
-  return enqueueEngine(commands, true);
+  return enqueue(commands.map(encodeItem.engine), true);
 }
 
 /** `sendEngine` in a batch of its own (`enqueue`'s `alone`): it resolves with these commands' own submission,
  * so a resend that must know whether exactly they were taken (D11's send-off, `engine-store.ts`) never
  * shares an answer with what other callers queued beside it. */
 export function sendEngineAlone(...commands: EngineCommand[]): Promise<boolean> {
-  return enqueueEngine(commands, false, true);
-}
-
-/**
- * Queue engine commands, dropping unit commands (`isUnitCommand`) while the platform's chain host is not
- * available (unit contract §2). A dropped command resolves its call false, without a log line or a toast:
- * the chain UI asks `platform.chain.available` first.
- */
-function enqueueEngine(commands: EngineCommand[], ownToast: boolean, alone = false): Promise<boolean> {
-  const kept = platform.chain.available ? commands : commands.filter((c) => !isUnitCommand(c));
-  const sent = enqueue(kept.map(encodeItem.engine), ownToast, alone);
-  return kept.length === commands.length ? sent : sent.then(() => false);
+  return enqueue(commands.map(encodeItem.engine), false, true);
 }
 
 /**

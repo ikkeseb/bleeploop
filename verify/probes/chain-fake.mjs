@@ -31,10 +31,10 @@
  *   60 Hz on one live interval exactly while an OTT is seated and on (none when bypassed, removed, reset or
  *   the timer is off); the ECHO's timer runs while it is on, and a bypassed ECHO reads silent;
  * - every `ChainHost` call recorded in order with all its arguments; the injectable id mint; the stereo
- *   pick over four canned inputs; the Tauri and production hosts refusing the chain; under Tauri the
- *   unit commands never reach `input_send` (the IPC spied: zero invokes for them).
+ *   pick over four canned inputs; the production browser host refusing the chain; under Tauri every
+ *   `ChainHost` call, unit command and input pick as the IPC gets it (spied).
  *
- * Cannot see the native engine (it does not speak the chain yet), any sound, or the UI's chain (not built).
+ * Cannot see the native engine, any sound, or the UI's chain (`chain-ui`).
  * Run: pnpm probe chain-fake
  */
 import assert from 'node:assert/strict';
@@ -768,67 +768,19 @@ await probe(async ({ open }) => {
   assert.equal(closed, 'no audio device is open', 'a pick after close() is refused');
   assert.deepEqual(await page.evaluate(() => window.__lf.native.slotInputChannels), [[0, [2, 3]], [1, null], [1, 0]], 'and not recorded');
 
-  // ── The Tauri and production hosts refuse the chain without logging ──────────────────────────────
+  // ── The production browser host refuses the chain without logging ────────────────────────────────
   const refusals = await page.evaluate(async () => {
-    const { tauriPlatform } = await import('/src/platform/host.tauri.ts');
     const { inertPlatform } = await import('/src/platform/host.inert.ts');
     const why = (p) => p.then(() => 'answered', (e) => e.message);
     return [
-      tauriPlatform.chain.available,
-      await why(tauriPlatform.chain.add(0, 5, { kind: 'echo' }, 0)),
       inertPlatform.chain.available,
       await why(inertPlatform.chain.move(5, 0)),
     ];
   });
   console.log('refusals', refusals);
-  assert.deepEqual(refusals.slice(0, 2), [false, 'The native chain host is off (enable lf.chainNative in DEV).']);
-  assert.deepEqual(refusals.slice(2), [false, 'Not available in the browser build.']);
+  assert.deepEqual(refusals, [false, 'Not available in the browser build.']);
 
-  // ── Under Tauri the unit commands never reach `input_send` (the IPC spied) ────────────────────────
-  // A second instance of the platform module, evaluated with Tauri's globals present, over a spy.
-  const ipc = await page.evaluate(async () => {
-    const invokes = [];
-    window.__TAURI_INTERNALS__ = {
-      transformCallback: () => 1,
-      unregisterCallback() {},
-      invoke: async (cmd, args) => {
-        invokes.push([cmd, cmd === 'input_send' ? args.items : cmd === 'engine_set_slot_input_channel' ? args : null]);
-        return cmd === 'midi_subscribe' ? 1 : null;
-      },
-    };
-    globalThis.isTauri = true;
-    let tauri;
-    try {
-      tauri = await import('/src/platform/index.ts?under-tauri');
-    } finally {
-      delete globalThis.isTauri;
-    }
-    try {
-      tauri.subscribeMidi(() => {});
-      const unitOnly = await tauri.sendEngine(
-        { SetUnitBypass: [5, true] },
-        { SetUnitParam: [5, 'echoLevel', 1] },
-        { Action: { ToggleUnit: 5 } },
-        { Action: { Toggle: { Units: 'echo' } } },
-        { ActionOn: [2, { ToggleUnit: 5 }] },
-      );
-      const mixed = await tauri.sendEngine({ SetUnitBypass: [5, true] }, 'PlayAll');
-      const direct = await tauri.platform.input.send(1, [{ engine: { SetUnitParam: [5, 'echoLevel', 1] } }]).then(() => 'sent', (e) => e.message);
-      await tauri.platform.engine.setSlotInputChannel(0, [0, 1]);
-      return { kind: tauri.platform.kind, available: tauri.platform.chain.available, unitOnly, mixed, direct, invokes };
-    } finally {
-      delete window.__TAURI_INTERNALS__;
-    }
-  });
-  console.log('under Tauri', JSON.stringify(ipc));
-  assert.deepEqual([ipc.kind, ipc.available], ['tauri', false]);
-  assert.deepEqual([ipc.unitOnly, ipc.mixed], [false, false], 'a call that carried a unit command resolves false');
-  assert.equal(ipc.direct, 'The native chain host is off (enable lf.chainNative in DEV).', 'the IPC boundary refuses a batch with one');
-  assert.deepEqual(ipc.invokes.filter(([cmd]) => cmd === 'input_send').map(([, items]) => items), [[{ engine: 'PlayAll' }]], 'zero unit commands invoked: only the other command left');
-  assert.deepEqual(ipc.invokes.filter(([cmd]) => cmd === 'engine_set_slot_input_channel'), [['engine_set_slot_input_channel', { slot: 0, channel: [0, 1] }]],
-    'the stereo pick goes to the native engine as the one input-pick command, its slot and pair whole');
-
-  // ── Full-page Tauri boot, reload & ChainHost IPC spies (flag on vs flag off) ────────────────────
+  // ── Full-page Tauri boot, reload & ChainHost IPC spies ──────────────────────────────────────────
   const AMP_DESC = { ...AMP, name: 'Fake Amp', isEffect: true };
   const LOOK_DESC = { ...LOOKAHEAD, name: 'Fake Lookahead', isEffect: true };
   const SAVED_AMP = { format: AMP.format, path: AMP.path, id: AMP.id, name: AMP_DESC.name };
@@ -877,13 +829,12 @@ await probe(async ({ open }) => {
         const isRawBytes = args instanceof Uint8Array;
         invokes.push({
           cmd,
-          args: cmd === 'engine_feed' || cmd === 'midi_subscribe' || cmd === 'midi_subscribe_chain' ? null : isRawBytes ? [...args] : args,
+          args: cmd === 'engine_feed' || cmd === 'midi_subscribe' ? null : isRawBytes ? [...args] : args,
           isRawBytes,
           headers: options?.headers ?? null,
         });
         if (cmd === 'host_init') return 7;
-        // `host.tauri.ts` subscribes through `midi_subscribe_chain` under `lf.chainNative`, else `midi_subscribe`
-        if (cmd === 'midi_subscribe' || cmd === 'midi_subscribe_chain') return 1;
+        if (cmd === 'midi_subscribe') return 1;
         if (cmd === 'plugin:event|listen') {
           const id = nextEvent++;
           const list = listeners.get(args.event) ?? [];
@@ -930,7 +881,7 @@ await probe(async ({ open }) => {
           return args.at === 0 ? 'seated' : 'waiting';
         }
         if (cmd === 'chain_reload') return 'reloaded';
-        // the native rig record's handover (`rig_open` under `lf.chainNative`): a record exists, nothing to import
+        // the native rig record's handover (`rig_open`): a record exists, nothing to import
         // (`present` carries both slots' volumes, D13)
         if (cmd === 'rig_open') return { status: 'present', volumes: [1, 1], notice: null };
         if (cmd === 'chain_list_params') return [{ id: 3, name: 'Gain', minValue: 0, maxValue: 1, defaultValue: 0.5, value: 0.5 }];
@@ -942,10 +893,9 @@ await probe(async ({ open }) => {
     globalThis.isTauri = true;
   }
 
-  // 1) Flag on: page reload with two chain plugins — host_init runs, no plugin_unload, no plugin_load,
+  // Page reload with two chain plugins — host_init runs, no plugin_unload, no plugin_load,
   // and the UI draws the reset frame's chains; then spy every ChainHost call, chain_tone_import's raw
-  // body and headers, unit commands and Toggle.Units on input_send (the chain host is on), and MIDI
-  // subscribed through midi_subscribe_chain.
+  // body and headers, unit commands and Toggle.Units on input_send, and a stereo input pick.
   const twoPluginChains = [
     {
       units: [
@@ -960,7 +910,6 @@ await probe(async ({ open }) => {
   const { page: chainPage } = await open({
     viewport: { width: 1920, height: 1080 },
     storage: {
-      'lf.chainNative': '1',
       'lf.rigRecall': JSON.stringify([SAVED_AMP, null]),
     },
     init: (p) => p.addInitScript(installTauriBootSpy, { descriptors: [AMP_DESC, LOOK_DESC], resetChains: twoPluginChains }),
@@ -987,12 +936,8 @@ await probe(async ({ open }) => {
   assert.equal(reloadCheck.invokes.filter((i) => i.cmd === 'plugin_load').length, 0, 'reload skips recallRig (no plugin_load)');
   assert.deepEqual(reloadCheck.chainIds, [0x101, 0x102], 'reset frame chains decoded into chain state');
   assert.deepEqual(reloadCheck.plateNames, ['Fake Amp', 'Fake Lookahead'], 'UI draws the reset frame chains');
-  const subscribes = (invokes) => [...new Set(invokes.map((i) => i.cmd).filter((c) => c.startsWith('midi_subscribe')))];
-  assert.deepEqual(subscribes(reloadCheck.invokes), ['midi_subscribe_chain'], 'under lf.chainNative the page subscribes MIDI through midi_subscribe_chain only');
 
   const ipcOn = await chainPage.evaluate(async ([amp]) => {
-    localStorage.removeItem('lf.chainNative');
-    const availableAfterClear = window.__lf.platform.chain.available;
     window.__tauriInvokes.length = 0;
     const plat = await import('/src/platform/index.ts');
     const chain = window.__lf.platform.chain;
@@ -1035,9 +980,8 @@ await probe(async ({ open }) => {
     );
     const directUnit = await window.__lf.platform.input.send(1, [{ engine: { SetUnitBypass: [6, true] } }]).then(() => 'sent', (e) => e.message);
     const directKind = await window.__lf.platform.input.send(1, [{ engine: { Action: { Toggle: { Units: 'echo' } } } }]).then(() => 'sent', (e) => e.message);
+    await window.__lf.platform.engine.setSlotInputChannel(0, [0, 1]);
     return {
-      kind: window.__lf.platform.kind,
-      availableAfterClear,
       added0,
       added1,
       reloaded,
@@ -1055,8 +999,7 @@ await probe(async ({ open }) => {
       invokes: [...window.__tauriInvokes],
     };
   }, [AMP]);
-  console.log('under Tauri chainNative=1', JSON.stringify(ipcOn.invokes.map((i) => i.cmd)));
-  assert.deepEqual([ipcOn.kind, ipcOn.availableAfterClear], ['tauri', true], 'lf.chainNative=1 enables tauriChainHost, read once per page');
+  console.log('under Tauri', JSON.stringify(ipcOn.invokes.map((i) => i.cmd)));
   assert.equal(ipcOn.added0, 'seated');
   assert.equal(ipcOn.added1, 'waiting');
   assert.equal(ipcOn.reloaded, 'reloaded');
@@ -1151,12 +1094,10 @@ await probe(async ({ open }) => {
   assert.equal(crossSlotCheck.moveStartedEarly, false, 'rejected cross-slot add must leave unit 21 mapped to slot 0 queue');
   assert.equal(crossSlotCheck.moveFinished, true, 'unit 21 move runs once slot 0 finishes');
 
-  // Toggle.Units passes wherever the chain host is on; without lf.chainNative it is dropped with every other
-  // unit command (the `?under-tauri` spy above: unitOnly false, zero unit commands invoked).
-  assert.equal(ipcOn.unitOk, true, 'unit commands succeed under Tauri when lf.chainNative=1');
-  assert.deepEqual([ipcOn.kindOnly, ipcOn.kindMixed], [true, true], 'Toggle.Units reaches the batch under Tauri when lf.chainNative=1');
-  assert.equal(ipcOn.directUnit, 'sent', 'tauriInput.send lets unit commands through when lf.chainNative=1');
-  assert.equal(ipcOn.directKind, 'sent', 'tauriInput.send lets Toggle.Units through when lf.chainNative=1');
+  assert.equal(ipcOn.unitOk, true, 'unit commands succeed under Tauri');
+  assert.deepEqual([ipcOn.kindOnly, ipcOn.kindMixed], [true, true], 'Toggle.Units reaches the batch under Tauri');
+  assert.equal(ipcOn.directUnit, 'sent', 'tauriInput.send lets unit commands through');
+  assert.equal(ipcOn.directKind, 'sent', 'tauriInput.send lets Toggle.Units through');
   const sentBatchesOn = ipcOn.invokes.filter((i) => i.cmd === 'input_send').map((i) => i.args.items);
   assert.deepEqual(
     sentBatchesOn,
@@ -1174,28 +1115,9 @@ await probe(async ({ open }) => {
     ],
     'unit commands and Toggle.Units reach input_send, each batch whole',
   );
-
-  // 2) Flag off: boot recalls the saved amp-sim via plugin_load as today.
-  const { page: legacyPage } = await open({
-    viewport: { width: 1920, height: 1080 },
-    storage: {
-      'lf.rigRecall': JSON.stringify([SAVED_AMP, null]),
-    },
-    init: (p) => p.addInitScript(installTauriBootSpy, { descriptors: [AMP_DESC], resetChains: null }),
-  });
-  await legacyPage.waitForFunction(() => window.__tauriInvokes?.some((i) => i.cmd === 'plugin_load'), undefined, { timeout: 5000 });
-  const legacyBoot = await legacyPage.evaluate(() => ({
-    kind: window.__lf.platform.kind,
-    available: window.__lf.platform.chain.available,
-    invokes: window.__tauriInvokes,
-  }));
-  console.log('legacy boot invokes', JSON.stringify(legacyBoot.invokes.map((i) => i.cmd)));
-  assert.deepEqual([legacyBoot.kind, legacyBoot.available], ['tauri', false]);
-  assert.ok(legacyBoot.invokes.some((i) => i.cmd === 'host_init'), 'legacy boot invokes host_init');
   assert.deepEqual(
-    legacyBoot.invokes.filter((i) => i.cmd === 'plugin_load').map((i) => i.args),
-    [{ slot: 0, path: AMP.path, id: AMP.id, frontendEpoch: 7, toneToken: null }],
-    'flag off boot recalls the saved amp-sim via plugin_load',
+    ipcOn.invokes.filter((i) => i.cmd === 'engine_set_slot_input_channel').map((i) => i.args),
+    [{ slot: 0, channel: [0, 1] }],
+    'the stereo pick goes to the native engine as the one input-pick command, its slot and pair whole',
   );
-  assert.deepEqual(subscribes(legacyBoot.invokes), ['midi_subscribe'], 'without lf.chainNative the page subscribes MIDI through midi_subscribe only');
 });

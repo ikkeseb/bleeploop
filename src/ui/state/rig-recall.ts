@@ -5,7 +5,7 @@
  * native host keeps each plugin's state in its tone store and restores it inside every load
  * (`src-tauri/src/host/tone.rs`). Two modes, one per page (`platform.chain.available`):
  *
- * - **Legacy** (the release): `lf.rigRecall`, each slot's one plugin, restored through the normal load path
+ * - **Legacy** (the fixed slots, which no Tauri build runs): `lf.rigRecall`, each slot's one plugin, restored through the normal load path
  *   (`recallRig`), marker `lf.rigRecallInFlight`. What the slot plays without its plugin (a synth, or Off)
  *   and the slot levels are kept by `instrument.ts`; each slot's input channel by `audio-settings.ts`. The
  *   record follows the slot: `instrument.ts` remembers a plugin when its load succeeds and forgets it when
@@ -13,9 +13,9 @@
  *   reload keeps the record (`resyncNativeSlots` unloads the stranded plugins without forgetting them), so
  *   the recall brings them back. A remembered plugin the recall's scan lacks is the slot's missing plugin
  *   (`missingPlugins`, drawn by `InstrumentSlot.tsx`) until the record forgets or replaces it.
- * - **Chain** (on Windows DEV only until activation, on Linux every build's; `docs/unit-contract.md` §1, §6): the
+ * - **Chain** (every Tauri build; `docs/unit-contract.md` §1, §6): the
  *   rig record, its writer, the restore and the crash marker are the native host's (`engine_io/rig/`, its rules
- *   `src-tauri/crates/lf-rig`), on Windows (`lf.chainNative`) and on the JACK chain alike.
+ *   `src-tauri/crates/lf-rig`), on Windows and on JACK alike.
  *   The page hands over the legacy keys' upgrade once (`openRig`, `importRig`; the record's shape and the
  *   upgrade: `rig-record.ts`) and never reads or writes a chain record itself. What the restore forgot or held
  *   back reaches the page in an answer or, raised after the open answered, as native's `rig:notice` event, which

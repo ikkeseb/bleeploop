@@ -23,10 +23,9 @@ import './help.css';
  * (a command-bar `.tool` cap → a `<Show>`-mounted panel). The drum-pad grid reads from DRUM_KIT,
  * the play keys from COMPUTER_MAP and the looper keys from KEY_ACTIONS. The looper and transport
  * copy mirrors Looper.tsx, Transport.tsx, InputFx.tsx and FxPanel.tsx. Change behaviour there first.
- * Two seams change the text: with the chain drawn (`chainShown`: every Linux build, Windows DEV under
- * `lf.chainNative`) Guitar describes the chain's plates (`units/ChainLine.tsx`) instead of the fixed row; on
+ * Two seams change the text: with the chain drawn (`chainShown`: every desktop build) Guitar describes the chain's plates (`units/ChainLine.tsx`) instead of the fixed row; on
  * Linux (`jackHost`) no MIDI input is read, so the pedal and controller lines say so instead of naming MIDI
- * learn. A Windows release shows neither.
+ * learn.
  */
 
 const PITCH_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'] as const;

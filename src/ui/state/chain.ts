@@ -22,8 +22,8 @@ import { keepUnitMeters } from '../units/unit-meters';
  * The chain per slot as the UI knows it (`docs/unit-contract.md` §2): each slot's units in order, as the
  * feed's `chains` last reported them (invariant 3: the row draws from this alone; a gesture sends a call
  * or a command and the feed shows the outcome), and the calls the row makes. Only while
- * `platform.chain.available` (the DEV browser fake today, the native engine after its next step); else
- * the row draws today's fixed topology and nothing here is used.
+ * `platform.chain.available` (every Tauri build, and the DEV browser fake with the chain asked for); else
+ * the row draws the fixed topology and nothing here is used.
  */
 
 const EMPTY: ChainState = { units: [], latency: 0, held: false };
@@ -35,12 +35,6 @@ const [scanned, setScanned] = createSignal<PluginDescriptor[] | null>(null);
 
 /**
  * Whether the row draws the chain: the platform's chain host answers. Fixed for a page.
- * THE GATE: natively the chain host answers only under the DEV flag `lf.chainNative` (`host.tauri.ts`;
- * release refuses every chain call before any IPC), so chain mode is the DEV fake's and that flag's. What
- * it needed is built: the native rig record with the v0.8.9 upgrade's handover (`rig-recall.ts`), the named
- * pedal actions on `Toggle.Units` (native MIDI and `src/app/actions.ts`), the per-unit editor-closed event,
- * the slot's level kept. It turns on for players with what `src/ui/AGENTS.md` § Open threads (chain mode's
- * activation) still lists.
  */
 export const chainShown = (): boolean => platform.chain.available;
 
