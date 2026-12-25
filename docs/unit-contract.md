@@ -381,9 +381,11 @@ below reads an old key through the resolver that reads it today, so a missing ke
   still runs, calls `rig.import(record)` (the player is told after 5 s), which native stores only while it has none
   (`src/ui/state/rig-recall.ts` `openRig`, `importRig`). An answer of another shape than D13's counts as a
   refusal. Nothing is imported on a page where a storage read threw. Until the open answered other than `absent`,
-  or the import is over, the page refuses chain edits: the restore yields to what the chain already holds. From
+  or the import is over, the page refuses chain edits: the restore yields to what the chain already holds. Where the
+  old keys hold no unit, the open's answer is enough: the import that follows brings none. From
   then on a slot whose saved units have not all got their plates (`ChainState.restoring`, told at each tick of the
-  restore) refuses an add and a recall alone, and says `loading…` while it is empty; what has come back is the
+  restore) refuses an add and a recall alone (the host refuses the add too), and says `loading…` while it is empty.
+  With no device running nothing loads: the word goes, and a refusal says that they wait for a device. What has come back is the
   player's at once. It ends with the restore, however that ends. Before the import the old keys say which slots
   will be filled (`rig-record.ts` `slotsToFill`), and those say it from the first picture until the import answered
   or the player heard that it is late. REC and a REC pedal wait for them on a slot that is LIVE or whose notes the

@@ -24,7 +24,8 @@
  * blur never among them), while other commands queue, one log line at 10 s; a device that stops during the
  * scan or the bindings wait gets no import (one log line, one toast), and an import with no answer in 5 s is one toast
  * (a late answer still shows its levels and notice, a late rejection is told as any failed import), and an `absent`
- * that comes late still imports; chain edits wait until the handover is over (H12), and a slot the old keys fill says
+ * that comes late still imports; chain edits wait until the handover is over (H12), for a device where none runs, and
+ * not past the open's answer where the old keys hold nothing (H13); a slot the old keys fill says
  * so from the first picture until then, or until the player heard that it is late. An untouched plugin the scan did
  * not find takes an effect's level once it applies as one.
  *
@@ -67,7 +68,8 @@ function installFakeHost() {
  * (engine command names) refuses every batch carrying one of them, as a full command ring would, until
  * `window.__refuse` is cleared, and `refusePartly` takes the rest of such a batch and answers that it dropped
  * some, until `window.__refusePartly` is cleared; `sendDelay` makes every batch take that many ms (`InputHost.send`
- * gated); `holdDevice` holds each device open's answer.
+ * gated); `holdDevice` holds each device open's answer; `deviceFails` refuses each open until
+ * `window.__deviceFails` is cleared.
  * `install(chain)`, called once `__lf` is up: `mint` counts from `mintFrom`, and every chain add is logged
  * (the page makes none: the restore is native's).
  */
@@ -131,7 +133,9 @@ function installChainProbe() {
     // A device open counted when it answers (`__devicesAnswered`), its answer held by `holdDevice`; the first
     // one's call time (`__deviceOpenAt`: when the device-open gate let go).
     const openDevice = engine.open;
+    window.__deviceFails = cfg.deviceFails ?? false;
     engine.open = async (...args) => {
+      if (window.__deviceFails) throw new Error('injected: the interface is unplugged');
       window.__deviceOpenAt ??= performance.now();
       const status = await openDevice(...args);
       await window.__deviceHold;
@@ -946,7 +950,10 @@ await probe(async ({ open }) => {
   });
   const waited = { asked: [], sound: 'refused', tag: true };
   assert.deepEqual(await cp.evaluate(() => window.__edits()), waited, 'the open unanswered: the edits wait');
-  assert.deepEqual(await lines(), ['', ''], 'the player heard it is late: no slot goes on saying it loads, nor holds REC');
+  assert.deepEqual(await lines(), ['', ''], 'the player heard it is late: no slot goes on saying it loads');
+  await cp.getByRole('button', { name: 'Live input for slot A', exact: true }).click();
+  await cp.waitForTimeout(150);
+  assert.equal(await cp.locator('.lp-core').first().isDisabled(), false, 'nor does it hold REC where the player is heard');
   await cp.evaluate(() => window.__lf.native.rig.release('open'));
   await cp.waitForFunction(() => window.__rigImportSaw !== undefined, undefined, { timeout: 10_000 });
   const echo = (id, over) => ({ id, kind: 'echo', params: { echoTime: 1, echoFeedback: 0.4, echoLevel: 0.5 }, bypass: false, source: false, name: 'ECHO', latency: 0, state: 'seated', ...over });
@@ -970,5 +977,53 @@ await probe(async ({ open }) => {
     return chain.slotChain(1).units.find((u) => u.kind === 'synth')?.params;
   });
   assert.deepEqual({ pad: levels?.gainPad, organ: levels?.gainOrgan }, { pad: 0.6, organ: 0.4 }, 'the old levels');
+
+  // H13. An install with nothing to bring over: once the open has answered, the slots are the player's, with no
+  // device and with the import still out. The import then takes and moves nothing.
+  const NOTHING = { 'lf.slotSource.0': 'off', 'lf.slotSource.1': 'off' };
+  const plays = (slot) => cp.evaluate(async (n) => {
+    const chain = await import('/src/ui/state/chain.ts');
+    const before = window.__lf.native.chain.calls.length;
+    await chain.addUnit(n, { kind: 'echo' });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const asked = window.__lf.native.chain.calls.slice(before).some(([name]) => name === 'add');
+    return { asked, tag: chain.chainRefusal(n), units: chain.slotChain(n).units.map((u) => u.name) };
+  }, slot);
+  const noDevice = async () => {
+    await cp.waitForFunction(() => window.__lf?.notify.toasts().some((t) => /Could not open the audio device/.test(t.message)), undefined, { timeout: 10_000 });
+    assert.ok(chainApp.consumeConsoleErrors('injected: the interface is unplugged').length > 0);
+  };
+  await chainLaunch({ seed: NOTHING, deviceFails: true, devices: 0, rig: {} });
+  await noDevice();
+  assert.deepEqual(await plays(0), { asked: true, tag: null, units: ['ECHO'] }, 'nothing to restore, no device: the add goes to the host');
+  let early;
+  await chainLaunch({ seed: NOTHING, rig: { hold: ['open', 'import'] }, whileBoot: async () => {
+    await cp.waitForFunction(() => '__lf' in window);
+    early = await plays(0);
+    await cp.evaluate(() => window.__lf.native.rig.release('open'));
+  } });
+  assert.deepEqual(early, { asked: false, tag: 'still restoring the plugins', units: [] }, 'before the open answers nobody knows');
+  await cp.waitForFunction(() => window.__rigImportSaw !== undefined, undefined, { timeout: 10_000 });
+  assert.deepEqual(await plays(0), { asked: true, tag: null, units: ['ECHO'] }, 'the import still out');
+  await cp.evaluate(async () => (await import('/src/ui/state/instrument.ts')).setSlotLevel(0, 0.5));
+  await cp.evaluate(() => window.__lf.native.rig.release('import'));
+  r = await rigSettle();
+  assert.deepEqual(r.calls.map(([name]) => name), ['open', 'import']);
+  assert.deepEqual({ units: await cp.evaluate(async () => (await import('/src/ui/state/chain.ts')).slotChain(0).units.map((u) => u.name)), faders: r.faders },
+    { units: ['ECHO'], faders: ['0.5', '1'] }, 'the import left what the player made');
+
+  // An old rig and no device: its place is kept, and the slot says what it waits for. The device that then opens
+  // brings the import.
+  await chainLaunch({ seed: V089, deviceFails: true, devices: 0, rig: {} });
+  await noDevice();
+  assert.deepEqual(await plays(0), { asked: false, tag: 'the saved plugins wait for an audio device', units: [] }, 'an old rig, no device');
+  assert.deepEqual(await lines(), ['', ''], 'nothing loads');
+  await cp.evaluate(async () => {
+    window.__deviceFails = false;
+    await (await import('/src/ui/state/engine-store.ts')).openEngineDevice();
+  });
+  r = await rigSettle();
+  assert.deepEqual(r.calls.map(([name]) => name), ['open', 'import']);
+  assert.equal((await plays(1)).asked, true, 'imported: the add goes through');
 
 });
