@@ -58,6 +58,7 @@ fn input_to(midi: &MidiHost, epoch: u64, items: Vec<InputItem>) -> Result<Option
             InputEvent::SelectTarget { slot, target } => midi.select_target(epoch, slot, target),
             InputEvent::AllNotesOff => midi.all_notes_off(epoch),
             InputEvent::PickSynth { slot, unit, instrument } => midi.pick_synth(epoch, slot, unit, instrument),
+            InputEvent::NotesSlot(slot) => midi.notes_slot(epoch, slot),
         };
         dropped = dropped.or(ran).or(input);
     }

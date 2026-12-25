@@ -921,9 +921,10 @@ fn a_frontend_reload_releases_the_ui_holds_only_and_refuses_the_old_documents_in
         r.host.select_target(old, Some(1), PAD),
         r.host.all_notes_off(old),
         r.host.ui_blur(old),
+        r.host.notes_slot(old, 1),
     ];
     assert_eq!(r.take(), [], "a late input of the old document, whatever its kind");
-    assert_eq!(late, [Some(Dropped::Stale); 4], "and each is answered as stale");
+    assert_eq!(late, [Some(Dropped::Stale); 5], "and each is answered as stale");
     assert_eq!(r.held(), [64]);
     r.host.ui_note(new, "key:KeyA".into(), 67, 100, true);
     r.host.ui_blur(new);

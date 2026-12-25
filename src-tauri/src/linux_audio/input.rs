@@ -208,6 +208,8 @@ impl Input {
                         InputEvent::PickSynth { slot, unit, instrument } => {
                             self.router.pick(slot, unit, instrument, &mut out)
                         }
+                        // no MIDI port here, so no pedal asks it
+                        InputEvent::NotesSlot(_) => {}
                     }
                     self.admit(host, &out, running)
                 }

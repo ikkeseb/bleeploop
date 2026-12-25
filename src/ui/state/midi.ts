@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js';
 import {
+  input,
   NATIVE_WAIT_MS,
   pageEpoch,
   platform,
@@ -17,7 +18,7 @@ import {
 } from '../../platform';
 import { notifyError } from '../../notify';
 import { settingsAction } from '../../settings-opener';
-import { activeSlot, setNotesSlot } from './instrument-slots';
+import { activeSlot, notesSlot, setNotesSlot } from './instrument-slots';
 
 /**
  * OWNS: native MIDI as the UI shows it, built from native MIDI's events (`platform.midi`): the input
@@ -160,11 +161,18 @@ function onEvent(ev: MidiEvent): void {
     }
     case 'held':
       // not a release: a restore that moves the keys lets go of a note the other slot had
-      if (ev.notes.length > 0 || (heldNotes().size === 0 && heldChanges !== null && ev.changes > heldChanges)) setNotesSlot(activeSlot());
+      if (ev.notes.length > 0 || (heldNotes().size === 0 && heldChanges !== null && ev.changes > heldChanges)) chooseNotes(activeSlot());
       heldChanges = ev.changes;
       setHeldNotes(new Set(ev.notes));
       break;
   }
+}
+
+/** The player chose slot `slot`'s notes, or played them (`notesSlot`); a pedal's REC asks it natively. */
+export function chooseNotes(slot: 0 | 1): void {
+  if (notesSlot() === slot) return;
+  setNotesSlot(slot);
+  input.notesSlot(slot);
 }
 
 /**

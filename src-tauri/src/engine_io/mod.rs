@@ -700,6 +700,10 @@ pub(crate) struct Core {
     /// How many slots are between two sounds: the old chain leaves before the new one can load
     /// (`rig/recall.rs` `Gap`). No pedal starts a take meanwhile (`EngineSide::between_sounds`).
     pub(crate) sound_gaps: AtomicU32,
+    /// The slot whose notes the player last chose, or played, this launch (`instrument-slots.ts` `notesSlot`);
+    /// [`SLOT_COUNT`] before.
+    #[cfg(windows)]
+    pub(crate) notes_slot: std::sync::atomic::AtomicU8,
     /// Count of `Event::Seat` protocol mismatches (`Model::on_seat`).
     pub(crate) chain_protocol_errors: AtomicU64,
     /// The feed's completed drains (`EngineHost::drain_feed_taps`), each bumped under `settings` at
@@ -839,6 +843,8 @@ impl Core {
             stash: Mutex::new(chain::Stash::new()),
             closing: AtomicBool::new(false),
             sound_gaps: AtomicU32::new(0),
+            #[cfg(windows)]
+            notes_slot: std::sync::atomic::AtomicU8::new(SLOT_COUNT as u8),
             chain_protocol_errors: AtomicU64::new(0),
             feed_passes: AtomicU64::new(0),
             gate_dropped: AtomicU64::new(0),

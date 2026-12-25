@@ -362,6 +362,10 @@ export const input = {
   selectTarget(slot: 0 | 1 | null, target: NoteTarget): void {
     void enqueue([encodeItem.input(encodeInput.selectTarget(slot, target))]);
   },
+  /** The player chose `slot`'s notes, or played them: a pedal's REC waits for that slot's saved units. */
+  notesSlot(slot: 0 | 1): void {
+    void enqueue([encodeItem.input(encodeInput.notesSlot(slot))]);
+  },
   /** Panic: every note that sounds is released and forgotten. */
   allNotesOff(): void {
     void enqueue([encodeItem.input(encodeInput.allNotesOff())]);

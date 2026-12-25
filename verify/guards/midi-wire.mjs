@@ -45,7 +45,7 @@ const tag = (v) => (typeof v === 'string' ? [v, undefined] : Object.entries(v)[0
 const sorted = (list) => [...new Set(list)].sort();
 
 const EVENTS = ['ports', 'gone', 'bindings', 'learning', 'awaitingRelease', 'learned', 'recWaits', 'refused', 'run', 'pressed', 'store', 'held'];
-const INPUT_EVENTS = ['note', 'blur', 'selectTarget', 'allNotesOff', 'pickSynth'];
+const INPUT_EVENTS = ['note', 'blur', 'selectTarget', 'allNotesOff', 'pickSynth', 'notesSlot'];
 
 /** The decoded event back in the wire's shape. */
 function rewire(ev) {
@@ -101,7 +101,7 @@ function encodeLike(e) {
   if (name === 'note') return encodeInput.note(p.owner, p.note, p.velocity, p.on);
   if (name === 'selectTarget') return encodeInput.selectTarget(p.slot, p.target);
   if (name === 'pickSynth') return encodeInput.pickSynth(p.slot, p.unit, p.instrument);
-  return encodeInput[name]();
+  return encodeInput[name](p);
 }
 for (const e of fixture.inputEvents) {
   check(`input event ${JSON.stringify(e)} is what the UI sends`, () => assert.deepEqual(encodeLike(e), e));
@@ -179,6 +179,7 @@ const refused = {
   'a fractional synth pick': () => decodeInputEvent({ pickSynth: { slot: 0, unit: 7, instrument: 1.5 } }),
   'a synth pick by name': () => decodeInputEvent({ pickSynth: { slot: 0, unit: 7, instrument: 'bass' } }),
   'a synth pick in PascalCase': () => decodeInputEvent({ PickSynth: { slot: 0, unit: 7, instrument: 1 } }),
+  'notes on no plugin slot': () => decodeInputEvent({ notesSlot: 2 }),
   'a list without its revision': () => {
     const e = structuredClone(bindings);
     delete e.bindings.revision;

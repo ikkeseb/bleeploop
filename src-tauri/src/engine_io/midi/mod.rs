@@ -145,6 +145,9 @@ pub trait EngineSide: Send + Sync {
         false
     }
 
+    /// The player chose `slot`'s notes, or played them, this launch.
+    fn notes_slot(&self, _slot: u8) {}
+
     /// Register what an engine rebuild tells native MIDI; `None` removes it.
     fn set_rebuild_hook(&self, hook: Option<Arc<dyn RebuildHook>>);
 }
@@ -164,6 +167,10 @@ impl EngineSide for EngineHost {
             (0..SLOT_COUNT).any(|slot| state.model.reseating(slot))
         };
         (self.core.sound_gaps.load(Acquire) > 0 || reseating()) && !super::rig::recall::take_runs(self)
+    }
+
+    fn notes_slot(&self, slot: u8) {
+        self.core.notes_slot.store(slot, Relaxed);
     }
 
     fn set_rebuild_hook(&self, hook: Option<Arc<dyn RebuildHook>>) {
@@ -1137,6 +1144,11 @@ impl MidiHost {
     /// released first. The same slot and target again change nothing.
     pub fn select_target(&self, epoch: u64, slot: Option<u8>, target: NoteTarget) -> Option<Dropped> {
         self.core.ui(epoch, |st, out| st.router.select_target(slot, target, out))
+    }
+
+    /// The player chose `slot`'s notes in document `epoch`, or played them.
+    pub fn notes_slot(&self, epoch: u64, slot: u8) -> Option<Dropped> {
+        self.core.ui(epoch, |_, _| self.core.engine.notes_slot(slot))
     }
 
     /// Document `epoch` picks `instrument` (the UI's `SYNTHS`

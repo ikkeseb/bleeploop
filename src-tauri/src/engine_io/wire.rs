@@ -115,6 +115,8 @@ pub enum InputEvent {
         #[serde(deserialize_with = "pick_instrument")]
         instrument: u8,
     },
+    /// The player chose this slot's notes, or played them (`midi::EngineSide::notes_slot`).
+    NotesSlot(#[serde(deserialize_with = "pick_slot")] u8),
 }
 
 fn pick_slot<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
@@ -1310,7 +1312,7 @@ mod tests {
 
     /// Every variant, by position: a new one fails to compile here until it has a number (bump the
     /// count) and an example in the fixture.
-    const INPUT_EVENTS: usize = 5;
+    const INPUT_EVENTS: usize = 6;
     fn input_event_index(e: &InputEvent) -> usize {
         match e {
             InputEvent::Note { .. } => 0,
@@ -1318,6 +1320,7 @@ mod tests {
             InputEvent::SelectTarget { .. } => 2,
             InputEvent::AllNotesOff => 3,
             InputEvent::PickSynth { .. } => 4,
+            InputEvent::NotesSlot(_) => 5,
         }
     }
 
