@@ -9,11 +9,9 @@ import {
   availablePlugins,
   ensureActive,
   scanForPlugins,
-  selectPlugin,
   selectSynth,
   setActiveSlot,
   setPluginGain,
-  slotIds,
   slotPlugins,
 } from '../ui/state/instrument';
 import * as midi from '../ui/state/midi';
@@ -22,7 +20,8 @@ import { dismissToast, notifyError, toasts } from '../notify';
 import { engineFake, input, platform, reportDiagnostics } from '../platform';
 import * as layoutStore from '../ui/layout/layout-store';
 import { drawnSpan } from '../ui/looper/waveform';
-import { slotChain } from '../ui/state/chain';
+import { chainShown, chooseSynth, slotChain } from '../ui/state/chain';
+import { SYNTHS } from '../ui/state/instruments';
 
 /**
  * The DEV debug surface (`window.__lf`) for automated (Playwright) verification + by-ear/by-eye
@@ -35,10 +34,10 @@ export interface LfDebug {
    * velocity 0..127, on)` plays as a key does; on the browser fake it is recorded in `native.inputSent`. */
   input: typeof input;
   ensureActive: typeof ensureActive;
-  selectSynth: typeof selectSynth;
-  selectPlugin: typeof selectPlugin;
+  /** A built-in instrument chosen for a slot by its id, as the `+` menu's: a pick on the SYNTH at the chain's
+   * head, else a SYNTH added. */
+  selectSynth: (slot: 0 | 1, id: string) => void;
   setActiveSlot: typeof setActiveSlot;
-  slotIds: typeof slotIds;
   slotPlugins: typeof slotPlugins;
   activeSlot: typeof activeSlot;
   availablePlugins: typeof availablePlugins;
@@ -73,12 +72,6 @@ export interface LfDebug {
   /** Live-tune a slot's plugin output level, the engine's slot gain (it starts conservative to spare
    * your ears). */
   setPluginGain: (v: number, slot?: number) => void;
-  pluginSetParam: (paramId: number, value: number, slot?: number) => Promise<void>;
-  pluginListParams: (slot?: number) => ReturnType<typeof platform.pluginHost.listParams>;
-  /** Subscribe to editor-originated param changes (returns an unsubscribe fn). By-ear:
-   * `__lf.onPluginParam(e => console.log(e))` then drag a knob. */
-  onPluginParam: (cb: (e: { slot: 0 | 1; id: number; value: number }) => void) => () => void;
-  onPluginEditorClosed: (cb: (slot: 0 | 1) => void) => () => void;
   pluginPanic: () => void;
   /** Session import/export headless: a probe builds the zip bytes, feeds them back through import,
    * and byte-asserts the round trip without touching <a download> or a file input. */
@@ -112,10 +105,8 @@ export function installLfDebug(ui: LfDebug['ui']): void {
   window.__lf = {
     input,
     ensureActive,
-    selectSynth,
-    selectPlugin,
+    selectSynth: (slot, id) => (chainShown() ? chooseSynth(slot, SYNTHS.findIndex((s) => s.id === id)) : selectSynth(slot, id)),
     setActiveSlot,
-    slotIds,
     slotPlugins,
     activeSlot,
     availablePlugins,
@@ -138,11 +129,6 @@ export function installLfDebug(ui: LfDebug['ui']): void {
       master.setMuted(on);
     },
     setPluginGain: (v, slot = 0) => setPluginGain(slot as 0 | 1, v),
-    pluginSetParam: (paramId, value, slot = 0) =>
-      platform.pluginHost.setParameter(slot as 0 | 1, paramId, value),
-    pluginListParams: (slot = 0) => platform.pluginHost.listParams(slot as 0 | 1),
-    onPluginParam: (cb) => platform.pluginHost.onParamChanged(cb),
-    onPluginEditorClosed: (cb) => platform.pluginHost.onEditorClosed(cb),
     pluginPanic: () => input.allNotesOff(),
     importSession,
     buildExportBundle,
