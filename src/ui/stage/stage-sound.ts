@@ -3,13 +3,14 @@ import { LANES, feed } from './stage-feed';
 import { clamp, light } from './visual';
 
 /**
- * OWNS: what the picture looks (`picture.ts`: FOLD, FERRO, PLUME) hear. They have five parts, one a lane:
- * 1 the notes, 2 the bass, 3 the drums, 4 the pad, 5 the lead. The source is the engine's live scope columns
+ * OWNS: what the picture looks (`picture.ts`: FOLD, FERRO) hear. FOLD reads `voice`: what each lane plays and no
+ * other's sound. FERRO reads `sound`, five parts, one a lane: 1 the notes, 2 the bass, 3 the drums, 4 the pad,
+ * 5 the lead. The source is the engine's live scope columns
  * (`wantsScope`): 4 ms of min and max per lane and for the monitor. A wave longer than a column swings the
  * column's middle, a shorter one its width, so the pair tells a kick from a hat with no spectrum: on a song with
  * 62 known kicks the middle finds 61 with 4 extra, where the overview's 21 ms peaks add 35.
  *
- * A lane that holds a loop owns its part, and silent (muted, stopped) it takes the part away. A part whose lane
+ * In `sound`, a lane that holds a loop owns its part, and silent (muted, stopped) it takes the part away. A part whose lane
  * holds none follows all that sounds, the live input included, so one loop or a guitar alone moves the
  * whole picture. Reads the plain feed and `scopeInto` only, and allocates nothing (invariant 6).
  */

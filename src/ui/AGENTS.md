@@ -82,10 +82,11 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   `screen` instead, so that sum binds only its one `lighter` pass (the ground rays' bake); its light
   must still read apart from SELECTED's warm white, and its ice, mixed from `--play`, must stay inside
   the play green the stage-view probe's census counts.
-- **A picture look draws no lanes** (FOLD, FERRO, PLUME; `src/ui/stage/picture.ts`): one raymarched form in
-  WebGL2 whose five parts follow the five lanes, so the chips alone carry the lanes' states and the rule above does
-  not bind it. It hears the scope columns through `stage-sound.ts`, never the overview, whose 21 ms peaks cannot
-  tell a kick from a hat. A new one is a shader and a `step` (`fold.ts` is the example), and hands the GPU one array.
+- **A picture look draws no lanes** (FOLD, FERRO; `src/ui/stage/picture.ts`): one raymarched form in
+  WebGL2, so the chips carry the lanes' states and the rule above does not bind it. Every lane still has its own
+  part of the form, plain to the eye: mute one, and the player sees what went. It hears the scope columns through
+  `stage-sound.ts`, never the overview, whose 21 ms peaks cannot tell a kick from a hat. A new one is a shader and
+  a `step` (`fold.ts` is the example), and hands the GPU one array.
 - **The engine's names:** components take `looper`, `clock`, `master`, `session` and `sampleRate`
   from `state/audio.ts` (the engine store behind them: `state/engine-store.ts`). A gesture sends a
   command and the feed shows the outcome (invariant 3). A lane mix control (volume, pan, DUB FEEDBACK, FX)

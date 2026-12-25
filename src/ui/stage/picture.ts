@@ -5,7 +5,7 @@ import { hearSound, resetSound, sound, type Sound } from './stage-sound';
 import { clamp, light, type StageViewDef, type Surface, type ViewDraw } from './visual';
 
 /**
- * OWNS: what the picture looks share: one raymarched form each (FOLD, FERRO, PLUME) that dances to the loops.
+ * OWNS: what the picture looks share: one raymarched form each (FOLD, FERRO) that dances to the loops.
  * A look is a fragment shader and a `step` that turns `sound` into the shader's numbers (`U`); this module
  * holds the WebGL2 canvas the stage blits, the bloom, the tone curve and the resolution. The pictures draw no
  * lanes, so they have no lane to press: the HUD's chips carry every lane's state. Where there is no GL to be

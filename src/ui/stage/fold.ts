@@ -159,7 +159,7 @@ vec3 render(vec2 fc, out vec4 aux) {
   // by its own rim and back light, not by a bright backdrop
   float r2 = dot(uv, uv);
   vec3 col = uFloor * (0.4 + 0.4 * exp(-r2 * 2.0));
-  col += uWarm * 0.0009 * uLight / 3.0 * exp(-r2 * 3.0);
+  col += uWarm * 0.0009 * uLight / 3.9 * exp(-r2 * 3.0);
   vec3 bg = col;
 
   vec2 tb = boxHit(ro, rd, vec3(3.05, 1.8, 1.5));
@@ -190,7 +190,7 @@ vec3 render(vec2 fc, out vec4 aux) {
       float ndv = max(dot(n, v), 0.0);
 
       // material: graphite on one face, warm bone on the other; a shut strip is dark
-      vec3 alb = mix(uWarm * 0.40, vec3(0.040, 0.043, 0.050), front) * (0.22 + 0.78 * open);
+      vec3 alb = mix(uWarm * 0.40, vec3(0.062, 0.067, 0.078), front) * (0.22 + 0.78 * open);
       float shine = mix(uShine * 0.5, uShine, front);
       float f0 = mix(0.03, 0.045, front);
 
@@ -297,7 +297,7 @@ function create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void {
   const swing = spring(0.7, 0.8);
   const turn = spring(0.15, 1);
   const pitch = spring(0.2, 1);
-  const tall = spring(0.6, 1, 0.8);
+  const tall = spring(0.6, 1, 1);
   const strips = Array.from({ length: STRIPS }, () => ({ share: spring(0.7, 0.9), open: spring(1.3, 0.75), heave: spring(1.2, 0.8), phase: 0.5, swell: 0.5 }));
   for (const strip of strips) strip.phase = strip.swell = 0;
   /** The levels of the last frames and when they were heard, newest at `head`. */
@@ -340,12 +340,12 @@ function create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void {
     u[5] = pitch.step(0.24 + 0.05 * Math.sin(2 * loop + 0.7), dt);
     u[6] = 6.2;
     u[7] = 16 + 48 * s.bright;
-    u[8] = 3;
+    u[8] = 3.9;
     u[9] = 50;
     u[10] = 0.056;
     u[11] = 0.1 * Math.sin(loop + 0.6);
 
-    const half = tall.step(Math.min(1.42, 0.74 + 0.15 * lanes), dt);
+    const half = tall.step(Math.min(1.45, 1 + 0.1 * lanes), dt);
     let from = half;
     let first = LIVE;
     let last = 0;

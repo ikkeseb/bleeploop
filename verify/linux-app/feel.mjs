@@ -395,7 +395,7 @@ async function screen() {
   await sleep(4000); // past the restore's own save
   const size = await play.exec(l, 'return [innerWidth, innerHeight, devicePixelRatio]');
   const looks = {};
-  const names = ['stripes', 'dense', 'bars', 'plain', 'stage scope', 'stage orbit', 'stage strata', 'stage ember', 'stage horizon', 'stage fold', 'stage ferro', 'stage plume'];
+  const names = ['stripes', 'dense', 'bars', 'plain', 'stage scope', 'stage orbit', 'stage strata', 'stage ember', 'stage horizon', 'stage fold', 'stage ferro'];
   for (const [i, name] of names.entries()) {
     if (i > 0 && i < 4) await play.key(l, 'i');
     if (i === 4) { await play.key(l, 'i'); await play.key(l, 'b'); }
