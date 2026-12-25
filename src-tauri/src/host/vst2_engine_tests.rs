@@ -1490,7 +1490,7 @@ fn a_plugin_that_grows_its_pins_inside_a_process_call_reads_and_writes_only_the_
         assert!(out.iter().all(|&x| x == 0.3), "the slot's own output for the call it grew in is intact");
         out.fill(1.0);
         unit.process_mono(128, &input, &[], &mut out);
-        assert!(out.iter().all(|&x| x == 0.0), "the next call is halted: silence");
+        assert!(out.iter().all(|&x| x == 0.3), "the next call is halted: the effect's input, passed on");
         unit
     })
     .join()
