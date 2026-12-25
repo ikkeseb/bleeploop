@@ -605,6 +605,7 @@ impl Model {
     }
 
     /// The seq of the first feed frame that told `id`'s plate (`EngineHost::told`).
+    #[cfg(test)]
     pub(crate) fn told(&self, id: UnitId) -> Option<u64> {
         self.find_plate(id).and_then(|(_, p)| p.told_seq)
     }

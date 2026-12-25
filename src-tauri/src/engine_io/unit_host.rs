@@ -88,6 +88,7 @@ pub enum OpState {
 }
 
 /// A box in a row's mailbox ([`UnitHost::take_back`]), every owner turn.
+#[cfg_attr(not(test), allow(dead_code))] // the tests alone read `bypassed`
 pub enum Back {
     /// The id ended: a removal, or a source another id replaced. Arrives unasked: straight to teardown.
     Removed(Unit),
@@ -2716,6 +2717,7 @@ impl EngineHost {
     }
 
     /// The seq of the first frame that told `id`'s plate: a reload's `since` is checked against it.
+    #[cfg(test)]
     pub fn told(&self, id: UnitId) -> Option<u64> {
         let state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
         state.model.told(id)

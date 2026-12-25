@@ -547,6 +547,7 @@ impl ToneStore {
 impl ToneStore {
     /// A load's read by key ([`ToneStore::load_for_restore`] by slot stays) and the import count it
     /// belongs to: [`ToneStore::load_for_key`] without whether it pinned.
+    #[cfg(test)]
     pub(crate) fn load_for_restore_key(&self, key: &ToneKey) -> (Result<Option<Tone>, String>, u64) {
         let (read, revision, _) = self.load_for_key(key);
         (read, revision)

@@ -1414,6 +1414,7 @@ pub(crate) struct UnitOwner {
 }
 
 impl UnitOwner {
+    #[cfg_attr(not(test), allow(dead_code))] // the tests read it
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
@@ -1430,11 +1431,12 @@ impl UnitOwner {
     }
 
     /// Save the plugin's tone now, through its owner, into the store; returns the tone file's bytes.
+    #[cfg(test)]
     pub(crate) fn take_tone(&self) -> Result<Vec<u8>, String> {
         self.save_tone().map(|saved| saved.bytes)
     }
 
-    /// [`UnitOwner::take_tone`], answering what the save did.
+    /// Save the plugin's tone now, through its owner, into the store; answers what the save did.
     pub(crate) fn save_tone(&self) -> Result<Saved, String> {
         self.ask("take_tone", OwnerRequest::SaveTone)
     }
@@ -1466,6 +1468,7 @@ impl UnitOwner {
     }
 
     /// Ask for a tone save without waiting (the app's exit waits on every reply under one deadline).
+    #[cfg(test)]
     pub(crate) fn start_tone_save(&self) -> Result<Receiver<Result<Saved, String>>, String> {
         let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
         self.requests
@@ -1519,6 +1522,7 @@ impl UnitOwner {
     }
 
     /// Ask the owner loop to exit, wake it, and join the thread.
+    #[cfg(test)]
     pub(crate) fn stop(self) -> Result<(), String> {
         self.shutdown()
     }
