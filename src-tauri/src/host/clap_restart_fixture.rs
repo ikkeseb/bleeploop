@@ -160,8 +160,6 @@ struct Observed {
     emit_edit: AtomicBool,
     /// The next main-thread callback calls the host's `clap_host_state.mark_dirty`.
     dirty_on_callback: AtomicBool,
-    /// The next main-thread callback calls the host's `request_restart`.
-    restart_on_callback: AtomicBool,
     /// Armed by a test: the next `activate` tells it it is there, then waits (≤ 5 s) for its go.
     #[allow(clippy::type_complexity)]
     park_in_activate: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
@@ -413,13 +411,6 @@ unsafe extern "C" fn on_main_thread(plugin: *const clap_plugin) {
     let s = unsafe { state(plugin) };
     if s.flood_messages.swap(false, Relaxed) {
         flood_window();
-    }
-    if s.restart_on_callback.swap(false, Relaxed) {
-        // SAFETY: the host outlives its plugin; `request_restart` is thread-safe.
-        unsafe {
-            let host = &*s.host;
-            (host.request_restart.unwrap())(host);
-        }
     }
     if !s.dirty_on_callback.swap(false, Relaxed) {
         return;
@@ -861,10 +852,11 @@ fn a_malformed_param_count_is_an_error_not_an_abort() {
     assert!(params.iter().all(|p| p.default_value == 0.5 && p.value == 0.25));
 }
 
-// ── engine mode: the same plugin as a unit inside a test device's engine (`engine_slot`) ────────
+// ── the same plugin in a chain of a test device's engine (`unit_owner::in_chain`) ──────────────
 
 mod engine {
     use super::super::engine_slot::{self, EngineSlotEvent, EngineSlotHandle, GaveUp, PluginFormat};
+    use super::super::unit_owner::in_chain::{self, InChain, Seen};
     #[allow(unused_imports)]
     use crate::host::clap::ProcessMono;
     use super::super::super::state::ToneRestore;
@@ -879,43 +871,29 @@ mod engine {
         TestDevice::start(rate, 256, Duration::from_millis(5), |_| 0.1)
     }
 
-    /// Load the fixture into `slot` through the engine-mode owner; `obs` watches the instance the
+    /// Load the fixture into chain `slot` through the production owner; `obs` watches the instance the
     /// owner thread creates. The sink keeps every event.
-    fn load(device: &TestDevice, slot: usize, obs: &Arc<Observed>) -> (EngineSlotHandle, Arc<Mutex<Vec<EngineSlotEvent>>>) {
+    fn load(device: &TestDevice, slot: usize, obs: &Arc<Observed>) -> (InChain, Seen) {
         load_with_tone(device, slot, obs, None)
     }
 
-    fn load_with_tone(
-        device: &TestDevice,
-        slot: usize,
-        obs: &Arc<Observed>,
-        tone: Option<ToneBinding>,
-    ) -> (EngineSlotHandle, Arc<Mutex<Vec<EngineSlotEvent>>>) {
+    fn load_with_tone(device: &TestDevice, slot: usize, obs: &Arc<Observed>, tone: Option<ToneBinding>) -> (InChain, Seen) {
         load_observed(device, slot, vec![obs.clone()], tone)
     }
 
     /// As `load_with_tone`, with a watcher for each instance the owner creates, in order.
-    fn load_observed(
-        device: &TestDevice,
-        slot: usize,
-        obs: Vec<Arc<Observed>>,
-        tone: Option<ToneBinding>,
-    ) -> (EngineSlotHandle, Arc<Mutex<Vec<EngineSlotEvent>>>) {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let sink_seen = seen.clone();
-        let handle = engine_slot::spawn(
-            PluginFormat::Clap,
-            device.host().slot(slot),
-            0,
-            Arc::new(move |e| sink_seen.lock().unwrap().push(e)),
-            tone,
-            owner(obs),
-        )
-        .expect("the fixture loads into the engine");
-        (handle, seen)
+    fn load_observed(device: &TestDevice, slot: usize, obs: Vec<Arc<Observed>>, tone: Option<ToneBinding>) -> (InChain, Seen) {
+        let runner = super::unit_owner::unit_runner(obs, "bleeploop.restart-fixture", None);
+        let (loaded, seen) = in_chain::load(PluginFormat::Clap, device, slot, tone, runner);
+        (loaded.expect("the fixture loads into the chain"), seen)
     }
 
-    /// The production owner over the fixture's entry, with a watcher for each instance it creates.
+    /// The fixture in a fixed slot, for the one test of that slot's import.
+    fn load_in_slot(device: &TestDevice, slot: usize, obs: &Arc<Observed>, tone: ToneBinding) -> EngineSlotHandle {
+        engine_slot::spawn(PluginFormat::Clap, device.host().slot(slot), 0, Arc::new(|_| {}), Some(tone), owner(vec![obs.clone()])).expect("the fixture loads")
+    }
+
+    /// A fixed slot's owner over the fixture's entry, with a watcher for each instance it creates.
     fn owner(obs: Vec<Arc<Observed>>) -> impl FnOnce(engine_slot::OwnerCtx) -> Result<(), String> + Send + 'static {
         move |ctx| {
             super::super::clap_engine::run(ctx, "bleeploop.restart-fixture", move || {
@@ -951,7 +929,6 @@ mod engine {
         obs.output_level.store(0.25f32.to_bits(), Relaxed);
         obs.latency.store(64, Relaxed);
         let (handle, _) = load(&device, 0, &obs);
-        assert_eq!(handle.kind(), SlotKind::Instrument, "no audio input: an instrument");
         assert_eq!(handle.name(), "Restart fixture");
         assert!(wait_for(|| obs.processes.load(Relaxed) > 8), "the engine processes the unit");
         assert!(wait_for(|| rendered_above(&device, 0.2)), "its output reaches the device");
@@ -1011,9 +988,8 @@ mod engine {
         let obs = Arc::new(Observed::default());
         obs.inputs.store(2, Relaxed);
         let (handle, _) = load(&device, 0, &obs);
-        assert_eq!(handle.kind(), SlotKind::Effect, "an audio input: an effect");
         assert!(wait_for(|| obs.processes.load(Relaxed) > 8 && rendered_near(&device, 0.0)), "not live: silence");
-        assert_eq!(installed(&device, 0), Some((SlotKind::Effect, 0)));
+        assert_eq!(installed(&device, 0), Some((SlotKind::Effect, 0)), "an audio input: an effect");
         send(&device, Command::SetSlotLive(0, true));
         assert!(
             wait_for(|| rendered_near(&device, 0.1)),
@@ -1136,9 +1112,8 @@ mod engine {
 
     /// The plugin reports its GUI destroyed (`closed(true)`) after the owner's turn has looked for
     /// that, and the player's close or the unload comes before its next turn: that close
-    /// acknowledges with `destroy` alone too, never a `hide` on a GUI that is gone. The owner is
-    /// parked past its look: the plugin's main-thread callback (in the turn's `turn`, before `idle`)
-    /// asks for a restart, which the turn cycles after `idle`, and its `activate` waits for the test.
+    /// acknowledges with `destroy` alone too, never a `hide` on a GUI that is gone. The unload meets the
+    /// owner inside a tone save, past its look; the close is queued as the owner waits for a request.
     #[test]
     fn a_gui_destroyed_just_before_a_close_or_an_unload_gets_destroy_alone() {
         let _one = engine_slot::one_engine_test_at_a_time();
@@ -1151,26 +1126,25 @@ mod engine {
                 assert_eq!(handle.open_editor(), Ok(()));
                 let opened = obs.gui_calls.lock().unwrap().len();
                 let (host, gui) = host_gui(&obs);
-                let ((there, parked), (go, wait)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
-                *obs.park_in_activate.lock().unwrap() = Some((there, wait));
-                obs.restart_on_callback.store(true, Relaxed);
-                // SAFETY: the host's own callbacks, called as a plugin calls them (any thread).
-                unsafe {
-                    let raw = &*host;
-                    (raw.request_callback.unwrap())(raw);
-                }
-                parked.recv_timeout(Duration::from_secs(5)).expect("the owner is parked past its turn's idle");
-                // SAFETY: as above.
-                unsafe { (gui.closed.unwrap())(host, true) };
-                let (reply, answer) = std::sync::mpsc::sync_channel(1);
-                if unload {
-                    handle.stop_serving();
-                } else {
-                    handle.queue(OwnerRequest::CloseEditor(Arc::new(AtomicBool::new(false)), reply));
-                }
-                go.send(()).unwrap();
+                let ((there, saving), (go, wait)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+                *obs.on_save.lock().unwrap() = Some(Box::new(move || {
+                    there.send(()).unwrap();
+                    let _ = wait.recv_timeout(PATIENCE);
+                }));
+                let saved = handle.start_tone_save().unwrap();
+                saving.recv_timeout(PATIENCE).expect("the owner is inside the save, past its turn's look");
                 if !unload {
-                    assert_eq!(answer.recv_timeout(Duration::from_secs(5)), Ok(Ok(())), "the close is served");
+                    go.send(()).unwrap();
+                    saved.recv_timeout(PATIENCE).unwrap().unwrap();
+                    std::thread::sleep(Duration::from_millis(5)); // into the next turn's wait, 20 ms long
+                }
+                // SAFETY: the host's own callback, called as a plugin calls it (any thread).
+                unsafe { (gui.closed.unwrap())(host, true) };
+                if unload {
+                    handle.take_out().expect("the engine lets the unit go");
+                    go.send(()).unwrap();
+                } else {
+                    assert_eq!(handle.close_editor(), Ok(()), "the close is served");
                     assert_eq!(obs.gui_calls.lock().unwrap()[opened..], ["destroy"], "floating: {floating}, closed");
                 }
                 handle.unload().unwrap();
@@ -1208,7 +1182,7 @@ mod engine {
         let obs = Arc::new(Observed::default());
         obs.two_ports.store(true, Relaxed);
         let (handle, _) = load(&device, 0, &obs);
-        assert_eq!(handle.kind(), SlotKind::Effect, "a main input: an effect");
+        assert_eq!(installed(&device, 0), Some((SlotKind::Effect, 0)), "a main input: an effect");
         send(&device, Command::SetSlotLive(0, true));
         assert!(
             wait_for(|| obs.processes.load(Relaxed) > 8 && rendered_near(&device, 0.1)),
@@ -1248,7 +1222,7 @@ mod engine {
 
     /// The fixture's state as the store holds it.
     fn stored(dir: &TempDir) -> Option<Vec<u8>> {
-        dir.binding(0, identity()).store.load(0, &identity()).unwrap().map(|t| t.state)
+        dir.kept(0, &identity()).map(|t| t.state)
     }
 
     fn store_tone(dir: &TempDir, state: &[u8]) {
@@ -1322,8 +1296,8 @@ mod engine {
         let host = obs.host.load(Relaxed);
         // SAFETY: the host lives while the plugin is loaded; `request_callback` is thread-safe.
         unsafe { ((*host).request_callback.unwrap())(host) };
-        // The unload is asked for before the owner gets on: its loop ends without another turn.
-        handle.stop_serving();
+        // The unit leaves before the owner gets on: its loop ends without another turn.
+        handle.take_out().expect("the engine lets the unit go");
         release.send(()).unwrap();
         let export = tone::decode(&export.recv_timeout(PATIENCE).unwrap().unwrap().bytes).unwrap();
         assert_eq!(export.state, b"state v", "the export took the state before the change");
@@ -1341,8 +1315,8 @@ mod engine {
         store_tone(&dir, b"state v");
         // The plugin in both slots, loaded before a session import stores its tone for slot A.
         let (a, b) = (fresh(), fresh());
-        let (slot_a, _) = load_with_tone(&device, 0, &a, Some(dir.binding(0, identity())));
-        let (slot_b, _) = load_with_tone(&device, 1, &b, Some(dir.binding(1, identity())));
+        let slot_a = load_in_slot(&device, 0, &a, dir.binding(0, identity()));
+        let slot_b = load_in_slot(&device, 1, &b, dir.binding(1, identity()));
         let t = tone::Tone { identity: identity(), name: "Restart fixture".into(), state: b"imported".to_vec() };
         let imported = dir.store().import(0, &tone::encode(&t), &identity()).unwrap();
 
@@ -1361,7 +1335,7 @@ mod engine {
         let mut binding = dir.binding(0, identity());
         binding.imported = Some(imported);
         let reloaded = fresh();
-        let (slot_a, _) = load_with_tone(&device, 0, &reloaded, Some(binding));
+        let slot_a = load_in_slot(&device, 0, &reloaded, binding);
         assert_eq!(slot_a.tone(), Some(ToneRestore::Restored));
         assert_eq!(*reloaded.saved.lock().unwrap(), b"imported", "the reload plays the session's tone");
         *reloaded.saved.lock().unwrap() = b"after".to_vec();
