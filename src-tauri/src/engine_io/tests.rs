@@ -12,7 +12,9 @@ use lf_engine::{Command, CompactMix, Event, LaneInfo, LaneState, ProcessContext,
 
 use super::callback::Side;
 use super::fake_driver::{Fake, FakeDevice, FakeDriver};
+use super::chain::PluginRef;
 use super::owner::Request;
+use super::unit_host::{Back, OpState, Removal, Spec, UnitHost};
 use super::{DeviceEvent, DeviceRequest, DeviceStatus, EngineHost, HostConfig, InputPick, OpenError, LOAD_BINS};
 use InputPick::{Mono, Pair};
 use crate::asio_startup::{AsioStartupStatus, AsioStatusReport};
@@ -247,6 +249,28 @@ impl UnitProcessor for Unit {
     fn into_any(self: Box<Self>) -> Box<dyn Any + Send> {
         self
     }
+}
+
+/// Seat `unit` alone in chain `slot` as its owner does; its handle.
+fn seat(h: &Harness, slot: usize, unit: Box<dyn UnitProcessor>) -> UnitHost {
+    let plugin = PluginRef { format: "clap".into(), path: "fixture".into(), id: "fixture".into() };
+    let seat = h.host.unit(slot, 1, Spec::Plugin(plugin), 0, false).expect("the chain takes a unit");
+    submit(&seat, unit);
+    seat
+}
+
+fn submit(seat: &UnitHost, unit: Box<dyn UnitProcessor>) {
+    let sent = seat.submit(unit, seat.terms().expect("a device is open"));
+    assert!(sent.is_ok(), "{:?}", sent.err().map(|(_, e)| e));
+}
+
+/// The unit as the player's removal hands it back to its owner.
+fn take_out(h: &Harness, seat: UnitHost) -> Box<dyn UnitProcessor> {
+    let Ok(Removal::Sent(op)) = h.host.remove_unit(seat.id()) else { panic!("a seated unit's removal is sent") };
+    assert_eq!(h.host.wait_op(op, PATIENCE), Ok(OpState::Applied));
+    let Some(Back::Removed(unit)) = seat.take_back() else { panic!("the unit comes back") };
+    seat.release();
+    unit
 }
 
 #[test]
@@ -1103,14 +1127,13 @@ fn a_snapshot_taken_during_a_long_overdub_holds_the_loop_before_the_layer() {
 fn a_plugin_owner_installs_removes_and_reinstalls_while_the_engine_renders() {
     let h = Harness::new();
     h.open(asio(Some(256)));
-    let slot = h.host.slot(1);
     for round in 1..=3 {
         let (unit, calls, stops) = Unit::new(0.2);
-        assert!(slot.install(unit, RATE as u32).is_ok(), "round {round}");
+        let seat = seat(&h, 1, unit);
         until("the unit renders", || calls.load(SeqCst) > 4);
         let callbacks = h.host.diag().callbacks;
-        let back = slot.remove(Duration::from_secs(2)).unwrap().expect("the unit comes back");
-        assert_eq!(stops.load(SeqCst), 1);
+        let back = take_out(&h, seat);
+        assert_eq!(stops.load(SeqCst), 1, "round {round}");
         drop(back);
         assert!(h.host.diag().callbacks > callbacks, "the engine kept rendering through the removal");
     }
@@ -1119,20 +1142,22 @@ fn a_plugin_owner_installs_removes_and_reinstalls_while_the_engine_renders() {
     assert_eq!(h.host.diag().lock_misses, 0);
 }
 
-/// A plugin-requested restart takes its unit out with the slot still live (`engine_slot::cycle`, which
-/// skips a final unload's live-off: `plugins.rs`): the reinstalled unit hears the input again, and the
-/// settings a rebuild replays keep the slot live.
+/// A plugin-requested restart takes its unit out with the slot still live: the reseated unit hears the
+/// input again, and the settings a rebuild replays keep the slot live.
 #[test]
 fn a_units_removal_for_a_restart_leaves_its_slot_live() {
     let mut h = Harness::new();
     h.open(asio(Some(256)));
     h.send(Command::SetSlotLive(0, true));
-    let slot = h.host.slot(0);
     let (unit, calls, _) = Unit::new(0.0);
-    assert!(slot.install(unit, RATE as u32).is_ok());
+    let seat = seat(&h, 0, unit);
     until("the unit renders", || calls.load(SeqCst) > 4);
-    let back = slot.remove(Duration::from_secs(2)).unwrap().expect("the unit comes back");
-    assert!(slot.install(back, RATE as u32).is_ok(), "reinstalled");
+    let op = seat.withdraw().expect("the withdrawal is sent");
+    assert_eq!(h.host.wait_op(op, PATIENCE), Ok(OpState::Applied));
+    let Some(Back::Withdrawn { unit, .. }) = seat.take_back() else { panic!("the unit comes back") };
+    let rendered = calls.load(SeqCst);
+    submit(&seat, unit);
+    until("the reseated unit renders", || calls.load(SeqCst) > rendered);
     h.play(RATE / 10);
     let (_, overview) = h.host.drain_feed(&mut h.events);
     assert!(overview.expect("an engine").slot_live(0), "the slot is still live");
@@ -1143,15 +1168,14 @@ fn a_units_removal_for_a_restart_leaves_its_slot_live() {
 fn a_panicking_unit_faults_the_engine_and_the_owner_replaces_it_at_the_same_rate() {
     let h = Harness::new();
     h.open(asio(Some(256)));
-    let slot = h.host.slot(0);
     let (mut unit, calls, stops) = Unit::new(0.5);
     unit.panic_at = Some(50);
     h.send(Command::SetSlotLive(0, true));
-    assert!(slot.install(unit, RATE as u32).is_ok());
+    let seat = seat(&h, 0, unit);
     until("the unit panics", || h.host.diag().panics == 1);
     let events = h.device_events(1);
     assert!(matches!(events[..], [DeviceEvent::EngineFaulted]), "{events:?}");
-    let back = slot.take_evicted().expect("the unit waits for its owner");
+    let Some(Back::Evicted { unit: back, .. }) = seat.take_back() else { panic!("the unit waits for its owner") };
     assert_eq!((calls.load(SeqCst), stops.load(SeqCst)), (50, 1), "not called again; stopped on its way out");
     drop(back);
     until("the device runs again", || h.host.status().is_some());
@@ -1168,14 +1192,15 @@ fn a_panicking_unit_faults_the_engine_and_the_owner_replaces_it_at_the_same_rate
 fn a_unit_that_panics_in_the_idle_slot_service_faults_the_engine_without_poisoning_the_lock() {
     let h = Harness::new();
     h.open(asio(Some(256)));
-    let slot = h.host.slot(0);
     let (mut unit, calls, _) = Unit::new(0.1);
     unit.panic_on_stop = true;
-    assert!(slot.install(unit, RATE as u32).is_ok());
+    let seat = seat(&h, 0, unit);
     until("the unit renders", || calls.load(SeqCst) > 0);
     h.host.close().unwrap();
     // No device runs: the removal is serviced on this thread, and the unit's stop panics there.
-    assert!(slot.remove(Duration::from_millis(200)).is_err(), "a unit that cannot stop does not come back");
+    let Ok(Removal::Sent(op)) = h.host.remove_unit(seat.id()) else { panic!("a seated unit's removal is sent") };
+    assert_ne!(h.host.wait_op(op, Duration::from_millis(200)), Ok(OpState::Applied));
+    assert!(!matches!(seat.take_back(), Some(Back::Removed(_))), "a unit that cannot stop does not come back");
     assert!(!h.host.core.rt.is_poisoned());
     assert!(h.host.diag().panics >= 1);
     let events = h.device_events(1);
@@ -2055,14 +2080,13 @@ fn a_clean_run_through_switches_and_a_plugin_swap_counts_nothing_and_allocates_n
     h.fake.set_input(tone);
     h.open(asio(Some(256)));
     let length = h.record_loop();
-    let slot = h.host.slot(0);
     for buffer in [128, 64, 256] {
         let (unit, calls, _) = Unit::new(0.0);
-        assert!(slot.install(unit, RATE as u32).is_ok());
+        let seat = seat(&h, 0, unit);
         until("the unit renders", || calls.load(SeqCst) > 0);
         h.open(asio(Some(buffer)));
         h.play(length / 4);
-        assert!(slot.remove(Duration::from_secs(2)).unwrap().is_some());
+        drop(take_out(&h, seat));
     }
     h.host.close().unwrap();
     let diag = h.host.diag();
@@ -2576,7 +2600,7 @@ fn rebuild_after_a_refused_mix(leak: bool) {
     if leak {
         let (mut unit, calls, _) = Unit::new(0.1);
         unit.panic_on_stop = true;
-        assert!(h.host.slot(0).install(unit, RATE as u32).is_ok());
+        seat(&h, 0, unit);
         until("the unit renders", || calls.load(SeqCst) > 0);
     }
     // Nobody reads the event ring from here: a SELECT is one event each, and they fill it.

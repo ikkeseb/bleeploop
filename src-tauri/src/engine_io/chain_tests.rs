@@ -514,56 +514,30 @@ fn open_thread_eviction_with_owed_replies_full_returns_queued_install() {
     u_queued.release();
 }
 
-/// 6. Open thread #2: a refusal after the settle bound reaches its owner with its reason (both
-///    legacy `SlotHost` and chain `UnitHost`).
+/// 6. Open thread #2: a refusal after the settle bound reaches its owner with its reason, even if a wait
+///    timed out first. The engine's own refusal: a latency the host's count misses ([`Unforeseen`]); one it
+///    counts it refuses at submit, and nothing reaches the engine.
 #[test]
 fn open_thread_refusal_after_settle_bound_reaches_owner() {
-    // Part A: legacy `SlotHost` (was RED on 95d4319a: `take_evicted()` returned `None`).
-    {
-        let device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
-        let slot = device.host().slot(0);
-        let past = max_chain_latency(48_000) + 1;
-        let stops = Arc::new(AtomicUsize::new(0));
-        let unit = LatentUnit::new(77, past, stops);
-
-        let res = std::thread::scope(|s| {
-            let held = device.host().core.rt.lock().unwrap();
-            let handle = s.spawn(|| slot.install(unit, 48_000));
-            std::thread::sleep(Duration::from_millis(2200));
-            let r = handle.join().unwrap();
-            drop(held);
-            r
-        });
-        assert!(res.is_ok(), "timed out settle stands as sent");
-        assert!(device.wait_blocks(20));
-        let back = slot.take_evicted().expect("refusal after settle bound must reach its owner, not go unseen");
-        assert_eq!(back.into_any().downcast::<LatentUnit>().unwrap().tag, 77);
-    }
-
-    // Part B: chain `UnitHost` receives `Back::Refused { why: SeatRefusal::Latency }` even if a
-    // wait timed out first. The engine's own refusal: a latency the host's count misses
-    // ([`Unforeseen`]); one it counts it refuses at submit, and nothing reaches the engine.
-    {
-        let device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
-        let host = device.host();
-        let u = host.unit(0, 10, Spec::Plugin(plugin_ref("late")), 0, false).unwrap();
-        let terms = u.terms().unwrap();
-        let past = max_chain_latency(48_000) + 1;
-        let op = {
-            let _held = host.core.rt.lock().unwrap();
-            let op = ok_op(u.submit(Unforeseen::new(LatentUnit::new(88, past, Arc::new(AtomicUsize::new(0)))), terms));
-            assert!(host.wait_op(op, Duration::from_millis(50)).is_err(), "stalled engine times out short wait");
-            op
-        };
-        assert!(device.wait_blocks(10));
-        assert_eq!(host.wait_op(op, Duration::from_secs(2)).unwrap(), OpState::Refused(SeatRefusal::Latency));
-        let Back::Refused { unit, why } = u.take_back().expect("refused box reaches owner") else {
-            panic!("expected Back::Refused");
-        };
-        assert_eq!(why, SeatRefusal::Latency);
-        assert_eq!(unit.into_any().downcast::<LatentUnit>().unwrap().tag, 88);
-        u.release();
-    }
+    let device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
+    let host = device.host();
+    let u = host.unit(0, 10, Spec::Plugin(plugin_ref("late")), 0, false).unwrap();
+    let terms = u.terms().unwrap();
+    let past = max_chain_latency(48_000) + 1;
+    let op = {
+        let _held = host.core.rt.lock().unwrap();
+        let op = ok_op(u.submit(Unforeseen::new(LatentUnit::new(88, past, Arc::new(AtomicUsize::new(0)))), terms));
+        assert!(host.wait_op(op, Duration::from_millis(50)).is_err(), "stalled engine times out short wait");
+        op
+    };
+    assert!(device.wait_blocks(10));
+    assert_eq!(host.wait_op(op, Duration::from_secs(2)).unwrap(), OpState::Refused(SeatRefusal::Latency));
+    let Back::Refused { unit, why } = u.take_back().expect("refused box reaches owner") else {
+        panic!("expected Back::Refused");
+    };
+    assert_eq!(why, SeatRefusal::Latency);
+    assert_eq!(unit.into_any().downcast::<LatentUnit>().unwrap().tag, 88);
+    u.release();
 }
 
 /// 7. Two `ToggleUnit`s on two ids, one applied unanswered, one not taken, each flips once across
