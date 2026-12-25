@@ -28,14 +28,6 @@ pub struct PluginDescriptor {
     pub is_effect: Option<bool>,
 }
 
-/// What a load did with the plugin's stored tone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ToneRestore {
-    Restored,
-    /// The file was unreadable or the plugin refused it: the plugin runs at its defaults.
-    Failed,
-}
-
 /// One plugin parameter's metadata (P9.5). Mirrors `PluginParamDesc` in `src/platform/host.ts`.
 /// `id` is the stable CLAP param id (what `setParameter` takes); the rest drives a future param UI
 /// and lets a caller pick a real id to set (host-side `params` ext: `count` + `get_info`).

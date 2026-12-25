@@ -58,7 +58,7 @@ use super::super::chain_cmds::{binds_window, current_document, fail_why, refusal
 use super::super::unit_host::{drain_if_stale, service_if_idle, Op, OpState, Spec, UnitHost, GATE_DEADLINE};
 use super::super::EngineHost;
 use super::{blocking, lock, Rig, RigModel};
-use crate::host::engine_slot::{EventSink, PluginFormat};
+use crate::host::owned_plugin::{EventSink, PluginFormat};
 use crate::host::tone::{NotStored, ToneBinding, ToneKey, ToneStore};
 use crate::host::PluginHostState;
 

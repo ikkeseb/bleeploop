@@ -9,7 +9,7 @@
 //! `PluginHostState`), `commands.rs` (the `#[tauri::command]` surface), `scan.rs` (out-of-process
 //! plugin scan), `folders.rs` (the player's own scan folders), `rt_alloc.rs` (DEV global-allocator shim), `editor_window.rs` (format-agnostic host
 //! editor window), `clap.rs` (the shared CLAP host plumbing, plus the VST3 second format as its
-//! `vst3.rs` child module and the engine slots, `vst2_engine.rs` among them), `vst2_abi.rs` +
+//! `vst3.rs` child module and the unit owner, `vst2_engine.rs` among them), `vst2_abi.rs` +
 //! `vst2.rs` (the VST2 binary interface, module loader and host callback) and `pe.rs` (which `.dll` is a VST2 plugin, read
 //! from its headers).
 
@@ -57,12 +57,7 @@ pub(crate) use state::PluginDescriptor;
 pub(crate) use scan::scan_one;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) use scan::scan_paths;
-#[cfg(any(windows, target_os = "linux"))]
-#[allow(unused_imports)] // the native engine's plugin slots (the `plugin_*` commands)
-pub(crate) use clap::engine_slot;
-#[cfg(any(windows, target_os = "linux"))]
-#[allow(unused_imports)] // chain unit owners (E2 P4)
-pub(crate) use clap::unit_owner;
+pub(crate) use clap::{owned_plugin, unit_owner};
 
 #[cfg(debug_assertions)]
 #[global_allocator]

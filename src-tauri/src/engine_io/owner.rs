@@ -640,7 +640,7 @@ impl<D: Driver> Owner<D> {
     }
 
     /// Build an engine at `rate`. The one it replaces (`evict`: another rate, or a fault) hands its
-    /// units to their plugin owners (`SlotHost::take_evicted`, re-activated at the new rate) and is
+    /// units to their plugin owners (`UnitHost::take_back`, re-activated at the new rate) and is
     /// dropped here.
     fn build(&mut self, rate: u32, evict: bool) {
         let began = Instant::now();

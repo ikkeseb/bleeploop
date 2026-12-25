@@ -40,7 +40,7 @@ use crate::engine_io::rig::{files, RestoreHost, Rig, RigModel, SeedTaken};
 use crate::engine_io::unit_host::{BuiltinFactory, Params, Terms, Unit, UnitHost, BEFORE_EXCHANGE};
 use super::{lock, EngineHost, FeedAt};
 use crate::engine_io::mode::{run_shutdown, shutdown_within};
-use crate::host::engine_slot::{EventSink, PluginFormat};
+use crate::host::owned_plugin::{EventSink, PluginFormat};
 use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneIdentity, ToneKey, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit_gated, FakePluginConfig};
 use crate::host::unit_owner::{Answer, LoadFail, LoadGate, UnitOwner};

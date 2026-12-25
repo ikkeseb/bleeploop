@@ -25,7 +25,7 @@ use crate::engine_io::chain_tests::Unforeseen;
 use crate::engine_io::test_rig::{start_take, TestDevice, PATIENCE};
 use crate::engine_io::unit_host::{Activated, Back, BuiltinFactory, OpState, Params, Removal, Spec, Terms, Unit, UnitHost, BEFORE_RESERVE_STATE};
 use crate::engine_io::EngineHost;
-use crate::host::engine_slot::{EventSink, PluginFormat};
+use crate::host::owned_plugin::{EventSink, PluginFormat};
 use crate::host::tone::{ToneBinding, ToneIdentity, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit_gated, FakePluginConfig};
 use crate::host::unit_owner::{Answer, LoadFail, LoadGate, UnitOwner};

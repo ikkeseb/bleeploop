@@ -349,7 +349,7 @@ impl EngineHost {
     }
 
     /// With no device running nothing services the port: do it here, under the engine lock, as a slot
-    /// host does (`SlotHost::service_if_idle`).
+    /// host does (`Core::service_slots_if_idle`).
     fn service_session_if_idle(&self) {
         #[cfg(target_os = "linux")]
         self.poll_fault();

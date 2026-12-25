@@ -1,6 +1,6 @@
 //! Linux plugin editor windows and the owner thread's run loop: the stand-in for `editor_window.rs`
 //! (Win32) with the same names, so the shared CLAP and VST3 owners (`clap.rs`, `vst3.rs`,
-//! `engine_slot.rs`) differ only at small `cfg` seams.
+//! `owned_plugin.rs`) differ only at small `cfg` seams.
 //!
 //! **Windows.** A hosted editor embeds into an X11 top-level of our own (x11rb, pure Rust; under a
 //! Wayland desktop it is an XWayland client, as the plugin's own GUI is). Each owner thread opens one X

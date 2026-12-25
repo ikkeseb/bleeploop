@@ -1,17 +1,15 @@
 //! OWNS: a CLAP plugin in the engine: `ClapUnit` (its audio processor as an
 //! `lf_engine::UnitProcessor`) and what its owner thread does with the plugin (`Clap`, which the
-//! shared owner loop `engine_slot::serve` drives): the load, activation, a restart and a
+//! owner loop `unit_owner::serve_unit` drives): the load, activation, a restart and a
 //! re-activation after an eviction, and the teardown's order, keeping the
-//! plugin's tone as `engine_slot` describes (the `state` extension's blob, captured under the tone
+//! plugin's tone as `owned_plugin` describes (the `state` extension's blob, captured under the tone
 //! limit: `CappedState`). It followed the WebView bridge's CLAP owner (deleted in Stage 6) minus its RT
 //! thread, its hop-1 ring and the device.
 
-use super::engine_slot::{
-    restore_tone, Editor, EngineSlotEvent, EventSink, Loaded, OwnedPlugin, Reported, Restore, Setup, FAULT_PARAM, FAULT_PROCESS,
+use super::owned_plugin::{
+    restore_tone, Editor, PluginEvent, EventSink, Loaded, OwnedPlugin, Reported, Restore, Setup, FAULT_PARAM, FAULT_PROCESS,
     FAULT_START,
 };
-#[cfg(windows)]
-use super::engine_slot::{own, serve, slot_terms, OwnerCtx};
 #[cfg(any(windows, target_os = "linux"))]
 use super::unit_owner::{serve_unit, UnitCtx};
 use crate::host::tone::MAX_STATE_BYTES;
@@ -25,8 +23,6 @@ use lf_engine::slots::MAX_SLOT_EVENTS;
 use lf_engine::{SlotEvent, SlotEventKind, SlotKind, UnitCx, UnitInfo, UnitKind, UnitProcessor};
 
 use crate::engine_io::unit_host::Terms as UnitTerms;
-#[cfg(windows)]
-use crate::engine_io::SlotHost;
 
 enum Processor {
     Stopped(StoppedPluginAudioProcessor<LfHost>),
@@ -234,8 +230,6 @@ mod edit_tests {
 
 /// What one activation gave the unit to build on.
 pub(super) struct Terms {
-    /// The engine rate it activated at (`SlotHost::install` checks it).
-    pub(super) rate: u32,
     pub(super) max_frames: u32,
     /// The plugin's audio ports per direction, as channel counts in port order (`query_ports`).
     pub(super) inputs: Vec<u32>,
@@ -478,8 +472,7 @@ fn reported_latency(instance: &PluginInstance<LfHost>) -> u32 {
 /// plugin now reports.
 fn activate(
     instance: &mut PluginInstance<LfHost>,
-    rate: u32,
-    max_block: usize,
+    UnitTerms { rate, max_block, .. }: UnitTerms,
 ) -> Result<(StoppedPluginAudioProcessor<LfHost>, Terms), String> {
     if rate == 0 {
         return Err("no audio device is open".to_string());
@@ -491,7 +484,7 @@ fn activate(
         PluginAudioConfiguration { sample_rate: rate as f64, min_frames_count: 1, max_frames_count: max_frames };
     let stopped = instance.activate(|_, _| (), config).map_err(|e| format!("activate failed: {e}"))?;
     let latency = reported_latency(instance);
-    Ok((stopped, Terms { rate, max_frames, inputs, outputs, latency }))
+    Ok((stopped, Terms { max_frames, inputs, outputs, latency }))
 }
 
 /// Instantiate `id` from `entry` with the production host handlers.
@@ -575,21 +568,10 @@ fn load_state(instance: &mut PluginInstance<LfHost>, state: &[u8]) -> Result<(),
     ext.load(&mut handle, &mut std::io::Cursor::new(state)).map_err(|_| "the plugin refused its saved state".to_string())
 }
 
-/// The engine-mode CLAP owner (`engine_slot::serve`): clack's main thread for this slot. `open`
+/// The CLAP owner (`unit_owner::serve_unit`): clack's main thread for one unit. `open`
 /// yields the entry (a bundle path in production, an in-process fixture in the tests); returns the
 /// teardown's result.
-#[cfg(windows)]
 pub(super) fn run(
-    ctx: OwnerCtx,
-    id: &str,
-    open: impl FnOnce() -> Result<PluginEntry, String>,
-) -> Result<(), String> {
-    serve(ctx, |setup| load(id, open, setup))
-}
-
-/// The chain-unit CLAP owner (`unit_owner::serve_unit`): clack's main thread for one chain unit.
-#[cfg(any(windows, target_os = "linux"))]
-pub(super) fn run_unit(
     ctx: UnitCtx,
     id: &str,
     open: impl FnOnce() -> Result<PluginEntry, String>,
@@ -601,7 +583,7 @@ pub(super) fn run_unit(
 fn load(
     id: &str,
     open: impl FnOnce() -> Result<PluginEntry, String>,
-    Setup { slot, params, editor_parent, faults, tone, .. }: Setup<'_>,
+    Setup { slot, terms, params, editor_parent, faults, tone, .. }: Setup<'_>,
 ) -> Result<Loaded<Clap>, String> {
     let editor_closed = Arc::new(EditorClosed::default());
     let hosted_hwnd = Arc::new(AtomicIsize::new(0));
@@ -610,8 +592,8 @@ fn load(
     // init() may request a callback, but only the fully initialized instance can receive it.
     deliver_plugin_callback(&mut instance);
     // The stored tone goes in before the plugin activates: nothing processes it yet.
-    let restored = restore_tone(tone, slot.slot(), &name, |state| load_state(&mut instance, state));
-    if restored == Restore::Refused {
+    let restored = restore_tone(tone, slot, &name, |state| load_state(&mut instance, state));
+    if restored == Some(Restore::Refused) {
         // The plugin may have taken part of the tone before it refused: a fresh instance is at the
         // defaults the player is told it loaded with.
         drop(instance);
@@ -625,13 +607,12 @@ fn load(
     instance.access_shared_handler(|s| s.restart_requested.store(false, Release));
     let _ = take_params_rescan(&mut instance);
     instance.access_handler_mut(|m| m.state_dirty = false);
-    let (stopped, terms) = activate(&mut instance, slot.rate().unwrap_or(0), slot.max_block())?;
-    // Editor gestures reach the owner's drawer, a slot's or a chain unit's (`turn` sends them on the
-    // owner's sink; a chain unit's maps to `chain:param-changed {unit}`).
+    let (stopped, terms) = activate(&mut instance, terms)?;
+    // Editor gestures reach the unit's drawer (`turn` sends them on the owner's sink, `chain:param-changed`).
     let (edits, feedback) = ParamEdits::pair();
     let unit = ClapUnit::new(stopped, &terms, params, faults, tone.edited(), edits);
     let plugin = Clap { instance, entry, feedback: Some(feedback), editor: EditorSlot::Closed, editor_closed, hosted_hwnd, editor_parent };
-    Ok(Loaded { plugin, unit, name, rate: terms.rate, tone: restored.report() })
+    Ok(Loaded { plugin, unit, name, tone: restored })
 }
 
 /// A loaded CLAP plugin as its owner holds it.
@@ -664,29 +645,6 @@ impl Clap {
     }
 }
 
-impl Clap {
-    /// Deactivate, then read `terms` (after the deactivate: a device swap that lands meanwhile is the
-    /// one activated at) and activate at them, re-arming the unit. Returns the rate activated at.
-    fn reactivate_with(
-        &mut self,
-        mut unit: Box<ClapUnit>,
-        terms: impl FnOnce() -> UnitTerms,
-    ) -> Result<(Box<ClapUnit>, u32), (Box<ClapUnit>, String)> {
-        let instance = &mut self.instance;
-        if let Some(stopped) = unit.take_stopped() {
-            instance.deactivate(stopped);
-        }
-        let terms = terms();
-        match activate(instance, terms.rate, terms.max_block) {
-            Ok((stopped, terms)) => {
-                unit.rearm(stopped, &terms);
-                Ok((unit, terms.rate))
-            }
-            Err(e) => Err((unit, e)),
-        }
-    }
-}
-
 impl OwnedPlugin for Clap {
     type Unit = ClapUnit;
     const FORMAT: &'static str = "CLAP";
@@ -696,24 +654,21 @@ impl OwnedPlugin for Clap {
         asked.then(|| "restart at the plugin's request".to_string())
     }
 
-    #[cfg(windows)]
-    fn reinstall(&mut self, unit: Box<ClapUnit>, slot: &SlotHost) -> Result<(), (Box<ClapUnit>, String)> {
-        let (unit, rate) = self.reactivate_with(unit, || slot_terms(slot))?;
-        slot.install(unit, rate).map_err(|(unit, e)| {
-            let mut unit = own::<ClapUnit>(unit);
-            if let Some(stopped) = unit.take_stopped() {
-                self.instance.deactivate(stopped);
-            }
-            (unit, e)
-        })
-    }
-
     fn reactivate(
         &mut self,
-        unit: Box<ClapUnit>,
+        mut unit: Box<ClapUnit>,
         terms: UnitTerms,
     ) -> Result<Box<ClapUnit>, (Box<ClapUnit>, String)> {
-        self.reactivate_with(unit, || terms).map(|(unit, _)| unit)
+        if let Some(stopped) = unit.take_stopped() {
+            self.instance.deactivate(stopped);
+        }
+        match activate(&mut self.instance, terms) {
+            Ok((stopped, terms)) => {
+                unit.rearm(stopped, &terms);
+                Ok(unit)
+            }
+            Err(e) => Err((unit, e)),
+        }
     }
 
     fn turn(&mut self, sink: &EventSink) -> Reported {
@@ -726,7 +681,7 @@ impl OwnedPlugin for Clap {
                 relist = feedback.drain(std::time::Instant::now(), |id| {
                     let mut handle = self.instance.plugin_handle();
                     handle.get_extension::<PluginParams>()?.get_value(&mut handle, ClapId::from_raw(id)?)
-                }, |id, value| sink(EngineSlotEvent::ParamChanged { id, value }));
+                }, |id, value| sink(PluginEvent::ParamChanged { id, value }));
             }
         }
         let changed = self.instance.access_handler_mut(|m| std::mem::take(&mut m.state_dirty));

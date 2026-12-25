@@ -1222,19 +1222,6 @@ fn a_unit_that_panics_in_the_idle_slot_service_faults_the_engine_without_poisoni
 }
 
 #[test]
-fn a_unit_activated_at_a_replaced_rate_comes_back_for_re_activation() {
-    let h = Harness::new();
-    h.open(asio(Some(256)));
-    let slot = h.host.slot(0);
-    let (unit, calls, _) = Unit::new(0.1);
-    assert!(slot.install(unit, 44_100).is_ok(), "handed on, not refused");
-    let back = slot.take_evicted().expect("back for re-activation at the engine's rate");
-    assert_eq!(calls.load(SeqCst), 0, "never rendered at the wrong rate");
-    assert!(slot.install(back, RATE as u32).is_ok());
-    until("the unit renders", || calls.load(SeqCst) > 0);
-}
-
-#[test]
 fn a_shutdown_hands_an_installed_unit_back_to_its_owner_stopped() {
     let h = Harness::new();
     h.open(asio(Some(256)));
@@ -1247,50 +1234,21 @@ fn a_shutdown_hands_an_installed_unit_back_to_its_owner_stopped() {
     drop(back);
 }
 
-/// Install a unit on a new handle for slot 0, then give it up as a plugin owner's teardown does when
-/// `remove` times out: the test holds the engine lock, so no block services the removal in time.
-/// Returns the unit's call count (the unit holds a clone: a count of 2 means it was never dropped) and
-/// its stop count.
-fn abandon_a_unit(h: &Harness) -> (Arc<AtomicUsize>, Arc<AtomicUsize>) {
-    let first = h.host.slot(0);
+#[test]
+fn an_abandoned_unit_a_new_rate_evicts_leaks_and_is_never_dropped() {
+    let h = Harness::new();
+    h.open(asio(Some(256)));
     let (orphan, calls, stops) = Unit::new(0.1);
-    assert!(first.install(orphan, RATE as u32).is_ok());
+    let owner = seat(&h, 0, orphan);
     until("the unit renders", || calls.load(SeqCst) > 0);
-    let _held = h.host.core.rt.lock().unwrap();
-    assert!(first.remove(Duration::from_millis(20)).is_err(), "no block runs while the lock is held");
-    first.abandon();
-    (calls, stops)
-}
-
-#[test]
-fn an_abandoned_unit_leaks_once_it_is_out_and_the_slot_frees_for_the_next_owner() {
-    let h = Harness::new();
-    h.open(asio(Some(256)));
-    let (calls, stops) = abandon_a_unit(&h);
-    until("the engine takes the orphan out", || stops.load(SeqCst) == 1);
-    // It stops the unit, then hands it back: a few more blocks and it is on the port.
-    h.play(RATE / 50);
-    let next = h.host.slot(0);
-    assert!(next.remove(Duration::from_millis(20)).unwrap().is_none(), "nothing of the next owner's is in the slot");
-    let (unit, _, _) = Unit::new(0.3);
-    assert!(next.install(unit, RATE as u32).is_ok(), "the slot frees once the orphan is out");
-    let back = next.remove(Duration::from_secs(2)).unwrap().expect("the next owner's own unit comes back");
-    assert_eq!(back.into_any().downcast::<Unit>().unwrap().level, 0.3);
-    assert_eq!(Arc::strong_count(&calls), 2, "the orphan leaked, never dropped");
-}
-
-#[test]
-fn an_abandoned_unit_a_new_rate_evicts_never_reaches_the_next_owner() {
-    let h = Harness::new();
-    h.open(asio(Some(256)));
-    let (calls, _) = abandon_a_unit(&h);
-    let next = h.host.slot(0);
+    // As an owner ends whose unit the engine still holds (`unit_owner::abandon_in_engine`).
+    owner.abandon();
+    owner.release();
     h.fake.asio.lock().unwrap().as_mut().unwrap().rate = 44_100;
     h.open(asio(Some(128)));
-    assert!(next.take_evicted().is_none(), "the orphan is no one's to take back");
-    let (unit, _, _) = Unit::new(0.3);
-    assert!(next.install(unit, 44_100).is_ok(), "the eviction freed the slot");
-    assert_eq!(Arc::strong_count(&calls), 2, "the orphan leaked, never dropped");
+    assert_eq!(stops.load(SeqCst), 1, "stopped on its way out");
+    // The unit holds a clone of its call count.
+    assert_eq!(Arc::strong_count(&calls), 2, "leaked, never dropped");
 }
 
 /// `Request::Open` as `EngineHost::open` sends it, with the caller's claim in the test's hand.

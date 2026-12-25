@@ -42,7 +42,7 @@
 //!
 //! An owner's turn reads the import count without waiting on any lock held across disk I/O
 //! (`ToneKeeper::poll`), and another tone's write never holds up its save. A save of the same tone
-//! takes that tone's write lock on the owner thread (`engine_slot::keep_tone`), so an import of it
+//! takes that tone's write lock on the owner thread (`owned_plugin::keep_tone`), so an import of it
 //! stalled in the file system stalls that owner until the write returns.
 
 use std::collections::HashMap;
@@ -55,7 +55,7 @@ use std::sync::atomic::{
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::engine_slot::PluginFormat;
+use super::owned_plugin::PluginFormat;
 
 /// How long a plugin must go without a change before its tone is saved. A kill loses at most this.
 /// The rig record's writer waits the same quiet for a value change (`lf_rig::SAVE_QUIET`): one quiet

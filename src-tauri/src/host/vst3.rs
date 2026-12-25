@@ -1494,7 +1494,7 @@ mod module_lock_tests {
     }
 }
 
-// Engine mode: this format's unit and owner (`engine_slot.rs`).
+// Engine mode: this format's unit and owner (`owned_plugin.rs`).
 #[path = "vst3_engine.rs"]
 pub(super) mod engine;
 

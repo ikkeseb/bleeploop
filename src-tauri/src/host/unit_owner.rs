@@ -1,18 +1,17 @@
-//! OWNS: the chain unit's owner thread (E2 P3b; threads and gotchas: `src-tauri/AGENTS.md`): the
-//! spawn/load API (`spawn_unit`, `load_unit`), the caller handle (`UnitOwner`), and the shared
-//! owner loop (`serve_unit`) every plugin format runs through. Each chain unit gets its own owner
+//! OWNS: a plugin's owner thread (threads and gotchas: `src-tauri/AGENTS.md`): the
+//! load API (`load_unit`), the caller handle (`UnitOwner`), and the
+//! owner loop (`serve_unit`) every plugin format runs through (`owned_plugin.rs`). Each plugin gets its own
 //! thread (`lf-{format}-unit-{id}`) that loads the `!Send` plugin, hands its `Send` unit to the
 //! engine through [`UnitHost`], pumps Win32 messages, serves requests, keeps and retires its tone,
 //! and tears it down in order.
 //!
-//! Legacy slots keep `engine_slot::serve` untouched; chain units run here beside it. Never drops a
-//! unit box that may still live in the engine (`abandon` + `std::mem::forget`).
+//! Never drops a unit box that may still live in the engine (`abandon` + `std::mem::forget`).
 
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{
     AtomicBool, AtomicU32, AtomicU8,
-    Ordering::{Acquire, Relaxed, Release},
+    Ordering::{AcqRel, Acquire, Relaxed, Release},
 };
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -25,19 +24,30 @@ use lf_rig::Retry;
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use super::super::editor_window::{pump_thread_messages, wait_for_input};
-use super::super::state::{ParamDesc, ToneRestore};
+use super::super::state::ParamDesc;
 use super::super::tone::{Saved, ToneBinding, ToneKeeper};
-use super::engine_slot::{
-    keep_tone, own, report_faults, Editor, EngineSlotEvent, EventSink, LoadClaim, Loaded, OwnedPlugin, Place,
-    PluginFormat, Reported, Setup, ASK_TIMEOUT, LOAD_TIMEOUT, OWNER_POLL,
+use super::owned_plugin::{
+    keep_tone, own, report_faults, Editor, PluginEvent, EventSink, Loaded, OwnedPlugin, PluginFormat, Reported,
+    Restore, Setup,
 };
 use super::{
     owner_request_5s, publish_param_ids, take_uncancelled, OwnerRequest, ParamEvent, ParamIds, EVENT_RING_CAP,
 };
 use crate::engine_io::unit_host::{Activated, Back, Op, OpState, SubmitError, Terms, UnitHost};
 
+/// How long an owner round trip with a typed reply waits, like the live commands. (Tests wait 30 s: the render
+/// thread of a `TestDevice` can starve for 2 s on a loaded machine.)
+const ASK_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 30 } else { 5 });
+
+/// The owner's poll while no hosted editor is open: plugin callbacks, restarts and evictions are
+/// serviced within this.
+const OWNER_POLL: Duration = Duration::from_millis(20);
+
+/// How long a load waits for its owner's first answer ([`load_wait`]).
+const LOAD_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Bound for a stopping owner to collect a unit box already on its way back from the engine before
-/// declaring it abandoned (matches production `REMOVE_TIMEOUT`).
+/// declaring it abandoned (as `chain_cmds`' `REMOVE_TIMEOUT` outside the tests).
 const STOP_RETURN_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The answer of a load whose setup outlasted its wait before it claimed: the owner may still be in
@@ -199,23 +209,26 @@ impl From<String> for LoadFail {
 /// An owner's first answer: the install's, or its failure with its class.
 pub(crate) type First = Result<Answer, (FailClass, String)>;
 
-/// A chain unit's load place: its slot index and the engine terms read before loading.
-struct ChainPlace {
-    slot: usize,
-    terms: Terms,
-}
+/// Settles a load whose caller's bound runs out as the owner's setup ends: the owner claims the load
+/// before its unit goes in, the caller abandons it on its timeout, and only the first of the two
+/// holds. A claimed load stands (its caller waits for the report, a step away); an abandoned one
+/// never installs. So a load that failed on its bound leaves no unit behind in the slot it frees.
+#[derive(Default)]
+pub(super) struct LoadClaim(AtomicU8);
 
-impl Place for ChainPlace {
-    fn slot(&self) -> usize {
-        self.slot
+impl LoadClaim {
+    const OPEN: u8 = 0;
+    const CLAIMED: u8 = 1;
+    const ABANDONED: u8 = 2;
+
+    /// The owner, before the install: false when the caller has given up (the load is cancelled).
+    pub(super) fn claim(&self) -> bool {
+        self.0.compare_exchange(Self::OPEN, Self::CLAIMED, AcqRel, Acquire).is_ok()
     }
 
-    fn rate(&self) -> Option<u32> {
-        (self.terms.rate != 0).then_some(self.terms.rate)
-    }
-
-    fn max_block(&self) -> usize {
-        self.terms.max_block
+    /// The caller, on its timeout: false when the owner has claimed the load first.
+    pub(super) fn abandon(&self) -> bool {
+        self.0.compare_exchange(Self::OPEN, Self::ABANDONED, AcqRel, Acquire).is_ok()
     }
 }
 
@@ -223,9 +236,9 @@ impl Place for ChainPlace {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Answer {
     /// The install applied in the engine.
-    Seated { name: String, tone: Option<ToneRestore> },
+    Seated { name: String, tone: Option<Restore> },
     /// Held in the slot's port (or queued behind a held message) until a capture ends.
-    Waiting { name: String, tone: Option<ToneRestore> },
+    Waiting { name: String, tone: Option<Restore> },
     /// The owner claimed the load and submitted the unit, and the engine had not answered within
     /// the second wait; the owner serves on (caller-only: the owner never sends this).
     Unanswered,
@@ -750,8 +763,7 @@ fn abandon_in_engine<P: OwnedPlugin>(
 }
 
 /// This owner thread's latch never sets ([`ExitLatch::abandon`]): plugin code of its load may still run
-/// (a unit the engine holds, a VST2 instance leaked unclosed). A thread with none (a fixture's, a slot
-/// owner's) has nothing to abandon.
+/// (a unit the engine holds, a VST2 instance leaked unclosed). A thread with none (a fixture's) has nothing to abandon.
 pub(super) fn abandon_own_exit() {
     OWN_EXIT.with(|e| {
         if let Some(exit) = e.borrow().as_ref() {
@@ -864,9 +876,9 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
         return Ok(());
     }
 
-    let place = ChainPlace { slot, terms };
     let setup = Setup {
-        slot: &place,
+        slot,
+        terms,
         params,
         params_tx,
         sink: &sink,
@@ -874,7 +886,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
         faults: faults.clone(),
         tone: &mut tone,
     };
-    let Loaded { mut plugin, unit, name, tone: restored, .. } = match load(setup) {
+    let Loaded { mut plugin, unit, name, tone: restored } = match load(setup) {
         Ok(loaded) => loaded,
         Err(e) => {
             fail_unloaded(host, &mut tone, &mut ready, FailClass::Plugin, e);
@@ -884,7 +896,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
 
     // A named sound, a session or a recall putting the old chain back asked for this exact state. A
     // successful seat would otherwise report success even when the plugin only loaded its defaults.
-    if tone.required() && restored == Some(ToneRestore::Failed) {
+    if tone.required() && restored.is_some_and(Restore::failed) {
         return fail_before_seat(
             host,
             plugin,
@@ -922,8 +934,8 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
     }
 
     // Every road a chain unit loads by comes here: the launch's restore, the player's add, a failed plate's retry.
-    if restored == Some(ToneRestore::Failed) {
-        sink(EngineSlotEvent::ToneFailed { name: name.clone() });
+    if restored.is_some_and(Restore::failed) {
+        sink(PluginEvent::ToneFailed { name: name.clone() });
     }
 
     let mut seat = Seat::Owed { unit, activated_at: Some(terms) };
@@ -1014,7 +1026,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
             let Reported { relist, changed } = plugin.turn(&sink);
             if relist {
                 publish_param_ids(&param_ids, &plugin.params().unwrap_or_default());
-                sink(EngineSlotEvent::ParamsChanged);
+                sink(PluginEvent::ParamsChanged);
             }
             if relist || changed {
                 tone.note_change(Instant::now());
@@ -1025,7 +1037,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
             let closed = plugin.idle();
             note_restart(&host, &mut plugin, &mut seat, &mut pending_restart);
             if closed {
-                sink(EngineSlotEvent::EditorClosed);
+                sink(PluginEvent::EditorClosed);
                 let _ = save(&mut tone, &mut plugin, "editor closed");
             }
 
@@ -1229,15 +1241,15 @@ pub(crate) fn load_unit_gated(
     };
     match format {
         PluginFormat::Clap => spawn(Box::new(move |ctx| {
-            super::clap_engine::run_unit(ctx, &id, move || {
+            super::clap_engine::run(ctx, &id, move || {
                 // SAFETY: PluginEntry::load runs the bundle's foreign entry-init code; the
                 // out-of-process scan vetted the bundle.
                 unsafe { PluginEntry::load(&path) }.map_err(|e| format!("load failed: {e}"))
             })
         })),
-        PluginFormat::Vst3 => spawn(Box::new(move |ctx| super::vst3_host::engine::run_unit(ctx, path, &id))),
+        PluginFormat::Vst3 => spawn(Box::new(move |ctx| super::vst3_host::engine::run(ctx, path, &id))),
         #[cfg(windows)]
-        PluginFormat::Vst2 => spawn(Box::new(move |ctx| super::vst2_engine::run_unit(ctx, path, &id))),
+        PluginFormat::Vst2 => spawn(Box::new(move |ctx| super::vst2_engine::run(ctx, path, &id))),
         // Linux hosts no VST2 (`host/mod.rs`): refused before any of the plugin's code, as an unloadable
         // binary is.
         #[cfg(not(windows))]
@@ -1543,24 +1555,8 @@ impl UnitOwner {
     /// Ask the owner loop to exit, wake it, and join the thread.
     #[cfg(test)]
     pub(crate) fn stop(self) -> Result<(), String> {
-        self.shutdown()
-    }
-
-    fn shutdown(&self) -> Result<(), String> {
-        let Some(owner) = self.owner.lock().unwrap_or_else(|e| e.into_inner()).take() else {
-            return Ok(());
-        };
-        let t = Instant::now();
-        self.running.store(false, Release);
-        let _ = self.requests.send(OwnerRequest::Wake);
-        let result = owner.join().unwrap_or_else(|_| Err("the unit owner thread panicked".to_string()));
-        log::info!(
-            "[plugin_host] engine slot {} unit {} owner joined in {} ms",
-            self.slot,
-            self.id,
-            t.elapsed().as_millis()
-        );
-        result
+        self.request_stop();
+        self.join()
     }
 
     /// One owner round trip for a request with a typed reply, bounded by [`ASK_TIMEOUT`].
@@ -1581,7 +1577,8 @@ impl UnitOwner {
 
 impl Drop for UnitOwner {
     fn drop(&mut self) {
-        if let Err(e) = self.shutdown() {
+        self.request_stop();
+        if let Err(e) = self.join() {
             log::error!("[plugin_host] engine slot {} unit {} stop: {e}", self.slot, self.id);
         }
     }
@@ -1596,10 +1593,8 @@ pub(crate) mod test_support {
     use lf_engine::grid::Frame;
     use lf_engine::{SlotEvent, SlotEventKind, UnitCx, UnitInfo, UnitKind, UnitParam, UnitProcessor};
 
-    use super::{serve_unit, spawn_owner, spawn_thread, Answer, EventSink, LoadFail, LoadGate, Loaded, OwnedPlugin, PluginFormat, Reported, Setup, Terms, ToneBinding, ToneRestore, UnitCtx, UnitHost, UnitOwner};
-    #[cfg(windows)]
-    use crate::engine_io::SlotHost;
-    use crate::host::engine_slot::Editor;
+    use super::{serve_unit, spawn_owner, spawn_thread, Answer, EventSink, LoadFail, LoadGate, Loaded, OwnedPlugin, PluginFormat, Reported, Restore, Setup, Terms, ToneBinding, UnitCtx, UnitHost, UnitOwner};
+    use crate::host::owned_plugin::Editor;
     use crate::host::ParamDesc;
 
     #[derive(Clone)]
@@ -1626,7 +1621,7 @@ pub(crate) mod test_support {
         /// (`ToneKeeper::stored`: a reload's imported tone, else the store's) replaces `state_bytes`, so a
         /// later save answers it. Nothing stored keeps `state_bytes`.
         pub(crate) adopt_tone: bool,
-        /// While set, the plugin refuses the stored tone its load hands it, as `engine_slot::restore_tone`
+        /// While set, the plugin refuses the stored tone its load hands it, as `owned_plugin::restore_tone`
         /// reports one: the load goes on at its defaults.
         pub(crate) refuse_tone: Option<Arc<AtomicBool>>,
         /// When set, the load fails with this reason (after `on_load`), as a plugin's own setup does.
@@ -1754,11 +1749,6 @@ pub(crate) mod test_support {
             asked.then(|| "the test asked for a restart".to_string())
         }
 
-        #[cfg(windows)]
-        fn reinstall(&mut self, _unit: Box<Self::Unit>, _slot: &SlotHost) -> Result<(), (Box<Self::Unit>, String)> {
-            unreachable!("reinstall is legacy-only")
-        }
-
         fn reactivate(
             &mut self,
             mut unit: Box<Self::Unit>,
@@ -1867,10 +1857,9 @@ pub(crate) mod test_support {
                 if let Some(why) = &cfg.fail_load {
                     return Err(why.clone());
                 }
-                let rate = setup.slot.rate().unwrap_or(0);
                 let unit = Box::new(FakePluginUnit { source: cfg.source, latency: cfg.latency, note_level: cfg.note_level, gain: cfg.gain, held: 0, edits: cfg.edited.clone().map(|taken| (setup.params, taken)) });
                 let name = cfg.name.clone();
-                Ok(Loaded { plugin: FakeOwnedPlugin { cfg }, unit, name, rate, tone: refused.then_some(ToneRestore::Failed) })
+                Ok(Loaded { plugin: FakeOwnedPlugin { cfg }, unit, name, tone: refused.then_some(Restore::Refused) })
             });
             if let Some(flag) = exited {
                 flag.store(true, Ordering::SeqCst);
@@ -1893,14 +1882,14 @@ pub(super) mod in_chain {
     use crate::host::tone::{ToneIdentity, ToneKey};
 
     /// Every event a loaded plugin's sink heard.
-    pub(in super::super) type Seen = Arc<Mutex<Vec<EngineSlotEvent>>>;
+    pub(in super::super) type Seen = Arc<Mutex<Vec<PluginEvent>>>;
 
     /// A seated plugin, driven as its [`UnitOwner`].
     pub(in super::super) struct InChain {
         host: crate::engine_io::EngineHost,
         id: UnitId,
         owner: UnitOwner,
-        tone: Option<ToneRestore>,
+        tone: Option<Restore>,
     }
 
     impl std::ops::Deref for InChain {
@@ -1912,7 +1901,7 @@ pub(super) mod in_chain {
 
     impl InChain {
         /// What the load did with the stored tone (`None`: nothing was stored).
-        pub(in super::super) fn tone(&self) -> Option<ToneRestore> {
+        pub(in super::super) fn tone(&self) -> Option<Restore> {
             self.tone
         }
 
@@ -1952,7 +1941,7 @@ pub(super) mod in_chain {
         }
     }
 
-    /// Load what `run` owns (a format's `run_unit_with` over its fixture) at the head of chain `slot`,
+    /// Load what `run` owns (a format's `run_with` over its fixture) at the head of chain `slot`,
     /// under an id of its own. A slot's `tone` binding becomes the unit's, which starts from the slot's file.
     pub(in super::super) fn load(
         format: PluginFormat,
@@ -1989,13 +1978,16 @@ pub(super) mod in_chain {
         }
     }
 
-    /// The place a test loads a plugin it owns itself at: 48 kHz, the engine's largest block.
-    pub(in super::super) fn place() -> impl Place {
-        ChainPlace { slot: 0, terms: Terms { generation: 0, rate: 48_000, max_block: 4096 } }
+    /// The terms a test loads a plugin it owns itself at: 48 kHz, the engine's largest block.
+    pub(in super::super) fn terms() -> Terms {
+        Terms { generation: 0, rate: 48_000, max_block: 4096 }
     }
 }
 
 // The tests run on the Windows device fake (`engine_io::test_rig`).
+#[cfg(all(test, windows))]
+#[path = "unit_owner_tests.rs"]
+mod request_tests;
 #[cfg(all(test, windows))]
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -2003,7 +1995,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::test_support::{spawn_fake_unit, FakePluginConfig};
-    use super::{Answer, EngineSlotEvent};
+    use super::{Answer, PluginEvent};
     use crate::engine_io::chain::PluginRef;
     use crate::engine_io::test_rig::TestDevice;
     use crate::engine_io::unit_host::Spec;
@@ -2167,7 +2159,7 @@ mod tests {
                 },
             );
             assert_eq!(loaded.is_err(), required, "unit {unit}");
-            let want = if refuses && !required { vec![EngineSlotEvent::ToneFailed { name: "Amp".into() }] } else { Vec::new() };
+            let want = if refuses && !required { vec![PluginEvent::ToneFailed { name: "Amp".into() }] } else { Vec::new() };
             assert_eq!(*told.lock().unwrap(), want, "unit {unit}");
             if let Ok((owner, answer)) = loaded {
                 assert!(matches!(answer, Answer::Seated { .. }), "got {answer:?}");
@@ -2194,7 +2186,7 @@ mod tests {
         let run = |ctx: super::UnitCtx| {
             // Refused by `validate` after the entry (the plugin's constructor) ran.
             fixture::arm(Shape { magic: 0x1234_5678, ..Shape::default() });
-            vst2_engine::run_unit_with(ctx, "4c664678", || {
+            vst2_engine::run_with(ctx, "4c664678", || {
                 Ok(Opened { module: None, entry: fixture::entry, file_stem: "Refused".to_string() })
             })
         };

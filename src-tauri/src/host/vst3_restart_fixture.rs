@@ -1,7 +1,7 @@
 //! A VST3 component implemented in Rust through the real `IComponent` + `IAudioProcessor` vtables
 //! (the `vst3` crate's `ComWrapper`), with counting lifecycle methods, and the host `MemStream`
 //! tests. The engine-mode tests create the component through an in-process factory and load it with
-//! `engine_slot` into a test device's engine, where the production `activate_component` activates it
+//! `owned_plugin` into a test device's engine, where the production `activate_component` activates it
 //! and a plugin-requested restart cycles it on the owner. No DLL, audio device or GUI required.
 use super::*;
 #[allow(unused_imports)]
@@ -506,19 +506,18 @@ fn wait_for(pred: impl Fn() -> bool) -> bool {
     true
 }
 
-// ── engine mode: the same component as a unit inside a test device's engine (`engine_slot`) ─────
+// ── engine mode: the same component as a unit inside a test device's engine (`owned_plugin`) ─────
 
 mod engine {
-    use super::super::super::engine_slot::{self, EngineSlotEvent, PluginFormat};
+    use super::super::super::owned_plugin::{self, PluginEvent, PluginFormat, Restore};
     use super::super::super::unit_owner::in_chain::{self, InChain, Seen};
     #[allow(unused_imports)]
     use crate::host::clap::ProcessMono;
-    use super::super::super::super::state::ToneRestore;
     use super::super::super::super::tone::{self, TempDir, ToneBinding, ToneIdentity};
     use super::super::controller_tests::FixtureController;
     use super::*;
     use crate::engine_io::test_rig::TestDevice;
-    use lf_engine::{Command, NoteTarget, SlotKind, TimedCommand};
+    use lf_engine::{Command, SlotKind, TimedCommand};
     use vst3::Steinberg::PFactoryInfo;
 
     const fn tuid(bytes: &[u8; 16]) -> TUID {
@@ -694,7 +693,7 @@ mod engine {
     ) -> (Result<InChain, String>, Arc<Made>, Seen) {
         let made = Arc::new(Made::default());
         let open = opened(made.clone(), make);
-        let run = move |ctx| super::super::engine::run_unit_with(ctx, &component_id(), open);
+        let run = move |ctx| super::super::engine::run_with(ctx, &component_id(), open);
         let (handle, seen) = in_chain::load(PluginFormat::Vst3, device, slot, tone, run);
         (handle, made, seen)
     }
@@ -711,14 +710,6 @@ mod engine {
         move || Ok((None, ComWrapper::new(make(made)).to_com_ptr::<IPluginFactory>().ok_or("factory COM failed")?))
     }
 
-    /// A fixed slot's owner over the factory `make` builds.
-    fn owner(
-        made: Arc<Made>,
-        make: impl FnOnce(Arc<Made>) -> FixtureFactory + Send + 'static,
-    ) -> impl FnOnce(engine_slot::OwnerCtx) -> Result<(), String> + Send + 'static {
-        move |ctx| super::super::engine::run_with(ctx, &component_id(), opened(made, make))
-    }
-
     fn installed(device: &TestDevice, slot: usize) -> Option<(SlotKind, lf_engine::grid::Frame)> {
         device.host().core.rt.lock().unwrap().engine.as_ref().unwrap().slot(slot)
     }
@@ -732,46 +723,16 @@ mod engine {
         made.controller().handler.lock().unwrap().clone().expect("the owner set a component handler")
     }
 
-    #[test]
-    fn a_loaded_slot_renders_in_the_engine_and_unloads_in_order() {
-        let _one = engine_slot::one_engine_test_at_a_time();
-        let device = device(48_000);
-        let (handle, made, _) = load(&device, 1, 32, 0.25);
-        let s = made.component();
-        assert_eq!(handle.name(), "Engine fixture");
-        assert!(wait_for(|| s.processes.load(Relaxed) > 8), "the engine processes the unit");
-        assert!(
-            wait_for(|| device.output.lock().unwrap().iter().rev().take(256).all(|&x| x > 0.2)),
-            "its output reaches the device"
-        );
-        assert_eq!(installed(&device, 1), Some((SlotKind::Instrument, 32)), "installed with the latency it reported");
-        assert_eq!(f64::from_bits(s.setup_rate.load(Relaxed)), 48_000.0, "set up at the engine's rate");
-        assert_eq!(s.setup_max_frames.load(Relaxed), 4096, "with the engine's largest block");
-
-        handle.unload().expect("the unit comes back");
-        assert_eq!(installed(&device, 1), None, "the slot is empty");
-        assert_eq!((s.starts.load(Relaxed), s.stops.load(Relaxed)), (1, 1));
-        assert_eq!(s.deactivations.load(Relaxed), 1);
-        let (stop, deactivate, terminate) =
-            (s.stop_seq.load(Relaxed), s.deactivate_seq.load(Relaxed), s.terminate_seq.load(Relaxed));
-        assert!(
-            0 < stop && stop < deactivate && deactivate < terminate,
-            "setProcessing(0) {stop} → setActive(0) {deactivate} → terminate {terminate}"
-        );
-        assert!(!s.contract_violation.load(Relaxed));
-        assert_eq!(s.rt_calls_off_device.load(Relaxed), 0, "setProcessing and process ran on the device thread");
-    }
-
     /// A load its caller gave up on before its install never enters the engine: its owner undoes it, the
     /// plugin torn down once and in order, and the slot takes the next load. (Given up on after it, a
     /// chain's load stands: `d5_an_unanswered_add_is_unresolved_and_seats_later_under_its_token`.)
     #[test]
     fn a_load_its_caller_gave_up_on_is_undone_and_frees_the_slot() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let made = Arc::new(Made::default());
         let open = opened(made.clone(), FixtureFactory::new);
-        let run = in_chain::given_up(move |ctx| super::super::engine::run_unit_with(ctx, &component_id(), open));
+        let run = in_chain::given_up(move |ctx| super::super::engine::run_with(ctx, &component_id(), open));
         let (loaded, _) = in_chain::load(PluginFormat::Vst3, &device, 0, None, run);
         assert_eq!(loaded.err().as_deref(), Some("plugin load cancelled"));
         assert_eq!(installed(&device, 0), None);
@@ -788,7 +749,7 @@ mod engine {
 
     #[test]
     fn an_effect_slot_takes_the_live_input_and_its_wet_output_reaches_the_device() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let (handle, made, _) = load_factory(&device, 1, None, |made| FixtureFactory { inputs: 2, ..FixtureFactory::new(made) });
         let s = made.component();
@@ -804,7 +765,7 @@ mod engine {
 
     #[test]
     fn a_plugin_requested_restart_cycles_activation_on_the_owner_while_the_engine_renders() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let (handle, made, _) = load(&device, 0, 0, 0.0);
         let s = made.component();
@@ -848,7 +809,7 @@ mod engine {
     /// component inactive, and the unload still tears it down in order.
     #[test]
     fn a_restart_into_a_refused_layout_parks_the_unit_and_leaves_it_unloadable() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let (handle, made, _) = load(&device, 0, 0, 0.25);
         let s = made.component();
@@ -881,33 +842,11 @@ mod engine {
         assert!(!s.contract_violation.load(Relaxed), "and the unload kept the call sequence");
     }
 
-    /// A plugin that refuses `setProcessing(1)` in the engine: asked once, never processed, silent,
-    /// and never sent a `setProcessing(0)` it did not start; it still unloads in order.
-    #[test]
-    fn a_refused_processing_start_leaves_the_installed_slot_silent_and_unloadable() {
-        let _one = engine_slot::one_engine_test_at_a_time();
-        let device = device(48_000);
-        let (handle, made, _) = load_refusing_start(&device, 0);
-        let s = made.component();
-        assert!(wait_for(|| s.starts.load(Relaxed) == 1), "the engine asks it to start");
-        let blocks = device.blocks.load(Relaxed);
-        assert!(wait_for(|| device.blocks.load(Relaxed) > blocks + 8), "the device keeps rendering");
-        assert_eq!(s.starts.load(Relaxed), 1, "asked once, not every block");
-        assert_eq!(s.processes.load(Relaxed), 0, "process never runs after the refusal");
-        assert!(rendered_near(&device, 0.0), "the slot is silent");
-        assert_eq!(installed(&device, 0), Some((SlotKind::Instrument, 0)), "it stays installed until reinstalled");
-
-        handle.unload().expect("it unloads");
-        assert_eq!(s.stops.load(Relaxed), 0, "a processor that never started is not stopped");
-        assert_eq!(s.deactivations.load(Relaxed), 1);
-        assert!(!s.contract_violation.load(Relaxed));
-    }
-
     /// A full parameter queue: the set is refused and the edit controller never hears the value the
     /// processor did not get. A plugin that refuses to start keeps the unit from draining the ring.
     #[test]
     fn a_param_set_into_a_full_queue_is_refused_and_never_reaches_the_controller() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let (handle, made, _) = load_refusing_start(&device, 0);
         let s = made.component();
@@ -944,7 +883,7 @@ mod engine {
     /// One that initialised is terminated once at the unload.
     #[test]
     fn a_half_that_fails_to_initialise_is_never_terminated() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let (handle, made, _) = load(&device, 0, 0, 0.0);
         handle.unload().unwrap();
@@ -972,7 +911,7 @@ mod engine {
     /// listed values start from what the processor plays, not from the controller's own defaults.
     #[test]
     fn a_fresh_controller_hears_the_component_state_without_a_tone() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let (handle, made, _) =
             load_factory(&device, 0, None, |made| FixtureFactory { component_state: b"defaults", ..FixtureFactory::new(made) });
@@ -987,24 +926,8 @@ mod engine {
     }
 
     #[test]
-    fn a_note_sent_through_the_engine_reaches_the_plugin() {
-        let _one = engine_slot::one_engine_test_at_a_time();
-        let device = device(48_000);
-        let (handle, made, _) = load(&device, 0, 0, 0.0);
-        let s = made.component();
-        assert!(wait_for(|| s.processes.load(Relaxed) > 4));
-        send(&device, Command::SelectInstrument(NoteTarget::Slot(0)));
-        send(&device, Command::NoteOn(62, 0.5));
-        assert!(wait_for(|| s.note_ons.load(Relaxed) == 1), "the note-on reaches the plugin");
-        assert_eq!(s.last_pitch.load(Relaxed), 62);
-        send(&device, Command::NoteOff(62));
-        assert!(wait_for(|| s.note_offs.load(Relaxed) == 1), "and its note-off");
-        handle.unload().unwrap();
-    }
-
-    #[test]
     fn host_and_editor_param_changes_reach_both_halves_and_a_relist_reaches_the_caller() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let (handle, made, seen) = load(&device, 0, 0, 0.0);
         let s = made.component();
@@ -1022,13 +945,13 @@ mod engine {
         // SAFETY: the handler is alive (held by the controller and this clone).
         assert_eq!(unsafe { plugin_side_handler(&made).performEdit(1000, 0.6) }, kResultOk);
         assert!(wait_for(|| s.param_points.load(Relaxed) == 2 && s.last_param.load(Relaxed) == 1000));
-        assert_eq!(seen.lock().unwrap().as_slice(), [EngineSlotEvent::ParamChanged { id: 1000, value: 0.6 }]);
+        assert_eq!(seen.lock().unwrap().as_slice(), [PluginEvent::ParamChanged { id: 1000, value: 0.6 }]);
 
         // A preset loaded inside the plugin: the caller is told to list the params again.
         // SAFETY: as above.
         let reported = unsafe { plugin_side_handler(&made).restartComponent(RestartFlags_::kParamValuesChanged) };
         assert_eq!(reported, kResultOk);
-        assert!(wait_for(|| seen.lock().unwrap().last() == Some(&EngineSlotEvent::ParamsChanged)));
+        assert!(wait_for(|| seen.lock().unwrap().last() == Some(&PluginEvent::ParamsChanged)));
         assert_eq!(s.activations.load(Relaxed), 1, "a re-list is not a restart");
         handle.unload().unwrap();
     }
@@ -1056,13 +979,13 @@ mod engine {
 
     #[test]
     fn a_stored_tone_reaches_both_halves_before_activation_and_saves_follow_changes() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let dir = TempDir::new("vst3-engine");
         store_tone(&dir, &framed(b"component v"), b"controller v");
         let (handle, made, _) = load_with_tone(&device, &dir, StateAnswer::Takes);
         let (s, controller) = (made.component(), made.controller());
-        assert_eq!(handle.tone(), Some(ToneRestore::Restored));
+        assert_eq!(handle.tone(), Some(Restore::Restored));
         assert_eq!(*s.state.lock().unwrap(), b"component v", "the component read the stream it was given");
         assert!(!s.state_set_while_active.load(Relaxed), "the tone went in before setActive(1)");
         assert_eq!(
@@ -1103,7 +1026,7 @@ mod engine {
     /// collects it and stores the tone the plugin has then, its bytes exactly, and tells no caller.
     #[test]
     fn a_change_reported_after_the_last_owner_turn_is_in_the_tone_the_unload_stores() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let dir = TempDir::new("vst3-late-change");
         let (handle, made, seen) = load_with_tone(&device, &dir, StateAnswer::Takes);
@@ -1133,20 +1056,20 @@ mod engine {
         assert_eq!(tone::decode_vst3(&export.state).unwrap().0, &v[..], "the export took the state before the change");
         handle.unload().unwrap();
         assert_eq!(stored(&dir), Some((framed(b"component w"), b"controller w".to_vec())), "the unload stored the changed tone");
-        assert!(!seen.lock().unwrap().contains(&EngineSlotEvent::ParamsChanged), "and no caller is told from the teardown");
+        assert!(!seen.lock().unwrap().contains(&PluginEvent::ParamsChanged), "and no caller is told from the teardown");
         assert!(!s.contract_violation.load(Relaxed), "state calls on the owner thread");
     }
 
     #[test]
     fn a_tone_the_plugin_refuses_or_a_corrupt_file_loads_at_the_defaults() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let dir = TempDir::new("vst3-refused");
         store_tone(&dir, &framed(b"component v"), b"");
         let kept = Some((framed(b"component v"), Vec::new()));
         let (handle, made, _) = load_with_tone(&device, &dir, StateAnswer::Refuses);
         let s = made.component();
-        assert_eq!(handle.tone(), Some(ToneRestore::Failed), "refused, reported");
+        assert_eq!(handle.tone(), Some(Restore::Refused), "refused, reported");
         assert!(s.state.lock().unwrap().is_empty(), "the component kept its defaults");
         assert!(wait_for(|| s.processes.load(Relaxed) > 4), "and the load went on");
         // The app's exit: a save asked of every slot, then the unload. Neither writes the defaults over
@@ -1169,20 +1092,20 @@ mod engine {
         let bytes = std::fs::read(&path).unwrap();
         std::fs::write(&path, &bytes[..bytes.len() - 3]).unwrap();
         let (handle, made, _) = load_with_tone(&device, &dir, StateAnswer::Takes);
-        assert_eq!(handle.tone(), Some(ToneRestore::Failed), "a truncated file is no tone");
+        assert_eq!(handle.tone(), Some(Restore::Unreadable), "a truncated file is no tone");
         assert_eq!(made.component().set_states.load(Relaxed), 0, "and never reaches the plugin");
         handle.unload().unwrap();
     }
 
     #[test]
     fn a_tone_the_plugin_half_takes_then_refuses_leaves_a_fresh_instance_at_its_defaults() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let dir = TempDir::new("vst3-half");
         store_tone(&dir, &framed(b"component v"), b"controller v");
         let answer = StateAnswer::HalfAppliesThenRefuses;
         let (handle, made, _) = load_with_tone(&device, &dir, answer);
-        assert_eq!(handle.tone(), Some(ToneRestore::Failed), "refused, reported");
+        assert_eq!(handle.tone(), Some(Restore::Refused), "refused, reported");
         assert_eq!(made.components.load(Relaxed), 2, "the instance that took part of the tone was discarded");
         let s = made.component();
         assert!(s.state.lock().unwrap().is_empty(), "the running component is at its true defaults");
@@ -1197,26 +1120,6 @@ mod engine {
         assert!(!s.contract_violation.load(Relaxed));
     }
 
-    #[test]
-    fn a_load_from_before_an_import_never_writes_over_it() {
-        let _one = engine_slot::one_engine_test_at_a_time();
-        let device = device(48_000);
-        let dir = TempDir::new("vst3-import");
-        let made = Arc::new(Made::default());
-        let owner = owner(made.clone(), FixtureFactory::new);
-        let tone = Some(dir.binding(0, identity()));
-        let handle = engine_slot::spawn(PluginFormat::Vst3, device.host().slot(0), 0, Arc::new(|_| {}), tone, owner).expect("the fixture loads");
-        assert_eq!(handle.tone(), None, "nothing stored yet");
-        let t = tone::Tone { identity: identity(), name: "Engine fixture".into(), state: tone::encode_vst3(b"imported", b"") };
-        dir.store().import(0, &tone::encode(&t), &identity()).unwrap();
-        *made.component().state.lock().unwrap() = b"this load".to_vec();
-        handle.set_param(1001, 0.3).unwrap();
-        let file = tone::decode(&handle.take_tone().unwrap()).unwrap();
-        assert!(tone::decode_vst3(&file.state).unwrap().0.ends_with(b"this load"), "an export still gets this load's state");
-        handle.unload().unwrap();
-        assert_eq!(stored(&dir), Some((b"imported".to_vec(), Vec::new())), "the store keeps the import");
-    }
-
     /// `reactivate` at terms unlike the load's (48 kHz, 64 frames) deactivates the component, sets it up
     /// at the new rate and block and activates it, and hands the unit back re-armed: one process call
     /// takes a whole block of the new size. Refused terms (rate 0, no device) hand the unit back with
@@ -1225,7 +1128,7 @@ mod engine {
     fn reactivate_rearms_the_unit_at_new_terms_and_a_refusal_leaves_the_plugin_inactive() {
         use super::super::engine::Vst3;
         use crate::engine_io::unit_host::Terms;
-        use engine_slot::OwnedPlugin;
+        use owned_plugin::OwnedPlugin;
         use lf_engine::UnitProcessor;
 
         let made = Arc::new(Made::default());
@@ -1263,30 +1166,6 @@ mod engine {
         assert!(!s.contract_violation.load(Relaxed));
     }
 
-    #[test]
-    fn an_eviction_reactivates_the_plugin_at_the_new_rate() {
-        let _one = engine_slot::one_engine_test_at_a_time();
-        let device = device(48_000);
-        let (handle, made, _) = load(&device, 1, 0, 0.0);
-        let s = made.component();
-        assert!(wait_for(|| s.processes.load(Relaxed) > 4));
-
-        device.rebuild_at(44_100, 1024);
-        assert!(
-            wait_for(|| s.activations.load(Relaxed) == 2 && s.starts.load(Relaxed) == 2),
-            "the owner took the unit back and reinstalled it"
-        );
-        assert_eq!(f64::from_bits(s.setup_rate.load(Relaxed)), 44_100.0, "set up again at the new rate");
-        assert_eq!(s.setup_max_frames.load(Relaxed), 1024, "and the new engine's block");
-        assert_eq!((s.stops.load(Relaxed), s.deactivations.load(Relaxed)), (1, 1));
-        let processed = s.processes.load(Relaxed);
-        assert!(wait_for(|| s.processes.load(Relaxed) > processed + 4), "the new engine processes it");
-        assert!(installed(&device, 1).is_some());
-        assert!(!s.contract_violation.load(Relaxed));
-        handle.unload().unwrap();
-        assert_eq!(s.deactivations.load(Relaxed), 2);
-    }
-
     /// (component terminates, controller terminates) of what `made` holds.
     fn terminated(made: &Made) -> (usize, usize) {
         (made.component().terminates.load(Relaxed), made.controller().terminates.load(Relaxed))
@@ -1296,7 +1175,7 @@ mod engine {
     /// controller exactly once. (`InitDll`/`ExitDll` pair on a real module, which no fixture has.)
     #[test]
     fn two_vst3_owners_each_terminate_their_own_halves_once_on_removal() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let (first_owner, first, _) = load(&device, 0, 0, 0.0);
         let (second_owner, second, _) = load(&device, 1, 0, 0.0);
@@ -1357,7 +1236,7 @@ fn a_unit_whose_plugin_refuses_to_start_latches_the_fault_and_stays_silent() {
     })
     .join()
     .unwrap();
-    assert_eq!(faults.load(Relaxed), super::super::engine_slot::FAULT_START, "the refusal is latched");
+    assert_eq!(faults.load(Relaxed), super::super::owned_plugin::FAULT_START, "the refusal is latched");
     assert_eq!(s.starts.load(Relaxed), 1, "asked once");
     assert_eq!(s.processes.load(Relaxed), 0);
     assert_eq!(s.stops.load(Relaxed), 0, "never started, never stopped");
@@ -1444,7 +1323,7 @@ fn a_unit_discards_the_output_of_a_failed_process_call() {
     assert!(out[..64].iter().all(|&x| x == 0.5), "the slice before the failed one plays");
     assert!(out[64..128].iter().all(|&x| x == 0.0), "the failed slice is discarded: {:?}", &out[64..128]);
     assert!(out[128..].iter().all(|&x| x == 0.5), "the slices after it play");
-    assert_eq!(faults.load(Relaxed), super::super::engine_slot::FAULT_PROCESS, "the failure is latched");
+    assert_eq!(faults.load(Relaxed), super::super::owned_plugin::FAULT_PROCESS, "the failure is latched");
     assert_eq!(s.processes.load(Relaxed), 5);
     drop(unit);
     unsafe {
@@ -1484,7 +1363,7 @@ fn a_unit_slices_a_long_call_places_each_event_and_allocates_nothing() {
         ];
         // A window the shared counter was reset in runs again (`rt_allocations`); count the runs.
         let mut runs = 0;
-        let allocations = super::super::engine_slot::rt_allocations(|| {
+        let allocations = super::super::owned_plugin::rt_allocations(|| {
             runs += 1;
             unit.process_mono(200, &input, &notes, &mut out)
         });

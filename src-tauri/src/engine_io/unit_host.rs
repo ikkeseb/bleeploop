@@ -8,8 +8,7 @@
 //! engine carries and hands back with the box and why it left (`lf_engine::Left`); every port message
 //! is an [`Op`] settled from the slot's seat answers, which come in message order. A rebuild is settled
 //! from the old engine's own state (its chains, its owed param answers, its unapplied unit commands),
-//! never from its event ring. The legacy slot path keeps its code: [`super::SlotHost`] stays, an
-//! adapter over this table (`Spec::Legacy`), until activation deletes it.
+//! never from its event ring.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -163,9 +162,6 @@ pub enum SubmitError {
 pub enum Spec {
     Plugin(PluginRef),
     Builtin { kind: UnitKind, params: Params },
-    /// The legacy slot path ([`super::SlotHost`]): a device-minted id per install, as today. In the
-    /// table and the model's index arithmetic, never in `chains`.
-    Legacy,
 }
 
 /// A built-in unit's parameters, in the order they apply.
@@ -215,8 +211,7 @@ impl RowEngineState {
 pub(crate) enum Leave {
     Staying,
     /// A `Remove` op is pending in the engine: any non-terminal return (`Withdrawn`, `Evicted`,
-    /// `Refused`) is held here outside the mailbox until the removal settles (chain rows only;
-    /// legacy `SlotHost` rows deliver returning boxes immediately).
+    /// `Refused`) is held here outside the mailbox until the removal settles.
     Pending { held: Option<Back> },
     /// Removal settled (or immediate removal / different-id source replacement) while the box was
     /// still in the engine: any late non-terminal box becomes `Back::Removed`, and
@@ -262,8 +257,6 @@ pub(crate) struct Row {
     pub(crate) settled: BTreeMap<u64, OpState>,
     /// Last settled `Remove` op for this row, handed off on `release` so a concurrent `wait_op` still reads it.
     pub(crate) last_remove_settled: Option<(u64, OpState)>,
-    /// Legacy `SlotHost` owner id (0 for chain rows).
-    pub(crate) legacy_owner: u64,
     /// The host's shutdown removed this row ([`EngineHost::remove_unit_keeping_tone`]) or a recall
     /// exchanged it ([`EngineHost::exchange`]) and that
     /// removal is the one that ends it: its owner keeps `unit-<id>.tone` where it is
@@ -277,6 +270,29 @@ pub(crate) struct Row {
     pub(crate) keep_tone: bool,
 }
 
+impl Row {
+    fn new(token: InstallToken, id: UnitId, slot: usize, spec: Spec, is_reload: bool) -> Row {
+        Row {
+            token,
+            id,
+            slot,
+            spec,
+            is_reload,
+            superseded: false,
+            abandoned: false,
+            released: false,
+            id_freed: false,
+            leave: Leave::Staying,
+            in_engine: RowEngineState::Out,
+            install_op: None,
+            mailbox: VecDeque::new(),
+            settled: BTreeMap::new(),
+            last_remove_settled: None,
+            keep_tone: false,
+        }
+    }
+}
+
 /// The table: one row per install (two under one id while a reload's candidate stands beside the
 /// seated instance), each with its install token and its mailbox. P2 builds it into `Core`.
 ///
@@ -284,12 +300,9 @@ pub(crate) struct Row {
 ///   A row with no owner left, or abandoned, leaks its box. Nothing here drops a unit.
 /// - The reservation lasts from [`EngineHost::unit`] to [`UnitHost::release`]; the plate leaves at the
 ///   removal's `Applied`.
-/// - Legacy rows (`Spec::Legacy`, a device-minted id per install) are rows like any other.
 pub(crate) struct Table {
     rows: Vec<Row>,
     next_token: InstallToken,
-    next_legacy_id: UnitId,
-    next_legacy_owner: u64,
     /// Returned-box receipts keyed by install op number (`Op::n`): kept until that install op
     /// settles (`on_seat` or `Model::settle_rebuild`), even across owner release or a retry submit.
     received: BTreeMap<u64, (Left, bool)>,
@@ -358,8 +371,6 @@ impl Table {
         Table {
             rows: Vec::new(),
             next_token: 1,
-            next_legacy_id: 1,
-            next_legacy_owner: 1,
             received: BTreeMap::new(),
             reload_predecessor: BTreeMap::new(),
             applied: BTreeSet::new(),
@@ -490,34 +501,9 @@ impl Table {
         self.post_back(token, staged.unit.map_or(Back::Dismissed, |(unit, ..)| Back::Removed(unit)));
     }
 
-    pub(crate) fn mint_legacy_owner(&mut self) -> u64 {
-        loop {
-            let o = self.next_legacy_owner;
-            self.next_legacy_owner = self.next_legacy_owner.wrapping_add(1);
-            if o != 0 {
-                return o;
-            }
-        }
-    }
-
-    pub(crate) fn mint_legacy_id(&mut self) -> UnitId {
-        loop {
-            let id = self.next_legacy_id;
-            self.next_legacy_id = self.next_legacy_id.wrapping_add(1);
-            if id != 0 && !self.rows.iter().any(|r| r.id == id) {
-                return id;
-            }
-        }
-    }
-
-    pub(crate) fn has_any_chain(&self) -> bool {
-        self.rows.iter().any(|r| !matches!(r.spec, Spec::Legacy) && !r.released)
-    }
-
-    pub(crate) fn has_any_legacy(&self) -> bool {
-        self.rows
-            .iter()
-            .any(|r| matches!(r.spec, Spec::Legacy) && (!r.released || r.in_engine != RowEngineState::Out))
+    #[cfg(test)]
+    pub(crate) fn has_any_row(&self) -> bool {
+        self.rows.iter().any(|r| !r.released)
     }
 
     pub(crate) fn is_id_reserved(&self, id: UnitId) -> bool {
@@ -891,17 +877,10 @@ impl Table {
         }
     }
 
-    /// File a box returned by `SlotPort::returned_unit` during normal operation.
-    pub(crate) fn file_returned(&mut self, slot: usize, ret: Returned) {
-        self.file_returned_rebuild(slot, ret, false);
-    }
-
-    /// File a box returned by `SlotPort::returned_unit` (normal or during rebuild).
-    pub(crate) fn file_returned_rebuild(&mut self, slot: usize, ret: Returned, pending_remove: bool) {
-        self.file_returned_inner(slot, ret, None, pending_remove);
-    }
-
-    fn file_returned_inner(
+    /// File a box `SlotPort::returned_unit` or a rebuild's eviction handed back into its row's mailbox. `model`
+    /// (none in a rebuild, whose own steps settled its queue) tells a reload candidate queued ahead from
+    /// another replacement.
+    pub(crate) fn file_returned(
         &mut self,
         slot: usize,
         ret: Returned,
@@ -1026,25 +1005,6 @@ impl Table {
             Left::Refused(why) => Back::Refused { unit: ret.unit, why },
             Left::Removed | Left::Replaced => unreachable!(),
         };
-        // Legacy `SlotHost` rows never hold boxes outside the mailbox: a returning box under a
-        // pending removal is delivered immediately so teardown recovers it without waiting.
-        if matches!(row.spec, Spec::Legacy) {
-            match &mut row.leave {
-                Leave::Pending { .. } | Leave::Settled => {
-                    row.leave = Leave::Done;
-                    if let Some(unit) = take_nonterminal_unit(nonterminal) {
-                        row.mailbox.push_back(Back::Removed(unit));
-                    }
-                }
-                Leave::Staying => {
-                    row.mailbox.push_back(nonterminal);
-                }
-                Leave::Done => {
-                    forget_back(nonterminal);
-                }
-            }
-            return;
-        }
         match &mut row.leave {
             Leave::Pending { held } => {
                 if let Some(old) = held.replace(nonterminal) {
@@ -1066,18 +1026,11 @@ impl Table {
         }
     }
 
-    /// Drain every returned box on `port` into the table's mailboxes (legacy callers).
-    pub(crate) fn reap_port(&mut self, slot: usize, port: &mut SlotPort) {
-        while let Some(ret) = port.returned_unit() {
-            self.file_returned(slot, ret);
-        }
-    }
-
     /// Drain every returned box on `port` into the table's mailboxes, reading `model`'s pending
     /// queue order to classify `Left::Replaced` against queued reload candidates.
-    pub(crate) fn reap_port_with_model(&mut self, slot: usize, port: &mut SlotPort, model: &mut Model) {
+    pub(crate) fn reap_port(&mut self, slot: usize, port: &mut SlotPort, model: &mut Model) {
         while let Some(ret) = port.returned_unit() {
-            self.file_returned_inner(slot, ret, Some(model), false);
+            self.file_returned(slot, ret, Some(model), false);
         }
     }
 
@@ -1140,57 +1093,11 @@ impl Table {
         }
     }
 
-    // --- Legacy SlotHost helpers ---
-
-    /// Whether `slot` holds any live legacy row (including an abandoned unit still in the engine).
-    pub(crate) fn legacy_slot_occupied(&self, slot: usize) -> bool {
-        self.rows.iter().any(|r| {
-            r.slot == slot
-                && matches!(r.spec, Spec::Legacy)
-                && (!r.released || r.in_engine != RowEngineState::Out)
-        })
-    }
-
-    /// Whether `slot` currently has any seated/queued row (legacy or chain), used by `probe.rs`.
+    /// Whether `slot` currently has any seated/queued row, used by `probe.rs`.
     pub(crate) fn slot_occupied(&self, slot: usize) -> bool {
         self.rows.iter().any(|r| {
             r.slot == slot && !r.abandoned && !r.released && r.in_engine != RowEngineState::Out
         })
-    }
-
-    pub(crate) fn legacy_row_of_owner(&self, slot: usize, owner: u64) -> Option<&Row> {
-        self.rows.iter().find(|r| {
-            r.slot == slot
-                && matches!(r.spec, Spec::Legacy)
-                && r.legacy_owner == owner
-                && !r.abandoned
-                && !r.released
-        })
-    }
-
-    pub(crate) fn legacy_row_of_owner_mut(&mut self, slot: usize, owner: u64) -> Option<&mut Row> {
-        self.rows.iter_mut().find(|r| {
-            r.slot == slot
-                && matches!(r.spec, Spec::Legacy)
-                && r.legacy_owner == owner
-                && !r.abandoned
-                && !r.released
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn legacy_has_evicted(&self, slot: usize) -> bool {
-        self.rows.iter().any(|r| {
-            r.slot == slot && matches!(r.spec, Spec::Legacy) && !r.abandoned && !r.released && !r.mailbox.is_empty()
-        })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn legacy_unit_id(&self, slot: usize) -> UnitId {
-        self.rows
-            .iter()
-            .find(|r| r.slot == slot && matches!(r.spec, Spec::Legacy) && !r.abandoned && !r.released)
-            .map_or(0, |r| r.id)
     }
 }
 
@@ -1284,12 +1191,12 @@ impl HostState {
     }
 
     pub(crate) fn reap_port(&mut self, slot: usize, port: &mut SlotPort) {
-        self.table.reap_port_with_model(slot, port, &mut self.model);
+        self.table.reap_port(slot, port, &mut self.model);
     }
 }
 
 /// How long after a swap a row may go unsubmitted before its plate reads `failed` and its gated
-/// commands drop: the legacy load's bound (`host::engine_slot`'s `LOAD_TIMEOUT`).
+/// commands drop: a plugin load's bound (`host::unit_owner`'s `LOAD_TIMEOUT`).
 pub(crate) const GATE_DEADLINE: Duration = Duration::from_secs(15);
 
 /// Send the gate's commands whose id is seated, drop and count those whose id is gone, keep the rest;
@@ -1635,8 +1542,7 @@ pub(crate) fn wait_op_inner(core: &Core, op: Op, bound: Duration, return_on_held
     }
 }
 
-/// One install's handle: its owner (a chain unit's owner thread, or the legacy [`super::SlotHost`])
-/// submits, polls and takes its boxes back through it. A clone is the same install.
+/// One install's handle: its owner (the unit's owner thread) submits, polls and takes its boxes back through it. A clone is the same install.
 #[derive(Clone)]
 pub struct UnitHost {
     core: Arc<Core>,
@@ -2381,8 +2287,7 @@ pub(crate) enum HostMint {
 
 impl EngineHost {
     /// Reserve `id` across both slots and show its plate `loading` at plate index `at`. Refused at
-    /// once: 0, reserved, a full chain unless it may replace the head source, the slot or the run held
-    /// by the other mode (legacy / chain), closing.
+    /// once: 0, reserved, a full chain unless it may replace the head source, closing.
     pub fn unit(&self, slot: usize, id: UnitId, spec: Spec, at: usize, bypassed: bool) -> Result<UnitHost, String> {
         match self.reserve(slot, id, spec, At::Index(at), bypassed)? {
             HostMint::New(unit) => Ok(unit),
@@ -2428,7 +2333,7 @@ impl EngineHost {
             return Err("the host is closing".to_string());
         }
         let Some(port) = port_guard.as_mut() else { return Ok(None) };
-        table.reap_port_with_model(slot, port, model);
+        table.reap_port(slot, port, model);
         let now = Terms {
             generation: self.core.engine_gen.load(Acquire),
             rate: self.core.rate.load(Relaxed),
@@ -2503,14 +2408,6 @@ impl EngineHost {
         if self.core.closing.load(Acquire) {
             return Err("the host is closing".to_string());
         }
-        let is_legacy = matches!(spec, Spec::Legacy);
-        if is_legacy {
-            if state.table.has_any_chain() || state.model.has_non_legacy_plate() {
-                return Err("chain units are active in this run".to_string());
-            }
-        } else if state.table.has_any_legacy() || state.model.has_legacy_plate() {
-            return Err("legacy plugin slots are active in this run".to_string());
-        }
         if let At::Place(_) = at {
             match state.model.host_match(slot, id, &spec) {
                 Some(Ok(token)) => return Ok(HostMint::Matched(token)),
@@ -2522,7 +2419,7 @@ impl EngineHost {
             return Err(format!("unit id {id} is already reserved"));
         }
         let staged = matches!(at, At::Staged);
-        if !is_legacy && !staged && state.model.active_seat_count(slot) >= MAX_UNITS {
+        if !staged && state.model.active_seat_count(slot) >= MAX_UNITS {
             let may_replace_source = state.model.has_head_source_plate(slot)
                 && matches!(spec, Spec::Plugin(_) | Spec::Builtin { kind: UnitKind::Synth, .. });
             if !may_replace_source {
@@ -2549,25 +2446,7 @@ impl EngineHost {
         } else {
             state.model.add_plate(slot, id, &spec, at, bypassed, token);
         }
-        state.table.insert(Row {
-            token,
-            id,
-            slot,
-            spec,
-            is_reload: false,
-            superseded: false,
-            abandoned: false,
-            released: false,
-            id_freed: false,
-            leave: Leave::Staying,
-            in_engine: RowEngineState::Out,
-            install_op: None,
-            mailbox: VecDeque::new(),
-            settled: BTreeMap::new(),
-            last_remove_settled: None,
-            legacy_owner: 0,
-            keep_tone: false,
-        });
+        state.table.insert(Row::new(token, id, slot, spec, false));
         Ok(HostMint::New(UnitHost::new(self.core.clone(), slot, id, token)))
     }
 
@@ -2582,7 +2461,7 @@ impl EngineHost {
         let Some((slot, plate)) = state.model.find_plate(id) else {
             return Err(format!("unit {id} not found"));
         };
-        if plate.legacy || plate.kind != UnitKind::Plugin {
+        if plate.kind != UnitKind::Plugin {
             return Err(format!("unit {id} is not a plugin unit"));
         }
         if !plate.seated_in_engine || plate.withdrawn || plate.state != PlateState::Seated {
@@ -2601,25 +2480,7 @@ impl EngineHost {
         let token = state.table.mint_token();
         state.model.mark_reloading(slot, id, plugin.clone());
         state.table.set_reload_predecessor(token, predecessor);
-        state.table.insert(Row {
-            token,
-            id,
-            slot,
-            spec: Spec::Plugin(plugin),
-            is_reload: true,
-            superseded: false,
-            abandoned: false,
-            released: false,
-            id_freed: false,
-            leave: Leave::Staying,
-            in_engine: RowEngineState::Out,
-            install_op: None,
-            mailbox: VecDeque::new(),
-            settled: BTreeMap::new(),
-            last_remove_settled: None,
-            legacy_owner: 0,
-            keep_tone: false,
-        });
+        state.table.insert(Row::new(token, id, slot, Spec::Plugin(plugin), true));
         Ok(UnitHost::new(self.core.clone(), slot, id, token))
     }
 

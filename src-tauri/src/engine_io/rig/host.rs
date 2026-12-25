@@ -58,7 +58,7 @@ use super::super::unit_host::UnitHost;
 use super::super::EngineHost;
 #[cfg(all(test, target_os = "linux"))]
 use super::super::chain_cmds::Scan;
-use crate::host::engine_slot::{EventSink, PluginFormat};
+use crate::host::owned_plugin::{EventSink, PluginFormat};
 use crate::host::tone::{ToneBinding, ToneStore};
 use crate::host::unit_owner::{self, Answer, LoadFail, LoadGate, UnitOwner};
 

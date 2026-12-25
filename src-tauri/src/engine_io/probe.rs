@@ -82,7 +82,7 @@ use super::unit_host::{OpState, Removal, Spec};
 use super::{AudioBackend, BlockLoad, DeviceRequest, DeviceStatus, EngineHost, HostConfig, InputPick, IoDiag};
 use crate::chirp_lag::{chirp, find_arrival, median, slope, spread, CHIRP_LEN};
 use crate::audio_output::asio_available;
-use crate::host::engine_slot::{EngineSlotEvent, EventSink, PluginFormat};
+use crate::host::owned_plugin::{PluginEvent, EventSink, PluginFormat};
 use crate::host::unit_owner::{load_unit, Answer, UnitOwner};
 
 /// How long a swap plays before the probe looks again, and a switch without `--hold`.
@@ -611,7 +611,7 @@ impl Probe {
         static NEXT: AtomicU32 = AtomicU32::new(1);
         self.finish_grace();
         let (index, spec, id) = (self.slots[k].slot, self.plugins[plugin].clone(), NEXT.fetch_add(1, Relaxed));
-        let sink: EventSink = Arc::new(move |event: EngineSlotEvent| say(format!("slot {index}: {event:?}")));
+        let sink: EventSink = Arc::new(move |event: PluginEvent| say(format!("slot {index}: {event:?}")));
         let host = self.host.clone();
         let began = Instant::now();
         let loaded = self.beside(move || {

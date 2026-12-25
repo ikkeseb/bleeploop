@@ -1,14 +1,13 @@
 //! The VST2 unit and owner against the in-process fixture (`vst2_fixture.rs`: a real `AEffect`
 //! behind a real entry, no DLL), loaded into a chain of a test device's engine (`unit_owner::in_chain`),
-//! where the production `run_unit_with` owns it. The editor and the unit are also driven directly, with the test
+//! where the production `run_with` owns it. The editor and the unit are also driven directly, with the test
 //! thread standing in for the owner. No audio device and no visible window: the device renders to
 //! memory and an editor's host window is never shown.
-use super::super::engine_slot::{self, EngineSlotEvent, PluginFormat, REMOVE_TIMEOUT};
+use super::super::owned_plugin::{self, PluginEvent, PluginFormat, Restore};
 use super::super::unit_owner::in_chain::{self, InChain, Seen};
 #[allow(unused_imports)]
 use crate::host::clap::ProcessMono;
 use super::super::super::editor_window::client_size;
-use super::super::super::state::ToneRestore;
 use super::super::super::tone::{self, TempDir, ToneBinding, ToneIdentity};
 use super::super::super::vst2::fixture::{self, Probe, Shape, TracedEvent};
 use super::super::super::vst2::host_callback;
@@ -102,7 +101,7 @@ fn wait_for(pred: impl Fn() -> bool) -> bool {
 
 /// Load the fixture in `shape` as plugin `id` through the production owner. The sink keeps every event.
 fn try_load(device: &TestDevice, slot: usize, shape: Shape, id: &'static str, tone: Option<ToneBinding>) -> (Result<InChain, String>, Seen) {
-    in_chain::load(PluginFormat::Vst2, device, slot, tone, move |ctx| run_unit_with(ctx, id, opened(shape)))
+    in_chain::load(PluginFormat::Vst2, device, slot, tone, move |ctx| run_with(ctx, id, opened(shape)))
 }
 
 /// Opens the fixture in `shape`: its entry runs where this is called, on the owner thread.
@@ -181,7 +180,7 @@ fn assert_rendered_only_while_started(probe: &Probe) {
 
 #[test]
 fn a_loaded_slot_renders_in_the_engine_and_unloads_in_order() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     probe.set_level(0.25);
@@ -226,10 +225,10 @@ fn a_loaded_slot_renders_in_the_engine_and_unloads_in_order() {
 /// chain's load stands: `d5_an_unanswered_add_is_unresolved_and_seats_later_under_its_token`.)
 #[test]
 fn a_load_its_caller_gave_up_on_is_undone_and_frees_the_slot() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
-    let run = in_chain::given_up(move |ctx| run_unit_with(ctx, ID, opened(instrument(probe))));
+    let run = in_chain::given_up(move |ctx| run_with(ctx, ID, opened(instrument(probe))));
     let (loaded, _) = in_chain::load(PluginFormat::Vst2, &device, 0, None, run);
     assert_eq!(loaded.err().as_deref(), Some("plugin load cancelled"));
     assert_eq!(probe.processes.load(Relaxed), 0, "it never played");
@@ -244,7 +243,7 @@ fn a_load_its_caller_gave_up_on_is_undone_and_frees_the_slot() {
 
 #[test]
 fn an_effect_slot_takes_the_live_input_and_its_output_reaches_the_device() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     let (handle, _) = load(&device, 1, Shape { probe: Some(probe), ..Shape::default() });
@@ -262,7 +261,7 @@ fn an_effect_slot_takes_the_live_input_and_its_output_reaches_the_device() {
 
 #[test]
 fn a_note_and_a_host_parameter_edit_reach_the_plugin() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     let (handle, _) = load(&device, 0, instrument(probe));
@@ -302,14 +301,14 @@ fn a_note_and_a_host_parameter_edit_reach_the_plugin() {
 /// and the host never sends it back or asks for it.
 #[test]
 fn plugin_automation_reaches_the_caller_with_its_value_and_is_never_echoed() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     let (handle, seen) = load(&device, 0, instrument(probe));
     assert!(wait_for(|| probe.processes.load(Relaxed) > 4));
     let (sets, gets) = (probe.sets.load(Relaxed), probe.gets.load(Relaxed));
     let told = |id: u32, value: f32| {
-        let event = EngineSlotEvent::ParamChanged { id, value: f64::from(value) };
+        let event = PluginEvent::ParamChanged { id, value: f64::from(value) };
         wait_for(|| seen.lock().unwrap().contains(&event))
     };
 
@@ -338,7 +337,7 @@ fn plugin_automation_reaches_the_caller_with_its_value_and_is_never_echoed() {
 
 #[test]
 fn need_idle_continues_on_the_owner_until_zero_and_a_fresh_request_restarts_it() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     probe.idle_answers.store(3, Relaxed);
@@ -367,7 +366,7 @@ fn need_idle_continues_on_the_owner_until_zero_and_a_fresh_request_restarts_it()
 
 #[test]
 fn unload_stays_responsive_while_idle_keeps_answering_one() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     probe.idle_answers.store(1_000_000, Relaxed);
@@ -390,7 +389,7 @@ fn unload_stays_responsive_while_idle_keeps_answering_one() {
 
 #[test]
 fn an_io_change_inside_process_silences_the_unit_until_the_owner_has_cycled_it() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     probe.set_level(0.25);
@@ -422,7 +421,7 @@ fn an_io_change_inside_process_silences_the_unit_until_the_owner_has_cycled_it()
 /// consumed and the plugin is not cycled for it again.
 #[test]
 fn an_io_change_reported_while_resuming_describes_the_state_just_read() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     probe.set_level(0.25);
@@ -442,7 +441,7 @@ fn an_io_change_reported_while_resuming_describes_the_state_just_read() {
 /// next report, on a layout the host takes, brings it back at the NEW rate and block.
 #[test]
 fn a_refused_restart_parks_the_unit_through_a_device_change_until_a_good_restart() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     probe.set_level(0.25);
@@ -483,7 +482,7 @@ fn a_refused_restart_parks_the_unit_through_a_device_change_until_a_good_restart
 
 #[test]
 fn a_unit_parked_by_a_refused_restart_still_unloads_in_order() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     let (handle, _) = load(&device, 0, instrument(probe));
@@ -500,37 +499,13 @@ fn a_unit_parked_by_a_refused_restart_still_unloads_in_order() {
     assert_rendered_only_while_started(probe);
 }
 
-#[test]
-fn a_device_change_reactivates_the_plugin_at_the_new_rate() {
-    let _one = engine_slot::one_engine_test_at_a_time();
-    let device = device(48_000);
-    let probe = Probe::new();
-    probe.set_level(0.25);
-    let (handle, _) = load(&device, 1, instrument(probe));
-    assert!(wait_for(|| probe.processes.load(Relaxed) > 4));
-
-    device.rebuild_at(44_100, 1024);
-    assert!(wait_for(|| probe.count(EFF_START_PROCESS, 0) == 2), "the owner took the unit back and reinstalled it");
-    assert_eq!(probe.opcodes()[load_calls(4096).len()..], cycle_calls(1024), "stopped and suspended, then the new block");
-    assert_eq!(f32::from_bits(probe.rate.load(Relaxed)), 44_100.0, "told the new rate");
-    assert_eq!(probe.host_rate_at_resume.load(Relaxed), 44_100, "which the host answers from inside the resume");
-    let processed = probe.processes.load(Relaxed);
-    assert!(wait_for(|| probe.processes.load(Relaxed) > processed + 4), "the new engine processes it");
-    assert_eq!(f64::from_bits(probe.time_rate.load(Relaxed)), 44_100.0, "its time info runs at the new rate");
-    assert!(wait_for(|| sounding(&device)));
-    assert!(installed(&device, 1).is_some());
-    handle.unload().unwrap();
-    assert_lifecycle_on_the_owner(probe);
-    assert_rendered_only_while_started(probe);
-}
-
 /// Sixteen outputs with signal on the first pair only, as a multi-output instrument's main pair,
 /// its two sides at different levels: the slot plays that pair as it is (E1's deliberate break of the
 /// mono mean, `docs/unit-contract.md` §7), its left side at the left's level, never the sum and never
 /// diluted by the other fourteen.
 #[test]
 fn a_multi_output_instrument_is_not_attenuated() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let stereo = Probe::new();
     stereo.set_level(0.5);
@@ -555,7 +530,7 @@ fn a_multi_output_instrument_is_not_attenuated() {
 /// are cleared before every call, so it plays at the level a replacing plugin does and stays there.
 #[test]
 fn a_plugin_without_can_replacing_plays_through_process() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let replacing = Probe::new();
     replacing.set_level(0.25);
@@ -581,7 +556,7 @@ fn a_plugin_without_can_replacing_plays_through_process() {
 /// A load that fails closes the instance it opened, and leaves alone one it never called.
 #[test]
 fn a_failed_load_closes_what_it_opened_and_frees_the_slot() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let other = Probe::new();
     let (loaded, _) = try_load(&device, 0, instrument(other), "0000beef", None);
@@ -633,7 +608,7 @@ fn first(probe: &Probe, opcode: i32, value: isize) -> usize {
 /// the restore only holds when the program goes first.
 #[test]
 fn a_parameter_tone_round_trips_with_its_program_selected_first() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let dir = TempDir::new("vst2-params");
     let shape = |probe: &'static Probe| {
@@ -658,7 +633,7 @@ fn a_parameter_tone_round_trips_with_its_program_selected_first() {
 
     let second_run = Probe::new();
     let (handle, _) = load_with_tone(&device, 0, shape(second_run), Some(dir.binding(0, identity())));
-    assert_eq!(handle.tone(), Some(ToneRestore::Restored));
+    assert_eq!(handle.tone(), Some(Restore::Restored));
     assert_eq!([second_run.value(0), second_run.value(1), second_run.value(2)], [0.2, 0.4, 0.6]);
     assert_eq!((second_run.program.load(Relaxed), second_run.set_programs.load(Relaxed)), (2, 1));
     assert!(first(second_run, EFF_SET_PROGRAM, 2) < first(second_run, EFF_MAINS_CHANGED, 1), "restored before it resumes");
@@ -673,7 +648,7 @@ fn a_parameter_tone_round_trips_with_its_program_selected_first() {
 /// is no refusal.
 #[test]
 fn a_chunk_tone_round_trips_and_no_program_is_selected_after_it() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let dir = TempDir::new("vst2-chunk");
     let shape = |probe: &'static Probe| {
@@ -695,7 +670,7 @@ fn a_chunk_tone_round_trips_and_no_program_is_selected_after_it() {
 
     let second_run = Probe::new();
     let (handle, _) = load_with_tone(&device, 0, shape(second_run), Some(dir.binding(0, identity())));
-    assert_eq!(handle.tone(), Some(ToneRestore::Restored));
+    assert_eq!(handle.tone(), Some(Restore::Restored));
     assert_eq!(*second_run.chunk.lock().unwrap(), b"bank v");
     assert_eq!((second_run.set_chunks.load(Relaxed), second_run.set_programs.load(Relaxed)), (1, 0));
     assert_eq!(second_run.set_chunk_index.load(Relaxed), 0, "as a bank");
@@ -720,7 +695,7 @@ fn a_chunk_tone_round_trips_and_no_program_is_selected_after_it() {
 /// claims) and nothing is stored.
 #[test]
 fn a_chunk_with_a_negative_or_oversized_length_saves_nothing() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let dir = TempDir::new("vst2-chunk-length");
     let probe = Probe::new();
@@ -757,7 +732,7 @@ fn a_chunk_with_a_negative_or_oversized_length_saves_nothing() {
 /// stored tone until the player changes something.
 #[test]
 fn a_tone_that_does_not_match_or_does_not_parse_loads_at_the_defaults() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let dir = TempDir::new("vst2-refused");
     let mismatches = [
@@ -777,7 +752,7 @@ fn a_tone_that_does_not_match_or_does_not_parse_loads_at_the_defaults() {
         store_state(&dir, &state);
         let probe = Probe::new();
         let (handle, _) = load_with_tone(&device, 0, Shape { flags, ..instrument(probe) }, Some(dir.binding(0, identity())));
-        assert_eq!(handle.tone(), Some(ToneRestore::Failed), "{what}");
+        assert_eq!(handle.tone(), Some(Restore::Refused), "{what}");
         assert_eq!(
             (probe.sets.load(Relaxed), probe.set_programs.load(Relaxed), probe.set_chunks.load(Relaxed)),
             (0, 0, 0),
@@ -796,7 +771,7 @@ fn a_tone_that_does_not_match_or_does_not_parse_loads_at_the_defaults() {
     std::fs::write(&path, &bytes[..bytes.len() - 3]).unwrap();
     let probe = Probe::new();
     let (handle, _) = load_with_tone(&device, 0, instrument(probe), Some(dir.binding(0, identity())));
-    assert_eq!(handle.tone(), Some(ToneRestore::Failed), "a truncated file");
+    assert_eq!(handle.tone(), Some(Restore::Unreadable), "a truncated file");
     // A change the player makes is what the defaults replace it for.
     handle.set_param(0, 0.3).unwrap();
     assert!(wait_for(|| probe.sets.load(Relaxed) == 1));
@@ -809,7 +784,7 @@ fn a_tone_that_does_not_match_or_does_not_parse_loads_at_the_defaults() {
 /// stopped, suspended or closed; the unit, the effect, its context and its module stay as they are.
 #[test]
 fn a_unit_the_engine_does_not_hand_back_leaves_the_plugin_loaded_and_uncalled() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     probe.set_level(0.25);
@@ -835,7 +810,7 @@ fn a_unit_the_engine_does_not_hand_back_leaves_the_plugin_loaded_and_uncalled() 
 
 /// The fixture as a plugin this thread owns, the way a load creates it.
 fn plugin_here(shape: Shape) -> Vst2Plugin {
-    fixture::with_shape(shape, || create(None, fixture::entry, ID, &in_chain::place())).expect("the fixture opens")
+    fixture::with_shape(shape, || create(None, fixture::entry, ID, in_chain::terms())).expect("the fixture opens")
 }
 
 /// The editor, with this thread as the plugin's owner and its host window never shown: opened at
@@ -927,7 +902,7 @@ fn the_editor_opens_resizes_on_request_closes_and_reopens() {
 /// A resumed plugin on this thread and its unit with a block of `max_frames`, the ring's producer
 /// and the fault latch.
 fn unit_here(plugin: &mut Vst2Plugin, max_frames: usize) -> (Box<Vst2Unit>, Producer<ParamEvent>, Arc<AtomicU32>) {
-    plugin.configure(&in_chain::place()).unwrap();
+    plugin.configure(in_chain::terms()).unwrap();
     let info = plugin.resume().unwrap();
     let (params, ring) = RingBuffer::<ParamEvent>::new(8);
     let faults = Arc::new(AtomicU32::new(0));
@@ -961,7 +936,7 @@ fn a_unit_slices_a_long_call_places_each_note_and_allocates_nothing() {
         ];
         // A window the shared counter was reset in runs again (`rt_allocations`); count the runs.
         let mut runs = 0;
-        let allocations = engine_slot::rt_allocations(|| {
+        let allocations = owned_plugin::rt_allocations(|| {
             runs += 1;
             unit.process_mono(200, &input, &notes, &mut out)
         });
@@ -1070,7 +1045,7 @@ fn an_io_change_mid_call_stops_every_later_plugin_call_until_the_rows_are_rebuil
     .join()
     .unwrap();
     assert_eq!(probe.sets.load(Relaxed), 1, "an index the plugin never declared and a value that is no number are dropped");
-    assert_eq!(faults.load(Relaxed), engine_slot::FAULT_PARAM, "and latched");
+    assert_eq!(faults.load(Relaxed), owned_plugin::FAULT_PARAM, "and latched");
 
     // More notes in one slice than the event list holds (more than the engine ever queues): the
     // list's worth reaches the plugin, the rest is dropped and latched.
@@ -1084,7 +1059,7 @@ fn an_io_change_mid_call_stops_every_later_plugin_call_until_the_rows_are_rebuil
     .join()
     .unwrap();
     assert_eq!((probe.note_ons.load(Relaxed), probe.event_calls.load(Relaxed)), (MAX_SLOT_EVENTS, 1));
-    assert_eq!(faults.load(Relaxed), engine_slot::FAULT_PARAM | engine_slot::FAULT_EVENTS);
+    assert_eq!(faults.load(Relaxed), owned_plugin::FAULT_PARAM | owned_plugin::FAULT_EVENTS);
     drop(unit);
 }
 
@@ -1121,7 +1096,7 @@ fn a_wheel_after_a_full_event_list_takes_no_place_and_faults_nothing() {
 /// latency), and the report that came with it is consumed: no cycle follows.
 #[test]
 fn a_layout_settled_inside_the_resume_is_the_one_installed() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     probe.set_level(0.25);
@@ -1142,7 +1117,7 @@ fn a_layout_settled_inside_the_resume_is_the_one_installed() {
 /// suspended again, and the unit's plate is parked.
 #[test]
 fn a_layout_the_host_refuses_settled_inside_the_resume_leaves_the_plugin_suspended() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     probe.set_level(0.25);
@@ -1173,7 +1148,7 @@ fn a_layout_the_host_refuses_settled_inside_the_resume_leaves_the_plugin_suspend
 /// processed on rows for a layout it no longer has.)
 #[test]
 fn an_io_change_right_after_the_resume_read_the_layout_stays_latched_and_is_cycled() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     probe.set_level(0.25);
@@ -1202,7 +1177,7 @@ fn an_io_change_right_after_the_resume_read_the_layout_stays_latched_and_is_cycl
 /// tone is refused before any `setParameter`, and the load goes on at the defaults.
 #[test]
 fn a_tone_is_checked_against_what_the_plugin_declares_once_it_is_open() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let dir = TempDir::new("vst2-open-shrinks");
     let state = tone::encode_vst2(&Vst2State::Params { program: 0, values: vec![0.5; 3] });
@@ -1210,7 +1185,7 @@ fn a_tone_is_checked_against_what_the_plugin_declares_once_it_is_open() {
     let probe = Probe::new();
     probe.params_on_open.store(1, Relaxed);
     let (handle, _) = load_with_tone(&device, 0, instrument(probe), Some(dir.binding(0, identity())));
-    assert_eq!(handle.tone(), Some(ToneRestore::Failed), "three parameters for a plugin that now has one");
+    assert_eq!(handle.tone(), Some(Restore::Refused), "three parameters for a plugin that now has one");
     assert_eq!((probe.sets.load(Relaxed), probe.set_programs.load(Relaxed)), (0, 0), "refused before the plugin was called for it");
     assert_eq!(handle.list_params().unwrap().len(), 1, "the load went on with the parameter it has");
     assert!(wait_for(|| probe.processes.load(Relaxed) > 4), "and it plays");
@@ -1223,7 +1198,7 @@ fn a_tone_is_checked_against_what_the_plugin_declares_once_it_is_open() {
 /// call and leaves the stored tone as it is, and all of it comes back with the next good restart.
 #[test]
 fn a_refused_restart_reads_no_parameter_and_keeps_the_stored_tone() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let dir = TempDir::new("vst2-stale");
     let probe = Probe::new();
@@ -1259,7 +1234,7 @@ fn a_refused_restart_reads_no_parameter_and_keeps_the_stored_tone() {
 /// cycle, and no parameter the plugin no longer has is read.
 #[test]
 fn a_listing_asked_right_after_a_layout_report_reads_the_plugin_as_it_is_now() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     let (handle, _) = load(&device, 0, instrument(probe));
@@ -1278,7 +1253,7 @@ fn a_listing_asked_right_after_a_layout_report_reads_the_plugin_as_it_is_now() {
 /// selected, so it is not at its defaults: it is closed, never resumed, and a fresh one goes on.
 #[test]
 fn a_tone_whose_program_changes_the_parameter_count_loads_a_fresh_instance() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let dir = TempDir::new("vst2-program-shrinks");
     let state = tone::encode_vst2(&Vst2State::Params { program: 1, values: vec![0.5; 3] });
@@ -1286,7 +1261,7 @@ fn a_tone_whose_program_changes_the_parameter_count_loads_a_fresh_instance() {
     let probe = Probe::new();
     probe.params_on_set_program.store(1, Relaxed);
     let (handle, _) = load_with_tone(&device, 0, Shape { programs: 4, ..instrument(probe) }, Some(dir.binding(0, identity())));
-    assert_eq!(handle.tone(), Some(ToneRestore::Failed));
+    assert_eq!(handle.tone(), Some(Restore::Refused));
     assert_eq!((probe.set_programs.load(Relaxed), probe.sets.load(Relaxed)), (1, 0), "the program was selected, no value set");
     assert_eq!((probe.instances.load(Relaxed), probe.closes.load(Relaxed)), (2, 1), "the half-restored instance was closed");
     assert_eq!(probe.count(EFF_MAINS_CHANGED, 1), 1, "only the fresh instance resumed");
@@ -1300,7 +1275,7 @@ fn a_tone_whose_program_changes_the_parameter_count_loads_a_fresh_instance() {
 /// reaches the caller with its value, and one for an index it still does not have is dropped.
 #[test]
 fn automation_for_a_parameter_added_in_a_restart_reaches_the_caller() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     let (handle, seen) = load(&device, 0, instrument(probe));
@@ -1311,7 +1286,7 @@ fn automation_for_a_parameter_added_in_a_restart_reaches_the_caller() {
 
     assert_eq!(plugin_thread_calls_host(probe, AUDIO_MASTER_AUTOMATE, 5, 0, 0.9), 0);
     assert_eq!(plugin_thread_calls_host(probe, AUDIO_MASTER_AUTOMATE, 4, 0, 0.6), 0);
-    let told = EngineSlotEvent::ParamChanged { id: 4, value: f64::from(0.6f32) };
+    let told = PluginEvent::ParamChanged { id: 4, value: f64::from(0.6f32) };
     assert!(wait_for(|| seen.lock().unwrap().contains(&told)), "the new parameter's report arrives");
     std::thread::sleep(Duration::from_millis(100)); // a few more owner turns
     assert_eq!(*seen.lock().unwrap(), [told], "and nothing for index 5, which the plugin does not have");
@@ -1324,7 +1299,7 @@ fn automation_for_a_parameter_added_in_a_restart_reaches_the_caller() {
 /// stored tone holds the moved value) and tells no caller.
 #[test]
 fn automation_reported_after_the_last_owner_turn_is_in_the_tone_the_unload_stores() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let dir = TempDir::new("vst2-late-automation");
     let probe = Probe::new();
@@ -1357,7 +1332,7 @@ fn automation_reported_after_the_last_owner_turn_is_in_the_tone_the_unload_store
 /// close box, which tells the caller. Each close saves the tone.
 #[test]
 fn the_owner_loop_serves_editor_requests_the_close_box_and_a_foreign_resize() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let dir = TempDir::new("vst2-editor-loop");
     let probe = Probe::new();
@@ -1403,12 +1378,12 @@ fn the_owner_loop_serves_editor_requests_the_close_box_and_a_foreign_resize() {
     assert_eq!(*seen.lock().unwrap(), [], "a request's close tells nobody: its caller knows");
     // SAFETY: a message posted to the owner thread's window, which that thread dispatches.
     unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) }.expect("post WM_CLOSE");
-    assert!(wait_for(|| *seen.lock().unwrap() == [EngineSlotEvent::EditorClosed]), "the caller is told");
+    assert!(wait_for(|| *seen.lock().unwrap() == [PluginEvent::EditorClosed]), "the caller is told");
     let saved = Vst2State::Params { program: 0, values: vec![0.7, 0.0, 0.0] };
     assert!(wait_for(|| stored(&dir).as_ref() == Some(&saved)), "and the tone is saved");
     assert_eq!((probe.edit_closes.load(Relaxed), client_size(hwnd)), (2, (0, 0)));
     assert!(idles_stopped());
-    assert_eq!(*seen.lock().unwrap(), [EngineSlotEvent::EditorClosed], "once");
+    assert_eq!(*seen.lock().unwrap(), [PluginEvent::EditorClosed], "once");
 
     handle.unload().expect("it unloads");
     assert_eq!(probe.closes.load(Relaxed), 1);
@@ -1420,7 +1395,7 @@ fn the_owner_loop_serves_editor_requests_the_close_box_and_a_foreign_resize() {
 /// then, and drops an older one queued from another thread: the queued size never overwrites it.
 #[test]
 fn a_size_asked_for_inside_edit_idle_outlives_an_older_one_queued_from_another_thread() {
-    let _one = engine_slot::one_engine_test_at_a_time();
+    let _one = owned_plugin::one_engine_test_at_a_time();
     let device = device(48_000);
     let probe = Probe::new();
     let shape = Shape { flags: SYNTH | EFF_FLAGS_HAS_EDITOR, ..instrument(probe) };
@@ -1446,40 +1421,6 @@ fn a_size_asked_for_inside_edit_idle_outlives_an_older_one_queued_from_another_t
     assert_eq!(*probe.size_answers.lock().unwrap(), [1], "resized there and then");
     assert_eq!(client_size(hwnd), (800, 600), "and the older queued size never replaced it");
     handle.unload().expect("it unloads");
-}
-
-/// A cycle whose unit the engine does not take (the slot holds another unit): the plugin, resumed
-/// for the install, is stopped and suspended again, as every other failed cycle leaves it.
-#[test]
-fn a_cycle_whose_unit_the_engine_refuses_leaves_the_plugin_suspended() {
-    let _one = engine_slot::one_engine_test_at_a_time();
-    let device = device(48_000);
-    let slot = device.host().slot(0);
-    let (holder, probe) = (Probe::new(), Probe::new());
-    let mut holding = plugin_here(instrument(holder));
-    let (unit, _holder_params, _) = unit_here(&mut holding, 4096);
-    assert!(slot.install(unit, 48_000).is_ok(), "the slot takes the first unit");
-
-    let mut plugin = plugin_here(instrument(probe));
-    let (unit, _params, _) = unit_here(&mut plugin, 4096);
-    let before = probe.opcodes().len();
-    let (unit, err) = plugin.reinstall(unit, &slot).expect_err("the slot is taken");
-    assert!(err.contains("already holds a unit"), "{err}");
-    assert!(!plugin.running, "suspended");
-    let mut refused = cycle_calls(4096);
-    refused.extend([(EFF_STOP_PROCESS, 0), (EFF_MAINS_CHANGED, 0)]);
-    assert_eq!(probe.opcodes()[before..], refused, "resumed for the install, then stopped and suspended");
-    assert_eq!(probe.processes.load(Relaxed), 0);
-    drop(unit);
-    drop(plugin);
-    assert_eq!(probe.opcodes().last(), Some(&(EFF_CLOSE, 0)));
-    assert_eq!(probe.count(EFF_STOP_PROCESS, 0), 2, "the close did not stop it again");
-
-    let back = slot.remove(REMOVE_TIMEOUT).expect("the first unit comes back").map(own::<Vst2Unit>);
-    assert!(back.is_some());
-    drop(back);
-    drop(holding);
-    assert_rendered_only_while_started(holder);
 }
 
 /// `reactivate` at terms unlike the load's (48 kHz, 64 frames) cycles the plugin at the new rate and
@@ -1525,38 +1466,6 @@ fn reactivate_rearms_the_unit_at_new_terms_and_a_refusal_leaves_the_plugin_suspe
     drop(unit);
     drop(plugin);
     assert_eq!(probe.count(EFF_STOP_PROCESS, 0), 2, "the close did not stop it again");
-    assert_rendered_only_while_started(probe);
-}
-
-/// A legacy cycle (`reinstall`, through `reactivate_with`) reads the slot's terms only once the plugin
-/// is suspended: a device swap that lands during the suspend is the one the plugin is configured at,
-/// and the engine takes the unit at once instead of evicting it for a second cycle.
-#[test]
-fn a_cycle_reads_the_terms_after_the_suspend_and_installs_at_a_swap_that_landed_there() {
-    let _one = engine_slot::one_engine_test_at_a_time();
-    let device = device(48_000);
-    let slot = device.host().slot(0);
-    let probe = Probe::new();
-    let mut plugin = plugin_here(instrument(probe));
-    let (unit, _params, _) = unit_here(&mut plugin, 4096);
-    let before = probe.opcodes().len();
-
-    let (unit, rate) = plugin
-        .reactivate_with(unit, || {
-            assert_eq!(probe.opcodes()[before..], [(EFF_STOP_PROCESS, 0), (EFF_MAINS_CHANGED, 0)], "read after the suspend");
-            device.rebuild_at(44_100, 512);
-            slot_terms(&slot)
-        })
-        .unwrap_or_else(|(_, e)| panic!("reactivate failed: {e}"));
-    assert_eq!(rate, 44_100);
-    assert_eq!(probe.opcodes()[before..], cycle_calls(512), "the plugin calls and their order unchanged");
-    assert_eq!(f32::from_bits(probe.rate.load(Relaxed)), 44_100.0);
-    assert!(slot.install(unit, rate).is_ok(), "the engine takes the unit at the swapped rate");
-    assert!(slot.take_evicted().is_none(), "no second cycle");
-
-    let back = slot.remove(REMOVE_TIMEOUT).expect("the unit comes back").map(own::<Vst2Unit>);
-    drop(back);
-    drop(plugin);
     assert_rendered_only_while_started(probe);
 }
 
@@ -1664,7 +1573,7 @@ fn the_keys_a_halt_left_down_are_released_in_the_first_slice_after_the_cycle() {
         let (input, mut out) = ([0.0f32; 64], [0.0f32; 64]);
         // A window the shared counter was reset in runs again (`rt_allocations`); count the runs.
         let mut runs = 0;
-        let allocations = engine_slot::rt_allocations(|| {
+        let allocations = owned_plugin::rt_allocations(|| {
             runs += 1;
             unit.process_mono(192, &input, &[on(7, 72)], &mut out)
         });

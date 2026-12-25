@@ -13,7 +13,7 @@ use crate::engine_io::chain::{PluginRef, UnitSpec};
 use crate::engine_io::chain_cmds::{Added, LoadTone};
 use super::chain_tests::{Rig, BLOCK, OTHER};
 use crate::engine_io::unit_host::UnitHost;
-use crate::host::engine_slot::{EngineSlotEvent, EventSink, PluginFormat};
+use crate::host::owned_plugin::{PluginEvent, EventSink, PluginFormat};
 use crate::host::tone::{encode, TempDir, Tone, ToneBinding, ToneIdentity, ToneStore};
 use crate::host::{unit_owner, ParamDesc, PluginDescriptor};
 
@@ -461,7 +461,7 @@ impl Screen {
     }
 }
 
-type Events = Arc<Mutex<Vec<EngineSlotEvent>>>;
+type Events = Arc<Mutex<Vec<PluginEvent>>>;
 
 /// One drag from `from` to `to`: the parameter it moved, when it moved one. It must move exactly
 /// one (the control under it), tell the drawer that parameter's final value, and the
@@ -486,7 +486,7 @@ fn drag_one(rig: &mut Rig, screen: &Screen, window: u32, events: &Events, format
     eprintln!("drag {from:?} → {to:?} moved {:?} (id {}): {} → {}", b.name, b.id, b.value, a.value);
     let reached = rig.run_until(Duration::from_secs(2), |_| {
         events.lock().unwrap().iter().rev().find_map(|event| match event {
-            EngineSlotEvent::ParamChanged { id, value } if *id == a.id => Some(*value),
+            PluginEvent::ParamChanged { id, value } if *id == a.id => Some(*value),
             _ => None,
         }).is_some_and(|value| (value - a.value).abs() <= 1e-6)
     });
@@ -584,7 +584,7 @@ fn surge_editor_round_trip(format: PluginFormat, env: &str, id: &str) {
     screen.shot(&format!("{tag}-5-reopened"));
     events.lock().unwrap().clear();
     screen.wm_close(window);
-    let closed = rig.run_until(Duration::from_secs(2), |_| events.lock().unwrap().contains(&EngineSlotEvent::EditorClosed));
+    let closed = rig.run_until(Duration::from_secs(2), |_| events.lock().unwrap().contains(&PluginEvent::EditorClosed));
     assert!(closed, "WM_DELETE_WINDOW arrives as the app's EditorClosed");
     assert!(rig.run_until(Duration::from_secs(2), |_| screen.editor_window().is_none()), "no window left after the WM close");
     screen.shot(&format!("{tag}-6-closed-by-wm"));

@@ -13,7 +13,7 @@
 //! runs) and only a file that exports a VST2 entry becomes a bundle. A plugin this build cannot
 //! host (32-bit, a shell) is reported as unsupported, with why, beside the descriptors.
 
-use super::engine_slot::PluginFormat;
+use super::owned_plugin::PluginFormat;
 #[cfg(windows)]
 use super::pe;
 use super::state::{FailedPlugin, NotListed, PluginDescriptor, UnsupportedPlugin};

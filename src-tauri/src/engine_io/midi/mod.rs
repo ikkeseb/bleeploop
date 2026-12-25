@@ -1018,7 +1018,7 @@ impl Core {
 
     /// The replay is queued. Like `pause` and `rebuild`, this changes the core's own state and
     /// nothing else: its caller holds every slot port, so it neither sends nor tells the UI (a sink that
-    /// reached `SlotHost::remove` would wait on a lock its own thread holds). The port thread, woken,
+    /// reached `EngineHost::remove_unit` would wait on a lock its own thread holds). The port thread, woken,
     /// drains what waited and hands the events over (`tick`).
     fn resume(&self) {
         let mut st = self.lock();

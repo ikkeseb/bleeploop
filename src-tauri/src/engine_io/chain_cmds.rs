@@ -30,7 +30,7 @@ use super::unit_host::{
     self, Activated, At, Back, BuiltinFactory, HostMint, Op, OpState, Removal, Spec, SubmitError, Unit, UnitHost,
 };
 use super::EngineHost;
-use crate::host::engine_slot::{EngineSlotEvent, EventSink, PluginFormat};
+use crate::host::owned_plugin::{PluginEvent, EventSink, PluginFormat};
 use crate::host::tone::{Saved, ToneBinding, ToneKey, ToneStore, ToneTokens};
 use crate::host::unit_owner::{self, Answer, ExitLatch, FailClass, LoadFail, UnitOwner};
 use crate::host::{ParamDesc, PluginHostState};
@@ -66,7 +66,7 @@ const BUILTIN_EXIT_WAIT: Duration = Duration::from_millis(200);
 /// Bound for stopping/joining a late entry that finished opening after `join_all` already completed.
 const LATE_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Unheld wait bound for `chain_remove` and `chain_move` (mirrors `host::engine_slot::REMOVE_TIMEOUT`).
+/// Unheld wait bound for `chain_remove` and `chain_move` (mirrors `host::owned_plugin::REMOVE_TIMEOUT`).
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 2 });
 
 /// How long an add waits for a leaving instance of the same plugin file ([`Chains::wait_departing`]).
@@ -99,15 +99,15 @@ pub(crate) const PARAMS_CHANGED: &str = "chain:params-changed";
 /// The window event a unit sends when its load could not restore the plugin's stored settings.
 pub(crate) const TONE_FAILED: &str = "chain:tone-failed";
 
-/// Pure mapping from an owner's [`EngineSlotEvent`] to its `chain:*` window event name and payload.
-pub(crate) fn chain_event(unit: UnitId, event: EngineSlotEvent) -> (&'static str, serde_json::Value) {
+/// Pure mapping from an owner's [`PluginEvent`] to its `chain:*` window event name and payload.
+pub(crate) fn chain_event(unit: UnitId, event: PluginEvent) -> (&'static str, serde_json::Value) {
     match event {
-        EngineSlotEvent::EditorClosed => (EDITOR_CLOSED, serde_json::json!({ "unit": unit })),
-        EngineSlotEvent::ParamChanged { id, value } => {
+        PluginEvent::EditorClosed => (EDITOR_CLOSED, serde_json::json!({ "unit": unit })),
+        PluginEvent::ParamChanged { id, value } => {
             (PARAM_CHANGED, serde_json::json!({ "unit": unit, "id": id, "value": value }))
         }
-        EngineSlotEvent::ParamsChanged => (PARAMS_CHANGED, serde_json::json!({ "unit": unit })),
-        EngineSlotEvent::ToneFailed { name } => (TONE_FAILED, serde_json::json!({ "unit": unit, "name": name })),
+        PluginEvent::ParamsChanged => (PARAMS_CHANGED, serde_json::json!({ "unit": unit })),
+        PluginEvent::ToneFailed { name } => (TONE_FAILED, serde_json::json!({ "unit": unit, "name": name })),
     }
 }
 
@@ -1011,7 +1011,6 @@ impl Chains {
         self.sweep(Some(host));
         let (spec, bypassed) = spec.into_spec().map_err(refused)?;
         match spec {
-            Spec::Legacy => Err(refused("legacy unit spec is not valid for chain_add".to_string())),
             Spec::Builtin { kind, params } => {
                 self.add_builtin(host, slot, unit, kind, params, at, engine, bypassed)
             }
@@ -1521,9 +1520,6 @@ impl Chains {
             let still_in_slot = {
                 let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
                 match state.model.find_plate(unit) {
-                    Some((_, p)) if p.legacy => {
-                        return Err(format!("unit {unit} belongs to a legacy plugin slot, not a chain"));
-                    }
                     Some((s, _)) if s == slot => true,
                     Some(_) => false,
                     None => return Err(format!("unit {unit} not found")),
@@ -1570,9 +1566,6 @@ impl Chains {
             let still_in_slot = {
                 let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
                 match state.model.find_plate(unit) {
-                    Some((_, p)) if p.legacy => {
-                        return Err(format!("unit {unit} belongs to a legacy plugin slot, not a chain"));
-                    }
                     Some((s, _)) if s == slot => true,
                     Some(_) => false,
                     None => return Err(format!("unit {unit} not found")),
@@ -1596,7 +1589,7 @@ impl Chains {
 
     /// On shutdown, while the device still plays: atomically mark closing under the registry locks
     /// (so no add can slip past the snapshot), sweep finished entries, send a removal for every
-    /// registered or in-flight non-legacy chain unit, and wait for all of them under one 2 s deadline
+    /// registered or in-flight unit, and wait for all of them under one 2 s deadline
     /// (held ops return at once with the host closing). Each removal is the shutdown's
     /// (`EngineHost::remove_unit_keeping_tone`): a plugin unit it ends keeps `unit-<id>.tone` for the next
     /// launch's restore under its id, and the slot's file stays as it was; one already leaving (the
@@ -1705,9 +1698,6 @@ impl Chains {
             let slot = {
                 let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
                 match state.model.find_plate(unit) {
-                    Some((_, p)) if p.legacy => {
-                        return Err(format!("unit {unit} belongs to a legacy plugin slot, not a chain"));
-                    }
                     Some((s, _)) => s,
                     None => return Ok(Reloaded::Moved),
                 }
@@ -1723,9 +1713,6 @@ impl Chains {
                 let Some((plate_slot, plate)) = state.model.find_plate(unit) else {
                     return Ok(Reloaded::Moved);
                 };
-                if plate.legacy {
-                    return Err(format!("unit {unit} belongs to a legacy plugin slot, not a chain"));
-                }
                 if plate_slot != slot {
                     continue;
                 }
@@ -1998,7 +1985,6 @@ impl Chains {
         unit: UnitId,
     ) -> Result<(), String> {
         current_document(doc.0, doc.1)?;
-        reject_if_legacy(host, unit)?;
         self.sweep(Some(host));
         let entry = {
             let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
@@ -2024,7 +2010,6 @@ impl Chains {
         unit: UnitId,
     ) -> Result<(), String> {
         current_document(doc.0, doc.1)?;
-        reject_if_legacy(host, unit)?;
         self.sweep(Some(host));
         let entry = {
             let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
@@ -2052,7 +2037,6 @@ impl Chains {
         unit: UnitId,
     ) -> Result<Vec<ParamDesc>, String> {
         current_document(doc.0, doc.1)?;
-        reject_if_legacy(host, unit)?;
         self.sweep(Some(host));
         let entry = {
             let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
@@ -2074,7 +2058,6 @@ impl Chains {
         value: f64,
     ) -> Result<(), String> {
         current_document(doc.0, doc.1)?;
-        reject_if_legacy(host, unit)?;
         self.sweep(Some(host));
         let entry = {
             let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
@@ -2115,7 +2098,6 @@ impl Chains {
     /// Save `unit`'s tone now, through its owner, and answer what the save did. A failed write is an error
     /// (`ToneKeeper::save`).
     pub(crate) fn save_tone(&self, host: &EngineHost, unit: UnitId) -> Result<Saved, String> {
-        reject_if_legacy(host, unit)?;
         self.sweep(Some(host));
         let entry = {
             let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
@@ -2424,18 +2406,9 @@ pub(super) fn current_document(state: &PluginHostState, frontend_epoch: u32) -> 
     }
 }
 
-fn reject_if_legacy(host: &EngineHost, unit: UnitId) -> Result<(), String> {
-    let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
-    if state.model.find_plate(unit).is_some_and(|(_, p)| p.legacy) {
-        return Err(format!("unit {unit} belongs to a legacy plugin slot, not a chain"));
-    }
-    Ok(())
-}
-
 fn find_unit_slot(host: &EngineHost, unit: UnitId) -> Result<usize, String> {
     let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
     match state.model.find_plate(unit) {
-        Some((_, p)) if p.legacy => Err(format!("unit {unit} belongs to a legacy plugin slot, not a chain")),
         Some((s, _)) => Ok(s),
         None => Err(format!("unit {unit} not found")),
     }
@@ -2444,7 +2417,6 @@ fn find_unit_slot(host: &EngineHost, unit: UnitId) -> Result<usize, String> {
 fn is_unit_leaving(host: &EngineHost, unit: UnitId) -> bool {
     let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
     match state.model.find_plate(unit) {
-        Some((_, p)) if p.legacy => false,
         Some((s, p)) => p.state == PlateState::Leaving || state.model.pending_remove_op(s, unit).is_some(),
         None => state.model.has_pending_remove(unit),
     }

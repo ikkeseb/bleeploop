@@ -24,7 +24,7 @@ use crate::engine_io::fake_driver::{Fake, FakeDriver};
 use crate::engine_io::test_rig::{start_take, stop_take, TestDevice, PATIENCE};
 use crate::engine_io::unit_host::{Activated, BuiltinFactory, OpState, Params, Removal, Spec, Terms, Unit, UnitHost};
 use crate::engine_io::{DeviceRequest, EngineHost, HostConfig};
-use crate::host::engine_slot::{EngineSlotEvent, EventSink, PluginFormat};
+use crate::host::owned_plugin::{PluginEvent, EventSink, PluginFormat};
 use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneIdentity, ToneStore};
 use crate::host::unit_owner::{self, Answer, UnitOwner};
 use crate::host::PluginHostState;
@@ -386,7 +386,7 @@ fn d_stale_frontend_epoch_refused_for_add_remove_move() {
 
     let err_add = add_builtin(&chains, host, (&doc_state, old_epoch), 0, 30, echo_spec(0.5, false), 0).unwrap_err();
     assert!(err_add.contains("stale frontend epoch"), "{err_add}");
-    assert!(engine_chain_summary(&device, 0).is_empty() && !host.core.state.lock().unwrap().table.has_any_chain(), "stale add must reserve nothing");
+    assert!(engine_chain_summary(&device, 0).is_empty() && !host.core.state.lock().unwrap().table.has_any_row(), "stale add must reserve nothing");
 
     // Seed two real units under new_epoch so remove and move would otherwise succeed.
     assert_eq!(add_builtin(&chains, host, (&doc_state, new_epoch), 0, 31, echo_spec(0.5, false), 0), Ok(Added::Seated));
@@ -965,7 +965,7 @@ fn j_shutdown_with_held_removal_in_open_take_finishes_well_inside_its_bound() {
         "both boxes must be returned by device shutdown and dropped, not abandoned"
     );
     let st = host.core.state.lock().unwrap();
-    assert!(!st.table.has_any_chain(), "every owner thread released its row and exited");
+    assert!(!st.table.has_any_row(), "every owner thread released its row and exited");
 }
 
 /// (k) `into_spec`: each refusal and each accepted shape (bypass carried, params kept in order).
@@ -1287,22 +1287,22 @@ fn r2_b_failed_plugin_add_via_real_load_unit_marks_plate_failed_and_clears_affin
 /// R2 (c): `chain_event`'s mappings, names and payload keys exact (`unit`, `id`, `value`, `name`).
 #[test]
 fn r2_c_chain_event_mappings_exact() {
-    let (name, val) = chain_event(7, EngineSlotEvent::EditorClosed);
+    let (name, val) = chain_event(7, PluginEvent::EditorClosed);
     assert_eq!(name, EDITOR_CLOSED);
     assert_eq!(name, "chain:editor-closed");
     assert_eq!(val, serde_json::json!({ "unit": 7 }));
 
-    let (name, val) = chain_event(9, EngineSlotEvent::ParamChanged { id: 42, value: 0.75 });
+    let (name, val) = chain_event(9, PluginEvent::ParamChanged { id: 42, value: 0.75 });
     assert_eq!(name, PARAM_CHANGED);
     assert_eq!(name, "chain:param-changed");
     assert_eq!(val, serde_json::json!({ "unit": 9, "id": 42, "value": 0.75 }));
 
-    let (name, val) = chain_event(12, EngineSlotEvent::ParamsChanged);
+    let (name, val) = chain_event(12, PluginEvent::ParamsChanged);
     assert_eq!(name, PARAMS_CHANGED);
     assert_eq!(name, "chain:params-changed");
     assert_eq!(val, serde_json::json!({ "unit": 12 }));
 
-    let (name, val) = chain_event(13, EngineSlotEvent::ToneFailed { name: "Amp".to_string() });
+    let (name, val) = chain_event(13, PluginEvent::ToneFailed { name: "Amp".to_string() });
     assert_eq!(name, "chain:tone-failed");
     assert_eq!(val, serde_json::json!({ "unit": 13, "name": "Amp" }));
 }
@@ -1550,43 +1550,6 @@ fn start_take_on_host(host: &EngineHost) {
     }
 }
 
-/// Finding 1: chain commands never act on a legacy plate (reachable even with app factory `None`).
-#[test]
-fn p4f1_1_chain_commands_refuse_legacy_plate() {
-    let device = start_device();
-    let host = device.host();
-    let doc_state = PluginHostState::default();
-    let epoch = doc_state.begin_frontend_session();
-    let chains = Chains::new();
-
-    // Seat a legacy plate in slot 0 with id 1.
-    let legacy_uh = host.unit(0, 1, Spec::Legacy, 0, false).expect("reserve legacy plate");
-    let terms = legacy_uh.terms().expect("terms");
-    let op = legacy_uh.submit(Box::new(StandInPlugin), terms).map_err(|(_, e)| e).expect("submit legacy");
-    assert_eq!(host.wait_op(op, Duration::from_secs(2)), Ok(OpState::Applied));
-
-    let pref = PluginRef { format: "clap".into(), path: "C:\\plugins\\Amp.clap".into(), id: "amp.one".into() };
-    assert!(chains.remove(host, (&doc_state, epoch), 1).is_err(), "chain_remove must refuse legacy plate");
-    assert!(chains.move_unit(host, (&doc_state, epoch), 1, 0).is_err(), "chain_move must refuse legacy plate");
-    assert!(
-        chains.reload(host, (&doc_state, epoch), None, 1, pref, 10, 1, noop_sink(), &no_open).is_err(),
-        "chain_reload must refuse legacy plate"
-    );
-    assert!(chains.open_editor(host, (&doc_state, epoch), 1).is_err(), "chain_open_editor must refuse legacy plate");
-    assert!(chains.close_editor(host, (&doc_state, epoch), 1).is_err(), "chain_close_editor must refuse legacy plate");
-    assert!(chains.list_params(host, (&doc_state, epoch), 1).is_err(), "chain_list_params must refuse legacy plate");
-    assert!(chains.set_param(host, (&doc_state, epoch), 1, 0, 0.5).is_err(), "chain_set_param must refuse legacy plate");
-    assert!(chains.tone_take(host, (&doc_state, epoch), 1).is_err(), "chain_tone_take must refuse legacy plate");
-
-    // Legacy unit must remain untouched in the engine.
-    assert_eq!(engine_chain_summary(&device, 0), vec![(1, false)]);
-
-    let Removal::Sent(rem) = host.remove_unit(1).unwrap() else { panic!("expected Sent") };
-    assert_eq!(host.wait_op(rem, Duration::from_secs(2)), Ok(OpState::Applied));
-    drop(legacy_uh.take_back());
-    legacy_uh.release();
-}
-
 /// Finding 2a: owner spawn failure drops the box and releases the reservation row cleanly.
 #[test]
 fn p4f1_2a_spawn_failure_releases_row_and_drops_box() {
@@ -1605,7 +1568,7 @@ fn p4f1_2a_spawn_failure_releases_row_and_drops_box() {
     {
         let st = host.core.state.lock().unwrap();
         assert!(!st.table.is_id_reserved(201), "row must be released on spawn failure");
-        assert!(!st.table.has_any_chain(), "no stranded chain row on spawn failure");
+        assert!(!st.table.has_any_row(), "no stranded chain row on spawn failure");
     }
     // Same id can now be added cleanly.
     assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), 0, 201, echo_spec(0.5, false), 0), Ok(Added::Seated));
@@ -1667,7 +1630,7 @@ fn p4f1_2b_shutdown_during_owner_startup_drops_box() {
         "box must be dropped cleanly, never abandoned/leaked across shutdown gap"
     );
     let st = host.core.state.lock().unwrap();
-    assert!(!st.table.has_any_chain(), "every owner released its row");
+    assert!(!st.table.has_any_row(), "every owner released its row");
 }
 
 /// Finding 3b: a refused add's cleanup resolves by its own install token and never stops a newer

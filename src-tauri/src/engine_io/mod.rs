@@ -25,7 +25,6 @@
 //! | `rebuild` | the engine swap: a new engine in place of the old, or none, with the units, the settings, the gate and the input path carried over |
 //! | `callback` | W: the callback bodies (ASIO and WASAPI, input and output) and a run's shared state |
 //! | `driver` | W: the seam the owner opens streams through; `cpal_driver` is the real one, `fake_driver` (tests) the hardware-free one |
-//! | `slot_host` | W: [`SlotHost`]: a legacy plugin slot's install/remove/eviction handshake, an adapter over `unit_host`'s table |
 //! | `unit_host` | the chain units' handshake with the engine: the table of installs (one row per `UnitHost`, its install token and mailbox), each port message as an op settled from the slot's `Event::Seat`s, the gate that holds a reseating unit's commands and the kind toggles (`Toggle::Units`) behind or before them, in one send order, a rebuild's handoff of every row |
 //! | `chain` | the model of the slots' chains as the engine applied them, and its wire shapes: what the feed's `chains` carries |
 //! | `builtins` | the chain host's built-in factory: ECHO, REVERB, RING MOD, OTT and SYNTH from `lf_engine::units` at the engine's rate, their params applied and answered as the engine would (a SYNTH with no pick plays Lead) |
@@ -85,7 +84,7 @@
 //! - **Every stop fades and punches out.** A switch or close ramps the output to silence (10 ms, then
 //!   two silent callbacks: a dropped ASIO stream leaves the driver playing its last two buffers), drops
 //!   the output then the input, and punches out a take in flight (STATUS E3). A loss drops at once. A
-//!   new sample rate builds a new engine: the plugin units go back to their owners (`SlotHost`), and the
+//!   new sample rate builds a new engine: the plugin units go back to their owners (`unit_host`), and the
 //!   loops go with the old engine.
 //! - **A loss keeps the engine and its slots.** An error callback latches and the owner drops the
 //!   streams: an ASIO driver rebuilds from its cache, else the owner falls back to the WASAPI default;
@@ -121,8 +120,8 @@
 //!   engine at another rate reports [`DeviceEvent::LoopsDropped`], whether or not that device then
 //!   starts, and the UI keeps the loops in its recovery (`src/session/autosave.ts`).
 //! - **`Core::running` is up from just before the streams start until just after they drop,** so a
-//!   slot host never takes the engine lock from under a callback (it waits on its port instead). The
-//!   owner raises it under the engine lock, and a slot host checks it again once it holds the lock.
+//!   unit's owner never takes the engine lock from under a callback (it waits on its port instead). The
+//!   device owner raises it under the engine lock, and `service_slots_if_idle` checks it again once it holds the lock.
 //! - **A fault replaces the engine.** A panic caught under the engine lock (a callback, the idle slot
 //!   service, a punch-out) latches `Core::fault`; the owner then builds a new engine at the same rate
 //!   and restarts the device that ran. The loops go with the faulted engine, its units back to their
@@ -198,8 +197,6 @@ mod session;
 pub(crate) mod settings;
 #[cfg(windows)]
 pub mod share;
-#[cfg(windows)]
-pub mod slot_host;
 #[cfg(all(windows, debug_assertions))]
 pub(crate) mod tone;
 #[cfg(all(test, windows))]
@@ -241,8 +238,6 @@ use owner::{OwnerLink, Request};
 
 #[cfg(windows)]
 pub use frame_clock::FrameClock;
-#[cfg(windows)]
-pub use slot_host::SlotHost;
 
 /// The device backend a request asks for and a running device reports; on the wire its name.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -716,7 +711,7 @@ pub(crate) struct Core {
     pub(crate) fault: AtomicBool,
     /// A device callback runs or is about to: the owner sets it just before the streams start and
     /// clears it just after they drop. While it is false, a slot host may take the engine lock itself
-    /// (`SlotHost`); while it is true, it waits for the callback to service its port. On JACK it is up
+    /// (`service_slots_if_idle`); while it is true, it waits for the callback to service its port. On JACK it is up
     /// from before the engine leaves `rt` for a device until after it is back.
     pub(crate) running: AtomicBool,
     /// The engine's sample rate (0 before the first device opens).
@@ -786,7 +781,7 @@ pub(crate) struct Core {
 /// queue's commands were made for is gone either way. It needs nothing of
 /// the WebView, so a stalled UI cannot hold a recovery up. Its methods change the input path's own
 /// state and nothing else: the caller holds every slot port, so they send nothing and call no UI sink
-/// (one that reached `SlotHost::remove` would wait on a lock its own thread holds); the input path's
+/// (one that reached `EngineHost::remove_unit` would wait on a lock its own thread holds); the input path's
 /// own thread does both afterwards.
 pub trait RebuildHook: Send + Sync {
     /// Hold back fresh input and stop sending.
@@ -897,21 +892,6 @@ impl Core {
     #[cfg(debug_assertions)]
     pub(crate) fn slot_occupied(&self, slot: usize) -> bool {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).table.slot_occupied(slot)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn legacy_has_evicted(&self, slot: usize) -> bool {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).table.legacy_has_evicted(slot)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn legacy_occupied(&self, slot: usize) -> bool {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).table.legacy_slot_occupied(slot)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn legacy_unit_id(&self, slot: usize) -> lf_engine::UnitId {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).table.legacy_unit_id(slot)
     }
 
     /// A feed's drain ends, still under `settings` (`Core::feed_passes`).
@@ -1371,7 +1351,7 @@ impl EngineHost {
 
     /// With no device running nothing renders, so nothing offers again what the full event ring refused at
     /// the stop (`Engine::publish_idle`): do it here, under the engine lock, as a slot host services its
-    /// port (`SlotHost::service_if_idle`). The feed calls it every tick, before it drains.
+    /// port (`Core::service_slots_if_idle`). The feed calls it every tick, before it drains.
     pub(crate) fn publish_if_idle(&self) {
         #[cfg(target_os = "linux")]
         self.jack_tick();
@@ -1478,13 +1458,6 @@ impl EngineHost {
         self.core.rate()
     }
 
-    /// A plugin owner's handle on `slot` (panics on a slot ≥ `SLOT_COUNT`). Each call is a new owner:
-    /// a unit comes back only to the handle that installed it, or a clone of it.
-    pub fn slot(&self, slot: usize) -> SlotHost {
-        assert!(slot < SLOT_COUNT, "no slot {slot}");
-        SlotHost::new(self.core.clone(), slot)
-    }
-
     /// Register what an engine rebuild tells the input path ([`RebuildHook`]); `None` removes it.
     pub fn set_rebuild_hook(&self, hook: Option<Arc<dyn RebuildHook>>) {
         *self.core.rebuild_hook.lock().unwrap_or_else(|e| e.into_inner()) = hook;
@@ -1503,7 +1476,7 @@ impl EngineHost {
     }
 
     /// Close the device and join the owner thread. The engine drops on the owner thread; a plugin unit
-    /// still in it goes back to its owner first, stopped (`SlotHost::remove` / `take_evicted`). Later
+    /// still in it goes back to its owner first, stopped (`UnitHost::take_back`). Later
     /// requests fail.
     pub fn shutdown(&self) {
         let link = self.core.owner.lock().ok().and_then(|mut owner| owner.take());

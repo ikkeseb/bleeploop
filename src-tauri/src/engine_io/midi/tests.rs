@@ -1206,7 +1206,7 @@ fn rebuild(io: &super::super::Core) {
 }
 
 // Review fix: the rebuild's handshake runs while its caller holds every slot port, so it hands the UI
-// nothing (a sink that reached `SlotHost::remove` would wait on that thread's own lock); an event
+// nothing (a sink that reached `EngineHost::remove_unit` would wait on that thread's own lock); an event
 // still waiting at the rebuild goes out from the port thread, with no slot port held.
 #[test]
 fn a_rebuild_hands_the_ui_nothing_under_the_slot_ports() {

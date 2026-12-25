@@ -1,7 +1,7 @@
 //! The native CLAP host's shared plugin plumbing (Windows-only — clack + MMCSS): the host callbacks
 //! (`LfHost`), the event and request types, the editor, parameter and channel queries the engine's
 //! CLAP owner (`clap_engine.rs`) runs on. The gotchas are in `src-tauri/AGENTS.md`. Also hosts the
-//! VST3 second format (`vst3_host`, `vst3.rs`) and the engine slots (`engine_slot.rs`) as child
+//! VST3 second format (`vst3_host`, `vst3.rs`) and the unit owner (`owned_plugin.rs`, `unit_owner.rs`) as child
 //! modules; both reach these items through `super::`.
 
 use super::editor_window::{
@@ -67,7 +67,7 @@ fn editor_parent_window(hwnd: HWND) -> Window<'static> {
 
 // ---- P9.5 control plane: main→audio event ring + main→owner state requests -----------------
 
-/// One parameter change crossing the command→audio rtrb ring: `EngineSlotHandle::set_param` and a
+/// One parameter change crossing the command→audio rtrb ring: `UnitOwner::set_param` and a
 /// VST3 editor's `performEdit` push it, the unit applies it at its next block start. `Copy` POD (the
 /// id stays a raw `u32`; the RT side validates it, CLAP with `ClapId::from_raw`, so an invalid id can
 /// never panic the audio thread). Notes never ride this ring: the engine hands them to `process`.
@@ -80,7 +80,7 @@ pub struct ParamEvent {
 /// rtrb depth (events buffered between a command push and the next RT drain). Generous: at the
 /// ~10 ms WASAPI block the audio thread drains up to `MAX_EVENTS_PER_BLOCK` each block (≫ any human
 /// or single-knob input rate), so overflow is unreachable in practice; a set that finds the ring full
-/// is refused (`EngineSlotHandle::set_param` answers an error), nothing is coalesced. True
+/// is refused (`UnitOwner::set_param` answers an error), nothing is coalesced. True
 /// per-paramId coalescing is deferred until a param/automation UI can actually outrun this (post-P9.5);
 /// the deep ring makes it moot now.
 const EVENT_RING_CAP: usize = 1024;
@@ -104,7 +104,7 @@ pub enum OwnerRequest {
     /// with what the save did (the tone file's bytes, and whether the store took them).
     SaveTone(std::sync::mpsc::SyncSender<Result<super::tone::Saved, String>>),
     ListParams(std::sync::mpsc::SyncSender<Result<Vec<ParamDesc>, String>>),
-    /// VST3 only: mirror a HOST-originated parameter set (`plugin_set_param`) to the edit
+    /// VST3 only: mirror a HOST-originated parameter set (`UnitOwner::set_param`) to the edit
     /// controller with `IEditController::setParamNormalized`. The processor already gets the value
     /// through the main→audio ring; the controller is a separate object and the VST3 host contract
     /// says the host keeps it in sync — it is what the plugin's GUI displays and what decides a
@@ -126,9 +126,9 @@ pub enum OwnerRequest {
     ),
 }
 
-/// The parameter ids the host last enumerated for a slot (`listParams`: at load, on every
-/// `plugin_list_params`, and when the plugin reports a rescan). Written only by the owner thread,
-/// read by command threads; the audio thread never sees it. `plugin_set_param` checks against it
+/// The parameter ids the host last enumerated for a plugin (`listParams`: at load, on every
+/// `UnitOwner::list_params`, and when the plugin reports a rescan). Written only by the owner thread,
+/// read by command threads; the audio thread never sees it. `UnitOwner::set_param` checks against it
 /// because an id the plugin never listed can crash the plugin (Surge's ids are hash-like).
 pub(super) type ParamIds = Arc<std::sync::RwLock<std::collections::HashSet<u32>>>;
 
@@ -141,7 +141,7 @@ pub(super) fn publish_param_ids(ids: &ParamIds, params: &[ParamDesc]) {
 }
 
 /// The reply channel of a request the caller waits on with a bound (`owner_request_5s`).
-/// Rendezvous, for `load_ready_channel`'s reason: a reply sent once the caller has stopped waiting
+/// Rendezvous: a reply sent once the caller has stopped waiting
 /// fails at the owner instead of sitting in the channel, so the owner learns it was not delivered
 /// and undoes what it did (the `OpenEditor` arm closes the editor it opened).
 fn owner_reply_channel<T>() -> (std::sync::mpsc::SyncSender<T>, std::sync::mpsc::Receiver<T>) {
@@ -217,7 +217,7 @@ fn clap_param_descs(
     Ok(out)
 }
 
-/// Owner-side PRE-START cancellation gate of the shared owner loop (`engine_slot::serve`). `None` = the
+/// Owner-side PRE-START cancellation gate of the shared owner loop (`unit_owner::serve_unit`). `None` = the
 /// caller's 5 s wait expired before the owner reached this request, so it must not run at all: the
 /// frontend has booked the operation as failed, and the reply drops with the request (an ignored
 /// send is already the norm here). A request that PASSES here can still be cancelled mid-call —
@@ -811,36 +811,6 @@ impl HostHandlers for LfHost {
     }
 }
 
-/// The owner → load command channel of an engine slot's load (`engine_slot::load`). Rendezvous
-/// (capacity 0): a send that succeeds was received, so no result can sit unread in the channel when
-/// the command's 15 s timeout drops the receiver; a late one goes back to the owner, which undoes it.
-/// With a buffer, a result sent between that timeout and the drop would sit in it and leave with the
-/// channel, its plugin never torn down.
-fn load_ready_channel<T>() -> (std::sync::mpsc::SyncSender<T>, std::sync::mpsc::Receiver<T>) {
-    std::sync::mpsc::sync_channel(0)
-}
-
-#[cfg(test)]
-mod load_channel_tests {
-    use super::*;
-
-    /// The window the rendezvous closes: the load command's receiver still exists but no longer
-    /// receives (between its 15 s timeout and its drop). The load channel must refuse a result
-    /// then, so it goes back to the owner instead of leaving with the channel.
-    #[test]
-    fn the_load_channel_holds_no_result_its_command_is_not_receiving() {
-        let (ready_tx, ready_rx) = load_ready_channel::<Result<&str, String>>();
-        assert!(
-            matches!(
-                ready_tx.try_send(Ok("loaded plugin")),
-                Err(std::sync::mpsc::TrySendError::Full(Ok("loaded plugin")))
-            ),
-            "a result the command is not receiving must be refused, not buffered"
-        );
-        assert!(ready_rx.try_recv().is_err(), "nothing sits unread in the channel");
-    }
-}
-
 /// Hard ceilings for rows allocated from foreign plugin metadata. A malformed plugin can report an
 /// arbitrary count, and sizing an allocation from it aborts the whole process (an allocation
 /// failure does not unwind); validating the count first turns that into the normal error path.
@@ -983,11 +953,9 @@ impl<T: lf_engine::UnitProcessor + ?Sized> ProcessMono for T {
 mod vst3_host;
 
 // Engine mode (briefing: `src-tauri/AGENTS.md` § Plugin hosting): the same plugins as units inside the native
-// engine's callback, each with its own owner thread (`engine_io/plugins.rs` routes to them).
-#[path = "engine_slot.rs"]
-pub(crate) mod engine_slot;
-// Chain units run on Windows and Linux; VST2 is Windows-only.
-#[cfg(any(windows, target_os = "linux"))]
+// engine's callback, each with its own owner thread. VST2 is Windows-only.
+#[path = "owned_plugin.rs"]
+pub(crate) mod owned_plugin;
 #[path = "unit_owner.rs"]
 pub(crate) mod unit_owner;
 #[path = "clap_engine.rs"]

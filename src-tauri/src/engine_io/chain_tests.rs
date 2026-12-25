@@ -1,4 +1,4 @@
-//! Tests for E2 P2: the table, the model, the gate, the rebuild handoff, and legacy `SlotHost`.
+//! Tests for E2 P2: the table, the model, the gate, and the rebuild handoff.
 
 use std::any::Any;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release, SeqCst}};
@@ -1051,219 +1051,6 @@ fn shutdown_with_take_open_and_feed_stopped_ends_well_inside_its_bound() {
     u.release();
 }
 
-/// 16. Finding 1: a legacy install of a latent unit during a take returns within the settle bound
-///     (not after the take), seats when the take ends, and a refusal at the take's end reaches
-///     `take_evicted` with its reason.
-#[test]
-fn legacy_install_during_take_returns_within_settle_seats_on_end_and_surfaces_refusal() {
-    // Part A: latent legacy unit installed during an open take returns within SETTLE while the
-    // take is still recording, and seats once the take ends.
-    {
-        let device = TestDevice::start(48_000, 64, Duration::from_millis(5), |_| 0.0);
-        let host = device.host();
-        let slot = host.slot(0);
-        let stops = Arc::new(AtomicUsize::new(0));
-
-        start_take(&device);
-
-        let settle = Duration::from_secs(2);
-        let began = Instant::now();
-        let installed = std::thread::scope(|s| {
-            let installer = s.spawn(|| slot.install(LatentUnit::new(11, 64, stops.clone()), 48_000));
-            let deadline = Instant::now() + settle;
-            while !installer.is_finished() && Instant::now() < deadline {
-                let mut ev = Vec::new();
-                host.drain_feed(&mut ev);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let finished_in_time = installer.is_finished();
-            let elapsed = began.elapsed();
-            if !finished_in_time {
-                // End the take so the scoped thread can unwind cleanly before asserting.
-                stop_take(&device);
-                while !installer.is_finished() {
-                    let mut ev = Vec::new();
-                    host.drain_feed(&mut ev);
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            }
-            let res = installer.join().unwrap();
-            (finished_in_time, elapsed, res)
-        });
-        assert!(
-            installed.0 && installed.1 < settle,
-            "legacy install during take must return within SETTLE (2 s), took {} ms",
-            installed.1.as_millis()
-        );
-        assert!(installed.2.is_ok(), "held legacy install returns Ok");
-
-        // Still recording and still held (not seated yet).
-        let mut ev = Vec::new();
-        let (_, ov) = host.drain_feed(&mut ev);
-        assert_eq!(ov.unwrap().lane(0).state, LaneState::Recording, "take is still open when install returns");
-        assert!(engine_chain_ids(&device, 0).is_empty(), "latent unit must not seat while take is open");
-
-        // End the take: the unit seats in slot 0.
-        stop_take(&device);
-        let seat_deadline = Instant::now() + PATIENCE;
-        let id = host.core.legacy_unit_id(0);
-        assert_ne!(id, 0);
-        while engine_chain_ids(&device, 0) != vec![(id, false)] {
-            let mut ev = Vec::new();
-            host.drain_feed(&mut ev);
-            assert!(Instant::now() < seat_deadline, "held legacy unit never seated after take ended");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let back = slot.remove(PATIENCE).expect("remove").expect("unit");
-        assert_eq!(back.into_any().downcast::<LatentUnit>().unwrap().tag, 11);
-        assert_eq!(stops.load(SeqCst), 1);
-    }
-
-    // Part B: a legacy install held behind an open take whose verdict at the take's end is
-    // Refused(Latency) returns within SETTLE, then delivers Back::Refused { why: Latency }
-    // through the mailbox and `take_evicted`, freeing the slot.
-    {
-        let device = TestDevice::start(48_000, 64, Duration::from_millis(5), |_| 0.0);
-        let host = device.host();
-        let stops = Arc::new(AtomicUsize::new(0));
-
-        // Seat a 64-frame blocker directly on slot 0 (no table row) and hold its removal during a
-        // take so the legacy install queues behind the held op and is judged when the take ends.
-        let blocker_id: UnitId = 999;
-        let blocker_tok: u64 = 999_999;
-        let blocker_op = {
-            let mut port = host.core.ports[0].lock().unwrap();
-            let mut state = host.core.state.lock().unwrap();
-            let gen = host.core.engine_gen.load(std::sync::atomic::Ordering::Acquire);
-            assert!(port
-                .as_mut()
-                .unwrap()
-                .install_at(blocker_id, blocker_tok, 0, false, None, LatentUnit::new(99, 64, stops.clone()))
-                .is_ok());
-            let op = state.model.mint_op(blocker_tok, gen, 0);
-            state.model.push_pending(
-                0,
-                super::chain::PendingOp {
-                    op,
-                    unit: blocker_id,
-                    seat_op: lf_engine::SeatOp::Install,
-                    state: OpState::Pending,
-                    kind: super::chain::PendingKind::Install {
-                        token: blocker_tok,
-                        is_reload: false,
-                        replaces: None,
-                        at: 0,
-                        source: false,
-                    },
-                },
-            );
-            op
-        };
-        assert_eq!(host.wait_op(blocker_op, PATIENCE).unwrap(), OpState::Applied);
-
-        start_take(&device);
-
-        // Hold blocker's removal during the take.
-        let rem_op = {
-            let mut port = host.core.ports[0].lock().unwrap();
-            let mut state = host.core.state.lock().unwrap();
-            let gen = host.core.engine_gen.load(std::sync::atomic::Ordering::Acquire);
-            assert!(port.as_mut().unwrap().remove(blocker_id));
-            let op = state.model.mint_op(blocker_tok, gen, 0);
-            state.model.push_pending(
-                0,
-                super::chain::PendingOp {
-                    op,
-                    unit: blocker_id,
-                    seat_op: lf_engine::SeatOp::Remove,
-                    state: OpState::Pending,
-                    kind: super::chain::PendingKind::Remove { owner_token: None },
-                },
-            );
-            op
-        };
-        let held_deadline = Instant::now() + PATIENCE;
-        while {
-            let mut ev = Vec::new();
-            host.drain_feed(&mut ev);
-            host.core.state.lock().unwrap().poll(rem_op) != OpState::Held
-        } {
-            assert!(Instant::now() < held_deadline, "blocker remove never entered Held");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-
-        // Legacy install of an over-budget latent unit while slot 0 is held: must return Ok within
-        // SETTLE (before the take ends), then be refused with SeatRefusal::Latency at take's end.
-        let slot = host.slot(0);
-        let past = max_chain_latency(48_000) + 1;
-        let settle = Duration::from_secs(2);
-        let began = Instant::now();
-        let installed = std::thread::scope(|s| {
-            let installer = s.spawn(|| slot.install(LatentUnit::new(77, past, stops.clone()), 48_000));
-            let deadline = Instant::now() + settle;
-            while !installer.is_finished() && Instant::now() < deadline {
-                let mut ev = Vec::new();
-                host.drain_feed(&mut ev);
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            let finished_in_time = installer.is_finished();
-            let elapsed = began.elapsed();
-            if !finished_in_time {
-                stop_take(&device);
-                while !installer.is_finished() {
-                    let mut ev = Vec::new();
-                    host.drain_feed(&mut ev);
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            }
-            let res = installer.join().unwrap();
-            (finished_in_time, elapsed, res)
-        });
-        assert!(
-            installed.0 && installed.1 < settle,
-            "held legacy install (to be refused) must return within SETTLE, took {} ms",
-            installed.1.as_millis()
-        );
-        assert!(installed.2.is_ok(), "held legacy install returns Ok");
-
-        // End the take: blocker leaves and the over-budget legacy install is refused with Latency.
-        stop_take(&device);
-        let ref_deadline = Instant::now() + PATIENCE;
-        loop {
-            let mut ev = Vec::new();
-            host.drain_feed(&mut ev);
-            {
-                let mut port = host.core.ports[0].lock().unwrap();
-                let mut state = host.core.state.lock().unwrap();
-                if let Some(p) = port.as_mut() {
-                    state.table.reap_port(0, p);
-                }
-                if state.table.legacy_has_evicted(0) {
-                    break;
-                }
-            }
-            assert!(Instant::now() < ref_deadline, "refused legacy unit never reached mailbox after take ended");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-
-        // Verify the mailbox holds Back::Refused { why: SeatRefusal::Latency }, zero protocol errors,
-        // and `take_evicted` hands the unit back and frees the slot.
-        assert_eq!(host.core.chain_protocol_errors.load(SeqCst), 0);
-        {
-            let state = host.core.state.lock().unwrap();
-            let id = state.table.legacy_unit_id(0);
-            let row = state.table.active_row_for_id(id).expect("legacy row present");
-            assert!(
-                matches!(row.mailbox.front(), Some(Back::Refused { why: SeatRefusal::Latency, .. })),
-                "expected Back::Refused(Latency) in mailbox"
-            );
-        }
-        let back = slot.take_evicted().expect("refusal at take's end reaches take_evicted");
-        assert_eq!(back.into_any().downcast::<LatentUnit>().unwrap().tag, 77);
-        assert!(!host.core.legacy_occupied(0), "slot freed after take_evicted");
-    }
-}
-
 /// 18. Review round B, finding 1: a param answer the event ring took and nobody drained, then a
 ///     rebuild: the handoff drains the old ring into the model before it advances, so the model and
 ///     the unit rebuilt from it carry the new value (not the one before it).
@@ -1347,7 +1134,7 @@ fn refused_install_reaped_before_a_rebuild_settles_refused_once() {
             let mut port = host.core.ports[0].lock().unwrap();
             let mut state = host.core.state.lock().unwrap();
             if let Some(p) = port.as_mut() {
-                state.table.reap_port(0, p);
+                state.reap_port(0, p);
             }
             if state.table.active_row_for_id(10).is_some_and(|r| !r.mailbox.is_empty()) {
                 break;
@@ -3046,35 +2833,6 @@ fn d2_should_fix_moves_do_not_grow_row_settled() {
     uc.release();
 }
 
-/// 48. Round D2 / should-fix: a legacy install held during a take sets `model.slot_held(0)` true
-///     while `chain_snapshot().chains[0].held` stays false (even when `snapshot()` recomputes).
-#[test]
-fn d2_should_fix_chain_state_held_ignores_legacy_held_op() {
-    let device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
-    let host = device.host().clone();
-    let stops = Arc::new(AtomicUsize::new(0));
-
-    start_take(&device);
-    // Bump `rev` after `start_take`'s drain without taking a snapshot first, so the next
-    // `chain_snapshot()` recomputes while the legacy op is held.
-    let tmp = host.unit(0, 99, Spec::Plugin(plugin_ref("tmp")), 0, false).unwrap();
-    assert_eq!(host.remove_unit(99).unwrap(), Removal::Plate);
-    tmp.release();
-
-    let slot = host.slot(0);
-    let rate = slot.rate().unwrap();
-    slot.install(LatentUnit::new(1, 64, stops), rate).unwrap_or_else(|(_, e)| panic!("legacy install: {e}"));
-    assert!(device.wait_blocks(5));
-    let mut ev = Vec::new();
-    host.drain_feed(&mut ev);
-
-    assert!(host.core.state.lock().unwrap().model.slot_held(0), "live slot_held must see held legacy op");
-    assert!(!host.core.chain_snapshot().chains[0].held, "ChainState.held must ignore legacy held ops");
-
-    stop_take(&device);
-    assert!(slot.remove(Duration::from_secs(2)).unwrap().is_some());
-}
-
 /// 49. Round D2 / D1 review 1: `failed()` and `release()` while a Remove is still pending must not
 ///     free the id before the Remove settles.
 #[test]
@@ -3158,37 +2916,6 @@ fn d2_d1r2_unsubmitted_reload_does_not_turn_different_id_source_replace_into_sup
     a.release();
     b.release();
     c.release();
-}
-
-/// 51. Round D2 / D1 review 3: legacy `SlotHost::remove` recovers a late-refused box immediately
-///     without holding it under `Leave::Pending`.
-#[test]
-fn d2_d1r3_legacy_remove_recovers_refused_box_without_holding() {
-    let device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
-    let host = device.host().clone();
-    let stops = Arc::new(AtomicUsize::new(0));
-    let slot = host.slot(0);
-    let past = max_chain_latency(48_000) + 1;
-
-    // Stall audio callbacks by holding `core.rt` while `running` is true.
-    let mut rt = host.core.rt.lock().unwrap();
-    slot.install(LatentUnit::new(77, past, stops), 48_000).unwrap_or_else(|(_, e)| panic!("timed-out install stands: {e}"));
-    // Restart's remove queues Remove (sets Leave::Pending) and times out while callbacks are stalled.
-    assert!(slot.remove(Duration::from_millis(50)).is_err(), "remove times out while callbacks are stalled");
-
-    // Let the engine process one block (refuses Install and pushes box to return ring), then keep
-    // callbacks stalled (rt still held) before teardown's remove runs.
-    let (x, mut l, mut r) = (vec![0.0f32; 256], vec![0.0f32; 256], vec![0.0f32; 256]);
-    let ctx = lf_engine::ProcessContext { frame: 0, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
-    rt.engine.as_mut().unwrap().process(&ctx, &x, &mut l, &mut r);
-
-    // Teardown's remove must recover the refused box immediately without waiting on another Remove.
-    let back = slot
-        .remove(Duration::from_millis(50))
-        .expect("teardown remove must recover refused box immediately")
-        .expect("a unit");
-    assert_eq!(back.into_any().downcast::<LatentUnit>().unwrap().tag, 77);
-    drop(rt);
 }
 
 /// 52. Round D2 / D1 review 4: when a different-id source replacement's `Left::Replaced` box is
