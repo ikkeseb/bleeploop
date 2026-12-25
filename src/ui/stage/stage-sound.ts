@@ -55,7 +55,7 @@ const STALE = 0.1; // s without a column: nothing sounds
 const onset = (rise: number, near: number, gap: number) => ({ env: 0.5, dip: 0.5, ref: 0.01, since: 0.5, now: 0.5, rise, near, gap });
 const kick = onset(2, 0.4, 0.25 / COLUMN);
 const hit = onset(1.7, 0.2, 0.09 / COLUMN);
-const note = onset(1.45, 0.16, 0.08 / COLUMN);
+const note = onset(1.6, 0.16, 0.08 / COLUMN);
 
 function rises(o: typeof kick, v: number): void {
   o.env = Math.max(v, o.env * 0.88);

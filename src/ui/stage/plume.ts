@@ -114,7 +114,7 @@ float veil(vec3 p) {
   float A1 = 0.12, A2 = 0.065;   // fold size does not shrink with the veil: a small veil stays crisp silk
   float s = q.y - A1 * sin(fx) - A2 * sin(fz) - 0.16 * w.x * uVeilR + 0.15 * c.x * c.x;   // the drape sags at its ends
   float th = 0.013;
-  gStep = min(gStep, max(0.4 * (abs(s) - 2.5 * th), th * 0.6 * STEP_K / max(abs(gRd.y), 0.35)));   // a near-level sheet is crossed obliquely
+  gStep = min(gStep, max(0.4 * (abs(s) - 2.5 * th), th * 0.4 / max(abs(gRd.y), 0.35)));   // a near-level sheet is crossed obliquely; longer steps draw contour lines where it faces the camera
   if (abs(s) > 3.0 * th) return 0.0;
   vec3 n = normalize(vec3(-A1 * cos(fx) * 5.5, 1.0, -A1 * cos(fx) * 2.86 * cos(bz) - A2 * cos(fz) * 4.0));
   vec3 rq = gRd;
