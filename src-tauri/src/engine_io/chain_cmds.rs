@@ -2617,7 +2617,7 @@ fn serve_builtin(
             let answering = ready.is_some();
             if !ever_seated && answering && Instant::now() >= initial_deadline {
                 drop(unit);
-                let why = "built-in unit could not submit before timeout".to_string();
+                let why = submit_error_reason(SubmitError::Late);
                 host.failed(why.clone());
                 host.release();
                 send_first_answer(&mut ready, Err((FailClass::Seat, why)));

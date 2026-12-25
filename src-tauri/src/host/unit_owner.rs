@@ -359,7 +359,8 @@ pub(crate) fn submit_error_reason(err: SubmitError) -> String {
         SubmitError::Replaced => "a newer source replaced this unit".to_string(),
         SubmitError::Behind => "a newer source is queued ahead of this unit".to_string(),
         SubmitError::Refused(why) => refusal_reason(why),
-        SubmitError::Late => "the unit could not be submitted in time".to_string(),
+        // `UnitHost::submit_before`'s alone, which only a built-in's owner calls.
+        SubmitError::Late => "built-in unit could not submit before timeout".to_string(),
         SubmitError::Removing => "the unit is being removed".to_string(),
         SubmitError::Reloading => "the unit is reloading".to_string(),
         SubmitError::Closing => "the audio host is closing".to_string(),
