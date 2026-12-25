@@ -2,10 +2,10 @@
  * OWNS: the page's side of rig recall (`docs/unit-contract.md` §1, §6). The rig record, its writer, the restore
  * and the crash marker are the native host's (`engine_io/rig/`, its rules `src-tauri/crates/lf-rig`), on Windows
  * and on JACK alike; never an arm is kept, so GO LIVE stays one press. The page hands over the old keys' upgrade
- * once (`openRig`, `importRig`; the upgrade itself: `rig-record.ts`) and never reads or writes a record itself. What the restore forgot or held back reaches the page in an answer or, raised after the open
- * answered, as native's `rig:notice` event, which the page listens for before it opens; it shows each page once
- * (`tellNotice`). With no native record (`platform.rig.available` off), the browser fake without `__lfRigFake`
- * keeps no rig.
+ * once (`openRig`, `importRig`; the upgrade itself: `rig-record.ts`) and never reads or writes a record itself. What the
+ * restore forgot or held back reaches the page in an answer or, raised after the open answered, as native's
+ * `rig:notice` event, which the page listens for before it opens; it shows each page once (`tellNotice`). With no
+ * native record (`platform.rig.available` off: the browser fake without `__lfRigFake`), the page keeps no rig.
  */
 import { createSignal } from 'solid-js';
 import { NATIVE_WAIT_MS, platform, TimedOut, within, type RigAnswer, type RigNotice } from '../../platform';

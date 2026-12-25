@@ -216,7 +216,7 @@ await probe(async ({ open }) => {
   });
 
   /**
-   * One chain-mode launch: reload with this launch's seams (`installChainProbe`; `seed` replaces the whole
+   * One launch: reload with this launch's seams (`installChainProbe`; `seed` replaces the whole
    * storage first), wait for the engine and the MIDI subscription, install the seams, then the first
    * `bindings` report (unless `bindings` is false: the probe emits it later) and the reset frame (`chains`: a
    * WebView reload's; `settings`: what it replays); `holdPaths` holds the restore's scan of its plugins' paths

@@ -13,8 +13,9 @@ import { serializeLive } from './instrument-slots';
  * The engine owns the flags (invariant 3): `inputArmed` is the feed's `live` (`adoptEngineLive`, from
  * `engine-store.ts`), never the UI's own guess. A press sends the engine's toggle, which flips the value
  * the engine has when it lands, so two quick presses, a pedal and the cap, or a press racing the feed
- * never undo each other; what means a value (a recall's live-off and resume, a fresh plugin's auto-start) sends `SetSlotLive`. The cap follows once the engine applied it; a batch that did not
- * reach the host leaves the flag where the engine has it, and GO LIVE's press says so once (`live.ts`).
+ * never undo each other; what means a value (a recall's live-off and resume, a fresh plugin's auto-start)
+ * sends `SetSlotLive`. The cap follows once the engine applied it; a batch that did not reach the host leaves
+ * the flag where the engine has it, and GO LIVE's press says so once (`live.ts`).
  */
 
 // Whether each slot hears its own input, as the engine applied it (the feed's `live`).
@@ -89,7 +90,7 @@ async function sendLive(slot: 0 | 1, on: boolean, ownToast: boolean): Promise<vo
 
 /**
  * GO LIVE's press on `slot`, inside its serialized op (`live.ts`): the engine's toggle when the slot's
- * source takes input (`takesInput`), so the engine flips the value it has when the press lands, else a
+ * chain takes input (`takesInput`), so the engine flips the value it has when the press lands, else a
  * live-off. Rejects when the batch did not reach the host. `ownToast` as `sendLive`.
  */
 export async function pressEngineLive(slot: 0 | 1, takesInput: boolean, ownToast: boolean): Promise<void> {
@@ -113,8 +114,8 @@ export function goLive(slot: 0 | 1, ownToast = false): Promise<void> {
 }
 
 /** Stop LIVE on `slot`. One op on the slot's chain; idempotent; rejects as `goLive` does. */
-export function stopLive(slot: 0 | 1, ownToast = false): Promise<void> {
-  return serializeLive(slot, () => sendLive(slot, false, ownToast));
+export function stopLive(slot: 0 | 1): Promise<void> {
+  return serializeLive(slot, () => sendLive(slot, false, false));
 }
 
 /** Read-only reactive accessor: per-slot live flags. */

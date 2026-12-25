@@ -8,7 +8,7 @@
 // holds its phases, checks and the negative controls CONTROL).
 // `--reverb-ott`: REVERB in slot A on the input pulse and OTT in slot B behind LF Test Tone's held key, each
 // added from its `+` menu and driven by its face's knobs, its plate's lamp and its IN FX kind toggle (the action a
-// learned pedal or key runs: the chain page draws no IN FX row), then a 48 → 44.1 kHz reopen (`chain-fx.mjs`
+// learned pedal or key runs: the page draws no IN FX row), then a 48 → 44.1 kHz reopen (`chain-fx.mjs`
 // holds its phases, checks and negative controls).
 // A table mode's CONTROL holds only when each phase it names failed on a named check, no other phase failed,
 // and no capture failed and no check threw (those are errors: the control proves nothing).

@@ -21,9 +21,8 @@ const PLAYED = 'played';
 /**
  * Whether this install opened guitar-first: nothing of BleepLoop's (no `lf.` key) was stored when it
  * first ran, so it keeps the guitar-first defaults for everything its player has not set: both slots
- * empty, slot A's input on In 1 by default, a
- * reset of the picks included (`audio-settings.ts` `defaultSlotInputChannels`), the keyboard hidden until the first built-in
- * synth is picked (`layout-store.ts`) and the empty looper's start line until the first loop
+ * empty, slot A's input on In 1 by default, a reset of the picks included (`audio-settings.ts`
+ * `defaultSlotInputChannels`), the keyboard hidden until the first built-in synth is picked (`layout-store.ts`) and the empty looper's start line until the first loop
  * (`startLineOwed`). An install that stored anything before this rule existed keeps today's defaults to
  * the pixel. The first call on a fresh install stores the marker, so every later call and launch
  * agrees; its callers read it while the modules load, before the app stores anything. Unreadable
@@ -108,7 +107,9 @@ export function withAt<T>(arr: readonly [T, T], i: 0 | 1, v: T): [T, T] {
  * runs the next op regardless; the swallowed tail keeps it from going unhandled).
  */
 const slotOpChain: [Promise<unknown>, Promise<unknown>] = [Promise.resolve(), Promise.resolve()];
-function chain<T>(slot: 0 | 1, op: () => Promise<T>): Promise<T> {
+/** A GO LIVE op on `slot`'s chain, in order with its source ops but none itself: the slot shows no
+ * pending source, and a press made meanwhile queues behind it (`src/ui/instrument/live.ts`). */
+export function serializeLive<T>(slot: 0 | 1, op: () => Promise<T>): Promise<T> {
   const run = slotOpChain[slot].then(op, op);
   slotOpChain[slot] = run.then(
     () => {},
@@ -120,13 +121,7 @@ function chain<T>(slot: 0 | 1, op: () => Promise<T>): Promise<T> {
 /** A source op on `slot`'s chain: the slot shows it pending (`slotPendingCounts`) until it settles. */
 export function serializeSlot<T>(slot: 0 | 1, op: () => Promise<T>): Promise<T> {
   setSlotPendingCounts((prev) => withAt(prev, slot, prev[slot] + 1));
-  return chain(slot, op).finally(() => {
+  return serializeLive(slot, op).finally(() => {
     setSlotPendingCounts((prev) => withAt(prev, slot, Math.max(0, prev[slot] - 1)));
   });
-}
-
-/** A GO LIVE op on `slot`'s chain, in order with its source ops but none itself: the slot shows no
- * pending source, and a press made meanwhile queues behind it (`src/ui/instrument/live.ts`). */
-export function serializeLive<T>(slot: 0 | 1, op: () => Promise<T>): Promise<T> {
-  return chain(slot, op);
 }

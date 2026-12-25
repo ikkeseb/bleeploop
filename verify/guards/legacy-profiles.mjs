@@ -77,7 +77,7 @@ function held(record, storage) {
   });
 }
 
-/** One launch of today's Windows chain page over `storage`: the text of its one import, parsed. */
+/** One launch of today's Windows page over `storage`: the text of its one import, parsed. */
 async function open({ storage, scan }, generation) {
   const store = new Map(Object.entries(storage));
   globalThis.localStorage = {

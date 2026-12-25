@@ -61,7 +61,7 @@ export function prepareStemArchive(snap: StemSnapshot, meta: { bpm: number; bars
       masterLengthFrames: snap.masterLengthFrames,
       sampleRate: snap.sampleRate,
       tracks,
-      // An export with the chain drawn adds `rig` (`rig-archive.ts`); a recovery leaves it out (§8).
+      // An export adds `rig` (`rig-archive.ts`); a recovery leaves it out (§8).
     },
   };
 }
