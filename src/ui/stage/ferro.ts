@@ -93,7 +93,7 @@ float crown(int i, vec3 p) {
     // tall in the middle, stepping down; each takes the sound as it comes by
     float tall = s.y * edge * (0.22 + 0.78 * sq(1.0 - rc)) * (0.75 + 0.35 * h0);
     tall *= max(swell(i, rc * at.z) + lean.z * (h1 - 0.5), 0.0) / at.z;
-    float r1 = 0.4 * g, r2 = 0.08 * g, in2 = max(1.0 - rc * rc, 0.0);
+    float r1 = 0.4 * g, r2 = 0.06 * g, in2 = max(1.0 - rc * rc, 0.0);
     vec3 axis = normalize(vec3(c.x * SPLAY + ln.x, 1.0, c.y * SPLAY + ln.y).xyz);
     vec3 q = vec3(l.x - c.x, y - s.x / at.z * in2 * sqrt(in2) + r1 * (1.35 + 0.5 * (1.0 - sat(tall / g))), l.y - c.y);
     float al = dot(q, axis);
@@ -147,10 +147,11 @@ float panel(vec3 r, vec3 c, vec3 longAx, vec2 hs, float soft) {
 vec3 env(vec3 r, float rough) {
   float s = 0.014 + rough;
   vec3 c = uFloor * (0.5 + 1.3 * sat(r.y)) + vec3(0.03, 0.036, 0.05);
-  c += uWarm * STRIP_I * uStrip * panel(r, S1C, uCamR * 0.25 - uCamF, vec2(1.25, 0.1), s);
-  c += uWarm * STRIP_I * uStrip * 0.75 * panel(r, S2C, vec3(0.0, 1.0, 0.0), vec2(0.9, 0.09), s);
+  vec3 lamp = mix(uWarm, vec3(0.8, 0.86, 1.0), 0.6) * STRIP_I * uStrip;
+  c += lamp * panel(r, S1C, uCamR * 0.25 - uCamF, vec2(1.25, 0.1), s);
+  c += lamp * 0.45 * panel(r, S2C, vec3(0.0, 1.0, 0.0), vec2(0.9, 0.09), s);
   c += vec3(0.55, 0.68, 0.95) * 0.16 * panel(r, PC, vec3(0.0, 1.0, 0.0), vec2(0.9, 0.7), s + 0.15);
-  c += vec3(0.62, 0.7, 0.82) * 0.9 * panel(r, RC, uCamR, vec2(2.6, 0.45), s + 0.12);
+  c += vec3(0.62, 0.7, 0.82) * 1.3 * panel(r, RC, uCamR, vec2(2.6, 0.45), s + 0.12);
   return c;
 }
 
@@ -165,7 +166,8 @@ vec3 well(int i, float up, float r, float deep) {
 // Black fluid: a clear coat over next to nothing.
 vec3 look(int i, vec3 p, vec3 n, vec3 rd, float ao, float form, float up) {
   float nv = max(-dot(n, rd), 0.0);
-  float F = 0.045 + 0.955 * pow(1.0 - nv, 5.0);
+  // a spike is a pixel or two wide where it turns away: a full mirror there is a jagged outline
+  float F = min(0.045 + 0.955 * pow(1.0 - nv, 5.0), mix(1.0, 0.16, form * smoothstep(0.03, 0.12, up)));
   vec3 c = 0.006 * (uWarm * max(dot(n, S1C), 0.0) * 0.3 * form + 0.05) * ao;
   vec3 r = reflect(rd, n);
   vec4 tone = TONE(i);
