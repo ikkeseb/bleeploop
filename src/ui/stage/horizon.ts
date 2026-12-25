@@ -1,4 +1,4 @@
-import { PEAK_FRAMES, looper } from '../state/audio';
+import { looper } from '../state/audio';
 import { LANES, feed, type LaneKind } from './stage-feed';
 import { COLUMNS, LANE_HALF, LANE_PITCH, WAKE, Z_FAR, createHorizonGL, createUniforms, rgbInto, type HorizonGL } from './horizon-gl';
 import {
@@ -7,15 +7,13 @@ import {
   createStamp,
   decay,
   env,
-  holdsAudio,
   hudBand,
   hudMsg,
   hudPad,
   laneChanged,
   light,
   mutedLook,
-  peaks,
-  sampleEnvelope,
+  sampleLane,
   waitColor,
   type Palette,
   type StageViewDef,
@@ -178,18 +176,15 @@ function createHorizon(): ViewDraw {
     fastest = Infinity;
   }
 
-  /** Lane `i`'s ridges from the peaks `laneChanged` left: per column the peak and the body level. */
+  /** Lane `i`'s ridges: per column the peak and the body level. */
   function sample(i: number): void {
     row.fill(0);
-    if (holdsAudio(feed.kind[i])) {
-      const span = stamp.span[i];
-      const n = sampleEnvelope(COLUMNS, span > 0 ? span / PEAK_FRAMES : peaks.count);
-      for (let k = 0; k < n; k++) {
-        const peak = (env.hi[k] - env.lo[k]) / 2;
-        // A held column is never quite zero: silence in a take still lies on the road.
-        row[2 * k] = Math.max(2, (clamp(peak, 0, 1) * 255) | 0);
-        row[2 * k + 1] = Math.max(2, (env.body[k] * 255) | 0);
-      }
+    const n = sampleLane(stamp, i, COLUMNS);
+    for (let k = 0; k < n; k++) {
+      const peak = (env.hi[k] - env.lo[k]) / 2;
+      // A held column is never quite zero: silence in a take still lies on the road.
+      row[2 * k] = Math.max(2, (clamp(peak, 0, 1) * 255) | 0);
+      row[2 * k + 1] = Math.max(2, (env.body[k] * 255) | 0);
     }
     gl?.upload(i, row);
   }
