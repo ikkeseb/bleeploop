@@ -120,6 +120,7 @@ dependencies = [
  "tauri-plugin-updater",
  "vst3",
  "walkdir",
+ "webkit2gtk",
  "webview2-com",
  "windows",
  "windows-core",
