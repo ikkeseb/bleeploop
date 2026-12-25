@@ -27,6 +27,7 @@
  * - LIVE follows the applied head: a synth still loading does not take it away;
  * - a plugin added from `+` starts itself once seated: LIVE where the chain takes input, unless the player
  *   pressed LIVE since; the chain's first plugin opens its editor; one a take held back, or restored, nothing;
+ * - the GO LIVE pedal passes a slot a SYNTH heads: it stops and starts the amp in the other slot;
  * - the keys slot follows a source once it applies at a chain's head: the player's add of a SYNTH or of an
  *   instrument plugin (an effect's add moves nothing), a restored one (a scripted report, no call) only while
  *   the player has chosen nothing this launch;
@@ -1337,6 +1338,34 @@ await probe(async ({ open }) => {
       await emit({ chains: [{ units: [], latency: 0, held: false }, { units: [restored], latency: 0, held: false }] });
       await settle();
       assert.deepEqual(await started(), { live: [], editors: [] }, 'restored');
+    });
+    await check('the GO LIVE pedal passes a slot a SYNTH heads: it stops and starts the amp in the other slot', async () => {
+      await clear();
+      const live = () => page.evaluate(async () => (await import('/src/ui/state/native-io.ts')).inputArmed());
+      const set = async (a, b) => {
+        await emit({ live: [a, b] });
+        await settle();
+      };
+      /** The slots whose LIVE toggle one press sent. */
+      const pedal = async () => {
+        const at = await page.evaluate(() => window.__lf.native.sent.length);
+        await page.evaluate(async () => (await import('/src/app/actions.ts')).runAction('goLive'));
+        await settle();
+        return page.evaluate((n) => window.__lf.native.sent.slice(n).flatMap((c) => c.Action?.Toggle?.Live ?? []), at);
+      };
+      await add('a', 'Fake Amp');
+      await add('b', 'Lead');
+      assert.equal(await page.evaluate(() => window.__lf.activeSlot()), 1, 'B is the active slot');
+      for (const b of [false, true]) {
+        await set(true, b); // B still flagged live from before its SYNTH: it passes no input now
+        assert.deepEqual(await live(), [true, b]);
+        assert.deepEqual(await pedal(), [0], `B's flag ${b}`);
+      }
+      await set(false, false);
+      assert.deepEqual(await pedal(), [0], 'and starts it');
+      for (const id of await units(1)) await page.evaluate((u) => window.__lf.platform.chain.remove(u), id);
+      await set(false, false);
+      assert.deepEqual(await pedal(), [1], 'an active empty chain is raw input: the press is its own');
     });
     await page.close();
   }
