@@ -54,6 +54,10 @@ const STALE = 0.1; // s without a column: nothing sounds
 /** An onset: the level rising out of its recent dip, near its recent peak. Counts in columns. */
 const onset = (rise: number, near: number, gap: number) => ({ env: 0.5, dip: 0.5, ref: 0.01, since: 0.5, now: 0.5, rise, near, gap });
 const kick = onset(2, 0.4, 0.25 / COLUMN);
+/** The drums' lane may hold a guitar. Its middle swings under a third as far as its width, a kit's over half: there
+ * the strongest attacks are the blows. */
+const strike = onset(1.6, 0.35, 0.25 / COLUMN);
+const SLIGHT = 0.36;
 const hit = onset(1.7, 0.2, 0.09 / COLUMN);
 const note = onset(1.6, 0.16, 0.08 / COLUMN);
 
@@ -71,15 +75,16 @@ const view: ScopeView = { lo: null, hi: null, at: 0, count: 0, frame: 0, bin: 0,
 /** Per part and for the mix: mean power over some 20 ms, and its reference peak in dB. */
 const power = new Float32Array(LANES + 1);
 const ref = new Float32Array(LANES + 1);
-/** Slow and short waves' power, of the mix; the drums' short waves alone and their reference. */
-const m = { seen: 0.5, idle: 0.5, slow: 0.5, short: 0.5, drums: 0.5, drumsRef: -40.5, quiet: 0.5, beatAt: 0.5 };
+/** Slow and short waves' power, of the mix; the drums' short waves alone and their reference, and the drums'
+ * mean swing and width. */
+const m = { seen: 0.5, idle: 0.5, slow: 0.5, short: 0.5, drums: 0.5, drumsRef: -40.5, swing: 0.5, width: 0.5, quiet: 0.5, beatAt: 0.5 };
 
 export function resetSound(): void {
   power.fill(0);
   ref.fill(-40);
   sound.part.fill(0);
   Object.assign(sound, { t: 0, dt: 0, level: 0, energy: 0, silence: 1, kick: 0, hit: 0, high: 0, bar: 0 });
-  Object.assign(m, { seen: -1, idle: 1, slow: 0, short: 0, drums: 0, drumsRef: -40, quiet: 1.5, beatAt: light.beatAt });
+  Object.assign(m, { seen: -1, idle: 1, slow: 0, short: 0, drums: 0, drumsRef: -40, swing: 0, width: 0, quiet: 1.5, beatAt: light.beatAt });
 }
 
 /** The lane has a loop of its own (a first take in flight has none yet: it is heard through the monitor). */
@@ -107,8 +112,11 @@ function column(lo: readonly Float32Array[], hi: readonly Float32Array[], k: num
     if (i === NOTES) rises(note, Math.sqrt(a * a + b));
     else if (i === DRUMS) {
       rises(kick, Math.abs(a));
+      rises(strike, Math.sqrt(a * a + b));
       rises(hit, Math.sqrt(b));
       m.drums += (b / 2 - m.drums) * 0.33;
+      m.swing += (Math.abs(a) - m.swing) * 0.002;
+      m.width += (Math.sqrt(b) - m.width) * 0.002;
     }
   }
   m.slow += (slow * slow - m.slow) * 0.02;
@@ -130,7 +138,7 @@ export function hearSound(dtMs: number): void {
   let fresh = m.seen < 0 ? 5 : view.bin > 0 ? Math.round((view.frame - m.seen) / view.bin) : 0;
   if (fresh < 0) fresh = 5; // the stream started over
   fresh = Math.min(fresh, view.count, 25);
-  kick.now = hit.now = note.now = 0;
+  kick.now = strike.now = hit.now = note.now = 0;
   if (lo && hi) for (let k = fresh; k > 0; k--) column(lo, hi, (view.at - k + lo[0].length) % lo[0].length);
   if (fresh > 0) m.seen = view.frame;
   m.idle = fresh > 0 ? 0 : m.idle + dt;
@@ -159,7 +167,7 @@ export function hearSound(dtMs: number): void {
   if (m.quiet === 0) s.bright = toward(s.bright, (0.68 * m.short) / (m.short + 2 * m.slow + 1e-9), dt, 0.5, 0.5);
   s.rich = toward(s.rich, 0.28 + 0.08 * sounding, dt, 0.8, 0.8);
 
-  s.kickNow = calm ? 0 : kick.now;
+  s.kickNow = calm ? 0 : m.swing < SLIGHT * m.width ? strike.now : kick.now;
   s.hitNow = calm ? 0 : hit.now;
   s.noteNow = calm ? 0 : note.now;
   s.kick = Math.max(s.kickNow, s.kick * Math.exp(-dt / 0.18));
