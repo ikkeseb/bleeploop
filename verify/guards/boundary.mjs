@@ -95,7 +95,7 @@ check('@tauri static in src/session/platform/ -> tauri (nested platform dir is N
 const PRIVATE_PLATFORM_FORMS = {
   futureModule: `import { setMaster } from '../../platform/master-monitor';`,
   nestedFutureModule: `import { stream } from '../platform/native/stream.ts';`,
-  rootRelative: `import { webPlatform } from './platform/host.web';`,
+  rootRelative: `import { scriptedPlatform } from './platform/host.web';`,
   dynamic: `const log = await import('../../platform/logging');`,
   backtick: 'const types = import(`../../platform/webview2`);',
 };
@@ -104,7 +104,7 @@ for (const [form, src] of Object.entries(PRIVATE_PLATFORM_FORMS)) {
   check(`private platform ${form} in platform/ -> null (allowed)`, () => assert.strictEqual(classify(PLATFORM, src), null));
 }
 check('platform/ sibling host.web implementation import -> null (allowed)', () =>
-  assert.strictEqual(classify(PLATFORM, `import { webPlatform } from './host.web';`), null));
+  assert.strictEqual(classify(PLATFORM, `import { scriptedPlatform } from './host.web';`), null));
 check('platform package entry in session/ -> null (allowed)', () =>
   assert.strictEqual(classify(SESSION, `import { platform } from '../platform';`), null));
 check('platform index module in session/ -> impl (private)', () =>

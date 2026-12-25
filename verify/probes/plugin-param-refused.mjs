@@ -1,7 +1,7 @@
 /**
  * A plugin param slider returns to the plugin's real value when the host refuses the change
  * (`PluginParams` in `src/ui/instrument/PluginControls.tsx`), on the web engine fake with the native slot
- * chrome on (host.web.ts served with `available: true`, the plugin-slot-pending pattern) and the plugin
+ * chrome on (`__lfDesktop`) and the plugin
  * host methods replaced in the page: `listParams` answers from a mutable "plugin" state, `setParameter`
  * applies an accepted value to it and rejects the refused ones, each rejection released by the probe.
  *
@@ -32,12 +32,7 @@ await probe(async ({ open }) => {
   const { page, consumeConsoleErrors } = await open({
     viewport: { width: 1280, height: 820 },
     init: async (p) => {
-      await p.route('**/src/platform/host.web.ts', async (route) => {
-        const response = await route.fetch();
-        const body = (await response.text()).replace('available: false', 'available: true');
-        await route.fulfill({ response, body });
-      });
-      await p.addInitScript(() => void (window.__lfEngineFake = true));
+      await p.addInitScript(() => Object.assign(window, { __lfEngineFake: true, __lfDesktop: true }));
     },
   });
 

@@ -105,8 +105,10 @@ refuse an edit (`editAnswer`), and, set by an init script, hold the subscribe's 
 (or the one a probe scripts). The export's master is the engine's; asked with the master, the fake
 answers a dry sum under those tracks' volume and mute and the master's the UI sent (NOT the engine's
 sound: no probe tests the master's sound).
-Where a probe needs another native answer (plugin host, ASIO, device
-lists), it substitutes the platform host in the page, so it proves the frontend's handling of that
+The desktop app's own screens (the device settings, the plugin library) show with
+`window.__lfDesktop = true`. Where a probe needs another native answer (plugin host, ASIO, device lists), it
+sets a function there, called with the plugin host and the engine fake before the app boots, or substitutes
+the platform host in the page, so it proves the frontend's handling of that
 answer, never the native side. It sees Chromium, not WebView2 on the rig.
 
 `pnpm probe` starts Vite on a free port (no HMR, no file watcher), runs each probe as its own process

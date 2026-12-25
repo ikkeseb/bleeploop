@@ -1,6 +1,6 @@
 /**
  * Plugin slot pending UI, on the web engine fake (`src/platform/host.web.ts`, the engine-seam pattern)
- * with the native slot chrome on (host.web.ts served with `available: true`) and deferred host replies:
+ * with the native slot chrome on (`__lfDesktop`) and deferred host replies:
  * a deferred swap/unload/load keeps the slot's busy label honest and its source controls locked while
  * the other slot stays usable; two installed copies of one plugin (same id, other path) are two choices
  * and picking the second swaps to its path; a rejected operation still decrements the pending count and
@@ -25,12 +25,7 @@ await probe(async ({ open }) => {
     // Render the real native-only slot chrome in the browser tier, in engine mode. The host methods
     // themselves are replaced below before any operation is driven.
     init: async (p) => {
-      await p.route('**/src/platform/host.web.ts', async (route) => {
-        const response = await route.fetch();
-        const body = (await response.text()).replace('available: false', 'available: true');
-        await route.fulfill({ response, body });
-      });
-      await p.addInitScript(() => void (window.__lfEngineFake = true));
+      await p.addInitScript(() => Object.assign(window, { __lfEngineFake: true, __lfDesktop: true }));
     },
   });
 

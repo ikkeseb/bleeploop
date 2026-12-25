@@ -60,13 +60,9 @@ await probe(async ({ open }) => {
   const { page, consumeConsoleErrors } = await open({
     init: async (p) => {
       // The stand-in native host must be available at boot, as the Tauri one is.
-      await p.route('**/src/platform/host.web.ts', async (route) => {
-        const response = await route.fetch();
-        const body = (await response.text()).replace('available: false', 'available: true');
-        await route.fulfill({ response, body });
-      });
       await p.addInitScript(() => {
         window.__lfEngineFake = true;
+        window.__lfDesktop = true;
       });
     },
   });

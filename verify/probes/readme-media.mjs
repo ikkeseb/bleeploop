@@ -268,11 +268,7 @@ await probe(async ({ browser, open }) => {
       p.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
       p.on('pageerror', (e) => errors.push(String(e)));
       await p.clock.install();
-      await p.route('**/src/platform/host.web.ts', async (route) => {
-        const response = await route.fetch();
-        await route.fulfill({ response, body: (await response.text()).replace('available: false', 'available: true') });
-      });
-      await p.addInitScript(() => { window.__lfEngineFake = true; });
+      await p.addInitScript(() => { window.__lfEngineFake = true; window.__lfDesktop = true; });
     } });
     await page.waitForFunction(() => window.__lf.native.opened.length === 1, undefined, { timeout: 5000 });
     await page.evaluate(() => window.__lf.layoutStore.setKeyboardPlacement('hidden'));

@@ -1,7 +1,7 @@
 /**
  * A plugin's param sliders show the newest state when listings and editor changes race
  * (`PluginParams` in `src/ui/instrument/PluginControls.tsx`), on the web engine fake with the native slot
- * chrome on (host.web.ts served with `available: true`, the plugin-param-refused pattern) and the plugin
+ * chrome on (`__lfDesktop`) and the plugin
  * host methods replaced in the page: `listParams` reports the "plugin" state of its call and answers only
  * when the probe releases it, so the probe picks the order in which listings land.
  *
@@ -21,12 +21,7 @@ await probe(async ({ open }) => {
   const { page } = await open({
     viewport: { width: 1280, height: 820 },
     init: async (p) => {
-      await p.route('**/src/platform/host.web.ts', async (route) => {
-        const response = await route.fetch();
-        const body = (await response.text()).replace('available: false', 'available: true');
-        await route.fulfill({ response, body });
-      });
-      await p.addInitScript(() => void (window.__lfEngineFake = true));
+      await p.addInitScript(() => Object.assign(window, { __lfEngineFake: true, __lfDesktop: true }));
     },
   });
 

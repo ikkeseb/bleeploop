@@ -14,7 +14,7 @@
  * At 1440x900 with a stopped one-bar loop it holds the disabled tone: TAP (the tempo is locked), IMPORT
  * (a loop is in), lane 1's core (STOPPED) and AUTO REC's value (locked with the tempo) fade by tone,
  * never by opacity: each at an effective opacity of 1 in the --faint legend a disabled key wears, an
- * enabled tool (EXPORT) a brighter one. It saves that tool cluster (the native chrome on) at a
+ * enabled tool (EXPORT) a brighter one. It saves that tool cluster (`__lfDesktop`) at a
  * device-pixel ratio of 2 as `logs/transport-auto-layout/tools-loop.png`.
  * Screenshots the 1730 px case before and after enabling. Proves layout and tone
  * (in Chromium, not WebView2 on the rig's display scale); it says nothing
@@ -192,14 +192,9 @@ await probe(async ({ browser, open }) => {
     context,
     viewport: { width: 1440, height: 900 },
     init: async (p) => {
-      // The native chrome on (host.web.ts served with `available: true`), so the cluster holds all seven
+      // The desktop app's screens on (`__lfDesktop`), so the cluster holds all seven
       // tools, as the walk's crop does.
-      await p.route('**/src/platform/host.web.ts', async (route) => {
-        const response = await route.fetch();
-        const body = (await response.text()).replace('available: false', 'available: true');
-        await route.fulfill({ response, body });
-      });
-      await p.addInitScript(() => void (window.__lfEngineFake = true));
+      await p.addInitScript(() => Object.assign(window, { __lfEngineFake: true, __lfDesktop: true }));
     },
   });
   await page.waitForFunction(() => window.__lf.native.opened.length === 1, undefined, { timeout: 5000 });

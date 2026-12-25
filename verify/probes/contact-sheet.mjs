@@ -20,8 +20,8 @@
  * with CLICK, FIXED 4, RETAKE, AUTO REC and END STOP on, then the five lanes of scene 5, drawer closed: the
  * command bar's rows with every mode on), 17-chain-set (FIXED 4 on an empty looper, lanes 1-3 in the take
  * chain), 18-chain-running (lane 1 playing, lane 2 recording its chain take, lane 3 NEXT) and 11-engine-in-fx (a reset frame with every input send on, the IN FX popover open). Scenes 8-10 are
- * the Windows app's screens, in contexts whose plugin host is served with
- * `available: true` (host.web.ts routed, the slot-sources pattern) and stubbed: a scan that finds one
+ * the Windows app's screens, in contexts with `window.__lfDesktop`
+ * on and a stubbed plugin host: a scan that finds one
  * amp-sim (an effect), stubbed load/editor replies. 8-native-first-launch = a fresh install with the host
  * booted, nothing loaded (slot A asks for the amp-sim, its picker offering it under Plugins);
  * 8b-first-launch-live = then GO LIVE on slot A's Off, the guitar dry at about -12 dBFS; 8c-first-launch-amp-sim
@@ -129,19 +129,14 @@ await probe(async ({ browser, open }) => {
         page.on('console', (m) => { if (m.type() === 'error') errors.push({ scene, text: m.text() }); });
         page.on('pageerror', (e) => errors.push({ scene, text: String(e) }));
       };
-      // Engine mode on the fake; `native` also serves host.web.ts with `available: true`, so the native-only
-      // chrome (the plugin host, GO LIVE, the editor) renders. A `firstLaunch` page is a fresh install, its
+      // Engine mode on the fake; `native` also shows the desktop app's screens (`__lfDesktop`). A `firstLaunch` page is a fresh install, its
       // keyboard where the guitar-first defaults put it; any other is a returning player's, the keyboard
       // where this pass puts it.
       const openPage = async (native, firstLaunch = false) => {
         const ctx = await browser.newContext();
         const opened = await open({ context: ctx, viewport: { width, height }, allowPageErrors: true, firstLaunch, init: async (p) => {
           init(p);
-          if (native) await p.route('**/src/platform/host.web.ts', async (route) => {
-            const response = await route.fetch();
-            await route.fulfill({ response, body: (await response.text()).replace('available: false', 'available: true') });
-          });
-          await p.addInitScript(() => { window.__lfEngineFake = true; });
+          await p.addInitScript((desktop) => { window.__lfEngineFake = true; window.__lfDesktop = desktop; }, native);
         } });
         await opened.page.waitForFunction(() => window.__lf.native.opened.length === 1, undefined, { timeout: 5000 });
         if (!firstLaunch) await opened.page.evaluate((v) => window.__lf.layoutStore.setKeyboardPlacement(v), kbd);

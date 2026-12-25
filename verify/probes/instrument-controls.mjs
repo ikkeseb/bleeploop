@@ -1,7 +1,7 @@
 /**
  * Rendered regression coverage for keyboard state, plugin controls and the MIDI device list, on the web
  * engine fake (`src/platform/host.web.ts`, the engine-seam pattern) with the native slot chrome on
- * (host.web.ts served with `available: true`): native MIDI's port list (scripted with
+ * (`__lfDesktop`): native MIDI's port list (scripted with
  * `__lf.native.midiEmit`) reads in the Audio Settings diagnostics and the command bar's status lamp, a port
  * another program holds says so, and LEARN is enabled only while a port is open; both empty native slots
  * show the install hint, the keyboard octave survives a placement remount, the plate menu's Parameters opens the drawer and reads checked, the slot volume (a
@@ -30,19 +30,14 @@ await probe(async ({ open }) => {
     // slot to a plate, `src/ui/instrument/row-fit.ts`), so both slots' EDITOR stay on screen
     viewport: { width: 1920, height: 1080 },
     init: async (p) => {
-      await p.addInitScript(() => void (window.__lfEngineFake = true));
-      await p.route('**/src/platform/host.web.ts*', async (route) => {
-        const response = await route.fetch();
-        const body = await response.text();
-        if (!body.includes('available: false')) throw new Error('Could not enable simulated native chrome');
+      await p.addInitScript(() => {
+        window.__lfEngineFake = true;
         // The reload case's stranded host: `window.__stranded` (set by an init script before the reload) is
         // what the host says it still holds at boot, and unloading such a slot fails.
-        const stranded = `
-Object.assign(webPluginHost, {
-  listLoaded: async () => window.__stranded ?? [],
-  unloadPlugin: async (slot) => { if (window.__stranded?.some((s) => s.slot === slot)) throw new Error('the stranded plugin would not unload (probe)'); },
-});`;
-        await route.fulfill({ response, body: body.replace('available: false', 'available: true') + stranded });
+        window.__lfDesktop = (host) => Object.assign(host, {
+          listLoaded: async () => window.__stranded ?? [],
+          unloadPlugin: async (slot) => { if (window.__stranded?.some((s) => s.slot === slot)) throw new Error('the stranded plugin would not unload (probe)'); },
+        });
       });
     },
   });

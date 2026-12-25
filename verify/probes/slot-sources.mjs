@@ -49,12 +49,9 @@ const empty = { state: 'Empty', length: 0, armed: false, autoArmed: false, canUn
 
 /** The engine fake on, a plugin host that is there (its replies stubbed in `stubHost`). */
 async function engineInit(page, saved) {
-  await page.route('**/src/platform/host.web.ts', async (route) => {
-    const response = await route.fetch();
-    await route.fulfill({ response, body: (await response.text()).replace('available: false', 'available: true') });
-  });
   await page.addInitScript((devices) => {
     window.__lfEngineFake = true;
+    window.__lfDesktop = true;
     if (devices && !sessionStorage.getItem('slot-sources.seeded')) {
       sessionStorage.setItem('slot-sources.seeded', '1');
       localStorage.setItem('lf.audioDevices', devices);

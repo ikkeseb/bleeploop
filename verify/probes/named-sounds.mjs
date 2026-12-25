@@ -17,13 +17,10 @@ await probe(async ({ open }) => {
     const { page, consumeConsoleErrors } = await open({
       viewport: { width: 1920, height: 1080 },
       init: async (p) => {
-        if (!chain) await p.route('**/src/platform/host.web.ts', async (route) => {
-          const response = await route.fetch();
-          await route.fulfill({ response, body: (await response.text()).replace('available: false', 'available: true') });
-        });
         await p.addInitScript((enabled) => {
           window.__lfEngineFake = true;
           window.__lfChainFake = enabled;
+          window.__lfDesktop = !enabled;
         }, chain);
       },
     });

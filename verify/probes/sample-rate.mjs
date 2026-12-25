@@ -1,6 +1,6 @@
 /**
  * The Sample rate select (the owner's C2 pick) in engine mode, on the web engine fake
- * (`window.__lfEngineFake`) with the native chrome on (host.web.ts served with `available: true`) and a
+ * (`window.__lfEngineFake`) with the desktop app's screens on (`__lfDesktop`) and a
  * scripted ASIO driver whose own rate is 44.1 kHz:
  *
  * - the row shows the device's rate ("Device (44.1 kHz)") and the rates the driver runs;
@@ -34,7 +34,7 @@ import { mkdir } from 'node:fs/promises';
 /** Runs before the app: a ready ASIO driver at 44.1 kHz that runs `window.__driver.rates`. */
 function installDriver() {
   const driver = (window.__driver = { rate: 44100, rates: [44100, 48000], holdsLoops: false });
-  window.__rateHost = {
+  const rateHost = {
     asioStatus: async () => ({ status: 'ready', detail: '' }),
     asioProbe: async () => ({ status: 'ready', detail: '' }),
     asioDrivers: async () => ['Probe ASIO'],
@@ -55,34 +55,26 @@ function installDriver() {
   // As the native owner resolves a request (`transition::open_rate`): ASIO runs the pick where the
   // driver runs it, else its own; WASAPI the endpoint's own. While the engine holds loops, another rate
   // than the one running is refused unless forced.
-  window.__rateFor = (request) =>
+  const rateFor = (request) =>
     request.backend === 'Asio' && request.sampleRate !== null && driver.rates.includes(request.sampleRate) ? request.sampleRate : driver.rate;
+  window.__lfDesktop = (pluginHost, engine) => {
+    Object.assign(pluginHost, rateHost);
+    const open = engine.open;
+    engine.open = async (request, force) => {
+      if (driver.fail) {
+        // As the native owner answers a device that did not start: an error, the device that ran reopened.
+        engine.opened.push(request);
+        engine.forced.push(force ?? false);
+        throw driver.fail;
+      }
+      const rate = rateFor(request);
+      const running = globalThis.__lfEngineFakeRate ?? 48000;
+      engine.refusal = driver.holdsLoops && rate !== running ? { device: 'Probe ASIO', from: running, to: rate } : null;
+      if (!engine.refusal || force) globalThis.__lfEngineFakeRate = rate;
+      return open(request, force);
+    };
+  };
 }
-
-const serveHost = (p) =>
-  p.route('**/src/platform/host.web.ts', async (route) => {
-    const response = await route.fetch();
-    const body =
-      (await response.text()).replace('available: false', 'available: true') +
-      `
-Object.assign(webPluginHost, window.__rateHost ?? {});
-const __probeOpen = webEngineFake.open;
-webEngineFake.open = async (request, force) => {
-  if (window.__driver.fail) {
-    // As the native owner answers a device that did not start: an error, the device that ran reopened.
-    webEngineFake.opened.push(request);
-    webEngineFake.forced.push(force ?? false);
-    throw window.__driver.fail;
-  }
-  const rate = window.__rateFor(request);
-  const running = globalThis.__lfEngineFakeRate ?? 48000;
-  webEngineFake.refusal = window.__driver.holdsLoops && rate !== running ? { device: 'Probe ASIO', from: running, to: rate } : null;
-  if (!webEngineFake.refusal || force) globalThis.__lfEngineFakeRate = rate;
-  return __probeOpen(request, force);
-};
-`;
-    await route.fulfill({ response, body });
-  });
 
 /** The Sample rate row as the panel shows it. */
 const readRow = (page) =>
@@ -176,7 +168,6 @@ await probe(async ({ open }) => {
   const app = await open({
     viewport: { width: 960, height: 820 },
     init: async (p) => {
-      await serveHost(p);
       await p.addInitScript(() => {
         window.__lfEngineFake = true;
         if (!localStorage.getItem('lf.audioDevices')) localStorage.setItem('lf.audioDevices', JSON.stringify({ asioEnabled: true }));

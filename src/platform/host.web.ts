@@ -40,15 +40,14 @@ import { CANNED_PLUGINS, createChainFake, type ChainFake } from './chain-fake.ts
  */
 const webPluginHost: PluginHost = /* @__PURE__ */ (() => ({
   ...inertPluginHost,
-  // Written out here, and first in this file: a probe that stands in for the native host flips it in the
-  // served source.
-  available: false,
-  /** A probe's `window.__lfPluginLibrary`, when set, says it (true: the JACK chain's shell, a library with no
-   * slot host; false: none); else the library comes with a native host (a probe that stands in for one flips
-   * `available` above). */
+  /** The desktop app's screens, the device settings and the plugin library: a probe's init script asks for
+   * them with `window.__lfDesktop`, `true` or a function that scripts the hosts (`scriptedPlatform`). */
+  get available() {
+    return !!(globalThis as { __lfDesktop?: unknown }).__lfDesktop;
+  },
+  /** With `__lfDesktop`; a probe's `window.__lfPluginLibrary` shows it alone, as the JACK shell does. */
   get library() {
-    const set = (globalThis as { __lfPluginLibrary?: unknown }).__lfPluginLibrary;
-    return set === undefined ? this.available : set === true;
+    return this.available || (globalThis as { __lfPluginLibrary?: unknown }).__lfPluginLibrary === true;
   },
   async scanPlugins() {
     // The chain fake's canned plugins feed the picker when a probe's init script asks for them
@@ -1172,7 +1171,7 @@ export const webEngineFake: EngineFake = {
   },
 };
 
-export const webPlatform: Platform = {
+const webPlatform: Platform = {
   kind: 'web',
   pluginHost: webPluginHost,
   engine: webEngineFake,
@@ -1188,3 +1187,11 @@ export const webPlatform: Platform = {
   midi: webMidi,
   input: webInput,
 };
+
+/** The rig as the app gets it. A `__lfDesktop` function runs here, before the app reads a host: a probe replaces
+ * the native answers it stands in for (the plugin host's, the engine fake's `open`). */
+export function scriptedPlatform(): Platform {
+  const script = (globalThis as { __lfDesktop?: unknown }).__lfDesktop;
+  if (typeof script === 'function') script(webPluginHost, webEngineFake);
+  return webPlatform;
+}

@@ -1,7 +1,6 @@
 /**
  * The live/hot input meter, in engine mode on the web engine fake (the `engine-seam` pattern: feed frames
- * scripted with `__lf.native.emit`), with the native-only chrome on (`host.web.ts` served with
- * `available: true`, as `contact-sheet` does). Both slots Off, so each takes its own input.
+ * scripted with `__lf.native.emit`), with the desktop app's screens on (`window.__lfDesktop`). Both slots Off, so each takes its own input.
  *
  * Proves, at 1280×820 (the fake answers GO LIVE's toggle on the feed's `live`, as the engine does):
  * - each slot card meters its OWN input (the feed's `meter.peak[slot]`, the louder side of its pair): GO LIVE lights the card's meter
@@ -44,11 +43,7 @@ await probe(async ({ open }) => {
     const { page, consoleErrors, consumeConsoleErrors } = await open({
       viewport: { width, height },
       init: async (p) => {
-        await p.route('**/src/platform/host.web.ts', async (route) => {
-          const response = await route.fetch();
-          await route.fulfill({ response, body: (await response.text()).replace('available: false', 'available: true') });
-        });
-        await p.addInitScript(() => void (window.__lfEngineFake = true));
+        await p.addInitScript(() => Object.assign(window, { __lfEngineFake: true, __lfDesktop: true }));
       },
     });
     await page.waitForFunction(() => window.__lf.native.opened.length === 1, undefined, { timeout: 5000 });

@@ -43,8 +43,8 @@
  *   the press found it.
  *
  * "Unreachable" means clipped below 98% visible OR the element under its own centre point is not itself
- * (something else intercepts the click). `--plugin-source` serves `src/platform/host.web.ts` with the
- * plugin host available (the native chrome) and a plugin in slot A instead of the built-in synths.
+ * (something else intercepts the click). `--plugin-source` shows the desktop app's screens
+ * (`window.__lfDesktop`) and a plugin in slot A instead of the built-in synths.
  * `--label=<name>` tags screenshots and `logs/layout/<name>.json`, for comparing two runs (e.g.
  * before/after a layout change). Measures the DOM only: no native chrome beyond the stand-in, no
  * WebView2, no engine (every lane state and selection here was scripted).
@@ -62,14 +62,7 @@ await probe(async ({ open }) => {
   const failures = [];
   // Every page boots on the engine fake; `--plugin-source` also serves the plugin host available.
   const init = async (page) => {
-    await page.addInitScript(() => void (window.__lfEngineFake = true));
-    if (!pluginSource) return;
-    await page.route('**/src/platform/host.web.ts*', async route => {
-      const response = await route.fetch();
-      const body = await response.text();
-      if (!body.includes('available: false')) throw new Error('Could not enable simulated native chrome');
-      await route.fulfill({ response, body: body.replace('available: false', 'available: true') });
-    });
+    await page.addInitScript((desktop) => Object.assign(window, { __lfEngineFake: true, __lfDesktop: desktop }), pluginSource);
   };
   const RATE = 48000, BAR = 2 * RATE; // one 4/4 bar at 120 BPM
   const laneInfo = (state, length = 0) => ({ state, length, armed: false, autoArmed: false, canUndo: false,
@@ -318,11 +311,7 @@ await probe(async ({ open }) => {
   // plate, which a fold unmounts, and the press opened a second window instead).
   for (const [width, height] of [[960, 600], [1000, 700]]) {
     const { page } = await open({ viewport: { width, height }, init: async (p) => {
-      await p.route('**/src/platform/host.web.ts*', async (route) => {
-        const response = await route.fetch();
-        await route.fulfill({ response, body: (await response.text()).replace('available: false', 'available: true') });
-      });
-      await p.addInitScript(() => void (window.__lfEngineFake = true));
+      await p.addInitScript(() => Object.assign(window, { __lfEngineFake: true, __lfDesktop: true }));
     } });
     await boot(page, ['Empty', 'Empty', 'Empty', 'Empty', 'Empty']);
     await page.evaluate(async () => {

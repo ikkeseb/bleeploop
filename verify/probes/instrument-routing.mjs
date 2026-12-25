@@ -1,7 +1,7 @@
 /**
  * The instrument routing seam (`src/ui/state/instrument.ts`): which note target the UI hands native
  * MIDI's router, on the web engine fake (`src/platform/host.web.ts`, the engine-seam pattern) with the
- * plugin host on (host.web.ts served with `available: true`) and its load and unload instrumented. The
+ * plugin host on (`__lfDesktop`) and its load and unload instrumented. The
  * targets are `input.selectTarget(slot, target)` events, read from `__lf.native.inputSent`:
  *
  * - picking a source moves the MIDI/keys slot: a synth pick in the inactive slot routes to its
@@ -31,12 +31,7 @@ import { probe } from '../harness/probe.ts';
 await probe(async ({ open }) => {
   const { page, consumeConsoleErrors } = await open({
     init: async (p) => {
-      await p.route('**/src/platform/host.web.ts', async (route) => {
-        const response = await route.fetch();
-        const body = (await response.text()).replace('available: false', 'available: true');
-        await route.fulfill({ response, body });
-      });
-      await p.addInitScript(() => void (window.__lfEngineFake = true));
+      await p.addInitScript(() => Object.assign(window, { __lfEngineFake: true, __lfDesktop: true }));
     },
   });
   await page.waitForFunction(() => window.__lf.native.opened.length === 1);

@@ -51,12 +51,9 @@ const empty = { state: 'Empty', length: 0, armed: false, autoArmed: false, canUn
 
 /** The engine fake on, and a plugin host that is there (its replies scripted in `boot`). */
 async function engineInit(page) {
-  await page.route('**/src/platform/host.web.ts', async (route) => {
-    const response = await route.fetch();
-    await route.fulfill({ response, body: (await response.text()).replace('available: false', 'available: true') });
-  });
   await page.addInitScript(() => {
     window.__lfEngineFake = true;
+    window.__lfDesktop = true;
   });
 }
 

@@ -1,8 +1,7 @@
 /**
  * The real startup and settings orchestration (`bootEngine` in `src/app/boot.ts`,
  * `src/ui/state/audio-devices.ts`) on the web engine fake (`src/platform/host.web.ts`, the engine-seam
- * pattern) with an instrumented plugin host installed before the app boots (host.web.ts served with
- * `available: true`):
+ * pattern) with an instrumented plugin host installed before the app boots (`window.__lfDesktop`):
  *
  * - the saved buffer size and driver choice reach the engine's device open before plugins become
  *   selectable, and a manual rescan made while the host starts does not bypass startup;
@@ -34,43 +33,34 @@ function installHost() {
   const calls = [];
   let releaseInit = () => {};
   window.__startup = { calls, picks: [], releaseInit: () => releaseInit() };
-  window.__startupHost = {
-    init: () => {
-      calls.push('init');
-      if (window.__startupFail) return Promise.reject(new Error('Injected failed startup'));
-      return new Promise((resolve) => (releaseInit = resolve));
-    },
-    listLoaded: async () => [],
-    listInputDevices: async () => [],
-    listOutputDevices: async () => [],
-    asioStatus: async () => ({ status: 'ready', detail: '' }),
-    asioProbe: async () => ({ status: 'ready', detail: '' }),
-    asioDeviceInfo: async () => ({ name: 'Probe ASIO', inputChannels: 4, outputChannels: 2, bufferMin: null, bufferMax: null }),
-    scanPlugins: async () => { calls.push('scan'); return []; },
+  window.__lfDesktop = (host, engine) => {
+    const open = engine.open;
+    engine.open = (request, force) => {
+      calls.push('open:' + request.backend + ':' + request.buffer);
+      window.__startup.picks.push(JSON.stringify(request.inputChannels));
+      return open(request, force);
+    };
+    Object.assign(host, {
+      init: () => {
+        calls.push('init');
+        if (window.__startupFail) return Promise.reject(new Error('Injected failed startup'));
+        return new Promise((resolve) => (releaseInit = resolve));
+      },
+      listLoaded: async () => [],
+      listInputDevices: async () => [],
+      listOutputDevices: async () => [],
+      asioStatus: async () => ({ status: 'ready', detail: '' }),
+      asioProbe: async () => ({ status: 'ready', detail: '' }),
+      asioDeviceInfo: async () => ({ name: 'Probe ASIO', inputChannels: 4, outputChannels: 2, bufferMin: null, bufferMax: null }),
+      scanPlugins: async () => { calls.push('scan'); return []; },
+    });
   };
 }
-
-/** Serve host.web.ts with the plugin host on, this launch's host methods over it and the engine
- * fake's device open logged in the same call list. */
-const serveHost = (p) => p.route('**/src/platform/host.web.ts', async (route) => {
-  const response = await route.fetch();
-  const body = (await response.text()).replace('available: false', 'available: true') + `
-Object.assign(webPluginHost, window.__startupHost ?? {});
-const __probeOpen = webEngineFake.open;
-webEngineFake.open = (request, force) => {
-  window.__startup?.calls.push('open:' + request.backend + ':' + request.buffer);
-  window.__startup?.picks.push(JSON.stringify(request.inputChannels));
-  return __probeOpen(request, force);
-};
-`;
-  await route.fulfill({ response, body });
-});
 
 await probe(async ({ open }) => {
   const { page } = await open({
     viewport: { width: 960, height: 600 },
     init: async (p) => {
-      await serveHost(p);
       await p.addInitScript(() => {
         window.__lfEngineFake = true;
         localStorage.setItem('lf.audioDevices', JSON.stringify({ bufferFrames: 128, asioEnabled: false }));
@@ -225,7 +215,6 @@ await probe(async ({ open }) => {
   const lacking = await open({
     viewport: { width: 960, height: 600 },
     init: async (p) => {
-      await serveHost(p);
       await p.addInitScript(() => {
         window.__lfEngineFake = true;
         localStorage.setItem('lf.audioDevices', JSON.stringify({ asioEnabled: true, slotInputChannels: [[0, 5], 2] }));
@@ -249,7 +238,6 @@ await probe(async ({ open }) => {
   const failed = await open({
     viewport: { width: 960, height: 600 },
     init: async (p) => {
-      await serveHost(p);
       await p.addInitScript(() => {
         window.__lfEngineFake = true;
         window.__startupFail = true;
