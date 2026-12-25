@@ -11,7 +11,8 @@ pub(crate) enum UiRoute {
     /// A note, a wheel, the note target, a panic or a synth pick (`SetUnitParam(_, Instrument, _)`,
     /// `docs/unit-contract.md` §2: "sent only by the note router"): the router's alone (one ordered path
     /// into the engine). Refused here: sent past the router it would break note ownership (a pick
-    /// releases what sounds in its own batch).     Router,
+    /// releases what sounds in its own batch).
+    Router,
     /// A setting: straight to `EngineHost::send`, which keeps it (a rebuild would discard it queued).
     Direct,
     /// GO LIVE's toggle ([`Toggle::Live`]): straight to `EngineHost::send` as the slot's live setter
