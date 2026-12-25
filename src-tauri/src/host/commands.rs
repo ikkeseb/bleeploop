@@ -35,10 +35,8 @@ pub async fn plugin_scan(app: tauri::AppHandle, force: bool) -> Result<Vec<Plugi
         }
     };
     tauri::async_runtime::spawn_blocking(move || {
-        let cache_path = data_dir.as_ref().map(|dir| dir.join("plugin-scan.json"));
-        let folders_path = data_dir.as_ref().map(|dir| dir.join(FOLDERS_FILE));
         let state = app.state::<PluginHostState>();
-        super::scan::scan_all(cache_path.as_deref(), folders_path.as_deref(), force, &state.scan_not_listed)
+        super::scan::scan_all(data_dir.as_deref(), force, &state.scan_not_listed)
     })
     .await
     .map_err(|e| format!("plugin scan task: {e}"))?
@@ -52,16 +50,11 @@ pub async fn plugin_scan_paths(app: tauri::AppHandle, paths: Vec<String>) -> Res
     use tauri::Manager;
     let data_dir = app.path().app_local_data_dir().ok();
     tauri::async_runtime::spawn_blocking(move || {
-        let cache_path = data_dir.as_ref().map(|dir| dir.join("plugin-scan.json"));
-        let folders_path = data_dir.as_ref().map(|dir| dir.join(FOLDERS_FILE));
-        super::scan::scan_paths(cache_path.as_deref(), folders_path.as_deref(), &paths)
+        super::scan::scan_paths(data_dir.as_deref(), &paths)
     })
     .await
     .map_err(|e| format!("plugin scan task: {e}"))?
 }
-
-/// The player's plugin folder list, beside the scan cache in the app's local data dir.
-pub(crate) const FOLDERS_FILE: &str = "plugin-folders.json";
 
 fn folders_file(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     use tauri::Manager;
@@ -69,7 +62,7 @@ fn folders_file(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
         .path()
         .app_local_data_dir()
         .map_err(|e| format!("app_local_data_dir: {e}"))?;
-    Ok(dir.join(FOLDERS_FILE))
+    Ok(dir.join(super::folders::FOLDERS_FILE))
 }
 
 /// The folder list as Audio Settings shows it, with what the last scan did not list.

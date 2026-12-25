@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
+/// The list's file in the app's local data dir.
+pub(crate) const FOLDERS_FILE: &str = "plugin-folders.json";
+
 /// Bump when the shape changes; a file of any other version is refused, never rewritten.
 const FOLDERS_VERSION: u32 = 1;
 

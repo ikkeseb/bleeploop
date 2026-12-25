@@ -2192,11 +2192,14 @@ fn run_gated_child(
     }
 }
 
-/// The built-in roots, then the player's folders (`folders_path`; None or unusable: the built-in roots
+/// The scan cache in the app's local data dir.
+const SCAN_CACHE: &str = "plugin-scan.json";
+
+/// The built-in roots, then the player's folders (the list in `data`; None or unusable: the built-in roots
 /// only), as they are now.
-fn scan_roots_now(folders_path: Option<&Path>) -> Vec<Root> {
+fn scan_roots_now(data: Option<&Path>) -> Vec<Root> {
     let mut roots = builtin_roots();
-    match folders_path.map(super::folders::load) {
+    match data.map(|dir| super::folders::load(&dir.join(super::folders::FOLDERS_FILE))) {
         Some(Ok(folders)) => roots.extend(folders.into_iter().map(|f| Root { path: PathBuf::from(f), only: None })),
         Some(Err(e)) => log::warn!("[scan] plugin folder list unusable ({e}); scanning the built-in folders only"),
         None => {}
@@ -2208,18 +2211,19 @@ fn scan_roots_now(folders_path: Option<&Path>) -> Vec<Root> {
 /// what `scan_all`'s walk finds, from the cache where their binaries are unchanged, so the saved
 /// amp-sim never waits for every other new or updated plugin's child. Merges what it learned into the
 /// cache (the full scan after it then spawns no second child for them) and prunes nothing; leaves the
-/// not-listed lists to the full scan. A path the walk does not yield gives nothing.
-pub fn scan_paths(cache_path: Option<&Path>, folders_path: Option<&Path>, paths: &[String]) -> Result<Vec<PluginDescriptor>, String> {
+/// not-listed lists to the full scan. A path the walk does not yield gives nothing. `data` as in `scan_all`.
+pub fn scan_paths(data: Option<&Path>, paths: &[String]) -> Result<Vec<PluginDescriptor>, String> {
     let _scan = SCAN_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let started = Instant::now();
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    let roots = scan_roots_now(folders_path);
-    let previous = cache_path.map(ScanCache::load).unwrap_or_default();
+    let roots = scan_roots_now(data);
+    let cache_path = data.map(|dir| dir.join(SCAN_CACHE));
+    let previous = cache_path.as_deref().map(ScanCache::load).unwrap_or_default();
     let (found, merged, stats) = scan_paths_with(&roots, previous, paths, |path| {
         let stdout = scan_one_child(&exe, path, SCAN_CHILD_TIMEOUT)?;
         serde_json::from_slice::<ScanOutcome>(&stdout).map_err(|e| ScanError::Bundle(format!("parse failed: {e}")))
     });
-    if let Some(p) = cache_path {
+    if let Some(p) = &cache_path {
         if let Err(e) = merged.save(p) {
             log::warn!("[scan] cache not written ({}): {e}", p.display());
         }
@@ -2242,19 +2246,18 @@ pub fn scan_paths(cache_path: Option<&Path>, folders_path: Option<&Path>, paths:
 /// blocking thread.
 static SCAN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// PARENT side: walk the built-in roots and then the player's folders (`folders_path`, the list in
-/// `folders.rs`; None or unusable = the built-in roots only), reuse the cache for every bundle whose binary is unchanged
+/// PARENT side: walk the built-in roots and then the player's folders (the list in
+/// `folders.rs`; none or unusable = the built-in roots only), reuse the cache for every bundle whose binary is unchanged
 /// (unless `force`), spawn `app.exe --scan-one <path>` for the rest, aggregate, write the cache
 /// back. A bundle whose child exits non-zero (handled error OR hard crash), times out, or whose
 /// stdout doesn't parse is logged as `failed` and remembered as such; the parent always survives.
-/// `cache_path` None (no app data dir) = scan everything, remember nothing. The plugins this build
+/// `data` is the app's local data dir, with the cache and the folder list; None = scan everything, remember nothing. The plugins this build
 /// cannot host and the bundles whose scan failed (path and why) replace `not_listed`, the host
 /// state's lists, before the scan gives way to the next one: the descriptors returned and those
 /// lists are one scan's, published together.
 /// Emits the P9.1 gate diag in debug builds.
 pub fn scan_all(
-    cache_path: Option<&Path>,
-    folders_path: Option<&Path>,
+    data: Option<&Path>,
     force: bool,
     not_listed: &std::sync::Mutex<NotListed>,
 ) -> Result<Vec<PluginDescriptor>, String> {
@@ -2262,8 +2265,9 @@ pub fn scan_all(
     let started = Instant::now();
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     // The roots as they are when this scan starts: a folder added while it runs is the next scan's.
-    let roots = scan_roots_now(folders_path);
-    let previous = match cache_path {
+    let roots = scan_roots_now(data);
+    let cache_path = data.map(|dir| dir.join(SCAN_CACHE));
+    let previous = match &cache_path {
         Some(p) if !force => ScanCache::load(p),
         _ => ScanCache::default(),
     };
@@ -2271,7 +2275,7 @@ pub fn scan_all(
         let stdout = scan_one_child(&exe, path, SCAN_CHILD_TIMEOUT)?;
         serde_json::from_slice::<ScanOutcome>(&stdout).map_err(|e| ScanError::Bundle(format!("parse failed: {e}")))
     });
-    if let Some(p) = cache_path {
+    if let Some(p) = &cache_path {
         if let Err(e) = next.save(p) {
             log::warn!("[scan] cache not written ({}): {e}", p.display());
         }

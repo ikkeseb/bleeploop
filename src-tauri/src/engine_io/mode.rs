@@ -122,7 +122,7 @@ impl EngineApp {
         #[cfg(target_os = "linux")]
         let chains = chains.with_scan({
             let data = data_dir.clone();
-            Box::new(move |paths: &[String]| scan_in(data.as_deref(), paths))
+            Box::new(move |paths: &[String]| crate::host::scan_paths(data.as_deref(), paths))
         });
         let chains = Arc::new(chains);
         // The rig's restore drives the engine and the chain host (D10): none when the engine did not start.
@@ -228,16 +228,6 @@ pub(crate) fn run_shutdown(host: &EngineHost, rig: &Rig, chains: &Chains, stop_i
     chains.unload_all(host);
     host.shutdown();
     chains.join_all();
-}
-
-/// The plugin scan of `paths` (`host::scan_paths`) with the cache and the player's folders in the
-/// app-local data folder `data`, as `plugin_scan_paths` names them (`host/commands.rs`): what a player's
-/// add must be in (`Chains::admits`).
-#[cfg(target_os = "linux")]
-fn scan_in(data: Option<&std::path::Path>, paths: &[String]) -> Result<Vec<crate::host::PluginDescriptor>, String> {
-    let cache = data.map(|dir| dir.join("plugin-scan.json"));
-    let folders = data.map(|dir| dir.join(crate::host::FOLDERS_FILE));
-    crate::host::scan_paths(cache.as_deref(), folders.as_deref(), paths)
 }
 
 /// The app's one state, for a command.

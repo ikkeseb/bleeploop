@@ -14,7 +14,7 @@ use std::sync::atomic::{
     Ordering::{Acquire, Relaxed, Release},
 };
 use std::sync::mpsc::SyncSender;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -35,7 +35,7 @@ use crate::host::tone::{Saved, ToneBinding, ToneKey, ToneStore, ToneTokens};
 use crate::host::unit_owner::{self, Answer, ExitLatch, FailClass, LoadFail, UnitOwner};
 use crate::host::{ParamDesc, PluginHostState};
 
-/// The plugin scan JACK's adds read: `paths` in, the bundles found (`mode::scan_in` in the app, a list in a test).
+/// The plugin scan JACK's adds read: `paths` in, the bundles found (`host::scan_paths` in the app, a list in a test).
 #[cfg(target_os = "linux")]
 pub(crate) type Scan = Box<dyn Fn(&[String]) -> Result<Vec<crate::host::PluginDescriptor>, String> + Send + Sync>;
 
@@ -1498,9 +1498,25 @@ impl Chains {
         }
     }
 
-    /// Remove `unit` from its chain, as the player asked. Resolves the slot and unit under the slot's order
-    /// mutex (and `id_guard`, so a freed id reused in the other slot cannot be mutated under the wrong lock),
-    /// then releases `order` before waiting across a take, however long that take is.
+    /// `unit`'s slot with its order lock and the id guard, where it still is once both are held: an id freed
+    /// and reused in the other slot is never changed under the wrong lock.
+    fn lock_slot_of(&self, host: &EngineHost, unit: UnitId) -> Result<(usize, MutexGuard<'_, ()>, MutexGuard<'_, ()>), String> {
+        loop {
+            let slot = find_unit_slot(host, unit)?;
+            #[cfg(test)]
+            if let Some(hook) = self.after_slot_lookup_hook.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                hook(slot);
+            }
+            let order = self.order[slot].lock().unwrap_or_else(|e| e.into_inner());
+            let id_guard = self.id_guard.lock().unwrap_or_else(|e| e.into_inner());
+            if find_unit_slot(host, unit)? == slot {
+                return Ok((slot, order, id_guard));
+            }
+        }
+    }
+
+    /// Remove `unit` from its chain, as the player asked. The slot's order lock goes before the wait across a
+    /// take, however long that take is.
     pub(crate) fn remove(
         &self,
         host: &EngineHost,
@@ -1509,32 +1525,11 @@ impl Chains {
     ) -> Result<(), String> {
         current_document(doc.0, doc.1)?;
         self.sweep(Some(host));
-        let (order, token, removal) = loop {
-            let slot = find_unit_slot(host, unit)?;
-            #[cfg(test)]
-            if let Some(hook) = self.after_slot_lookup_hook.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                hook(slot);
-            }
-            let order = self.order[slot].lock().unwrap_or_else(|e| e.into_inner());
-            let _id_guard = self.id_guard.lock().unwrap_or_else(|e| e.into_inner());
-            let still_in_slot = {
-                let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
-                match state.model.find_plate(unit) {
-                    Some((s, _)) if s == slot => true,
-                    Some(_) => false,
-                    None => return Err(format!("unit {unit} not found")),
-                }
-            };
-            if !still_in_slot {
-                continue;
-            }
-            let token = {
-                let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-                reg.get(&unit).map(|e| e.token)
-            };
-            self.not_recalled(slot)?;
-            break (order, token, host.remove_unit(unit)?);
-        };
+        let (slot, order, id_guard) = self.lock_slot_of(host, unit)?;
+        let token = lock_registry(&self.registry).get(&unit).map(|e| e.token);
+        self.not_recalled(slot)?;
+        let removal = host.remove_unit(unit)?;
+        drop(id_guard);
         match removal {
             Removal::Plate if token.is_none() => return Ok(()),
             Removal::Plate => drop(order),
@@ -1544,8 +1539,7 @@ impl Chains {
         Ok(())
     }
 
-    /// Move `unit` to plate index `to` within its own slot. Resolves the slot and unit under the
-    /// slot's order mutex (and `id_guard`), then releases `order` before waiting across a take.
+    /// Move `unit` to plate index `to` within its own slot; its locks as [`Self::remove`]'s.
     pub(crate) fn move_unit(
         &self,
         host: &EngineHost,
@@ -1555,29 +1549,10 @@ impl Chains {
     ) -> Result<(), String> {
         current_document(doc.0, doc.1)?;
         self.sweep(Some(host));
-        let (order, op) = loop {
-            let slot = find_unit_slot(host, unit)?;
-            #[cfg(test)]
-            if let Some(hook) = self.after_slot_lookup_hook.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                hook(slot);
-            }
-            let order = self.order[slot].lock().unwrap_or_else(|e| e.into_inner());
-            let _id_guard = self.id_guard.lock().unwrap_or_else(|e| e.into_inner());
-            let still_in_slot = {
-                let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
-                match state.model.find_plate(unit) {
-                    Some((s, _)) if s == slot => true,
-                    Some(_) => false,
-                    None => return Err(format!("unit {unit} not found")),
-                }
-            };
-            if !still_in_slot {
-                continue;
-            }
-            self.not_recalled(slot)?;
-            let op = host.move_unit(unit, to)?;
-            break (order, op);
-        };
+        let (slot, order, id_guard) = self.lock_slot_of(host, unit)?;
+        self.not_recalled(slot)?;
+        let op = host.move_unit(unit, to)?;
+        drop(id_guard);
         let state = wait_ordered(host, order, op, REMOVE_TIMEOUT)?;
         match state {
             OpState::Applied => Ok(()),
@@ -1978,6 +1953,12 @@ impl Chains {
         }
     }
 
+    /// `unit`'s owner, those that ended swept out first.
+    fn entry(&self, host: &EngineHost, unit: UnitId) -> Option<Arc<Entry>> {
+        self.sweep(Some(host));
+        lock_registry(&self.registry).get(&unit).cloned()
+    }
+
     pub(crate) fn open_editor(
         &self,
         host: &EngineHost,
@@ -1985,12 +1966,7 @@ impl Chains {
         unit: UnitId,
     ) -> Result<(), String> {
         current_document(doc.0, doc.1)?;
-        self.sweep(Some(host));
-        let entry = {
-            let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-            reg.get(&unit).cloned()
-        }
-        .ok_or_else(|| format!("unit {unit} not found"))?;
+        let entry = self.entry(host, unit).ok_or_else(|| format!("unit {unit} not found"))?;
         match &entry.owner {
             Owner::Builtin(_) => Err(format!("unit {unit} has no plugin editor")),
             Owner::Plugin(p) => {
@@ -2010,14 +1986,7 @@ impl Chains {
         unit: UnitId,
     ) -> Result<(), String> {
         current_document(doc.0, doc.1)?;
-        self.sweep(Some(host));
-        let entry = {
-            let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-            reg.get(&unit).cloned()
-        };
-        let Some(entry) = entry else {
-            return Ok(());
-        };
+        let Some(entry) = self.entry(host, unit) else { return Ok(()) };
         match &entry.owner {
             Owner::Builtin(_) => Ok(()),
             Owner::Plugin(p) => {
@@ -2037,12 +2006,7 @@ impl Chains {
         unit: UnitId,
     ) -> Result<Vec<ParamDesc>, String> {
         current_document(doc.0, doc.1)?;
-        self.sweep(Some(host));
-        let entry = {
-            let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-            reg.get(&unit).cloned()
-        }
-        .ok_or_else(|| format!("unit {unit} not found"))?;
+        let entry = self.entry(host, unit).ok_or_else(|| format!("unit {unit} not found"))?;
         match &entry.owner {
             Owner::Builtin(_) => Err(format!("unit {unit} is not a plugin unit")),
             Owner::Plugin(p) => p.owner.list_params(),
@@ -2058,14 +2022,7 @@ impl Chains {
         value: f64,
     ) -> Result<(), String> {
         current_document(doc.0, doc.1)?;
-        self.sweep(Some(host));
-        let entry = {
-            let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-            reg.get(&unit).cloned()
-        };
-        let Some(entry) = entry else {
-            return Ok(());
-        };
+        let Some(entry) = self.entry(host, unit) else { return Ok(()) };
         if is_unit_leaving(host, unit) {
             return Ok(());
         }
@@ -2098,12 +2055,7 @@ impl Chains {
     /// Save `unit`'s tone now, through its owner, and answer what the save did. A failed write is an error
     /// (`ToneKeeper::save`).
     pub(crate) fn save_tone(&self, host: &EngineHost, unit: UnitId) -> Result<Saved, String> {
-        self.sweep(Some(host));
-        let entry = {
-            let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-            reg.get(&unit).cloned()
-        }
-        .ok_or_else(|| format!("unit {unit} not found"))?;
+        let entry = self.entry(host, unit).ok_or_else(|| format!("unit {unit} not found"))?;
         match &entry.owner {
             Owner::Builtin(_) => Err(format!("unit {unit} is not a plugin unit")),
             Owner::Plugin(p) => p.owner.save_tone(),
@@ -2915,6 +2867,16 @@ fn window_sink(window: tauri::WebviewWindow, unit: UnitId) -> EventSink {
     })
 }
 
+/// The app's [`Open`] for a call from the page in `window`.
+fn opener(window: &tauri::WebviewWindow) -> impl Fn(PluginFormat, &PluginRef, UnitHost, EventSink, Option<ToneBinding>) -> Result<(UnitOwner, Answer), LoadFail> {
+    // The main window's handle (a floating CLAP editor's transient parent); Linux passes none.
+    #[cfg(windows)]
+    let parent = window.hwnd().map(|h| h.0 as usize).unwrap_or(0);
+    #[cfg(not(windows))]
+    let (parent, _) = (0, window);
+    move |format, plugin, unit, sink, tone| unit_owner::load_unit(format, plugin.path.clone(), plugin.id.clone(), unit, parent, sink, tone)
+}
+
 /// Reserve `unit` across both slots, build it, hand it over at plate index `at` (a source goes to the
 /// head, replacing a seated one); settles on the engine's answer. Rejects at once for a reserved id or a
 /// full chain, and on a failed load, or if the first answer does not arrive in time.
@@ -2931,15 +2893,8 @@ pub async fn chain_add(
 ) -> Result<Added, String> {
     blocking(app, "chain_add", move |app, state| {
         let host = app.host()?;
-        // The main window's handle (a floating CLAP editor's transient parent); Linux passes none.
-        #[cfg(windows)]
-        let parent = window.hwnd().map(|h| h.0 as usize).unwrap_or(0);
-        #[cfg(not(windows))]
-        let parent = 0;
+        let open = opener(&window);
         let sink = window_sink(window, unit);
-        let open = |format: PluginFormat, plugin: &PluginRef, unit_host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
-            unit_owner::load_unit(format, plugin.path.clone(), plugin.id.clone(), unit_host, parent, sink, tone)
-        };
         let added = app.chains.add(
             &host,
             (state, frontend_epoch),
@@ -3001,15 +2956,8 @@ pub async fn chain_reload(
 ) -> Result<Reloaded, String> {
     blocking(app, "chain_reload", move |app, state| {
         let host = app.host()?;
-        // The main window's handle (a floating CLAP editor's transient parent); Linux passes none.
-        #[cfg(windows)]
-        let parent = window.hwnd().map(|h| h.0 as usize).unwrap_or(0);
-        #[cfg(not(windows))]
-        let parent = 0;
+        let open = opener(&window);
         let sink = window_sink(window, unit);
-        let open = |format: PluginFormat, plugin: &PluginRef, unit_host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
-            unit_owner::load_unit(format, plugin.path.clone(), plugin.id.clone(), unit_host, parent, sink, tone)
-        };
         app.chains.reload(
             &host,
             (state, frontend_epoch),

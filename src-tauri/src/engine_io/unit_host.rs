@@ -94,7 +94,7 @@ pub enum Back {
     /// A reload took its seat. Arrives unasked: straight to teardown.
     Superseded(Unit),
     /// A withdrawal took it; its seat stays. Re-activate at [`UnitHost::terms`] and submit again.
-    Withdrawn { unit: Unit, bypassed: bool },
+    Withdrawn { unit: Unit },
     /// A rebuild took it. Re-activate at [`UnitHost::terms`] and submit again.
     Evicted { unit: Unit, bypassed: bool },
     /// Its install was refused (never started or stopped).
@@ -1000,7 +1000,7 @@ impl Table {
         }
 
         let nonterminal = match ret.left {
-            Left::Withdrawn => Back::Withdrawn { unit: ret.unit, bypassed: ret.bypassed },
+            Left::Withdrawn => Back::Withdrawn { unit: ret.unit },
             Left::Evicted | Left::Unsent => Back::Evicted { unit: ret.unit, bypassed: ret.bypassed },
             Left::Refused(why) => Back::Refused { unit: ret.unit, why },
             Left::Removed | Left::Replaced => unreachable!(),

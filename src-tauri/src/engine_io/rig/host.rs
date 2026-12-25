@@ -62,11 +62,6 @@ use crate::host::owned_plugin::{EventSink, PluginFormat};
 use crate::host::tone::{ToneBinding, ToneStore};
 use crate::host::unit_owner::{self, Answer, LoadFail, LoadGate, UnitOwner};
 
-/// The scan's cache and the player's plugin folders in the app-local data folder, as
-/// `plugin_scan_paths` names them (`host/commands.rs`).
-const SCAN_CACHE: &str = "plugin-scan.json";
-const FOLDERS_FILE: &str = "plugin-folders.json";
-
 /// What a restore add needs of the app besides the chain host: the plugin's load, its window events,
 /// and what follows an add. The app's is [`AppLoader`]; a test's builds fake units.
 pub(crate) trait Loader: Send + Sync {
@@ -238,9 +233,7 @@ impl RestoreHost for AppHost {
     }
 
     fn scan(&self, paths: &[String]) -> Vec<PluginRefView> {
-        let cache = self.data_dir.as_ref().map(|dir| dir.join(SCAN_CACHE));
-        let folders = self.data_dir.as_ref().map(|dir| dir.join(FOLDERS_FILE));
-        let scan = || crate::host::scan_paths(cache.as_deref(), folders.as_deref(), paths);
+        let scan = || crate::host::scan_paths(self.data_dir.as_deref(), paths);
         #[cfg(all(test, target_os = "linux"))]
         let scan = || self.found.as_ref().map_or_else(scan, |found| found(paths));
         match scan() {
