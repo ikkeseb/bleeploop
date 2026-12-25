@@ -18,7 +18,9 @@ import { appliedHead, headSynthPick } from './chain';
 /** The installed plugins as the last scan listed them (empty in the browser build). */
 const [availablePlugins, setAvailablePlugins] = createSignal<PluginDescriptor[]>([]);
 const [scanning, setScanning] = createSignal(false);
-export { availablePlugins, scanning };
+/** A scan of the library has ended, whatever it found: before that an empty list says nothing. */
+const [libraryScanned, setLibraryScanned] = createSignal(false);
+export { availablePlugins, libraryScanned, scanning };
 // The scan in flight, and the one asked for while it runs (`scanForPlugins`).
 let scanRun: Promise<void> | null = null;
 let scanAgain: { force: boolean } | null = null;
@@ -59,6 +61,7 @@ export async function scanForPlugins(opts: { force?: boolean } = {}): Promise<vo
     } finally {
       // In the same step that found nothing waiting, so no request can land on a finished run.
       scanRun = null;
+      setLibraryScanned(true);
       setScanning(false);
     }
   })();

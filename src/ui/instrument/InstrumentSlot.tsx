@@ -1,5 +1,5 @@
 import { Show } from 'solid-js';
-import { activeSlot, availablePlugins, scanning, setActiveSlot, slotPendingCounts } from '../state/instrument';
+import { activeSlot, availablePlugins, libraryScanned, scanning, setActiveSlot, slotPendingCounts } from '../state/instrument';
 import { SYNTHS } from '../state/instruments';
 import { jackHost, platform } from '../../platform';
 import { engineDevice, engineOpenFailure } from '../state/engine-store';
@@ -115,6 +115,8 @@ export function InstrumentSlot(props: { slot: 0 | 1; returnFocus?: (el: HTMLElem
               <>
                 No audio device open. See <SettingsLink page="device" />.
               </>
+            ) : !libraryScanned() ? (
+              'Scanning plugins…'
             ) : (
               <>
                 No plugins found ·{' '}
