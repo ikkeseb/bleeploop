@@ -14,19 +14,18 @@ use std::time::{Duration, Instant};
 use lf_engine::grid::Frame;
 use lf_engine::{
     max_chain_latency, Action, Command, InputSend, InputSendParam, Instrument, LaneState, NoteTarget, ProcessContext, SlotEvent,
-    TimedCommand, Toggle, UnitCx, UnitId, UnitInfo, UnitKind, UnitParam, UnitProcessor, SLOT_COUNT,
+    TimedCommand, Toggle, UnitCx, UnitId, UnitInfo, UnitKind, UnitParam, UnitProcessor,
 };
 use tauri::ipc::Channel;
 
 use crate::engine_io::chain::{GateStatus, PlateState, Plate, PluginRef, UnitSpec, WireParams};
 use crate::engine_io::chain_cmds::{Added, Chains, Reloaded};
 use crate::engine_io::ends::FeedDrain;
-use crate::engine_io::plugins::EngineSlot;
 use crate::engine_io::unit_host::{self, Admit, BuiltinFactory, OpState, Params, Terms, Unit, UnitHost};
 use crate::engine_io::wire::{InputEvent, InputItem, WireCommand};
 use super::{lock, DeviceEvent, EngineHost};
 use crate::engine_io::RebuildHook;
-use crate::host::engine_slot::{EventSink, PluginFormat};
+use crate::host::owned_plugin::{EventSink, PluginFormat};
 use crate::host::tone::{decode as decode_tone, encode as encode_tone, TempDir, Tone, ToneBinding, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit, FakePluginConfig};
 use crate::host::unit_owner::{Answer, UnitOwner};
@@ -50,7 +49,6 @@ pub(super) struct Rig {
     pub(super) chains: Arc<Chains>,
     pub(super) doc: PluginHostState,
     pub(super) epoch: u32,
-    pub(super) slots: Mutex<[EngineSlot; SLOT_COUNT]>,
     frame: i64,
 }
 
@@ -77,7 +75,6 @@ impl Rig {
             chains: Arc::new(chains),
             doc,
             epoch,
-            slots: Mutex::new(std::array::from_fn(|_| EngineSlot::Empty)),
             frame: 0,
         };
         rig.engine_at(RATE);
@@ -146,7 +143,7 @@ impl Rig {
         let open = move |_: PluginFormat, _: &PluginRef, host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
             spawn_fake_unit(host, sink, tone, cfg.clone())
         };
-        self.chains.add(&self.host, (&self.doc, self.epoch), &self.slots, None, 0, id, plugin_spec(id), at, None, Arc::new(|_| {}), &open)
+        self.chains.add(&self.host, (&self.doc, self.epoch), None, 0, id, plugin_spec(id), at, None, Arc::new(|_| {}), &open)
     }
 
     fn add_echo(&self, id: UnitId, at: usize, level: f64) -> Result<Added, String> {
@@ -158,7 +155,7 @@ impl Rig {
         let open = |_: PluginFormat, _: &PluginRef, _: UnitHost, _: EventSink, _: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
             Err("a built-in opens no plugin".into())
         };
-        self.chains.add(&self.host, (&self.doc, self.epoch), &self.slots, None, slot, id, spec, at, None, Arc::new(|_| {}), &open)
+        self.chains.add(&self.host, (&self.doc, self.epoch), None, slot, id, spec, at, None, Arc::new(|_| {}), &open)
     }
 
     fn remove(&self, id: UnitId) -> Result<(), String> {
@@ -905,7 +902,7 @@ fn reload_whose_fresh_instance_activates_as_a_source_fails_and_keeps_the_effect(
     };
     let spec = plugin_spec(10);
     let plugin = spec.plugin.clone().expect("a plugin spec");
-    let added = rig.chains.add(&rig.host, doc, &rig.slots, Some(&store), 0, 10, spec, 0, None, Arc::new(|_| {}), &opener(FakePluginConfig { adopt_tone: true, ..exits(&exited[0]) }));
+    let added = rig.chains.add(&rig.host, doc, Some(&store), 0, 10, spec, 0, None, Arc::new(|_| {}), &opener(FakePluginConfig { adopt_tone: true, ..exits(&exited[0]) }));
     assert_eq!(added, Ok(Added::Seated));
     let rev = lock(&rig.host.core.state).model.snapshot().rev;
     rig.host.chain_told(rev, 1);
@@ -954,7 +951,7 @@ fn reload_whose_candidate_seats_and_leaves_before_its_poll_parks_no_tone_again()
     let open_old = move |_: PluginFormat, _: &PluginRef, host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
         spawn_fake_unit(host, sink, tone, old_cfg.clone())
     };
-    let added = rig.chains.add(&rig.host, (&rig.doc, rig.epoch), &rig.slots, Some(&store), 0, 10, spec, 0, None, Arc::new(|_| {}), &open_old);
+    let added = rig.chains.add(&rig.host, (&rig.doc, rig.epoch), Some(&store), 0, 10, spec, 0, None, Arc::new(|_| {}), &open_old);
     assert_eq!(added, Ok(Added::Seated));
     let rev = lock(&rig.host.core.state).model.snapshot().rev;
     rig.host.chain_told(rev, 1);
@@ -1044,7 +1041,7 @@ impl Twins {
             let cfg = FakePluginConfig { state_bytes: state.to_vec(), ..twins.fake() };
             let open = Twins::opener(cfg);
             let doc = (&twins.rig.doc, twins.rig.epoch);
-            let added = twins.rig.chains.add(&twins.rig.host, doc, &twins.rig.slots, Some(&twins.store), 0, id, spec, at, None, Arc::new(|_| {}), &open);
+            let added = twins.rig.chains.add(&twins.rig.host, doc, Some(&twins.store), 0, id, spec, at, None, Arc::new(|_| {}), &open);
             assert_eq!(added, Ok(Added::Seated), "unit {id} seats");
         }
         assert_eq!(twins.rig.seat_ids(), Twins::IDS);
@@ -1160,7 +1157,7 @@ fn an_add_right_after_the_same_plugin_was_removed_can_open_its_editor() {
     let slow = FakePluginConfig { on_release: Some(Arc::new(|| std::thread::sleep(Duration::from_millis(300)))), ..exits(&exited[0]) };
     let add = |id: UnitId, cfg: FakePluginConfig| {
         let open = Twins::opener(cfg);
-        rig.chains.add(&rig.host, (&rig.doc, rig.epoch), &rig.slots, None, 0, id, plugin_spec(1), 0, None, Arc::new(|_| {}), &open)
+        rig.chains.add(&rig.host, (&rig.doc, rig.epoch), None, 0, id, plugin_spec(1), 0, None, Arc::new(|_| {}), &open)
     };
     assert_eq!(add(10, slow), Ok(Added::Seated));
     assert_eq!(rig.remove(10), Ok(()));
@@ -2462,7 +2459,7 @@ impl Rig {
         let open = move |_: PluginFormat, _: &PluginRef, host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
             spawn_fake_unit(host, sink, tone, cfg.clone())
         };
-        self.chains.add(&self.host, (&self.doc, self.epoch), &self.slots, None, slot, id, spec, at, None, Arc::new(|_| {}), &open)
+        self.chains.add(&self.host, (&self.doc, self.epoch), None, slot, id, spec, at, None, Arc::new(|_| {}), &open)
     }
 
     pub(super) fn send_now(&self, command: Command) {
@@ -2541,7 +2538,7 @@ fn add_and_reload_of_a_plugin_the_scan_does_not_find_are_refused_and_change_noth
             }
         };
         let (old, new) = (plugin_spec(10).plugin.expect("a plugin spec"), plugin_spec(20).plugin.expect("a plugin spec"));
-        let added = rig.chains.add(&rig.host, doc, &rig.slots, Some(store), 0, 10, plugin_spec(10), 0, None, Arc::new(|_| {}), &opener(&exited[0]));
+        let added = rig.chains.add(&rig.host, doc, Some(store), 0, 10, plugin_spec(10), 0, None, Arc::new(|_| {}), &opener(&exited[0]));
         assert_eq!(added, Ok(Added::Seated));
         let rev = lock(&rig.host.core.state).model.snapshot().rev;
         rig.host.chain_told(rev, 1);
@@ -2553,7 +2550,7 @@ fn add_and_reload_of_a_plugin_the_scan_does_not_find_are_refused_and_change_noth
         rig.tick();
 
         let reload = || rig.chains.reload(&rig.host, doc, Some(store), 10, old.clone(), 1, old_token, Arc::new(|_| {}), &opener(&exited[1]));
-        let add = || rig.chains.add(&rig.host, doc, &rig.slots, Some(store), 0, 20, plugin_spec(20), 1, Some(new_token), Arc::new(|_| {}), &opener(&exited[2]));
+        let add = || rig.chains.add(&rig.host, doc, Some(store), 0, 20, plugin_spec(20), 1, Some(new_token), Arc::new(|_| {}), &opener(&exited[2]));
         let files = || ["unit-10.tone", "unit-10.pin", "unit-20.tone", "unit-20.pin"].map(|f| std::fs::read(tones.0.join(f)).ok());
         let before = files();
         let found = |id| other_id.map(|other: &str| PluginDescriptor { id: other.into(), ..scanned(id, Some(true)) });
@@ -2624,7 +2621,7 @@ fn reload_of_an_instrument_plugin_keeps_it_at_the_head() {
         }
     };
     let doc = (&rig.doc, rig.epoch);
-    let added = rig.chains.add(&rig.host, doc, &rig.slots, Some(&store), 0, 30, spec, 0, None, Arc::new(|_| {}), &opener(instrument(&exited[0])));
+    let added = rig.chains.add(&rig.host, doc, Some(&store), 0, 30, spec, 0, None, Arc::new(|_| {}), &opener(instrument(&exited[0])));
     assert_eq!(added, Ok(Added::Seated));
     let rev = lock(&rig.host.core.state).model.snapshot().rev;
     rig.host.chain_told(rev, 1);
@@ -2886,7 +2883,7 @@ impl Rig {
         let open = |_: PluginFormat, _: &PluginRef, _: UnitHost, _: EventSink, _: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
             Err("a built-in opens no plugin".into())
         };
-        let added = self.chains.add(&self.host, (&self.doc, self.epoch), &self.slots, None, 0, id, spec, 0, None, Arc::new(|_| {}), &open);
+        let added = self.chains.add(&self.host, (&self.doc, self.epoch), None, 0, id, spec, 0, None, Arc::new(|_| {}), &open);
         assert_eq!(added, Ok(Added::Seated));
         self.until("the unit seats", |r| r.seated(id));
     }

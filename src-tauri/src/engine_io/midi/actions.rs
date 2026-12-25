@@ -26,7 +26,7 @@
 use lf_engine::{Action, Command, Toggle, UnitKind};
 pub(crate) use super::ui_route::{ui_route, UiRoute};
 
-use super::bindings::ActionId;
+use super::bindings::{ActionId, Target};
 use super::learn::Fire;
 use super::queue::Out;
 use super::{MidiEvent, UiAction};
@@ -96,6 +96,20 @@ fn on(target: Option<u8>, action: Action) -> Command {
         Some(i) => Command::ActionOn(i, action),
         None => Command::Action(action),
     }
+}
+
+/// The target of REC/DUB's press, the one binding that can start a take; `None` for any other.
+pub(crate) fn rec_target(fire: &Fire) -> Option<Target> {
+    match *fire {
+        Fire::Run { action: ActionId::RecDub, target } | Fire::HoldPress { target, .. } => Some(target),
+        _ => None,
+    }
+}
+
+/// A REC/DUB on `target` that may not start its take yet: a bare looper press, and the lane says why, as
+/// the page's own refused REC press.
+pub(crate) fn rec_waits(target: Target) -> Run {
+    Run { out: vec![Out::new(Command::Press)], events: vec![MidiEvent::Pressed, MidiEvent::RecWaits { target }] }
 }
 
 /// What `fire` runs: `runAction`, `pressHold` or `releaseHold`.
@@ -278,16 +292,13 @@ mod tests {
         }
     }
 
-    // Every unit command but a DEV synth pick (the router's: `the_uis_commands_split_into_input_router_and_settings`);
-    // a release build queues the pick too, as before the pick existed.
+    // Every unit command but a synth pick (the router's: `the_uis_commands_split_into_input_router_and_settings`).
     #[test]
     fn all_four_unit_command_forms_route_to_the_queue() {
         let unit_commands = [
             Command::SetUnitBypass(10, true),
             Command::SetUnitParam(10, UnitParam::Send(InputSendParam::EchoLevel), 0.5),
             Command::SetUnitParam(10, UnitParam::Gain(Instrument::Bass), 0.5),
-            #[cfg(not(debug_assertions))]
-            Command::SetUnitParam(10, UnitParam::Instrument, 2.0),
             Command::Action(Action::ToggleUnit(10)),
             Command::ActionOn(1, Action::ToggleUnit(10)),
         ];

@@ -12,7 +12,7 @@ use super::{lock, unit_host, Core, Ends};
 /// Put `new` in place of the engine there is, with no device running, and hand back the old one for the
 /// caller to drop off the audio thread (`None` when there was none, or when a unit panicked on its way out
 /// and the old engine was leaked: `evict`). The old engine's units go to their plugin owners: pending
-/// installs land first, then every unit is evicted into `Core::evicted` (`SlotHost::take_evicted`). Every
+/// installs land first, then every unit is evicted into its row's mailbox (`UnitHost::take_back`). Every
 /// port is held across the swap, so a plugin owner cannot slip an install into the old engine, and the new
 /// terms are published before any unit is handed back, so its owner re-activates it at them. The input
 /// path's handshake brackets it ([`super::RebuildHook`]: paused first, told the new generation before the

@@ -18,19 +18,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use jack::{check, Client, Port, RawClient, INPUT, OUTPUT, PHYSICAL};
 use lf_engine::{Engine, ProcessContext, SLOT_COUNT};
 use rtrb::{Consumer, Producer, RingBuffer};
-use serde::Serialize;
 
 use crate::engine_io::{fpu, AudioBackend, DeviceRequest, DeviceStatus, InputPick};
-
-#[derive(Debug, Serialize)]
-pub struct Endpoint {
-    pub id: String,
-    pub name: String,
-    pub channels: u32,
-}
+use crate::host::AudioDevice;
 
 struct Group {
-    info: Endpoint,
+    info: AudioDevice,
     ports: Vec<CString>,
     physical: bool,
 }
@@ -59,7 +52,7 @@ fn group_ports(ports: Vec<CString>, physical: &HashSet<CString>, capture: bool) 
             continue;
         }
         let group = groups.entry(owner.to_owned()).or_insert_with(|| Group {
-            info: Endpoint {
+            info: AudioDevice {
                 id: owner.to_owned(),
                 name: owner.to_owned(),
                 channels: 0,
@@ -113,18 +106,12 @@ fn selected(
     Ok(groups.into_iter().find(|g| !avoid.contains(&g.info.id)))
 }
 
-fn endpoints(capture: bool) -> Result<Vec<Endpoint>, String> {
+pub fn list_devices(capture: bool) -> Result<Vec<AudioDevice>, String> {
     let client = Client::open(c"BleepLoop-enumerate")?;
     Ok(groups(&client, capture)
         .into_iter()
         .map(|g| g.info)
         .collect())
-}
-pub fn list_inputs() -> Result<Vec<Endpoint>, String> {
-    endpoints(true)
-}
-pub fn list_outputs() -> Result<Vec<Endpoint>, String> {
-    endpoints(false)
 }
 
 fn channels(count: usize, asks: [Option<InputPick>; SLOT_COUNT]) -> [InputPick; SLOT_COUNT] {

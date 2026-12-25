@@ -35,7 +35,7 @@
 //!
 //! Only the loops cross here, once per save and off the RT path (invariant 3). Settings, rig recall and
 //! MIDI bindings stay in the UI's storage; each plugin's tone lives natively (`host/tone.rs`) and
-//! crosses only inside a session export or import (`plugin_tone_take` / `plugin_tone_import`).
+//! crosses only inside a session export or import (`chain_tone_take` / `chain_tone_import`).
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::Ordering::{Acquire, Relaxed};
@@ -349,7 +349,7 @@ impl EngineHost {
     }
 
     /// With no device running nothing services the port: do it here, under the engine lock, as a slot
-    /// host does (`SlotHost::service_if_idle`).
+    /// host does (`Core::service_slots_if_idle`).
     fn service_session_if_idle(&self) {
         #[cfg(target_os = "linux")]
         self.poll_fault();

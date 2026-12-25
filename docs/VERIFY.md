@@ -715,7 +715,7 @@ blocks until the verdict, so an agent harness should run it in the background.
   reaches every plugin (scan, load, the editor host) or a plugin was just installed (survey that one):
   a full sweep opens every installed plugin on the owner's desktop.
   - `native:engine` after a change to the device owner, the callbacks, the pipes or the slot
-    handshake. Baseline (Scarlett 2i2 3rd gen, ASIO 128, Archetype Petrucci X and Pro-Q 3,
+    handshake. Baseline of the fixed slots, none measured on the chain yet (Scarlett 2i2 3rd gen, ASIO 128, Archetype Petrucci X and Pro-Q 3,
     2026-09-25): every check passes, every counter 0 over 224 763 callbacks, 20 switches and 4 swaps;
     soak block time p99.9 < 33 %, max < 52 %; every ASIO re-open retries its input build once (a
     BadMode, then fine); unloading Archetype while a second instance runs takes ~4.8 s, the plugin's

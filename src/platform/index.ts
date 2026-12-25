@@ -8,7 +8,7 @@ import type { MidiSubscription, Platform } from './host';
 import type { EngineCommand, NoteTarget, UnitId } from './engine-wire';
 import { encodeInput, encodeItem, type Dropped, type InputItem, type MidiEvent } from './midi-wire';
 import { tauriInstallFrontendLogPipe } from './logging';
-import { webEngineFake, webPlatform, type EngineFake } from './host.web';
+import { scriptedPlatform, webEngineFake, type EngineFake } from './host.web';
 import { inertPlatform } from './host.inert';
 import { notifyError } from '../notify';
 import { settingsAction } from '../settings-opener';
@@ -19,7 +19,7 @@ const underTauri = isTauri();
 /** Outside Tauri, a production build gets the inert platform, so the engine fake and its probe hooks never
  * ship (Vite drops `host.web.ts`; `vite.config.ts` checks). Keyed on PROD, not DEV: the Node guards' env
  * stub (`verify/harness/hooks.ts`) has no PROD, so they keep the scriptable rig, as DEV does. */
-const browserPlatform: Platform = import.meta.env.PROD ? inertPlatform : webPlatform;
+const browserPlatform: Platform = import.meta.env.PROD ? inertPlatform : scriptedPlatform();
 
 export const platform: Platform = underTauri ? tauriPlatform : browserPlatform;
 

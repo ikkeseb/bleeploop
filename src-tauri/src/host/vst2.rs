@@ -1,7 +1,7 @@
 //! VST2 hosting, the half every user of a VST2 plugin shares (the interface itself: `vst2_abi.rs`):
 //! the module loader, the per-instance `HostContext` with the host callback that answers through
 //! it, and `open_effect`, which creates one instance and refuses any this host cannot run. The scan
-//! opens an effect to describe it (`scan.rs`); an engine slot's owner and unit build on the same
+//! opens an effect to describe it (`scan.rs`); a unit's owner and the unit build on the same
 //! items.
 //!
 //! A VST2 plugin calls the host callback from ANY thread: its GUI thread, a thread of its own, and

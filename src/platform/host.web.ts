@@ -40,26 +40,24 @@ import { CANNED_PLUGINS, createChainFake, type ChainFake } from './chain-fake.ts
  */
 const webPluginHost: PluginHost = /* @__PURE__ */ (() => ({
   ...inertPluginHost,
-  // Written out here, and first in this file: a probe that stands in for the native host flips it in the
-  // served source.
-  available: false,
-  /** A probe's `window.__lfPluginLibrary`, when set, says it (true: the JACK chain's shell, a library with no
-   * slot host; false: none); else the library comes with a native host (a probe that stands in for one flips
-   * `available` above). */
+  /** The desktop app's screens, the device settings and the plugin library: a probe's init script asks for
+   * them with `window.__lfDesktop`, `true` or a function that scripts the hosts (`scriptedPlatform`). */
+  get available() {
+    return !!(globalThis as { __lfDesktop?: unknown }).__lfDesktop;
+  },
+  /** With `__lfDesktop`; a probe's `window.__lfPluginLibrary` shows it alone, as the JACK shell does. */
   get library() {
-    const set = (globalThis as { __lfPluginLibrary?: unknown }).__lfPluginLibrary;
-    return set === undefined ? this.available : set === true;
+    return this.available || (globalThis as { __lfPluginLibrary?: unknown }).__lfPluginLibrary === true;
   },
   async scanPlugins() {
-    // The chain fake's canned plugins feed the picker when a probe's init script asks for them
-    // (`window.__lfChainFake`, with the engine fake on); otherwise the browser build lists none. A probe's
+    // The chain fake's canned plugins feed the picker while the engine fake is on. A probe's
     // `window.__lfPluginScanFails = n` makes the next n scans fail (a boot scan that failed).
     const fails = globalThis as { __lfPluginScanFails?: number };
     if ((fails.__lfPluginScanFails ?? 0) > 0) {
       fails.__lfPluginScanFails = (fails.__lfPluginScanFails ?? 0) - 1;
       throw new Error('The fake plugin scan failed (__lfPluginScanFails)');
     }
-    return chainPluginsOn() ? CANNED_PLUGINS.map((p) => ({ ...p.descriptor })) : [];
+    return engineForced() ? CANNED_PLUGINS.map((p) => ({ ...p.descriptor })) : [];
   },
 }))();
 
@@ -204,7 +202,7 @@ export interface EngineFake extends EngineHost {
   readonly inputs: readonly string[];
   /** The chain per slot (`chain-fake.ts`): its `ChainHost`, its record and its probe seams. */
   readonly chain: ChainFake;
-  /** The native rig record's handover (`RigHost`), scripted: on with the chain fake when an init script sets
+  /** The native rig record's handover (`RigHost`), scripted: on with the engine fake when an init script sets
    * `window.__lfRigFake`. */
   readonly rig: RigFake;
   /**
@@ -286,7 +284,7 @@ type RigSeam = RigCall | 'listen';
  * notice as native's rig thread does after its open answered: it becomes the `notice` every later open and
  * import answer, and every standing subscription gets it as a `rig:notice` payload). Every answer goes through
  * the page's strict reading (`decodeRigAnswer`, a payload `rigNoticeReader`), as Tauri's does. Seeded from `window.__lfRigFake` (an init script's
- * `{ available?, status?, volumes?, notice?, refuse?, hold?, reply? }`, `hold` a list of names) at its first use; a page reload
+ * `{ status?, volumes?, notice?, refuse?, hold?, reply? }`, `hold` a list of names) at its first use; a page reload
  * starts it again, so a probe hands the state on through that script. Nothing else changes with it: no
  * restore, no adds (those are the native host's, CP2-CP3's Rust tests).
  */
@@ -305,8 +303,6 @@ export interface RigFake extends RigHost {
 }
 
 interface RigScript {
-  /** The rig host available without the chain fake (a probe proving a page's own gate); default: chain mode's. */
-  available?: boolean;
   status?: RigStatus;
   volumes?: [number, number] | null;
   notice?: RigNotice | null;
@@ -348,8 +344,7 @@ function rigFake(): RigFake {
   });
   const fake: RigFake = {
     get available() {
-      const live = rigScript();
-      return live !== null && (live.available ?? chainPluginsOn());
+      return rigScript() !== null && engineForced();
     },
     status: script.status ?? 'absent',
     volumes: script.volumes ?? null,
@@ -995,9 +990,7 @@ const lacksPick = (pick: Exclude<InputPick, null>): boolean =>
 let chainFakeMade: ReturnType<typeof createChainFake> | null = null;
 function chainFake(): ReturnType<typeof createChainFake> {
   chainFakeMade ??= createChainFake({
-    // The chain answers only when a probe asks for it (`__lfChainFake`): a probe that forces the engine
-    // fake alone drives the row as the native build draws it today (`available` false, the fixed topology).
-    forced: () => chainPluginsOn(),
+    forced: engineForced,
     capturing: () => capturing(),
     deliver: (frame) => {
       for (const onFrame of engineSubscribers) onFrame(frame);
@@ -1007,9 +1000,6 @@ function chainFake(): ReturnType<typeof createChainFake> {
   });
   return chainFakeMade;
 }
-
-/** The canned plugins feed the picker: asked by a probe's init script, with the engine fake on. */
-const chainPluginsOn = (): boolean => engineForced() && (globalThis as { __lfChainFake?: unknown }).__lfChainFake === true;
 
 /**
  * The engine host's browser stand-in: the browser build has no engine (`available` false) unless a DEV
@@ -1172,7 +1162,7 @@ export const webEngineFake: EngineFake = {
   },
 };
 
-export const webPlatform: Platform = {
+const webPlatform: Platform = {
   kind: 'web',
   pluginHost: webPluginHost,
   engine: webEngineFake,
@@ -1188,3 +1178,11 @@ export const webPlatform: Platform = {
   midi: webMidi,
   input: webInput,
 };
+
+/** The rig as the app gets it. A `__lfDesktop` function runs here, before the app reads a host: a probe replaces
+ * the native answers it stands in for on the platform it is handed. */
+export function scriptedPlatform(): Platform {
+  const script = (globalThis as { __lfDesktop?: unknown }).__lfDesktop;
+  if (typeof script === 'function') script(webPlatform);
+  return webPlatform;
+}

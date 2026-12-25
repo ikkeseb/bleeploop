@@ -1,6 +1,6 @@
 //! DEV engine probe, the rig gate: the device side on real
 //! hardware, headless. `app.exe --probe-engine …` exits before Tauri starts. It opens the device, loads
-//! a plugin into each slot asked for, records a loop on lane 0, soaks, then switches backend and buffer
+//! a plugin into the chain of each slot asked for, records a loop on lane 0, soaks, then switches backend and buffer
 //! size and swaps the plugins while the loop plays, printing each phase's counters. It fails when a
 //! counter moved, the device reported an event, the loop stopped at an unchanged rate, a plugin did not
 //! come back, an error was logged, or the soak missed the block-load bar. A WASAPI open's first 3 s may
@@ -68,23 +68,26 @@
 //! that WASAPI render endpoint (the id the release log names, `wasapi:{…}.{…}`) while ASIO plays, so the
 //! soak counts the mirror's starves, overruns and trims too.
 
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use lf_engine::dsp::fx::{FxKind, FxParam};
 use lf_engine::grid::Frame;
-use lf_engine::{Command, Event, InputSend, InputSendParam, Instrument, LaneInfo, LaneState, NoteTarget, TimedCommand, SLOT_COUNT, TRACK_COUNT};
+use lf_engine::{Command, Event, InputSend, InputSendParam, Instrument, LaneInfo, LaneState, NoteTarget, TimedCommand, UnitId, SLOT_COUNT, TRACK_COUNT};
 
+use super::chain::PluginRef;
 use super::tone::{Facts, Shared, ToneRig};
+use super::unit_host::{OpState, Removal, Spec};
 use super::{AudioBackend, BlockLoad, DeviceRequest, DeviceStatus, EngineHost, HostConfig, InputPick, IoDiag};
 use crate::chirp_lag::{chirp, find_arrival, median, slope, spread, CHIRP_LEN};
 use crate::audio_output::asio_available;
-use crate::host::engine_slot::{self, EngineSlotEvent, EngineSlotHandle, EventSink, PluginFormat};
+use crate::host::owned_plugin::{PluginEvent, EventSink, PluginFormat};
+use crate::host::unit_owner::{load_unit, Answer, UnitOwner};
 
 /// How long a swap plays before the probe looks again, and a switch without `--hold`.
 const HOLD: Duration = Duration::from_secs(2);
-/// How long a plugin may take to come back into its slot after a switch.
+/// How long a plugin may take to come back into its slot after a switch, and to leave it.
 const SLOT_WAIT: Duration = Duration::from_secs(5);
 const WAIT: Duration = Duration::from_secs(10);
 /// `--tone` starts once the device frame counter has run this long (`--tone-from` moves it). On the
@@ -345,7 +348,7 @@ struct Slot {
     slot: usize,
     /// Index into `Probe::plugins` of what the slot holds (or last held).
     plugin: usize,
-    handle: Option<EngineSlotHandle>,
+    unit: Option<(UnitId, UnitOwner)>,
 }
 
 /// The requests the probe opens: WASAPI endpoints picked once by name, the capture channel fixed
@@ -362,8 +365,8 @@ impl Devices {
         let Some(name) = name.map(str::to_lowercase) else {
             return Ok(Devices { wasapi_in: None, wasapi_out: None, channel, tone });
         };
-        let input = crate::audio_input::list_input_devices()?.into_iter().find(|d| d.name.to_lowercase().contains(&name));
-        let output = crate::audio_output::list_output_devices()?.into_iter().find(|d| d.name.to_lowercase().contains(&name));
+        let input = crate::audio_input::list_devices(true)?.into_iter().find(|d| d.name.to_lowercase().contains(&name));
+        let output = crate::audio_input::list_devices(false)?.into_iter().find(|d| d.name.to_lowercase().contains(&name));
         match (input, output) {
             (Some(i), Some(o)) => {
                 say(format!("wasapi endpoints: in '{}', out '{}'", i.name, o.name));
@@ -544,8 +547,8 @@ impl Probe {
         self.forgiven.engine.xruns += f.engine.xruns;
     }
 
-    /// Let a running grace window run out before a switch or work that does not pump (a plugin load or
-    /// unload can block for seconds): a settle then neither cuts the window short nor forgives past it.
+    /// Let a running grace window run out before a switch or a plugin's load or unload, so it forgives
+    /// nothing those move.
     fn finish_grace(&mut self) {
         if let Some((_, until)) = self.grace {
             self.hold(until.saturating_duration_since(Instant::now()));
@@ -593,26 +596,57 @@ impl Probe {
         load
     }
 
+    /// Run `work` while this thread reads the engine's events, as the app's feed does beside an add or a
+    /// removal: a chain's op settles as its answer is drained.
+    fn beside<T: Send + 'static>(&mut self, work: impl FnOnce() -> T + Send + 'static) -> T {
+        let work = std::thread::spawn(work);
+        while !work.is_finished() {
+            self.pump();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        work.join().expect("the plugin work ends")
+    }
+
     fn load_slot(&mut self, k: usize, plugin: usize) {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
         self.finish_grace();
-        let (index, spec) = (self.slots[k].slot, self.plugins[plugin].clone());
-        let sink: EventSink = Arc::new(move |event: EngineSlotEvent| say(format!("slot {index}: {event:?}")));
+        let (index, spec, id) = (self.slots[k].slot, self.plugins[plugin].clone(), NEXT.fetch_add(1, Relaxed));
+        let sink: EventSink = Arc::new(move |event: PluginEvent| say(format!("slot {index}: {event:?}")));
+        let host = self.host.clone();
         let began = Instant::now();
-        match engine_slot::load(spec.format, spec.path.clone(), spec.id.clone(), self.host.slot(index), 0, sink, None) {
-            Ok(handle) => {
-                say(format!("slot {index}: {} ({:?}) loaded in {} ms", handle.name(), handle.kind(), began.elapsed().as_millis()));
-                self.slots[k].handle = Some(handle);
+        let loaded = self.beside(move || {
+            let plugin = PluginRef { format: spec.format.as_str().into(), path: spec.path.clone(), id: spec.id.clone() };
+            let unit = host.unit(index, id, Spec::Plugin(plugin), 0, false)?;
+            load_unit(spec.format, spec.path, spec.id, unit, 0, sink, None).map_err(|fail| fail.why)
+        });
+        match loaded {
+            Ok((owner, Answer::Seated { name, .. })) => {
+                say(format!("slot {index}: {name} loaded in {} ms", began.elapsed().as_millis()));
+                self.slots[k].unit = Some((id, owner));
                 self.slots[k].plugin = plugin;
             }
-            Err(e) => self.fail("slots", format!("slot {index}: {} did not load: {e}", spec.name)),
+            other => {
+                let why = other.map(|(_, answer)| answer);
+                self.fail("slots", format!("slot {index}: {} did not load: {why:?}", self.plugins[plugin].name))
+            }
         }
     }
 
     fn unload_slot(&mut self, k: usize) {
         self.finish_grace();
-        let Some(handle) = self.slots[k].handle.take() else { return };
+        let Some((id, owner)) = self.slots[k].unit.take() else { return };
+        let host = self.host.clone();
         let began = Instant::now();
-        match handle.unload() {
+        let unloaded = self.beside(move || {
+            if let Removal::Sent(op) = host.remove_unit(id)? {
+                match host.wait_op(op, SLOT_WAIT)? {
+                    OpState::Applied => {}
+                    other => return Err(format!("the removal answered {other:?}")),
+                }
+            }
+            owner.join()
+        });
+        match unloaded {
             Ok(()) => say(format!("slot {}: unloaded in {} ms", self.slots[k].slot, began.elapsed().as_millis())),
             Err(e) => self.fail("slots", format!("slot {}: unload: {e}", self.slots[k].slot)),
         }
@@ -620,7 +654,7 @@ impl Probe {
 
     /// Every loaded plugin is in its slot again (a switch to another rate evicts them to be re-activated).
     fn expect_slots(&mut self, after: &str) {
-        let loaded: Vec<usize> = self.slots.iter().filter(|s| s.handle.is_some()).map(|s| s.slot).collect();
+        let loaded: Vec<usize> = self.slots.iter().filter(|s| s.unit.is_some()).map(|s| s.slot).collect();
         let core = self.host.core.clone();
         if let Err(e) = self.wait("the plugins are back in their slots", SLOT_WAIT, |_| loaded.iter().all(|&k| core.slot_occupied(k))) {
             self.fail("slots", format!("after {after}: {e}"));
@@ -679,7 +713,7 @@ impl Probe {
         }
         let mut live = Vec::new();
         for k in 0..SLOT_COUNT {
-            let loaded = self.slots.iter().any(|s| s.slot == k && s.handle.is_some());
+            let loaded = self.slots.iter().any(|s| s.slot == k && s.unit.is_some());
             self.send(Command::SetSlotLive(k as u8, loaded))?;
             if loaded {
                 live.push(k.to_string());
@@ -1078,7 +1112,7 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         say(format!("plugin '{}' ({:?}, id {}) from {path}", spec.name, spec.format, spec.id));
         plugins.push(spec);
     }
-    let slots = a.plugins.iter().enumerate().map(|(k, (slot, _))| Slot { slot: *slot, plugin: k, handle: None }).collect();
+    let slots = a.plugins.iter().enumerate().map(|(k, (slot, _))| Slot { slot: *slot, plugin: k, unit: None }).collect();
     let devices = Devices::new(a.input, a.tone, a.device.as_deref())?;
     let start = devices.request(a.backend, a.buffer);
     #[cfg(feature = "asio")]

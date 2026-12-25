@@ -64,7 +64,7 @@ function asciiPluginHeader({ format, path, id }: PluginRef): string {
  * `window`/`app` command args are injected by Tauri — JS passes only the domain args. Audio never
  * crosses as PCM here: a plugin plays inside the engine's callback. Every request that changes a slot
  * (load, unload, a parameter, the editor) carries this document's `frontendEpoch` (`host_init`), so the
- * host refuses one this page sent before a reload replaced it (`src-tauri/src/engine_io/plugins.rs`).
+ * host refuses one this page sent before a reload replaced it.
  */
 let frontendEpoch = 0;
 
@@ -499,6 +499,9 @@ const tauriChainHost: ChainHost = {
   },
   onEditorClosed(cb) {
     return subscribe<{ unit: UnitId }>('chain:editor-closed', ({ unit }) => cb(unit));
+  },
+  onToneFailed(cb) {
+    return subscribe<{ unit: UnitId; name: string }>('chain:tone-failed', ({ name }) => cb(name));
   },
   async listParams(unit) {
     return invoke<PluginParamDesc[]>('chain_list_params', { unit, frontendEpoch: requireEpoch() });

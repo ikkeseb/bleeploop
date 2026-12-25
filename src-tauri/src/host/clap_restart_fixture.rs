@@ -1,7 +1,7 @@
 //! A raw CLAP plugin with real activate/process callbacks, loaded by clack with the production
 //! `LfHost`. Proves `clap_host_params.rescan` reaches the owner and, through its `clap.params`
 //! extension, that a malformed parameter count is refused. The engine-mode tests load the same plugin
-//! through `engine_slot` into a test device's engine, where a `host.request_restart` cycles it
+//! through `owned_plugin` into a test device's engine, where a `host.request_restart` cycles it
 //! (deactivate → activate → processing resumed, on the right threads). No audio device or GUI
 //! required.
 use super::*;
@@ -160,8 +160,6 @@ struct Observed {
     emit_edit: AtomicBool,
     /// The next main-thread callback calls the host's `clap_host_state.mark_dirty`.
     dirty_on_callback: AtomicBool,
-    /// The next main-thread callback calls the host's `request_restart`.
-    restart_on_callback: AtomicBool,
     /// Armed by a test: the next `activate` tells it it is there, then waits (≤ 5 s) for its go.
     #[allow(clippy::type_complexity)]
     park_in_activate: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
@@ -413,13 +411,6 @@ unsafe extern "C" fn on_main_thread(plugin: *const clap_plugin) {
     let s = unsafe { state(plugin) };
     if s.flood_messages.swap(false, Relaxed) {
         flood_window();
-    }
-    if s.restart_on_callback.swap(false, Relaxed) {
-        // SAFETY: the host outlives its plugin; `request_restart` is thread-safe.
-        unsafe {
-            let host = &*s.host;
-            (host.request_restart.unwrap())(host);
-        }
     }
     if !s.dirty_on_callback.swap(false, Relaxed) {
         return;
@@ -861,17 +852,17 @@ fn a_malformed_param_count_is_an_error_not_an_abort() {
     assert!(params.iter().all(|p| p.default_value == 0.5 && p.value == 0.25));
 }
 
-// ── engine mode: the same plugin as a unit inside a test device's engine (`engine_slot`) ────────
+// ── the same plugin in a chain of a test device's engine (`unit_owner::in_chain`) ──────────────
 
 mod engine {
-    use super::super::engine_slot::{self, EngineSlotEvent, EngineSlotHandle, GaveUp, PluginFormat};
+    use super::super::owned_plugin::{self, PluginEvent, PluginFormat, Restore};
+    use super::super::unit_owner::in_chain::{self, InChain, Seen};
     #[allow(unused_imports)]
     use crate::host::clap::ProcessMono;
-    use super::super::super::state::ToneRestore;
     use super::super::super::tone::{self, TempDir, ToneBinding, ToneIdentity};
     use super::*;
     use crate::engine_io::test_rig::TestDevice;
-    use lf_engine::{Command, NoteTarget, SlotKind, TimedCommand};
+    use lf_engine::{Command, SlotKind, TimedCommand};
 
     /// A device rendering 256-frame blocks at `rate`, with a constant 0.1 as its input, paced near
     /// real time.
@@ -879,52 +870,21 @@ mod engine {
         TestDevice::start(rate, 256, Duration::from_millis(5), |_| 0.1)
     }
 
-    /// Load the fixture into `slot` through the engine-mode owner; `obs` watches the instance the
+    /// Load the fixture into chain `slot` through the production owner; `obs` watches the instance the
     /// owner thread creates. The sink keeps every event.
-    fn load(device: &TestDevice, slot: usize, obs: &Arc<Observed>) -> (EngineSlotHandle, Arc<Mutex<Vec<EngineSlotEvent>>>) {
+    fn load(device: &TestDevice, slot: usize, obs: &Arc<Observed>) -> (InChain, Seen) {
         load_with_tone(device, slot, obs, None)
     }
 
-    fn load_with_tone(
-        device: &TestDevice,
-        slot: usize,
-        obs: &Arc<Observed>,
-        tone: Option<ToneBinding>,
-    ) -> (EngineSlotHandle, Arc<Mutex<Vec<EngineSlotEvent>>>) {
+    fn load_with_tone(device: &TestDevice, slot: usize, obs: &Arc<Observed>, tone: Option<ToneBinding>) -> (InChain, Seen) {
         load_observed(device, slot, vec![obs.clone()], tone)
     }
 
     /// As `load_with_tone`, with a watcher for each instance the owner creates, in order.
-    fn load_observed(
-        device: &TestDevice,
-        slot: usize,
-        obs: Vec<Arc<Observed>>,
-        tone: Option<ToneBinding>,
-    ) -> (EngineSlotHandle, Arc<Mutex<Vec<EngineSlotEvent>>>) {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let sink_seen = seen.clone();
-        let handle = engine_slot::spawn(
-            PluginFormat::Clap,
-            device.host().slot(slot),
-            0,
-            Arc::new(move |e| sink_seen.lock().unwrap().push(e)),
-            tone,
-            owner(obs),
-        )
-        .expect("the fixture loads into the engine");
-        (handle, seen)
-    }
-
-    /// The production owner over the fixture's entry, with a watcher for each instance it creates.
-    fn owner(obs: Vec<Arc<Observed>>) -> impl FnOnce(engine_slot::OwnerCtx) -> Result<(), String> + Send + 'static {
-        move |ctx| {
-            super::super::clap_engine::run(ctx, "bleeploop.restart-fixture", move || {
-                OBSERVE.with(|o| *o.borrow_mut() = obs);
-                // SAFETY: as `fixture_instance`: a static entry whose callbacks obey the ABI.
-                unsafe { PluginEntry::load_from_raw(&ENTRY, c"bleeploop-restart-fixture.clap") }
-                    .map_err(|e| e.to_string())
-            })
-        }
+    fn load_observed(device: &TestDevice, slot: usize, obs: Vec<Arc<Observed>>, tone: Option<ToneBinding>) -> (InChain, Seen) {
+        let runner = super::unit_owner::unit_runner(obs, "bleeploop.restart-fixture", None);
+        let (loaded, seen) = in_chain::load(PluginFormat::Clap, device, slot, tone, runner);
+        (loaded.expect("the fixture loads into the chain"), seen)
     }
 
     fn installed(device: &TestDevice, slot: usize) -> Option<(SlotKind, lf_engine::grid::Frame)> {
@@ -935,85 +895,40 @@ mod engine {
         device.host().send(TimedCommand { frame: None, command }).unwrap();
     }
 
-    fn rendered_above(device: &TestDevice, level: f32) -> bool {
-        device.output.lock().unwrap().iter().rev().take(256).all(|&x| x > level)
-    }
-
     fn rendered_near(device: &TestDevice, level: f32) -> bool {
         device.output.lock().unwrap().iter().rev().take(256).all(|&x| (x - level).abs() < 1e-3)
     }
 
-    #[test]
-    fn a_loaded_slot_renders_in_the_engine_and_unloads_in_order() {
-        let _one = engine_slot::one_engine_test_at_a_time();
-        let device = device(48_000);
-        let obs = Arc::new(Observed::default());
-        obs.output_level.store(0.25f32.to_bits(), Relaxed);
-        obs.latency.store(64, Relaxed);
-        let (handle, _) = load(&device, 0, &obs);
-        assert_eq!(handle.kind(), SlotKind::Instrument, "no audio input: an instrument");
-        assert_eq!(handle.name(), "Restart fixture");
-        assert!(wait_for(|| obs.processes.load(Relaxed) > 8), "the engine processes the unit");
-        assert!(wait_for(|| rendered_above(&device, 0.2)), "its output reaches the device");
-        assert_eq!(
-            installed(&device, 0),
-            Some((SlotKind::Instrument, 64)),
-            "installed with the latency the plugin reported once active"
-        );
-        assert_eq!(f64::from_bits(obs.activated_rate.load(Relaxed)), 48_000.0, "activated at the engine's rate");
-        assert_eq!(obs.activated_max_frames.load(Relaxed), 4096, "with the engine's largest block as max frames");
-
-        handle.unload().expect("the unit comes back");
-        assert_eq!(installed(&device, 0), None, "the slot is empty");
-        assert_eq!((obs.starts.load(Relaxed), obs.stops.load(Relaxed)), (1, 1));
-        assert_eq!(obs.deactivations.load(Relaxed), 1);
-        let (stop, deactivate, destroy) =
-            (obs.stop_seq.load(Relaxed), obs.deactivate_seq.load(Relaxed), obs.destroy_seq.load(Relaxed));
-        assert!(
-            0 < stop && stop < deactivate && deactivate < destroy,
-            "stop {stop} → deactivate {deactivate} → destroy {destroy}"
-        );
-        assert!(!obs.contract_violation.load(Relaxed));
-        assert_eq!(obs.rt_calls_off_device.load(Relaxed), 0, "start, stop and process ran on the device thread");
-    }
-
-    /// A load its caller gave up on is undone by its owner: given up before the install, the unit
-    /// never enters the engine; given up after it, the report finds nobody and the unit leaves the
-    /// engine. Either way the plugin is deactivated and destroyed, and the slot takes the next load.
+    /// A load its caller gave up on before its install never enters the engine: its owner undoes it, the
+    /// plugin torn down once and in order, and the slot takes the next load. (Given up on after it, a
+    /// chain's load stands: `d5_an_unanswered_add_is_unresolved_and_seats_later_under_its_token`.)
     #[test]
     fn a_load_its_caller_gave_up_on_is_undone_and_frees_the_slot() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
-        for gave_up in [GaveUp::Before, GaveUp::After] {
-            let obs = Arc::new(Observed::default());
-            let (ended, report) = engine_slot::spawn_given_up(device.host().slot(0), gave_up, owner(vec![obs.clone()]));
-            assert_eq!(ended, Ok(()), "{gave_up:?}: the owner ends");
-            if gave_up == GaveUp::Before {
-                assert_eq!(report, Some(Err("plugin load cancelled".to_string())));
-            }
-            // A unit left in the engine would be engaged by now.
-            assert!(device.wait_blocks(4));
-            assert_eq!(installed(&device, 0), None, "{gave_up:?}: the slot is empty");
-            assert_eq!((obs.activations.load(Relaxed), obs.deactivations.load(Relaxed)), (1, 1), "{gave_up:?}");
-            assert_eq!(obs.starts.load(Relaxed), obs.stops.load(Relaxed), "{gave_up:?}: stopped if it started");
-            let (deactivate, destroy) = (obs.deactivate_seq.load(Relaxed), obs.destroy_seq.load(Relaxed));
-            assert!(0 < deactivate && deactivate < destroy, "{gave_up:?}: deactivate {deactivate} → destroy {destroy}");
-            assert!(!obs.contract_violation.load(Relaxed), "{gave_up:?}");
-        }
+        let obs = Arc::new(Observed::default());
+        let run = in_chain::given_up(super::unit_owner::unit_runner(vec![obs.clone()], "bleeploop.restart-fixture", None));
+        let (loaded, _) = in_chain::load(PluginFormat::Clap, &device, 0, None, run);
+        assert_eq!(loaded.err().as_deref(), Some("plugin load cancelled"));
+        assert_eq!(installed(&device, 0), None);
+        assert_eq!((obs.activations.load(Relaxed), obs.deactivations.load(Relaxed)), (1, 1));
+        assert_eq!((obs.starts.load(Relaxed), obs.stops.load(Relaxed)), (0, 0), "it never played");
+        let (deactivate, destroy) = (obs.deactivate_seq.load(Relaxed), obs.destroy_seq.load(Relaxed));
+        assert!(0 < deactivate && deactivate < destroy, "deactivate {deactivate} → destroy {destroy}");
+        assert!(!obs.contract_violation.load(Relaxed));
         let (handle, _) = load(&device, 0, &Arc::new(Observed::default()));
         handle.unload().expect("the next load takes the slot");
     }
 
     #[test]
     fn an_effect_slot_takes_the_live_input_and_its_wet_output_reaches_the_device() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let obs = Arc::new(Observed::default());
         obs.inputs.store(2, Relaxed);
         let (handle, _) = load(&device, 0, &obs);
-        assert_eq!(handle.kind(), SlotKind::Effect, "an audio input: an effect");
         assert!(wait_for(|| obs.processes.load(Relaxed) > 8 && rendered_near(&device, 0.0)), "not live: silence");
-        assert_eq!(installed(&device, 0), Some((SlotKind::Effect, 0)));
+        assert_eq!(installed(&device, 0), Some((SlotKind::Effect, 0)), "an audio input: an effect");
         send(&device, Command::SetSlotLive(0, true));
         assert!(
             wait_for(|| rendered_near(&device, 0.1)),
@@ -1024,7 +939,7 @@ mod engine {
 
     #[test]
     fn a_plugin_requested_restart_cycles_activation_on_the_owner_while_the_engine_renders() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let obs = Arc::new(Observed::default());
         let (handle, _) = load(&device, 0, &obs);
@@ -1058,40 +973,6 @@ mod engine {
         handle.unload().unwrap();
     }
 
-    #[test]
-    fn a_note_sent_through_the_engine_reaches_the_plugin() {
-        let _one = engine_slot::one_engine_test_at_a_time();
-        let device = device(48_000);
-        let obs = Arc::new(Observed::default());
-        let (handle, _) = load(&device, 1, &obs);
-        assert!(wait_for(|| obs.processes.load(Relaxed) > 4));
-        send(&device, Command::SelectInstrument(NoteTarget::Slot(1)));
-        send(&device, Command::NoteOn(60, 0.5));
-        assert!(wait_for(|| obs.note_ons.load(Relaxed) == 1), "the note-on reaches the plugin");
-        assert_eq!(obs.last_key.load(Relaxed), 60);
-        assert_eq!(f64::from_bits(obs.last_velocity.load(Relaxed)), 0.5);
-        send(&device, Command::NoteOff(60));
-        assert!(wait_for(|| obs.note_offs.load(Relaxed) == 1), "and its note-off");
-        handle.unload().unwrap();
-    }
-
-    #[test]
-    fn a_param_set_through_the_handle_reaches_the_plugin_and_an_unlisted_id_is_refused() {
-        let _one = engine_slot::one_engine_test_at_a_time();
-        let device = device(48_000);
-        let obs = Arc::new(Observed::default());
-        obs.param_count.store(2, Relaxed);
-        let (handle, _) = load(&device, 0, &obs);
-        let listed: Vec<u32> = handle.list_params().unwrap().iter().map(|p| p.id).collect();
-        assert_eq!(listed, vec![100, 101]);
-        assert!(handle.set_param(7, 0.1).is_err(), "an id the plugin never listed");
-        handle.set_param(101, 0.75).unwrap();
-        assert!(wait_for(|| obs.param_values.load(Relaxed) == 1), "the param reaches the processor");
-        assert_eq!(obs.last_param.load(Relaxed), 101);
-        assert_eq!(f64::from_bits(obs.last_param_value.load(Relaxed)), 0.75);
-        handle.unload().unwrap();
-    }
-
     /// The host's `clap.gui`, as the plugin `obs` watches reaches it.
     pub(super) fn host_gui(obs: &Observed) -> (*const clap_host, &'static clap_host_gui) {
         let host = obs.host.load(Relaxed).cast_const();
@@ -1105,7 +986,7 @@ mod engine {
     /// tells the caller. Show and hide requests are refused, as the host does not act on them.
     #[test]
     fn a_gui_the_plugin_destroyed_is_acknowledged_with_destroy_alone_for_either_editor_form() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         for floating in [true, false] {
             let obs = Arc::new(Observed::default());
@@ -1121,7 +1002,7 @@ mod engine {
                 assert!(!(gui.request_hide.unwrap())(host), "hide refused");
                 (gui.closed.unwrap())(host, true);
             }
-            assert!(wait_for(|| seen.lock().unwrap().contains(&EngineSlotEvent::EditorClosed)), "the caller is told");
+            assert!(wait_for(|| seen.lock().unwrap().contains(&PluginEvent::EditorClosed)), "the caller is told");
             assert_eq!(obs.gui_calls.lock().unwrap()[opened.len()..], ["destroy"], "floating: {floating}");
             if !floating {
                 let parent = windows::Win32::Foundation::HWND(obs.gui_parent.load(Relaxed) as *mut c_void);
@@ -1136,12 +1017,11 @@ mod engine {
 
     /// The plugin reports its GUI destroyed (`closed(true)`) after the owner's turn has looked for
     /// that, and the player's close or the unload comes before its next turn: that close
-    /// acknowledges with `destroy` alone too, never a `hide` on a GUI that is gone. The owner is
-    /// parked past its look: the plugin's main-thread callback (in the turn's `turn`, before `idle`)
-    /// asks for a restart, which the turn cycles after `idle`, and its `activate` waits for the test.
+    /// acknowledges with `destroy` alone too, never a `hide` on a GUI that is gone. The unload meets the
+    /// owner inside a tone save, past its look; the close is queued as the owner waits for a request.
     #[test]
     fn a_gui_destroyed_just_before_a_close_or_an_unload_gets_destroy_alone() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         for floating in [true, false] {
             for unload in [false, true] {
@@ -1151,26 +1031,25 @@ mod engine {
                 assert_eq!(handle.open_editor(), Ok(()));
                 let opened = obs.gui_calls.lock().unwrap().len();
                 let (host, gui) = host_gui(&obs);
-                let ((there, parked), (go, wait)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel());
-                *obs.park_in_activate.lock().unwrap() = Some((there, wait));
-                obs.restart_on_callback.store(true, Relaxed);
-                // SAFETY: the host's own callbacks, called as a plugin calls them (any thread).
-                unsafe {
-                    let raw = &*host;
-                    (raw.request_callback.unwrap())(raw);
-                }
-                parked.recv_timeout(Duration::from_secs(5)).expect("the owner is parked past its turn's idle");
-                // SAFETY: as above.
-                unsafe { (gui.closed.unwrap())(host, true) };
-                let (reply, answer) = std::sync::mpsc::sync_channel(1);
-                if unload {
-                    handle.stop_serving();
-                } else {
-                    handle.queue(OwnerRequest::CloseEditor(Arc::new(AtomicBool::new(false)), reply));
-                }
-                go.send(()).unwrap();
+                let ((there, saving), (go, wait)) = (std::sync::mpsc::channel(), std::sync::mpsc::channel::<()>());
+                *obs.on_save.lock().unwrap() = Some(Box::new(move || {
+                    there.send(()).unwrap();
+                    let _ = wait.recv_timeout(PATIENCE);
+                }));
+                let saved = handle.start_tone_save().unwrap();
+                saving.recv_timeout(PATIENCE).expect("the owner is inside the save, past its turn's look");
                 if !unload {
-                    assert_eq!(answer.recv_timeout(Duration::from_secs(5)), Ok(Ok(())), "the close is served");
+                    go.send(()).unwrap();
+                    saved.recv_timeout(PATIENCE).unwrap().unwrap();
+                    std::thread::sleep(Duration::from_millis(5)); // into the next turn's wait, 20 ms long
+                }
+                // SAFETY: the host's own callback, called as a plugin calls it (any thread).
+                unsafe { (gui.closed.unwrap())(host, true) };
+                if unload {
+                    handle.take_out(&device);
+                    go.send(()).unwrap();
+                } else {
+                    assert_eq!(handle.close_editor(), Ok(()), "the close is served");
                     assert_eq!(obs.gui_calls.lock().unwrap()[opened..], ["destroy"], "floating: {floating}, closed");
                 }
                 handle.unload().unwrap();
@@ -1184,7 +1063,7 @@ mod engine {
     /// listed nor settable: a host-set value would fight the plugin's own.
     #[test]
     fn read_only_and_hidden_params_are_not_listed_and_a_set_on_one_is_refused() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let obs = Arc::new(Observed::default());
         obs.param_count.store(3, Relaxed);
@@ -1201,71 +1080,30 @@ mod engine {
         handle.unload().unwrap();
     }
 
-    #[test]
-    fn a_plugin_with_a_sidechain_and_an_aux_output_gets_every_port_and_the_slot_plays_its_main() {
-        let _one = engine_slot::one_engine_test_at_a_time();
-        let device = device(48_000);
-        let obs = Arc::new(Observed::default());
-        obs.two_ports.store(true, Relaxed);
-        let (handle, _) = load(&device, 0, &obs);
-        assert_eq!(handle.kind(), SlotKind::Effect, "a main input: an effect");
-        send(&device, Command::SetSlotLive(0, true));
-        assert!(
-            wait_for(|| obs.processes.load(Relaxed) > 8 && rendered_near(&device, 0.1)),
-            "live: the main input echoed; the aux output's marker never plays"
-        );
-        assert_eq!(
-            (obs.seen_inputs.load(Relaxed), obs.seen_outputs.load(Relaxed)),
-            (2, 2),
-            "every declared port, both directions"
-        );
-        assert!(!obs.sidechain_heard.load(Relaxed), "the sidechain is silent");
-        handle.unload().unwrap();
-        assert!(!obs.contract_violation.load(Relaxed));
-    }
-
-    #[test]
-    fn a_failed_process_call_plays_nothing_in_the_engine() {
-        let _one = engine_slot::one_engine_test_at_a_time();
-        let device = device(48_000);
-        let obs = Arc::new(Observed::default());
-        obs.output_level.store(0.25f32.to_bits(), Relaxed);
-        obs.fail_process.store(true, Relaxed);
-        let (handle, _) = load(&device, 0, &obs);
-        assert!(wait_for(|| obs.processes.load(Relaxed) > 8));
-        assert!(
-            wait_for(|| rendered_near(&device, 0.0)),
-            "the output of a failed call is discarded, though the plugin wrote it"
-        );
-        obs.fail_process.store(false, Relaxed);
-        assert!(wait_for(|| rendered_above(&device, 0.2)), "the same output plays once the calls succeed");
-        handle.unload().unwrap();
-    }
-
     fn identity() -> ToneIdentity {
         ToneIdentity { format: "clap".into(), path: r"C:\fixture.clap".into(), id: "bleeploop.restart-fixture".into() }
     }
 
     /// The fixture's state as the store holds it.
     fn stored(dir: &TempDir) -> Option<Vec<u8>> {
-        dir.binding(0, identity()).store.load(0, &identity()).unwrap().map(|t| t.state)
+        dir.kept(0, &identity()).map(|t| t.state)
     }
 
     fn store_tone(dir: &TempDir, state: &[u8]) {
         let t = tone::Tone { identity: identity(), name: "Restart fixture".into(), state: state.to_vec() };
-        dir.binding(0, identity()).store.save_encoded(0, &tone::encode(&t)).unwrap();
+        dir.store().save_encoded(0, &tone::encode(&t)).unwrap();
     }
 
     #[test]
     fn a_stored_tone_goes_in_before_activation_and_saves_follow_the_plugins_changes() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let dir = TempDir::new("clap-engine");
         store_tone(&dir, b"state v");
         let obs = Arc::new(Observed::default());
         obs.param_count.store(1, Relaxed);
         let (handle, seen) = load_with_tone(&device, 0, &obs, Some(dir.binding(0, identity())));
-        assert_eq!(handle.tone(), Some(ToneRestore::Restored));
+        assert_eq!(handle.tone(), Some(Restore::Restored));
         assert_eq!(*obs.saved.lock().unwrap(), b"state v", "the plugin read the whole state");
         assert!(!obs.loaded_while_active.load(Relaxed), "the tone went in before activate");
         assert!(wait_for(|| obs.processes.load(Relaxed) > 4), "and the plugin runs");
@@ -1280,7 +1118,7 @@ mod engine {
         // it has been quiet for SAVE_QUIET.
         *obs.saved.lock().unwrap() = b"state x".to_vec();
         obs.emit_edit.store(true, Relaxed);
-        assert!(wait_for(|| seen.lock().unwrap().contains(&EngineSlotEvent::ParamChanged { id: 100, value: 0.9 })), "the editor value reaches the drawer");
+        assert!(wait_for(|| seen.lock().unwrap().contains(&PluginEvent::ParamChanged { id: 100, value: 0.9 })), "the editor value reaches the drawer");
         assert!(wait_for(|| stored(&dir).as_deref() == Some(&b"state x"[..])), "debounced save after an edit");
 
         // `mark_dirty` from the plugin's main thread; an unload saves it at once.
@@ -1300,7 +1138,7 @@ mod engine {
     /// callback, collects the change and stores the tone the plugin has then, its bytes exactly.
     #[test]
     fn a_change_reported_after_the_last_owner_turn_is_in_the_tone_the_unload_stores() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let dir = TempDir::new("clap-late-change");
         let obs = Arc::new(Observed::default());
@@ -1322,8 +1160,8 @@ mod engine {
         let host = obs.host.load(Relaxed);
         // SAFETY: the host lives while the plugin is loaded; `request_callback` is thread-safe.
         unsafe { ((*host).request_callback.unwrap())(host) };
-        // The unload is asked for before the owner gets on: its loop ends without another turn.
-        handle.stop_serving();
+        // The unit leaves before the owner gets on: its loop ends without another turn.
+        handle.take_out(&device);
         release.send(()).unwrap();
         let export = tone::decode(&export.recv_timeout(PATIENCE).unwrap().unwrap().bytes).unwrap();
         assert_eq!(export.state, b"state v", "the export took the state before the change");
@@ -1331,47 +1169,6 @@ mod engine {
         assert_eq!(obs.marked_dirty.load(Relaxed), 1, "the teardown delivered the callback");
         assert_eq!(stored(&dir).as_deref(), Some(&b"state w"[..]), "and the unload stored the changed tone");
         assert!(!obs.contract_violation.load(Relaxed), "state calls on the owner thread");
-    }
-
-    #[test]
-    fn an_import_stops_the_earlier_load_in_its_slot_saving_and_its_reload_restores_it() {
-        let _one = engine_slot::one_engine_test_at_a_time();
-        let device = device(48_000);
-        let dir = TempDir::new("clap-import");
-        store_tone(&dir, b"state v");
-        // The plugin in both slots, loaded before a session import stores its tone for slot A.
-        let (a, b) = (fresh(), fresh());
-        let (slot_a, _) = load_with_tone(&device, 0, &a, Some(dir.binding(0, identity())));
-        let (slot_b, _) = load_with_tone(&device, 1, &b, Some(dir.binding(1, identity())));
-        let t = tone::Tone { identity: identity(), name: "Restart fixture".into(), state: b"imported".to_vec() };
-        let imported = dir.store().import(0, &tone::encode(&t), &identity()).unwrap();
-
-        // Both slots change and save on: none of it lands on the import, and slot B keeps its own tone.
-        *a.saved.lock().unwrap() = b"slot a".to_vec();
-        *b.saved.lock().unwrap() = b"slot b".to_vec();
-        slot_a.set_param(101, 0.75).unwrap();
-        slot_b.set_param(101, 0.25).unwrap();
-        let exit = slot_b.start_tone_save().unwrap().recv_timeout(PATIENCE).unwrap().unwrap().bytes;
-        assert_eq!(tone::decode(&exit).unwrap().state, b"slot b", "an export or the exit still gets what B plays");
-        slot_a.unload().unwrap();
-        assert_eq!(stored(&dir).as_deref(), Some(&b"imported"[..]), "the store keeps the import");
-
-        // Slot A's reload is handed the import, and restores it even if the file changed since.
-        store_tone(&dir, b"written since");
-        let mut binding = dir.binding(0, identity());
-        binding.imported = Some(imported);
-        let reloaded = fresh();
-        let (slot_a, _) = load_with_tone(&device, 0, &reloaded, Some(binding));
-        assert_eq!(slot_a.tone(), Some(ToneRestore::Restored));
-        assert_eq!(*reloaded.saved.lock().unwrap(), b"imported", "the reload plays the session's tone");
-        *reloaded.saved.lock().unwrap() = b"after".to_vec();
-        slot_a.set_param(101, 0.5).unwrap();
-        slot_a.unload().unwrap();
-        assert_eq!(stored(&dir).as_deref(), Some(&b"after"[..]), "a load from after the import saves as usual");
-        slot_b.unload().unwrap();
-        assert_eq!(stored(&dir).as_deref(), Some(&b"after"[..]), "slot B's load never writes slot A's tone");
-        let slot_b_tone = dir.store().load(1, &identity()).unwrap().map(|t| t.state);
-        assert_eq!(slot_b_tone.as_deref(), Some(&b"slot b"[..]), "it saves its own");
     }
 
     /// A watcher for an instance that refuses its tone as `how` does, and lists two params.
@@ -1389,40 +1186,14 @@ mod engine {
     }
 
     #[test]
-    fn a_refused_tone_stays_stored_through_the_exit_save_and_the_unload() {
-        let _one = engine_slot::one_engine_test_at_a_time();
-        let device = device(48_000);
-        let dir = TempDir::new("clap-kept");
-        store_tone(&dir, b"state v");
-        let (first, second) = (refusing(|o| &o.refuse_state), fresh());
-        let (handle, _) = load_observed(&device, 0, vec![first, second.clone()], Some(dir.binding(0, identity())));
-        assert_eq!(handle.tone(), Some(ToneRestore::Failed), "refused, reported");
-        assert!(wait_for(|| second.processes.load(Relaxed) > 4), "and the load went on");
-        // The app's exit: a save asked of every slot, then the unload. Neither writes the defaults over
-        // the tone the plugin refused (a reinstalled version of it may take it again).
-        let exit = handle.start_tone_save().unwrap().recv_timeout(PATIENCE).unwrap().unwrap().bytes;
-        assert_eq!(tone::decode(&exit).unwrap().state, b"", "the save still hands back what plays: the defaults");
-        assert_eq!(stored(&dir).as_deref(), Some(&b"state v"[..]), "the exit's save leaves the stored tone alone");
-        handle.unload().unwrap();
-        assert_eq!(stored(&dir).as_deref(), Some(&b"state v"[..]), "so does the unload");
-
-        // A change the player makes is what the defaults replace it for.
-        let (first, second) = (refusing(|o| &o.refuse_state), fresh());
-        let (handle, _) = load_observed(&device, 0, vec![first, second], Some(dir.binding(0, identity())));
-        handle.set_param(101, 0.75).unwrap();
-        handle.unload().unwrap();
-        assert_eq!(stored(&dir).as_deref(), Some(&b""[..]), "a change is saved as usual");
-    }
-
-    #[test]
     fn a_tone_the_plugin_half_takes_then_refuses_leaves_a_fresh_instance_at_its_defaults() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let dir = TempDir::new("clap-half");
         store_tone(&dir, b"state v");
         let (first, second) = (refusing(|o| &o.half_apply_state), fresh());
         let (handle, _) = load_observed(&device, 0, vec![first.clone(), second.clone()], Some(dir.binding(0, identity())));
-        assert_eq!(handle.tone(), Some(ToneRestore::Failed), "refused, reported");
+        assert_eq!(handle.tone(), Some(Restore::Refused), "refused, reported");
         assert_eq!(first.activations.load(Relaxed), 0, "the instance that took part of the tone never ran");
         assert!(first.destroy_seq.load(Relaxed) > 0, "it was destroyed");
         assert_eq!(second.state_loads.load(Relaxed), 0, "a fresh instance never saw the tone");
@@ -1436,13 +1207,13 @@ mod engine {
 
     #[test]
     fn a_state_past_the_limit_is_refused_as_it_is_written_and_never_stored() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let dir = TempDir::new("clap-flood");
         store_tone(&dir, b"state v");
         let obs = Arc::new(Observed::default());
         let (handle, _) = load_with_tone(&device, 0, &obs, Some(dir.binding(0, identity())));
-        assert_eq!(handle.tone(), Some(ToneRestore::Restored));
+        assert_eq!(handle.tone(), Some(Restore::Restored));
         obs.flood_save.store(true, Relaxed);
         let taken = handle.take_tone();
         let accepted = obs.save_accepted.load(Relaxed);
@@ -1455,7 +1226,7 @@ mod engine {
 
     #[test]
     fn a_plugin_flooding_its_thread_with_messages_still_gets_requests_and_unloads() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let obs = fresh();
         let (handle, _) = load(&device, 0, &obs);
@@ -1475,30 +1246,6 @@ mod engine {
         assert_eq!(listed, Ok(2), "a request is still answered");
         assert!(matches!(unloaded, Ok(Ok(()))), "and the unload finishes: {unloaded:?}");
     }
-
-    #[test]
-    fn an_eviction_reactivates_the_plugin_at_the_new_rate() {
-        let _one = engine_slot::one_engine_test_at_a_time();
-        let device = device(48_000);
-        let obs = Arc::new(Observed::default());
-        let (handle, _) = load(&device, 0, &obs);
-        assert!(wait_for(|| obs.processes.load(Relaxed) > 4));
-
-        device.rebuild_at(44_100, 1024);
-        assert!(
-            wait_for(|| obs.activations.load(Relaxed) == 2 && obs.starts.load(Relaxed) == 2),
-            "the owner took the unit back and reinstalled it"
-        );
-        assert_eq!(f64::from_bits(obs.activated_rate.load(Relaxed)), 44_100.0, "re-activated at the new rate");
-        assert_eq!(obs.activated_max_frames.load(Relaxed), 1024, "and the new engine's block");
-        assert_eq!((obs.stops.load(Relaxed), obs.deactivations.load(Relaxed)), (1, 1));
-        let processed = obs.processes.load(Relaxed);
-        assert!(wait_for(|| obs.processes.load(Relaxed) > processed + 4), "the new engine processes it");
-        assert!(installed(&device, 0).is_some());
-        assert!(!obs.contract_violation.load(Relaxed));
-        handle.unload().unwrap();
-        assert_eq!(obs.deactivations.load(Relaxed), 2);
-    }
 }
 
 /// The unit on its own: a call longer than the plugin's max frames goes in slices, each note lands
@@ -1516,14 +1263,14 @@ fn a_unit_slices_a_long_call_places_each_event_and_allocates_nothing() {
     let s = unsafe { state(instance.raw_instance() as *const clap_plugin) };
     s.output_level.store(0.5f32.to_bits(), Relaxed);
     assert!(
-        super::engine_slot::rt_allocations(|| drop(std::hint::black_box(vec![0u8; 16]))) > 0,
+        super::owned_plugin::rt_allocations(|| drop(std::hint::black_box(vec![0u8; 16]))) > 0,
         "the guard counts an allocation (control)"
     );
     let config = PluginAudioConfiguration { sample_rate: 48_000.0, min_frames_count: 1, max_frames_count: 64 };
     let stopped = instance.activate(|_, _| (), config).unwrap();
     let (mut params, ring) = RingBuffer::<ParamEvent>::new(8);
     let faults = Arc::new(AtomicU32::new(0));
-    let terms = Terms { rate: 48_000, max_frames: 64, inputs: vec![], outputs: vec![2], latency: 0 };
+    let terms = Terms { max_frames: 64, inputs: vec![], outputs: vec![2], latency: 0 };
     let unit = ClapUnit::new(stopped, &terms, ring, faults.clone(), Arc::new(AtomicBool::new(false)), ParamEdits::default());
     let (mut unit, runs) = std::thread::spawn(move || {
         let mut unit = unit;
@@ -1536,7 +1283,7 @@ fn a_unit_slices_a_long_call_places_each_event_and_allocates_nothing() {
         ];
         // A window the shared counter was reset in runs again (`rt_allocations`); count the runs.
         let mut runs = 0;
-        let allocations = super::engine_slot::rt_allocations(|| {
+        let allocations = super::owned_plugin::rt_allocations(|| {
             runs += 1;
             unit.process_mono(200, &input, &notes, &mut out)
         });
@@ -1569,7 +1316,7 @@ fn bare_unit(instance: &mut PluginInstance<LfHost>, faults: &Arc<AtomicU32>) -> 
     let (inputs, outputs) = (query_ports(instance, true).unwrap(), query_ports(instance, false).unwrap());
     let config = PluginAudioConfiguration { sample_rate: 48_000.0, min_frames_count: 1, max_frames_count: 64 };
     let stopped = instance.activate(|_, _| (), config).unwrap();
-    let terms = Terms { rate: 48_000, max_frames: 64, inputs, outputs, latency: 0 };
+    let terms = Terms { max_frames: 64, inputs, outputs, latency: 0 };
     // No params in these tests: the ring's producer is dropped at once.
     let (_, ring) = RingBuffer::<ParamEvent>::new(8);
     ClapUnit::new(stopped, &terms, ring, faults.clone(), Arc::new(AtomicBool::new(false)), ParamEdits::default())
@@ -1592,10 +1339,10 @@ fn a_unit_passes_every_declared_port_and_plays_only_the_main_output() {
         let mut unit = unit;
         let input: [f32; 200] = std::array::from_fn(|i| (i + 1) as f32 / 1000.0);
         let mut out = [1.0f32; 200];
-        let first = super::engine_slot::rt_allocations(|| unit.process_mono(0, &input[..64], &[], &mut out[..64]));
+        let first = super::owned_plugin::rt_allocations(|| unit.process_mono(0, &input[..64], &[], &mut out[..64]));
         assert_eq!(first, 0, "the first call allocates nothing");
         assert_eq!(out[..64], input[..64], "the main input echoed; the aux marker never plays");
-        let sliced = super::engine_slot::rt_allocations(|| unit.process_mono(64, &input, &[], &mut out));
+        let sliced = super::owned_plugin::rt_allocations(|| unit.process_mono(64, &input, &[], &mut out));
         assert_eq!(sliced, 0, "a sliced call allocates nothing");
         assert_eq!(out, input, "across every slice");
         unit.stop();
@@ -1617,7 +1364,7 @@ fn a_unit_passes_every_declared_port_and_plays_only_the_main_output() {
 #[test]
 fn reactivate_rearms_the_unit_at_new_terms_and_a_refusal_leaves_the_plugin_inactive() {
     use super::clap_engine::Clap;
-    use super::engine_slot::OwnedPlugin;
+    use super::owned_plugin::OwnedPlugin;
     use crate::engine_io::unit_host::Terms;
     use lf_engine::UnitProcessor;
 
@@ -1662,7 +1409,7 @@ fn reactivate_rearms_the_unit_at_new_terms_and_a_refusal_leaves_the_plugin_inact
 /// that slice, though the plugin wrote it, and latches the fault.
 #[test]
 fn a_failed_process_call_plays_silence_and_latches_the_fault() {
-    use super::engine_slot::FAULT_PROCESS;
+    use super::owned_plugin::FAULT_PROCESS;
     #[allow(unused_imports)]
     use crate::host::clap::ProcessMono;
     use lf_engine::UnitProcessor;
@@ -1776,10 +1523,9 @@ fn a_mono_unit_folds_input_to_the_mean_and_copies_output_to_both_sides() {
 // ── chain unit owner (`unit_owner::serve_unit`) over the same CLAP fixture ──────────────────────
 
 mod unit_owner {
-    use super::super::engine_slot::{self, PluginFormat};
+    use super::super::owned_plugin::{self, PluginFormat, Restore};
     use super::super::unit_owner::{self, Answer, UnitCtx};
     use super::super::super::tone::{self, TempDir, ToneIdentity};
-    use super::super::super::state::ToneRestore;
     use super::*;
     use crate::engine_io::chain::{ChainState, PlateState, UnitState};
     pub(super) use crate::engine_io::test_rig::{start_take, stop_take};
@@ -1977,7 +1723,7 @@ mod unit_owner {
         ended: Option<Arc<AtomicBool>>,
     ) -> impl FnOnce(UnitCtx) -> Result<(), String> + Send + 'static {
         move |ctx| {
-            let res = super::super::clap_engine::run_unit(ctx, plugin_id, move || {
+            let res = super::super::clap_engine::run(ctx, plugin_id, move || {
                 OBSERVE.with(|o| *o.borrow_mut() = obs);
                 // SAFETY: static fixture entry whose callbacks obey the CLAP ABI.
                 unsafe { PluginEntry::load_from_raw(&ENTRY, c"bleeploop-restart-fixture.clap") }
@@ -1992,7 +1738,7 @@ mod unit_owner {
 
     #[test]
     fn a_unit_owner_seats_serves_and_on_removed_saves_retires_and_tears_down() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let dir = TempDir::new("unit-owner-remove");
@@ -2073,7 +1819,7 @@ mod unit_owner {
 
     #[test]
     fn an_install_the_engine_refuses_fails_its_plate_and_releases_the_plugin() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let ident = identity();
@@ -2132,7 +1878,7 @@ mod unit_owner {
 
     #[test]
     fn a_restart_that_changes_latency_mid_take_reseats_after_the_take() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let feed = FeedStandIn::start_synced(device.host().clone(), device.blocks.clone());
         let ident = identity();
@@ -2279,7 +2025,7 @@ mod unit_owner {
 
     #[test]
     fn a_withdraw_queued_behind_another_units_held_install_waits_it_out() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let ident_a = identity();
@@ -2374,7 +2120,7 @@ mod unit_owner {
 
     #[test]
     fn an_eviction_reactivates_the_unit_at_the_new_terms_and_reseats_it() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let ident = identity();
@@ -2424,7 +2170,7 @@ mod unit_owner {
 
     #[test]
     fn a_refused_reseat_parks_and_a_removal_dismisses_it() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let dir = TempDir::new("unit-owner-parked-dismiss");
@@ -2508,7 +2254,7 @@ mod unit_owner {
         obs: Vec<Arc<Observed>>,
     ) -> impl FnOnce(UnitCtx) -> Result<(), String> + Send + 'static {
         move |ctx| {
-            super::super::clap_engine::run_unit(ctx, "bleeploop.restart-fixture", move || {
+            super::super::clap_engine::run(ctx, "bleeploop.restart-fixture", move || {
                 OBSERVE.with(|o| *o.borrow_mut() = obs);
                 // SAFETY: static fixture entry whose callbacks obey the CLAP ABI.
                 unsafe { PluginEntry::load_from_raw(entry, c"bleeploop-restart-fixture.clap") }.map_err(|e| e.to_string())
@@ -2568,7 +2314,7 @@ mod unit_owner {
     /// retire, so the slot's file stands. B restores the redeemed tone, processes, and retires on removal.
     #[test]
     fn a_superseded_owner_releases_once_and_its_late_save_misses_the_unit_file() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let dir = TempDir::new("unit-owner-supersede");
@@ -2587,7 +2333,7 @@ mod unit_owner {
         let a = Arc::new(Observed::default());
         a.output_level.store(0.25f32.to_bits(), Relaxed);
         let (owner_a, answer) = seat(&device, 0, unit_id, &a, Some(dir.unit_binding(unit_id, 0, ident.clone())));
-        assert_eq!(answer, Answer::Seated { name: "Restart fixture".to_string(), tone: Some(ToneRestore::Restored) });
+        assert_eq!(answer, Answer::Seated { name: "Restart fixture".to_string(), tone: Some(Restore::Restored) });
         assert_eq!(*a.saved.lock().unwrap(), b"slot-v0", "A starts from the slot's tone");
         assert!(wait_for(|| a.processes.load(Relaxed) > 8), "A processes");
 
@@ -2612,7 +2358,7 @@ mod unit_owner {
             unit_runner(vec![b.clone()], "bleeploop.restart-fixture", None),
         )
         .expect("the candidate's owner answers");
-        assert_eq!(answer, Answer::Seated { name: "Restart fixture".to_string(), tone: Some(ToneRestore::Restored) });
+        assert_eq!(answer, Answer::Seated { name: "Restart fixture".to_string(), tone: Some(Restore::Restored) });
         assert_eq!(*b.saved.lock().unwrap(), b"redeemed", "B restores the redeemed tone");
 
         assert!(wait_for(|| owner_a.is_finished()), "A ends by itself on Back::Superseded");
@@ -2643,7 +2389,7 @@ mod unit_owner {
     /// the plugin loaded and the unit abandoned there, the device rendering on.
     #[test]
     fn stopping_an_owner_releases_a_unit_in_hand_and_leaks_one_still_in_the_engine() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         {
             let device = device(48_000);
             let _feed = FeedStandIn::start(device.host().clone());
@@ -2681,7 +2427,7 @@ mod unit_owner {
     /// stays initialised while either lives, and the last release deinitialises it.
     #[test]
     fn two_instances_of_one_plugin_file_on_two_owners_keep_their_entry_balanced() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let _feed = FeedStandIn::start(device.host().clone());
         let (inits, deinits) = (|| COUNTED_INITS.load(Relaxed), || COUNTED_DEINITS.load(Relaxed));
@@ -2721,7 +2467,7 @@ mod unit_owner {
 
     #[test]
     fn a_param_set_through_the_unit_owner_reaches_the_plugin_and_an_unlisted_id_is_refused() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let _feed = FeedStandIn::start(device.host().clone());
         let obs = Arc::new(Observed::default());
@@ -2741,7 +2487,7 @@ mod unit_owner {
     /// as a slot's reaches the slot drawer: `chain:param-changed {unit}` is built from it.
     #[test]
     fn an_editor_gesture_on_a_chain_unit_reaches_its_own_sink() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let _feed = FeedStandIn::start(device.host().clone());
         let obs = Arc::new(Observed::default());
@@ -2761,7 +2507,7 @@ mod unit_owner {
         assert!(wait_for(|| obs.processes.load(Relaxed) > 4), "the unit runs");
         obs.emit_edit.store(true, Relaxed);
         assert!(
-            wait_for(|| seen.lock().unwrap().contains(&engine_slot::EngineSlotEvent::ParamChanged { id: 100, value: 0.9 })),
+            wait_for(|| seen.lock().unwrap().contains(&owned_plugin::PluginEvent::ParamChanged { id: 100, value: 0.9 })),
             "the editor value reaches the unit's drawer"
         );
         remove(&device, 52, owner).expect("released in order");
@@ -2771,7 +2517,7 @@ mod unit_owner {
     /// stop takes the ordered release (the plugin destroyed, its tone retired), never the leak.
     #[test]
     fn a_parked_unit_stopped_as_its_removal_dismisses_it_is_released_not_leaked() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let dir = TempDir::new("unit-owner-stopped-dismiss");
@@ -2825,7 +2571,7 @@ mod unit_owner {
     /// the plugin not destroyed.
     #[test]
     fn a_first_install_evicted_before_poll_parks_when_reseat_is_refused() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = TestDevice::start(48_000, 256, Duration::from_millis(2), |_| 0.1);
         let ident = identity();
         let unit_id: UnitId = 71;
@@ -2891,7 +2637,7 @@ mod unit_owner {
     /// plugin-asked restart settles its withdrawal and reseats the unit.
     #[test]
     fn a_restart_with_the_device_closed_and_no_feed_settles_and_reseats() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let mut device = device(48_000);
         let ident = identity();
         let unit_id: UnitId = 72;
@@ -2945,7 +2691,7 @@ mod unit_owner {
     /// `ready_rx` (capacity-1 channel + non-blocking send).
     #[test]
     fn the_first_answer_does_not_block_the_owner_when_caller_has_not_received() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let ident = identity();
@@ -2957,7 +2703,7 @@ mod unit_owner {
 
         let unit_host = device.host().unit(0, unit_id, Spec::Plugin(ident), 0, false).unwrap();
         let running = Arc::new(AtomicBool::new(true));
-        let claim = Arc::new(engine_slot::LoadClaim::default());
+        let claim = Arc::new(unit_owner::LoadClaim::default());
         let edited = Arc::new(AtomicBool::new(false));
         let (_params_tx, params) = RingBuffer::new(64);
         let params_tx = Arc::new(Mutex::new(_params_tx));
@@ -3017,7 +2763,7 @@ mod unit_owner {
     /// the reservation instead of leaking both.
     #[test]
     fn a_thread_spawn_failure_fails_the_plate_and_releases_the_reservation() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let ident = identity();
@@ -3057,7 +2803,7 @@ mod unit_owner {
     /// stays `Seated`, and A runs its deferred restart and reseats.
     #[test]
     fn a_failed_reload_behind_a_held_install_leaves_the_original_owner_alive_and_runs_its_deferred_restart() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let ident_a = identity();
@@ -3162,7 +2908,7 @@ mod unit_owner {
     /// retires the tone, and finishes with exactly one release.
     #[test]
     fn a_removal_during_reactivate_retires_the_tone_and_finishes_with_one_release() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let ident = identity();
 
         // Part 1: removal settles while A is parked inside reactivate.
@@ -3299,7 +3045,7 @@ mod unit_owner {
     /// the id reserved until the held removal settles.
     #[test]
     fn stopping_an_owner_with_a_withdrawn_box_held_for_removal_releases_in_order_and_keeps_id_reserved() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let dir = TempDir::new("unit-owner-stop-held-remove");
@@ -3408,14 +3154,14 @@ mod unit_owner {
 /// built-ins from the chain tests' clamping factory. Every call that can wait runs on its own thread
 /// under a bound (`Rig::call`), so a red test fails instead of hanging.
 mod chain_cmds {
-    use super::super::engine_slot::{self, EngineSlotEvent, EventSink, PluginFormat};
+    use super::super::owned_plugin::{self, PluginEvent, EventSink, PluginFormat};
     use super::super::unit_owner::{self, Answer, UnitOwner};
     use super::super::super::tone::{self, TempDir, ToneBinding, ToneIdentity, ToneStore};
     use super::unit_owner as fx;
     use super::unit_owner::FeedStandIn;
     use super::*;
     use crate::engine_io::chain::{ChainState, PlateState, PluginRef, UnitSpec, WireParams};
-    use crate::engine_io::chain_cmds::tests::{empty_slots, join_all, unload_all, ClampingBuiltinFactory};
+    use crate::engine_io::chain_cmds::tests::{join_all, unload_all, ClampingBuiltinFactory};
     use crate::engine_io::chain_cmds::{chain_event, Added, ChainToneImport, Chains, Reloaded, EDITOR_CLOSED};
     use crate::engine_io::test_rig::TestDevice;
     use crate::engine_io::unit_host::UnitHost;
@@ -3463,7 +3209,7 @@ mod chain_cmds {
         /// What the app's window sink would emit for `unit` (`chain_cmds::window_sink`), recorded.
         fn sink(&self, unit: UnitId) -> EventSink {
             let events = self.events.clone();
-            Arc::new(move |e: EngineSlotEvent| events.lock().unwrap().push(chain_event(unit, e)))
+            Arc::new(move |e: PluginEvent| events.lock().unwrap().push(chain_event(unit, e)))
         }
 
         /// `f` on its own thread; its answer arrives on the receiver (none if it panicked).
@@ -3492,8 +3238,7 @@ mod chain_cmds {
             let obs = vec![obs.clone()];
             self.spawn(move |r| {
                 let open = opener(obs);
-                // Every slot is empty: the legacy plugin slots take no part in these tests.
-                r.chains.add(&r.host, r.doc(), &empty_slots(), Some(&r.store), slot, unit, plugin_spec(bypass), at, None, r.sink(unit), &open)
+                r.chains.add(&r.host, r.doc(), Some(&r.store), slot, unit, plugin_spec(bypass), at, None, r.sink(unit), &open)
             })
         }
 
@@ -3511,7 +3256,7 @@ mod chain_cmds {
                     params: Some(WireParams(vec![(UnitParam::Send(InputSendParam::EchoLevel), level)])),
                     bypass: false,
                 };
-                r.chains.add(&r.host, r.doc(), &empty_slots(), Some(&r.store), slot, unit, spec, at, None, r.sink(unit), &no_open)
+                r.chains.add(&r.host, r.doc(), Some(&r.store), slot, unit, spec, at, None, r.sink(unit), &no_open)
             })
         }
 
@@ -3666,7 +3411,7 @@ mod chain_cmds {
     /// and bypass; the plugin's plate is seated and bypassed, the ECHOs' read 0.3 and 1.0 (clamped).
     #[test]
     fn a_cold_restore_of_a_bypassed_plugin_and_two_echos_agrees_in_engine_model_and_feed() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = fx::device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let dir = TempDir::new("p4r3-a");
@@ -3702,7 +3447,7 @@ mod chain_cmds {
     /// the engine refuses its placement and the old instance stays seated, its owner serving.
     #[test]
     fn b_reload_answers_moved_reloaded_and_failed_for_another_role() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = fx::device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let dir = TempDir::new("p4r3-b");
@@ -3767,7 +3512,7 @@ mod chain_cmds {
     /// the first removed while the others stay, both are refused as bound to its previous load.
     #[test]
     fn c_editor_affinity_refuses_the_second_instance_in_one_chain_and_across_slots_then_orphaned() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = fx::device(48_000);
         let _feed = FeedStandIn::start(device.host().clone());
         let dir = TempDir::new("p4r3-c");
@@ -3800,7 +3545,7 @@ mod chain_cmds {
     /// starts in the other slot. Neither knows which came first: both are refused as `unordered`.
     #[test]
     fn c_two_loads_at_once_leave_both_editors_unordered() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = fx::device(48_000);
         let _feed = FeedStandIn::start(device.host().clone());
         let dir = TempDir::new("p4r3-c2");
@@ -3828,7 +3573,7 @@ mod chain_cmds {
     /// the imported tone; a save the old load makes after the redeem does not land there.
     #[test]
     fn d_a_token_is_redeemed_by_its_own_unit_in_the_other_slot() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = fx::device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let dir = TempDir::new("p4r3-d");
@@ -3876,7 +3621,7 @@ mod chain_cmds {
     /// answers `failed`, and the restart completes.
     #[test]
     fn e_a_reload_while_the_units_restart_is_withdrawn_answers_failed() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = fx::device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let dir = TempDir::new("p4r3-e1");
@@ -3914,7 +3659,7 @@ mod chain_cmds {
     /// restarted, only torn down once.
     #[test]
     fn e_a_restart_asked_during_a_held_reload_runs_after_it_on_the_new_instance() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = fx::device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let dir = TempDir::new("p4r3-e2");
@@ -3967,7 +3712,7 @@ mod chain_cmds {
     /// an editor closed by the plugin's own close emits `chain:editor-closed` with the unit.
     #[test]
     fn f_params_tone_take_and_an_editor_the_plugin_closed_reach_the_chain_commands() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let mut device = fx::device(48_000);
         let _feed = FeedStandIn::start(device.host().clone());
         let dir = TempDir::new("p4r3-f");
@@ -4016,7 +3761,7 @@ mod chain_cmds {
     /// the same id (contract § 1; E3f): the slot's file is not written.
     #[test]
     fn g_shutdown_with_a_plugin_unit_tears_it_down_in_order_and_keeps_its_tone() {
-        let _one = engine_slot::one_engine_test_at_a_time();
+        let _one = owned_plugin::one_engine_test_at_a_time();
         let device = fx::device(48_000);
         let feed = FeedStandIn::start(device.host().clone());
         let dir = TempDir::new("p4r3-g");

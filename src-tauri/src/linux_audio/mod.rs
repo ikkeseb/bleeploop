@@ -21,7 +21,7 @@ mod rig_seam;
 #[cfg(test)]
 mod rig_tests;
 
-pub(crate) use device::{in_rt_callback, list_inputs, list_outputs};
+pub(crate) use device::{in_rt_callback, list_devices};
 
 use lf_engine::{Engine, EngineConfig, LaneState, SLOT_COUNT, TRACK_COUNT};
 #[cfg(test)]

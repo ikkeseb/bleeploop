@@ -2,7 +2,7 @@
  * The unit faces as free-standing gear (`src/ui/units/UnitFace.tsx`, `face-place.ts`), the ECHO's own
  * face (`EchoFace.tsx`, its tape `echo-loop.ts`) the REVERB's (`ReverbFace.tsx`, its glass `reverb-loop.ts`) and the
  * RING MOD's (`RingFace.tsx`, its carrier `ring-loop.ts`), driven as a player drives them on the browser fake's chain (`docs/unit-contract.md` §10,
- * `src/platform/chain-fake.ts`), the chain asked for with `__lfChainFake`.
+ * `src/platform/chain-fake.ts`).
  *
  * - the ECHO face: a press on its plate's name opens it under the plate with no strap (no settings popover);
  *   TIME by the keyboard, a position's press and a drag sends `SetUnitParam` with the engine's index (the
@@ -130,7 +130,6 @@ await probe(async ({ open }) => {
       init: (p) =>
         p.addInitScript(() => {
           window.__lfEngineFake = true;
-          window.__lfChainFake = true;
           // every size starts with the faces at home
           localStorage.removeItem('lf.unitFaces');
         }),
@@ -433,7 +432,6 @@ await probe(async ({ open }) => {
         init: (p) =>
           p.addInitScript((k) => {
             window.__lfEngineFake = true;
-            window.__lfChainFake = true;
             if (k) localStorage.setItem('lf.unitFaces', k);
           }, keptJson ?? null),
       });
@@ -1218,7 +1216,6 @@ await probe(async ({ open }) => {
           init: (p) =>
             p.addInitScript(() => {
               window.__lfEngineFake = true;
-              window.__lfChainFake = true;
               localStorage.setItem('lf.unitFaces', JSON.stringify({ echo: { at: { x: 1600, y: 900 }, size: { narrow: false, k: 1.4 } } }));
             }),
         });

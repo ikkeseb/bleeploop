@@ -1,19 +1,16 @@
 //! OWNS: a VST3 plugin in the engine: `Vst3Unit` (the processor with its event and parameter lists,
 //! as an `lf_engine::UnitProcessor`) and what its owner thread does with the plugin (`Vst3`, which
-//! the shared owner loop `engine_slot::serve` drives): the load, activation, a restart and a
-//! re-activation after an eviction, and the teardown's order, keeping the plugin's tone as `engine_slot` describes: the component's and the edit controller's states in
+//! the owner loop `unit_owner::serve_unit` drives): the load, activation, a restart and a
+//! re-activation after an eviction, and the teardown's order, keeping the plugin's tone as `owned_plugin` describes: the component's and the edit controller's states in
 //! one container (`save_state`, `restore_state`). It followed the WebView bridge's VST3 owner (deleted in
 //! Stage 6) minus its RT thread, its hop-1 ring and the device. Unlike that owner's, this load creates the
 //! edit controller and sets its component handler before the component activates, the SDK host's
 //! order, so a stored tone reaches both halves before anything processes; a component that refuses the
 //! tone is torn down and created again from the same module (`load`).
 
-use super::super::engine_slot::{
-    restore_tone, Editor, EngineSlotEvent, EventSink, Loaded, OwnedPlugin, Reported, Restore, Setup, FAULT_PROCESS, FAULT_START,
+use super::super::owned_plugin::{
+    restore_tone, Editor, PluginEvent, EventSink, Loaded, OwnedPlugin, Reported, Restore, Setup, FAULT_PROCESS, FAULT_START,
 };
-#[cfg(windows)]
-use super::super::engine_slot::{own, serve, slot_terms, OwnerCtx};
-#[cfg(any(windows, target_os = "linux"))]
 use super::super::unit_owner::{serve_unit, UnitCtx};
 use super::super::super::tone;
 use super::*;
@@ -23,8 +20,6 @@ use lf_engine::grid::Frame;
 use lf_engine::{SlotEvent, SlotKind, UnitCx, UnitInfo, UnitKind, UnitProcessor};
 
 use crate::engine_io::unit_host::Terms;
-#[cfg(windows)]
-use crate::engine_io::SlotHost;
 
 /// One activated VST3 processor with its event and parameter lists and pre-sized rows, built on
 /// the owner thread.
@@ -262,15 +257,14 @@ impl Drop for Vst3Plugin {
 }
 
 impl Vst3Plugin {
-    /// Owner thread, nothing processing: deactivate, then read `terms` (after the deactivate: a device
-    /// swap that lands meanwhile is the one activated at) and run the one activation sequence at their
-    /// rate (0: no device, refused) with their largest block as the max. Returns what it negotiated,
-    /// its max block and the rate (`SlotHost::install` checks it).
+    /// Owner thread, nothing processing: deactivate, then run the one activation sequence at `terms`'
+    /// rate (0: no device, refused) with their largest block as the max. Returns what it negotiated
+    /// and its max block.
     fn activate(
         &mut self,
         processor: &ComPtr<IAudioProcessor>,
-        terms: impl FnOnce() -> Terms,
-    ) -> Result<(Activation, u32, u32), String> {
+        Terms { rate, max_block, .. }: Terms,
+    ) -> Result<(Activation, u32), String> {
         if self.active {
             // SAFETY: owner thread; the unit is out of the engine and stopped.
             unsafe {
@@ -278,7 +272,6 @@ impl Vst3Plugin {
             }
             self.active = false;
         }
-        let Terms { rate, max_block, .. } = terms();
         if rate == 0 {
             return Err("no audio device is open".to_string());
         }
@@ -286,7 +279,7 @@ impl Vst3Plugin {
         // SAFETY: owner thread; the component is initialised and inactive, and nothing processes.
         let activation = unsafe { activate_component(&self.component, processor, rate as f64, max_frames) }?;
         self.active = true;
-        Ok((activation, max_frames, rate))
+        Ok((activation, max_frames))
     }
 }
 
@@ -407,15 +400,8 @@ fn open_bundle(path: String) -> Result<Opened, String> {
 }
 
 /// The production owner: load the bundle at `path`.
-#[cfg(windows)]
-pub(in super::super) fn run(ctx: OwnerCtx, path: String, id: &str) -> Result<(), String> {
+pub(in super::super) fn run(ctx: UnitCtx, path: String, id: &str) -> Result<(), String> {
     run_with(ctx, id, move || open_bundle(path))
-}
-
-/// The chain-unit production owner: load the bundle at `path`.
-#[cfg(any(windows, target_os = "linux"))]
-pub(in super::super) fn run_unit(ctx: UnitCtx, path: String, id: &str) -> Result<(), String> {
-    run_unit_with(ctx, id, move || open_bundle(path))
 }
 
 /// Create class `target` (`id`) from the factory, initialise it, create its edit controller and give it
@@ -490,7 +476,7 @@ fn create(
 fn load(
     id: &str,
     open: impl FnOnce() -> Result<Opened, String>,
-    Setup { slot, params, params_tx, sink, faults, tone, .. }: Setup<'_>,
+    Setup { slot, terms, params, params_tx, sink, faults, tone, .. }: Setup<'_>,
 ) -> Result<Loaded<Vst3>, String> {
     // The load's component handler: an editor's `performEdit` reaches the processor, the caller and
     // the tone (a change to save). It outlives the plugin, whose controller holds it.
@@ -499,46 +485,35 @@ fn load(
     let handler = ComWrapper::new(LfComponentHandler {
         event_tx: params_tx,
         edited: tone.edited(),
-        param_changed: Box::new(move |id, value| edits(EngineSlotEvent::ParamChanged { id, value })),
+        param_changed: Box::new(move |id, value| edits(PluginEvent::ParamChanged { id, value })),
         restart: restart.clone(),
     });
     let target = super::super::super::scan::hex_to_tuid(id).ok_or_else(|| format!("bad VST3 class id: {id}"))?;
     let (mut plugin, mut processor, name) = create(open()?, &target, id, &handler)?;
     // The stored tone goes in before the component activates: nothing processes it yet.
-    let restored = restore_tone(tone, slot.slot(), &name, |state| restore_state(&plugin, state, slot.slot()));
-    if restored == Restore::Refused {
+    let restored = restore_tone(tone, slot, &name, |state| restore_state(&plugin, state, slot));
+    if restored == Some(Restore::Refused) {
         // The module stays loaded across the swap: the plugin gives it up before it is torn down.
         let opened = (plugin._module.take(), plugin.factory.clone());
         drop(processor);
         drop(plugin);
         (plugin, processor, _) = create(opened, &target, id, &handler)?;
     }
-    if restored != Restore::Restored {
-        sync_controller(&plugin, slot.slot())?;
+    if restored != Some(Restore::Restored) {
+        sync_controller(&plugin, slot)?;
     }
-    let (activation, max_frames, rate) = plugin.activate(&processor, || Terms { generation: 0, rate: slot.rate().unwrap_or(0), max_block: slot.max_block() })?;
+    let (activation, max_frames) = plugin.activate(&processor, terms)?;
     // A restart or a re-list the restore or the activation raised describes the state just
-    // activated, as a cycle's does (`reinstall`); the param ids are listed after the load anyway.
+    // activated, as a cycle's does (`reactivate`); the param ids are listed after the load anyway.
     let _ = (restart.take(), restart.take_notify());
     let unit = Vst3Unit::new(processor, activation, max_frames, params, faults)?;
-    let plugin = Vst3 { editor: Vst3Editor::Closed, plugin, handler, restart, slot: slot.slot() as u8 };
-    Ok(Loaded { plugin, unit, name, rate, tone: restored.report() })
+    let plugin = Vst3 { editor: Vst3Editor::Closed, plugin, handler, restart, slot: slot as u8 };
+    Ok(Loaded { plugin, unit, name, tone: restored })
 }
 
-/// The engine-mode VST3 owner (`engine_slot::serve`). `open` yields the module and factory (a bundle
+/// The VST3 owner (`unit_owner::serve_unit`). `open` yields the module and factory (a bundle
 /// in production, an in-process factory in the tests); returns the teardown's result.
-#[cfg(windows)]
 pub(super) fn run_with(
-    ctx: OwnerCtx,
-    id: &str,
-    open: impl FnOnce() -> Result<Opened, String>,
-) -> Result<(), String> {
-    serve(ctx, |setup| load(id, open, setup))
-}
-
-/// The chain-unit VST3 owner (`unit_owner::serve_unit`). `open` yields the module and factory.
-#[cfg(any(windows, target_os = "linux"))]
-pub(super) fn run_unit_with(
     ctx: UnitCtx,
     id: &str,
     open: impl FnOnce() -> Result<Opened, String>,
@@ -573,37 +548,9 @@ impl Vst3 {
         });
         let target = super::super::super::scan::hex_to_tuid(id).ok_or_else(|| format!("bad VST3 class id: {id}"))?;
         let (mut plugin, processor, _) = create(opened, &target, id, &handler)?;
-        let (activation, max_frames, _) = plugin.activate(&processor, || Terms { generation: 0, rate, max_block })?;
+        let (activation, max_frames) = plugin.activate(&processor, Terms { generation: 0, rate, max_block })?;
         let unit = Vst3Unit::new(processor, activation, max_frames, params, Arc::new(AtomicU32::new(0)))?;
         Ok((Vst3 { editor: Vst3Editor::Closed, plugin, handler, restart, slot: 0 }, unit))
-    }
-}
-
-impl Vst3 {
-    /// `Vst3Plugin::activate` at `terms`, read after the deactivate; returns the rate activated at. A
-    /// restart report the plugin raises from inside the cycle (a `kLatencyChanged` from `setActive(1)`)
-    /// describes the state just activated and is consumed, as the live cycle does.
-    fn reactivate_with(
-        &mut self,
-        mut unit: Box<Vst3Unit>,
-        terms: impl FnOnce() -> Terms,
-    ) -> Result<(Box<Vst3Unit>, u32), (Box<Vst3Unit>, String)> {
-        let activated = self.plugin.activate(&unit.processor, terms);
-        let raised = self.restart.take();
-        if raised != 0 {
-            log::info!(
-                "[plugin_host] engine slot {} restartComponent({}) raised during the cycle describes the state just activated; consumed",
-                self.slot,
-                restart_flag_names(raised)
-            );
-        }
-        match activated {
-            Ok((activation, max_frames, rate)) => {
-                unit.rearm(activation, max_frames);
-                Ok((unit, rate))
-            }
-            Err(e) => Err((unit, e)),
-        }
     }
 }
 
@@ -616,18 +563,30 @@ impl OwnedPlugin for Vst3 {
         (flags != 0).then(|| format!("restartComponent({})", restart_flag_names(flags)))
     }
 
-    #[cfg(windows)]
-    fn reinstall(&mut self, unit: Box<Vst3Unit>, slot: &SlotHost) -> Result<(), (Box<Vst3Unit>, String)> {
-        let (unit, rate) = self.reactivate_with(unit, || slot_terms(slot))?;
-        slot.install(unit, rate).map_err(|(unit, e)| (own(unit), e))
-    }
-
+    /// `Vst3Plugin::activate` at `terms`. A
+    /// restart report the plugin raises from inside the cycle (a `kLatencyChanged` from `setActive(1)`)
+    /// describes the state just activated and is consumed.
     fn reactivate(
         &mut self,
-        unit: Box<Vst3Unit>,
+        mut unit: Box<Vst3Unit>,
         terms: Terms,
     ) -> Result<Box<Vst3Unit>, (Box<Vst3Unit>, String)> {
-        self.reactivate_with(unit, || terms).map(|(unit, _)| unit)
+        let activated = self.plugin.activate(&unit.processor, terms);
+        let raised = self.restart.take();
+        if raised != 0 {
+            log::info!(
+                "[plugin_host] engine slot {} restartComponent({}) raised during the cycle describes the state just activated; consumed",
+                self.slot,
+                restart_flag_names(raised)
+            );
+        }
+        match activated {
+            Ok((activation, max_frames)) => {
+                unit.rearm(activation, max_frames);
+                Ok(unit)
+            }
+            Err(e) => Err((unit, e)),
+        }
     }
 
     fn turn(&mut self, _sink: &EventSink) -> Reported {

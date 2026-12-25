@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::{Acquire, 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use lf_engine::{Command, Engine, InputSendParam, Instrument, NoteTarget, ProcessContext, TimedCommand, UnitKind, UnitParam, SLOT_COUNT};
+use lf_engine::{Command, Engine, InputSendParam, Instrument, NoteTarget, ProcessContext, TimedCommand, UnitKind, UnitParam};
 use lf_rig::marker::MarkerRead;
 use lf_rig::{AddFail, AddOk, AddState, Disposition, Notice, Place, PlateState, PlateView, PluginRecord, PluginRefView, Retry, RigRecord, RigStatus, SlotRecord, UnitBody, UnitId, UnitRecord, Version1, IMPORT_STALE, SAVE_QUIET, SETTLE};
 
@@ -34,15 +34,14 @@ use crate::engine_io::chain::{PluginRef, UnitSpec, WireParams};
 use crate::engine_io::builtins::Builtins;
 use crate::engine_io::chain_cmds::{Added, Chains, Scan};
 use crate::engine_io::feed::FeedThread;
-use crate::engine_io::plugins::EngineSlot;
 use crate::engine_io::rig::host::{AppHost, Loader};
 use crate::engine_io::rig::recall::{Recall, RecallUnit};
 use crate::engine_io::rig::{files, RestoreHost, Rig, RigModel, SeedTaken};
 use crate::engine_io::unit_host::{BuiltinFactory, Params, Terms, Unit, UnitHost, BEFORE_EXCHANGE};
 use super::{lock, EngineHost, FeedAt};
 use crate::engine_io::mode::{run_shutdown, shutdown_within};
-use crate::host::engine_slot::{EventSink, PluginFormat};
-use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneIdentity, ToneKey, ToneStore};
+use crate::host::owned_plugin::{EventSink, PluginFormat};
+use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneIdentity, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit_gated, FakePluginConfig};
 use crate::host::unit_owner::{Answer, LoadFail, LoadGate, UnitOwner};
 use crate::host::{PluginDescriptor, PluginHostState};
@@ -260,10 +259,7 @@ impl Loader for SharedLoader {
         let mut config = (self.0.config)(plugin);
         let restored = Arc::new(Mutex::new(Vec::new()));
         config.restores = Some(restored.clone());
-        let named = tone.as_ref().and_then(|b| match b.key {
-            ToneKey::Unit { unit, .. } => Some(unit),
-            ToneKey::Slot { .. } => None,
-        });
+        let named = tone.as_ref().map(|b| b.key.unit);
         lock(&self.0.loads).push(Load { plugin: plugin.id.clone(), unit: named, restored });
         let opened = lock(&self.0.opened).clone();
         if let Some(hook) = opened {
@@ -325,7 +321,6 @@ pub(super) struct Launch {
     pub(super) restore: Arc<AppHost>,
     pub(super) host: EngineHost,
     pub(super) chains: Arc<Chains>,
-    pub(super) slots: Arc<Mutex<[EngineSlot; SLOT_COUNT]>>,
     pub(super) tones: ToneStore,
     /// The restore's loads (the plugin scenarios read it).
     pub(super) loader: Arc<FakeLoader>,
@@ -356,16 +351,15 @@ impl Launch {
     fn with_chains(folder: &Folder, chains: Chains, scan: Scan, loader: Arc<FakeLoader>) -> Launch {
         let one = lock(&ONE_LAUNCH);
         let host = EngineHost::default();
-        let slots = Arc::new(Mutex::new(std::array::from_fn(|_| EngineSlot::Empty)));
         let chains = Arc::new(chains);
         let tones = ToneStore::new(folder.0.join("tones"));
-        let mut restore = AppHost::new(host.clone(), chains.clone(), slots.clone(), Some(tones.clone()), Some(folder.0.clone()), Box::new(SharedLoader(loader.clone())));
+        let mut restore = AppHost::new(host.clone(), chains.clone(), Some(tones.clone()), Some(folder.0.clone()), Box::new(SharedLoader(loader.clone())));
         restore.found = Some(scan);
         let restore = Arc::new(restore);
         let rig = Arc::new(Rig::with_restore(Some(folder.0.clone()), files(), restore.clone()));
         let doc = PluginHostState::default();
         let epoch = doc.begin_frontend_session();
-        Launch { rig, restore, host, chains, slots, tones, loader, doc, epoch, frame: 0, skew: Mutex::default(), input: 0.0, heard: Vec::new(), _one: one }
+        Launch { rig, restore, host, chains, tones, loader, doc, epoch, frame: 0, skew: Mutex::default(), input: 0.0, heard: Vec::new(), _one: one }
     }
 
     /// A launch whose engine runs at [`RATE`] with a device, as after the page's first device open.
@@ -511,7 +505,7 @@ impl Launch {
         let open = |_: PluginFormat, _: &PluginRef, _: UnitHost, _: EventSink, _: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
             Err("a built-in opens no plugin".into())
         };
-        self.chains.add(&self.host, (&self.doc, self.epoch), &self.slots, None, slot, id, spec, at, None, Arc::new(|_| {}), &open)
+        self.chains.add(&self.host, (&self.doc, self.epoch), None, slot, id, spec, at, None, Arc::new(|_| {}), &open)
     }
 
     /// The player's add of `plugin` (`chain_add`'s path, with no scan), loaded by this
@@ -520,7 +514,7 @@ impl Launch {
         let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(plugin.clone()), params: None, bypass: false };
         let loader = SharedLoader(self.loader.clone());
         let open = |format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>| loader.open(format, plugin, unit, sink, tone, None);
-        self.chains.add(&self.host, (&self.doc, self.epoch), &self.slots, Some(&self.tones), slot, id, spec, at, None, Arc::new(|_| {}), &open)
+        self.chains.add(&self.host, (&self.doc, self.epoch), Some(&self.tones), slot, id, spec, at, None, Arc::new(|_| {}), &open)
     }
 
     /// A gesture through the settings memory and the ring (`input_send`'s path).
@@ -555,7 +549,7 @@ impl Launch {
 
     /// The exit as the app runs it, with the real feed thread stopped in its place.
     pub(super) fn exit(&self, feed: FeedThread) {
-        run_shutdown(&self.host, &self.rig, &self.chains, || feed.stop(), || {});
+        run_shutdown(&self.host, &self.rig, &self.chains, || feed.stop());
     }
 
     /// [`Launch::exit`] with a feed thread of its own, as the app's runs.
@@ -823,7 +817,7 @@ fn u4_the_exit_returns_at_its_bound_while_a_step_holds_the_device_lock() {
     let began = Instant::now();
     let worker = host.clone();
     let in_time = shutdown_within(Duration::from_secs(1), move || {
-        run_shutdown(&worker, &Rig::new(None, files()), &Chains::new(), || feed.stop(), || {});
+        run_shutdown(&worker, &Rig::new(None, files()), &Chains::new(), || feed.stop());
     });
     let took = began.elapsed();
     assert!(!in_time, "the device close outlasts the bound");
@@ -1049,7 +1043,7 @@ fn u4_the_exit_keeps_an_edit_the_engine_owes_a_full_ring_at_a_jack_period() {
         seen.closed.store(true, SeqCst);
         feed.stop();
         jack.stop();
-    }, || {});
+    });
     assert_eq!(folder.ids(0), [10]);
     assert_eq!(folder.param(10, ECHO_LEVEL), Some(0.3), "the edit the engine owed is in the record");
 }
@@ -1075,7 +1069,7 @@ fn u4_the_exit_keeps_an_edit_the_engine_owes_while_a_device_stop_joins_its_callb
         seen.closed.store(true, SeqCst);
         back.join().expect("the engine back");
         feed.stop();
-    }, || {});
+    });
     assert_eq!(folder.ids(0), [10]);
     assert_eq!(folder.param(10, ECHO_LEVEL), Some(0.3), "the edit the engine owed is in the record");
 }
@@ -2366,13 +2360,13 @@ impl Launch {
 
     /// `at_exchange` runs once every check is made, right before the exchange is sent ([`BEFORE_EXCHANGE`]).
     fn recall_past(&self, units: Vec<RecallUnit>, level: f64, at_exchange: Option<Arc<dyn Fn() + Send + Sync>>) -> std::thread::JoinHandle<Result<(), String>> {
-        let (rig, host, chains, slots) = (self.rig.clone(), self.host.clone(), self.chains.clone(), self.slots.clone());
+        let (rig, host, chains) = (self.rig.clone(), self.host.clone(), self.chains.clone());
         let (tones, loader) = (self.tones.clone(), SharedLoader(self.loader.clone()));
         std::thread::spawn(move || {
             BEFORE_EXCHANGE.with(|hook| *hook.borrow_mut() = at_exchange.map(|f| Box::new(move || f()) as Box<dyn FnOnce()>));
             let doc = PluginHostState::default();
             let epoch = doc.begin_frontend_session();
-            Recall { rig: &rig, host: &host, chains: &chains, slots: &slots, tones: Some(&tones), loader: &loader }.run((&doc, epoch), 0, &units, level, true).map(|played| assert!(played, "the slot is quiet"))
+            Recall { rig: &rig, host: &host, chains: &chains, tones: Some(&tones), loader: &loader }.run((&doc, epoch), 0, &units, level, true).map(|played| assert!(played, "the slot is quiet"))
         })
     }
 

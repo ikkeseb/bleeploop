@@ -22,13 +22,13 @@ use lf_rig::{
 use super::test_support::{echo_unit, record, wait_until, Folder};
 use super::{files, lock, writer, Inner, Rig};
 use crate::engine_io::chain::{PluginRef, UnitSpec};
-use crate::engine_io::chain_cmds::tests::{empty_slots, ClampingBuiltinFactory};
+use crate::engine_io::chain_cmds::tests::{ClampingBuiltinFactory};
 use crate::engine_io::chain_cmds::{Added, Chains};
 use crate::engine_io::test_rig::{start_take, stop_take, TestDevice, PATIENCE};
 use crate::engine_io::unit_host::{Activated, Back, OpState, Removal, Spec, UnitHost};
 use crate::engine_io::feed::FeedThread;
 use crate::engine_io::EngineHost;
-use crate::host::engine_slot::{EventSink, PluginFormat};
+use crate::host::owned_plugin::{EventSink, PluginFormat};
 use crate::host::tone::{decode as decode_tone, encode as encode_tone, Tone, ToneBinding, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit, FakePluginConfig};
 use crate::host::PluginHostState;
@@ -574,7 +574,7 @@ fn nothing_written_after_close() {
     let open = |_: PluginFormat, _: &PluginRef, _: UnitHost, _: EventSink, _: Option<ToneBinding>| Err("no plugins here".to_string());
     for (id, at) in [(90, 0), (91, 1)] {
         let spec = UnitSpec { kind: UnitKind::Echo, plugin: None, params: None, bypass: false };
-        assert_eq!(chains.add(host, (&doc, epoch), &empty_slots(), None, 0, id, spec, at, None, noop_sink(), &open), Ok(Added::Seated));
+        assert_eq!(chains.add(host, (&doc, epoch), None, 0, id, spec, at, None, noop_sink(), &open), Ok(Added::Seated));
     }
     tick(&rig, host);
     assert_eq!(folder.ids(0), vec![90, 91]);
@@ -625,7 +625,7 @@ impl ToneUnit {
             spawn_fake_unit(uh, sink, tone, FakePluginConfig { latency, state_bytes: state_bytes.clone(), ..Default::default() })
         };
         let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(amp.clone()), params: None, bypass: false };
-        let added = chains.add(host, (&doc, epoch), &empty_slots(), Some(&store), 0, id, spec, 0, None, noop_sink(), &open);
+        let added = chains.add(host, (&doc, epoch), Some(&store), 0, id, spec, 0, None, noop_sink(), &open);
         assert_eq!(added, Ok(Added::Seated));
         assert!(chains.tone_take(host, (&doc, epoch), id).is_ok());
         let unit = ToneUnit { doc, epoch, chains, tones, amp, id, slot_before };

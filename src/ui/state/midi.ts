@@ -78,11 +78,13 @@ export function portsSummary(): string {
 }
 
 /** What the app layer does with a binding's press: `run` an action the UI owns, `pressed` for every
- * looper press (before its `run`), `refused` when MIDI learn consumed a press and ran nothing. */
+ * looper press (before its `run`), `refused` when MIDI learn consumed a press and ran nothing,
+ * `recWaits` when a REC/DUB on `target` must wait for a sound that loads. */
 export interface MidiActionHandler {
   run(action: MidiUiAction): void;
   pressed(): void;
   refused(reason: LearnRefusal): void;
+  recWaits(target: number | null): void;
 }
 
 let handler: MidiActionHandler | null = null;
@@ -137,6 +139,9 @@ function onEvent(ev: MidiEvent): void {
       break;
     case 'refused':
       handler?.refused(ev.reason);
+      break;
+    case 'recWaits':
+      handler?.recWaits(ev.target);
       break;
     case 'run':
       handler?.run(ev.action);

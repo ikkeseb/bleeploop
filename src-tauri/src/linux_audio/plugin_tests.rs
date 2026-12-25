@@ -13,7 +13,7 @@ use crate::engine_io::chain::{PluginRef, UnitSpec};
 use crate::engine_io::chain_cmds::{Added, LoadTone};
 use super::chain_tests::{Rig, BLOCK, OTHER};
 use crate::engine_io::unit_host::UnitHost;
-use crate::host::engine_slot::{EngineSlotEvent, EventSink, PluginFormat};
+use crate::host::owned_plugin::{PluginEvent, EventSink, PluginFormat};
 use crate::host::tone::{encode, TempDir, Tone, ToneBinding, ToneIdentity, ToneStore};
 use crate::host::{unit_owner, ParamDesc, PluginDescriptor};
 
@@ -64,7 +64,7 @@ impl Rig {
         let open = |format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
             unit_owner::load_unit(format, plugin.path.clone(), plugin.id.clone(), unit, 0, sink, tone)
         };
-        let added = self.chains.add(&self.host, (&self.doc, self.epoch), &self.slots, tones, 0, unit, spec, 0, None, sink, &open);
+        let added = self.chains.add(&self.host, (&self.doc, self.epoch), tones, 0, unit, spec, 0, None, sink, &open);
         assert_eq!(added, Ok(Added::Seated), "the plugin loads");
         self.until("the plugin seats", |r| r.seated(unit));
     }
@@ -269,7 +269,7 @@ fn a_second_amp_takes_over_and_opens_its_editor() {
     let open = |format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
         unit_owner::load_unit(format, plugin.path.clone(), plugin.id.clone(), unit, 0, sink, tone)
     };
-    rig.chains.stage(&rig.host, &rig.slots, Some(tones.store()), 0, AGAIN, spec, LoadTone::Stored, Arc::new(|_| {}), &open).expect("a second amp loads");
+    rig.chains.stage(&rig.host, Some(tones.store()), 0, AGAIN, spec, LoadTone::Stored, Arc::new(|_| {}), &open).expect("a second amp loads");
     assert!(rig.plate(AGAIN).is_none(), "prepared, and not in the chain");
     rig.host.core.jack.test.renders.store(true, SeqCst);
     let settled = rig.render_input(1, sine);
@@ -461,7 +461,7 @@ impl Screen {
     }
 }
 
-type Events = Arc<Mutex<Vec<EngineSlotEvent>>>;
+type Events = Arc<Mutex<Vec<PluginEvent>>>;
 
 /// One drag from `from` to `to`: the parameter it moved, when it moved one. It must move exactly
 /// one (the control under it), tell the drawer that parameter's final value, and the
@@ -486,7 +486,7 @@ fn drag_one(rig: &mut Rig, screen: &Screen, window: u32, events: &Events, format
     eprintln!("drag {from:?} → {to:?} moved {:?} (id {}): {} → {}", b.name, b.id, b.value, a.value);
     let reached = rig.run_until(Duration::from_secs(2), |_| {
         events.lock().unwrap().iter().rev().find_map(|event| match event {
-            EngineSlotEvent::ParamChanged { id, value } if *id == a.id => Some(*value),
+            PluginEvent::ParamChanged { id, value } if *id == a.id => Some(*value),
             _ => None,
         }).is_some_and(|value| (value - a.value).abs() <= 1e-6)
     });
@@ -584,7 +584,7 @@ fn surge_editor_round_trip(format: PluginFormat, env: &str, id: &str) {
     screen.shot(&format!("{tag}-5-reopened"));
     events.lock().unwrap().clear();
     screen.wm_close(window);
-    let closed = rig.run_until(Duration::from_secs(2), |_| events.lock().unwrap().contains(&EngineSlotEvent::EditorClosed));
+    let closed = rig.run_until(Duration::from_secs(2), |_| events.lock().unwrap().contains(&PluginEvent::EditorClosed));
     assert!(closed, "WM_DELETE_WINDOW arrives as the app's EditorClosed");
     assert!(rig.run_until(Duration::from_secs(2), |_| screen.editor_window().is_none()), "no window left after the WM close");
     screen.shot(&format!("{tag}-6-closed-by-wm"));

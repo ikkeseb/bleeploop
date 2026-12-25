@@ -15,7 +15,7 @@
  *   a held feed's resync) sends no live flag: the engine's settings replay is the authority, and the
  *   feed's flags may be older than an unload's live-off.
  *
- * A tone reload's resume yielding to a press: `slot-sources`. Cannot see the native engine (its command
+ * Cannot see the native engine (its command
  * order is the rtrb ring's; `src-tauri/crates/lf-engine/tests/toggles.rs`) or Tauri IPC.
  * Run: pnpm probe live-toggle
  */
@@ -47,7 +47,6 @@ await probe(async ({ open }) => {
     out.laterReset = liveFlags(from);
     lf.native.emit({ seq: 3, reset: false, events: [], live: [false, false] });
     await pause(30);
-    instrument.selectOff(0);
     instrument.setActiveSlot(0);
     await idle();
     await pause(50);

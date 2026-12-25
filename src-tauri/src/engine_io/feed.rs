@@ -2556,26 +2556,6 @@ mod tests {
         assert_eq!(sent.lock().unwrap().len(), 3, "latch cleared after the held reset");
     }
 
-    #[test]
-    fn a_legacy_install_moves_no_chains() {
-        let device = engine();
-        let host = device.host().clone();
-        let mut feed = Feed::new(host.clone());
-        let (mut sub, sent) = subscriber();
-
-        turn(&mut feed, &mut sub, &Hold::default());
-        assert_eq!(sent.lock().unwrap()[0].chains, Some(empty_chains()));
-
-        let slot = host.slot(0);
-        let rate = slot.rate().unwrap();
-        slot.install(Box::new(PassUnit(0)), rate).unwrap_or_else(|(_, e)| panic!("install failed: {e}"));
-        assert!(device.wait_blocks(4));
-
-        turn(&mut feed, &mut sub, &Hold::default());
-        assert!(sent.lock().unwrap()[1..].iter().all(|f| f.chains.is_none()), "legacy install moves no chains");
-        let _ = slot.remove(PATIENCE);
-    }
-
     fn band(gain: f32, level: f32) -> BandMeter {
         BandMeter { gain, gain_min: gain, gain_max: gain, level, level_peak: level }
     }

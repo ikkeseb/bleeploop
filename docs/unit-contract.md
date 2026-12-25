@@ -85,8 +85,6 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
   ended, with the slot's live input off; one still closing after 12 s fails the sound. BleepLoop Amp is exempt on Linux: its windows share nothing
   (`chain_cmds.rs` `binds_window`, the rule's one home). `unordered` and
   `orphaned` apply per unit as per slot today; `instrument-controls.mjs` gains each case.
-- **Changes:** `MAX_UNITS = 8` beside `SLOT_COUNT` (`api.rs`); `EngineSlot` (`engine_io/plugins.rs`) and
-  the holder and eviction tokens (`engine_io/slot_host.rs`) per unit; `tone.rs`; `rig-recall.ts`.
 
 ## 2. The wire: commands and the feed, by unit
 
@@ -124,8 +122,9 @@ interface ChainHost {
 }
 ```
 
-A chain unit's window events are `chain:editor-closed`, `chain:param-changed` and `chain:params-changed`,
-each carrying `unit` (`engine_io/chain_cmds.rs`); `plugin:*` stays the legacy slots'. `reload` writes the
+A chain unit's window events are `chain:editor-closed`, `chain:param-changed`, `chain:params-changed` and
+`chain:tone-failed` (its load could not restore the stored tone; with the plugin's `name`), each carrying `unit`
+(`engine_io/chain_cmds.rs`). `reload` writes the
 parked tone to the unit's file before it loads (`ToneStore::redeem`), so the outgoing instance's saves are
 refused while it loads; a fresh instance that never seats puts back what the redeem replaced (the unit file,
 its pin, the import count), so the still-seated one saves again. It answers `reloaded` only when its own
@@ -144,7 +143,7 @@ when it resolves, and the slot keeps room owed for it. `add` settles on the firs
 `waiting`; the second reaches the UI through `chains`); `remove`, `move` and `reload` wait for the
 second. The slot's call order (one structural call at a time, `engine_io/chain_cmds.rs`) is released at
 `waiting`, so a held op never holds the slot's other calls across a take. `LOAD_TIMEOUT`
-(`host/engine_slot.rs`) bounds the plugin's setup and stops at the handover; `REMOVE_TIMEOUT` counts only
+(`host/unit_owner.rs`) bounds the plugin's setup and stops at the handover; `REMOVE_TIMEOUT` counts only
 while no `waiting` answer came.
 
 **A rebuild keeps every bypass.** The eviction hands back each seat as `(id, token, unit, bypassed, left)`, the
@@ -212,7 +211,7 @@ today's `FADE_SECONDS`): lifecycle (undelayed input ↔ what the seat sounds), i
 - **Remove:** a source's notes are released, the seat fades to its undelayed input, `stop` runs once, the
   unit goes back to its owner on the return ring (never dropped, a built-in included); a tail inside it is
   cut. **The slot stays LIVE:** a chain edit does not end the playing; taking the amp-sim out passes the
-  dry input through what is left. Today's live-off step (`EngineHost::silence_slot`) goes.
+  dry input through what is left.
 - **Replace:** a source added where one is seated (§4) is one install that `replaces` the old id, sent
   once the new unit is activated: one crossfade. A failed load leaves the old seated, LIVE untouched. A
   reload `replaces` its own id: the same place and bypass.

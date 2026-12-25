@@ -1,8 +1,8 @@
 /**
  * ASIO startup flows through the real frontend orchestration (`src/app/boot.ts` `bootEngine`,
  * `src/ui/state/audio-devices.ts`, the Audio Settings ASIO row), in engine mode on the web engine fake
- * (`window.__lfEngineFake`) with the native chrome on: `src/platform/host.web.ts` is served with the plugin
- * host `available` and a scripted ASIO host installed before the app boots (the `asio-driver` pattern).
+ * (`window.__lfEngineFake`) with the desktop app's screens on and a scripted ASIO host installed
+ * before the app boots (`window.__lfDesktop`).
  * Each scenario is a fresh page with a saved preference:
  *
  * - saved "off" never asks for the driver at boot (status only); turning the toggle on saves the
@@ -40,13 +40,6 @@ await probe(async ({ open }) => {
     const { page } = await open({
       viewport: { width: 1100, height: 760 },
       init: async (p) => {
-        await p.route('**/src/platform/host.web.ts*', async (route) => {
-          const response = await route.fetch();
-          const text = await response.text();
-          if (!text.includes('available: false')) throw new Error('Could not script host.web.ts');
-          const body = `${text.replace('available: false', 'available: true')}\n;globalThis.__lfHostScript?.(webPluginHost, webEngineFake);\n`;
-          await route.fulfill({ response, body });
-        });
         await p.addInitScript(
           ({ saved, initial, plan, detail }) => {
             window.__lfEngineFake = true;
@@ -65,7 +58,7 @@ await probe(async ({ open }) => {
             };
             // What the saved preference read when each probe was called.
             const savedAtProbe = (window.__savedAtProbe = []);
-            window.__lfHostScript = (host, engine) => {
+            window.__lfDesktop = ({ pluginHost: host, engine }) => {
               let status = { status: initial, detail: '' };
               host.init = async () => void calls.push('init');
               host.listLoaded = async () => [];

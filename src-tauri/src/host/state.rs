@@ -28,40 +28,6 @@ pub struct PluginDescriptor {
     pub is_effect: Option<bool>,
 }
 
-/// Mirrors `PluginInfo` in `src/platform/host.ts`.
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginInfo {
-    pub slot: u8,
-    pub descriptor: PluginDescriptor,
-    /// The load's answer: what it did with the plugin's stored tone (`host/tone.rs`). `None`: nothing
-    /// was stored.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tone: Option<ToneRestore>,
-}
-
-/// A session import's tone, stored (`plugin_tone_import`). Mirrors `ToneImport` in
-/// `src/platform/host.ts`: the plugin it belongs to, and when the slot holds that plugin now, the
-/// token of the reload that hears it (the caller passes it to that reload's `plugin_load`).
-#[derive(Serialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct ToneImport {
-    pub reload_token: Option<u32>,
-    pub name: String,
-    pub format: String,
-    pub path: String,
-    pub id: String,
-}
-
-/// What a load did with the plugin's stored tone. Mirrors `PluginInfo.tone` in `src/platform/host.ts`.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum ToneRestore {
-    Restored,
-    /// The file was unreadable or the plugin refused it: the plugin runs at its defaults.
-    Failed,
-}
-
 /// One plugin parameter's metadata (P9.5). Mirrors `PluginParamDesc` in `src/platform/host.ts`.
 /// `id` is the stable CLAP param id (what `setParameter` takes); the rest drives a future param UI
 /// and lets a caller pick a real id to set (host-side `params` ext: `count` + `get_info`).
@@ -78,20 +44,10 @@ pub struct ParamDesc {
     pub value: f64,
 }
 
-/// P11.0: one enumerated native audio-input device. Mirrors the `AudioInputDevice` boundary type in
-/// `src/platform/host.ts` (camelCase fields surface to JS as `{id, name, channels}`).
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct AudioInputDevice {
-    pub id: String,
-    pub name: String,
-    pub channels: u32,
-}
-
-/// P11.3: a native (cpal/WASAPI-shared) OUTPUT device for the monitor-device picker.
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct AudioOutputDevice {
+/// One native audio device, capture or playback, as the pickers list it. Mirrors `AudioInputDevice` and
+/// `AudioOutputDevice` in `src/platform/host.ts`.
+#[derive(Serialize, Clone, Debug)]
+pub struct AudioDevice {
     pub id: String,
     pub name: String,
     pub channels: u32,
@@ -150,12 +106,11 @@ pub struct PluginFolders {
 }
 
 /// Shared host state managed by Tauri (`.manage()` in `lib.rs`): the WebView document epoch, the
-/// plugin folder list's locks and what the last scan did not list. The plugin slots themselves
-/// live in engine mode's state (`engine_io::plugins`).
+/// plugin folder list's locks and what the last scan did not list.
 #[derive(Default)]
 pub struct PluginHostState {
-    /// Bumped by every `host_init` (one call per WebView document). Loads must present the current
-    /// epoch, so an IPC request from a document being replaced cannot reserve or park a slot later.
+    /// Bumped by every `host_init` (one call per WebView document). Every chain and rig call must present
+    /// the current one, so an IPC request from a replaced document changes nothing.
     pub(crate) frontend_epoch: std::sync::atomic::AtomicU32,
     /// Held across each change of the plugin folder list, from its read to its rename
     /// (`host/folders.rs`); never while the folder dialog is open or a scan child runs.
@@ -168,8 +123,7 @@ pub struct PluginHostState {
 }
 
 impl PluginHostState {
-    /// Begin one WebView document's session: the next epoch (never 0). A load still running for the
-    /// old document finds the epoch moved and unloads what it made (`engine_io::plugins`). One atomic
+    /// Begin one WebView document's session: the next epoch (never 0). One atomic
     /// read-modify-write, so two overlapping `host_init`s never get the same epoch.
     pub(crate) fn begin_frontend_session(&self) -> u32 {
         use std::sync::atomic::Ordering::Relaxed;

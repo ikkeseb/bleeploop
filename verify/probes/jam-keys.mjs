@@ -119,6 +119,17 @@ await probe(async ({ open }) => {
     meter: { peak: [0, 0], clip: [false, false] },
   });
 
+  // A synth in each slot, the keys on A: a take has something to hear.
+  const synthIn = (slot, id) => page.evaluate(([s, i]) => window.__lf.selectSynth(s, i), [slot, id]);
+  /** Empty slot `slot`'s chain: it takes the input dry. */
+  const empty = (slot) => page.evaluate(async (s) => {
+    const { host, chains } = window.__lf.native.chain;
+    for (const u of chains()[s].units) await host.remove(u.id);
+  }, slot);
+  await synthIn(1, 'bass');
+  await synthIn(0, 'lead');
+  await page.waitForFunction(() => window.__lf.chainRow().every((c) => c.units[0]?.state === 'seated') && window.__lf.activeSlot() === 0);
+
   // ── FEED → DOM: AUTO REC listening, then a rolling RETAKE ────────────────────────────────────────
   await clearSent();
   await page.getByRole('button', { name: 'Auto record', exact: true }).click();
@@ -431,9 +442,9 @@ await probe(async ({ open }) => {
   for (const at of [BAR, 2 * BAR, 3 * BAR]) await beat(at, 0);
   assert.equal(await said(0), '', 'a synth not played yet is no silent take');
 
-  // Slot A Off takes the input dry: nothing live, so nothing can reach the take.
-  await page.getByRole('combobox', { name: 'Source for slot A', exact: true }).selectOption('off');
-  await fresh();
+  // Slot A empty takes the input dry: nothing live, so nothing can reach the take.
+  await fresh(); // a running take would hold the removal back
+  await empty(0);
   await emit({ events: [laneEvent(0, lane('Recording', { autoArmed: true }))] });
   assert.equal(await said(0), 'WAITING FOR INPUT', 'AUTO REC keeps its own words');
   await fresh();
@@ -520,6 +531,7 @@ await probe(async ({ open }) => {
   assert.equal(await said(2), '', 'a synth player beside a live input is not sent to the guitar');
   await activate('A');
   await emit({ events: [laneEvent(2, lane('Empty'))], anchor: anchorAt(22 * BAR), ...tap(0) });
+  await empty(1);
 
   // A later take waiting for the loop: the line shows beside the loop's own countdown.
   await emit({ events: [laneEvent(1, lane('Empty')), laneEvent(2, lane('Recording', { armed: true }))], anchor: anchorAt(16 * BAR) });
@@ -528,7 +540,6 @@ await probe(async ({ open }) => {
   await fits(2, 'waiting');
 
   // Heard on slot B's input while A is the active slot: both lines name B.
-  await page.getByRole('combobox', { name: 'Source for slot B', exact: true }).selectOption('off');
   await activate('A');
   await page.waitForTimeout(6500); // slot A's own playing is forgotten by then
   for (let n = 0; n < 14; n++) await emit({ meter: { peak: [0, 0.1], clip: [false, false] } });

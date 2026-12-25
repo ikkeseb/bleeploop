@@ -1,8 +1,8 @@
 //! OWNS: a 64-bit VST2 plugin in the engine: `Vst2Unit` (the effect's process call with its rows,
 //! pointer arrays, event list and time info, as an `lf_engine::UnitProcessor`) and what its owner
-//! thread does with the plugin (`Vst2Plugin`, which the shared owner loop `engine_slot::serve`
+//! thread does with the plugin (`Vst2Plugin`, which the owner loop `unit_owner::serve_unit`
 //! drives): the load, resume, a restart and a re-activation after an eviction, and the teardown's
-//! order, keeping the plugin's tone as `engine_slot` describes: its bank chunk
+//! order, keeping the plugin's tone as `owned_plugin` describes: its bank chunk
 //! or its parameter values in one container (`save_state`, `restore_state`). The interface, the
 //! loader and the host callback are `host/vst2.rs`.
 //!
@@ -18,11 +18,11 @@
 //! - A dispatcher's return is its opcode's own: 0 from `effOpen`, `effMainsChanged`,
 //!   `effStartProcess`, `effStopProcess` or `effSetChunk` is no failure.
 //! - After `effClose` the `AEffect` is freed memory. A unit the engine does not hand back keeps the
-//!   effect, its context and its module loaded with it (`engine_slot::serve`'s teardown).
+//!   effect, its context and its module loaded with it (`unit_owner::abandon_in_engine`).
 
-use super::engine_slot::{
-    own, restore_tone, serve, slot_terms, Editor, EngineSlotEvent, EventSink, Loaded, OwnedPlugin, OwnerCtx, Place,
-    Reported, Restore, Setup, FAULT_EVENTS, FAULT_PARAM,
+use super::owned_plugin::{
+    restore_tone, Editor, PluginEvent, EventSink, Loaded, OwnedPlugin, Reported, Restore, Setup, FAULT_EVENTS,
+    FAULT_PARAM,
 };
 use super::unit_owner::{serve_unit, UnitCtx};
 use super::super::editor_window::{
@@ -51,7 +51,6 @@ use rtrb::Consumer;
 use windows::Win32::Foundation::HWND;
 
 use crate::engine_io::unit_host::Terms;
-use crate::engine_io::SlotHost;
 
 /// Entries in each pointer array a process call gets: the most pins `vst2::validate` accepts. The
 /// arrays ALWAYS hold this many, whatever the plugin declared.
@@ -349,7 +348,7 @@ impl UnitProcessor for Vst2Unit {
 /// call below runs on the owner thread. Dropping it closes the plugin in the live order: stopped
 /// and suspended, the editor closed, `effClose`, then the fields in declaration order (the context
 /// after `effClose`, the module LAST). The unit must be out of the engine first; when it is not,
-/// the plugin is forgotten instead (`engine_slot::serve`'s teardown).
+/// the plugin is forgotten instead (`unit_owner::abandon_in_engine`).
 struct Vst2Plugin {
     effect: Vst2Effect,
     /// What the effect declared at its last activation (`resume`).
@@ -388,14 +387,9 @@ impl Vst2Plugin {
         unsafe { self.effect.dispatch(opcode, index, value, std::ptr::null_mut(), opt) }
     }
 
-    /// `configure_at` the place's current rate and largest block (the load, and a test).
-    fn configure(&mut self, slot: &dyn Place) -> Result<(u32, usize), String> {
-        self.configure_at(slot.rate().unwrap_or(0), slot.max_block())
-    }
-
-    /// Give the plugin the engine's `rate` (0: no device, refused) and largest block `max_block`, the
-    /// context first (the plugin may ask the host from inside either call). Plugin suspended.
-    fn configure_at(&mut self, rate: u32, max_block: usize) -> Result<(u32, usize), String> {
+    /// Give the plugin the engine's rate (0: no device, refused) and largest block, the
+    /// context first (the plugin may ask the host from inside either call). Plugin suspended. Returns the block.
+    fn configure(&mut self, Terms { rate, max_block, .. }: Terms) -> Result<usize, String> {
         if rate == 0 {
             return Err("no audio device is open".to_string());
         }
@@ -406,7 +400,7 @@ impl Vst2Plugin {
             self.call(EFF_SET_SAMPLE_RATE, 0, 0, rate as f32);
             self.call(EFF_SET_BLOCK_SIZE, 0, block as isize, 0.0);
         }
-        Ok((rate, block))
+        Ok(block)
     }
 
     /// `effMainsChanged(1)` then `effStartProcess`, and what the effect declares once it runs. Its
@@ -617,7 +611,7 @@ impl Vst2Plugin {
             return Ok(open.hwnd);
         }
         if !self.info.has_editor() {
-            return Err("plugin has no editor".to_string());
+            return Err("no editor".to_string());
         }
         let (width, height) = self.editor_rect().unwrap_or(PROVISIONAL_EDITOR);
         let window = create_host_window(width, height)?;
@@ -680,24 +674,18 @@ fn open_dll(path: String) -> Result<Opened, String> {
 }
 
 /// The production owner: load the DLL at `path`.
-pub(super) fn run(ctx: OwnerCtx, path: String, id: &str) -> Result<(), String> {
+pub(super) fn run(ctx: UnitCtx, path: String, id: &str) -> Result<(), String> {
     run_with(ctx, id, move || open_dll(path))
-}
-
-/// The chain-unit production owner: load the DLL at `path`.
-pub(super) fn run_unit(ctx: UnitCtx, path: String, id: &str) -> Result<(), String> {
-    run_unit_with(ctx, id, move || open_dll(path))
 }
 
 /// Create the instance for `id` (the effect's unique id as 8 hex digits) on a context of its own,
 /// bound to this thread as its owner. An instance this host refuses was never called, so it cannot
 /// be closed: its module and its context stay loaded for the rest of the process, and its code may
-/// still run (a thread its constructor started), so a chain unit owner's load never reads ended
+/// still run (a thread its constructor started), so its owner's load never reads ended
 /// (`unit_owner::abandon_own_exit`). A shell (several plugins in one file) is refused here as the scan
 /// refuses it, and closed like any open instance.
-fn create(module: Option<Vst2Module>, entry: EntryFn, id: &str, slot: &dyn Place) -> Result<Vst2Plugin, String> {
-    let rate = slot.rate().ok_or_else(|| "no audio device is open".to_string())?;
-    let ctx = HostContext::new(f64::from(rate), slot.max_block().max(1) as i32)?;
+fn create(module: Option<Vst2Module>, entry: EntryFn, id: &str, terms: Terms) -> Result<Vst2Plugin, String> {
+    let ctx = HostContext::new(f64::from(terms.rate), terms.max_block.max(1) as i32)?;
     ctx.bind_owner();
     // SAFETY: `entry` belongs to `module` (or to this process), which outlives the effect: the
     // plugin unloads it last, and every path that keeps the instance alive keeps both.
@@ -736,26 +724,26 @@ fn create(module: Option<Vst2Module>, entry: EntryFn, id: &str, slot: &dyn Place
 fn load(
     id: &str,
     open: impl FnOnce() -> Result<Opened, String>,
-    Setup { slot, params, faults, tone, .. }: Setup<'_>,
+    Setup { slot, terms, params, faults, tone, .. }: Setup<'_>,
 ) -> Result<Loaded<Vst2Plugin>, String> {
     let Opened { module, entry, file_stem } = open()?;
-    let mut plugin = create(module, entry, id, slot)?;
+    let mut plugin = create(module, entry, id, terms)?;
     // SAFETY: the thread that opened the effect.
     let name = unsafe { plugin.effect.name() }.unwrap_or(file_stem);
-    let (mut rate, mut block) = plugin.configure(slot)?;
+    let mut block = plugin.configure(terms)?;
     // `effOpen` and the two calls above may have changed what the effect declares (`create` read it
     // before any of them): the tone is checked against the counts, flags and calls it has now.
     // SAFETY: the open effect's own structure, read on its owner thread while it is suspended.
     plugin.info = unsafe { validate(plugin.effect.raw()) }?;
     // The stored tone goes in before the plugin resumes: nothing processes it yet.
     let mut touched = false;
-    let restored = restore_tone(tone, slot.slot(), &name, |state| plugin.restore_state(state, &mut touched));
-    if restored == Restore::Refused && touched {
+    let restored = restore_tone(tone, slot, &name, |state| plugin.restore_state(state, &mut touched));
+    if restored == Some(Restore::Refused) && touched {
         // Half restored: closed (never resumed) and created again; the module stays loaded across.
         let module = plugin._module.take();
         drop(plugin);
-        plugin = create(module, entry, id, slot)?;
-        (rate, block) = plugin.configure(slot)?;
+        plugin = create(module, entry, id, terms)?;
+        block = plugin.configure(terms)?;
         // SAFETY: as above, for the fresh instance.
         plugin.info = unsafe { validate(plugin.effect.raw()) }?;
     }
@@ -769,39 +757,13 @@ fn load(
     // SAFETY: the open effect `info` was just validated from, bound to this context; the plugin
     // closes it only with the unit back in hand.
     let unit = unsafe { Vst2Unit::new(plugin.effect.raw(), plugin.ctx.clone(), &info, block, params, faults) };
-    Ok(Loaded { plugin, unit, name, rate, tone: restored.report() })
+    Ok(Loaded { plugin, unit, name, tone: restored })
 }
 
-/// The engine-mode VST2 owner (`engine_slot::serve`). `open` yields the module and its entry (a DLL
+/// The VST2 owner (`unit_owner::serve_unit`). `open` yields the module and its entry (a DLL
 /// in production, an in-process entry in the tests); returns the teardown's result.
-pub(super) fn run_with(ctx: OwnerCtx, id: &str, open: impl FnOnce() -> Result<Opened, String>) -> Result<(), String> {
-    serve(ctx, |setup| load(id, open, setup))
-}
-
-/// The chain-unit VST2 owner (`unit_owner::serve_unit`). `open` yields the module and its entry.
-pub(super) fn run_unit_with(ctx: UnitCtx, id: &str, open: impl FnOnce() -> Result<Opened, String>) -> Result<(), String> {
+pub(super) fn run_with(ctx: UnitCtx, id: &str, open: impl FnOnce() -> Result<Opened, String>) -> Result<(), String> {
     serve_unit(ctx, |setup| load(id, open, setup))
-}
-
-impl Vst2Plugin {
-    /// Suspend, then read `terms` (after the suspend: a device swap that lands meanwhile is the one
-    /// configured at), configure, resume and rebuild the unit's rows. Returns the rate configured at.
-    fn reactivate_with(
-        &mut self,
-        mut unit: Box<Vst2Unit>,
-        terms: impl FnOnce() -> Terms,
-    ) -> Result<(Box<Vst2Unit>, u32), (Box<Vst2Unit>, String)> {
-        self.suspend();
-        let terms = terms();
-        let activated = self.configure_at(terms.rate, terms.max_block).and_then(|t| Ok((self.resume()?, t)));
-        match activated {
-            Ok((info, (rate, block))) => {
-                unit.rearm(&info, block);
-                Ok((unit, rate))
-            }
-            Err(e) => Err((unit, e)),
-        }
-    }
 }
 
 impl OwnedPlugin for Vst2Plugin {
@@ -814,25 +776,25 @@ impl OwnedPlugin for Vst2Plugin {
         self.ctx.take_restart().then(|| "audioMasterIOChanged".to_string())
     }
 
-    /// Re-activate the plugin at the engine's current terms and install its unit, rows rebuilt. On
-    /// failure the unit comes back to the caller and the plugin is left suspended.
-    fn reinstall(&mut self, unit: Box<Vst2Unit>, slot: &SlotHost) -> Result<(), (Box<Vst2Unit>, String)> {
-        let (unit, rate) = self.reactivate_with(unit, || slot_terms(slot))?;
-        slot.install(unit, rate).map_err(|(unit, e)| {
-            // Resumed for an engine that did not take the unit: suspended, as every failed cycle ends.
-            self.suspend();
-            (own(unit), e)
-        })
+    fn between_layouts(&self) -> bool {
+        self.unsettled()
     }
 
     /// Suspend, configure at `terms`, resume, and rebuild the unit's rows for what the plugin now
     /// declares. On failure the unit comes back and the plugin is left suspended.
     fn reactivate(
         &mut self,
-        unit: Box<Vst2Unit>,
+        mut unit: Box<Vst2Unit>,
         terms: Terms,
     ) -> Result<Box<Vst2Unit>, (Box<Vst2Unit>, String)> {
-        self.reactivate_with(unit, || terms).map(|(unit, _)| unit)
+        self.suspend();
+        match self.configure(terms).and_then(|block| Ok((self.resume()?, block))) {
+            Ok((info, block)) => {
+                unit.rearm(&info, block);
+                Ok(unit)
+            }
+            Err(e) => Err((unit, e)),
+        }
     }
 
     /// What the plugin's own editor moved, with the value the plugin reported: told to the caller,
@@ -843,7 +805,7 @@ impl OwnedPlugin for Vst2Plugin {
         if let Some(automation) = self.ctx.automation() {
             automation.drain(declared, |param, value| {
                 changed = true;
-                sink(EngineSlotEvent::ParamChanged { id: param as u32, value: f64::from(value) });
+                sink(PluginEvent::ParamChanged { id: param as u32, value: f64::from(value) });
             });
         }
         Reported { relist: self.ctx.take_relist(), changed }

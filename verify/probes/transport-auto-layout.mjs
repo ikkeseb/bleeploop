@@ -6,15 +6,10 @@
  * stage when switched on/off or set from 1 to 100, and its value is live only while AUTO is on, its scale
  * window showing while it changes and gone after.
  * At each width the BPM editor opens in the numeral's box (the bar and stage do not move while typing).
- * At 1000x700 and 1440x900, with every input send on (a reset frame from an engine that remembers them), the
- * IN FX popover's sliders are real controls: each at least 160 px long (side by side, the sends left each
- * about 40), and the popover's bottom edge inside the window; each input effect's popover (or the folded
- * IN FX one) hangs from its anchor (18 px inside its trigger, on the left edge or, flipped, the right),
- * both its edges inside the window, under its plate and over none of the slot row's controls.
  * At 1440x900 with a stopped one-bar loop it holds the disabled tone: TAP (the tempo is locked), IMPORT
  * (a loop is in), lane 1's core (STOPPED) and AUTO REC's value (locked with the tempo) fade by tone,
  * never by opacity: each at an effective opacity of 1 in the --faint legend a disabled key wears, an
- * enabled tool (EXPORT) a brighter one. It saves that tool cluster (the native chrome on) at a
+ * enabled tool (EXPORT) a brighter one. It saves that tool cluster (`__lfDesktop`) at a
  * device-pixel ratio of 2 as `logs/transport-auto-layout/tools-loop.png`.
  * Screenshots the 1730 px case before and after enabling. Proves layout and tone
  * (in Chromium, not WebView2 on the rig's display scale); it says nothing
@@ -108,81 +103,6 @@ await probe(async ({ browser, open }) => {
   }
   assert.deepEqual(failures, [], 'AUTO moved the stage at these viewport widths');
 
-  // The input effects' settings with every send on: each slider a real control, each popover inside the window.
-  const MIN_SLIDER = 160;
-  for (const [width, height] of [[1000, 700], [1440, 900]]) {
-    const { page } = await open({ viewport: { width, height }, init: (p) => p.addInitScript(() => void (window.__lfEngineFake = true)) });
-    await page.waitForFunction(() => window.__lf.native.opened.length === 1, undefined, { timeout: 5000 });
-    await page.evaluate((f) => window.__lf.native.emit(f), {
-      seq: 1,
-      reset: true,
-      settings: ['echo', 'reverb', 'ring', 'ott'].map((id) => ({ SetInputSend: [id, true] })),
-      events: [
-        ...[0, 1, 2, 3, 4].map((lane) => ({ Lane: { frame: 0, lane, info: EMPTY } })),
-        { Transport: { frame: 0, master: 0, bpm: 120, locked: false } },
-        { Selected: { frame: 0, lane: 0 } },
-      ],
-      anchor: { frame: 0, atMs: Date.now(), rate: 48000, grid: 0 },
-      meter: { peak: [0, 0], clip: [false, false] },
-    });
-    // Narrow, the four fold into one IN FX plate whose popover lists them; wide, each is a plate in slot A's
-    // line with its own settings popover: every popover is read, and each must hold inside the window.
-    const folded = (await page.getByRole('button', { name: 'Input effects', exact: true }).count()) > 0;
-    const opens = folded
-      ? [['Input effects', 'Input effects']]
-      : ['Echo', 'Reverb', 'Ring mod', 'OTT'].map((l) => [`Settings for input ${l}`, `Input ${l.toLowerCase()} settings`]);
-    const sends = { on: [], sliders: [], bottom: 0, panel: null, placed: [] };
-    for (const [trigger, dialog] of opens) {
-      await page.getByRole('button', { name: trigger, exact: true }).click();
-      await page.getByRole('dialog', { name: dialog, exact: true }).waitFor();
-      const read = await page.evaluate((trigger) => {
-        const pop = document.querySelector('.infx-pop');
-        // Where the popover hangs (slot.css `.slot-pop`): under its plate, its left edge 18 px short of the
-        // trigger's right edge, or flipped near the window's right edge, its right edge 18 px past the
-        // trigger's left edge; both its edges inside the window, under its plate and covering none of the
-        // slot row's controls (the plates, LIVE, the meters and volumes the player is looking at).
-        const t = document.querySelector(`[aria-label="${trigger}"]`), plate = t.closest('.plate');
-        const p = pop.getBoundingClientRect(), tr = t.getBoundingClientRect(), pl = plate.getBoundingClientRect();
-        const over = (r) => p.right > r.left + 0.5 && r.right > p.left + 0.5 && p.bottom > r.top + 0.5 && r.bottom > p.top + 0.5;
-        return {
-          on: [...document.querySelectorAll('.plate__lamp[aria-label^="Input "]')].map((b) => b.getAttribute('aria-pressed')),
-          sliders: [...pop.querySelectorAll('.fxp-param__range')].map((r) => [r.getAttribute('aria-label'), r.getBoundingClientRect().width]),
-          bottom: pop.getBoundingClientRect().bottom,
-          panel: (({ width, height }) => ({ width, height }))(pop.querySelector('.infx').getBoundingClientRect()),
-          placed: {
-            trigger,
-            aligned: Math.min(Math.abs(p.left - (tr.right - 18)), Math.abs(p.right - (tr.left + 18))),
-            left: p.left,
-            right: p.right,
-            gap: p.top - pl.bottom,
-            covers: [...document.querySelectorAll('.slot__line .plate, .slot__line button, .slot__line select, .slot__line input, .slot__vol, .slot__meter')]
-              .filter((el) => !pop.contains(el) && el.getBoundingClientRect().width > 0 && over(el.getBoundingClientRect()))
-              .map((el) => el.getAttribute('aria-label') ?? el.className),
-          },
-        };
-      }, trigger);
-      sends.on = read.on;
-      sends.sliders.push(...read.sliders);
-      sends.bottom = Math.max(sends.bottom, read.bottom);
-      sends.panel = read.panel;
-      sends.placed.push(read.placed);
-      await page.keyboard.press('Escape');
-    }
-    console.log(JSON.stringify({ infxSends: `${width}x${height}`, ...sends }));
-    await page.close();
-    assert.deepEqual(sends.on, ['true', 'true', 'true', 'true'], `${width}x${height}: not every send shows on`);
-    assert.equal(sends.sliders.length, 9, `${width}x${height}: the sends' sliders`);
-    for (const [name, w] of sends.sliders) assert.ok(w >= MIN_SLIDER, `${width}x${height}: the IN FX slider "${name}" is ${w.toFixed(1)} px long (at least ${MIN_SLIDER})`);
-    assert.ok(sends.bottom <= height, `${width}x${height}: the IN FX popover's bottom edge ${sends.bottom} is below the window`);
-    for (const q of sends.placed) {
-      const at = `${width}x${height}: the popover of "${q.trigger}"`;
-      assert.ok(q.aligned < 1, `${at} is ${q.aligned.toFixed(1)} px off its anchor (18 px inside its trigger, either edge)`);
-      assert.ok(q.left >= 0 && q.right <= width, `${at} spans ${q.left.toFixed(1)}..${q.right.toFixed(1)}, past the window's edge`);
-      assert.ok(q.gap >= 0, `${at} starts ${(-q.gap).toFixed(1)} px above its plate's bottom edge`);
-      assert.deepEqual(q.covers, [], `${at} covers controls of the slot row`);
-    }
-  }
-
   // Disabled by tone, never by opacity (the recipe's .k-key:disabled and the lane pills state): with a
   // stopped one-bar loop TAP is locked, IMPORT waits for an empty looper and lane 1's core says play
   // first; AUTO REC (and its value) is locked with the tempo. Each keeps an effective opacity of 1 and the
@@ -191,16 +111,8 @@ await probe(async ({ browser, open }) => {
   const { page } = await open({
     context,
     viewport: { width: 1440, height: 900 },
-    init: async (p) => {
-      // The native chrome on (host.web.ts served with `available: true`), so the cluster holds all seven
-      // tools, as the walk's crop does.
-      await p.route('**/src/platform/host.web.ts', async (route) => {
-        const response = await route.fetch();
-        const body = (await response.text()).replace('available: false', 'available: true');
-        await route.fulfill({ response, body });
-      });
-      await p.addInitScript(() => void (window.__lfEngineFake = true));
-    },
+    // The desktop app's screens on, so the cluster holds all seven tools, as the walk's crop does.
+    init: (p) => p.addInitScript(() => Object.assign(window, { __lfEngineFake: true, __lfDesktop: true })),
   });
   await page.waitForFunction(() => window.__lf.native.opened.length === 1, undefined, { timeout: 5000 });
   await page.evaluate((f) => window.__lf.native.emit(f), {

@@ -131,9 +131,8 @@ export interface PluginHost {
   /**
    * Begin this document's session with the native host, which answers the `frontendEpoch` every
    * slot-changing request carries. Call once per document, before the first `loadPlugin`. No rate
-   * crosses here: each plugin's owner activates it at the engine's running rate (`SlotHost::rate`,
-   * `src-tauri/src/engine_io/slot_host.rs`), and again when the engine is rebuilt at another rate
-   * (`SlotHost::take_evicted`). No-op in the web build.
+   * crosses here: each plugin's owner activates it at the engine's running rate, and again when the
+   * engine is rebuilt at another rate. No-op in the web build.
    */
   init(): Promise<void>;
   /**
@@ -451,8 +450,7 @@ export interface RecallUnit {
  * production browser build every call rejects (`available` false).
  */
 export interface ChainHost {
-  /** True in every Tauri build, and on the DEV browser fake when a probe asks for the chain
-   * (`__lfChainFake`, with the engine fake on). */
+  /** True in every Tauri build, and on the DEV browser fake while a probe has the engine fake on. */
   readonly available: boolean;
   /** What this host answers beyond add, remove and move; read once, it never changes on a page. */
   readonly caps: ChainCaps;
@@ -477,6 +475,10 @@ export interface ChainHost {
   /** The player closed a unit's editor window by its own close, or the window went with its unit (unit
    * contract §2: `plugin:editor-closed` carries `unit`). Returns the unsubscribe. */
   onEditorClosed(cb: (unit: UnitId) => void): () => void;
+  /** A plugin unit could not take the settings stored for it and plays from its defaults (`chain:tone-failed {unit,
+   * name}`), whichever load it was: the launch's restore or an add. A load asked for one exact tone (a session's, a
+   * named sound's) fails instead. `cb` gets the plugin's display name. Returns the unsubscribe. */
+  onToneFailed(cb: (name: string) => void): () => void;
   listParams(unit: UnitId): Promise<PluginParamDesc[]>;
   setParameter(unit: UnitId, paramId: number, value: number): Promise<void>;
   /** A unit's own editor moved one of its parameters (`chain:param-changed {unit, id, value}`): the id and

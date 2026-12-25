@@ -336,19 +336,16 @@ await probe(async ({ open }) => {
   await page.evaluate(() => document.activeElement?.blur());
 
   // 7. A select the pointer opened gives the keys back however its list closed: Space and ArrowDown reach
-  //    the looper and leave the value alone. The slot's input select (slot 1 Off, on a four-input device),
+  //    the looper and leave the value alone. The slot's input select (slot A empty, on a four-input device),
   //    then the FX drawer's division select (Stutter's rate on track 1, which holds a loop since case 5).
   await page.evaluate(async () => {
     const { platform } = await import('/src/platform/index.ts');
     const devices = await import('/src/ui/state/audio-devices.ts');
-    // The browser build lists no inputs (its plugin host is not there): list four, for this read only.
-    const host = platform.pluginHost;
-    host.listInputDevices = async () => [{ id: 'fake-in', name: 'Fake input', channels: 4 }];
-    host.available = true;
+    platform.pluginHost.listInputDevices = async () => [{ id: 'fake-in', name: 'Fake input', channels: 4 }];
+    window.__lfDesktop = true; // the page lists devices only with the desktop app's settings: for this read
     await devices.refreshInputDevices();
-    host.available = false;
+    window.__lfDesktop = false;
   });
-  await page.getByRole('combobox', { name: 'Source for slot A', exact: true }).selectOption('off');
   const inputPick = page.getByRole('combobox', { name: 'Input for slot A', exact: true });
   const divisionPick = page.locator('.lp-drawer .fxp-param__select').first();
   const revealDivision = async () => {

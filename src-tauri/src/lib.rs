@@ -9,7 +9,7 @@ mod audio_input;
 mod audio_output;
 // The native engine's host (briefing: `engine_io/mod.rs`): engine mode (`engine_io::mode`) runs it; a DEV
 // probe drives it too.
-// JACK opens no device owner, MIDI port, Share output or legacy slot: what is theirs alone goes unused there
+// JACK opens no device owner, MIDI port or Share output: what is theirs alone goes unused there
 // (the Windows build judges it).
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 mod engine_io;
@@ -228,40 +228,37 @@ pub fn run() {
     // crashy plugin bundle takes down only this throwaway child, never the host. The parent's
     // plugin_scan command spawns it per bundle. The Linux app hosts CLAP and VST3 too and scans the
     // same way; the probes and ASIO are Windows-only.
-    #[cfg(any(windows, target_os = "linux"))]
-    {
-        let args: Vec<String> = std::env::args().collect();
-        // The native engine's rig probe (`engine_io/probe.rs`).
-        #[cfg(all(windows, debug_assertions))]
-        if let Some(pos) = args.iter().position(|a| a == "--probe-engine") {
-            match engine_io::probe::run(&args[pos + 1..]) {
-                Ok(()) => std::process::exit(0),
-                Err(error) => {
-                    eprintln!("[engine-probe] {error}");
-                    std::process::exit(1);
-                }
+    let args: Vec<String> = std::env::args().collect();
+    // The native engine's rig probe (`engine_io/probe.rs`).
+    #[cfg(all(windows, debug_assertions))]
+    if let Some(pos) = args.iter().position(|a| a == "--probe-engine") {
+        match engine_io::probe::run(&args[pos + 1..]) {
+            Ok(()) => std::process::exit(0),
+            Err(error) => {
+                eprintln!("[engine-probe] {error}");
+                std::process::exit(1);
             }
         }
-        if let Some(pos) = args.iter().position(|a| a == "--scan-one") {
-            let path = args.get(pos + 1).map(String::as_str).unwrap_or_default();
-            std::process::exit(host::scan_one_main(path));
-        }
-        // P11.3 ASIO tier: the duplex device + configs are resolved ONCE per process while the driver
-        // is free (once a stream holds it, cpal can't re-resolve or re-query), but NOT here: resolving
-        // loads the third-party driver DLL in-process, and a broken driver would hang or crash the app
-        // before any window exists. The frontend requests the probe (`plugin_asio_probe`) after the UI
-        // is up and only if the saved preference is on — `asio_startup.rs` owns the rules.
-        // `--disable-asio` is the escape hatch: no probe this launch, whatever the preference says.
-        // The Linux app's headless start check (an AppImage's smoke test): the version, before Tauri.
-        #[cfg(target_os = "linux")]
-        if args.iter().any(|a| a == "--version") {
-            println!("BleepLoop {}", env!("CARGO_PKG_VERSION"));
-            std::process::exit(0);
-        }
-        #[cfg(windows)]
-        if args.iter().any(|a| a == "--disable-asio") {
-            audio_output::set_asio_disabled_by_flag();
-        }
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--scan-one") {
+        let path = args.get(pos + 1).map(String::as_str).unwrap_or_default();
+        std::process::exit(host::scan_one_main(path));
+    }
+    // P11.3 ASIO tier: the duplex device + configs are resolved ONCE per process while the driver
+    // is free (once a stream holds it, cpal can't re-resolve or re-query), but NOT here: resolving
+    // loads the third-party driver DLL in-process, and a broken driver would hang or crash the app
+    // before any window exists. The frontend requests the probe (`plugin_asio_probe`) after the UI
+    // is up and only if the saved preference is on — `asio_startup.rs` owns the rules.
+    // `--disable-asio` is the escape hatch: no probe this launch, whatever the preference says.
+    // The Linux app's headless start check (an AppImage's smoke test): the version, before Tauri.
+    #[cfg(target_os = "linux")]
+    if args.iter().any(|a| a == "--version") {
+        println!("BleepLoop {}", env!("CARGO_PKG_VERSION"));
+        std::process::exit(0);
+    }
+    #[cfg(windows)]
+    if args.iter().any(|a| a == "--disable-asio") {
+        audio_output::set_asio_disabled_by_flag();
     }
 
     let context = tauri::generate_context!();
@@ -378,27 +375,6 @@ pub fn run() {
             host::plugin_folders,
             host::plugin_folder_add,
             host::plugin_folder_remove,
-            #[cfg(windows)]
-            host::plugin_load,
-            #[cfg(windows)]
-            host::plugin_unload,
-            #[cfg(windows)]
-            host::plugin_list_loaded,
-            #[cfg(windows)]
-            host::plugin_set_param,
-            #[cfg(windows)]
-            host::plugin_list_params,
-            // Tone recall (host/tone.rs): a session export's and import's tones.
-            #[cfg(windows)]
-            host::plugin_tone_take,
-            #[cfg(windows)]
-            host::plugin_tone_import,
-            #[cfg(windows)]
-            host::plugin_tone_forget,
-            #[cfg(windows)]
-            host::plugin_open_editor,
-            #[cfg(windows)]
-            host::plugin_close_editor,
             // Device pickers (native devices; the engine opens them).
             host::plugin_list_input_devices,
             host::plugin_list_output_devices,

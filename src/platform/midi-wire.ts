@@ -127,6 +127,8 @@ export type MidiEvent =
   | { type: 'awaitingRelease'; binding: MidiBinding | null }
   | { type: 'learned'; binding: MidiBinding }
   | { type: 'refused'; reason: LearnRefusal }
+  /** A binding's REC/DUB on `target` (null: the selected track) started no take: a slot is between two sounds. */
+  | { type: 'recWaits'; target: number | null }
   | { type: 'run'; action: MidiUiAction }
   /** A binding fired a looper press (native sent its `Press` or action). */
   | { type: 'pressed' }
@@ -246,6 +248,8 @@ export function decodeMidiEvent(raw: unknown): MidiEvent {
       return { type: 'learned', binding: decodeBinding(o.binding, `${what}.binding`) };
     case 'refused':
       return { type: 'refused', reason: oneOf(o.reason, LEARN_REFUSALS, `${what}.reason`) };
+    case 'recWaits':
+      return { type: 'recWaits', target: nullable(o.target, (t) => u8(t, `${what}.target`)) };
     case 'run':
       return { type: 'run', action: oneOf(o.action, UI_ACTIONS, `${what}.action`) };
     case 'store':

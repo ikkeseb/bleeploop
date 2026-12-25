@@ -63,7 +63,6 @@ await probe(async ({ open }) => {
     init: (p) =>
       p.addInitScript(() => {
         window.__lfEngineFake = true;
-        window.__lfChainFake = true;
         // The meters' timer: every interval at 60 Hz the page holds live, so a leaked one shows.
         window.__intervals = new Set();
         const set = window.setInterval;
@@ -1057,6 +1056,14 @@ await probe(async ({ open }) => {
   assert.ok(
     ipcOn.invokes.some((i) => i.cmd === 'plugin:event|unlisten' && i.args.event === 'chain:editor-closed'),
     'onEditorClosed unsubscribe unlistens chain:editor-closed',
+  );
+
+  // A plugin that refused its stored settings plays from its defaults: the player is told, by its name.
+  await chainPage.evaluate(() => window.__tauriEmitEvent('chain:tone-failed', { unit: 11, name: 'Fake Amp' }));
+  assert.deepEqual(
+    await chainPage.evaluate(() => window.__lf.notify.toasts().filter((t) => /saved settings/.test(t.message)).map((t) => t.message)),
+    ['Could not restore the saved settings of Fake Amp. Set it up again from its defaults.'],
+    'chain:tone-failed is one toast',
   );
 
   // Rejected cross-slot duplicate add must not overwrite an existing unit's slot queue mapping.

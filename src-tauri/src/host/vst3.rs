@@ -1141,7 +1141,7 @@ impl Drop for OpeningEditor {
 /// attached → onSize → show. The controller keeps the load-time component handler
 /// (`LfComponentHandler`); an editor never replaces it. `kResultTrue == 0`, so compare with `==`.
 fn vst3_editor_open(controller: &Option<ComPtr<IEditController>>, slot: u8) -> Result<Vst3Editor, String> {
-    let ctl = controller.as_ref().ok_or_else(|| "the VST3 plugin has no edit controller".to_string())?;
+    let ctl = controller.as_ref().ok_or_else(|| "no editor".to_string())?;
     // SAFETY: every call runs on the owner thread; `ctl` is a live IEditController for the
     // loaded plugin, and all raw pointers handed across the FFI are valid for their call.
     unsafe {
@@ -1151,7 +1151,7 @@ fn vst3_editor_open(controller: &Option<ComPtr<IEditController>>, slot: u8) -> R
         log::info!("[plugin_host] vst3 editor_open slot {slot}: createView…");
         let raw = ctl.createView(ViewType::kEditor);
         let view = ComPtr::<IPlugView>::from_raw(raw)
-            .ok_or_else(|| "createView returned null (plugin has no editor)".to_string())?;
+            .ok_or_else(|| "no editor".to_string())?;
         log::info!("[plugin_host] vst3 editor_open slot {slot}: createView ok");
         // 3. Must support HWND embedding. kResultTrue == kResultOk == 0 on Windows.
         if view.isPlatformTypeSupported(VIEW_PLATFORM.0) != kResultTrue {
@@ -1494,7 +1494,7 @@ mod module_lock_tests {
     }
 }
 
-// Engine mode: this format's unit and owner (`engine_slot.rs`).
+// Engine mode: this format's unit and owner (`owned_plugin.rs`).
 #[path = "vst3_engine.rs"]
 pub(super) mod engine;
 

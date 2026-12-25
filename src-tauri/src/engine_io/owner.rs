@@ -640,7 +640,7 @@ impl<D: Driver> Owner<D> {
     }
 
     /// Build an engine at `rate`. The one it replaces (`evict`: another rate, or a fault) hands its
-    /// units to their plugin owners (`SlotHost::take_evicted`, re-activated at the new rate) and is
+    /// units to their plugin owners (`UnitHost::take_back`, re-activated at the new rate) and is
     /// dropped here.
     fn build(&mut self, rate: u32, evict: bool) {
         let began = Instant::now();
@@ -678,7 +678,7 @@ impl<D: Driver> Owner<D> {
         // Another device's input from here on: the frame counter carries over, so the tuner's tap would
         // splice it onto the last device's without a break the engine could see.
         self.core.break_tuner(self.core.frame.load(Relaxed));
-        // Up before the first callback, and raised under the engine lock: a slot host servicing its
+        // Up before the first callback, and raised under the engine lock: a unit owner servicing its
         // port finishes first, and one waiting for the lock finds it up and waits on its port instead
         // of taking the lock from under the callback (a lock miss).
         {
@@ -755,7 +755,7 @@ impl<D: Driver> Owner<D> {
         Ok(self.status().ok_or_else(|| "the device stopped".to_string())?)
     }
 
-    /// No stream runs any more: slot hosts service their ports themselves, and the clock reads no device
+    /// No stream runs any more: unit owners service their ports themselves, and the clock reads no device
     /// (native MIDI admits no fresh input).
     fn halted(&self) {
         self.core.running.store(false, Release);

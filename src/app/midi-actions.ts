@@ -1,6 +1,6 @@
 import { looper } from '../ui/state/audio';
 import { setMidiActionHandler, startMidi } from '../ui/state/midi';
-import { refuseOnLane } from '../ui/looper/gates';
+import { refuseOnLane, SOUND_LOADING } from '../ui/looper/gates';
 import type { MidiActionId } from '../platform';
 import { nativePressed, runNativeAction, type ActionId } from './actions';
 
@@ -23,6 +23,7 @@ export function installMidiActions(): () => void {
     run: runNativeAction,
     pressed: nativePressed,
     refused: () => refuseOnLane(looper.selectedTrack(), 'every HOLD control is down, let a HOLD pedal go first'),
+    recWaits: (target) => refuseOnLane(target ?? looper.selectedTrack(), SOUND_LOADING),
   });
   const stop = startMidi();
   return () => {

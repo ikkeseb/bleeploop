@@ -12,20 +12,22 @@ use lf_engine::{
     UnitInfo, UnitKind, UnitParam, UnitProcessor, MAX_UNITS, SLOT_COUNT,
 };
 
-use super::{chain_event, chain_units_exist, Added, Affinity, Chains, Reloaded, EDITOR_CLOSED, PARAM_CHANGED, PARAMS_CHANGED};
+use super::{chain_event, Added, Affinity, Chains, Reloaded, EDITOR_CLOSED, PARAM_CHANGED, PARAMS_CHANGED};
 use crate::engine_io::AudioBackend;
 use crate::engine_io::builtins::Builtins;
 use crate::engine_io::chain_tests::Unforeseen;
 use crate::engine_io::chain::{PlateState, PluginRef, UnitSpec, UnitState, WireParams};
+use crate::engine_io::feed::FeedThread;
+use crate::engine_io::mode::run_shutdown;
+use crate::engine_io::rig::{self, Rig};
 use crate::engine_io::fake_driver::{Fake, FakeDriver};
-use crate::engine_io::plugins::EngineSlot;
 use crate::engine_io::test_rig::{start_take, stop_take, TestDevice, PATIENCE};
 use crate::engine_io::unit_host::{Activated, BuiltinFactory, OpState, Params, Removal, Spec, Terms, Unit, UnitHost};
 use crate::engine_io::{DeviceRequest, EngineHost, HostConfig};
-use crate::host::engine_slot::{EngineSlotEvent, EventSink, PluginFormat};
+use crate::host::owned_plugin::{PluginEvent, EventSink, PluginFormat};
 use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneIdentity, ToneStore};
 use crate::host::unit_owner::{self, Answer, UnitOwner};
-use crate::host::{engine_slot, PluginDescriptor, PluginHostState, PluginInfo};
+use crate::host::PluginHostState;
 
 fn noop_sink() -> EventSink {
     Arc::new(|_| {})
@@ -45,13 +47,12 @@ fn add_builtin(
     chains: &Chains,
     host: &EngineHost,
     doc: (&PluginHostState, u32),
-    slots: &Mutex<[EngineSlot; SLOT_COUNT]>,
     slot: usize,
     unit: UnitId,
     spec: UnitSpec,
     at: usize,
 ) -> Result<Added, String> {
-    chains.add(host, doc, slots, None, slot, unit, spec, at, None, noop_sink(), &no_open)
+    chains.add(host, doc, None, slot, unit, spec, at, None, noop_sink(), &no_open)
 }
 
 /// Tracks box identity, construction count, drops, per-instance `process` calls, and `stop` counts
@@ -226,12 +227,8 @@ fn echo_spec(level: f64, bypass: bool) -> UnitSpec {
     }
 }
 
-/// `pub(crate)` with the two below for the CLAP fixture's chain tests (`host/clap_restart_fixture.rs`
-/// `mod chain_cmds`), which cannot name `EngineSlot` or reach `Chains`' `pub(super)` shutdown steps.
-pub(crate) fn empty_slots() -> Mutex<[EngineSlot; SLOT_COUNT]> {
-    Mutex::new(std::array::from_fn(|_| EngineSlot::Empty))
-}
-
+/// `pub(crate)` with the one below for the CLAP fixture's chain tests (`host/clap_restart_fixture.rs`
+/// `mod chain_cmds`), which cannot reach `Chains`' `pub(super)` shutdown steps.
 pub(crate) fn unload_all(chains: &Chains, host: &EngineHost) {
     chains.unload_all(host);
 }
@@ -273,12 +270,11 @@ fn a_two_echos_seat_with_clamped_params_and_matching_engine_chain() {
     let host = device.host();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new()));
 
-    let r1 = add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 10, echo_spec(0.3, false), 0);
+    let r1 = add_builtin(&chains, host, (&doc_state, epoch), 0, 10, echo_spec(0.3, false), 0);
     assert_eq!(r1, Ok(Added::Seated));
-    let r2 = add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 11, echo_spec(2.0, true), 1);
+    let r2 = add_builtin(&chains, host, (&doc_state, epoch), 0, 11, echo_spec(2.0, true), 1);
     assert_eq!(r2, Ok(Added::Seated));
 
     let eng = engine_chain_summary(&device, 0);
@@ -308,22 +304,21 @@ fn b_reserved_id_and_full_slot_refused_at_once() {
     let host = device.host();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new()));
 
     for i in 0..MAX_UNITS {
         let id = (i + 1) as UnitId;
-        assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, id, echo_spec(0.5, false), i), Ok(Added::Seated));
+        assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), 0, id, echo_spec(0.5, false), i), Ok(Added::Seated));
     }
 
     let t0 = Instant::now();
-    let dup = add_builtin(&chains, host, (&doc_state, epoch), &slots, 1, 1, echo_spec(0.5, false), 0);
+    let dup = add_builtin(&chains, host, (&doc_state, epoch), 1, 1, echo_spec(0.5, false), 0);
     let dup_elapsed = t0.elapsed();
     assert!(dup.is_err(), "reserved id must be refused: {dup:?}");
     assert!(dup_elapsed < Duration::from_millis(100), "reserved id took {dup_elapsed:?}");
 
     let t1 = Instant::now();
-    let full = add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 99, echo_spec(0.5, false), MAX_UNITS);
+    let full = add_builtin(&chains, host, (&doc_state, epoch), 0, 99, echo_spec(0.5, false), MAX_UNITS);
     let full_elapsed = t1.elapsed();
     assert!(full.is_err(), "ninth unit in full slot must be refused: {full:?}");
     assert!(full_elapsed < Duration::from_millis(100), "full slot refusal took {full_elapsed:?}");
@@ -348,13 +343,12 @@ fn c_failed_factory_build_marks_plate_failed_and_allows_remove_and_readd() {
     let host = device.host();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(
         ClampingBuiltinFactory::new().failing_kind(UnitKind::Reverb, "reverb dsp unavailable"),
     ));
 
     let bad_spec = UnitSpec { kind: UnitKind::Reverb, plugin: None, params: None, bypass: false };
-    let err = add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 20, bad_spec, 0).unwrap_err();
+    let err = add_builtin(&chains, host, (&doc_state, epoch), 0, 20, bad_spec, 0).unwrap_err();
     assert!(err.contains("reverb dsp unavailable"), "{err}");
 
     {
@@ -373,7 +367,7 @@ fn c_failed_factory_build_marks_plate_failed_and_allows_remove_and_readd() {
         assert!(st.model.snapshot().chains[0].units.is_empty());
     }
 
-    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 20, echo_spec(0.4, false), 0), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), 0, 20, echo_spec(0.4, false), 0), Ok(Added::Seated));
 
     chains.unload_all(host);
     chains.join_all();
@@ -388,16 +382,15 @@ fn d_stale_frontend_epoch_refused_for_add_remove_move() {
     let doc_state = PluginHostState::default();
     let old_epoch = doc_state.begin_frontend_session();
     let new_epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new()));
 
-    let err_add = add_builtin(&chains, host, (&doc_state, old_epoch), &slots, 0, 30, echo_spec(0.5, false), 0).unwrap_err();
+    let err_add = add_builtin(&chains, host, (&doc_state, old_epoch), 0, 30, echo_spec(0.5, false), 0).unwrap_err();
     assert!(err_add.contains("stale frontend epoch"), "{err_add}");
-    assert!(!chain_units_exist(host), "stale add must reserve nothing");
+    assert!(engine_chain_summary(&device, 0).is_empty() && !host.core.state.lock().unwrap().table.has_any_row(), "stale add must reserve nothing");
 
     // Seed two real units under new_epoch so remove and move would otherwise succeed.
-    assert_eq!(add_builtin(&chains, host, (&doc_state, new_epoch), &slots, 0, 31, echo_spec(0.5, false), 0), Ok(Added::Seated));
-    assert_eq!(add_builtin(&chains, host, (&doc_state, new_epoch), &slots, 0, 32, echo_spec(0.5, false), 1), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, host, (&doc_state, new_epoch), 0, 31, echo_spec(0.5, false), 0), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, host, (&doc_state, new_epoch), 0, 32, echo_spec(0.5, false), 1), Ok(Added::Seated));
 
     let err_move = chains.move_unit(host, (&doc_state, old_epoch), 32, 0).unwrap_err();
     assert!(err_move.contains("stale frontend epoch"), "{err_move}");
@@ -405,115 +398,6 @@ fn d_stale_frontend_epoch_refused_for_add_remove_move() {
     assert!(err_rem.contains("stale frontend epoch"), "{err_rem}");
 
     assert_eq!(engine_chain_summary(&device, 0), vec![(31, false), (32, false)]);
-
-    chains.unload_all(host);
-    chains.join_all();
-}
-
-/// (e) (g) The run exclusion: an add is refused while the legacy slots hold `EngineSlot::Loading`/
-/// `Loaded` (built in the test). `chain_units_exist` is true after an add and false after its removal.
-#[test]
-fn e_run_exclusion_with_legacy_slots_and_chain_units_exist() {
-    struct Silent;
-    impl UnitProcessor for Silent {
-        fn info(&self) -> UnitInfo {
-            UnitInfo { kind: UnitKind::Plugin, source: false, latency: 0 }
-        }
-        fn process(&mut self, _cx: &UnitCx, _input: [&[f32]; 2], _events: &[SlotEvent], out: [&mut [f32]; 2]) {
-            for ch in out {
-                ch.fill(0.0);
-            }
-        }
-        fn stop(&mut self) {}
-        fn into_any(self: Box<Self>) -> Box<dyn Any + Send> {
-            self
-        }
-    }
-
-    let device = start_device();
-    let host = device.host();
-    let doc_state = PluginHostState::default();
-    let epoch = doc_state.begin_frontend_session();
-    let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new()));
-
-    // Loading in slot 1 refuses chain add in slot 0.
-    let slots = Mutex::new([
-        EngineSlot::Empty,
-        EngineSlot::Loading { epoch, cancelled: false },
-    ]);
-    let err = add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 40, echo_spec(0.5, false), 0).unwrap_err();
-    assert!(err.contains("slot 1") && err.contains("plugin slot"), "{err}");
-    assert!(!chain_units_exist(host));
-
-    // Loaded in slot 0 (handle backed by a separate TestDevice so `host` itself has no legacy row,
-    // ensuring `Chains::add`'s own `slots` guard fires).
-    let other_device = start_device();
-    let handle = Arc::new(
-        engine_slot::stand_in(other_device.host().slot(0), Box::new(Silent), || {}, || {}).unwrap(),
-    );
-    let info = PluginInfo {
-        slot: 0,
-        descriptor: PluginDescriptor {
-            id: "test.amp".into(),
-            name: "Stand-in".into(),
-            format: "clap".into(),
-            path: "C:\\plugins\\Amp.clap".into(),
-            is_effect: Some(true),
-        },
-        tone: None,
-    };
-    {
-        let mut s = slots.lock().unwrap();
-        s[0] = EngineSlot::Loaded { handle: handle.clone(), info };
-        s[1] = EngineSlot::Empty;
-    }
-    let err = add_builtin(&chains, host, (&doc_state, epoch), &slots, 1, 41, echo_spec(0.5, false), 0).unwrap_err();
-    assert!(err.contains("slot 0") && err.contains("plugin slot"), "{err}");
-    assert!(!chain_units_exist(host));
-
-    // Clear legacy slots and unload the stand-in cleanly.
-    {
-        let mut s = slots.lock().unwrap();
-        s[0] = EngineSlot::Empty;
-    }
-    let _ = Arc::try_unwrap(handle).ok().expect("sole handle").unload();
-
-    // Now chain add succeeds, `chain_units_exist` becomes true, legacy `reserve` refuses before calling
-    // the legacy opener, and `chain_units_exist` turns false after removal releases.
-    assert!(!chain_units_exist(host));
-    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 42, echo_spec(0.5, false), 0), Ok(Added::Seated));
-    assert!(chain_units_exist(host));
-
-    let legacy_opener_called = Arc::new(AtomicBool::new(false));
-    let called_flag = legacy_opener_called.clone();
-    let legacy_err = crate::engine_io::plugins::load_with_opener(
-        &slots,
-        host,
-        &doc_state,
-        0,
-        "C:\\plugins\\Amp.clap".into(),
-        "test.amp".into(),
-        epoch,
-        &move |_, _, _, _, _| {
-            called_flag.store(true, Ordering::SeqCst);
-            Err("legacy opener must not be reached when chain units exist".into())
-        },
-    )
-    .unwrap_err();
-    assert!(
-        legacy_err.contains("chain units are in this run"),
-        "expected legacy reserve exclusion error, got: {legacy_err}"
-    );
-    assert!(
-        !legacy_opener_called.load(Ordering::SeqCst),
-        "legacy reserve must refuse before invoking the legacy opener"
-    );
-    assert!(matches!(slots.lock().unwrap()[0], EngineSlot::Empty));
-
-    assert_eq!(chains.remove(host, (&doc_state, epoch), 42), Ok(()));
-    wait_until(Duration::from_secs(2), "chain_units_exist becomes false after removal", || {
-        !chain_units_exist(host)
-    });
 
     chains.unload_all(host);
     chains.join_all();
@@ -528,10 +412,9 @@ fn f_held_remove_during_take_refuses_readd_with_still_leaving_then_succeeds() {
     let host = device.host().clone();
     let doc_state = Arc::new(PluginHostState::default());
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Arc::new(Chains::with_factory(Arc::new(ClampingBuiltinFactory::new().with_latency(64))));
 
-    assert_eq!(add_builtin(&chains, &host, (&doc_state, epoch), &slots, 0, 50, echo_spec(0.5, false), 0), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, &host, (&doc_state, epoch), 0, 50, echo_spec(0.5, false), 0), Ok(Added::Seated));
     start_take(&device);
 
     let rem_chains = chains.clone();
@@ -547,7 +430,7 @@ fn f_held_remove_during_take_refuses_readd_with_still_leaving_then_succeeds() {
     assert!(!rem_thread.is_finished(), "remove must remain held during the open take");
 
     // Adding under the same id must NOT block on the take and must fail with "still leaving".
-    let err = add_builtin(&chains, &host, (&doc_state, epoch), &slots, 0, 50, echo_spec(0.5, false), 0).unwrap_err();
+    let err = add_builtin(&chains, &host, (&doc_state, epoch), 0, 50, echo_spec(0.5, false), 0).unwrap_err();
     assert!(err.contains("still leaving"), "expected 'still leaving' refusal, got: {err}");
 
     stop_take(&device);
@@ -558,7 +441,7 @@ fn f_held_remove_during_take_refuses_readd_with_still_leaving_then_succeeds() {
         let st = host.core.state.lock().unwrap();
         !st.table.is_id_reserved(50)
     });
-    assert_eq!(add_builtin(&chains, &host, (&doc_state, epoch), &slots, 0, 50, echo_spec(0.7, false), 0), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, &host, (&doc_state, epoch), 0, 50, echo_spec(0.7, false), 0), Ok(Added::Seated));
 
     chains.unload_all(&host);
     chains.join_all();
@@ -686,7 +569,6 @@ fn g_production_factory_seats_each_effect_with_its_params_applied_and_answered()
     let host = device.host();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Chains::new();
     let send = |p: InputSendParam, v: f64| (UnitParam::Send(p), v);
     let def = |p: InputSendParam| p.range().2;
@@ -697,7 +579,7 @@ fn g_production_factory_seats_each_effect_with_its_params_applied_and_answered()
     let ott = vec![send(InputSendParam::OttDepth, 0.25)];
     for (k, (kind, params)) in [(UnitKind::Echo, echo), (UnitKind::Reverb, reverb), (UnitKind::Ring, ring), (UnitKind::Ott, ott)].into_iter().enumerate() {
         let id = 90 + k as UnitId;
-        assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, id, spec_with(kind, params), k), Ok(Added::Seated), "{kind:?}");
+        assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), 0, id, spec_with(kind, params), k), Ok(Added::Seated), "{kind:?}");
     }
     assert_eq!(engine_kinds(&device, 0), vec![(90, UnitKind::Echo), (91, UnitKind::Reverb), (92, UnitKind::Ring), (93, UnitKind::Ott)]);
 
@@ -786,13 +668,12 @@ fn g2_production_factory_seats_synth_with_its_pick_and_without_one_plays_lead() 
     let host = device.host();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Chains::new();
 
     let picked = vec![(UnitParam::Instrument, 2.4), (UnitParam::Gain(Instrument::Pad), 0.7), (UnitParam::Gain(Instrument::Lead), 9.0)];
-    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 100, spec_with(UnitKind::Synth, picked), 0), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), 0, 100, spec_with(UnitKind::Synth, picked), 0), Ok(Added::Seated));
     let bare = UnitSpec { kind: UnitKind::Synth, plugin: None, params: None, bypass: false };
-    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), &slots, 1, 101, bare, 0), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), 1, 101, bare, 0), Ok(Added::Seated));
     assert_eq!(engine_kinds(&device, 0), vec![(100, UnitKind::Synth)]);
     assert_eq!(engine_kinds(&device, 1), vec![(101, UnitKind::Synth)]);
 
@@ -842,13 +723,12 @@ fn g3_rebuild_at_a_new_rate_builds_synth_again_with_its_applied_pick_and_levels(
     let host = device.host();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let factory = Arc::new(RecordingBuiltins { builds: Mutex::new(Vec::new()) });
     let chains = Chains::with_factory(factory.clone());
 
     // Pick 3 is Piano (`SYNTH_IDS`): the live level is the played instrument's, so the render hears it.
     let asked = vec![(UnitParam::Instrument, 3.0), (UnitParam::Gain(Instrument::Organ), 0.6)];
-    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 110, spec_with(UnitKind::Synth, asked), 0), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), 0, 110, spec_with(UnitKind::Synth, asked), 0), Ok(Added::Seated));
     host.send(TimedCommand { frame: None, command: Command::SetUnitParam(110, UnitParam::Gain(Instrument::Piano), 0.4) }).unwrap();
     let piano = UnitParam::Gain(Instrument::Piano).index();
     wait_until(PATIENCE, "the live level answered into the model", || {
@@ -919,12 +799,11 @@ fn h_move_reorders_engine_and_snapshot() {
     let host = device.host();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new()));
 
-    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 70, echo_spec(0.2, false), 0), Ok(Added::Seated));
-    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 71, echo_spec(0.4, true), 1), Ok(Added::Seated));
-    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 72, echo_spec(0.6, false), 2), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), 0, 70, echo_spec(0.2, false), 0), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), 0, 71, echo_spec(0.4, true), 1), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), 0, 72, echo_spec(0.6, false), 2), Ok(Added::Seated));
 
     assert_eq!(chains.move_unit(host, (&doc_state, epoch), 72, 0), Ok(()));
 
@@ -946,12 +825,11 @@ fn i_rebuild_reseats_builtins_with_bypass_and_level() {
     let host = device.host();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let tracker = BoxTracker::new();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new().with_tracker(tracker.clone())));
 
-    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 80, echo_spec(0.25, false), 0), Ok(Added::Seated));
-    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 81, echo_spec(0.8, true), 1), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), 0, 80, echo_spec(0.25, false), 0), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), 0, 81, echo_spec(0.8, true), 1), Ok(Added::Seated));
     host.send(TimedCommand { frame: None, command: Command::SetSlotLive(0, true) }).unwrap();
     assert!(device.wait_blocks(4));
 
@@ -1027,21 +905,20 @@ fn i_rebuild_reseats_builtins_with_bypass_and_level() {
 }
 
 /// (j) Shutdown: two ECHOs and a held removal in an open take over a real fake-driver device owner.
-/// `unload_all` + `host.shutdown()` + `join_all` ends within 3 s, every owner thread finishes, and
-/// both boxes are evicted and dropped (not abandoned).
+/// `mode::run_shutdown` marks the host closing itself and ends well inside its bound, every owner thread
+/// finishes, and both boxes are evicted and dropped (not abandoned).
 #[test]
-fn j_shutdown_with_held_removal_in_open_take_finishes_within_3s() {
+fn j_shutdown_with_held_removal_in_open_take_finishes_well_inside_its_bound() {
     let host = start_fake_driver_host();
     let doc_state = Arc::new(PluginHostState::default());
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let tracker = BoxTracker::new();
     let chains = Arc::new(Chains::with_factory(Arc::new(
         ClampingBuiltinFactory::new().with_latency(64).with_tracker(tracker.clone()),
     )));
 
-    assert_eq!(add_builtin(&chains, &host, (&doc_state, epoch), &slots, 0, 90, echo_spec(0.3, false), 0), Ok(Added::Seated));
-    assert_eq!(add_builtin(&chains, &host, (&doc_state, epoch), &slots, 0, 91, echo_spec(0.6, false), 1), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, &host, (&doc_state, epoch), 0, 90, echo_spec(0.3, false), 0), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, &host, (&doc_state, epoch), 0, 91, echo_spec(0.6, false), 1), Ok(Added::Seated));
     start_take_on_host(&host);
 
     let rem_chains = chains.clone();
@@ -1062,12 +939,11 @@ fn j_shutdown_with_held_removal_in_open_take_finishes_within_3s() {
 
     let sd_chains = chains.clone();
     let sd_host = host.clone();
+    let feed = FeedThread::spawn(host.clone()).unwrap();
     let (sd_tx, sd_rx) = std::sync::mpsc::sync_channel(1);
     let sd_thread = std::thread::spawn(move || {
         let t0 = Instant::now();
-        sd_chains.unload_all(&sd_host);
-        sd_host.shutdown();
-        sd_chains.join_all();
+        run_shutdown(&sd_host, &Rig::new(None, rig::files()), &sd_chains, || feed.stop());
         let _ = sd_tx.try_send(t0.elapsed());
     });
     let elapsed = sd_rx
@@ -1089,7 +965,7 @@ fn j_shutdown_with_held_removal_in_open_take_finishes_within_3s() {
         "both boxes must be returned by device shutdown and dropped, not abandoned"
     );
     let st = host.core.state.lock().unwrap();
-    assert!(!st.table.has_any_chain(), "every owner thread released its row and exited");
+    assert!(!st.table.has_any_row(), "every owner thread released its row and exited");
 }
 
 /// (k) `into_spec`: each refusal and each accepted shape (bypass carried, params kept in order).
@@ -1372,7 +1248,6 @@ fn r2_b_failed_plugin_add_via_real_load_unit_marks_plate_failed_and_clears_affin
     let host = device.host();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Chains::new();
 
     let missing_path = "C:\\__bleeploop_nonexistent_plugin_dir__\\MissingAmp.clap";
@@ -1387,7 +1262,7 @@ fn r2_b_failed_plugin_add_via_real_load_unit_marks_plate_failed_and_clears_affin
     };
 
     let err = chains
-        .add(host, (&doc_state, epoch), &slots, None, 0, 110, spec, 0, None, noop_sink(), &real_open)
+        .add(host, (&doc_state, epoch), None, 0, 110, spec, 0, None, noop_sink(), &real_open)
         .unwrap_err();
     assert!(err.contains("load failed"), "expected real load_unit failure words, got: {err}");
     assert!(!chains.affinity_held(missing_path), "failed add must release its affinity holder");
@@ -1409,23 +1284,27 @@ fn r2_b_failed_plugin_add_via_real_load_unit_marks_plate_failed_and_clears_affin
     }
 }
 
-/// R2 (c): `chain_event`'s three mappings, names and payload keys exact (`unit`, `id`, `value`).
+/// R2 (c): `chain_event`'s mappings, names and payload keys exact (`unit`, `id`, `value`, `name`).
 #[test]
 fn r2_c_chain_event_mappings_exact() {
-    let (name, val) = chain_event(7, EngineSlotEvent::EditorClosed);
+    let (name, val) = chain_event(7, PluginEvent::EditorClosed);
     assert_eq!(name, EDITOR_CLOSED);
     assert_eq!(name, "chain:editor-closed");
     assert_eq!(val, serde_json::json!({ "unit": 7 }));
 
-    let (name, val) = chain_event(9, EngineSlotEvent::ParamChanged { id: 42, value: 0.75 });
+    let (name, val) = chain_event(9, PluginEvent::ParamChanged { id: 42, value: 0.75 });
     assert_eq!(name, PARAM_CHANGED);
     assert_eq!(name, "chain:param-changed");
     assert_eq!(val, serde_json::json!({ "unit": 9, "id": 42, "value": 0.75 }));
 
-    let (name, val) = chain_event(12, EngineSlotEvent::ParamsChanged);
+    let (name, val) = chain_event(12, PluginEvent::ParamsChanged);
     assert_eq!(name, PARAMS_CHANGED);
     assert_eq!(name, "chain:params-changed");
     assert_eq!(val, serde_json::json!({ "unit": 12 }));
+
+    let (name, val) = chain_event(13, PluginEvent::ToneFailed { name: "Amp".to_string() });
+    assert_eq!(name, "chain:tone-failed");
+    assert_eq!(val, serde_json::json!({ "unit": 13, "name": "Amp" }));
 }
 
 /// R2 (d): Tone import with no seated match: `token: None`, slot file holds the tone. Another plugin's
@@ -1671,43 +1550,6 @@ fn start_take_on_host(host: &EngineHost) {
     }
 }
 
-/// Finding 1: chain commands never act on a legacy plate (reachable even with app factory `None`).
-#[test]
-fn p4f1_1_chain_commands_refuse_legacy_plate() {
-    let device = start_device();
-    let host = device.host();
-    let doc_state = PluginHostState::default();
-    let epoch = doc_state.begin_frontend_session();
-    let chains = Chains::new();
-
-    // Seat a legacy plate in slot 0 with id 1.
-    let legacy_uh = host.unit(0, 1, Spec::Legacy, 0, false).expect("reserve legacy plate");
-    let terms = legacy_uh.terms().expect("terms");
-    let op = legacy_uh.submit(Box::new(StandInPlugin), terms).map_err(|(_, e)| e).expect("submit legacy");
-    assert_eq!(host.wait_op(op, Duration::from_secs(2)), Ok(OpState::Applied));
-
-    let pref = PluginRef { format: "clap".into(), path: "C:\\plugins\\Amp.clap".into(), id: "amp.one".into() };
-    assert!(chains.remove(host, (&doc_state, epoch), 1).is_err(), "chain_remove must refuse legacy plate");
-    assert!(chains.move_unit(host, (&doc_state, epoch), 1, 0).is_err(), "chain_move must refuse legacy plate");
-    assert!(
-        chains.reload(host, (&doc_state, epoch), None, 1, pref, 10, 1, noop_sink(), &no_open).is_err(),
-        "chain_reload must refuse legacy plate"
-    );
-    assert!(chains.open_editor(host, (&doc_state, epoch), 1).is_err(), "chain_open_editor must refuse legacy plate");
-    assert!(chains.close_editor(host, (&doc_state, epoch), 1).is_err(), "chain_close_editor must refuse legacy plate");
-    assert!(chains.list_params(host, (&doc_state, epoch), 1).is_err(), "chain_list_params must refuse legacy plate");
-    assert!(chains.set_param(host, (&doc_state, epoch), 1, 0, 0.5).is_err(), "chain_set_param must refuse legacy plate");
-    assert!(chains.tone_take(host, (&doc_state, epoch), 1).is_err(), "chain_tone_take must refuse legacy plate");
-
-    // Legacy unit must remain untouched in the engine.
-    assert_eq!(engine_chain_summary(&device, 0), vec![(1, false)]);
-
-    let Removal::Sent(rem) = host.remove_unit(1).unwrap() else { panic!("expected Sent") };
-    assert_eq!(host.wait_op(rem, Duration::from_secs(2)), Ok(OpState::Applied));
-    drop(legacy_uh.take_back());
-    legacy_uh.release();
-}
-
 /// Finding 2a: owner spawn failure drops the box and releases the reservation row cleanly.
 #[test]
 fn p4f1_2a_spawn_failure_releases_row_and_drops_box() {
@@ -1715,22 +1557,21 @@ fn p4f1_2a_spawn_failure_releases_row_and_drops_box() {
     let host = device.host();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let tracker = BoxTracker::new();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new().with_tracker(tracker.clone())));
 
     chains.fail_next_spawn.store(true, Ordering::Release);
-    let err = add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 201, echo_spec(0.5, false), 0).unwrap_err();
+    let err = add_builtin(&chains, host, (&doc_state, epoch), 0, 201, echo_spec(0.5, false), 0).unwrap_err();
     assert!(err.contains("spawn"), "expected spawn error, got: {err}");
 
     assert_eq!(tracker.drops.load(Ordering::SeqCst), 1, "box must be dropped on spawn failure");
     {
         let st = host.core.state.lock().unwrap();
         assert!(!st.table.is_id_reserved(201), "row must be released on spawn failure");
-        assert!(!st.table.has_any_chain(), "no stranded chain row on spawn failure");
+        assert!(!st.table.has_any_row(), "no stranded chain row on spawn failure");
     }
     // Same id can now be added cleanly.
-    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 201, echo_spec(0.5, false), 0), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), 0, 201, echo_spec(0.5, false), 0), Ok(Added::Seated));
     chains.unload_all(host);
     chains.join_all();
 }
@@ -1742,7 +1583,6 @@ fn p4f1_2b_shutdown_during_owner_startup_drops_box() {
     let host = start_fake_driver_host();
     let doc_state = Arc::new(PluginHostState::default());
     let epoch = doc_state.begin_frontend_session();
-    let slots = Arc::new(empty_slots());
     let tracker = BoxTracker::new();
     let chains = Arc::new(Chains::with_factory(Arc::new(
         ClampingBuiltinFactory::new().with_tracker(tracker.clone()),
@@ -1760,10 +1600,9 @@ fn p4f1_2b_shutdown_during_owner_startup_drops_box() {
     let add_chains = chains.clone();
     let add_host = host.clone();
     let add_doc = doc_state.clone();
-    let add_slots = slots.clone();
     let (add_tx, add_rx) = std::sync::mpsc::sync_channel(1);
     let add_thread = std::thread::spawn(move || {
-        let res = add_builtin(&add_chains, &add_host, (&add_doc, epoch), &add_slots, 0, 202, echo_spec(0.5, false), 0);
+        let res = add_builtin(&add_chains, &add_host, (&add_doc, epoch), 0, 202, echo_spec(0.5, false), 0);
         let _ = add_tx.try_send(res);
     });
 
@@ -1791,7 +1630,7 @@ fn p4f1_2b_shutdown_during_owner_startup_drops_box() {
         "box must be dropped cleanly, never abandoned/leaked across shutdown gap"
     );
     let st = host.core.state.lock().unwrap();
-    assert!(!st.table.has_any_chain(), "every owner released its row");
+    assert!(!st.table.has_any_row(), "every owner released its row");
 }
 
 /// Finding 3b: a refused add's cleanup resolves by its own install token and never stops a newer
@@ -1802,7 +1641,6 @@ fn p4f1_3b_refused_add_cleanup_does_not_stop_newer_owner() {
     let host = device.host();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new()));
 
     // Simulate a first add in slot 0 that called `failed()` (freeing id 301) before `release()`.
@@ -1817,7 +1655,7 @@ fn p4f1_3b_refused_add_cleanup_does_not_stop_newer_owner() {
 
     // Before `u1.release()`, a concurrent add in slot 1 reserves id 301 and seats a healthy unit.
     assert_eq!(
-        add_builtin(&chains, host, (&doc_state, epoch), &slots, 1, 301, echo_spec(0.6, false), 0),
+        add_builtin(&chains, host, (&doc_state, epoch), 1, 301, echo_spec(0.6, false), 0),
         Ok(Added::Seated)
     );
 
@@ -1879,7 +1717,6 @@ fn p4f1_4_remove_and_move_do_not_mutate_id_reused_in_other_slot() {
     let host = device.host().clone();
     let doc_state = Arc::new(PluginHostState::default());
     let epoch = doc_state.begin_frontend_session();
-    let slots = Arc::new(empty_slots());
     let (in_build_tx, in_build_rx) = std::sync::mpsc::sync_channel::<()>(2);
     let (release_build_tx, release_build_rx) = std::sync::mpsc::sync_channel::<()>(2);
     let pause_slot1 = Arc::new(AtomicBool::new(true));
@@ -1891,7 +1728,7 @@ fn p4f1_4_remove_and_move_do_not_mutate_id_reused_in_other_slot() {
 
     // 1. Create a failed-add plate for id 400 in slot 0 (id is freed).
     let bad = UnitSpec { kind: UnitKind::Reverb, plugin: None, params: None, bypass: false };
-    assert!(add_builtin(&chains, &host, (&doc_state, epoch), &slots, 0, 400, bad, 0).is_err());
+    assert!(add_builtin(&chains, &host, (&doc_state, epoch), 0, 400, bad, 0).is_err());
 
     // 2. Arm `after_slot_lookup_hook`: pause `remove(400)` right after it resolves slot 0, then
     //    report the second lookup (slot 1) once it re-checks under `order[0]` and loops.
@@ -1927,10 +1764,9 @@ fn p4f1_4_remove_and_move_do_not_mutate_id_reused_in_other_slot() {
     let add_chains = chains.clone();
     let add_host = host.clone();
     let add_doc = doc_state.clone();
-    let add_slots = slots.clone();
     let (add_tx, add_rx) = std::sync::mpsc::sync_channel(1);
     let add_thread = std::thread::spawn(move || {
-        let r = add_builtin(&add_chains, &add_host, (&add_doc, epoch), &add_slots, 1, 400, echo_spec(0.5, false), 0);
+        let r = add_builtin(&add_chains, &add_host, (&add_doc, epoch), 1, 400, echo_spec(0.5, false), 0);
         let _ = add_tx.try_send(r);
     });
     in_build_rx
@@ -1963,9 +1799,9 @@ fn p4f1_4_remove_and_move_do_not_mutate_id_reused_in_other_slot() {
 
     // Repeat for `move_unit`: failed plate 401 in slot 0, reused in slot 1 (alongside unit 402).
     *chains.after_slot_lookup_hook.lock().unwrap() = None;
-    assert_eq!(add_builtin(&chains, &host, (&doc_state, epoch), &slots, 1, 402, echo_spec(0.4, false), 0), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, &host, (&doc_state, epoch), 1, 402, echo_spec(0.4, false), 0), Ok(Added::Seated));
     let bad2 = UnitSpec { kind: UnitKind::Reverb, plugin: None, params: None, bypass: false };
-    assert!(add_builtin(&chains, &host, (&doc_state, epoch), &slots, 0, 401, bad2, 0).is_err());
+    assert!(add_builtin(&chains, &host, (&doc_state, epoch), 0, 401, bad2, 0).is_err());
 
     let (looked2_tx, looked2_rx) = std::sync::mpsc::sync_channel::<usize>(4);
     let (resume2_tx, resume2_rx) = std::sync::mpsc::sync_channel::<()>(1);
@@ -1998,10 +1834,9 @@ fn p4f1_4_remove_and_move_do_not_mutate_id_reused_in_other_slot() {
     let add2_chains = chains.clone();
     let add2_host = host.clone();
     let add2_doc = doc_state.clone();
-    let add2_slots = slots.clone();
     let (add2_tx, add2_rx) = std::sync::mpsc::sync_channel(1);
     let add2_thread = std::thread::spawn(move || {
-        let r = add_builtin(&add2_chains, &add2_host, (&add2_doc, epoch), &add2_slots, 1, 401, echo_spec(0.5, false), 1);
+        let r = add_builtin(&add2_chains, &add2_host, (&add2_doc, epoch), 1, 401, echo_spec(0.5, false), 1);
         let _ = add2_tx.try_send(r);
     });
     in_build_rx
@@ -2038,7 +1873,6 @@ fn p4f1_5a_full_port_add_fails_promptly_and_never_enqueues_after_later_command()
     let host = device.host();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let tracker = BoxTracker::new();
     let chains = Chains::with_factory(Arc::new(
         ClampingBuiltinFactory::new().with_latency(64).with_tracker(tracker.clone()),
@@ -2046,8 +1880,8 @@ fn p4f1_5a_full_port_add_fails_promptly_and_never_enqueues_after_later_command()
 
     // Seat a latent unit (500) and a helper unit (505), open a take so a latency-changing removal
     // holds the slot's port head, then fill the remaining port capacity behind that held op.
-    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 500, echo_spec(0.5, false), 0), Ok(Added::Seated));
-    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 505, echo_spec(0.5, false), 1), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), 0, 500, echo_spec(0.5, false), 0), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), 0, 505, echo_spec(0.5, false), 1), Ok(Added::Seated));
     start_take(&device);
 
     // Queue a held removal of latent unit 500 first, and wait until the model sees slot 0 held.
@@ -2077,7 +1911,7 @@ fn p4f1_5a_full_port_add_fails_promptly_and_never_enqueues_after_later_command()
 
     // Adding unit 501 into the full port must fail promptly (NOT hold order for 15 s) and exit cleanly.
     let t0 = Instant::now();
-    let err = add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 501, echo_spec(0.5, false), 2).unwrap_err();
+    let err = add_builtin(&chains, host, (&doc_state, epoch), 0, 501, echo_spec(0.5, false), 2).unwrap_err();
     let elapsed = t0.elapsed();
     assert!(elapsed < Duration::from_secs(2), "full-port add held order too long: {elapsed:?} ({err})");
     assert!(err.contains("port is full"), "expected port-full error, got: {err}");
@@ -2092,7 +1926,7 @@ fn p4f1_5a_full_port_add_fails_promptly_and_never_enqueues_after_later_command()
         !host.core.state.lock().unwrap().model.slot_held(0)
     });
 
-    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), &slots, 0, 502, echo_spec(0.5, false), 1), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, host, (&doc_state, epoch), 0, 502, echo_spec(0.5, false), 1), Ok(Added::Seated));
     std::thread::sleep(Duration::from_millis(80));
     let eng = engine_chain_summary(&device, 0);
     assert_eq!(eng, vec![(505, false), (502, false)], "failed full-port add 501 must never enqueue after later add 502");
@@ -2113,7 +1947,6 @@ fn p4f2_1a_join_all_waits_for_plugin_owner_even_with_held_arc() {
     let host = start_fake_driver_host();
     let doc_state = Arc::new(PluginHostState::default());
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Arc::new(Chains::new());
     let (store, dir) = temp_tone_store("p4f2-1a");
 
@@ -2160,7 +1993,7 @@ fn p4f2_1a_join_all_waits_for_plugin_owner_even_with_held_arc() {
     };
     let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(pref), params: None, bypass: false };
     assert_eq!(
-        chains.add(&host, (&doc_state, epoch), &slots, Some(&store), 0, 701, spec, 0, None, noop_sink(), &fake_open),
+        chains.add(&host, (&doc_state, epoch), Some(&store), 0, 701, spec, 0, None, noop_sink(), &fake_open),
         Ok(Added::Seated)
     );
 
@@ -2223,7 +2056,6 @@ fn p4f2_1b_seated_reload_racing_closing_does_not_leak_plugin() {
     let host = start_fake_driver_host();
     let doc_state = Arc::new(PluginHostState::default());
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Arc::new(Chains::new());
     let (store, dir) = temp_tone_store("p4f2-1b");
 
@@ -2254,7 +2086,7 @@ fn p4f2_1b_seated_reload_racing_closing_does_not_leak_plugin() {
 
     let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(amp.clone()), params: None, bypass: false };
     assert_eq!(
-        chains.add(&host, (&doc_state, epoch), &slots, Some(&store), 0, 702, spec, 0, None, noop_sink(), &open1),
+        chains.add(&host, (&doc_state, epoch), Some(&store), 0, 702, spec, 0, None, noop_sink(), &open1),
         Ok(Added::Seated)
     );
     let rev = host.core.state.lock().unwrap().model.snapshot().rev;
@@ -2347,7 +2179,6 @@ fn p4f2_2_readd_failed_plugin_id_never_blocks_registry_and_releases_affinity() {
     let host = device.host().clone();
     let doc_state = Arc::new(PluginHostState::default());
     let epoch = doc_state.begin_frontend_session();
-    let slots = Arc::new(empty_slots());
     let chains = Arc::new(Chains::new());
 
     let src_ref = PluginRef {
@@ -2376,7 +2207,7 @@ fn p4f2_2_readd_failed_plugin_id_never_blocks_registry_and_releases_affinity() {
     };
     let spec_src = UnitSpec { kind: UnitKind::Plugin, plugin: Some(src_ref), params: None, bypass: false };
     assert_eq!(
-        chains.add(&host, (&doc_state, epoch), &slots, None, 0, 710, spec_src, 0, None, noop_sink(), &open_src),
+        chains.add(&host, (&doc_state, epoch), None, 0, 710, spec_src, 0, None, noop_sink(), &open_src),
         Ok(Added::Waiting)
     );
     let hog = queue_budget_hog(&host, 0, 712, 1);
@@ -2410,7 +2241,7 @@ fn p4f2_2_readd_failed_plugin_id_never_blocks_registry_and_releases_affinity() {
     };
     let spec_p1 = UnitSpec { kind: UnitKind::Plugin, plugin: Some(p1.clone()), params: None, bypass: false };
     assert_eq!(
-        chains.add(&host, (&doc_state, epoch), &slots, None, 0, 711, spec_p1, 0, None, noop_sink(), &open_p1),
+        chains.add(&host, (&doc_state, epoch), None, 0, 711, spec_p1, 0, None, noop_sink(), &open_p1),
         Ok(Added::Waiting)
     );
     assert!(chains.affinity_held(&p1.path));
@@ -2433,14 +2264,13 @@ fn p4f2_2_readd_failed_plugin_id_never_blocks_registry_and_releases_affinity() {
     let readd_chains = chains.clone();
     let readd_host = host.clone();
     let readd_doc = doc_state.clone();
-    let readd_slots = slots.clone();
     let (readd_tx, readd_rx) = std::sync::mpsc::sync_channel(1);
     let readd_thread = std::thread::spawn(move || {
         let open_p2 = |_fmt: PluginFormat, _p: &PluginRef, uh: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
             spawn_fake_unit(uh, sink, tone, FakePluginConfig { name: "ReaddSecond".into(), source: false, ..Default::default() })
         };
         let spec_p2 = UnitSpec { kind: UnitKind::Plugin, plugin: Some(p2), params: None, bypass: false };
-        let res = readd_chains.add(&readd_host, (&readd_doc, epoch), &readd_slots, None, 0, 711, spec_p2, 1, None, noop_sink(), &open_p2);
+        let res = readd_chains.add(&readd_host, (&readd_doc, epoch), None, 0, 711, spec_p2, 1, None, noop_sink(), &open_p2);
         let _ = readd_tx.try_send(res);
     });
 
@@ -2484,7 +2314,6 @@ fn p4f2_4_cancelled_waiting_reload_answers_failed_even_if_later_reload_seats_and
     let host = device.host().clone();
     let doc_state = Arc::new(PluginHostState::default());
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Arc::new(Chains::new());
     let (store, dir) = temp_tone_store("p4f2-4");
 
@@ -2498,7 +2327,7 @@ fn p4f2_4_cancelled_waiting_reload_answers_failed_even_if_later_reload_seats_and
     };
     let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(amp.clone()), params: None, bypass: false };
     assert_eq!(
-        chains.add(&host, (&doc_state, epoch), &slots, Some(&store), 0, 720, spec, 0, None, noop_sink(), &open_lat0),
+        chains.add(&host, (&doc_state, epoch), Some(&store), 0, 720, spec, 0, None, noop_sink(), &open_lat0),
         Ok(Added::Seated)
     );
     let rev = host.core.state.lock().unwrap().model.snapshot().rev;
@@ -2611,7 +2440,6 @@ fn p4f3_a_shutdown_never_misses_owner_moving_between_tables() {
     let host = start_fake_driver_host();
     let doc_state = Arc::new(PluginHostState::default());
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Arc::new(Chains::new());
 
     let (release_tx, release_rx) = std::sync::mpsc::sync_channel::<()>(1);
@@ -2644,7 +2472,7 @@ fn p4f3_a_shutdown_never_misses_owner_moving_between_tables() {
     };
     let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(pref), params: None, bypass: false };
     assert_eq!(
-        chains.add(&host, (&doc_state, epoch), &slots, None, 0, 730, spec, 0, None, noop_sink(), &open),
+        chains.add(&host, (&doc_state, epoch), None, 0, 730, spec, 0, None, noop_sink(), &open),
         Ok(Added::Seated)
     );
 
@@ -2715,7 +2543,6 @@ fn p4f3_b_reload_answers_reloaded_only_after_new_owner_is_in_registry() {
     let host = device.host().clone();
     let doc_state = Arc::new(PluginHostState::default());
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Arc::new(Chains::new());
     let (store, dir) = temp_tone_store("p4f3-b");
 
@@ -2738,7 +2565,7 @@ fn p4f3_b_reload_answers_reloaded_only_after_new_owner_is_in_registry() {
     };
     let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(amp.clone()), params: None, bypass: false };
     assert_eq!(
-        chains.add(&host, (&doc_state, epoch), &slots, Some(&store), 0, 735, spec, 0, None, noop_sink(), &open_old),
+        chains.add(&host, (&doc_state, epoch), Some(&store), 0, 735, spec, 0, None, noop_sink(), &open_old),
         Ok(Added::Seated)
     );
     let rev = host.core.state.lock().unwrap().model.snapshot().rev;
@@ -2865,7 +2692,6 @@ fn p4f3_c_late_refused_add_never_overwrites_newer_registration_in_other_slot() {
     let host = device.host().clone();
     let doc_state = Arc::new(PluginHostState::default());
     let epoch = doc_state.begin_frontend_session();
-    let slots = Arc::new(empty_slots());
     let chains = Arc::new(Chains::new());
     let (store, dir) = temp_tone_store("p4f3-c");
 
@@ -2894,7 +2720,7 @@ fn p4f3_c_late_refused_add_never_overwrites_newer_registration_in_other_slot() {
     };
     let spec_src = UnitSpec { kind: UnitKind::Plugin, plugin: Some(src_ref), params: None, bypass: false };
     assert_eq!(
-        chains.add(&host, (&doc_state, epoch), &slots, Some(&store), 0, 740, spec_src, 0, None, noop_sink(), &open_src),
+        chains.add(&host, (&doc_state, epoch), Some(&store), 0, 740, spec_src, 0, None, noop_sink(), &open_src),
         Ok(Added::Waiting)
     );
     let hog = queue_budget_hog(&host, 0, 742, 1);
@@ -2909,7 +2735,6 @@ fn p4f3_c_late_refused_add_never_overwrites_newer_registration_in_other_slot() {
     let c0 = chains.clone();
     let h0 = host.clone();
     let d0 = doc_state.clone();
-    let s0 = slots.clone();
     let st0 = store.clone();
     let p0 = p_slot0.clone();
     let (add0_tx, add0_rx) = std::sync::mpsc::sync_channel(1);
@@ -2929,7 +2754,7 @@ fn p4f3_c_late_refused_add_never_overwrites_newer_registration_in_other_slot() {
             )
         };
         let spec0 = UnitSpec { kind: UnitKind::Plugin, plugin: Some(p0), params: None, bypass: false };
-        let res = c0.add(&h0, (&d0, epoch), &s0, Some(&st0), 0, 741, spec0, 0, None, noop_sink(), &open0);
+        let res = c0.add(&h0, (&d0, epoch), Some(&st0), 0, 741, spec0, 0, None, noop_sink(), &open0);
         let _ = add0_tx.try_send(res);
     });
 
@@ -2962,7 +2787,7 @@ fn p4f3_c_late_refused_add_never_overwrites_newer_registration_in_other_slot() {
     };
     let spec1 = UnitSpec { kind: UnitKind::Plugin, plugin: Some(p_slot1.clone()), params: None, bypass: false };
     assert_eq!(
-        chains.add(&host, (&doc_state, epoch), &slots, Some(&store), 1, 741, spec1, 0, None, noop_sink(), &open1),
+        chains.add(&host, (&doc_state, epoch), Some(&store), 1, 741, spec1, 0, None, noop_sink(), &open1),
         Ok(Added::Seated)
     );
 
@@ -3098,14 +2923,13 @@ fn p4f3_f_builtin_shutdown_does_not_abandon_removed_echo() {
     let host = device.host().clone();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let tracker = BoxTracker::new();
     let chains = Chains::with_factory(Arc::new(
         ClampingBuiltinFactory::new().with_tracker(tracker.clone()),
     ));
 
     assert_eq!(
-        add_builtin(&chains, &host, (&doc_state, epoch), &slots, 0, 750, echo_spec(0.4, false), 0),
+        add_builtin(&chains, &host, (&doc_state, epoch), 0, 750, echo_spec(0.4, false), 0),
         Ok(Added::Seated)
     );
 
@@ -3132,7 +2956,6 @@ fn e3f_shutdown_keeps_a_plugin_units_tone_and_a_players_removal_retires_it() {
     let host = start_fake_driver_host();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Chains::new();
     let (store, dir) = temp_tone_store("e3f-shutdown");
     std::fs::create_dir_all(&dir).unwrap();
@@ -3152,7 +2975,7 @@ fn e3f_shutdown_keeps_a_plugin_units_tone_and_a_players_removal_retires_it() {
     };
     for (id, plugin, at) in [(801, &cab, 0), (802, &amp, 1), (803, &amp, 2)] {
         let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(plugin.clone()), params: None, bypass: false };
-        assert_eq!(chains.add(&host, (&doc_state, epoch), &slots, Some(&store), 0, id, spec, at, None, noop_sink(), &open), Ok(Added::Seated));
+        assert_eq!(chains.add(&host, (&doc_state, epoch), Some(&store), 0, id, spec, at, None, noop_sink(), &open), Ok(Added::Seated));
         // The unit's first save lands in its own file; the slot's file stays as it was.
         assert!(chains.tone_take(&host, (&doc_state, epoch), id).is_ok());
         assert!(dir.join(format!("unit-{id}.tone")).exists(), "unit {id} saved its own tone");
@@ -3282,8 +3105,7 @@ impl KeepRig {
             spawn_fake_unit(unit_host, sink, tone, crate::host::unit_owner::test_support::FakePluginConfig { state_bytes: state_bytes.clone(), ..cfg.clone() })
         };
         let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(plugin.clone()), params: None, bypass: false };
-        let slots = empty_slots();
-        assert_eq!(chains.add(device.host(), (&doc, epoch), &slots, Some(&store), 0, id, spec, 0, None, noop_sink(), &open), Ok(Added::Seated));
+        assert_eq!(chains.add(device.host(), (&doc, epoch), Some(&store), 0, id, spec, 0, None, noop_sink(), &open), Ok(Added::Seated));
         assert!(chains.tone_take(device.host(), (&doc, epoch), id).is_ok());
         assert!(dir.join(format!("unit-{id}.tone")).exists(), "unit {id} saved its own tone");
         KeepRig { device, doc, epoch, chains, store, dir, plugin, id, slot_before }
@@ -3326,7 +3148,7 @@ impl KeepRig {
         use crate::host::tone::ToneKey;
         use crate::host::unit_owner::test_support::{spawn_fake_unit, FakePluginConfig};
 
-        let key = ToneKey::Unit { unit: self.id, slot: 0, identity: self.plugin.clone() };
+        let key = ToneKey { unit: self.id, slot: 0, identity: self.plugin.clone() };
         let tone = Tone { identity: self.plugin.clone(), name: "Reloaded".into(), state: self.reloaded_state() };
         let imported = self.store.redeem(&key, tone).expect("redeem the reload's tone");
         let candidate = self.host().reload_unit(self.id, self.plugin.clone()).expect("a reload candidate");
@@ -3558,7 +3380,6 @@ fn restores_across_two_launches(tag: &str, first: UnitId, second: UnitId, slot_t
         spawn_fake_unit(unit_host, sink, tone, FakePluginConfig { state_bytes, restores: Some(restores.clone()), ..Default::default() })
     };
     let spec = || UnitSpec { kind: UnitKind::Plugin, plugin: Some(amp.clone()), params: None, bypass: false };
-    let slots = empty_slots();
 
     let pinned = {
         let device = start_device();
@@ -3566,9 +3387,9 @@ fn restores_across_two_launches(tag: &str, first: UnitId, second: UnitId, slot_t
         let doc = PluginHostState::default();
         let epoch = doc.begin_frontend_session();
         let chains = Chains::new();
-        assert_eq!(chains.add(host, (&doc, epoch), &slots, Some(&store), 0, first, spec(), 0, None, noop_sink(), &open), Ok(Added::Seated));
+        assert_eq!(chains.add(host, (&doc, epoch), Some(&store), 0, first, spec(), 0, None, noop_sink(), &open), Ok(Added::Seated));
         let pinned = dir.join(format!("unit-{first}.pin")).exists();
-        assert_eq!(chains.add(host, (&doc, epoch), &slots, Some(&store), 0, second, spec(), 1, None, noop_sink(), &open), Ok(Added::Seated));
+        assert_eq!(chains.add(host, (&doc, epoch), Some(&store), 0, second, spec(), 1, None, noop_sink(), &open), Ok(Added::Seated));
         assert!(chains.tone_take(host, (&doc, epoch), second).is_ok());
         assert_eq!(chains.remove(host, (&doc, epoch), second), Ok(()));
         wait_until(PATIENCE, "the removed unit's tone retires", || !dir.join(format!("unit-{second}.tone")).exists());
@@ -3585,7 +3406,7 @@ fn restores_across_two_launches(tag: &str, first: UnitId, second: UnitId, slot_t
     let doc = PluginHostState::default();
     let epoch = doc.begin_frontend_session();
     let chains = Chains::new();
-    assert_eq!(chains.add(device.host(), (&doc, epoch), &slots, Some(&store), 0, first, spec(), 0, None, noop_sink(), &open), Ok(Added::Seated));
+    assert_eq!(chains.add(device.host(), (&doc, epoch), Some(&store), 0, first, spec(), 0, None, noop_sink(), &open), Ok(Added::Seated));
     chains.unload_all(device.host());
     chains.join_all();
     let _ = std::fs::remove_dir_all(&dir);
@@ -3650,7 +3471,7 @@ fn e3_4_an_add_the_engine_refuses_leaves_no_file_of_the_unit() {
         spawn_fake_unit(unit_host, sink, tone, cfg)
     };
     let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(amp.clone()), params: None, bypass: false };
-    let added = chains.add(host, (&doc, epoch), &empty_slots(), Some(&store), 0, 981, spec, 0, None, noop_sink(), &open);
+    let added = chains.add(host, (&doc, epoch), Some(&store), 0, 981, spec, 0, None, noop_sink(), &open);
     assert!(added.is_err(), "the engine refuses the unit on latency: {added:?}");
     wait_until(PATIENCE, "the refused unit's owner ends", || exited.load(Ordering::Acquire));
     assert_eq!(restores.lock().unwrap().as_slice(), &[Some(b"the-slot-tone".to_vec())], "its load read the slot's tone");
@@ -3692,7 +3513,7 @@ fn e3_4_an_untouched_units_removal_held_by_a_take_leaves_a_session_import_in_the
         spawn_fake_unit(unit_host, sink, tone, cfg)
     };
     let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(amp.clone()), params: None, bypass: false };
-    assert_eq!(chains.add(&host, (&doc, epoch), &empty_slots(), Some(&store), 0, 971, spec, 0, None, noop_sink(), &open), Ok(Added::Seated));
+    assert_eq!(chains.add(&host, (&doc, epoch), Some(&store), 0, 971, spec, 0, None, noop_sink(), &open), Ok(Added::Seated));
 
     start_take(&device);
     let rem = {
@@ -3897,7 +3718,7 @@ fn e3_4_a_refused_adds_files_go_before_its_id_is_free() {
                 };
                 spawn_fake_unit(unit_host, sink, tone, cfg)
             };
-            chains.add(&host, (&doc, epoch), &empty_slots(), Some(&store), 0, 991, spec, 0, None, noop_sink(), &open)
+            chains.add(&host, (&doc, epoch), Some(&store), 0, 991, spec, 0, None, noop_sink(), &open)
         })
     };
     freeing.wait_entered("the refused unit's owner never freed its id");
@@ -3907,7 +3728,7 @@ fn e3_4_a_refused_adds_files_go_before_its_id_is_free() {
     let open_1 = |_fmt: PluginFormat, _plugin: &PluginRef, unit_host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
         spawn_fake_unit(unit_host, sink, tone, FakePluginConfig { restores: Some(restores_1.clone()), ..Default::default() })
     };
-    let during = chains.add(&host, (&doc, epoch), &empty_slots(), Some(&store), 1, 991, spec(), 0, None, noop_sink(), &open_1);
+    let during = chains.add(&host, (&doc, epoch), Some(&store), 1, 991, spec(), 0, None, noop_sink(), &open_1);
     freeing.resume();
     assert_eq!(during, Ok(Added::Seated), "the id is free: slot 1's unit 991 seats while the refused owner is held");
     assert!(refused.join().unwrap().is_err(), "the engine refuses slot 0's unit on latency");
@@ -3961,7 +3782,7 @@ fn e3_4_an_add_the_shutdown_dismisses_before_it_submits_leaves_no_pin() {
                 };
                 spawn_fake_unit(unit_host, sink, tone, cfg)
             };
-            chains.add(&host, (&doc, epoch), &empty_slots(), Some(&store), 0, 996, spec, 0, None, noop_sink(), &open)
+            chains.add(&host, (&doc, epoch), Some(&store), 0, 996, spec, 0, None, noop_sink(), &open)
         })
     };
     loading.wait_entered("the unit's load never read its tone");
@@ -4019,14 +3840,13 @@ fn e3_4_an_add_with_an_import_token_the_engine_refuses_leaves_no_file_and_the_to
         spawn_fake_unit(unit_host, sink, tone, cfg)
     };
     let spec = || UnitSpec { kind: UnitKind::Plugin, plugin: Some(amp.clone()), params: None, bypass: false };
-    let slots = empty_slots();
 
     // A lost token must fail before the plugin can replace the requested sound with its defaults.
-    let missing = chains.add(host, (&doc, epoch), &slots, Some(&store), 0, 992, spec(), 0, Some(token + 1), noop_sink(), &open);
+    let missing = chains.add(host, (&doc, epoch), Some(&store), 0, 992, spec(), 0, Some(token + 1), noop_sink(), &open);
     assert!(missing.is_err());
     assert!(restores.lock().unwrap().is_empty());
 
-    let added = chains.add(host, (&doc, epoch), &slots, Some(&store), 0, 993, spec(), 0, Some(token), noop_sink(), &open);
+    let added = chains.add(host, (&doc, epoch), Some(&store), 0, 993, spec(), 0, Some(token), noop_sink(), &open);
     assert!(added.is_err(), "the engine refuses the unit on latency: {added:?}");
     wait_until(PATIENCE, "the refused unit's owner ends", || exited.load(Ordering::Acquire));
     assert_eq!(restores.lock().unwrap().as_slice(), &[Some(b"the-imported-tone".to_vec())], "its load restored the import");
@@ -4034,7 +3854,7 @@ fn e3_4_an_add_with_an_import_token_the_engine_refuses_leaves_no_file_and_the_to
     assert!(!dir.join("unit-993.pin").exists(), "the refused add leaves no unit-993.pin");
 
     assert_eq!(
-        chains.add(host, (&doc, epoch), &slots, Some(&store), 0, 994, spec(), 0, Some(token), noop_sink(), &open),
+        chains.add(host, (&doc, epoch), Some(&store), 0, 994, spec(), 0, Some(token), noop_sink(), &open),
         Ok(Added::Seated)
     );
     assert_eq!(restores.lock().unwrap().get(1), Some(&Some(b"the-imported-tone".to_vec())), "the token still redeems the import");
@@ -4091,7 +3911,7 @@ fn e3_4_an_add_that_applied_and_left_before_its_answer_keeps_its_tone() {
                 };
                 spawn_fake_unit(unit_host, sink, tone, cfg)
             };
-            chains.add(&host, (&doc, epoch), &empty_slots(), Some(&store), 0, 997, spec, 0, None, noop_sink(), &open)
+            chains.add(&host, (&doc, epoch), Some(&store), 0, 997, spec, 0, None, noop_sink(), &open)
         })
     };
     turning.wait_entered("the add's owner never took a turn");
@@ -4244,7 +4064,6 @@ fn edge_a_a_plugin_owner_keeps_an_evicted_source_while_a_newer_one_is_queued_and
     let host = device.host().clone();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new()));
     let (store, dir) = temp_tone_store("edge-a-owner");
     let (gate, reactivating, released) =
@@ -4259,7 +4078,7 @@ fn edge_a_a_plugin_owner_keeps_an_evicted_source_while_a_newer_one_is_queued_and
     };
     let src = PluginRef { format: "clap".into(), path: "C:\\plugins\\EdgeA.clap".into(), id: "edge.a".into() };
     let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(src.clone()), params: None, bypass: false };
-    let added = chains.add(&host, (&doc_state, epoch), &slots, Some(&store), 0, 650, spec, 0, None, noop_sink(), &open);
+    let added = chains.add(&host, (&doc_state, epoch), Some(&store), 0, 650, spec, 0, None, noop_sink(), &open);
     assert_eq!(added, Ok(Added::Seated));
     let entry = chains.registry.lock().unwrap().get(&650).cloned().expect("A's owner is registered");
     let super::Owner::Plugin(a) = &entry.owner else { panic!("A is a plugin") };
@@ -4437,14 +4256,13 @@ fn edge_c_owner_retrying_a_full_port_keeps_its_place(waiting: bool) {
     let host = device.host().clone();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new().with_latency(64)));
     let mut at = 0;
     for id in [530, 540, 545] {
         if id == 530 && !waiting {
             continue;
         }
-        assert_eq!(add_builtin(&chains, &host, (&doc_state, epoch), &slots, 0, id, echo_spec(0.5, false), at), Ok(Added::Seated));
+        assert_eq!(add_builtin(&chains, &host, (&doc_state, epoch), 0, id, echo_spec(0.5, false), at), Ok(Added::Seated));
         at += 1;
     }
     if waiting {
@@ -4470,7 +4288,7 @@ fn edge_c_owner_retrying_a_full_port_keeps_its_place(waiting: bool) {
     };
     let amp = PluginRef { format: "clap".into(), path: "C:\\plugins\\EdgeC.clap".into(), id: "edge.c".into() };
     let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(amp), params: None, bypass: false };
-    let added = chains.add(&host, (&doc_state, epoch), &slots, None, 0, 541, spec, at, None, noop_sink(), &open);
+    let added = chains.add(&host, (&doc_state, epoch), None, 0, 541, spec, at, None, noop_sink(), &open);
     let first = if waiting { Added::Waiting } else { Added::Seated };
     assert_eq!(added, Ok(first), "the add answered; its caller moved on");
     let entry = chains.registry.lock().unwrap().get(&541).cloned().expect("the plugin's owner is registered");
@@ -4575,11 +4393,10 @@ fn edge_d_a_waiting_builtin_add_handed_back_unsent_after_the_first_answer_bound_
     let host = device.host().clone();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new().with_latency(64)));
     let v1 = PluginRef { format: "clap".into(), path: "C:\\plugins\\EdgeD.clap".into(), id: "edge.d".into() };
     let helper = seat_stand_in_plugin(&host, 0, 10, &v1, 0);
-    assert_eq!(add_builtin(&chains, &host, (&doc_state, epoch), &slots, 0, 530, echo_spec(0.5, false), 1), Ok(Added::Seated));
+    assert_eq!(add_builtin(&chains, &host, (&doc_state, epoch), 0, 530, echo_spec(0.5, false), 1), Ok(Added::Seated));
 
     // A latent echo's removal during a take is held: the model reads slot 0 held.
     start_take(&device);
@@ -4621,7 +4438,7 @@ fn edge_d_a_waiting_builtin_add_handed_back_unsent_after_the_first_answer_bound_
     }
 
     // The add answers `waiting` (queued behind what the model reads held), and the slot takes nothing.
-    assert_eq!(add_builtin(&chains, &host, (&doc_state, epoch), &slots, 0, 531, echo_spec(0.5, false), 1), Ok(Added::Waiting));
+    assert_eq!(add_builtin(&chains, &host, (&doc_state, epoch), 0, 531, echo_spec(0.5, false), 1), Ok(Added::Waiting));
     std::thread::sleep(super::BUILTIN_INITIAL_SUBMIT_TIMEOUT + Duration::from_millis(500));
     assert!(!engine_chain_summary(&device, 0).iter().any(|&(id, _)| id == 531), "the install was never applied");
 
@@ -4770,7 +4587,6 @@ fn edge_e_a_refused_reloads_cause_is_kept_for_its_waiter_past_a_sweep_and_forgot
         let host = device.host().clone();
         let doc_state = PluginHostState::default();
         let epoch = doc_state.begin_frontend_session();
-        let slots = empty_slots();
         let chains = Chains::new();
         let (store, dir) = temp_tone_store("edge-e-forget");
         let amp = PluginRef { format: "clap".into(), path: "C:\\plugins\\EdgeE11.clap".into(), id: "edge.e11".into() };
@@ -4779,7 +4595,7 @@ fn edge_e_a_refused_reloads_cause_is_kept_for_its_waiter_past_a_sweep_and_forgot
         };
         let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(amp.clone()), params: None, bypass: false };
         assert_eq!(
-            chains.add(&host, (&doc_state, epoch), &slots, Some(&store), 0, 780, spec, 0, None, noop_sink(), &open_a),
+            chains.add(&host, (&doc_state, epoch), Some(&store), 0, 780, spec, 0, None, noop_sink(), &open_a),
             Ok(Added::Seated)
         );
         let rev = host.core.state.lock().unwrap().model.snapshot().rev;
@@ -4888,7 +4704,6 @@ fn edge_e_a_waiting_reload_whose_unit_a_newer_source_replaces_keeps_no_cause_of_
     let host = device.host().clone();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Chains::new();
     let (store, dir) = temp_tone_store("edge-e-late");
     let synth = PluginRef { format: "clap".into(), path: "C:\\plugins\\EdgeE12.clap".into(), id: "edge.e12".into() };
@@ -4899,7 +4714,7 @@ fn edge_e_a_waiting_reload_whose_unit_a_newer_source_replaces_keeps_no_cause_of_
     };
     let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(synth.clone()), params: None, bypass: false };
     assert_eq!(
-        chains.add(&host, (&doc_state, epoch), &slots, Some(&store), 0, 790, spec, 0, None, noop_sink(), &open_a),
+        chains.add(&host, (&doc_state, epoch), Some(&store), 0, 790, spec, 0, None, noop_sink(), &open_a),
         Ok(Added::Seated)
     );
     let rev = host.core.state.lock().unwrap().model.snapshot().rev;
@@ -4991,7 +4806,6 @@ fn edge_d_a_builtin_adds_first_push_held_past_its_bound_sends_nothing() {
     let host = device.host().clone();
     let doc_state = PluginHostState::default();
     let epoch = doc_state.begin_frontend_session();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new()));
 
     // Just before the add hands its box to the owner, this thread takes slot 0's port and keeps it.
@@ -5002,7 +4816,7 @@ fn edge_d_a_builtin_adds_first_push_held_past_its_bound_sends_nothing() {
         held_rx.recv_timeout(PATIENCE).expect("the port is held");
     }));
     let added = std::thread::scope(|scope| {
-        let add = scope.spawn(|| add_builtin(&chains, &host, (&doc_state, epoch), &slots, 0, 780, echo_spec(0.5, false), 0));
+        let add = scope.spawn(|| add_builtin(&chains, &host, (&doc_state, epoch), 0, 780, echo_spec(0.5, false), 0));
         take_rx.recv_timeout(PATIENCE).expect("the add reached its hook");
         let port = host.core.ports[0].lock().unwrap();
         held_tx.send(()).unwrap();
@@ -5027,14 +4841,13 @@ fn edge_d_a_builtin_adds_first_push_held_past_its_bound_sends_nothing() {
 fn typed_add<E: Into<unit_owner::LoadFail>>(
     chains: &Chains,
     host: &EngineHost,
-    slots: &Mutex<[EngineSlot; SLOT_COUNT]>,
     slot: usize,
     unit: UnitId,
     spec: UnitSpec,
     at: usize,
     open: super::Open<'_, E>,
 ) -> Result<lf_rig::AddOk, lf_rig::AddFail> {
-    chains.add_unit(host, slots, None, slot, unit, spec, at, None, noop_sink(), open)
+    chains.add_unit(host, None, slot, unit, spec, at, None, noop_sink(), open)
 }
 
 /// The install token on `unit`'s plate (`added_by`): the row its add minted.
@@ -5067,18 +4880,17 @@ fn d5_a_refusal_before_the_mint_is_host_with_no_token() {
     use lf_rig::{AddFail, Retry};
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new()));
 
-    assert!(typed_add(&chains, host, &slots, 0, 300, echo_spec(0.5, false), 0, &no_open).is_ok());
+    assert!(typed_add(&chains, host, 0, 300, echo_spec(0.5, false), 0, &no_open).is_ok());
     let host_launch = |res: Result<lf_rig::AddOk, AddFail>| match res {
         Err(AddFail::Host { retry: Retry::Launch, token: None, why }) => why,
         other => panic!("expected a host refusal before the mint, got {other:?}"),
     };
-    assert!(host_launch(typed_add(&chains, host, &slots, 1, 300, echo_spec(0.5, false), 0, &no_open)).contains("reserved"));
-    assert!(host_launch(typed_add(&chains, host, &slots, 0, 0, echo_spec(0.5, false), 0, &no_open)).contains("invalid"));
+    assert!(host_launch(typed_add(&chains, host, 1, 300, echo_spec(0.5, false), 0, &no_open)).contains("reserved"));
+    assert!(host_launch(typed_add(&chains, host, 0, 0, echo_spec(0.5, false), 0, &no_open)).contains("invalid"));
     let wrong = PluginRef { format: "vst3".into(), path: "C:\\plugins\\Amp.clap".into(), id: "amp".into() };
-    assert!(host_launch(typed_add(&chains, host, &slots, 0, 301, plugin_spec(&wrong), 0, &no_open)).contains("does not match"));
+    assert!(host_launch(typed_add(&chains, host, 0, 301, plugin_spec(&wrong), 0, &no_open)).contains("does not match"));
 
     chains.unload_all(host);
     chains.join_all();
@@ -5091,14 +4903,13 @@ fn d5_ok_carries_the_plates_added_by() {
     use lf_rig::{AddOk, AddState};
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new()));
 
-    let echo = typed_add(&chains, host, &slots, 0, 310, echo_spec(0.5, false), 0, &no_open).expect("the echo seats");
+    let echo = typed_add(&chains, host, 0, 310, echo_spec(0.5, false), 0, &no_open).expect("the echo seats");
     assert_eq!(echo, AddOk { state: AddState::Seated, token: added_by(host, 310) });
     let amp = fake_ref("OkAmp");
     let open = typed_open(unit_owner::test_support::FakePluginConfig::default());
-    let plugin = typed_add(&chains, host, &slots, 0, 311, plugin_spec(&amp), 1, &open).expect("the plugin seats");
+    let plugin = typed_add(&chains, host, 0, 311, plugin_spec(&amp), 1, &open).expect("the plugin seats");
     assert_eq!(plugin, AddOk { state: AddState::Seated, token: added_by(host, 311) });
     assert_ne!(echo.token, plugin.token);
     assert!(!chains.exited(echo.token) && !chains.exited(plugin.token), "both owners serve");
@@ -5113,10 +4924,9 @@ fn d5_ok_carries_the_plates_added_by() {
 fn d5_no_engine_is_host_device_with_the_attempts_token() {
     use lf_rig::{AddFail, Retry};
     let host = EngineHost::with_driver(HostConfig { max_loop_seconds: 2.0 }, FakeDriver(Fake::new())).unwrap();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new()));
 
-    match typed_add(&chains, &host, &slots, 0, 320, echo_spec(0.5, false), 0, &no_open) {
+    match typed_add(&chains, &host, 0, 320, echo_spec(0.5, false), 0, &no_open) {
         Err(AddFail::Host { retry: Retry::Device, token: Some(token), .. }) => assert_eq!(token, added_by(&host, 320)),
         other => panic!("expected a no-engine refusal, got {other:?}"),
     }
@@ -5126,7 +4936,7 @@ fn d5_no_engine_is_host_device_with_the_attempts_token() {
         on_load: Some(Arc::new(move || seen.store(true, Ordering::SeqCst))),
         ..Default::default()
     });
-    match typed_add(&chains, &host, &slots, 1, 321, plugin_spec(&fake_ref("NoEngine")), 0, &open) {
+    match typed_add(&chains, &host, 1, 321, plugin_spec(&fake_ref("NoEngine")), 0, &open) {
         Err(AddFail::Host { retry: Retry::Device, token: Some(token), .. }) => assert_eq!(token, added_by(&host, 321)),
         other => panic!("expected a no-engine refusal, got {other:?}"),
     }
@@ -5142,11 +4952,10 @@ fn d5_an_owner_spawn_failure_is_host_launch_with_the_attempts_token() {
     use lf_rig::{AddFail, Retry};
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new()));
 
     chains.fail_next_spawn.store(true, Ordering::Release);
-    match typed_add(&chains, host, &slots, 0, 330, echo_spec(0.5, false), 0, &no_open) {
+    match typed_add(&chains, host, 0, 330, echo_spec(0.5, false), 0, &no_open) {
         Err(AddFail::Host { retry: Retry::Launch, token: Some(token), why }) => {
             assert!(why.contains("spawn"), "got: {why}");
             assert_eq!(token, added_by(host, 330));
@@ -5166,12 +4975,11 @@ fn d5_a_seat_refusal_is_seat_with_the_owner_ended() {
     use lf_rig::AddFail;
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let too_late = lf_engine::max_chain_latency(48_000) + 1;
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new().with_latency(too_late)));
 
     let open = typed_open(unit_owner::test_support::FakePluginConfig { latency: too_late, ..Default::default() });
-    match typed_add(&chains, host, &slots, 0, 340, plugin_spec(&fake_ref("SeatAmp")), 0, &open) {
+    match typed_add(&chains, host, 0, 340, plugin_spec(&fake_ref("SeatAmp")), 0, &open) {
         Err(AddFail::Seat { token, exited, why }) => {
             assert!(why.contains("Latency"), "got: {why}");
             assert_eq!(token, added_by(host, 340));
@@ -5180,7 +4988,7 @@ fn d5_a_seat_refusal_is_seat_with_the_owner_ended() {
         }
         other => panic!("expected a seat refusal, got {other:?}"),
     }
-    match typed_add(&chains, host, &slots, 0, 341, echo_spec(0.5, false), 0, &no_open) {
+    match typed_add(&chains, host, 0, 341, echo_spec(0.5, false), 0, &no_open) {
         Err(AddFail::Seat { token, exited, why }) => {
             assert!(why.contains("Latency"), "got: {why}");
             assert_eq!(token, added_by(host, 341));
@@ -5200,18 +5008,17 @@ fn d5_a_failed_setup_is_plugin_with_the_owner_ended() {
     use lf_rig::AddFail;
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new().failing_kind(UnitKind::Echo, "echo build failed")));
 
     let open = typed_open(unit_owner::test_support::FakePluginConfig { fail_load: Some("load failed: no such id".into()), ..Default::default() });
-    match typed_add(&chains, host, &slots, 0, 350, plugin_spec(&fake_ref("BadLoad")), 0, &open) {
+    match typed_add(&chains, host, 0, 350, plugin_spec(&fake_ref("BadLoad")), 0, &open) {
         Err(AddFail::Plugin { token, exited: true, why }) => {
             assert!(why.contains("no such id"), "got: {why}");
             assert_eq!(token, added_by(host, 350));
         }
         other => panic!("expected a plugin failure, got {other:?}"),
     }
-    match typed_add(&chains, host, &slots, 0, 351, echo_spec(0.5, false), 0, &no_open) {
+    match typed_add(&chains, host, 0, 351, echo_spec(0.5, false), 0, &no_open) {
         Err(AddFail::Plugin { token, exited: true, why }) => {
             assert_eq!(why, "echo build failed");
             assert_eq!(token, added_by(host, 351));
@@ -5230,7 +5037,6 @@ fn d5_a_setup_timeout_is_unresolved_and_its_latch_sets_when_the_owner_ends() {
     use lf_rig::AddFail;
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let chains = Chains::new();
     unit_owner::set_load_wait(Duration::from_millis(300));
 
@@ -5251,7 +5057,7 @@ fn d5_a_setup_timeout_is_unresolved_and_its_latch_sets_when_the_owner_ends() {
         ..Default::default()
     });
     let amp = fake_ref("SlowSetup");
-    let token = match typed_add(&chains, host, &slots, 0, 360, plugin_spec(&amp), 0, &open) {
+    let token = match typed_add(&chains, host, 0, 360, plugin_spec(&amp), 0, &open) {
         Err(AddFail::Unresolved { token, exited: false, why }) => {
             assert_eq!(why, unit_owner::SETUP_TIMEOUT);
             token
@@ -5281,7 +5087,6 @@ fn d5_an_unanswered_add_is_unresolved_and_seats_later_under_its_token() {
     use lf_rig::AddFail;
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let chains = Chains::new();
     // Long enough for the owner to claim on a loaded machine; then as long again without an answer.
     unit_owner::set_load_wait(Duration::from_secs(1));
@@ -5289,7 +5094,7 @@ fn d5_an_unanswered_add_is_unresolved_and_seats_later_under_its_token() {
     let open = typed_open(unit_owner::test_support::FakePluginConfig::default());
     // The engine renders nothing while this lock is held: the install stays pending.
     let rt = host.core.rt.lock().unwrap();
-    let res = typed_add(&chains, host, &slots, 0, 370, plugin_spec(&fake_ref("Unanswered")), 0, &open);
+    let res = typed_add(&chains, host, 0, 370, plugin_spec(&fake_ref("Unanswered")), 0, &open);
     drop(rt);
     let token = match res {
         Err(AddFail::Unresolved { token, exited: false, why }) => {
@@ -5318,7 +5123,6 @@ fn d5_a_builtin_that_does_not_answer_is_unresolved_and_its_latch_sets_later() {
     use lf_rig::AddFail;
     let device = start_device();
     let host = device.host().clone();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new()));
 
     let (take_tx, take_rx) = std::sync::mpsc::channel::<()>();
@@ -5331,7 +5135,7 @@ fn d5_a_builtin_that_does_not_answer_is_unresolved_and_its_latch_sets_later() {
     // fails this test by its bound, never hangs it.
     let (res_tx, res_rx) = std::sync::mpsc::channel();
     let (res, still_running) = std::thread::scope(|scope| {
-        scope.spawn(|| res_tx.send(typed_add(&chains, &host, &slots, 0, 380, echo_spec(0.5, false), 0, &no_open)));
+        scope.spawn(|| res_tx.send(typed_add(&chains, &host, 0, 380, echo_spec(0.5, false), 0, &no_open)));
         take_rx.recv_timeout(PATIENCE).expect("the add reached its hook");
         let port = host.core.ports[0].lock().unwrap();
         held_tx.send(()).unwrap();
@@ -5370,14 +5174,13 @@ fn d5_a_waiting_add_that_fails_later_sets_its_own_latch_not_a_later_plates() {
     // 20 ms per 256-frame block keeps the recording take open cleanly without hitting max_loop_seconds.
     let device = TestDevice::start(48_000, 256, Duration::from_millis(20), |_| 0.0);
     let host = device.host().clone();
-    let slots = empty_slots();
     let chains = Arc::new(Chains::new());
 
     // A take holds the source's role change at slot 0's port head; an effect queued behind it answers
     // `Waiting`, then is refused (`Latency`, behind the budget hog queued ahead of it) once the take ends.
     start_take(&device);
     let open_src = typed_open(FakePluginConfig { name: "HeadSrc".into(), source: true, ..Default::default() });
-    let src = typed_add(&chains, &host, &slots, 0, 390, plugin_spec(&fake_ref("HeadSrc")), 0, &open_src);
+    let src = typed_add(&chains, &host, 0, 390, plugin_spec(&fake_ref("HeadSrc")), 0, &open_src);
     assert!(matches!(src, Ok(AddOk { state: AddState::Waiting, .. })), "got {src:?}");
     let hog = queue_budget_hog(&host, 0, 392, 1);
     let ended = Arc::new(AtomicBool::new(false));
@@ -5395,7 +5198,7 @@ fn d5_a_waiting_add_that_fails_later_sets_its_own_latch_not_a_later_plates() {
         })),
         ..Default::default()
     });
-    let first = typed_add(&chains, &host, &slots, 0, 391, plugin_spec(&fake_ref("FailsLate")), 0, &open_a).expect("the effect waits");
+    let first = typed_add(&chains, &host, 0, 391, plugin_spec(&fake_ref("FailsLate")), 0, &open_a).expect("the effect waits");
     assert_eq!(first, AddOk { state: AddState::Waiting, token: added_by(&host, 391) });
     assert!(!chains.exited(first.token), "a waiting add's owner serves");
 
@@ -5409,7 +5212,7 @@ fn d5_a_waiting_add_that_fails_later_sets_its_own_latch_not_a_later_plates() {
         !host.core.state.lock().unwrap().model.slot_held(0)
     });
     let open_b = typed_open(FakePluginConfig { name: "Again".into(), ..Default::default() });
-    let again = typed_add(&chains, &host, &slots, 0, 391, plugin_spec(&fake_ref("Again")), 1, &open_b).expect("the id is free again");
+    let again = typed_add(&chains, &host, 0, 391, plugin_spec(&fake_ref("Again")), 1, &open_b).expect("the id is free again");
     assert_eq!(again, AddOk { state: AddState::Seated, token: added_by(&host, 391) });
     assert_ne!(again.token, first.token);
     assert!(
@@ -5448,7 +5251,6 @@ fn d5_an_owner_that_leaves_its_unit_in_the_engine_never_sets_its_latch() {
     use lf_rig::{AddOk, AddState};
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let chains = Chains::new();
 
     let panic_now = Arc::new(AtomicBool::new(false));
@@ -5463,7 +5265,7 @@ fn d5_an_owner_that_leaves_its_unit_in_the_engine_never_sets_its_latch() {
         exited_flag: Some(ended.clone()),
         ..Default::default()
     });
-    let seated = typed_add(&chains, host, &slots, 0, 400, plugin_spec(&fake_ref("Unwinds")), 0, &open).expect("the plugin seats");
+    let seated = typed_add(&chains, host, 0, 400, plugin_spec(&fake_ref("Unwinds")), 0, &open).expect("the plugin seats");
     assert_eq!(seated.state, AddState::Seated);
     let AddOk { token, .. } = seated;
 
@@ -5489,7 +5291,6 @@ fn d5_the_latch_is_known_from_the_mint_while_the_setup_runs() {
     use lf_rig::{AddOk, AddState};
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let chains = Chains::new();
 
     let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
@@ -5504,7 +5305,7 @@ fn d5_the_latch_is_known_from_the_mint_while_the_setup_runs() {
         ..Default::default()
     });
     let (added, token) = std::thread::scope(|scope| {
-        let add = scope.spawn(|| typed_add(&chains, host, &slots, 0, 410, plugin_spec(&fake_ref("HeldSetup")), 0, &open));
+        let add = scope.spawn(|| typed_add(&chains, host, 0, 410, plugin_spec(&fake_ref("HeldSetup")), 0, &open));
         entered_rx.recv_timeout(PATIENCE).expect("the owner enters its setup");
         let token = added_by(host, 410);
         let held = !chains.exited(token);
@@ -5529,14 +5330,13 @@ fn d5_closing_after_a_waiting_answer_is_seat_with_the_owner_running() {
     use unit_owner::test_support::FakePluginConfig;
     let device = TestDevice::start(48_000, 256, Duration::from_millis(20), |_| 0.0);
     let host = device.host().clone();
-    let slots = empty_slots();
     let chains = Arc::new(Chains::new());
 
     start_take(&device);
     let closing = chains.clone();
     *chains.before_register_hook.lock().unwrap() = Some(Box::new(move || closing.closing.store(true, Ordering::Release)));
     let open = typed_open(FakePluginConfig { name: "ClosingSrc".into(), source: true, ..Default::default() });
-    match typed_add(&chains, &host, &slots, 0, 420, plugin_spec(&fake_ref("ClosingSrc")), 0, &open) {
+    match typed_add(&chains, &host, 0, 420, plugin_spec(&fake_ref("ClosingSrc")), 0, &open) {
         Err(AddFail::Seat { token, exited, why }) => {
             assert!(why.contains("closing"), "got: {why}");
             assert_eq!(token, added_by(&host, 420));
@@ -5559,7 +5359,6 @@ fn d5_a_load_refused_before_plugin_code_is_host() {
     use lf_rig::{AddFail, Retry};
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let chains = Chains::new();
 
     let dir = std::env::temp_dir().join(format!(
@@ -5587,7 +5386,7 @@ fn d5_a_load_refused_before_plugin_code_is_host() {
     };
     for (unit, format, path, id, words) in cases {
         let plugin = PluginRef { format: format.into(), path: path.clone(), id };
-        match typed_add(&chains, host, &slots, 0, unit, plugin_spec(&plugin), 0, &real_open) {
+        match typed_add(&chains, host, 0, unit, plugin_spec(&plugin), 0, &real_open) {
             Err(AddFail::Host { retry: Retry::Launch, token: Some(token), why }) => {
                 assert!(why.contains(words), "{path}: got {why}");
                 assert_eq!(token, added_by(host, unit), "{path}");
@@ -5611,7 +5410,6 @@ fn d5_an_owner_that_ends_without_answering_is_unresolved() {
     use lf_rig::AddFail;
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let chains = Chains::new();
 
     let open = typed_open(unit_owner::test_support::FakePluginConfig {
@@ -5619,7 +5417,7 @@ fn d5_an_owner_that_ends_without_answering_is_unresolved() {
         ..Default::default()
     });
     let amp = fake_ref("NoAnswer");
-    match typed_add(&chains, host, &slots, 0, 440, plugin_spec(&amp), 0, &open) {
+    match typed_add(&chains, host, 0, 440, plugin_spec(&amp), 0, &open) {
         Err(AddFail::Unresolved { token, exited, why }) => {
             assert!(why.contains("before answering"), "got: {why}");
             assert_eq!(token, added_by(host, 440));
@@ -5642,7 +5440,6 @@ fn d5_a_failed_builtin_answers_within_its_bound_while_its_owner_ends() {
     use lf_rig::AddFail;
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let too_late = lf_engine::max_chain_latency(48_000) + 1;
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new().with_latency(too_late)));
 
@@ -5651,7 +5448,7 @@ fn d5_a_failed_builtin_answers_within_its_bound_while_its_owner_ends() {
         let _ = gate_rx.recv_timeout(PATIENCE);
     }));
     let asked = Instant::now();
-    let res = typed_add(&chains, host, &slots, 0, 450, echo_spec(0.5, false), 0, &no_open);
+    let res = typed_add(&chains, host, 0, 450, echo_spec(0.5, false), 0, &no_open);
     let took = asked.elapsed();
     let token = match res {
         Err(AddFail::Seat { token, exited: false, why }) => {
@@ -5663,7 +5460,7 @@ fn d5_a_failed_builtin_answers_within_its_bound_while_its_owner_ends() {
     assert!(took < Duration::from_secs(5), "the add answered in {took:?}");
     assert!(!chains.exited(token), "the owner's thread is held");
     // The slot's next call is not held up either.
-    assert!(typed_add(&chains, host, &slots, 0, 451, echo_spec(0.5, false), 0, &no_open).is_err());
+    assert!(typed_add(&chains, host, 0, 451, echo_spec(0.5, false), 0, &no_open).is_err());
 
     gate_tx.send(()).unwrap();
     wait_until(PATIENCE, "the latch sets once the owner's thread ends", || chains.exited(token));
@@ -5679,10 +5476,9 @@ fn d5_a_token_with_no_latch_reads_unended_and_an_ended_one_stays_ended() {
     use lf_rig::AddFail;
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new().failing_kind(UnitKind::Echo, "echo build failed")));
 
-    let token = match typed_add(&chains, host, &slots, 0, 460, echo_spec(0.5, false), 0, &no_open) {
+    let token = match typed_add(&chains, host, 0, 460, echo_spec(0.5, false), 0, &no_open) {
         Err(AddFail::Plugin { token, exited: true, .. }) => token,
         other => panic!("expected a plugin failure, got {other:?}"),
     };
@@ -5701,7 +5497,6 @@ fn d5_a_token_with_no_latch_reads_unended_and_an_ended_one_stays_ended() {
 fn d5_a_token_read_between_its_plates_insert_and_its_latch_reads_unended() {
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let chains = Arc::new(Chains::with_factory(Arc::new(ClampingBuiltinFactory::new())));
 
     let open = typed_open(unit_owner::test_support::FakePluginConfig::default());
@@ -5711,7 +5506,7 @@ fn d5_a_token_read_between_its_plates_insert_and_its_latch_reads_unended() {
         *chains.after_mint_hook.lock().unwrap() = Some(Box::new(move |token| {
             *seen.lock().unwrap() = Some((added_by(&view, unit) == token, reader.exited(token)));
         }));
-        let added = typed_add(&chains, host, &slots, 0, unit, spec, 0, &open).expect("the unit seats");
+        let added = typed_add(&chains, host, 0, unit, spec, 0, &open).expect("the unit seats");
         assert_eq!(*read.lock().unwrap(), Some((true, false)), "unit {unit}: the plate holds the token, read unended");
         assert!(!chains.exited(added.token), "unit {unit}: its owner serves");
     }
@@ -5727,7 +5522,6 @@ fn d5_a_builtin_that_panics_with_its_box_in_the_engine_never_sets_its_latch() {
     use lf_rig::{AddOk, AddState};
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let chains = Chains::with_factory(Arc::new(ClampingBuiltinFactory::new()));
 
     let panic_now = Arc::new(AtomicBool::new(false));
@@ -5737,7 +5531,7 @@ fn d5_a_builtin_that_panics_with_its_box_in_the_engine_never_sets_its_latch() {
             panic!("a built-in owner's turn panics with its box seated");
         }
     }));
-    let AddOk { state, token } = typed_add(&chains, host, &slots, 0, 480, echo_spec(0.5, false), 0, &no_open).expect("the echo seats");
+    let AddOk { state, token } = typed_add(&chains, host, 0, 480, echo_spec(0.5, false), 0, &no_open).expect("the echo seats");
     assert_eq!(state, AddState::Seated);
 
     panic_now.store(true, Ordering::SeqCst);
@@ -5756,7 +5550,6 @@ fn d5_a_builtin_that_panics_with_its_box_in_the_engine_never_sets_its_latch() {
 fn d5_no_device_is_refused_before_a_missing_binary() {
     use lf_rig::{AddFail, Retry};
     let host = EngineHost::with_driver(HostConfig { max_loop_seconds: 2.0 }, FakeDriver(Fake::new())).unwrap();
-    let slots = empty_slots();
     let chains = Chains::new();
 
     let real_open = |format: PluginFormat, plugin: &PluginRef, unit_host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
@@ -5767,7 +5560,7 @@ fn d5_no_device_is_refused_before_a_missing_binary() {
         path: "C:\\__bleeploop_nonexistent_plugin_dir__\\Missing.clap".into(),
         id: "missing.amp".into(),
     };
-    match typed_add(&chains, &host, &slots, 0, 490, plugin_spec(&gone), 0, &real_open) {
+    match typed_add(&chains, &host, 0, 490, plugin_spec(&gone), 0, &real_open) {
         Err(AddFail::Host { retry: Retry::Device, token: Some(token), why }) => {
             assert!(why.contains("no audio device"), "got: {why}");
             assert_eq!(token, added_by(&host, 490));
@@ -5786,7 +5579,6 @@ fn d5_no_device_is_refused_before_a_missing_binary() {
 fn d5_a_swept_owner_that_left_its_unit_in_the_engine_keeps_its_editor_affinity() {
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let chains = Chains::new();
 
     let panic_now = Arc::new(AtomicBool::new(false));
@@ -5800,7 +5592,7 @@ fn d5_a_swept_owner_that_left_its_unit_in_the_engine_keeps_its_editor_affinity()
         ..Default::default()
     });
     let amp = fake_ref("SweptAbandon");
-    let token = typed_add(&chains, host, &slots, 0, 500, plugin_spec(&amp), 0, &open).expect("the plugin seats").token;
+    let token = typed_add(&chains, host, 0, 500, plugin_spec(&amp), 0, &open).expect("the plugin seats").token;
 
     panic_now.store(true, Ordering::SeqCst);
     let finished = || chains.registry.lock().unwrap().get(&500).is_none_or(|e| e.owner.is_finished());
@@ -5821,7 +5613,6 @@ fn d5_a_string_openers_setup_timeout_keeps_its_owners_latch() {
     use lf_rig::AddFail;
     let device = start_device();
     let host = device.host();
-    let slots = empty_slots();
     let chains = Chains::new();
     unit_owner::set_load_wait(Duration::from_millis(300));
 
@@ -5843,7 +5634,7 @@ fn d5_a_string_openers_setup_timeout_keeps_its_owners_latch() {
         unit_owner::test_support::spawn_fake_unit(uh, sink, tone, cfg.clone())
     };
     let amp = fake_ref("StringSlow");
-    let (token, exited) = match typed_add(&chains, host, &slots, 0, 510, plugin_spec(&amp), 0, &open) {
+    let (token, exited) = match typed_add(&chains, host, 0, 510, plugin_spec(&amp), 0, &open) {
         Err(AddFail::Unresolved { token, exited, why }) => {
             assert_eq!(why, unit_owner::SETUP_TIMEOUT);
             (token, exited)

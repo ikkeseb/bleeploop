@@ -1,46 +1,31 @@
-//! Native audio input devices (cpal, WASAPI-shared): the capture-device list the input picker shows
-//! (`plugin_list_input_devices`) and the WASAPI capture pick the engine's device side opens
+//! Native audio devices (cpal, WASAPI-shared): the lists the device pickers show
+//! (`plugin_list_input_devices`, `plugin_list_output_devices`) and the WASAPI capture pick the engine's device side opens
 //! (`engine_io::cpal_driver`). ASIO does not come through here: the engine builds both directions
 //! from the startup-cached duplex driver (`audio_output::asio_cache`).
 #![cfg(windows)]
 
 use cpal::traits::{DeviceTrait, HostTrait};
 
-/// One enumerated capture device. `id` is the stable cpal `DeviceId` string (round-trips through
-/// `host.device_by_id` for arm-by-id); `name` is the human-readable description. Maps 1:1 to the
-/// `AudioInputDevice` boundary struct the `plugin_list_input_devices` command returns to JS.
-pub struct InputDeviceInfo {
-    pub id: String,
-    pub name: String,
-    pub channels: u32,
-}
+use crate::host::AudioDevice;
 
-/// Enumerate WASAPI-shared input devices. Opens NO stream, so it is safe to call directly off the
-/// command thread.
-pub fn list_input_devices() -> Result<Vec<InputDeviceInfo>, String> {
+/// The WASAPI-shared capture (`input`) or playback devices. Opens NO stream, so it is safe to call directly
+/// off the command thread. `id` is the stable cpal `DeviceId` string (`host.device_by_id` takes it back). A
+/// device that does not say its name, id or channels is listed with what it lacks.
+pub fn list_devices(input: bool) -> Result<Vec<AudioDevice>, String> {
     let host = cpal::default_host();
-    let devices = host
-        .input_devices()
-        .map_err(|e| format!("cpal input_devices: {e}"))?;
-    let mut out = Vec::new();
-    for dev in devices {
-        // name() is deprecated in 0.18 → description() (Display) for the human name, id() for a
-        // stable handle. Both are fallible; degrade gracefully rather than dropping the device.
-        let name = dev
-            .description()
-            .map(|d| d.to_string())
-            .unwrap_or_else(|_| "Unknown input".to_string());
-        let id = dev
-            .id()
-            .map(|i| i.to_string())
-            .unwrap_or_else(|_| name.clone());
-        let channels = dev
-            .default_input_config()
-            .map(|c| c.channels() as u32)
-            .unwrap_or(0);
-        out.push(InputDeviceInfo { id, name, channels });
-    }
-    Ok(out)
+    let devices: Vec<cpal::Device> = if input {
+        host.input_devices().map_err(|e| format!("cpal input_devices: {e}"))?.collect()
+    } else {
+        host.output_devices().map_err(|e| format!("cpal output_devices: {e}"))?.collect()
+    };
+    let listed = devices.into_iter().map(|dev| {
+        let unnamed = if input { "Unknown input" } else { "Unknown output" };
+        let name = dev.description().map_or_else(|_| unnamed.to_string(), |d| d.to_string());
+        let id = dev.id().map_or_else(|_| name.clone(), |i| i.to_string());
+        let config = if input { dev.default_input_config() } else { dev.default_output_config() };
+        AudioDevice { id, name, channels: config.map_or(0, |c| u32::from(c.channels())) }
+    });
+    Ok(listed.collect())
 }
 
 /// Pick the WASAPI capture device (None = default). The ASIO low-latency tier does NOT go through here —

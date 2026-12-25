@@ -3,17 +3,16 @@
  * at 1280x820 with the keyboard hidden. The README has not shown them since v0.9.0's redesign: its
  * `docs/media/bleeploop-main.webp` and `docs/media/bleeploop-faces.webp` come from a 1920x1080 rig built
  * on this probe, run outside this repo; a run here writes the old pair again. Engine mode
- * on the web engine fake (`src/platform/host.web.ts`), set up as `contact-sheet.mjs` sets up its
- * guitar-first scenes: the plugin host served as available, two stubbed amp-sims scanned and the first
- * picked in slot A (GO LIVE), and every lane, the clock, the beats, the waveforms and the input meter
+ * on the web engine fake (`src/platform/host.web.ts`), with the desktop app's screens on: two
+ * effects scanned, the amp-sim added in slot A (LIVE) with an ECHO, off, behind it, and every lane, the clock, the beats, the waveforms and the input meter
  * scripted on the feed through `__lf.native`.
  *
  * The clip is a jam played with a pointer, the way a player clicks through one: the pointer starts take 1
  * from track 1's record core (a count-in follows), three two-bar takes land on tracks 1-3, and between
  * them, while the loops play, the player switches ECHO on (its plate's lamp), engages DELAY in track 1's FX drawer,
- * swaps slot A's amp-sim (the slot reads "Updating…", then comes back live), then opens the stage view,
- * exits it and presses ✕ ALL twice. That ends it on the first frame's state, so it loops; the rig (IN FX,
- * the lane's FX, slot A) resets behind the stage view, which covers the UI. The pointer is an arrow
+ * adds a second effect through slot A's `+` (its plate reads "loading…", then plays), then opens the stage view,
+ * exits it and presses ✕ ALL twice. That ends it on the first frame's state, so it loops; the rig (slot A's
+ * chain, the lane's FX) resets behind the stage view, which covers the UI. The pointer is an arrow
  * drawn in the page, moved on eased paths between targets found in the DOM, with a press cue on each
  * click; each click is a real mouse
  * click at the same point, so the UI reacts for real, and the feed answers as the engine would (a lane
@@ -58,13 +57,13 @@ const s = (f) => f / RATE; // device frames → seconds
 const framesDir = 'logs/readme-media';
 const CLIP = 'docs/media/bleeploop-demo.webp';
 const STILL = 'docs/media/bleeploop.png';
-const AMP_SIMS = [
+const PLUGINS = [
   { id: 'neural.petrucci-x', name: 'Archetype Petrucci X', format: 'vst3', isEffect: true,
     path: 'C:\\Program Files\\Common Files\\VST3\\Archetype Petrucci X.vst3' },
-  { id: 'neural.nolly-x', name: 'Archetype Nolly X', format: 'vst3', isEffect: true,
-    path: 'C:\\Program Files\\Common Files\\VST3\\Archetype Nolly X.vst3' },
+  { id: 'valhalla.supermassive', name: 'Valhalla Supermassive', format: 'vst3', isEffect: true,
+    path: 'C:\\Program Files\\Common Files\\VST3\\ValhallaSupermassive.vst3' },
 ];
-const SWAP_MS = 700; // the stubbed plugin load's duration: the slot reads "Updating…" meanwhile
+const LOAD_MS = 700; // the second plugin's load: its plate reads "loading…" meanwhile
 const STATUS = { backend: 'Asio', sampleRate: RATE, block: 128, inputName: 'ASIO interface', outputName: 'ASIO interface',
   alignFrames: 700, inputFrames: 350, inputOpen: true, inputChannels: [0, 1] };
 
@@ -207,9 +206,9 @@ const SCRIPT = [
   { t: s(REC1), click: true },
   { t: s(TAKE0) - 0.2, cam: 'full', dur: 1.0 },
   { t: s(TAKE0) - 0.1, move: REST, dur: 0.8 },
-  // Track 1 plays: ECHO on, by the power lamp on its plate in slot A's line.
-  { t: s(LAND1) + 0.15, cam: button('Input echo'), zoom: 1.6, dur: 0.9, pad: { x: 160, y: 60 } },
-  { t: s(LAND1) + 0.2, move: button('Input echo'), dur: 0.9 },
+  // Track 1 plays: ECHO on, by the lamp on its plate in slot A's line.
+  { t: s(LAND1) + 0.15, cam: button('ECHO on'), zoom: 1.6, dur: 0.9, pad: { x: 160, y: 60 } },
+  { t: s(LAND1) + 0.2, move: button('ECHO on'), dur: 0.9 },
   { t: s(LAND1) + 1.4, click: true },
   // DELAY on track 1's FX.
   { t: s(LAND1) + 3.9, cam: button('Track 1 FX'), zoom: 1.5, dur: 0.9, pad: { x: 200, y: 60 } },
@@ -225,11 +224,13 @@ const SCRIPT = [
   { t: s(REC2) - 0.85, move: button('Track 2 record'), dur: 0.7 },
   { t: s(REC2), click: true },
   { t: s(REC2) + 0.1, move: REST, dur: 0.8 },
-  // Tracks 1-2 play: slot A swaps to the other amp-sim.
+  // Tracks 1-2 play: slot A gets a second effect.
   { t: s(LAND2) + 0.15, cam: { role: 'group', name: /^Slot A\b/ }, zoom: 1.5, dur: 0.9, pad: { x: 20, y: 60 } },
-  { t: s(LAND2) + 0.2, move: { role: 'combobox', name: 'Source for slot A' }, dur: 0.8 },
-  { t: s(LAND2) + 1.1, click: true, pick: `${AMP_SIMS[1].name} (VST3)` },
-  { t: s(LAND2) + 2.6, cam: 'full', dur: 1.0 },
+  { t: s(LAND2) + 0.2, move: button("Add to slot A's chain"), dur: 0.7 },
+  { t: s(LAND2) + 0.95, click: true },
+  { t: s(LAND2) + 1.05, move: { role: 'menuitem', name: new RegExp(`^${PLUGINS[1].name}`) }, dur: 0.5 },
+  { t: s(LAND2) + 1.65, click: true },
+  { t: s(LAND2) + 2.9, cam: 'full', dur: 1.0 },
   // Take 3: arm track 3.
   { t: s(REC3) - 0.9, move: button('Track 3 record'), dur: 0.8 },
   { t: s(REC3), click: true },
@@ -268,36 +269,15 @@ await probe(async ({ browser, open }) => {
       p.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
       p.on('pageerror', (e) => errors.push(String(e)));
       await p.clock.install();
-      await p.route('**/src/platform/host.web.ts', async (route) => {
-        const response = await route.fetch();
-        await route.fulfill({ response, body: (await response.text()).replace('available: false', 'available: true') });
-      });
-      await p.addInitScript(() => { window.__lfEngineFake = true; });
+      await p.addInitScript(() => { window.__lfEngineFake = true; window.__lfDesktop = true; });
     } });
     await page.waitForFunction(() => window.__lf.native.opened.length === 1, undefined, { timeout: 5000 });
     await page.evaluate(() => window.__lf.layoutStore.setKeyboardPlacement('hidden'));
-    await page.evaluate(async ({ ampSims, swapMs }) => {
-      const { platform } = await import('/src/platform/index.ts');
-      const instrument = await import('/src/ui/state/instrument.ts');
-      const host = platform.pluginHost;
-      const deadline = Date.now() + 10000;
-      while (!instrument.nativeHostReady() || instrument.scanning()) {
-        if (Date.now() > deadline) throw new Error('native host boot did not finish');
-        await new Promise((r) => setTimeout(r, 50));
-      }
-      host.scanPlugins = async () => ampSims;
-      // A load takes a moment, as a native one does; the first pick, before the clock pauses, at once.
-      host.loadPlugin = async (slot, path) => {
-        const descriptor = ampSims.find((p) => p.path === path);
-        if (window.__mediaSlowLoad) await new Promise((r) => setTimeout(r, swapMs));
-        return { slot, descriptor };
-      };
-      host.unloadPlugin = async () => {};
-      host.openEditor = async () => {};
-      host.closeEditor = async () => {};
-      host.listParams = async () => [];
-      await instrument.scanForPlugins();
-    }, { ampSims: AMP_SIMS, swapMs: SWAP_MS });
+    await page.evaluate(async (plugins) => {
+      const { chain } = window.__lf.native;
+      chain.plugins.splice(0, chain.plugins.length, ...plugins.map((descriptor) => ({ descriptor, latency: 0 })));
+      await (await import('/src/ui/state/instrument.ts')).scanForPlugins();
+    }, PLUGINS);
     const t0 = (await page.evaluate(() => Date.now())) + 1500;
     await page.evaluate(({ status, rate, t0 }) => window.__lf.native.emit({
       seq: 1, reset: true, device: [], status,
@@ -310,12 +290,14 @@ await probe(async ({ browser, open }) => {
       meter: { peak: [0.03, 0], clip: [false, false], record: 0.03 },
       peaks: [],
     }), { status: STATUS, rate: RATE, t0 });
-    const source = page.getByRole('combobox', { name: 'Source for slot A', exact: true });
-    await source.locator('option', { hasText: AMP_SIMS[0].name }).waitFor({ state: 'attached' });
-    await source.selectOption({ label: `${AMP_SIMS[0].name} (VST3)` });
+    await page.evaluate(async ({ format, path, id }) => {
+      const { addUnit } = await import('/src/ui/state/chain.ts');
+      await addUnit(0, { kind: 'plugin', plugin: { format, path, id } });
+      await addUnit(0, { kind: 'echo', bypass: true });
+    }, PLUGINS[0]);
     await page.getByRole('button', { name: 'Live input for slot A', exact: true, pressed: true }).waitFor();
     await page.evaluate(() => document.activeElement?.blur());
-    await page.evaluate(() => { window.__mediaSlowLoad = true; });
+    await page.evaluate((ms) => { Object.defineProperty(window.__lf.native.chain, 'holdLoading', { get: () => new Promise((done) => setTimeout(done, ms)) }); }, LOAD_MS);
     await page.clock.pauseAt(t0);
     return { context, page, t0 };
   }
@@ -374,15 +356,7 @@ await probe(async ({ browser, open }) => {
         if (a.click) {
           pointer.pressAt = a.t;
           const p = screen(pointer);
-          if (a.pick) {
-            // The select under the pointer: chosen without opening its native dropdown.
-            await page.mouse.move(p.x, p.y);
-            const el = page.getByRole('combobox', { name: 'Source for slot A', exact: true });
-            await el.selectOption({ label: a.pick });
-            await page.evaluate(() => document.activeElement?.blur());
-          } else {
-            await page.mouse.click(p.x, p.y);
-          }
+          await page.mouse.click(p.x, p.y);
         }
       }
       // The pointer's glide: eased, with a slight arc.
@@ -459,15 +433,13 @@ await probe(async ({ browser, open }) => {
       });
       if (dir && prev < RESET && frame >= RESET) {
         // Behind the stage view: the rig back to the first frame's (a rig setting outlives CLEAR ALL).
-        await page.evaluate(async (name) => {
-          const { engineInputSends } = await import('/src/ui/state/engine-store.ts');
-          engineInputSends.setOn('echo', false);
+        await page.evaluate(async () => {
+          const { chain } = window.__lf.native;
+          const [, echo, added] = chain.chains()[0].units;
+          await chain.host.remove(added.id);
+          (await import('/src/ui/state/chain.ts')).toggleUnit(echo.id);
           window.__lf.looper.setFxBypass(0, 3, true); // DELAY, `FX_META`'s order
-          // The picker sits under the modal stage view, out of Playwright's reach: picked as a change event.
-          const picker = document.querySelector('select[aria-label="Source for slot A"]');
-          picker.value = [...picker.options].find((o) => o.textContent.includes(name)).value;
-          picker.dispatchEvent(new Event('change', { bubbles: true }));
-        }, AMP_SIMS[0].name);
+        });
       }
       prev = frame;
       await page.clock.runFor(1000 / FPS);

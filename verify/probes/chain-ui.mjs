@@ -1,8 +1,7 @@
 /**
  * The chain in the slot row and the OTT's face (`src/ui/units/`), driven as a player drives them, on the
  * browser fake's chain (`docs/unit-contract.md` §10, `src/platform/chain-fake.ts`): the row draws each slot's
- * chain from the feed's `chains` while `platform.chain.available` (here: the probe asks for the chain with
- * `__lfChainFake`; every other probe keeps the fixed topology, the native build's look today).
+ * chain from the feed's `chains` while `platform.chain.available`.
  *
  * - add: each built-in through the `+` menu (ECHO, REVERB, RING MOD, OTT), a synth and a plugin; each is
  *   one `add` call at the chain's end and a plate in the chain's order, its mark beside its name;
@@ -26,7 +25,10 @@
  *   add's lamp adds the same unit again at its place, bypassed if it was, and failing again leaves it failed;
  * - LIVE follows the applied head: a synth still loading does not take it away;
  * - a plugin added from `+` starts itself once seated: LIVE where the chain takes input, unless the player
- *   pressed LIVE since; the chain's first plugin opens its editor; one a take held back, or restored, nothing;
+ *   pressed LIVE since; the chain's first plugin opens its editor; one a take held back, one that seats while a
+ *   lane records or waits to, or a restored one, nothing; it starts once its add answered `seated` and the feed
+ *   shows it so, whichever comes first;
+ * - the GO LIVE pedal passes a slot a SYNTH heads: it stops and starts the amp in the other slot;
  * - the keys slot follows a source once it applies at a chain's head: the player's add of a SYNTH or of an
  *   instrument plugin (an effect's add moves nothing), a restored one (a scripted report, no call) only while
  *   the player has chosen nothing this launch;
@@ -42,6 +44,7 @@
  *   stays on its way when a device-down batch beside it drops a press; a key pressed after a pick the router
  *   took, before the feed shows it, gets its note-off, and one held before it (released with the pick)
  *   sends none;
+ * - an editor opened before its slot folded is closed, not opened again, by the next press;
  * - the row's popovers hang from their plate (the name's Parameters, the `+` menu);
  * - the OTT face: a press on the plate's name opens it under the row; DEPTH by the keyboard and by a drag
  *   sends `SetUnitParam` and shows the feed's value; its glass (read-outs, NOW ladders, history, level
@@ -51,7 +54,6 @@
  *   each unit's expected controls present, reached by the pointer (in the window, inside every box that
  *   clips it, topmost) and by Tab; the `+` always in sight; a scrolling line's cue outside the plates and
  *   no mask over their text; the face's legends at 12 px or more and its controls in reach;
- * - with the chain flag off, a `chains` frame changes nothing the UI holds.
  *
  * Each check is soft (`check`): a run reports every red one, then fails. `--shots=<dir>` writes screenshots
  * (`chain-<scene>-<W>x<H>.png`): the chain of four and the face open with its meters live at each size, a drag
@@ -100,7 +102,6 @@ await probe(async ({ open }) => {
       init: (p) =>
         p.addInitScript(() => {
           window.__lfEngineFake = true;
-          window.__lfChainFake = true;
         }),
     });
     current = page;
@@ -921,7 +922,7 @@ await probe(async ({ open }) => {
         const resent = (await sent()).slice(atReset).filter((c) => c.SetSlotGain);
         assert.deepEqual(resent, [], `a reset sends no slot level: ${JSON.stringify(resent)}`);
       });
-      await check('a synth choice on a slot a SYNTH heads is a pick on it: the + menu and the legacy picker; the drum layout follows the pick', async () => {
+      await check('a synth choice on a slot a SYNTH heads is a pick on it: from the + menu and beside it; the drum layout follows the pick', async () => {
         const inputSent = () => page.evaluate(() => JSON.parse(JSON.stringify(window.__lf.native.inputSent)));
         const picks = async (from) => (await inputSent()).slice(from).filter((e) => e.pickSynth).map((e) => e.pickSynth);
         const adds = async () => (await calls()).filter((x) => x[0] === 'add').length;
@@ -957,7 +958,7 @@ await probe(async ({ open }) => {
         await settle();
         assert.deepEqual(await picks(from), [], 'the same pick again: no pick sent');
         assert.equal(await adds(), addsBefore, 'and no add');
-        // the legacy picker's call in chain mode: a pick too
+        // the same choice from outside the menu: a pick too
         from = (await inputSent()).length;
         await page.evaluate(() => window.__lf.selectSynth(1, 'lead'));
         await settle();
@@ -1180,6 +1181,23 @@ await probe(async ({ open }) => {
         });
       });
       await page.setViewportSize({ width: W, height: H });
+      await check('a fold keeps an open editor: shown again, the next press closes the window', async () => {
+        await show('a');
+        const amp = await unitOf('plugin', 0);
+        const item = page.getByRole('menuitemcheckbox', { name: 'Editor', exact: true });
+        const press = async () => {
+          await plate(amp).locator('.plate__menu').click();
+          await item.click();
+        };
+        if (!(await page.evaluate((u) => window.__lf.native.chain.editorsOpen.has(u), amp))) await press();
+        await show('b');
+        assert.equal(await page.locator('.slot--a .slot__fold').count(), 1, 'slot A folded');
+        await show('a');
+        const from = (await calls()).length;
+        await press();
+        await settle();
+        assert.deepEqual((await calls()).slice(from), [['closeEditor', amp]]);
+      });
       await show('a');
     }
     await show('a');
@@ -1260,7 +1278,6 @@ await probe(async ({ open }) => {
       init: (p) =>
         p.addInitScript(() => {
           window.__lfEngineFake = true;
-          window.__lfChainFake = true;
         }),
     });
     current = page;
@@ -1298,7 +1315,7 @@ await probe(async ({ open }) => {
       const amp = (await units(0)).at(-1);
       assert.deepEqual(await started(), { live: [0], editors: [amp] });
       await add('a', 'Fake Lookahead');
-      assert.deepEqual((await started()).editors, [], 'no second window');
+      assert.deepEqual(await started(), { live: [0], editors: [] }, 'live, and no second window');
     });
     await check('a picked plugin: an instrument takes no input, so its editor alone opens', async () => {
       await add('b', 'Fake Synth');
@@ -1338,6 +1355,110 @@ await probe(async ({ open }) => {
       await settle();
       assert.deepEqual(await started(), { live: [], editors: [] }, 'restored');
     });
+    /** Lane 2 as a take leaves it: recording, counting in (`armed`), listening (`autoArmed`), overdubbing, or empty. */
+    const take = (state, info = {}) => emit({ events: [{ Lane: { frame: 0, lane: 1, info: { ...lane(state), ...info } } }] });
+    /** Hold the plugin's load, run `during`, and let it seat. */
+    const whileLoading = async (during) => {
+      await page.evaluate(() => {
+        window.__lf.native.chain.holdLoading = new Promise((r) => (window.__release = r));
+      });
+      try {
+        await add('a', 'Fake Amp');
+        await during();
+      } finally {
+        await page.evaluate(() => {
+          window.__lf.native.chain.holdLoading = null;
+          window.__release?.();
+        });
+      }
+      await settle();
+      assert.equal(await page.locator('.slot--a .unit').getAttribute('data-state'), 'seated');
+    };
+    for (const [what, state, info] of [
+      ['records', 'Recording'],
+      ['counts in', 'Recording', { armed: true }],
+      ['listens', 'Recording', { autoArmed: true }],
+      ['overdubs', 'Overdubbing', { length: 96000 }],
+    ])
+      await check(`a picked plugin that seats while a lane ${what} starts nothing, then or after the take`, async () => {
+        await clear();
+        await started();
+        await whileLoading(() => take(state, info));
+        assert.deepEqual(await started(), { live: [], editors: [] }, 'in the take');
+        await take('Empty');
+        await settle();
+        assert.deepEqual(await started(), { live: [], editors: [] }, 'after it');
+      });
+    await check('a picked plugin starts once its add answered and the feed shows it seated, in either order', async () => {
+      await clear();
+      await started();
+      await page.evaluate(() => {
+        const { chain } = window.__lf.platform;
+        const add = chain.add.bind(chain);
+        const gate = new Promise((r) => (window.__answer = r));
+        chain.add = async (...args) => {
+          const answer = await add(...args);
+          await gate;
+          return answer;
+        };
+        window.__unpatch = () => (chain.add = add);
+      });
+      await add('a', 'Fake Amp');
+      const [first] = await units(0);
+      assert.equal(await page.locator('.slot--a .unit').getAttribute('data-state'), 'seated');
+      assert.deepEqual(await started(), { live: [], editors: [] }, 'seated in the feed, the add not answered');
+      await page.evaluate(() => window.__answer());
+      await settle();
+      assert.deepEqual(await started(), { live: [0], editors: [first] }, 'the add answered');
+      await page.evaluate(() => window.__unpatch());
+      await clear();
+      await started();
+      await page.evaluate(() => {
+        const { chain } = window.__lf.platform;
+        const add = chain.add.bind(chain);
+        chain.add = async (...args) => {
+          void add(...args);
+          return 'seated';
+        };
+        window.__unpatch = () => (chain.add = add);
+      });
+      await whileLoading(async () => assert.deepEqual(await started(), { live: [], editors: [] }, 'answered, the feed still loading'));
+      assert.deepEqual(await started(), { live: [0], editors: await units(0) }, 'the feed shows it seated');
+      await page.evaluate(() => window.__unpatch());
+    });
+    await check('the GO LIVE pedal passes a slot a SYNTH heads: it stops and starts the amp in the other slot', async () => {
+      await clear();
+      const live = () => page.evaluate(async () => (await import('/src/ui/state/native-io.ts')).inputArmed());
+      const set = async (a, b) => {
+        await emit({ live: [a, b] });
+        await settle();
+      };
+      /** The slots whose LIVE toggle one press sent. */
+      const pedal = async () => {
+        const at = await page.evaluate(() => window.__lf.native.sent.length);
+        await page.evaluate(async () => (await import('/src/app/actions.ts')).runAction('goLive'));
+        await settle();
+        return page.evaluate((n) => window.__lf.native.sent.slice(n).flatMap((c) => c.Action?.Toggle?.Live ?? []), at);
+      };
+      await add('a', 'Fake Amp');
+      await add('b', 'Lead');
+      assert.equal(await page.evaluate(() => window.__lf.activeSlot()), 1, 'B is the active slot');
+      for (const b of [false, true]) {
+        await set(true, b); // B still flagged live from before its SYNTH: it passes no input now
+        assert.deepEqual(await live(), [true, b]);
+        assert.deepEqual(await pedal(), [0], `B's flag ${b}`);
+      }
+      await set(false, false);
+      assert.deepEqual(await pedal(), [0], 'and starts it');
+      for (const id of await units(1)) await page.evaluate((u) => window.__lf.platform.chain.remove(u), id);
+      for (const a of [true, false]) {
+        await set(a, false);
+        assert.deepEqual(await pedal(), [0], `B active and empty, the amp's flag ${a}: no bare microphone in B`);
+      }
+      for (const id of await units(0)) await page.evaluate((u) => window.__lf.platform.chain.remove(u), id);
+      await set(false, false);
+      assert.deepEqual(await pedal(), [1], 'both empty: the active one');
+    });
     await page.close();
   }
 
@@ -1348,7 +1469,6 @@ await probe(async ({ open }) => {
       init: (p) =>
         p.addInitScript(() => {
           window.__lfEngineFake = true;
-          window.__lfChainFake = true;
         }),
     });
     current = page;
@@ -1415,7 +1535,6 @@ await probe(async ({ open }) => {
       init: (p) =>
         p.addInitScript(() => {
           window.__lfEngineFake = true;
-          window.__lfChainFake = true;
         }),
     });
     current = page;
@@ -1450,7 +1569,6 @@ await probe(async ({ open }) => {
       init: (p) =>
         p.addInitScript(() => {
           window.__lfEngineFake = true;
-          window.__lfChainFake = true;
         }),
     });
     current = page;
@@ -1477,28 +1595,6 @@ await probe(async ({ open }) => {
       await add('Lead');
       assert.equal((await page.evaluate(() => window.__lf.native.chain.chains()[0].units[0]?.kind)), 'synth', 'a SYNTH heads A');
       assert.deepEqual(await kbd(), { placement: 'bottom', tool: 'true', waits: false }, 'the picked SYNTH shows the keyboard where it returns and spends the wait');
-    });
-    await page.close();
-  }
-
-  // ── the chain flag off: a `chains` frame changes nothing the UI holds ───────────────────────────────
-  {
-    const { page } = await open({
-      viewport: { width: 1920, height: 1080 },
-      init: (p) =>
-        p.addInitScript(() => {
-          window.__lfEngineFake = true;
-        }),
-    });
-    current = page;
-    await check('flag off: the fixed topology, and a chains frame is no state of the row', async () => {
-      const emit = (frame) => page.evaluate((f) => window.__lf.native.emit(f), { seq: 1, reset: false, events: [], ...frame });
-      await emit({ reset: true, settings: [], events: emptyLanes() });
-      const unit = { id: 7, kind: 'echo', params: {}, bypass: false, source: false, name: 'ECHO', latency: 0, state: 'seated' };
-      await emit({ chains: [{ units: [unit], latency: 0, held: false }, { units: [], latency: 0, held: false }], unitMeters: [{ unit: 7, out: [0, 0] }] });
-      await page.waitForTimeout(100);
-      assert.equal(await page.locator('.unit').count(), 0, 'no chain drawn');
-      assert.equal(await page.evaluate(() => window.__lf.chainRow()[0].units.length), 0, 'the report is not applied');
     });
     await page.close();
   }

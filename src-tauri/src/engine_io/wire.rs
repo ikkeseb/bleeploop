@@ -1337,7 +1337,7 @@ mod tests {
         }
     }
 
-    const MIDI_EVENTS: usize = 11;
+    const MIDI_EVENTS: usize = 12;
     fn midi_event_index(e: &MidiEvent) -> usize {
         match e {
             MidiEvent::Ports { .. } => 0,
@@ -1351,6 +1351,7 @@ mod tests {
             MidiEvent::Pressed => 8,
             MidiEvent::Store { .. } => 9,
             MidiEvent::Held { .. } => 10,
+            MidiEvent::RecWaits { .. } => 11,
         }
     }
 
@@ -1454,6 +1455,8 @@ mod tests {
             MidiEvent::AwaitingRelease { binding: None },
             MidiEvent::Learned { binding: pad() },
             MidiEvent::Refused { reason: LearnRefusal::HoldControlsTaken },
+            MidiEvent::RecWaits { target: None },
+            MidiEvent::RecWaits { target: Some(2) },
             MidiEvent::Run { action: UiAction::GoLive },
             MidiEvent::Run { action: UiAction::StageView },
             MidiEvent::Run { action: UiAction::StageNextView },

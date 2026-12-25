@@ -1,13 +1,12 @@
 //! OWNS: the chain commands (E2, `docs/unit-contract.md` §2): the `chain_*` Tauri commands the UI's
 //! `ChainHost` calls (`src/platform/host.ts`), the per-slot call order, the built-in and plugin unit
-//! owners, the run exclusion with legacy plugin slots, shutdown teardown, plugin adds, reload, editor
+//! owners, shutdown teardown, plugin adds, reload, editor
 //! affinity, params, tone tokens, and `chain:*` window events. JSON arguments are camelCase; every
 //! command that can wait runs on `spawn_blocking`.
 //!
 //! The epoch (`host_init`'s `frontendEpoch`) is checked at entry: a call from a replaced document is
 //! refused; a call already running finishes and its unit stays (the units are the host's, and the new
-//! document reads them from the reset frame). `plugin:*`, `plugin_*` and `host_init` are untouched:
-//! chain units emit `chain:*` only.
+//! document reads them from the reset frame).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{
@@ -15,11 +14,11 @@ use std::sync::atomic::{
     Ordering::{Acquire, Relaxed, Release},
 };
 use std::sync::mpsc::SyncSender;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use lf_engine::{InstallToken, SeatRefusal, UnitId, UnitKind, SLOT_COUNT};
+use lf_engine::{InstallToken, UnitId, UnitKind, SLOT_COUNT};
 use lf_rig::{AddFail, AddOk, AddState, Retry};
 use serde::Serialize;
 use tauri::Emitter;
@@ -27,17 +26,16 @@ use tauri::Emitter;
 use super::builtins::Builtins;
 use super::chain::{PlateState, PluginRef, UnitSpec};
 use super::mode::{engine, EngineApp};
-use super::plugins::EngineSlot;
 use super::unit_host::{
     self, Activated, At, Back, BuiltinFactory, HostMint, Op, OpState, Removal, Spec, SubmitError, Unit, UnitHost,
 };
 use super::EngineHost;
-use crate::host::engine_slot::{EngineSlotEvent, EventSink, PluginFormat};
+use crate::host::owned_plugin::{PluginEvent, EventSink, PluginFormat};
 use crate::host::tone::{Saved, ToneBinding, ToneKey, ToneStore, ToneTokens};
-use crate::host::unit_owner::{self, Answer, ExitLatch, FailClass, LoadFail, UnitOwner};
+use crate::host::unit_owner::{self, refusal_reason, submit_error_reason, Answer, ExitLatch, FailClass, LoadFail, UnitOwner};
 use crate::host::{ParamDesc, PluginHostState};
 
-/// The plugin scan JACK's adds read: `paths` in, the bundles found (`mode::scan_in` in the app, a list in a test).
+/// The plugin scan JACK's adds read: `paths` in, the bundles found (`host::scan_paths` in the app, a list in a test).
 #[cfg(target_os = "linux")]
 pub(crate) type Scan = Box<dyn Fn(&[String]) -> Result<Vec<crate::host::PluginDescriptor>, String> + Send + Sync>;
 
@@ -68,7 +66,8 @@ const BUILTIN_EXIT_WAIT: Duration = Duration::from_millis(200);
 /// Bound for stopping/joining a late entry that finished opening after `join_all` already completed.
 const LATE_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Unheld wait bound for `chain_remove` and `chain_move` (mirrors `host::engine_slot::REMOVE_TIMEOUT`).
+/// Unheld wait bound for `chain_remove` and `chain_move`: a crossfade and a block, with room for a slow device.
+/// (Tests wait 10 s: the render thread of a `TestDevice` can starve for 2 s on a loaded machine.)
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 10 } else { 2 });
 
 /// How long an add waits for a leaving instance of the same plugin file ([`Chains::wait_departing`]).
@@ -98,14 +97,18 @@ pub(crate) const PARAM_CHANGED: &str = "chain:param-changed";
 /// The window event a unit's plugin sends when its parameter list/values changed wholesale.
 pub(crate) const PARAMS_CHANGED: &str = "chain:params-changed";
 
-/// Pure mapping from an owner's [`EngineSlotEvent`] to its `chain:*` window event name and payload.
-pub(crate) fn chain_event(unit: UnitId, event: EngineSlotEvent) -> (&'static str, serde_json::Value) {
+/// The window event a unit sends when its load could not restore the plugin's stored settings.
+pub(crate) const TONE_FAILED: &str = "chain:tone-failed";
+
+/// Pure mapping from an owner's [`PluginEvent`] to its `chain:*` window event name and payload.
+pub(crate) fn chain_event(unit: UnitId, event: PluginEvent) -> (&'static str, serde_json::Value) {
     match event {
-        EngineSlotEvent::EditorClosed => (EDITOR_CLOSED, serde_json::json!({ "unit": unit })),
-        EngineSlotEvent::ParamChanged { id, value } => {
+        PluginEvent::EditorClosed => (EDITOR_CLOSED, serde_json::json!({ "unit": unit })),
+        PluginEvent::ParamChanged { id, value } => {
             (PARAM_CHANGED, serde_json::json!({ "unit": unit, "id": id, "value": value }))
         }
-        EngineSlotEvent::ParamsChanged => (PARAMS_CHANGED, serde_json::json!({ "unit": unit })),
+        PluginEvent::ParamsChanged => (PARAMS_CHANGED, serde_json::json!({ "unit": unit })),
+        PluginEvent::ToneFailed { name } => (TONE_FAILED, serde_json::json!({ "unit": unit, "name": name })),
     }
 }
 
@@ -882,7 +885,6 @@ impl Chains {
         &self,
         host: &EngineHost,
         doc: (&PluginHostState, u32),
-        slots: &Mutex<[EngineSlot; SLOT_COUNT]>,
         tones: Option<&ToneStore>,
         slot: usize,
         unit: UnitId,
@@ -896,7 +898,7 @@ impl Chains {
         self.admits(&spec)?;
         // After the scan, which may take seconds: the page may have been replaced meanwhile.
         current_document(doc.0, doc.1)?;
-        match self.add_unit(host, slots, tones, slot, unit, spec, at, tone_token, sink, open) {
+        match self.add_unit(host, tones, slot, unit, spec, at, tone_token, sink, open) {
             Ok(AddOk { state: AddState::Waiting, .. }) => Ok(Added::Waiting),
             // `Matched` is the host add's answer (D9), never the player's.
             Ok(AddOk { state: AddState::Seated | AddState::Matched, .. }) => Ok(Added::Seated),
@@ -913,7 +915,6 @@ impl Chains {
     pub(crate) fn add_unit<E: Into<LoadFail>>(
         &self,
         host: &EngineHost,
-        slots: &Mutex<[EngineSlot; SLOT_COUNT]>,
         tones: Option<&ToneStore>,
         slot: usize,
         unit: UnitId,
@@ -923,7 +924,7 @@ impl Chains {
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<AddOk, AddFail> {
-        self.add_at(host, slots, tones, slot, unit, spec, At::Index(at), None, tone_token.map_or(LoadTone::Stored, LoadTone::Parked), sink, open)
+        self.add_at(host, tones, slot, unit, spec, At::Index(at), None, tone_token.map_or(LoadTone::Stored, LoadTone::Parked), sink, open)
     }
 
     /// The rig's restore add (D9, `RestoreHost::add`): [`Self::add_unit`] at `place` instead of a plate
@@ -940,7 +941,6 @@ impl Chains {
     pub(crate) fn add_as_host<E: Into<LoadFail>>(
         &self,
         host: &EngineHost,
-        slots: &Mutex<[EngineSlot; SLOT_COUNT]>,
         tones: Option<&ToneStore>,
         slot: usize,
         unit: UnitId,
@@ -950,7 +950,7 @@ impl Chains {
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<AddOk, AddFail> {
-        self.add_at(host, slots, tones, slot, unit, spec, At::Place(place), engine, LoadTone::Stored, sink, open)
+        self.add_at(host, tones, slot, unit, spec, At::Place(place), engine, LoadTone::Stored, sink, open)
     }
 
     /// A recall's load (`rig/recall.rs`): [`Self::add_unit`] up to where the unit would enter the engine. It
@@ -959,7 +959,6 @@ impl Chains {
     pub(crate) fn stage<E: Into<LoadFail>>(
         &self,
         host: &EngineHost,
-        slots: &Mutex<[EngineSlot; SLOT_COUNT]>,
         tones: Option<&ToneStore>,
         slot: usize,
         unit: UnitId,
@@ -968,7 +967,7 @@ impl Chains {
         sink: EventSink,
         open: Open<'_, E>,
     ) -> Result<AddOk, AddFail> {
-        self.add_at(host, slots, tones, slot, unit, spec, At::Staged, None, load_tone, sink, open)
+        self.add_at(host, tones, slot, unit, spec, At::Staged, None, load_tone, sink, open)
     }
 
     /// End those of `ids` that were staged ([`Self::taken_out`]), one the engine refused included.
@@ -1000,7 +999,6 @@ impl Chains {
     fn add_at<E: Into<LoadFail>>(
         &self,
         host: &EngineHost,
-        slots: &Mutex<[EngineSlot; SLOT_COUNT]>,
         tones: Option<&ToneStore>,
         slot: usize,
         unit: UnitId,
@@ -1014,12 +1012,11 @@ impl Chains {
         self.sweep(Some(host));
         let (spec, bypassed) = spec.into_spec().map_err(refused)?;
         match spec {
-            Spec::Legacy => Err(refused("legacy unit spec is not valid for chain_add".to_string())),
             Spec::Builtin { kind, params } => {
-                self.add_builtin(host, slots, slot, unit, kind, params, at, engine, bypassed)
+                self.add_builtin(host, slot, unit, kind, params, at, engine, bypassed)
             }
             Spec::Plugin(plugin) => {
-                self.add_plugin(host, slots, tones, slot, unit, plugin, at, engine, bypassed, load_tone, sink, open)
+                self.add_plugin(host, tones, slot, unit, plugin, at, engine, bypassed, load_tone, sink, open)
             }
         }
     }
@@ -1105,7 +1102,6 @@ impl Chains {
     fn add_plugin<E: Into<LoadFail>>(
         &self,
         host: &EngineHost,
-        slots: &Mutex<[EngineSlot; SLOT_COUNT]>,
         tones: Option<&ToneStore>,
         slot: usize,
         unit: UnitId,
@@ -1136,8 +1132,8 @@ impl Chains {
         }
         engine_kept(host, engine)?;
 
-        // Lock order: order[slot] -> id_guard -> slots -> host.core.state.
-        let unit_host = match self.mint(host, slots, slot, unit, Spec::Plugin(plugin.clone()), at, bypassed)? {
+        // Lock order: order[slot] -> id_guard -> host.core.state.
+        let unit_host = match self.mint(host, slot, unit, Spec::Plugin(plugin.clone()), at, bypassed)? {
             HostMint::New(unit_host) => unit_host,
             HostMint::Matched(token) => return Ok(AddOk { state: AddState::Matched, token }),
         };
@@ -1158,7 +1154,7 @@ impl Chains {
             (store, load_tone) => {
                 let prepare = || -> Result<ToneBinding, String> {
                     let store = store.ok_or_else(|| "no app-local data folder to keep tones in".to_string())?;
-                    let key = ToneKey::Unit { unit, slot, identity: plugin.clone() };
+                    let key = ToneKey { unit, slot, identity: plugin.clone() };
                     let imported = if let LoadTone::Parked(tok) = load_tone {
                         let parked = self.tokens.lock().unwrap_or_else(|e| e.into_inner()).take(tok, &plugin)
                             .ok_or_else(|| format!("tone token {tok} is not parked for {}", plugin.path))?;
@@ -1272,14 +1268,12 @@ impl Chains {
 
     /// Reserve `unit` under `order[slot]` (held by the caller) and mint its install token
     /// (`EngineHost::unit`, or `EngineHost::host_unit` for a host add's place, which may match a plate
-    /// instead): refused at once for a legacy plugin slot in this run, for the player while a recall has the
-    /// slot, or as the host says (no slot, closing, the id reserved or still leaving, a full chain), each
+    /// instead): refused at once for the player while a recall has the slot, or as the host says (no slot, closing, the id reserved or still leaving, a full chain), each
     /// before any unit code ran.
     #[allow(clippy::too_many_arguments)]
     fn mint(
         &self,
         host: &EngineHost,
-        slots: &Mutex<[EngineSlot; SLOT_COUNT]>,
         slot: usize,
         unit: UnitId,
         spec: Spec,
@@ -1290,14 +1284,6 @@ impl Chains {
             self.not_recalled(slot).map_err(refused)?;
         }
         let _id_guard = self.id_guard.lock().unwrap_or_else(|e| e.into_inner());
-        let slots_guard = slots.lock().map_err(|_| refused("engine slots poisoned".to_string()))?;
-        for (s, entry) in slots_guard.iter().enumerate() {
-            if !matches!(entry, EngineSlot::Empty) {
-                return Err(refused(format!(
-                    "a plugin is loaded in slot {s} through the plugin slot: restart the app to use chains"
-                )));
-            }
-        }
         let minted = match at {
             At::Index(at) => host.unit(slot, unit, spec, at, bypassed).map(HostMint::New),
             At::Place(place) => host.host_unit(slot, unit, spec, place, bypassed),
@@ -1318,7 +1304,6 @@ impl Chains {
     fn add_builtin(
         &self,
         host: &EngineHost,
-        slots: &Mutex<[EngineSlot; SLOT_COUNT]>,
         slot: usize,
         unit: UnitId,
         kind: UnitKind,
@@ -1337,8 +1322,8 @@ impl Chains {
         }
         engine_kept(host, engine)?;
 
-        // Lock order: order[slot] -> id_guard -> slots -> host.core.state.
-        let unit_host = match self.mint(host, slots, slot, unit, Spec::Builtin { kind, params: params.clone() }, at, bypassed)? {
+        // Lock order: order[slot] -> id_guard -> host.core.state.
+        let unit_host = match self.mint(host, slot, unit, Spec::Builtin { kind, params: params.clone() }, at, bypassed)? {
             HostMint::New(unit_host) => unit_host,
             HostMint::Matched(token) => return Ok(AddOk { state: AddState::Matched, token }),
         };
@@ -1514,9 +1499,25 @@ impl Chains {
         }
     }
 
-    /// Remove `unit` from its chain, as the player asked. Resolves the slot and unit under the slot's order
-    /// mutex (and `id_guard`, so a freed id reused in the other slot cannot be mutated under the wrong lock),
-    /// then releases `order` before waiting across a take, however long that take is.
+    /// `unit`'s slot with its order lock and the id guard, where it still is once both are held: an id freed
+    /// and reused in the other slot is never changed under the wrong lock.
+    fn lock_slot_of(&self, host: &EngineHost, unit: UnitId) -> Result<(usize, MutexGuard<'_, ()>, MutexGuard<'_, ()>), String> {
+        loop {
+            let slot = find_unit_slot(host, unit)?;
+            #[cfg(test)]
+            if let Some(hook) = self.after_slot_lookup_hook.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                hook(slot);
+            }
+            let order = self.order[slot].lock().unwrap_or_else(|e| e.into_inner());
+            let id_guard = self.id_guard.lock().unwrap_or_else(|e| e.into_inner());
+            if find_unit_slot(host, unit)? == slot {
+                return Ok((slot, order, id_guard));
+            }
+        }
+    }
+
+    /// Remove `unit` from its chain, as the player asked. The slot's order lock goes before the wait across a
+    /// take, however long that take is.
     pub(crate) fn remove(
         &self,
         host: &EngineHost,
@@ -1525,35 +1526,11 @@ impl Chains {
     ) -> Result<(), String> {
         current_document(doc.0, doc.1)?;
         self.sweep(Some(host));
-        let (order, token, removal) = loop {
-            let slot = find_unit_slot(host, unit)?;
-            #[cfg(test)]
-            if let Some(hook) = self.after_slot_lookup_hook.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                hook(slot);
-            }
-            let order = self.order[slot].lock().unwrap_or_else(|e| e.into_inner());
-            let _id_guard = self.id_guard.lock().unwrap_or_else(|e| e.into_inner());
-            let still_in_slot = {
-                let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
-                match state.model.find_plate(unit) {
-                    Some((_, p)) if p.legacy => {
-                        return Err(format!("unit {unit} belongs to a legacy plugin slot, not a chain"));
-                    }
-                    Some((s, _)) if s == slot => true,
-                    Some(_) => false,
-                    None => return Err(format!("unit {unit} not found")),
-                }
-            };
-            if !still_in_slot {
-                continue;
-            }
-            let token = {
-                let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-                reg.get(&unit).map(|e| e.token)
-            };
-            self.not_recalled(slot)?;
-            break (order, token, host.remove_unit(unit)?);
-        };
+        let (slot, order, id_guard) = self.lock_slot_of(host, unit)?;
+        let token = lock_registry(&self.registry).get(&unit).map(|e| e.token);
+        self.not_recalled(slot)?;
+        let removal = host.remove_unit(unit)?;
+        drop(id_guard);
         match removal {
             Removal::Plate if token.is_none() => return Ok(()),
             Removal::Plate => drop(order),
@@ -1563,8 +1540,7 @@ impl Chains {
         Ok(())
     }
 
-    /// Move `unit` to plate index `to` within its own slot. Resolves the slot and unit under the
-    /// slot's order mutex (and `id_guard`), then releases `order` before waiting across a take.
+    /// Move `unit` to plate index `to` within its own slot; its locks as [`Self::remove`]'s.
     pub(crate) fn move_unit(
         &self,
         host: &EngineHost,
@@ -1574,32 +1550,10 @@ impl Chains {
     ) -> Result<(), String> {
         current_document(doc.0, doc.1)?;
         self.sweep(Some(host));
-        let (order, op) = loop {
-            let slot = find_unit_slot(host, unit)?;
-            #[cfg(test)]
-            if let Some(hook) = self.after_slot_lookup_hook.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-                hook(slot);
-            }
-            let order = self.order[slot].lock().unwrap_or_else(|e| e.into_inner());
-            let _id_guard = self.id_guard.lock().unwrap_or_else(|e| e.into_inner());
-            let still_in_slot = {
-                let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
-                match state.model.find_plate(unit) {
-                    Some((_, p)) if p.legacy => {
-                        return Err(format!("unit {unit} belongs to a legacy plugin slot, not a chain"));
-                    }
-                    Some((s, _)) if s == slot => true,
-                    Some(_) => false,
-                    None => return Err(format!("unit {unit} not found")),
-                }
-            };
-            if !still_in_slot {
-                continue;
-            }
-            self.not_recalled(slot)?;
-            let op = host.move_unit(unit, to)?;
-            break (order, op);
-        };
+        let (slot, order, id_guard) = self.lock_slot_of(host, unit)?;
+        self.not_recalled(slot)?;
+        let op = host.move_unit(unit, to)?;
+        drop(id_guard);
         let state = wait_ordered(host, order, op, REMOVE_TIMEOUT)?;
         match state {
             OpState::Applied => Ok(()),
@@ -1611,7 +1565,7 @@ impl Chains {
 
     /// On shutdown, while the device still plays: atomically mark closing under the registry locks
     /// (so no add can slip past the snapshot), sweep finished entries, send a removal for every
-    /// registered or in-flight non-legacy chain unit, and wait for all of them under one 2 s deadline
+    /// registered or in-flight unit, and wait for all of them under one 2 s deadline
     /// (held ops return at once with the host closing). Each removal is the shutdown's
     /// (`EngineHost::remove_unit_keeping_tone`): a plugin unit it ends keeps `unit-<id>.tone` for the next
     /// launch's restore under its id, and the slot's file stays as it was; one already leaving (the
@@ -1720,9 +1674,6 @@ impl Chains {
             let slot = {
                 let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
                 match state.model.find_plate(unit) {
-                    Some((_, p)) if p.legacy => {
-                        return Err(format!("unit {unit} belongs to a legacy plugin slot, not a chain"));
-                    }
                     Some((s, _)) => s,
                     None => return Ok(Reloaded::Moved),
                 }
@@ -1738,9 +1689,6 @@ impl Chains {
                 let Some((plate_slot, plate)) = state.model.find_plate(unit) else {
                     return Ok(Reloaded::Moved);
                 };
-                if plate.legacy {
-                    return Err(format!("unit {unit} belongs to a legacy plugin slot, not a chain"));
-                }
                 if plate_slot != slot {
                     continue;
                 }
@@ -1788,7 +1736,7 @@ impl Chains {
             unit_host.release();
             return Ok(Reloaded::Failed);
         };
-        let key = ToneKey::Unit { unit, slot, identity: plugin.clone() };
+        let key = ToneKey { unit, slot, identity: plugin.clone() };
         // The redeem lands before the open, so the fresh instance's load restores it; a fresh instance
         // that never seats puts back what it replaced (`ToneKeeper::undo_load`), so the old instance,
         // still seated, saves again, and a failure this call answers parks the tone again (but for a
@@ -2006,6 +1954,12 @@ impl Chains {
         }
     }
 
+    /// `unit`'s owner, those that ended swept out first.
+    fn entry(&self, host: &EngineHost, unit: UnitId) -> Option<Arc<Entry>> {
+        self.sweep(Some(host));
+        lock_registry(&self.registry).get(&unit).cloned()
+    }
+
     pub(crate) fn open_editor(
         &self,
         host: &EngineHost,
@@ -2013,13 +1967,7 @@ impl Chains {
         unit: UnitId,
     ) -> Result<(), String> {
         current_document(doc.0, doc.1)?;
-        reject_if_legacy(host, unit)?;
-        self.sweep(Some(host));
-        let entry = {
-            let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-            reg.get(&unit).cloned()
-        }
-        .ok_or_else(|| format!("unit {unit} not found"))?;
+        let entry = self.entry(host, unit).ok_or_else(|| format!("unit {unit} not found"))?;
         match &entry.owner {
             Owner::Builtin(_) => Err(format!("unit {unit} has no plugin editor")),
             Owner::Plugin(p) => {
@@ -2039,15 +1987,7 @@ impl Chains {
         unit: UnitId,
     ) -> Result<(), String> {
         current_document(doc.0, doc.1)?;
-        reject_if_legacy(host, unit)?;
-        self.sweep(Some(host));
-        let entry = {
-            let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-            reg.get(&unit).cloned()
-        };
-        let Some(entry) = entry else {
-            return Ok(());
-        };
+        let Some(entry) = self.entry(host, unit) else { return Ok(()) };
         match &entry.owner {
             Owner::Builtin(_) => Ok(()),
             Owner::Plugin(p) => {
@@ -2067,13 +2007,7 @@ impl Chains {
         unit: UnitId,
     ) -> Result<Vec<ParamDesc>, String> {
         current_document(doc.0, doc.1)?;
-        reject_if_legacy(host, unit)?;
-        self.sweep(Some(host));
-        let entry = {
-            let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-            reg.get(&unit).cloned()
-        }
-        .ok_or_else(|| format!("unit {unit} not found"))?;
+        let entry = self.entry(host, unit).ok_or_else(|| format!("unit {unit} not found"))?;
         match &entry.owner {
             Owner::Builtin(_) => Err(format!("unit {unit} is not a plugin unit")),
             Owner::Plugin(p) => p.owner.list_params(),
@@ -2089,15 +2023,7 @@ impl Chains {
         value: f64,
     ) -> Result<(), String> {
         current_document(doc.0, doc.1)?;
-        reject_if_legacy(host, unit)?;
-        self.sweep(Some(host));
-        let entry = {
-            let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-            reg.get(&unit).cloned()
-        };
-        let Some(entry) = entry else {
-            return Ok(());
-        };
+        let Some(entry) = self.entry(host, unit) else { return Ok(()) };
         if is_unit_leaving(host, unit) {
             return Ok(());
         }
@@ -2130,13 +2056,7 @@ impl Chains {
     /// Save `unit`'s tone now, through its owner, and answer what the save did. A failed write is an error
     /// (`ToneKeeper::save`).
     pub(crate) fn save_tone(&self, host: &EngineHost, unit: UnitId) -> Result<Saved, String> {
-        reject_if_legacy(host, unit)?;
-        self.sweep(Some(host));
-        let entry = {
-            let reg = self.registry.lock().unwrap_or_else(|e| e.into_inner());
-            reg.get(&unit).cloned()
-        }
-        .ok_or_else(|| format!("unit {unit} not found"))?;
+        let entry = self.entry(host, unit).ok_or_else(|| format!("unit {unit} not found"))?;
         match &entry.owner {
             Owner::Builtin(_) => Err(format!("unit {unit} is not a plugin unit")),
             Owner::Plugin(p) => p.owner.save_tone(),
@@ -2427,13 +2347,6 @@ fn check_plugin_format(plugin: &PluginRef) -> Result<PluginFormat, String> {
     Ok(format)
 }
 
-/// Whether any chain unit (or non-legacy plate) exists in this run; called under the legacy slots lock
-/// (`plugins::LoadTarget::reserve`) to enforce run-wide exclusion between legacy plugin slots and chains.
-pub(super) fn chain_units_exist(host: &EngineHost) -> bool {
-    let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
-    state.table.has_any_chain() || state.model.has_non_legacy_plate()
-}
-
 /// A request from a replaced WebView document is refused: its `frontendEpoch` is no longer the one
 /// `host_init` last answered. Checked before a call changes anything (after JACK's scan of a player's
 /// plugin, [`Chains::admits`]); a call past it finishes.
@@ -2446,18 +2359,9 @@ pub(super) fn current_document(state: &PluginHostState, frontend_epoch: u32) -> 
     }
 }
 
-fn reject_if_legacy(host: &EngineHost, unit: UnitId) -> Result<(), String> {
-    let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
-    if state.model.find_plate(unit).is_some_and(|(_, p)| p.legacy) {
-        return Err(format!("unit {unit} belongs to a legacy plugin slot, not a chain"));
-    }
-    Ok(())
-}
-
 fn find_unit_slot(host: &EngineHost, unit: UnitId) -> Result<usize, String> {
     let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
     match state.model.find_plate(unit) {
-        Some((_, p)) if p.legacy => Err(format!("unit {unit} belongs to a legacy plugin slot, not a chain")),
         Some((s, _)) => Ok(s),
         None => Err(format!("unit {unit} not found")),
     }
@@ -2466,7 +2370,6 @@ fn find_unit_slot(host: &EngineHost, unit: UnitId) -> Result<usize, String> {
 fn is_unit_leaving(host: &EngineHost, unit: UnitId) -> bool {
     let state = host.core.state.lock().unwrap_or_else(|e| e.into_inner());
     match state.model.find_plate(unit) {
-        Some((_, p)) if p.legacy => false,
         Some((s, p)) => p.state == PlateState::Leaving || state.model.pending_remove_op(s, unit).is_some(),
         None => state.model.has_pending_remove(unit),
     }
@@ -2511,33 +2414,6 @@ fn builtin_display_name(kind: UnitKind) -> &'static str {
         UnitKind::Ring => "RING MOD",
         UnitKind::Synth => "SYNTH",
         UnitKind::Plugin => "PLUGIN",
-    }
-}
-
-pub(super) fn refusal_reason(why: SeatRefusal) -> String {
-    match why {
-        SeatRefusal::Full => "the chain already seats the maximum number of units (Full)".to_string(),
-        SeatRefusal::Latency => "the chain latency exceeds the maximum allowed (Latency)".to_string(),
-        SeatRefusal::Id => "the unit id is invalid or already seated (Id)".to_string(),
-        SeatRefusal::Placement => "the unit cannot be placed at that position in the chain (Placement)".to_string(),
-        SeatRefusal::Unknown => "the engine refused the unit (Unknown)".to_string(),
-    }
-}
-
-fn submit_error_reason(err: SubmitError) -> String {
-    match err {
-        SubmitError::Stale => "engine terms changed before submit".to_string(),
-        SubmitError::PortFull => "the slot's engine port is full".to_string(),
-        SubmitError::Superseded => "the unit was superseded before seating".to_string(),
-        SubmitError::Replaced => "a newer source replaced this unit".to_string(),
-        SubmitError::Behind => "a newer source is queued ahead of this unit".to_string(),
-        SubmitError::Refused(why) => refusal_reason(why),
-        SubmitError::Late => "built-in unit could not submit before timeout".to_string(),
-        SubmitError::Removing => "the unit is being removed".to_string(),
-        SubmitError::Reloading => "the unit is reloading".to_string(),
-        SubmitError::Closing => "the audio host is closing".to_string(),
-        SubmitError::NoEngine => "no audio device is open".to_string(),
-        SubmitError::SourceTaken => unit_owner::SOURCE_TAKEN.to_string(),
     }
 }
 
@@ -2741,7 +2617,7 @@ fn serve_builtin(
             let answering = ready.is_some();
             if !ever_seated && answering && Instant::now() >= initial_deadline {
                 drop(unit);
-                let why = "built-in unit could not submit before timeout".to_string();
+                let why = submit_error_reason(SubmitError::Late);
                 host.failed(why.clone());
                 host.release();
                 send_first_answer(&mut ready, Err((FailClass::Seat, why)));
@@ -2965,6 +2841,16 @@ fn window_sink(window: tauri::WebviewWindow, unit: UnitId) -> EventSink {
     })
 }
 
+/// The app's [`Open`] for a call from the page in `window`.
+fn opener(window: &tauri::WebviewWindow) -> impl Fn(PluginFormat, &PluginRef, UnitHost, EventSink, Option<ToneBinding>) -> Result<(UnitOwner, Answer), LoadFail> {
+    // The main window's handle (a floating CLAP editor's transient parent); Linux passes none.
+    #[cfg(windows)]
+    let parent = window.hwnd().map(|h| h.0 as usize).unwrap_or(0);
+    #[cfg(not(windows))]
+    let (parent, _) = (0, window);
+    move |format, plugin, unit, sink, tone| unit_owner::load_unit(format, plugin.path.clone(), plugin.id.clone(), unit, parent, sink, tone)
+}
+
 /// Reserve `unit` across both slots, build it, hand it over at plate index `at` (a source goes to the
 /// head, replacing a seated one); settles on the engine's answer. Rejects at once for a reserved id or a
 /// full chain, and on a failed load, or if the first answer does not arrive in time.
@@ -2981,19 +2867,11 @@ pub async fn chain_add(
 ) -> Result<Added, String> {
     blocking(app, "chain_add", move |app, state| {
         let host = app.host()?;
-        // The main window's handle (a floating CLAP editor's transient parent); Linux passes none.
-        #[cfg(windows)]
-        let parent = window.hwnd().map(|h| h.0 as usize).unwrap_or(0);
-        #[cfg(not(windows))]
-        let parent = 0;
+        let open = opener(&window);
         let sink = window_sink(window, unit);
-        let open = |format: PluginFormat, plugin: &PluginRef, unit_host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
-            unit_owner::load_unit(format, plugin.path.clone(), plugin.id.clone(), unit_host, parent, sink, tone)
-        };
         let added = app.chains.add(
             &host,
             (state, frontend_epoch),
-            &app.slots,
             app.tones.as_ref(),
             usize::from(slot),
             unit,
@@ -3052,15 +2930,8 @@ pub async fn chain_reload(
 ) -> Result<Reloaded, String> {
     blocking(app, "chain_reload", move |app, state| {
         let host = app.host()?;
-        // The main window's handle (a floating CLAP editor's transient parent); Linux passes none.
-        #[cfg(windows)]
-        let parent = window.hwnd().map(|h| h.0 as usize).unwrap_or(0);
-        #[cfg(not(windows))]
-        let parent = 0;
+        let open = opener(&window);
         let sink = window_sink(window, unit);
-        let open = |format: PluginFormat, plugin: &PluginRef, unit_host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
-            unit_owner::load_unit(format, plugin.path.clone(), plugin.id.clone(), unit_host, parent, sink, tone)
-        };
         app.chains.reload(
             &host,
             (state, frontend_epoch),
@@ -3155,8 +3026,8 @@ pub async fn chain_tone_take(
 }
 
 /// Park a session's tone for the units it may go to. The raw request body is the tone file's bytes;
-/// headers: `slot`, `plugin` (`{ format, path, id }` as JSON, ASCII with `\u` escapes, as
-/// `plugin_tone_import`), `unit` (optional: the unit the session saved it for), `epoch`. The tone is
+/// headers: `slot`, `plugin` (`{ format, path, id }` as JSON, ASCII with `\u` escapes),
+/// `unit` (optional: the unit the session saved it for), `epoch`. The tone is
 /// checked against `plugin` and nothing is written unless no unit matches (then it becomes the slot's
 /// file, token `null`). With `named: 1` the tone is always parked for a new unit instead.
 #[tauri::command]

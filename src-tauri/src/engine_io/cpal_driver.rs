@@ -407,7 +407,7 @@ fn resolve_wasapi(request: &DeviceRequest) -> Result<(Spec, CpalDevice), String>
     Ok((spec, CpalDevice { input: input.map(|(d, _)| d), in_config, in_format, output, out_config, out_format, buffer_range: None }))
 }
 
-/// A WASAPI endpoint's id, as Audio Settings lists it (`audio_output::list_output_devices`).
+/// A WASAPI endpoint's id, as Audio Settings lists it (`audio_input::list_devices`).
 fn device_id(device: &cpal::Device) -> Option<String> {
     device.id().ok().map(|id| id.to_string())
 }

@@ -18,25 +18,24 @@ child leads a process group its guard kills (no Job Object), and no ASIO, Share 
 
 | Thread | Owns | Talks to others through |
 |---|---|---|
-| **UI (WebView2 / main)** | The Tauri window, every WebView2 COM call (`with_webview`: the Web MIDI permission deny, `lib.rs`), the plugin folder dialog (modal over the main window, `src/host/folders.rs`), the close guard (`lf://close-requested`), and the synchronous commands: `input_send` (the UI's one ordered batch of engine commands and note input, one in flight at a time), `midi_subscribe`, `plugin_asio_status`, `plugin_asio_device_info`, `lib.rs`'s own | IPC in; window events out (`plugin:param-changed`, `plugin:params-changed`, `plugin:editor-closed`) |
-| **Command threads** (Tauri async runtime) | Nothing long-lived. Every other command in `host/commands.rs`, `engine_io/mode.rs`, `engine_io/midi_mode.rs` and `engine_io/chain_cmds.rs` is `async fn`; blocking engine work (an open waits up to 15 s) goes to `spawn_blocking` | Device requests to the device owner; chain requests through the chain host; plugin requests to a slot owner (`owner_request_5s`, ≤5 s); a load spawns the owner and waits ≤15 s on its rendezvous (a setup that ends later never installs and is the owner's to release; a unit already going in at the bound stands: `engine_slot::LoadClaim`); device lists enumerate cpal directly (no stream opens) |
+| **UI (WebView2 / main)** | The Tauri window, every WebView2 COM call (`with_webview`: the Web MIDI permission deny, `lib.rs`), the plugin folder dialog (modal over the main window, `src/host/folders.rs`), the close guard (`lf://close-requested`), and the synchronous commands: `input_send` (the UI's one ordered batch of engine commands and note input, one in flight at a time), `midi_subscribe`, `plugin_asio_status`, `plugin_asio_device_info`, `lib.rs`'s own | IPC in; window events out |
+| **Command threads** (Tauri async runtime) | Nothing long-lived. Every other command in `host/commands.rs`, `engine_io/mode.rs`, `engine_io/midi_mode.rs` and `engine_io/chain_cmds.rs` is `async fn`; blocking engine work (an open waits up to 15 s) goes to `spawn_blocking` | Device requests to the device owner; chain requests through the chain host, which asks a plugin's owner (`owner_request_5s`, ≤5 s); a load spawns the owner and waits ≤15 s for its first answer (a setup that ends later never installs and is the owner's to release; a unit already going in at the bound stands: `unit_owner::LoadClaim`); device lists enumerate cpal directly (no stream opens) |
 | **Device owner** (`lf-engine-owner`, `engine_io/owner.rs`) | Every device transition, one at a time; the cpal streams (Send: ownership is for ordering); building engines; the engine lock, only while no stream runs | A request channel with one-shot replies; polls what the callbacks latched and logs the glitch counters |
 | **Device callbacks** (cpal driver threads) | Nothing: ASIO runs input then output in one bufferSwitch; WASAPI's output callback is the clock and its input callback feeds the join pipe. Each promotes itself to MMCSS Pro Audio on first entry and runs with flush-to-zero on (`engine_io/fpu.rs`) | `try_lock` on the engine (a miss plays silence and counts); atomics and rings; faults latch for the owner |
 | **Share output** (a cpal WASAPI callback, `engine_io/share.rs`) | The mirror endpoint's stream, while ASIO plays | Pulls the post-limiter master from its pipe; never takes the engine lock |
 | **Feed** (`lf-engine-feed`, `engine_io/feed.rs`) | The only reader of the engine's event ring (but for a rebuild, which drains the replaced engine's: `swap_engine`) and the device events; the mirror of lanes, transport and the tuner's value a reload resyncs from; the tuner's analysis (it drains the tuner's tap with the scope's under the same locks, then runs `lf_engine::pitch` outside them); the unit meter ring, drained there too and folded per unit until a frame carries it (`unitMeters`) | ~60 frames/s over a Tauri `Channel`; never PCM. The page acks (`engine_feed_ack`), and 30 frames unacked withhold the subscriber; held (`FeedThread::hold`, an RAII guard) while the plugin folder dialog is open, since the UI thread reads no frame then. Held or withheld it keeps ticking, so the event ring is drained and the mirror stays true, sends nothing, and ends with one catch-up frame (a reset after another engine or an overflow); a channel whose acks stand still is told to resubscribe (`feed.rs` module doc) |
-| **Plugin owner, per slot** (Windows; `lf-clap-engine-{slot}` / `lf-vst3-engine-{slot}` / `lf-vst2-engine-{slot}`, `host/engine_slot.rs`) | The `!Send` plugin instance (clack main thread / VST3 component + controller / VST2 effect, with its `effStartProcess` and `effStopProcess`), its editor host window and its pump, its tone saves, restarts and re-activation after an eviction, the ordered teardown | `OwnerRequest`s (polled every 20 ms, `OWNER_POLL`); the unit enters and leaves the engine through its `SlotHost`; params through the slot's event ring; the unit's fault bits, reported once per load |
-| **Chain host** (`Chains`, `engine_io/chain_cmds.rs`; no thread of its own: the `chain_*` commands run it on `spawn_blocking`) | The registry of chain unit owners by id; one order mutex per slot (one structural call at a time per slot, held until its op is applied or held, never across a take); the editor affinity per plugin file; the parked tone tokens; departing owners (`gone`) until they are joined; which slot a recall has (`chain_recall`, `rig/recall.rs`), where the player's edits are refused meanwhile. A run holds legacy plugin slots or chains, never both (`EngineHost::unit` in `unit_host.rs`, `plugins.rs` `reserve`) | The page's `frontendEpoch`, checked in every call before it changes anything (after JACK's plugin scan); the unit table and the chain model through `EngineHost` (`unit`, `remove_unit`, `wait_op`: `unit_host.rs`, `chain.rs`); each owner's handle |
+| **Chain host** (`Chains`, `engine_io/chain_cmds.rs`; no thread of its own: the `chain_*` commands run it on `spawn_blocking`) | The registry of chain unit owners by id; one order mutex per slot (one structural call at a time per slot, held until its op is applied or held, never across a take); the editor affinity per plugin file; the parked tone tokens; departing owners (`gone`) until they are joined; which slot a recall has (`chain_recall`, `rig/recall.rs`), where the player's edits are refused meanwhile. | The page's `frontendEpoch`, checked in every call before it changes anything (after JACK's plugin scan); the unit table and the chain model through `EngineHost` (`unit`, `remove_unit`, `wait_op`: `unit_host.rs`, `chain.rs`); each owner's handle |
 | **Built-in unit owner, per unit** (`lf-builtin-unit-{id}`, `engine_io/chain_cmds.rs` `serve_builtin`) | The built-in's box while it is out of the engine: its first submit, a resubmit after a withdrawal or an eviction (for an engine at another rate, a box built again from its applied params), its release. The boxes come from `engine_io/builtins.rs` (`lf_engine::units` at the engine's rate), built on the command thread and here, never on the callback | Its `UnitHost` (`engine_io/unit_host.rs`: its install token, its mailbox of returned boxes, its ops settled from the slot's `Event::Seat`s), polled every 20 ms (`BUILTIN_POLL`), woken to stop |
-| **Plugin unit owner, per unit** (`lf-clap-unit-{id}` / `lf-vst3-unit-{id}` / `lf-vst2-unit-{id}`, `host/unit_owner.rs` `serve_unit`) | For one chain unit, what a slot's plugin owner owns: the `!Send` instance, its editor host window and its pump (Win32; X11 on Linux), its tone, re-activation after a withdrawal or an eviction, the ordered teardown | `UnitOwner`'s requests (polled every 20 ms, `OWNER_POLL`); params through the unit's event ring; the unit in and out of the engine through its `UnitHost`; window events out as `chain:editor-closed`, `chain:param-changed`, `chain:params-changed`, each carrying `unit` |
+| **Plugin unit owner, per unit** (`lf-clap-unit-{id}` / `lf-vst3-unit-{id}` / `lf-vst2-unit-{id}`, `host/unit_owner.rs` `serve_unit`) | The `!Send` plugin instance (clack main thread / VST3 component + controller / VST2 effect, with its `effStartProcess` and `effStopProcess`), its editor host window and its pump (Win32; X11 on Linux), its tone saves, restarts and re-activation after a withdrawal or an eviction, the ordered teardown | `UnitOwner`'s requests (polled every 20 ms, `OWNER_POLL`); params through the unit's event ring; the unit in and out of the engine through its `UnitHost`; the unit's fault bits, reported once per load; window events out as `chain:editor-closed`, `chain:param-changed`, `chain:params-changed`, each carrying `unit` |
 | **Rig** (`lf-rig`, `engine_io/rig/`; one per process, started by the first `rig_open` or `rig_import`) | The rig record on disk: the lock on its file pair (`rig[.dev].lock`, held until close), the writer's 100 ms tick (each write `lf_rig::project` over a fresh copy of the slot gains and the chains, with the restore's plan, and a slot a recall has as that recall found it), until the close stops it. A recall commits from its own command's thread, in turn with the ticks (`Rig.turn`). Each tick is also the restore driver's turn (`rig/restore.rs`): the restore's inputs, then the copy fed to `lf_rig::Restore` and projected, then its actions (the record and crash-marker writes, its timers). It drives the app's `RestoreHost` (`rig/host.rs` `AppHost`: `EngineHost::seed`/`wait_taken`, `Chains::add_as_host` under the slot's order lock, `scan_paths`, forget under `id_guard`); `Rig::new` (no restore) only when the engine did not start. A scan or an add runs on its own thread (`lf-rig-call`, detached, never joined: it ends by the host's own bounds), one at a time, its answer taken at the next turn, so the marker's rewrites go on while a plugin's setup blocks | `rig_open` / `rig_import` / `rig_seen` on the blocking pool. A tick takes the settings' slot gains, then `Model::rig_view` under `state`, each released before the next, then `Rig.inner`, then `Rig.disk` (never the two together; `disk` across one write at most, but close's two: the record's last write, then the marker's); the import writes through `Store::import` under `disk`; `Rig::close`, from the shutdown's thread, right after it sets `closing` reads `Rig.calls` (the driver's call: the answer already in, the only one close feeds; each followed attempt's exit latch; an add or scan not yet started is cancelled), then takes `disk` (the record's status), then the copies as a tick does, then writes the marker the restore keeps at close (D7, SEAT-C); it never waits on the driver, a host call or an add in flight, but for one restore forget's two file moves (a forget runs under `calls`, lock order `calls` → the host's id reservation → `state`), and once close began the driver calls the host no more and feeds the restore nothing (checked under `inner`) |
-| **Shutdown** (`lf-engine-shutdown`, on exit, and before the updater's installer: `update.rs`) | First closes the rig (`Rig::close`: after a feed pass, the engine's next offer of what it owes the event ring (two new block-clock stamps of a running device, or the idle engine's publish) and another pass, it writes the chains and levels as they stand (a slot a recall has as that recall found it), then nothing. The offer's wait is bounded at 500 ms, its reads of `run` and of the clock's stamp included; each pass's wait at 250 ms after its first read of the pass count, which takes `settings` before it can check its deadline, so a holder of `settings` (a drain, a sender, a new engine's handoff) is waited out unbounded; a second shutdown's close waits for the first's; a restore's `lf-rig-call` thread is not joined, and no restore add, scan or forget starts after close), then marks the host closing (a held chain op stops waiting), drops native MIDI (its ports close, its holds are released), stops the feed, (Windows) saves every legacy slot's tone and unloads the legacy plugins, removes every chain unit while the device plays (`Chains::unload_all`, one 2 s deadline; each plugin unit this removal ends keeps its own `unit-<id>.tone` (or its pin, `unit-<id>.pin`) for the next launch's restore under its id, the slot's file untouched (a load that never applied a seat undoes its writes instead, putting back what its redeem replaced), while one already leaving by the player's removal or a source replacement retires: `EngineHost::remove_unit_keeping_tone`), closes the device, then stops and joins every chain unit owner left (`Chains::join_all`; one whose add ends after that is stopped and joined on its own thread, `lf-chain-late-drop`, within 2 s) | The 8 s bound (`SHUTDOWN_WAIT`) is the caller's: it waits that long for this thread, and a stuck plugin is left to process exit |
+| **Shutdown** (`lf-engine-shutdown`, on exit, and before the updater's installer: `update.rs`) | First closes the rig (`Rig::close`: after a feed pass, the engine's next offer of what it owes the event ring (two new block-clock stamps of a running device, or the idle engine's publish) and another pass, it writes the chains and levels as they stand (a slot a recall has as that recall found it), then nothing. The offer's wait is bounded at 500 ms, its reads of `run` and of the clock's stamp included; each pass's wait at 250 ms after its first read of the pass count, which takes `settings` before it can check its deadline, so a holder of `settings` (a drain, a sender, a new engine's handoff) is waited out unbounded; a second shutdown's close waits for the first's; a restore's `lf-rig-call` thread is not joined, and no restore add, scan or forget starts after close), then marks the host closing (a held chain op stops waiting), drops native MIDI (its ports close, its holds are released), stops the feed, removes every unit while the device plays (`Chains::unload_all`, one 2 s deadline; each plugin unit this removal ends keeps its own `unit-<id>.tone` (or its pin, `unit-<id>.pin`) for the next launch's restore under its id, the slot's file untouched (a load that never applied a seat undoes its writes instead, putting back what its redeem replaced), while one already leaving by the player's removal or a source replacement retires: `EngineHost::remove_unit_keeping_tone`), closes the device, then stops and joins every chain unit owner left (`Chains::join_all`; one whose add ends after that is stopped and joined on its own thread, `lf-chain-late-drop`, within 2 s) | The 8 s bound (`SHUTDOWN_WAIT`) is the caller's: it waits that long for this thread, and a stuck plugin is left to process exit |
 | **Session parts** (`lf-session-parts`, `session_parts.rs`; only while a session is parked between the page and the engine) | Nothing: every five minutes it lets go of the parked sessions no part has moved for, and ends when none is left | The parked sessions' own lock, shared with the command threads alone |
 | **ASIO probe** (`lf-asio-probe`, `asio_startup.rs`) | One driver-resolving probe at a time, requested by the frontend after the UI is up (a retry after a failure and a driver switch probe again) | Its status report |
 | **Scan children** (`app.exe --scan-one <path>`) | One process per bundle in a kill-on-close Job Object, 20 s timeout; two reader threads per child drain stdout/stderr with caps | Descriptor JSON |
 | **Plugin GUI threads** | A floating CLAP editor runs the plugin's own window thread and only sets flags (`HostGuiImpl` → `EditorClosed`) the owner acks; a hosted editor embeds into the owner's host window and is pumped there. VST3 `performEdit`/`restartComponent` (ONE component handler per load, set at load) touch only the event ring, the window event and the `RestartFlags` atom the owner drains each turn; CLAP `params.rescan` sets a flag the owner drains; a VST2 plugin's host callback, from any thread, sets latches in its `HostContext` the owner drains each turn | Flags / events |
 | **Native MIDI** (`lf-midi-ports` and the midir callbacks, `engine_io/midi`) | The app's only MIDI path: started with the engine host (`engine_io/mode.rs`, once per launch; none when the engine did not start) and dropped first at shutdown; the WebView's Web MIDI is denied (`lib.rs`), since a WinMM input port may be exclusive. The port thread opens the ports, follows hot-plug and runs the host's timers (learn's release waits, the queue's retry, the binding store's writes); a midir callback runs learn and the router for its message, under the one MIDI lock | `EngineHost::send` through one ordered queue, under that lock (taken before `settings` and `ends`); the device owner's rebuild through `EngineHost::set_rebuild_hook`; the UI's engine commands and notes in through `input_send` (under the input epoch its `midi_subscribe` answered), its learn calls through `midi_*`, its events out over `midi_subscribe`'s channel (`engine_io/midi_mode.rs`) |
 
-- **Only a slot's owner thread (a chain unit's: its unit owner) touches its plugin instance and
+- **Only a unit's owner thread touches its plugin instance and
   editor.** Commands reach it through `OwnerRequest`; the audio thread only through the unit it installed (rings + atomics). Never
   `run_on_main_thread` a plugin call.
 - **Only the UI thread makes WebView2 COM calls** (`with_webview`); a non-UI caller recovers the
@@ -47,29 +46,24 @@ child leads a process group its guard kills (no Job Object), and no ASIO, Share 
   engine callback, the Share callback and every plugin `process`. A unit latches fault bits
   (`FAULT_START`/`FAULT_PROCESS`/`FAULT_PARAM`/`FAULT_EVENTS`) and the owner reports each once per load; add a new
   RT failure path to that latch, not `log::*`. DEV builds count RT allocations (`host/rt_alloc.rs`).
-- **Plugin lifecycle runs on its owner with the slot bypassed** (invariant 4): load, activate, a
+- **Plugin lifecycle runs on its owner with the unit out of the engine** (invariant 4): load, activate, a
   plugin-requested restart (CLAP `request_restart`, VST3 `restartComponent`, VST2
-  `audioMasterIOChanged`) and teardown; an FX slot
-  passes dry, an instrument slot is silent, loops and click never wait.
-- **Unload order is load-bearing:** the slot goes off live and the engine's gate closes on it
-  (`EngineHost::silence_slot`, ≤1 s, else the unload is refused and the plugin stays; a plugin-requested
-  restart skips it and stays live; answered by a block the engine rendered after taking that live-off,
-  or, with no device running, by shutting the gate in the engine at once until that live-off applies) → `running=false` → `OwnerRequest::Wake` → join the owner, which
-  removes the unit from the engine (crossfade to bypass, `stop` on the audio thread; ≤2 s,
-  `REMOVE_TIMEOUT`) → saves the tone if it changed → deactivate → terminate → the module unloads
+  `audioMasterIOChanged`) and teardown; an effect's seat
+  passes its input on, a source's is silent, loops and click never wait.
+- **Unload order is load-bearing:** the removal leaves for the engine (crossfade to its undelayed input,
+  `stop` on the audio thread; the slot stays live) → the owner gets its unit back → the editor closes → the
+  tone is saved if it changed, and retires or stays → deactivate → terminate → the module unloads
   LAST. A unit the engine does not hand back leaves the plugin loaded (leaked), never unloaded under a
-  running processor (VST2's own order: § Plugin hosting). Both halves log
-  their timing (`engine slot N VST3 teardown: remove=… release=… ms`,
-  `owner joined in … ms`), in release too; a plugin's own release can take seconds (Archetype: ~4.8 s,
-  the slot dry meanwhile).
+  running processor (VST2's own order: § Plugin hosting). Its owner logs
+  the timing (`engine slot N unit M VST3 teardown: release=… ms`,
+  `owner joined in … ms`), in release too; a plugin's own release can take seconds (Archetype: ~4.8 s).
 
 ## Operational bits (recurring)
 
 - **`crates/lf-engine` is the pure engine** (briefing: its `src/lib.rs`); `src/engine_io` is its
-  device side (briefing: its `mod.rs`); the plugin slots are `host/engine_slot.rs` (the load API and
-  the one owner loop every format shares, `serve`) and each format's unit and owned plugin,
-  `host/clap_engine.rs`, `host/vst3_engine.rs`, `src/host/vst2_engine.rs`, which
-  `engine_io/plugins.rs` routes the `plugin_*` commands to. `tauri dev` watches all of `src-tauri/`,
+  device side (briefing: its `mod.rs`); a plugin's owner is `host/unit_owner.rs` (the load API and
+  the one owner loop, `serve_unit`), what it asks of a plugin `host/owned_plugin.rs`, and each format's unit
+  and owned plugin `host/clap_engine.rs`, `host/vst3_engine.rs`, `src/host/vst2_engine.rs`. `tauri dev` watches all of `src-tauri/`,
   so an engine edit relaunches a running dev app.
 - **An engine ASIO open opens the driver at another block size first** (`engine_io/cpal_driver.rs`,
   ~500 ms): opened again at the size it last ran, the previous rig's Focusrite driver landed two
@@ -106,9 +100,8 @@ child leads a process group its guard kills (no Job Object), and no ASIO, Share 
   registered only under `debug_assertions`; keep the handler cfg and frontend `import.meta.env.DEV`
   surface in lockstep. Help's `app_log_dir` / `app_open_log_dir` (`lib.rs`) and the updater's
   `app_update_check` / `app_update_download` / `app_update_install` (`update.rs`; the release channel
-  is `plugins.updater` in `tauri.conf.json`) ship in release and take nothing from the WebView; so do tone recall's
-  `plugin_tone_take` / `plugin_tone_import` (raw bytes both ways) and `plugin_tone_forget`.
-  The `chain_*` commands (`engine_io/chain_cmds.rs`) are every build's slot host, on Linux over the same `Core`
+  is `plugins.updater` in `tauri.conf.json`) ship in release and take nothing from the WebView.
+  The `chain_*` commands (`engine_io/chain_cmds.rs`) are every build's slot host (a tone's bytes raw both ways), on Linux over the same `Core`
   (`linux_audio/mod.rs`: every built-in and CLAP/VST3 plugins, effects and instruments; the shared
   rig record, whose restore holds what JACK cannot seat, a VST2). So are
   the rig record's `rig_open`, `rig_import` (the page's upgrade text and its `frontendEpoch`) and `rig_seen`
@@ -187,18 +180,14 @@ plugin-GUI work.
   builds and tests it.
   Linux loads a VST3 binary from `Contents/x86_64-linux/` with `dlopen` and `ModuleEntry`/`ModuleExit`.
 - **Every WebView document gets a `frontendEpoch` from `host_init`** (one atomic step, never 0), and
-  every request that changes a slot (load, unload, a parameter, the editor) carries it: one from a
-  replaced document is refused, checked as it takes the slot. A load reserves its slot before foreign
-  setup, and only that load moves the slot on: one that finishes for a replaced document, or that an
-  unload cancelled, unloads what it loaded, and the slot takes no load until the plugin's unit has
-  left the engine (an unload holds it the same way); a load for the new document waits for it
-  (`engine_io/plugins.rs`). An unload that gives up on a handle still in use frees the slot early (`OPEN-THREADS.md`). The `plugin_*` commands that can wait run on `spawn_blocking` and read the
-  shared `PluginHostState` there (`host/commands.rs`).
+  every chain and rig call carries it: one from a
+  replaced document is refused before it changes anything; a call already running finishes and its unit
+  stays, for the new document to read (`chain_cmds.rs`).
 - **The `!Send` instance (clack `PluginInstance`, the VST3 component, the VST2 effect) lives on its
   owner thread**, NOT `tauri::State`; only the `Send` unit (`ClapUnit`, `Vst3Unit`, `Vst2Unit`: the
   processor with its buffers and lists) enters the engine, which never drops one (a drop frees memory and calls into the DLL).
 - **Surge param ids are hash-like, NOT 0-based** (`first=825615485`); sending an unknown id CRASHES the
-  plugin → always enumerate via `listParams`, never invent an id (`plugin_set_param` refuses an id the
+  plugin → always enumerate via `listParams`, never invent an id (`UnitOwner::set_param` refuses an id the
   plugin never listed).
 - Test plugin **Surge XT** (`winget install SurgeSynth.SurgeXT` → `…\CLAP\Surge Synth Team\`, + Surge XT
   Effects); on Windows, scan walks `%COMMONPROGRAMFILES%\CLAP`, `%LOCALAPPDATA%\Programs\Common\CLAP`, `CLAP_PATH`,
@@ -233,7 +222,7 @@ plugin-GUI work.
   its X connection, those fds and the nearest timer (≤ 20 ms). A window manager's close is
   `WM_DELETE_WINDOW`, taken as the Win32 close box, and so is the window destroyed under its owner; a
   map the X server refuses fails the open. It opens centred on the monitor the main window is on
-  (`set_placement` from `plugin_open_editor`; Hyprland places an X11 window by its own geometry, and
+  (`set_placement` from `chain_open_editor`; Hyprland places an X11 window by its own geometry, and
   the main window is a Wayland client no X11 hint can name). The window is a minimal XEmbed embedder (embedded notify to
   every child, activation and focus to its `_XEMBED_INFO` children, else all). Teardown keeps the Windows order: VST3 `removed()` →
   the frame's run-loop handlers released → window destroyed; CLAP `gui.destroy` → window destroyed, the
@@ -276,9 +265,9 @@ plugin-GUI work.
   every restart run it, and each install takes the `Activation` it produced, so a `kIoChanged` that
   changes a count resizes the unit's buffers; the unit's kind (effect with an input bus, instrument
   without) follows each activation.
-- **Host-set VST3 params go to BOTH halves:** the slot's event ring feeds the processor,
+- **Host-set VST3 params go to BOTH halves:** the unit's event ring feeds the processor,
   `OwnerRequest::SetParamNormalized` feeds the edit controller on the owner thread
-  (`EngineSlotHandle::set_param` is the one entry; the controller hears only what the ring took).
+  (`UnitOwner::set_param` is the one entry; the controller hears only what the ring took).
   The controller is what the plugin GUI shows and what raises a controller-decided `restartComponent`
   (FabFilter latency modes). Without the mirror, no drawer change can ever restart a plugin again.
   `performEdit` (GUI → host) is never mirrored back. A 30-plugin restart survey backs this: FabFilter
@@ -326,9 +315,9 @@ plugin-GUI work.
   tone is discarded and created again before it activates (it may have taken half the state; a VST2
   tone is checked against the plugin before its first call and its calls answer no verdict, so only
   a tone refused after a call, a program select that changed the parameter count, discards it); a
-  session import goes through its tone's write lock in the store (`ToneStore::import`), never an owner
-  request, and its bytes reach only the reload's load that passes the import's reload token
-  (`ToneHandoff`). An owner's poll never waits on a lock held across disk I/O; its save of a tone
+  session import goes through its tone's write lock in the store, never an owner
+  request, and its bytes reach only the reload that passes the import's token
+  (`ToneTokens`, `ToneStore::redeem`). An owner's poll never waits on a lock held across disk I/O; its save of a tone
   waits on that tone's own in-flight import (`OPEN-THREADS.md`). Why a save skips the store: `tone.rs`. A
   chain unit's own tone (`unit-<id>.tone`), the pin of the tone it started from while it has none
   (`unit-<id>.pin`) and the retire into the slot's file: `tone.rs`'s module doc.

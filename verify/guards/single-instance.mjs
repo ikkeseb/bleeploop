@@ -236,7 +236,7 @@ const MUTATIONS = {
   ],
   'a removed --scan-one dispatch': [swap('lib', SCAN, ''), /no --scan-one dispatch/],
   'a probe child that stays in run()': [
-    swap('lib', 'engine_io::probe::run(&args[pos + 1..]) {\n                Ok(()) => std::process::exit(0),', 'engine_io::probe::run(&args[pos + 1..]) {\n                Ok(()) => {}'),
+    swap('lib', 'engine_io::probe::run(&args[pos + 1..]) {\n            Ok(()) => std::process::exit(0),', 'engine_io::probe::run(&args[pos + 1..]) {\n            Ok(()) => {}'),
     /--probe-engine does not leave/,
   ],
   'a removed probe dispatch': [swap('lib', ENGINE, ''), /no --probe-engine dispatch/],

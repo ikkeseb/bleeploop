@@ -204,7 +204,7 @@ impl TestDevice {
     }
 
     /// A device at another rate: a new engine (2-second lanes, `max_block`) replaces the old one, whose
-    /// units go to their slot hosts' eviction mailboxes, while the render thread keeps rendering (it
+    /// units go to their owners' mailboxes, while the render thread keeps rendering (it
     /// renders nothing during the swap, which counts lock misses).
     pub(crate) fn rebuild_at(&self, rate: u32, max_block: usize) {
         let config = EngineConfig { max_loop_seconds: 2.0, max_block, ..EngineConfig::new(rate) };
@@ -212,7 +212,7 @@ impl TestDevice {
     }
 
     /// Stop rendering (the device is gone; the engine and its slots stay). The render thread is joined
-    /// before `running` drops, as the device owner does: a slot host that sees it down takes the engine
+    /// before `running` drops, as the device owner does: an owner that sees it down takes the engine
     /// lock itself, which must never happen under a live render.
     pub(crate) fn stop(&mut self) {
         self.stop.store(true, Release);

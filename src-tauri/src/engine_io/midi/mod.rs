@@ -38,9 +38,8 @@
 //!   `SelectTrack` and toggles ([`MidiHost::ui_commands`]). A setting and GO LIVE's toggle go straight
 //!   to `EngineHost::send` (**Every toggle has one owner, the engine**); a note, a wheel, the note
 //!   target, a synth pick (`SetUnitParam(_, Instrument, _)`, `docs/unit-contract.md` §2: "sent only
-//!   by the note router"; a release build queues it as any unit command, as before the pick existed) or
-//!   a panic from the UI goes through the router's own calls, never past it (a UI batch that holds one
-//!   is refused whole, before any of it runs).
+//!   by the note router") or a panic from the UI goes through the router's own calls, never past it (a UI
+//!   batch that holds one is refused whole, before any of it runs).
 //! - **No device here** (the rule: **The no-device rule**, `EngineSide::running`): the router records
 //!   no owner for a refused attack, learn no HOLD for a refused press. Releases, pedals, wheels, the
 //!   target and a synth pick wait in the queue until a device runs; the port thread looks again every `IDLE_RETRY`, and every `RETRY` after a
@@ -94,7 +93,7 @@ mod store;
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::{Acquire, Relaxed}};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::thread::JoinHandle;
@@ -139,6 +138,12 @@ pub trait EngineSide: Send + Sync {
     fn send(&self, command: TimedCommand) -> Result<(), String>;
     /// A device runs ([`super::FrameClock::running`]).
     fn running(&self) -> bool;
+    /// A slot's old sound has left, its new one is not in yet (`rig/recall.rs` `Gap`) and no take runs: a
+    /// take begun now would record silence to its end.
+    fn between_sounds(&self) -> bool {
+        false
+    }
+
     /// Register what an engine rebuild tells native MIDI; `None` removes it.
     fn set_rebuild_hook(&self, hook: Option<Arc<dyn RebuildHook>>);
 }
@@ -150,6 +155,10 @@ impl EngineSide for EngineHost {
 
     fn running(&self) -> bool {
         self.core.clock.running()
+    }
+
+    fn between_sounds(&self) -> bool {
+        self.core.sound_gaps.load(Acquire) > 0 && !super::rig::recall::take_runs(self)
     }
 
     fn set_rebuild_hook(&self, hook: Option<Arc<dyn RebuildHook>>) {
@@ -259,6 +268,9 @@ pub enum MidiEvent {
     Learned { binding: Binding },
     /// MIDI learn consumed a press and ran nothing.
     Refused { reason: LearnRefusal },
+    /// A binding's REC/DUB on `target` (`None`: the selected track) started no take, since a slot is
+    /// between two sounds (the lane says so).
+    RecWaits { target: Target },
     /// A binding fired an action the UI runs.
     Run { action: UiAction },
     /// A binding fired a looper press (`onPress`: the lane cue goes).
@@ -648,11 +660,13 @@ impl Core {
         admitted
     }
 
-    /// What a binding fired: its batch, then its UI events. A refused HOLD press holds nothing.
+    /// What a binding fired: its batch, then its UI events. A refused HOLD press holds nothing. A REC/DUB
+    /// that would start a take between two sounds is a bare looper press; one that ends a take always runs.
     fn fire(&self, st: &mut State, fire: Fire) {
-        let run = actions::run(fire);
+        let waits = actions::rec_target(&fire).filter(|_| self.engine.between_sounds());
+        let run = waits.map_or_else(|| actions::run(fire), actions::rec_waits);
         let mut out = run.out;
-        if self.admit(st, &mut out).is_err() {
+        if self.admit(st, &mut out).is_err() || waits.is_some() {
             if let Fire::HoldPress { control, .. } = fire {
                 st.learn.hold_refused(control);
             }
@@ -1019,7 +1033,7 @@ impl Core {
 
     /// The replay is queued. Like `pause` and `rebuild`, this changes the core's own state and
     /// nothing else: its caller holds every slot port, so it neither sends nor tells the UI (a sink that
-    /// reached `SlotHost::remove` would wait on a lock its own thread holds). The port thread, woken,
+    /// reached `EngineHost::remove_unit` would wait on a lock its own thread holds). The port thread, woken,
     /// drains what waited and hands the events over (`tick`).
     fn resume(&self) {
         let mut st = self.lock();

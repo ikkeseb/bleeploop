@@ -98,7 +98,6 @@ export function bootEngine(): () => void {
         const library = platform.pluginHost.library;
         if (host) {
           await platform.pluginHost.init();
-          await resyncNativeSlots();
           setNativeHostReady(true);
         }
         let fullRun: Promise<void> | null = null;

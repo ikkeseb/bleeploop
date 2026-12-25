@@ -1,5 +1,4 @@
-//! Native audio output devices and the ASIO tier's driver cache (cpal): the output-device list
-//! (`plugin_list_output_devices`), the WASAPI pick and config the engine's device side opens
+//! Native audio output and the ASIO tier's driver cache (cpal): the WASAPI pick and config the engine's device side opens
 //! (`engine_io::cpal_driver`, Share output) and the one ASIO startup coordinator
 //! with its cached duplex device (`asio_startup.rs` owns the rules).
 //!
@@ -9,40 +8,6 @@
 
 use cpal::traits::{DeviceTrait, HostTrait};
 use cpal::{BufferSize, SampleFormat, StreamConfig};
-
-/// One enumerated output device. Mirrors `audio_input::InputDeviceInfo` 1:1 → the
-/// `AudioOutputDevice` boundary struct `plugin_list_output_devices` returns to JS.
-pub struct OutputDeviceInfo {
-    pub id: String,
-    pub name: String,
-    pub channels: u32,
-}
-
-/// Enumerate WASAPI-shared output devices. Opens NO stream, so it is safe to call off the command
-/// thread (no owner-thread hop). Mirror of `audio_input::list_input_devices`.
-pub fn list_output_devices() -> Result<Vec<OutputDeviceInfo>, String> {
-    let host = cpal::default_host();
-    let devices = host
-        .output_devices()
-        .map_err(|e| format!("cpal output_devices: {e}"))?;
-    let mut out = Vec::new();
-    for dev in devices {
-        let name = dev
-            .description()
-            .map(|d| d.to_string())
-            .unwrap_or_else(|_| "Unknown output".to_string());
-        let id = dev
-            .id()
-            .map(|i| i.to_string())
-            .unwrap_or_else(|_| name.clone());
-        let channels = dev
-            .default_output_config()
-            .map(|c| c.channels() as u32)
-            .unwrap_or(0);
-        out.push(OutputDeviceInfo { id, name, channels });
-    }
-    Ok(out)
-}
 
 /// The ASIO device + its in/out configs, captured ONCE while the single ASIO driver is FREE (startup).
 /// Why cache the whole Device, not just the config: once ANY stream (input OR output) holds the ASIO
