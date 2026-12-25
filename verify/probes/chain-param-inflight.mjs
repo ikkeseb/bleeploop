@@ -46,7 +46,6 @@ await probe(async ({ open }) => {
     init: (p) =>
       p.addInitScript(() => {
         window.__lfEngineFake = true;
-        window.__lfChainFake = true;
       }),
   });
   current = page;

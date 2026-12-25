@@ -16,7 +16,7 @@
  * a tone of a VST2 or of a Windows installation says why it cannot come back, on the per-slot and the
  * per-unit path alike.
  *
- * With the chain drawn (the chain fake, `__lfChainFake`; `src/session/rig-archive.ts`): slot A holds two
+ * With the chain drawn (`src/session/rig-archive.ts`): slot A holds two
  * instances of one plugin with different tones around an ECHO, slot B a plugin and a REVERB; the export
  * writes session.json's `rig` in each chain's order, with each slot's input pick (a channel, a pair), level and
  * the note target, and a tone entry per plugin unit equal to the tone that unit was seeded with (A's two
@@ -517,7 +517,6 @@ await probe(async ({ open }) => {
     init: (p) =>
       p.addInitScript(() => {
         window.__lfEngineFake = true;
-        window.__lfChainFake = true;
       }),
   });
   const rigOut = await chainPage.evaluate(
@@ -746,7 +745,6 @@ await probe(async ({ open }) => {
     init: (p) =>
       p.addInitScript(() => {
         window.__lfEngineFake = true;
-        window.__lfChainFake = true;
       }),
   });
   const back = await importPage.evaluate(

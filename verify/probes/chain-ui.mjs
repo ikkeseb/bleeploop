@@ -1,8 +1,7 @@
 /**
  * The chain in the slot row and the OTT's face (`src/ui/units/`), driven as a player drives them, on the
  * browser fake's chain (`docs/unit-contract.md` §10, `src/platform/chain-fake.ts`): the row draws each slot's
- * chain from the feed's `chains` while `platform.chain.available` (here: the probe asks for the chain with
- * `__lfChainFake`; every other probe keeps the fixed topology, the native build's look today).
+ * chain from the feed's `chains` while `platform.chain.available`.
  *
  * - add: each built-in through the `+` menu (ECHO, REVERB, RING MOD, OTT), a synth and a plugin; each is
  *   one `add` call at the chain's end and a plate in the chain's order, its mark beside its name;
@@ -54,7 +53,6 @@
  *   each unit's expected controls present, reached by the pointer (in the window, inside every box that
  *   clips it, topmost) and by Tab; the `+` always in sight; a scrolling line's cue outside the plates and
  *   no mask over their text; the face's legends at 12 px or more and its controls in reach;
- * - with the chain flag off, a `chains` frame changes nothing the UI holds.
  *
  * Each check is soft (`check`): a run reports every red one, then fails. `--shots=<dir>` writes screenshots
  * (`chain-<scene>-<W>x<H>.png`): the chain of four and the face open with its meters live at each size, a drag
@@ -103,7 +101,6 @@ await probe(async ({ open }) => {
       init: (p) =>
         p.addInitScript(() => {
           window.__lfEngineFake = true;
-          window.__lfChainFake = true;
         }),
     });
     current = page;
@@ -1263,7 +1260,6 @@ await probe(async ({ open }) => {
       init: (p) =>
         p.addInitScript(() => {
           window.__lfEngineFake = true;
-          window.__lfChainFake = true;
         }),
     });
     current = page;
@@ -1455,7 +1451,6 @@ await probe(async ({ open }) => {
       init: (p) =>
         p.addInitScript(() => {
           window.__lfEngineFake = true;
-          window.__lfChainFake = true;
         }),
     });
     current = page;
@@ -1522,7 +1517,6 @@ await probe(async ({ open }) => {
       init: (p) =>
         p.addInitScript(() => {
           window.__lfEngineFake = true;
-          window.__lfChainFake = true;
         }),
     });
     current = page;
@@ -1557,7 +1551,6 @@ await probe(async ({ open }) => {
       init: (p) =>
         p.addInitScript(() => {
           window.__lfEngineFake = true;
-          window.__lfChainFake = true;
         }),
     });
     current = page;
@@ -1584,28 +1577,6 @@ await probe(async ({ open }) => {
       await add('Lead');
       assert.equal((await page.evaluate(() => window.__lf.native.chain.chains()[0].units[0]?.kind)), 'synth', 'a SYNTH heads A');
       assert.deepEqual(await kbd(), { placement: 'bottom', tool: 'true', waits: false }, 'the picked SYNTH shows the keyboard where it returns and spends the wait');
-    });
-    await page.close();
-  }
-
-  // ── the chain flag off: a `chains` frame changes nothing the UI holds ───────────────────────────────
-  {
-    const { page } = await open({
-      viewport: { width: 1920, height: 1080 },
-      init: (p) =>
-        p.addInitScript(() => {
-          window.__lfEngineFake = true;
-        }),
-    });
-    current = page;
-    await check('flag off: the fixed topology, and a chains frame is no state of the row', async () => {
-      const emit = (frame) => page.evaluate((f) => window.__lf.native.emit(f), { seq: 1, reset: false, events: [], ...frame });
-      await emit({ reset: true, settings: [], events: emptyLanes() });
-      const unit = { id: 7, kind: 'echo', params: {}, bypass: false, source: false, name: 'ECHO', latency: 0, state: 'seated' };
-      await emit({ chains: [{ units: [unit], latency: 0, held: false }, { units: [], latency: 0, held: false }], unitMeters: [{ unit: 7, out: [0, 0] }] });
-      await page.waitForTimeout(100);
-      assert.equal(await page.locator('.unit').count(), 0, 'no chain drawn');
-      assert.equal(await page.evaluate(() => window.__lf.chainRow()[0].units.length), 0, 'the report is not applied');
     });
     await page.close();
   }

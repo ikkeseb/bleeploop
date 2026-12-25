@@ -27,7 +27,7 @@
  * reached the module first is the host's.
  *
  * Chain mode (DEV; `docs/unit-contract.md` §1, §6): the handover to the native rig record (H cases), in a
- * browser context of its own with the chain fake (`__lfChainFake`) and the rig fake (`__lfRigFake`, scripted
+ * browser context of its own with the rig fake (`__lfRigFake`, scripted
  * per launch as that launch's process holds the record) on, over the same substituted plugin host, on a
  * stored v0.8.9 profile (the amp-sim in slot A at a saved level, a pad in slot B, RING MOD and ECHO on, REVERB
  * off at a changed level, no OTT key); its replies go through the page's strict reading of D13's answer, a
@@ -129,7 +129,6 @@ function installFakeHost() {
  * (the page makes none: the restore is native's).
  */
 function installChainProbe() {
-  window.__lfChainFake = true;
   const cfg = JSON.parse(sessionStorage.getItem('chainProbe') ?? '{}');
   const seed = sessionStorage.getItem('chainSeed');
   if (seed !== null) {

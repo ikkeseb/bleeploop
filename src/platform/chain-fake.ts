@@ -56,7 +56,7 @@ import {
 
 /** What the fake needs of the engine fake around it (`host.web.ts`). */
 interface ChainFakeDeps {
-  /** The chain fake is on: a DEV probe forced the engine fake and asked for the chain (`__lfChainFake`). */
+  /** A DEV probe forced the engine fake on (`__lfEngineFake`). */
   forced(): boolean;
   /** A take holds the alignment: a scripted lane records or overdubs (the engine judges a capture). */
   capturing(): boolean;
@@ -68,7 +68,7 @@ interface ChainFakeDeps {
   tempo(): { bpm: number; beats: number; num: number; den: number };
 }
 
-/** A canned plugin for the picker (`webPluginHost.scanPlugins` under `__lfChainFake`) and the chain: its
+/** A canned plugin for the picker (`webPluginHost.scanPlugins`) and the chain: its
  * descriptor and the latency it reports once activated. */
 export interface CannedPlugin {
   descriptor: PluginDescriptor;

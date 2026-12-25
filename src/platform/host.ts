@@ -451,8 +451,7 @@ export interface RecallUnit {
  * production browser build every call rejects (`available` false).
  */
 export interface ChainHost {
-  /** True in every Tauri build, and on the DEV browser fake when a probe asks for the chain
-   * (`__lfChainFake`, with the engine fake on). */
+  /** True in every Tauri build, and on the DEV browser fake while a probe has the engine fake on. */
   readonly available: boolean;
   /** What this host answers beyond add, remove and move; read once, it never changes on a page. */
   readonly caps: ChainCaps;

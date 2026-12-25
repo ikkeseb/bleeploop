@@ -19,7 +19,7 @@
  *   screen shows, slot A's input on In 1 (the device opened with it, slot B Auto), so the probe tells the
  *   two apart.
  *
- * - full older install in chain mode (DEV, `window.__lfChainFake` beside the engine fake; contract §6), the
+ * - full older install in chain mode (contract §6), the
  *   native rig record `absent` (the rig fake, `window.__lfRigFake`), with RING MOD off at its defaults and
  *   bound to no pedal (the first `bindings` report, scripted: the fake's subscribe sends none, names only a
  *   REC/DUB pedal): after the boot settles (`rigRecallDone`), no v0.8.9 key is changed or removed and no
@@ -280,7 +280,7 @@ await probe(async ({ browser, open }) => {
       viewport: { width: 1280, height: 820 },
       storage: CHAIN_INSTALL,
       init: (p) => p.addInitScript(() => {
-        Object.assign(window, { __lfEngineFake: true, __lfChainFake: true, __lsWrites: [] });
+        Object.assign(window, { __lfEngineFake: true, __lsWrites: [] });
         window.__lfRigFake = JSON.parse(sessionStorage.getItem('rigScript') ?? '{}');
         // Every write or removal a module of the app makes (its stack names `/src/`), not the harness's seed.
         for (const method of ['setItem', 'removeItem']) {

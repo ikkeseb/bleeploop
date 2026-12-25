@@ -1,7 +1,7 @@
 /**
  * The plugin library on a chain page with no legacy plugin slots: the JACK chain profile's shape
  * (`pluginHost.library` without `pluginHost.available`, the JACK chain's caps; the platform's own fields are
- * `verify/guards/rig-upgrade.mjs`'s), on the browser engine and chain fakes (`__lfEngineFake`, `__lfChainFake`,
+ * `verify/guards/rig-upgrade.mjs`'s), on the browser engine and chain fakes (`__lfEngineFake`,
  * `__lfChainCaps = 'jack'`) with the web plugin host's library on (`__lfPluginLibrary`,
  * `src/platform/host.web.ts`). Drives the real command bar, Audio Settings and the `+` menu, on two pages:
  *
@@ -33,7 +33,6 @@ async function run(open, { bootScanFails }) {
     init: (p) =>
       p.addInitScript((fails) => {
         window.__lfEngineFake = true;
-        window.__lfChainFake = true;
         window.__lfChainCaps = 'jack';
         window.__lfPluginLibrary = true;
         if (fails) window.__lfPluginScanFails = 1;

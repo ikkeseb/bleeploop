@@ -2,7 +2,7 @@ import { activeSlot } from '../ui/state/instrument';
 import { liveInPlay } from '../ui/state/native-io';
 import { platform, sendEngine, type EngineAction, type UnitEffectKindId } from '../platform';
 import { liveShown, pressGoLive } from '../ui/instrument/live';
-import { appliedHead, chainShown } from '../ui/state/chain';
+import { appliedHead } from '../ui/state/chain';
 import { nextStageView, toggleStage } from '../ui/stage/stage-store';
 import { clock, looper } from '../ui/state/audio';
 import { dismissLaneCue, recallRefusal, refuseOnLane, tapGate } from '../ui/looper/gates';
@@ -116,10 +116,7 @@ export function isLaneAction(id: ActionId): id is LaneActionId {
 function goLiveSlot(): 0 | 1 {
   const active = activeSlot();
   const other = active === 0 ? 1 : 0;
-  const rank = (s: 0 | 1) => {
-    if (!chainShown()) return liveShown(s) || liveInPlay(s) ? 1 : 0; // the browser rig's fixed slots
-    return !liveShown(s) ? 0 : liveInPlay(s) || appliedHead(s) ? 2 : 1;
-  };
+  const rank = (s: 0 | 1) => (!liveShown(s) ? 0 : liveInPlay(s) || appliedHead(s) ? 2 : 1);
   return rank(other) > rank(active) ? other : active;
 }
 

@@ -19,7 +19,6 @@ await probe(async ({ open }) => {
       init: async (p) => {
         await p.addInitScript((enabled) => {
           window.__lfEngineFake = true;
-          window.__lfChainFake = enabled;
           window.__lfDesktop = !enabled;
         }, chain);
       },
