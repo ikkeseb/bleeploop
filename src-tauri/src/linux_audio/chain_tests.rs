@@ -1015,6 +1015,69 @@ fn reload_whose_candidate_seats_and_leaves_before_its_poll_parks_no_tone_again()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A plugin added during a take that asks for a restart before its install has applied plays on in the take:
+/// the restart waits for the take's end, as one asked once seated does.
+#[test]
+fn a_restart_asked_before_the_install_applies_waits_for_the_take() {
+    let mut rig = Rig::new();
+    for command in [Command::SetBpm(240.0), Command::SetFixedLength(false), Command::RecDub(0)] {
+        rig.host.send(TimedCommand { frame: None, command }).unwrap();
+    }
+    let lane = |rig: &mut Rig, what: &str, want: LaneState| {
+        let deadline = Instant::now() + PATIENCE;
+        while !rig.tick().overview.is_some_and(|ov| ov.lane(0).state == want && ov.lane(0).frames > 0) {
+            rig.render(16);
+            assert!(Instant::now() < deadline, "{what}");
+        }
+    };
+    lane(&mut rig, "the take never recorded", LaneState::Recording);
+
+    // Nothing applies the install before this thread renders, so the request meets it under way.
+    rig.host.core.jack.test.renders.store(true, SeqCst);
+    let (exited, asks) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (turns, cycles) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let count = |n: &Arc<AtomicUsize>| -> Arc<dyn Fn() + Send + Sync> {
+        let n = n.clone();
+        Arc::new(move || _ = n.fetch_add(1, SeqCst))
+    };
+    let cfg = FakePluginConfig { restart: Some(asks.clone()), on_turn: Some(count(&turns)), on_reactivate: Some(count(&cycles)), ..exits(&exited) };
+    let add = {
+        let (chains, host) = (rig.chains.clone(), rig.host.clone());
+        std::thread::spawn(move || {
+            let doc = PluginHostState::default();
+            let epoch = doc.begin_frontend_session();
+            chains.add(&host, (&doc, epoch), None, 0, 10, plugin_spec(10), 0, None, Arc::new(|_| {}), &Twins::opener(cfg))
+        })
+    };
+    wait_for("the install is queued", || lock(&rig.host.core.state).model.has_pending_install(0, 10));
+    asks.store(true, SeqCst);
+    wait_for("the owner hears the request", || !asks.load(SeqCst));
+
+    let seated_at = turns.load(SeqCst);
+    let deadline = Instant::now() + PATIENCE;
+    while turns.load(SeqCst) < seated_at + 10 {
+        rig.render(4);
+        rig.tick();
+        assert!(Instant::now() < deadline, "the owner stopped serving");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(add.join().expect("the add's thread"), Ok(Added::Seated));
+    assert_eq!((cycles.load(SeqCst), rig.seat_ids()), (0, vec![10]), "the plugin left the take it plays in");
+
+    rig.host.send(TimedCommand { frame: None, command: Command::RecDub(0) }).unwrap();
+    lane(&mut rig, "the take never closed", LaneState::Playing);
+    let deadline = Instant::now() + PATIENCE;
+    while cycles.load(SeqCst) == 0 || !rig.seated(10) {
+        rig.render(4);
+        rig.tick();
+        assert!(Instant::now() < deadline, "the restart never came after the take");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(cycles.load(SeqCst), 1);
+    rig.host.core.jack.test.renders.store(false, SeqCst);
+    finish(rig, &[exited]);
+}
+
 /// Two instances of one plugin in slot A, each with a tone store binding as the app's add gives it: units 10
 /// and 11 under one identity, their fakes holding `dialed[0]` and `dialed[1]` and restoring the tone a load
 /// reads (`adopt_tone`). The rig, the store, the shared identity, and each owner's exit flag.

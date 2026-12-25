@@ -1044,7 +1044,6 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
                         seat = Seat::Seated;
                         ever_seated = true;
                         send_answer(&mut ready, slot, id, Answer::Seated { name: name.clone(), tone: restored });
-                        apply_pending_restart(&host, &mut seat, &mut pending_restart);
                     }
                     OpState::Held => {
                         send_answer(&mut ready, slot, id, Answer::Waiting { name: name.clone(), tone: restored });
