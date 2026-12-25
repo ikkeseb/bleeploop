@@ -75,7 +75,8 @@ export class App {
       version = await fetch(`http://127.0.0.1:${this.port}/json/version`, { signal: AbortSignal.timeout(1000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
       if (!version) await sleep(500);
     }
-    if (!version) throw Error(`${this.name}: no CDP answer in ${Date.now() - t0} ms (the app ${alive(this.pid) ? 'runs' : 'exited'})`);
+    const args = ps(`Get-CimInstance Win32_Process -Filter "ParentProcessId=${this.pid} AND Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -notmatch '--type=' } | Select-Object -First 1 -ExpandProperty CommandLine`);
+    if (!version) throw Error(`${this.name}: no CDP answer in ${Date.now() - t0} ms (the app ${alive(this.pid) ? 'runs' : 'exited'}); webview2 ${args}`);
     this.browser = await chromium.connectOverCDP(`http://127.0.0.1:${this.port}`);
     this.page = null;
     for (let i = 0; i < 60 && !this.page; i++) {
@@ -110,7 +111,7 @@ export class App {
       look();
       setInterval(look, 100);
     });
-    return `${version.Browser}, up in ${Date.now() - t0} ms`;
+    return `${version.Browser}, up in ${Date.now() - t0} ms, data folder ${args.match(/--user-data-dir="?([^"]*?)"? --/)?.[1] ?? args.slice(0, 300)}`;
   }
 
   log() {

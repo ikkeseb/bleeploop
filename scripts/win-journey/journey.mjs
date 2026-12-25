@@ -16,7 +16,7 @@ const OLD = 'com.bleeploop.app';
 const NEW = 'com.bleeploop.trial';
 const local = process.env.LOCALAPPDATA;
 const released = () => new App({ name: 'v0100', exe: resolve(arg.released), id: OLD, port: 9333, out, chain: false });
-const trial = () => new App({ name: 'trial', exe: resolve(arg.trial), id: NEW, port: 9334, out, chain: true });
+const trial = () => new App({ name: 'trial', exe: resolve(arg.trial), id: NEW, port: 9333, out, chain: true });
 
 const report = { steps: [] };
 const save = () => writeFileSync(join(out, 'report.json'), JSON.stringify(report, null, 1));
@@ -129,7 +129,7 @@ async function up(app, why) {
 // ── the signal ──────────────────────────────────────────────────────────────────────────────────
 const wav = join(out, 'tone.wav');
 writeTone(wav);
-const player = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/win-journey/tone.ps1', '-Wav', wav, '-Device', 'CABLE'], { stdio: ['ignore', 'pipe', 'pipe'] });
+const player = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/win-journey/tone.ps1', '-Wav', wav, '-Device', 'Speakers (VB'], { stdio: ['ignore', 'pipe', 'pipe'] });
 player.stdout.on('data', (d) => say(`tone: ${String(d).trim()}`));
 player.stderr.on('data', (d) => say(`tone (stderr): ${String(d).trim().slice(0, 300)}`));
 await sleep(5000);
@@ -138,6 +138,7 @@ await sleep(5000);
 say('== v0.10.0: a player makes his rig');
 let app = released();
 if (!(await up(app, 'for the first time'))) {
+  await app.close();
   player.kill();
   process.exit(1);
 }
@@ -154,8 +155,8 @@ await step('pick the input and the output', async () => {
     await sleep(2500);
     return hit?.t ?? 'none';
   };
-  const input = await pick('Audio input device', /^CABLE Output \((?!\d+- )/);
-  const output = await pick('Output device', /^CABLE (Input|In 16).*\(\d+- /);
+  const input = await pick('Audio input device', /^CABLE Output/);
+  const output = await pick('Output device', /Scream/);
   await app.closeSettings();
   return { input, output };
 }, app);
