@@ -57,12 +57,12 @@ fn round_trip_holds_the_fixture() {
     };
     assert_eq!(kinds(&a.pending), [UnitKind::Ott, UnitKind::Ring, UnitKind::Echo, UnitKind::Reverb]);
     assert_eq!(a.pending.iter().map(|u| (u.id, u.bypass)).collect::<Vec<_>>(), [(2, Some(false)), (3, Some(true)), (4, Some(false)), (5, Some(true))]);
-    assert_eq!(kinds(&b.units), [UnitKind::Synth]);
+    assert_eq!(kinds(&b.units), [UnitKind::Synth, UnitKind::Ott]);
     match &b.units[0].body {
         UnitBody::Builtin { params, .. } => assert!(params.as_ref().is_some_and(|p| p.contains(&(UnitParam::Instrument, 2.0)))),
         other => panic!("slot B's head is SYNTH, got {other:?}"),
     }
-    assert_eq!(kinds(&b.pending), [UnitKind::Ott]);
+    assert!(b.pending.is_empty());
 
     let back = serde_json::to_value(&record).expect("the record serializes");
     assert_eq!(as_values(&back), as_values(&json));

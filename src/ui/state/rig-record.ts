@@ -28,7 +28,7 @@ export interface RigSlot {
   volume: number;
   /** The chain in order (§1). */
   units: RigUnit[];
-  /** §6: the old sends' units still to place, ids minted, values read; absent: none. */
+  /** §6: the old sends' units native still has to place (a slot not known to play notes), ids minted, values read; absent: none. */
   pending?: RigUnit[];
 }
 export interface RigRecord {
@@ -159,12 +159,12 @@ export function legacySlotVolume(legacy: LegacySlot, guitarFirst: boolean, legac
  * recall's plugin as a plugin unit (dropped when the legacy marker is stored), volume its saved level, else
  * the scan kind's default (decision f); else its source as `lf.slotSource.<n>` resolves: a SYNTH unit with
  * the instrument's index and every instrument's level, volume unity, or Off: no unit, volume the input
- * level (what a DEV chain already holds is native's to adopt, D12). `pending` takes each send that migrates,
- * in `SEND_ORDER`, its params as stored, bypassed when it was off; a SYNTH-headed slot only the OTT (native's
- * placement keeps it when it was on, or off with a value moved from its default). With notes in both slots (a
- * SYNTH, or a plugin the scan calls an instrument) no chain takes the live input the other sends worked on:
- * each the player changed then goes behind slot 0's source, bypassed, so its values stay. Ids come from
- * `mint`, slot 0's units then its pending, then slot 1's.
+ * level. A send keeps its params as stored, in `SEND_ORDER`, bypassed when it was off. A slot known to play
+ * notes (a SYNTH, or a plugin the scan calls an instrument) has its sends placed here, behind its source: the
+ * OTT if it migrates (it ran on the instruments too). ECHO, REVERB and RING MOD worked on the live input alone:
+ * with notes in both slots no chain takes it, and each the player changed goes behind slot A's source,
+ * bypassed, so its values stay. Any other slot's `pending` takes each send that migrates, for native to place
+ * once the slot's role is known. Ids come from `mint`, slot 0's units then its pending, then slot 1's.
  */
 export function upgradeRig(snap: LegacySnapshot, mint: () => UnitId): RigRecord {
   const playsNotes = (legacy: LegacySlot): boolean =>
@@ -186,10 +186,12 @@ export function upgradeRig(snap: LegacySnapshot, mint: () => UnitId): RigRecord 
         units = [{ id: mint(), kind: 'synth', params, bypass: false }];
       }
     }
-    const ottOnly = noInput || units[0]?.kind === 'synth';
-    const send = (kind: UnitEffectKindId, bypass: boolean): RigUnit => ({ id: mint(), kind, params: { ...snap.sends[kind].params }, bypass });
-    if (noInput && n === 0) for (const k of SEND_ORDER) if (k !== 'ott' && !atDefaults(snap.sends[k])) units.push(send(k, true));
-    const pending = SEND_ORDER.filter((k) => migrates(k, snap) && (!ottOnly || k === 'ott')).map((k) => send(k, !snap.sends[k].on));
+    const send = (kind: UnitEffectKindId, on: boolean): RigUnit => ({ id: mint(), kind, params: { ...snap.sends[kind].params }, bypass: !on });
+    if (playsNotes(legacy)) {
+      const kept = SEND_ORDER.filter((k) => (k === 'ott' ? migrates(k, snap) : noInput && n === 0 && !atDefaults(snap.sends[k])));
+      return { volume, units: [...units, ...kept.map((k) => send(k, k === 'ott' && snap.sends[k].on))] };
+    }
+    const pending = SEND_ORDER.filter((k) => migrates(k, snap)).map((k) => send(k, snap.sends[k].on));
     return pending.length > 0 ? { volume, units, pending } : { volume, units };
   };
   const a = slot(0);

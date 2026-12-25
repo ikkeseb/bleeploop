@@ -339,7 +339,7 @@ below reads an old key through the resolver that reads it today, so a missing ke
   is not in this build.
 - **The old sends become units in two durable steps,** as a plugin chain's role is known only at
   activation (§The picture: VST2's scan and activation disagree). The upgrade's record, imported once as
-  the native record (§1), holds `pending`: per slot, the send units to place, ids minted, values read (a
+  the native record (§1), holds `pending`: per slot not known to play notes, the send units to place, ids minted, values read (a
   param with no key reads its resolver's default). The native restore (`crates/lf-rig`, `place.rs`) places a
   slot's `pending` once that slot's head (the first record unit it still holds) has a known role: one record
   commit moves them to the chain and clears its `pending`, and their adds come after that commit; a restart
@@ -357,11 +357,13 @@ below reads an old key through the resolver that reads it today, so a missing ke
   no report can come (`ChainCaps.pedalBindings` false, `src/ui/state/rig-record.ts` `legacyBound`): no send
   counts as bound and none is waited for, so a fresh profile starts empty. The OTT
   follows the same rule through its resolvers: v0.8.9 stored no OTT key, so it migrates only when bound; a
-  dev profile's on, changed or bound OTT migrates even without its switch key. The upgrade puts only the
-  OTT in a SYNTH-headed slot's `pending`, every migrating send in the others'; a source-headed slot (a
-  SYNTH, or a plugin that activates as one) gets the OTT alone, when it was on or, off, holds a value moved
-  from the engine's default (kept off, its values as stored; an untouched off OTT is dropped). When neither slot
-  takes input by the scan, the page itself puts each other send with a changed value behind slot A's source, bypassed.
+  dev profile's on, changed or bound OTT migrates even without its switch key. Where the page
+  knows a slot plays notes (a SYNTH, or a plugin the scan calls an instrument) it places the sends itself and
+  leaves no `pending`: the OTT behind the source if it migrates (it ran on the instruments too), and, when both
+  slots play notes, each other send with a changed value behind slot A's source, bypassed. Every other slot's
+  `pending` holds every migrating send; where its plugin turns out an instrument, native keeps an OTT that was
+  on and every send holding a value moved from the engine's default (all but the OTT switched off, the values as
+  stored) and drops the rest.
   `lf.inputSend.*` stays as it is: in chain mode the legacy sends go off on every reset frame and nothing
   writes their keys.
 - **Rig recall:** `lf.rigRecall` becomes the native record (§1) by one handover: a chain-mode page where

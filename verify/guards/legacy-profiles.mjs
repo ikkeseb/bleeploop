@@ -13,9 +13,9 @@
 //
 // A known difference is listed (`DIFFERS`), held exact and printed, never folded into the expectation: where both
 // slots play notes, ECHO, REVERB and RING MOD that were on come bypassed in slot A (they worked on the live
-// input alone, so they were silent there). The sends' order is checked, not how they sound in series. A plugin slot is handed every send: native drops what an
-// instrument does not take once it activates (`src-tauri/crates/lf-rig/src/place.rs`), which this cannot see,
-// nor any sound, tone file or real plugin.
+// input alone, so they were silent there). The sends' order is checked, not how they sound in series. A plugin the scan
+// could not judge is handed every send, and native decides once it activates
+// (`src-tauri/crates/lf-rig/src/place.rs`): this cannot see that, nor any sound, tone file or real plugin.
 // Run: node verify/guards/legacy-profiles.mjs
 
 import assert from 'node:assert/strict';
@@ -53,10 +53,8 @@ function expected({ showed, scan }) {
     source: source === 'unset' ? 'off' : source,
     level: source === 'unset' ? 1 : level,
     sends: kept
-      .filter((kind) => kind === 'ott' || (noInput ? n === 0 : !isSynth(source)))
-      .map((kind) => ({ kind, on: showed.sends[kind].on, params: showed.sends[kind].params }))
-      // two note sources: slot A's sends stand in the chain already, the OTT follows once native places it
-      .sort((a, b) => (noInput ? Number(a.kind === 'ott') - Number(b.kind === 'ott') : 0)),
+      .filter((kind) => kind === 'ott' || (noInput ? n === 0 : !playsNotes(showed.slots[n])))
+      .map((kind) => ({ kind, on: showed.sends[kind].on, params: showed.sends[kind].params })),
   }));
 }
 

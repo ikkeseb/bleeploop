@@ -3,7 +3,7 @@
 // or missing from the scan, an effect or not, a stored level; the legacy crash marker; a SYNTH from
 // `lf.slotSource`; unset sources, the guitar-first install's included; an Off slot's input level; each send
 // on, off, at its defaults or not, bound to a pedal or not, no bindings report at all; the OTT, which v0.8.9
-// never stored, only when on, changed or bound; a SYNTH-headed slot's pending), ids from an injected mint;
+// never stored, only when on, changed or bound; the sends behind a slot that plays notes), ids from an injected mint;
 // the text the import hands over; the fixture native shares (`verify/fixtures/rig-record.json`: a snapshot
 // and the record its upgrade makes, ids minted from 1); the bindings decision (`legacyBound`) on the real
 // Tauri platform's chain profiles under the module hooks: JACK's rig on, binding no send without asking for a
@@ -160,18 +160,37 @@ check('a v0.8.9 profile has no OTT keys: no OTT; one on, changed or bound comes 
   assert.deepEqual(bound.slots[0].pending.map((u) => [u.kind, u.bypass]), [['ott', true]]);
 });
 
-check('a SYNTH-headed slot gets only the OTT pending; the input-fed slot all of them', () => {
-  const sends = { ...quietSends(), ott: send('ott', true), echo: send('echo', true) };
-  const r = upgradeRig(snap({ sends, slots: [slot({ savedSource: 'off' }), slot({ savedSource: 'bass' })] }), counter());
-  assert.deepEqual(kinds(r.slots[0].pending), ['ott', 'echo']);
-  assert.deepEqual(kinds(r.slots[1].pending), ['ott']);
+check('a slot that plays notes has its OTT placed behind the source; the input-fed slot every send pending', () => {
+  const plugin = (isEffect) => slot({ plugin: { ref: AMP, isEffect, stored: null } });
+  const sends = { ...quietSends(), ott: send('ott', true), echo: send('echo', true, { echoFeedback: 0.6 }) };
+  for (const source of [slot({ savedSource: 'bass' }), plugin(false)]) {
+    const r = upgradeRig(snap({ sends, slots: [slot({ savedSource: 'off' }), source] }), counter());
+    assert.deepEqual(kinds(r.slots[0].pending), ['ott', 'echo']);
+    assert.deepEqual(r.slots[1].units.slice(1), [{ id: 104, kind: 'ott', params: DEFAULTS.ott, bypass: false }]);
+    assert.equal('pending' in r.slots[1], false, 'nothing left for native to place');
+    assertIdsUnique(r);
+  }
+  // a plugin the scan did not find or could not classify: native places once it applied
+  for (const isEffect of [undefined, null]) {
+    const r = upgradeRig(snap({ sends, slots: [slot(), plugin(isEffect)] }), counter());
+    assert.deepEqual(kinds(r.slots[1].units), ['plugin']);
+    assert.deepEqual(kinds(r.slots[1].pending), ['ott', 'echo']);
+  }
 });
 
-check('an off OTT with depth 0.8 in a SYNTH-headed slot: pending holds it bypassed with depth 0.8, not the defaults', () => {
+check('an off OTT with depth 0.8: bypassed with depth 0.8 behind a SYNTH as in an input-fed pending', () => {
   const sends = { ...quietSends(), ott: send('ott', false, { ottDepth: 0.8 }) };
   const r = upgradeRig(snap({ sends, slots: [slot({ savedSource: 'off' }), slot({ savedSource: 'bass' })] }), counter());
+  const ott = { kind: 'ott', params: { ...DEFAULTS.ott, ottDepth: 0.8 }, bypass: true };
+  assert.deepEqual(r.slots[0].pending, [{ id: 101, ...ott }]);
+  assert.deepEqual(r.slots[1].units.slice(1), [{ id: 103, ...ott }]);
+});
+
+check('an OTT off at its defaults but bound to a pedal: two saved synths each keep one for the pedal, no other send', () => {
+  const r = upgradeRig(snap({ bound: boundKinds(null) }), counter());
   for (const s of r.slots) {
-    assert.deepEqual(s.pending, [{ id: s.pending[0].id, kind: 'ott', params: { ...DEFAULTS.ott, ottDepth: 0.8 }, bypass: true }]);
+    assert.deepEqual(s.units.map((u) => [u.kind, u.bypass]), [['synth', false], ['ott', true]]);
+    assert.equal('pending' in s, false);
   }
 });
 
@@ -182,23 +201,24 @@ check('no bindings report (null): every send counts as bound, all four migrate b
 
 check('notes in both slots: the changed RING, ECHO and REVERB keep their values behind slot A, bypassed; one at its defaults goes', () => {
   const plugin = (isEffect) => slot({ plugin: { ref: AMP, isEffect, stored: null } });
-  const sends = { ...quietSends(), echo: send('echo', true, { echoFeedback: 0.6 }), ring: send('ring', true), reverb: send('reverb', false, { reverbLevel: 0.2 }) };
+  const sends = { ...quietSends(), ott: send('ott', true), echo: send('echo', true, { echoFeedback: 0.6 }), ring: send('ring', true), reverb: send('reverb', false, { reverbLevel: 0.2 }) };
   const up = (...slots) => upgradeRig(snap({ sends, slots }), counter());
   for (const a of [slot(), plugin(false)]) {
     const r = up(a, slot({ defaultSynth: 'bass' }));
     assert.deepEqual(r.slots[0].units.slice(1), [
-      { id: 102, kind: 'echo', params: { ...DEFAULTS.echo, echoFeedback: 0.6 }, bypass: true },
-      { id: 103, kind: 'reverb', params: { reverbLevel: 0.2 }, bypass: true },
+      { id: 102, kind: 'ott', params: DEFAULTS.ott, bypass: false },
+      { id: 103, kind: 'echo', params: { ...DEFAULTS.echo, echoFeedback: 0.6 }, bypass: true },
+      { id: 104, kind: 'reverb', params: { reverbLevel: 0.2 }, bypass: true },
     ]);
-    assert.equal(r.slots[1].units.length, 1, 'slot A alone keeps them');
+    assert.deepEqual(kinds(r.slots[1].units), ['synth', 'ott'], 'slot A alone keeps them; the OTT ran on both');
     assert.equal('pending' in r.slots[0] || 'pending' in r.slots[1], false, 'nothing placed twice');
     assertIdsUnique(r);
   }
   // an effect, an Off slot or a plugin the scan could not classify takes input: the sends stay native's to place
   for (const b of [plugin(true), plugin(null), slot({ savedSource: 'off' })]) {
     const r = up(slot(), b);
-    assert.equal(r.slots[0].units.length, 1);
-    assert.deepEqual(kinds(r.slots[1].pending), ['ring', 'echo', 'reverb']);
+    assert.deepEqual(kinds(r.slots[0].units), ['synth', 'ott']);
+    assert.deepEqual(kinds(r.slots[1].pending), ['ott', 'ring', 'echo', 'reverb']);
   }
 });
 

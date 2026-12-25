@@ -2154,7 +2154,7 @@ fn u11_a_second_rig_on_the_folder_is_unavailable_until_the_first_is_gone() {
 /// The record the page's upgrade makes of the legacy fixture (`verify/fixtures/rig-record.json`, the
 /// shape `verify/guards/rig-upgrade.mjs` and `lf-rig`'s `tests/fixture.rs` hold the page and the crate
 /// to): slot A a VST3 effect head with the OTT, RING MOD, ECHO and REVERB still to place; slot B a SYNTH
-/// head with the OTT.
+/// head with the OTT behind it.
 fn upgraded() -> RigRecord {
     let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../verify/fixtures/rig-record.json")).expect("the fixture is JSON");
     RigRecord::read(fixture["record"].to_string().as_bytes()).expect("the fixture's record")
@@ -2164,19 +2164,17 @@ fn upgraded() -> RigRecord {
 /// stored), then the current page's stored (`present`, the record's levels). Slot A's `pending` is
 /// placed only once its plugin head applied (its load held until then): the JACK chain seats all four
 /// (the OTT, the RING MOD, the ECHO and the REVERB, in that order, each as the upgrade wrote it), as the
-/// Windows chain does. Slot B's SYNTH head seats, so its
-/// slot's `pending` is placed by a source's rule (unit contract §6, as on Windows): an OTT goes in when
-/// it is on or holds a value moved from its default, and its OTT, switched off here (the fixture's is on,
-/// its depth edited), goes in behind the SYNTH, still off, its depth as stored. A second import stores
-/// nothing.
+/// Windows chain does. Slot B's OTT, which the page placed behind its SYNTH (unit contract §6), is switched
+/// off here (the fixture's is on, its depth edited) and seats still off, its depth as stored. A second
+/// import stores nothing.
 #[test]
 fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_applied() {
     let folder = Folder::new("u12");
     let mut upgraded = upgraded();
     // The record as the page writes an OTT that was off with its depth tuned: bypassed from the start,
     // its four values stored (the depth moved), never an enabled record flipped after the load.
-    let slot_b_ott = &mut upgraded.slots[1].pending[0];
-    assert!(matches!(slot_b_ott.body, UnitBody::Builtin { kind: UnitKind::Ott, params: Some(_) }), "the fixture's slot B pending is its OTT, with its values");
+    let slot_b_ott = &mut upgraded.slots[1].units[1];
+    assert!(matches!(slot_b_ott.body, UnitBody::Builtin { kind: UnitKind::Ott, params: Some(_) }), "behind slot B's SYNTH is its OTT, with its values");
     *slot_b_ott = UnitRecord {
         id: slot_b_ott.id,
         body: UnitBody::Builtin { kind: UnitKind::Ott, params: Some(vec![
@@ -2210,12 +2208,12 @@ fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_a
     assert_eq!(folder.read().slots[0].pending.len(), 4, "nothing placed before the head applied");
     gate.open();
     launch.run_until("the heads and the placed sends", |l| {
-        l.applied(0) == [1, 2, 3, 4, 5] && l.applied(1) == [6, 7] && folder.read().slots[1].pending.is_empty()
+        l.applied(0) == [1, 2, 3, 4, 5] && l.applied(1) == [6, 7] && folder.read().slots[0].pending.is_empty()
     });
     let stored = folder.read();
     assert_eq!(folder.ids(0), [1, 2, 3, 4, 5], "placed at the chain's end, in the upgrade's order");
     assert!(stored.slots[0].pending.is_empty());
-    assert_eq!(folder.ids(1), [6, 7], "the off, edited OTT is placed behind the source");
+    assert_eq!(folder.ids(1), [6, 7], "the off, edited OTT behind the source");
     assert_eq!(stored.slots[1].units[1], ott, "the off OTT's record as the upgrade wrote it");
     assert_eq!(launch.plates(1), [6, 7], "slot B builds its SYNTH and the OTT");
     assert!(launch.plate(6).is_some_and(|p| p.source), "a source head");
@@ -2239,15 +2237,16 @@ fn u12_the_upgrades_import_is_stored_once_and_its_pending_placed_once_the_head_a
     assert!(folder.read().slots[1].pending.is_empty(), "nothing left to place after the close");
 }
 
-/// U12 with slot B's OTT off at the engine's defaults, as the upgrade writes an untouched one: a
-/// source's rule drops it (nothing to lose, no clutter behind the SYNTH), and the record writes the
+/// U12 with an OTT off at the engine's defaults in the `pending` of a slot a SYNTH heads: a source's rule
+/// drops it (nothing to lose, no clutter behind the SYNTH), and the record writes the
 /// SYNTH alone.
 #[test]
 fn u12_an_off_ott_at_its_defaults_in_a_synth_slots_pending_is_dropped() {
     let folder = Folder::new("u12-ott-defaults");
     let mut upgraded = upgraded();
     let defaults = InputSendParam::ALL.into_iter().filter(|p| p.send() == lf_engine::InputSend::Ott).map(|p| (UnitParam::Send(p), p.range().2)).collect();
-    upgraded.slots[1].pending[0] = UnitRecord { id: 7, body: UnitBody::Builtin { kind: UnitKind::Ott, params: Some(defaults) }, bypass: Some(true) };
+    upgraded.slots[1].units.truncate(1);
+    upgraded.slots[1].pending = vec![UnitRecord { id: 7, body: UnitBody::Builtin { kind: UnitKind::Ott, params: Some(defaults) }, bypass: Some(true) }];
     let UnitBody::Plugin(head) = &upgraded.slots[0].units[0].body else { panic!("the fixture's slot A head is a plugin") };
     let amp = PluginRef { format: head.plugin.format.clone(), path: head.plugin.path.clone(), id: head.plugin.id.clone() };
     let mut launch = Launch::running(&folder, scan_of(vec![found(&amp, Some(true))]), FakeLoader::new(|_| FakePluginConfig::default()));
@@ -2263,15 +2262,15 @@ fn u12_an_off_ott_at_its_defaults_in_a_synth_slots_pending_is_dropped() {
     assert_eq!((folder.ids(0), folder.ids(1)), (vec![1, 2, 3, 4, 5], vec![6]), "the untouched off OTT is dropped");
 }
 
-/// U12 with the fixture's slot B as the upgrade writes it, its OTT on: a source's rule places it behind
-/// the SYNTH head (unit contract §6: an OTT that is on reached the slot's output, so it stays), and the
-/// JACK chain seats it there with its values, as on Windows; the record writes `[SYNTH, OTT]`.
+/// U12 with the fixture's slot B as the upgrade writes it, its OTT on behind the SYNTH head (unit contract §6:
+/// an OTT that is on reached the slot's output, so it stays): the JACK chain seats it there with its values,
+/// as on Windows; the record writes `[SYNTH, OTT]`.
 #[test]
-fn u12_an_ott_that_is_on_in_a_synth_slots_pending_is_placed_behind_the_head_and_seats() {
+fn u12_an_ott_that_is_on_behind_a_synth_seats() {
     let folder = Folder::new("u12-ott-on");
     let upgraded = upgraded();
-    let ott = &upgraded.slots[1].pending[0];
-    assert!(matches!(ott.body, UnitBody::Builtin { kind: UnitKind::Ott, .. }) && !ott.bypassed(), "the fixture's slot B pending is its OTT, on");
+    let ott = &upgraded.slots[1].units[1];
+    assert!(matches!(ott.body, UnitBody::Builtin { kind: UnitKind::Ott, .. }) && !ott.bypassed(), "behind slot B's SYNTH is its OTT, on");
     let UnitBody::Plugin(head) = &upgraded.slots[0].units[0].body else { panic!("the fixture's slot A head is a plugin") };
     let amp = PluginRef { format: head.plugin.format.clone(), path: head.plugin.path.clone(), id: head.plugin.id.clone() };
     let mut launch = Launch::running(&folder, scan_of(vec![found(&amp, Some(true))]), FakeLoader::new(|_| FakePluginConfig::default()));
