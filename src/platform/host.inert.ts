@@ -58,8 +58,6 @@ const midi: MidiHost = {
   setMomentary: absent,
   setHold: absent,
   assign: absent,
-  // Nothing to import and nothing to report: the boot asks every launch, and a rejection would toast.
-  importLegacy: async () => null,
 };
 
 // The chain per slot (`docs/unit-contract.md` §2): no engine, so nothing to chain.

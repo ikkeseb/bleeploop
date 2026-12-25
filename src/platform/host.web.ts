@@ -31,7 +31,7 @@ import {
   type StereoPcm,
 } from './engine-wire.ts'; // explicit .ts: Node guards import this file
 import { FX_META, FX_PARAM_DEFS, defaultFxStates } from '../params.ts';
-import { decodeInputItem, decodeMidiEvent, type Dropped, type ImportReport, type InputEvent, type InputItem, type MidiEvent } from './midi-wire.ts';
+import { decodeInputItem, decodeMidiEvent, type Dropped, type InputEvent, type InputItem, type MidiEvent } from './midi-wire.ts';
 import { CANNED_PLUGINS, createChainFake, type ChainFake } from './chain-fake.ts';
 
 /**
@@ -869,11 +869,10 @@ function emitMidi(raw: unknown): void {
 /**
  * Pre-boot probe seams, read when the boot reaches them (an init script sets them before the app loads):
  * `__lfMidiSubscribeHold`, a promise the subscribe's epoch waits for (input queued meanwhile waits with it),
- * `__lfMidiImportAnswer`, what the boot's `importLegacy` answers (`'fail'`: it rejects), and `__lfLoadHold`, a
- * promise a `loadSession`'s answer waits for (the startup restore's load, recorded at once).
+ * and `__lfLoadHold`, a promise a `loadSession`'s answer waits for (the startup restore's load, recorded at
+ * once).
  */
-const preBoot = () =>
-  globalThis as { __lfMidiSubscribeHold?: Promise<void>; __lfMidiImportAnswer?: ImportReport | 'fail'; __lfLoadHold?: Promise<void> };
+const preBoot = () => globalThis as { __lfMidiSubscribeHold?: Promise<void>; __lfLoadHold?: Promise<void> };
 
 /** Record a native MIDI call at once; its answer waits for `midiHold` while a probe holds it. */
 async function midiCall<T>(call: [string, ...unknown[]], answer: () => T): Promise<T> {
@@ -922,13 +921,6 @@ const webMidi: MidiHost = {
   },
   assign(epoch, revision, index, portId) {
     return midiCall(['assign', epoch, revision, index, portId], () => webEngineFake.editAnswer);
-  },
-  importLegacy(epoch, json) {
-    return midiCall(['importLegacy', epoch, json], () => {
-      const scripted = preBoot().__lfMidiImportAnswer;
-      if (scripted === 'fail') throw new Error('The fake refused the import (__lfMidiImportAnswer)');
-      return scripted ?? { already: false, unreadable: null, imported: [], blocked: [], rejected: [], skipped: [] };
-    });
   },
 };
 

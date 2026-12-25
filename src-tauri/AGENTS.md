@@ -134,8 +134,7 @@ child leads a process group its guard kills (no Job Object), and no ASIO, Share 
   `midi_subscribe` a channel and the page's age (`performance.timeOrigin`), and the page's epoch to every
   other: `midi_learn` an action id and a track, `midi_cancel_learn` nothing more, `midi_forget` /
   `midi_set_momentary` / `midi_set_hold` a list revision and a listed index (and a flag), `midi_assign`
-  those and a present port's id (no path is opened from it), `midi_import_legacy` the old list's text,
-  parsed and never run as anything else. The feed's `engine_feed_ack` takes a frame `seq` or `null`
+  those and a present port's id (no path is opened from it). The feed's `engine_feed_ack` takes a frame `seq` or `null`
   only, and answers whether the page should subscribe again.
 - **Sample-rate pick:** 44.1/48 kHz or the device's own (Audio Settings); the rules,
   and why WASAPI keeps its endpoint's rate on cpal 0.18.1, live in the engine_io briefing

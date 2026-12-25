@@ -58,8 +58,8 @@ impl PortIdentity {
         self.path.is_empty()
     }
 
-    /// The canonical id a binding stores as its `port_id`: index, path, name. Never `input-<N>` (a legacy
-    /// Web MIDI id); the path is lowercased, as Windows compares paths without case. Unambiguous while a
+    /// The canonical id a binding stores as its `port_id`: index, path, name. Never `input-<N>` (an
+    /// [`imported`] id); the path is lowercased, as Windows compares paths without case. Unambiguous while a
     /// device-interface path holds no `:` (inferred: none seen does).
     pub(crate) fn id(&self) -> String {
         if self.weak() {
@@ -98,24 +98,27 @@ pub(crate) enum Resolution {
 pub(crate) enum Unresolved {
     /// No present port has its id, and no unclaimed present port carries its name.
     NoPort,
-    /// Several unclaimed present ports carry its name.
+    /// Several present ports carry its name (unclaimed ones, but for an [`imported`] id).
     SeveralPorts,
-    /// Another stored id with no present port carries its name too.
+    /// Another stored id with no present port carries its name too, or, for an [`imported`] id, another
+    /// binding claims the one present port with its name.
     SeveralAbsent,
 }
 
 /// Resolve stored bindings' `(port_id, port_name)` (repeats allowed) against one enumeration snapshot,
-/// one result per entry, all at once: the caller persists the whole result together (port identity,
-/// the import never guesses).
+/// one result per entry, all at once: the caller persists the whole result together.
 ///
 /// 1. A stored id equal to a present port's strong id answers to it, and claims that port.
 /// 2. Otherwise the name decides, only when exactly one UNCLAIMED present port carries it and exactly
-///    one stored id with no present port carries it (this one). A legacy Web MIDI id (`input-<N>`) and
-///    a weak id never match exactly, so they always take this rule. A legacy id named no port at all
-///    (a per-run ordinal: its name is its identity), so for it every present port with the name counts,
-///    claimed or not: of two same-named controllers, the one another binding claims could be the one
-///    it was learned on.
+///    one stored id with no present port carries it (this one). A weak id never matches exactly, so it
+///    always takes this rule, and so does an [`imported`] one.
 /// 3. Everything else stays unresolved: an ambiguous identity never fires another controller's action.
+///
+/// An imported id named no port, only a run, so it never competes with one that did: for it every
+/// present port with the name counts, claimed or not, and every other absent id; an absent real id does
+/// not count it. So two that a renumbered run learned for one message (the pair v0.8.4 to v0.10.0 blocked)
+/// both wait for the player, and once one of them has a port, the other never follows it there or onto
+/// another controller of that name.
 pub(crate) fn resolve(stored: &[(&str, &str)], present: &[PortIdentity]) -> Vec<Resolution> {
     let ids: Vec<String> = present.iter().map(PortIdentity::id).collect();
     let exact: Vec<Option<usize>> =
@@ -128,18 +131,19 @@ pub(crate) fn resolve(stored: &[(&str, &str)], present: &[PortIdentity]) -> Vec<
             if let Some(port) = hit {
                 return Resolution::Port { port, reanchor: false };
             }
-            let named: Vec<usize> = (0..present.len()).filter(|&i| present[i].name == name).collect();
-            if legacy(id) && named.len() > 1 {
-                return Resolution::Unresolved(Unresolved::SeveralPorts);
-            }
-            let ports: Vec<usize> = named.into_iter().filter(|&i| !claimed(i)).collect();
-            let mut absent: Vec<&str> =
-                stored.iter().zip(&exact).filter(|((_, n), e)| e.is_none() && *n == name).map(|((i, _), _)| *i).collect();
+            let ports: Vec<usize> =
+                (0..present.len()).filter(|&i| present[i].name == name && (imported(id) || !claimed(i))).collect();
+            let mut absent: Vec<&str> = stored
+                .iter()
+                .zip(&exact)
+                .filter(|((i, n), e)| e.is_none() && *n == name && (imported(id) || !imported(i)))
+                .map(|((i, _), _)| *i)
+                .collect();
             absent.sort_unstable();
             absent.dedup();
             match (ports.as_slice(), absent.len()) {
                 ([], _) => Resolution::Unresolved(Unresolved::NoPort),
-                (&[port], 1) => Resolution::Port { port, reanchor: ids[port] != id },
+                (&[port], 1) if !claimed(port) => Resolution::Port { port, reanchor: ids[port] != id },
                 ([_], _) => Resolution::Unresolved(Unresolved::SeveralAbsent),
                 _ => Resolution::Unresolved(Unresolved::SeveralPorts),
             }
@@ -147,8 +151,9 @@ pub(crate) fn resolve(stored: &[(&str, &str)], present: &[PortIdentity]) -> Vec<
         .collect()
 }
 
-/// A legacy Web MIDI id (`input-<N>`, or the one the glue passes for every ordinal record of a name).
-fn legacy(id: &str) -> bool {
+/// A Web MIDI run's id (`input-<N>`): what the import of v0.8.4 to v0.10.0 left on a binding that has not
+/// met its port since.
+fn imported(id: &str) -> bool {
     id.starts_with("input-")
 }
 
@@ -415,7 +420,7 @@ mod tests {
         assert!(ids.iter().all(|p| !p.id().starts_with("input-")));
     }
 
-    // The resolution table (port identity, the import never guesses, the seat's rule): one row per case.
+    // The resolution table (port identity): one row per case.
     #[test]
     fn resolution_table() {
         let a = port(r"\\?\usb#a", 0, "Pedal");
@@ -477,25 +482,31 @@ mod tests {
                 expect: vec![Port { port: 1, reanchor: false }, Port { port: 0, reanchor: false }],
             },
             Row {
-                case: "a legacy Web MIDI id: by its name, re-anchored",
+                case: "an imported id: by its name, re-anchored",
                 stored: vec![("input-2", "Pedal"), ("input-2", "Pedal")],
                 present: vec![keys.clone(), a.clone()],
                 expect: vec![Port { port: 1, reanchor: true }; 2],
             },
             Row {
-                case: "a legacy id whose name's one port another binding holds by id: unresolved",
+                case: "an imported id whose name's one port another binding holds by id: unresolved",
                 stored: vec![(&ida, "Pedal"), ("input-0", "Pedal")],
                 present: vec![a.clone()],
-                expect: vec![Port { port: 0, reanchor: false }, Un(NoPort)],
+                expect: vec![Port { port: 0, reanchor: false }, Un(SeveralAbsent)],
             },
             Row {
-                case: "a legacy id whose name two present ports carry, one claimed by id: unresolved (review fix)",
+                case: "a pedal moved to another socket beside an imported id of its name: the pedal follows, the other waits",
+                stored: vec![(&ida, "Pedal"), ("input-0", "Pedal")],
+                present: vec![c.clone()],
+                expect: vec![Port { port: 0, reanchor: true }, Un(SeveralAbsent)],
+            },
+            Row {
+                case: "an imported id whose name two present ports carry, one claimed by id: unresolved (review fix)",
                 stored: vec![(&ida, "Pedal"), ("input-0", "Pedal")],
                 present: vec![a.clone(), b.clone()],
                 expect: vec![Port { port: 0, reanchor: false }, Un(SeveralPorts)],
             },
             Row {
-                case: "two legacy ids with one name: neither",
+                case: "two imported ids with one name: neither",
                 stored: vec![("input-0", "Pedal"), ("input-1", "Pedal")],
                 present: vec![a.clone()],
                 expect: vec![Un(SeveralAbsent), Un(SeveralAbsent)],

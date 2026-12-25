@@ -1,12 +1,11 @@
 //! OWNS: the MIDI-learn binding model, ported from `src/app/midi-actions.ts` (`MidiBinding`,
 //! `fromStored`) and `src/app/actions.ts` (`ActionId`, `Target`, `isLaneAction`): what a binding names,
-//! the invariants every binding keeps, and the fallible parse of a persisted list. What a message does to
+//! the invariants every binding keeps, and the fallible parse of a persisted one. What a message does to
 //! the bindings (capture, matching, the footswitch read, HOLD) is `super::learn`.
 //!
 //! A binding names its port by `port_id`, an opaque identity string matched by equality, and keeps the
 //! port's name for display only. Which identity a port gets (the device-interface path plus a
-//! discriminator, or a legacy record's name) is the store's and the port table's (port identity, the
-//! import never guesses: `docs/ARCHITECTURE.md` § Decided: native MIDI), never this file's.
+//! discriminator) is the port table's (`docs/ARCHITECTURE.md` § Decided: native MIDI), never this file's.
 
 use lf_engine::TRACK_COUNT;
 use serde::{Deserialize, Serialize};
@@ -119,9 +118,7 @@ pub enum Kind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Binding {
-    /// The port's identity, matched by equality. A record the web persisted names it `port` (its Web MIDI
-    /// input id, kept as it was: the migration decides what it maps to).
-    #[serde(alias = "port")]
+    /// The port's identity, matched by equality.
     pub port_id: String,
     pub port_name: String,
     pub channel: u8,
@@ -152,19 +149,11 @@ impl Binding {
 }
 
 /// A persisted record that could not be read, and why.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rejected {
-    /// Its position in the persisted array.
+    /// Its position in the file's list.
     pub index: usize,
     pub reason: String,
-}
-
-/// What [`parse_bindings`] read: the bindings, in their persisted order, and every record it refused.
-#[cfg(test)]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Parsed {
-    pub bindings: Vec<Binding>,
-    pub rejected: Vec<Rejected>,
 }
 
 /// One persisted record as `fromStored` reads it, except that what it would drop is an error: a
@@ -183,23 +172,6 @@ pub fn parse_binding(value: serde_json::Value) -> Result<Binding, String> {
         return Err(format!("track {t} does not exist"));
     }
     Ok(b.normalized())
-}
-
-/// The persisted bindings (a JSON array, as `load()` reads localStorage). As the store does, this
-/// reports, never silently empties, so a document that is not an array is an error and each
-/// unreadable record is reported in [`Parsed::rejected`] beside the ones that read. The tests' way to
-/// read a list record by record; the store reads its own document (`super::store`).
-#[cfg(test)]
-pub fn parse_bindings(json: &str) -> Result<Parsed, String> {
-    let list: Vec<serde_json::Value> = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    let mut parsed = Parsed::default();
-    for (index, value) in list.into_iter().enumerate() {
-        match parse_binding(value) {
-            Ok(b) => parsed.bindings.push(b),
-            Err(reason) => parsed.rejected.push(Rejected { index, reason }),
-        }
-    }
-    Ok(parsed)
 }
 
 #[cfg(test)]
@@ -224,24 +196,25 @@ mod tests {
         assert_eq!(lanes, [[true; 9].as_slice(), &[false; 19]].concat());
     }
 
+    fn read(json: &str) -> Result<Binding, String> {
+        parse_binding(serde_json::from_str(json).unwrap())
+    }
+
     // midi-actions.ts fromStored: a record saved before targets and HOLD reads with neither; a target is
-    // kept for a lane action only, HOLD for a momentary recDub only. The web's `port` reads as `portId`.
+    // kept for a lane action only, HOLD for a momentary recDub only.
     #[test]
     fn a_stored_record_keeps_a_target_for_a_lane_action_and_hold_for_a_momentary_rec_dub_only() {
         let rec = |extra: &str| {
-            format!(r#"{{"port":"input-3","portName":"Pedal","channel":0,"kind":"cc","number":20,"pressHigh":true,{extra}}}"#)
+            read(&format!(r#"{{"portId":"pedal","portName":"Pedal","channel":0,"kind":"cc","number":20,"pressHigh":true,{extra}}}"#)).unwrap()
         };
-        let json = format!(
-            "[{},{},{},{},{}]",
+        let bindings = [
             rec(r#""action":"recDub","momentary":true"#),
             rec(r#""action":"recDub","momentary":true,"target":2,"hold":true"#),
             rec(r#""action":"playAll","momentary":true,"target":2,"hold":true"#),
             rec(r#""action":"recDub","momentary":false,"target":null,"hold":true"#),
             rec(r#""action":"undo","momentary":true,"target":4,"hold":true"#),
-        );
-        let p = parse_bindings(&json).unwrap();
-        assert_eq!(p.rejected, []);
-        let got: Vec<(ActionId, Target, bool)> = p.bindings.iter().map(|b| (b.action, b.target, b.hold)).collect();
+        ];
+        let got: Vec<(ActionId, Target, bool)> = bindings.iter().map(|b| (b.action, b.target, b.hold)).collect();
         assert_eq!(
             got,
             [
@@ -252,23 +225,21 @@ mod tests {
                 (ActionId::Undo, Some(4), false),
             ]
         );
-        assert_eq!((p.bindings[0].port_id.as_str(), p.bindings[0].port_name.as_str()), ("input-3", "Pedal"));
         // Round trip, in the native field names.
-        let back = serde_json::to_string(&p.bindings[1]).unwrap();
+        let back = serde_json::to_string(&bindings[1]).unwrap();
         assert_eq!(
             back,
-            r#"{"portId":"input-3","portName":"Pedal","channel":0,"kind":"cc","number":20,"action":"recDub","target":2,"pressHigh":true,"momentary":true,"hold":true}"#
+            r#"{"portId":"pedal","portName":"Pedal","channel":0,"kind":"cc","number":20,"action":"recDub","target":2,"pressHigh":true,"momentary":true,"hold":true}"#
         );
-        assert_eq!(parse_bindings(&format!("[{back}]")).unwrap().bindings, [p.bindings[1].clone()]);
+        assert_eq!(read(&back).as_ref(), Ok(&bindings[1]));
     }
 
-    // A record fromStored would drop is reported by its index, beside the records
-    // that read; a document that is not an array is an error, never an empty list.
+    // A record fromStored would drop is an error that says why.
     #[test]
-    fn an_unreadable_record_is_reported_by_index_and_an_unreadable_document_is_an_error() {
+    fn an_unreadable_record_is_an_error() {
         let ok = r#"{"portId":"x","portName":"P","channel":0,"kind":"cc","number":1,"action":"undo","pressHigh":true,"momentary":true}"#;
-        let json = format!(
-            "[{ok},{},{},{},{},{},{},{},{},\"junk\",null,{ok}]",
+        assert!(read(ok).is_ok());
+        let unreadable = [
             ok.replace(r#""action":"undo""#, r#""action":"selfDestruct""#),
             ok.replace(r#""channel":0"#, r#""channel":16"#),
             ok.replace(r#""number":1"#, r#""number":128"#),
@@ -277,13 +248,13 @@ mod tests {
             ok.replace(r#""portName":"P","#, ""),
             ok.replace(r#""momentary":true"#, r#""momentary":true,"target":5"#),
             ok.replace(r#""momentary":true"#, r#""momentary":true,"hold":"yes""#),
-        );
-        let p = parse_bindings(&json).unwrap();
-        assert_eq!(p.bindings.len(), 2);
-        assert_eq!(p.rejected.iter().map(|r| r.index).collect::<Vec<_>>(), (1..=10).collect::<Vec<_>>());
-        assert!(p.rejected[0].reason.contains("selfDestruct"), "{}", p.rejected[0].reason);
-        assert!(parse_bindings("not json").is_err());
-        assert!(parse_bindings("{}").is_err());
-        assert_eq!(parse_bindings("[]"), Ok(Parsed::default()));
+            r#""junk""#.into(),
+            "null".into(),
+        ];
+        for json in &unreadable {
+            assert!(read(json).is_err(), "{json}");
+        }
+        let why = read(&unreadable[0]).unwrap_err();
+        assert!(why.contains("selfDestruct"), "{why}");
     }
 }
