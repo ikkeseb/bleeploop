@@ -2489,6 +2489,17 @@ impl EngineHost {
         Ok(UnitHost::new(self.core.clone(), slot, id, token))
     }
 
+    /// The load of `slot`'s reload candidate `token` under `id` failed: the reload ends here, not when an owner
+    /// still in the plugin's code comes out of it, which keeps the seated unit from its restarts and every
+    /// later reload out. A candidate that is in the port or the engine ends by its seat's answer.
+    pub(crate) fn end_reload(&self, slot: usize, id: UnitId, token: InstallToken) {
+        let mut state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
+        let out = state.table.row(token).is_some_and(|r| r.in_engine == RowEngineState::Out);
+        if out && state.table.fail_reload(token) {
+            state.model.cancel_reloading(slot, id);
+        }
+    }
+
     /// Remove `id`: a failed add's plate goes at once ([`Removal::Plate`]); otherwise the removal is
     /// sent, and the plate leaves at its `Applied`. Its owner retires the unit's tone into the slot's file.
     pub fn remove_unit(&self, id: UnitId) -> Result<Removal, String> {
