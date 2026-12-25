@@ -459,7 +459,7 @@ await probe(async ({ open }) => {
       await add(0, 0x208, { kind: 'plugin', plugin: AMP });
       out.d = { ...d, ids: ids(), added: await live(0x208) };
 
-      // e) A v2-style archive (the `plugins` list, no rig) with the chain drawn: the slot's one Fake Amp gets
+      // e) A v2-style archive (the `plugins` list, no rig): the slot's one Fake Amp gets
       // the list's tone (the mirror: the first instance's), with no unit hint.
       await setTone(0, 0x208, AMP, tones.lead);
       const entries = parseZip(bundle.zipBytes);

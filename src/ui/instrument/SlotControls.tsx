@@ -1,17 +1,7 @@
-import { chainShown } from '../state/chain';
 import { For, Show, createEffect, createMemo, onCleanup } from 'solid-js';
-import {
-  SLOT_GAIN_MAX,
-  setSlotLevel,
-  slotIds,
-  slotLevel,
-  slotOff,
-  slotPendingCounts,
-  slotPlugins,
-} from '../state/instrument';
+import { SLOT_GAIN_MAX, setSlotLevel, slotLevel, slotPendingCounts } from '../state/instrument';
 import { inputArmed } from '../state/native-io';
 import { inputChannelCount } from '../state/audio-devices';
-import { SYNTHS } from '../state/instruments';
 import { volumeDb } from '../looper/shared';
 import { dragTravel, sideways } from '../transport/value-drag';
 import { registerCardMeter, unregisterCardMeter } from '../looper/waveform';
@@ -24,8 +14,7 @@ import { Icon } from './icons';
 
 /**
  * The slot line's own controls (`InstrumentSlot.tsx` lays them out, `slot.css` draws them): the input
- * pick and LIVE of a source that takes input, the slot's input meter, and its one volume. The plugin
- * plate's editor and menu are `PluginControls.tsx`.
+ * pick and LIVE of a chain that takes input, the slot's input meter, and its one volume.
  */
 
 /** A pick as the select keys it: '' auto, "2" a channel, "0+1" a pair (0-based). */
@@ -90,9 +79,9 @@ export function InputPick(props: { slot: 0 | 1 }) {
 }
 
 /**
- * LIVE: the slot hears its own input, through its effect or dry while it is Off, and the engine plays
+ * LIVE: the slot hears its own input, through its chain or dry while that is empty, and the engine plays
  * it at low latency. A latched key whose LED is lit while live. One accessible name; aria-pressed
- * carries the state. Locked only while a source op holds the slot; a press still in flight shows as
+ * carries the state. Locked only while a sound loads into the slot; a press still in flight shows as
  * busy, and the next one queues.
  */
 export function LiveButton(props: { slot: 0 | 1 }) {
@@ -133,7 +122,7 @@ export function LiveButton(props: { slot: 0 | 1 }) {
 
 /**
  * The slot's input meter at its line's right end: an LED ladder, dark until the slot goes live, then
- * the slot's own input (its capture channel, before the plugin) over −60..0 dBFS, its held peak and a
+ * the slot's own input (its capture channel, before the chain) over −60..0 dBFS, its held peak and a
  * CLIP lamp lit ~1.5 s after the input reached full scale. Drawn by the waveform rAF loop through style
  * writes on this element (`--lvl`, `--pk`, `is-clip`: `registerCardMeter`); Solid only mounts it and
  * (un)registers it as the slot goes live. The command bar reports the processed record tap separately.
@@ -166,25 +155,16 @@ export function SlotMeter(props: { slot: 0 | 1 }) {
 const DRAG_PX = 180;
 
 /**
- * The slot's one volume (`slotLevel`): its plugin's output, an Off slot's input level or its synth's
- * level, 0..1.5 with unity at the lanes' 0 dB. A small knob and its dB value window, turned by a drag
+ * The slot's one volume (`slotLevel`): its sound after its chain, 0..1.5 with unity at the lanes' 0 dB. A small knob and its dB value window, turned by a drag
  * (up or right) or a scroll on either; double-click resets to unity. The range input under them is the
  * control's keyboard and assistive face (arrows step it). The unity detent snaps only while the value
  * approaches it, so a keyboard step can leave it.
  */
 export function SlotVolume(props: { slot: 0 | 1 }) {
   const slot = props.slot;
-  const level = () => slotLevel(slot) ?? 1;
+  const level = () => slotLevel(slot);
   const db = () => volumeDb(level());
   const pending = () => slotPendingCounts()[slot] > 0;
-  const what = () =>
-    chainShown()
-      ? "Slot level: the slot's sound after its chain"
-      : slotPlugins()[slot]
-      ? 'Plugin output'
-      : slotOff()[slot]
-        ? "Input level: what this slot's live input is heard and recorded at"
-        : `${SYNTHS.find((s) => s.id === slotIds()[slot])?.name ?? 'Synth'} level, shared by every slot playing it`;
   const detentLimit = 0.03 + Number.EPSILON;
   const inUnityDetent = (value: number) => Math.abs(value - 1.0) <= detentLimit;
   /** Set `v`, snapped to unity while approaching it from outside the detent. */
@@ -230,7 +210,7 @@ export function SlotVolume(props: { slot: 0 | 1 }) {
     <div
       class="slot__vol"
       classList={{ 'is-off': pending() }}
-      title={`${what()}. Drag or scroll; double-click for 0 dB`}
+      title="Slot level: the slot's sound after its chain. Drag or scroll; double-click for 0 dB"
       onClick={(e) => e.stopPropagation()}
       onPointerDown={onDown}
       onPointerMove={onMove}

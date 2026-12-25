@@ -20,8 +20,6 @@ import {
   type FeedFrame,
   type FxParamId,
   type InputPick,
-  type InputSendId,
-  type InputSendParamId,
   type LoadHeader,
   type LaneInfo,
   type LaneMix,
@@ -32,7 +30,7 @@ import {
   SCOPE_SOURCES,
 } from '../../platform';
 import { firstTakeSpan, openingSpan, type LoadSessionPayload, type PeakView, type TrackState } from './looper-types';
-import { FX_META, FX_PARAM_DEFS, INPUT_SENDS, INPUT_SEND_PARAMS, defaultFxStates, type FxState } from '../../params';
+import { FX_META, FX_PARAM_DEFS, INPUT_SENDS, defaultFxStates, type FxState } from '../../params';
 import { validateFxStates } from './fx-metadata';
 import type { ClearToken, SessionSource } from '../../session/session-source';
 import type { StemSnapshot } from '../../session/stem-archive';
@@ -58,13 +56,12 @@ import { autosave } from '../../session/autosave';
 import { engineResync, resendUntilTaken } from './instrument';
 import { clearTags, copyTags, emptyTags, loadTags, restoreClearedTags, takeStarted, trackTags } from './sound-tags';
 import { endStartLine, withAt } from './instrument-slots';
-import { adoptEngineLive, engineInputLive, inputArmed, setEngineInput } from './native-io';
+import { adoptEngineLive, inputArmed } from './native-io';
 import { notifyError, notifyInfo, notifyNote } from '../../notify';
 import { settingsAction } from '../../settings-opener';
 import { confirm } from '../confirm/confirm-store';
-import { applyChains, chainShown } from './chain';
+import { applyChains } from './chain';
 import { applyUnitMeters, dropUnitMeters } from '../units/unit-meters';
-import type { StoredSend } from './rig-record';
 
 /**
  * OWNS: the UI's view of the native engine (invariants 3 and 6): the feed reducer, the device that
@@ -75,12 +72,11 @@ import type { StoredSend } from './rig-record';
  * and the selection arrive on the feed, and nothing here predicts them. Each lane's mix (volume, MUTE, DUB
  * FEEDBACK, pan, FX) arrives too, as the engine applied it (`Mix`); a mix control shows its gesture's value
  * until the engine has it (the lane mix section below). The toggled settings (CLICK, END STOP, FIXED,
- * RETAKE, AUTO REC, each input send on or off) arrive as the engine applied them (`Toggled`): a button,
+ * RETAKE, AUTO REC) arrive as the engine applied them (`Toggled`): a button,
  * a key or a pedal sends the engine's toggle (`toggleSetting`), which the engine judges against its own
  * value, and the signal follows the event, never the press. The other settings the engine does not echo,
  * so this store keeps them (FIXED's bars, AUTO REC's sensitivity, FADE's bars, the click and master
- * levels, the sends' values; FADE's bars, the levels and the sends across a restart too): it sends each
- * change. On a `reset` frame it takes the settings the engine remembers, toggled ones included, so the
+ * levels; FADE's bars and the levels across a restart too): it sends each change. On a `reset` frame it takes the settings the engine remembers, toggled ones included, so the
  * screen shows what the engine plays. `engineSession` is the
  * engine as export, recovery and import see it: the engine's PCM with each lane's mix as the engine
  * applied it (the snapshot's; an import's load carries its saved mix, which the engine applies with the
@@ -197,87 +193,6 @@ const [masterVolume, setMasterVolumeSignal] = createSignal(readStoredNumber(MAST
 const [masterMuted, setMasterMutedSignal] = createSignal(false);
 /** The tuner is on, as the engine's last `Tuner` event said: never flipped by a press, never kept. */
 const [tunerOn, setTunerOnSignal] = createSignal(false);
-
-// ── The input sends (ECHO, REVERB, RING MOD) and the inline OTT, on the live input: a rig setting, not a session's, so kept in
-// localStorage like the master and click levels, restored at boot and sent to an engine that lacks them ─
-
-const inputSendKey = (id: string) => `lf.inputSend.${id}`;
-
-const inputSendOn = Object.fromEntries(
-  INPUT_SENDS.map((id) => [id, createSignal(readStoredNumber(inputSendKey(id), 0, 0, 1) === 1)]),
-) as Record<InputSendId, ReturnType<typeof createSignal<boolean>>>;
-const inputSendValues = Object.fromEntries(
-  INPUT_SEND_PARAMS.map((d) => [d.key, createSignal(readStoredNumber(inputSendKey(d.key), d.default, d.min, d.max))]),
-) as Record<InputSendParamId, ReturnType<typeof createSignal<number>>>;
-
-/** A send as the engine applied it: its switch and its saved key. Not in chain mode (unit contract §6,
- * `lf.inputSend.*` stays as it is): there the legacy sends are silent, sent off on every reset frame, and
- * what they were became units (`rig-record.ts`), so the engine's off (and the `Toggled` it answers) writes
- * nothing. */
-function adoptInputSend(id: InputSendId, on: boolean): void {
-  if (chainShown()) return;
-  inputSendOn[id][1](on);
-  writeStoredNumber(inputSendKey(id), on ? 1 : 0);
-}
-
-/** The value `key` takes: clamped to its range, a division rounded to its index. */
-function inputSendValue(key: InputSendParamId, value: number): number | null {
-  const def = INPUT_SEND_PARAMS.find((d) => d.key === key);
-  if (!def || !Number.isFinite(value)) return null;
-  const bounded = Math.max(def.min, Math.min(def.max, value));
-  return def.integer ? Math.round(bounded) : bounded;
-}
-
-function adoptInputSendParam(key: InputSendParamId, value: number): void {
-  if (chainShown()) return; // as `adoptInputSend`
-  const applied = inputSendValue(key, value);
-  if (applied === null) return;
-  inputSendValues[key][1](applied);
-  writeStoredNumber(inputSendKey(key), applied);
-}
-
-/**
- * The stored sends as their resolvers read them at load, for the rig record's upgrade (unit contract §6):
- * per send its switch (`lf.inputSend.<id>`, off when absent), its params (each key, its default when absent
- * or out of range) and their defaults. Reads storage, never a signal.
- */
-export function storedInputSends(): Record<InputSendId, StoredSend> {
-  const sends = {} as Record<InputSendId, StoredSend>;
-  for (const id of INPUT_SENDS) {
-    const defs = INPUT_SEND_PARAMS.filter((d) => d.send === id);
-    sends[id] = {
-      on: readStoredNumber(inputSendKey(id), 0, 0, 1) === 1,
-      params: Object.fromEntries(defs.map((d) => [d.key, readStoredNumber(inputSendKey(d.key), d.default, d.min, d.max)])),
-      defaults: Object.fromEntries(defs.map((d) => [d.key, d.default])),
-    };
-  }
-  return sends;
-}
-
-/** The input sends, for the command bar's IN FX control. In chain mode (which draws no IN FX row) the
- * legacy sends stay silent: a press or a script sets nothing (`adoptInputSend`). */
-export const engineInputSends = {
-  params: INPUT_SEND_PARAMS,
-  on: (id: InputSendId): boolean => inputSendOn[id][0](),
-  /** The key's switch, as a press: the engine's toggle (`toggleSetting`), the OTT's as the sends'. */
-  toggle: (id: InputSendId): void => {
-    if (!chainShown()) toggleSetting({ Send: id });
-  },
-  /** On or off outright: initialization and scripts, not a control. */
-  setOn: (id: InputSendId, on: boolean): void => {
-    if (chainShown()) return;
-    adoptInputSend(id, on);
-    sendEngine({ SetInputSend: [id, on] });
-  },
-  value: (key: InputSendParamId): number => inputSendValues[key][0](),
-  setValue: (key: InputSendParamId, value: number): void => {
-    if (chainShown()) return;
-    adoptInputSendParam(key, value);
-    sendEngine({ SetInputSendParam: [key, inputSendValues[key][0]()] });
-  },
-  /** Some send is on: the IN FX control reads engaged. */
-  anyOn: (): boolean => INPUT_SENDS.some((id) => inputSendOn[id][0]()),
-};
 
 // ── The plain mirror the 60 fps draw loop reads (invariant 6) ──────────────────────────────────────
 
@@ -712,12 +627,11 @@ function applyEvent(ev: EngineEvent): void {
   }
 }
 
-/** A toggled setting as the engine applied it (`Toggled`): its signal, and an input send's saved value. A
- * slot's GO LIVE shows the frame's `live` instead (`adoptEngineLive`). */
+/** A toggled setting as the engine applied it (`Toggled`): its signal. A slot's GO LIVE shows the frame's `live`
+ * instead (`adoptEngineLive`), a unit's switch its `chains`. */
 function applyToggle(toggle: EngineToggle, on: boolean): void {
-  if (typeof toggle === 'object') {
-    if ('Send' in toggle) adoptInputSend(toggle.Send, on);
-  } else if (toggle === 'Click') setMetronomeSignal(on);
+  if (typeof toggle === 'object') return;
+  if (toggle === 'Click') setMetronomeSignal(on);
   else if (toggle === 'EndStop') setLoopEndStopSignal(on);
   else if (toggle === 'Fixed') setFixedLengthSignal(on);
   else if (toggle === 'Retake') setRetakeSignal(on);
@@ -1054,12 +968,9 @@ function applyFrameNow(f: FeedFrame): void {
   for (const p of f.peaks) applyPeaks(p.lane, p.start, p.count, p.min, p.max, f.catchUp);
   if (f.scope) applyScope(f.scope);
   // The chain per slot (unit contract §2): its report on change and on a reset frame (absent: unchanged);
-  // the units' meters into their plain mirror only, as the scope's columns (invariant 6). Only while the
-  // row draws the chain (`chainShown`): otherwise the row is the fixed topology and a report is no state of it.
-  if (chainShown()) {
-    if (f.chains) applyChains(f.chains, f.seq);
-    if (f.unitMeters) applyUnitMeters(f.unitMeters);
-  }
+  // the units' meters into their plain mirror only, as the scope's columns (invariant 6).
+  if (f.chains) applyChains(f.chains, f.seq);
+  if (f.unitMeters) applyUnitMeters(f.unitMeters);
   // After the frame's events: a reading in the frame that turned the tuner on is shown, one in the frame
   // that turned it off is not.
   if (f.tuner) applyTunerReading(f.tuner);
@@ -1271,9 +1182,9 @@ function dropMix(i: number, key: MixKey): void {
  * A reset frame: take over the settings the engine remembers (one missing from `settings` is at the
  * engine's default, which is the UI's) instead of pushing the UI's, so a WebView reload keeps a
  * playing session's mix and modes. A lane's mix from here stands only where the frame has no `Mix` for
- * the lane: its Mix events, applied after this, are the mix the engine last applied. The UI still sends what it persists and the engine lacks (the master
- * and click volumes, FADE's bars and the input sends on a first launch) and what it owns: the note
- * target and the slot gains, and on the page's first reset no live slot (`engineResync`; the frame's
+ * the lane: its Mix events, applied after this, are the mix the engine last applied. The UI still sends what it
+ * persists and the engine lacks (the master and click volumes and FADE's bars on a first launch) and what it owns:
+ * the note target, and on the page's first reset no live slot (`engineResync`; the frame's
  * `live` then shows what the engine applied).
  */
 function adoptSettings(settings: readonly EngineCommand[]): void {
@@ -1293,7 +1204,6 @@ function adoptSettings(settings: readonly EngineCommand[]): void {
   // The host keeps a known meter, including 4/4 after a SetMeter (`settings.rs`); its value comes on
   // the frame's `Transport`.
   let meterKnown = false;
-  const sendsKnown = new Set<string>();
   const slotGains: [number | null, number | null] = [null, null];
   for (const c of settings) {
     if (typeof c === 'string') continue;
@@ -1308,12 +1218,6 @@ function adoptSettings(settings: readonly EngineCommand[]): void {
       clickKnown = true;
       setClickVolumeSignal(c.SetClickVolume);
       writeStoredNumber(CLICK_KEY, c.SetClickVolume);
-    } else if ('SetInputSend' in c) {
-      sendsKnown.add(c.SetInputSend[0]);
-      adoptInputSend(c.SetInputSend[0], c.SetInputSend[1]);
-    } else if ('SetInputSendParam' in c) {
-      sendsKnown.add(c.SetInputSendParam[0]);
-      adoptInputSendParam(c.SetInputSendParam[0], c.SetInputSendParam[1]);
     } else if ('SetMasterMute' in c) setMasterMutedSignal(c.SetMasterMute);
     else if ('SetMetronome' in c) setMetronomeSignal(c.SetMetronome);
     else if ('SetLoopEndStop' in c) setLoopEndStopSignal(c.SetLoopEndStop);
@@ -1350,40 +1254,20 @@ function adoptSettings(settings: readonly EngineCommand[]): void {
   const kept = storedMeter();
   meterAsked = !meterKnown && kept !== FOUR_FOUR;
   if (meterAsked) lacking.push({ SetMeter: [kept.num, kept.den] });
-  // The input sends the engine lacks: values first, so a send that comes on comes on with them. In chain
-  // mode every legacy send goes off instead, whatever the engine kept (unit contract §6: their values are
-  // units now, `rig-record.ts`), and nothing of theirs is adopted or stored (`adoptInputSend`).
-  resetSlotGains = slotGains;
-  if (chainShown()) {
-    for (const id of INPUT_SENDS) lacking.push({ SetInputSend: [id, false] });
-  } else {
-    for (const d of INPUT_SEND_PARAMS) {
-      if (!sendsKnown.has(d.key)) lacking.push({ SetInputSendParam: [d.key, inputSendValues[d.key][0]()] });
-    }
-    for (const id of INPUT_SENDS) {
-      if (!sendsKnown.has(id)) lacking.push({ SetInputSend: [id, inputSendOn[id][0]()] });
-    }
-  }
-  const sent = sendEngine(...lacking);
+  // The old input sends go off, whatever the engine kept (unit contract §6: their values are units now,
+  // `rig-record.ts`); `lf.inputSend.*` stays as it is.
+  const off = INPUT_SENDS.map((id): EngineCommand => ({ SetInputSend: [id, false] }));
   // D11: refused (or refused partly), the send-off alone goes again a short backoff apart until taken, this
   // engine's reset frame the latest and its device running, with no cap and one log line at 10 s
   // (`resendUntilTaken`); a later reset frame's own send-off takes over. Each resend is a batch of its own
-  // (`sendEngineAlone`), so "taken" means those four, never a batch they shared with other commands. It covers a
-  // DEV process whose earlier page ran legacy (the native rig's restore sends its own, D1). The other lacking
-  // settings go again at the next reset frame, as ever.
-  if (chainShown()) {
-    const reset = plain.resets;
-    const off = INPUT_SENDS.map((id): EngineCommand => ({ SetInputSend: [id, false] }));
-    void sent.then((took) => took || resendUntilTaken("the legacy sends' send-off", () => sendEngineAlone(...off), () => plain.resets === reset && device() !== null));
-  }
-  engineResync(plain.resets === 1);
+  // (`sendEngineAlone`), so "taken" means those four, never a batch they shared with other commands. The other
+  // lacking settings go again at the next reset frame, as ever.
+  const reset = plain.resets;
+  void sendEngine(...lacking, ...off).then(
+    (took) => took || resendUntilTaken("the old sends' send-off", () => sendEngineAlone(...off), () => plain.resets === reset && device() !== null),
+  );
+  engineResync(plain.resets === 1, slotGains);
 }
-
-/** Each slot's gain as the latest reset frame's settings replay it (`SetSlotGain`), null where none. */
-let resetSlotGains: [number | null, number | null] = [null, null];
-/** The slot gains the engine kept, as the latest reset frame replayed them: in chain mode the fader shows
- * them (`instrument.ts` `engineResync`). */
-export const reportedSlotGains = (): [number | null, number | null] => [...resetSlotGains];
 
 const clampLane = (i: number) => Math.max(0, Math.min(ENGINE_LANES - 1, Math.trunc(i)));
 
@@ -1543,11 +1427,6 @@ export const engineLooper = {
   /** Lane `i`'s take in flight has had a whole bar with an input live and no sound yet (`judgeSilence`). */
   takeUnheard: (i: number): boolean => unheard[i][0](),
   masterLengthFrames: masterFrames,
-  /** MIC, reached here only by the native probes (the player sets a slot to Off and goes live): the
-   * device input dry through a slot without a plugin, set outright and true once the host took it
-   * (`setEngineInput`). */
-  inputArmed: engineInputLive,
-  setInput: setEngineInput,
   peaksInto,
   scopeInto,
   /** The live scope taps on or off (`SetScope`). Its one caller is `src/app.tsx`, the always mounted
@@ -1874,9 +1753,9 @@ let openTail: Promise<unknown> = Promise.resolve();
 
 /**
  * Hold every device open, switch and pick on the open queue (`serialize`: boot's `openEngineDevice`, Audio
- * Settings' reopen, an ASIO driver switch) until `until` settles, either way. Chain mode's boot holds them
- * on the native rig's open (`rig-recall.ts` `openRig`: its answer, its rejection or its timeout): on `present`
- * native seeds the slot levels and the send-off before it answers, so the first device replays them (SEAT-B).
+ * Settings' reopen, an ASIO driver switch) until `until` settles, either way. Boot holds them on the native
+ * rig's open (`rig-recall.ts` `openRig`: its answer, its rejection or its timeout): on `present` native seeds the
+ * slot levels and the send-off before it answers, so the first device replays them (SEAT-B).
  */
 export function holdDeviceOpens(until: Promise<unknown>): void {
   const settled = until.then(

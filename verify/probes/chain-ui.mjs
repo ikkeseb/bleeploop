@@ -1,7 +1,7 @@
 /**
  * The chain in the slot row and the OTT's face (`src/ui/units/`), driven as a player drives them, on the
  * browser fake's chain (`docs/unit-contract.md` §10, `src/platform/chain-fake.ts`): the row draws each slot's
- * chain from the feed's `chains` while `platform.chain.available`.
+ * chain from the feed's `chains`.
  *
  * - add: each built-in through the `+` menu (ECHO, REVERB, RING MOD, OTT), a synth and a plugin; each is
  *   one `add` call at the chain's end and a plate in the chain's order, its mark beside its name;
@@ -31,10 +31,13 @@
  * - the GO LIVE pedal passes a slot a SYNTH heads: it stops and starts the amp in the other slot;
  * - the keys slot follows a source once it applies at a chain's head: the player's add of a SYNTH or of an
  *   instrument plugin (an effect's add moves nothing), a restored one (a scripted report, no call) only while
- *   the player has chosen nothing this launch;
+ *   the player has chosen nothing this launch; keys a restore gave are no sound in a take until a note is played;
+ * - a slot whose saved units are still to come (`ChainState.restoring`) says so while it is empty and refuses an
+ *   add and a recall; what is back is the player's, and so is the slot once the restore is done with it; REC waits
+ *   for them only on a slot that is LIVE or whose notes the player chose;
  * - on a guitar-first install (a first launch), the keyboard waits hidden through an effect's add, and the
  *   `+` menu's built-in instrument shows it where it returns and spends the wait (the stored layout);
- * - the slot's level and the note target in chain mode: `SetSlotGain`, `{ Slot: n }`, never
+ * - the slot's level and the note target: `SetSlotGain`, `{ Slot: n }`, never
  *   `SetInstrumentGain`; a plugin's editor window closed by its own close clears the plate's editor press;
  * - a synth choice on a slot a seated SYNTH heads (the `+` menu's instrument, `selectSynth`) is one
  *   `pickSynth` to the router, never an add: the model takes it, the plate reads it, the slot becomes the
@@ -900,7 +903,7 @@ await probe(async ({ open }) => {
         }
         assert.equal((await ids(1)).length, 2, 'B as it was: a synth heading the OTT');
       });
-      await check('chain mode: notes to the slot, its level as SetSlotGain, never SetInstrumentGain; a reset sends no level', async () => {
+      await check('notes to the slot, its level as SetSlotGain, never SetInstrumentGain; a reset sends no level', async () => {
         await page.evaluate(() => window.__lf.setActiveSlot(1));
         await settle();
         const targets = await page.evaluate(() => JSON.parse(JSON.stringify(window.__lf.native.inputSent)).filter((e) => e.selectTarget));
@@ -918,7 +921,7 @@ await probe(async ({ open }) => {
         const atReset = (await sent()).length;
         await emit({ reset: true, settings: [], events: emptyLanes() });
         await settle();
-        assert.ok(!(await sent()).some((c) => c.SetInstrumentGain), 'no SetInstrumentGain in chain mode');
+        assert.ok(!(await sent()).some((c) => c.SetInstrumentGain), 'no SetInstrumentGain');
         const resent = (await sent()).slice(atReset).filter((c) => c.SetSlotGain);
         assert.deepEqual(resent, [], `a reset sends no slot level: ${JSON.stringify(resent)}`);
       });
@@ -1557,6 +1560,156 @@ await probe(async ({ open }) => {
       await emit({ chains: [{ units: [parked], latency: 0, held: false }, { units: [synth(0x922, 1)], latency: 0, held: false }] });
       await page.waitForTimeout(150);
       assert.equal(await page.evaluate(() => window.__lf.activeSlot()), 1, 'B, which sounds, takes the keys');
+    });
+    await page.close();
+  }
+
+  {
+    // a launch that brings back an amp in A and a SYNTH in B, LIVE off as at every start: the SYNTH has the keys, and
+    // nobody has played it, so a take started now hears nothing
+    const { page } = await open({
+      viewport: { width: 1920, height: 1080 },
+      init: (p) =>
+        p.addInitScript(() => {
+          window.__lfEngineFake = true;
+        }),
+    });
+    current = page;
+    page.setDefaultTimeout(4000);
+    let seq = 10;
+    const emit = (frame) => page.evaluate((f) => window.__lf.native.emit(f), { seq: ++seq, reset: false, events: [], ...frame });
+    const amp = { id: 0x931, kind: 'reverb', params: { reverbLevel: 1 }, bypass: false, source: false, name: 'REVERB', latency: 0, state: 'seated' };
+    const synth = { id: 0x932, kind: 'synth', params: { instrument: 1 }, bypass: false, source: true, name: 'Bass', latency: 0, state: 'seated' };
+    const launch = (a, b) =>
+      emit({ reset: true, settings: [], events: emptyLanes(), chains: [a, b].map((units) => ({ units, latency: 0, held: false })) });
+    const cue = () => page.evaluate(() => document.querySelector('.lp-lane .lp-lane__cue')?.textContent ?? '');
+    const rec = async () => {
+      await emit({ events: [{ Lane: { frame: 0, lane: 0, info: lane('Recording') } }] });
+      await page.waitForTimeout(150);
+      return cue();
+    };
+    const NOTHING = 'NOTHING LIVE · PRESS LIVE ON A';
+    let changes = 0;
+    const held = async (...notes) => {
+      await page.evaluate((h) => window.__lf.native.midiEmit({ held: h }), { notes, changes: ++changes });
+      await page.waitForTimeout(100);
+    };
+    await launch([amp], [synth]);
+    await held(); // native MIDI's first report, as at every launch
+    await check('REC with nothing live says so, when a restored SYNTH has the keys and nobody has played it', async () => {
+      assert.equal(await page.evaluate(() => window.__lf.activeSlot()), 1, 'the restored SYNTH took the keys');
+      assert.equal(await rec(), NOTHING, 'and the lane sends the player to the amp');
+    });
+    await check('REC says nothing once a note reached the restored SYNTH', async () => {
+      await held(60);
+      assert.equal(await cue(), '', 'a held note');
+      await held();
+      assert.equal(await cue(), '', 'and after it');
+    });
+    await check('a key let go as the keys move to the restored SYNTH is no note on it', async () => {
+      await page.reload();
+      await page.waitForFunction(() => window.__lf?.native);
+      await launch([amp], []);
+      await held();
+      await held(60); // on slot A, which has no source yet
+      await emit({ chains: [[amp], [synth]].map((units) => ({ units, latency: 0, held: false })) });
+      await held();
+      assert.equal(await page.evaluate(() => window.__lf.activeSlot()), 1);
+      assert.equal(await rec(), NOTHING);
+    });
+    await check('REC says nothing once LIVE is on', async () => {
+      await page.reload();
+      await page.waitForFunction(() => window.__lf?.native);
+      await launch([amp], [synth]);
+      assert.equal(await rec(), NOTHING, 'a new launch, nothing played');
+      await page.getByRole('button', { name: 'Live input for slot A', exact: true }).click();
+      await page.waitForTimeout(150);
+      assert.equal(await cue(), '');
+    });
+    await check('REC beside an empty slot A sends nobody to LIVE there until its input is played', async () => {
+      await page.reload();
+      await page.waitForFunction(() => window.__lf?.native);
+      await launch([], [synth]);
+      assert.equal(await rec(), '', 'an empty slot live is a bare microphone');
+      for (let n = 0; n < 14; n++) await emit({ meter: { peak: [0.1, 0], clip: [false, false] } });
+      assert.equal(await cue(), NOTHING, 'a guitar played into it is what the take misses');
+    });
+    await page.close();
+  }
+
+  // ── a launch's restore under way: slot A's amp is back, slot B's saved units are still to come ──
+  {
+    const { page } = await open({
+      viewport: { width: 1920, height: 1080 },
+      init: (p) =>
+        p.addInitScript(() => {
+          window.__lfEngineFake = true;
+        }),
+    });
+    current = page;
+    page.setDefaultTimeout(4000);
+    let seq = 10;
+    const emit = (frame) => page.evaluate((f) => window.__lf.native.emit(f), { seq: ++seq, reset: false, events: [], ...frame });
+    const amp = { id: 0x941, kind: 'reverb', params: { reverbLevel: 1 }, bypass: false, source: false, name: 'REVERB', latency: 0, state: 'seated' };
+    const chain = (units, restoring) => ({ units, latency: 0, held: false, ...(restoring && { restoring }) });
+    const line = (slot) => page.locator(`.slot--${slot} .unit-line`).innerText();
+    const tag = (slot) => page.locator(`.slot--${slot} .unit-err`).textContent({ timeout: 1000 });
+    const adds = () => page.evaluate(() => window.__lf.native.chain.calls.filter(([c]) => c === 'add').length);
+    const add = async (slot, label) => {
+      await page.locator(`.slot--${slot} .unit-add`).click();
+      await page.getByRole('menuitem', { name: new RegExp(`^${label}`) }).first().click();
+      await page.waitForTimeout(150);
+    };
+    await emit({ reset: true, settings: [], events: emptyLanes(), chains: [chain([amp], true), chain([], true)] });
+    await check('an empty slot whose saved units are still to come says so', async () => {
+      assert.equal(await line('b'), 'loading…', 'the words of a unit that loads');
+      assert.doesNotMatch(await line('a'), /loading/, 'a plate that is back speaks for itself');
+      if (SHOTS) await page.screenshot({ path: `${SHOTS}/chain-restoring-1920x1080.png` });
+    });
+    await check('an add and a recall into a slot whose saved units are still to come are refused, nothing sent', async () => {
+      const before = await adds();
+      await add('b', 'Lead');
+      assert.equal(await tag('b'), 'still restoring the plugins');
+      await add('a', 'OTT');
+      assert.equal(await tag('a'), 'still restoring the plugins');
+      assert.equal(await adds(), before);
+      const sound = { kind: 'chain', level: 1, units: [{ kind: 'reverb', params: { reverbLevel: 1 }, bypass: false, source: false, name: 'REVERB' }] };
+      const recall = page.evaluate(async (s) => (await import('/src/ui/state/sound-chain.ts')).applyChainSound(1, s).then(() => 'took it', (e) => e.message), sound);
+      assert.equal(await recall, 'still restoring the plugins');
+    });
+    const rec = page.locator('.lp-core').first();
+    const recSays = async () => ((await rec.isDisabled()) ? rec.getAttribute('title') : 'free');
+    const WAITS = 'Wait for the sound to finish loading.';
+    await check('REC does not wait for a slot nobody plays', async () => assert.equal(await recSays(), 'free'));
+    await check('what is back is the player\'s while the rest is still to come', async () => {
+      const lamp = page.getByRole('button', { name: 'REVERB on', exact: true });
+      await lamp.click();
+      await page.waitForTimeout(150);
+      assert.equal(await lamp.getAttribute('aria-pressed'), 'false', 'its lamp');
+      const live = page.getByRole('button', { name: 'Live input for slot A', exact: true });
+      await live.click();
+      await page.waitForTimeout(150);
+      assert.equal(await live.getAttribute('aria-pressed'), 'true', 'LIVE');
+      assert.equal(await recSays(), WAITS, 'a take would record slot A, whose saved units are still to come');
+      await page.locator('.slot--a .unit .plate__menu').first().click();
+      await page.getByRole('menuitem', { name: 'Remove' }).click();
+      await page.waitForTimeout(150);
+      assert.equal(await page.locator('.slot--a .unit').count(), 0, 'and its removal');
+    });
+    await check('a slot the restore is done with is the player\'s, however it ended', async () => {
+      await emit({ chains: [chain([]), chain([], true)] });
+      await add('a', 'OTT');
+      assert.equal(await page.locator('.slot--a .unit').count(), 1, 'slot A, while B still waits');
+      assert.equal(await recSays(), 'free', 'LIVE is on in A, which waits for nothing more');
+      await page.evaluate(async () => (await import('/src/ui/state/instrument.ts')).setActiveSlot(1));
+      assert.equal(await recSays(), WAITS, 'the player chose B\'s notes');
+      const told = await page.evaluate(() => window.__lf.native.inputSent.filter((e) => e.notesSlot !== undefined).at(-1));
+      assert.deepEqual(told, { notesSlot: 1 }, 'and native hears it, for a pedal\'s REC');
+      await emit({ chains: [chain([]), chain([])] });
+      assert.equal(await line('b'), '', 'B says nothing more, though nothing came');
+      assert.equal(await recSays(), 'free', 'nor does REC wait');
+      await add('b', 'Lead');
+      assert.equal(await page.locator('.slot--b .unit').count(), 1);
     });
     await page.close();
   }

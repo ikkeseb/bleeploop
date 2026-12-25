@@ -8,6 +8,7 @@
 //! Never drops a unit box that may still live in the engine (`abandon` + `std::mem::forget`).
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{
     AtomicBool, AtomicU32, AtomicU8,
@@ -39,9 +40,17 @@ use crate::engine_io::unit_host::{Activated, Back, Op, OpState, SubmitError, Ter
 /// thread of a `TestDevice` can starve for 2 s on a loaded machine.)
 const ASK_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 30 } else { 5 });
 
+/// How long a session import waits for the seated plugin's waiting change. One not saved by then stays waiting
+/// (`ToneKeeper::poll`), so a busy plugin holds no import up.
+const SAVE_WAITING_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 30 } else { 1 });
+
 /// The owner's poll while no hosted editor is open: plugin callbacks, restarts and evictions are
 /// serviced within this.
 const OWNER_POLL: Duration = Duration::from_millis(20);
+
+/// How long a request waits for a plugin between two layouts to settle ([`next_request`]): several restarts,
+/// and far inside its caller's own wait. (The tests' as [`ASK_TIMEOUT`]'s.)
+const LAYOUT_WAIT: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 1 });
 
 /// How long a load waits for its owner's first answer ([`load_wait`]).
 const LOAD_TIMEOUT: Duration = Duration::from_secs(15);
@@ -387,6 +396,9 @@ fn note_restart<P: OwnedPlugin>(
     seat: &mut Seat<P::Unit>,
     pending_restart: &mut Option<String>,
 ) {
+    if matches!(seat, Seat::Parked { .. }) && host.asked_again() {
+        *pending_restart = Some("a new device".to_string());
+    }
     if let Some(why) = plugin.take_restart() {
         log::info!(
             "[plugin_host] engine slot {} unit {}: plugin requested restart ({why})",
@@ -395,7 +407,12 @@ fn note_restart<P: OwnedPlugin>(
         );
         *pending_restart = Some(why);
     }
-    apply_pending_restart(host, seat, pending_restart);
+    // A take holds a return at another latency to its end (`docs/unit-contract.md` § 7), so the withdrawal
+    // waits for it too and the unit plays on as it is. One between two layouts plays nothing: it goes now.
+    let waits = pending_restart.is_some() && matches!(seat, Seat::Seated) && !plugin.between_layouts() && host.take_runs();
+    if !waits {
+        apply_pending_restart(host, seat, pending_restart);
+    }
 }
 
 /// Act on a pending restart request against the current `seat`.
@@ -465,6 +482,20 @@ fn apply_pending_restart<U>(host: &UnitHost, seat: &mut Seat<U>, pending_restart
     }
 }
 
+/// The next of `waiting` to serve: the oldest. While the plugin is between two layouts (`settling`) that is one
+/// that waited out [`LAYOUT_WAIT`], since a plugin may report a new layout at every idle call; an editor's
+/// close goes ahead, unless an open is queued before it.
+fn next_request(waiting: &mut VecDeque<(Instant, OwnerRequest)>, settling: bool) -> Option<OwnerRequest> {
+    let mut at = 0;
+    if settling && waiting.front()?.0.elapsed() < LAYOUT_WAIT {
+        at = waiting.iter().position(|(_, r)| matches!(r, OwnerRequest::OpenEditor(..) | OwnerRequest::CloseEditor(..)))?;
+        if matches!(waiting[at].1, OwnerRequest::OpenEditor(..)) {
+            return None;
+        }
+    }
+    waiting.remove(at).map(|(_, request)| request)
+}
+
 /// Submit the unit held in `Seat::Owed`: with `host.terms()` present, reactivate at them unless
 /// already activated at those exact terms (a box from the engine always has `activated_at: None`),
 /// publish `host.activated(..)`, and call `host.submit(unit, fresh)`.
@@ -515,6 +546,11 @@ fn submit_owed<P: OwnedPlugin>(
             Err((returned, why)) => {
                 if !ever_seated {
                     return Some(Exit::FailedBeforeSeat { unit: Some(returned), why, class: FailClass::Plugin });
+                }
+                // Another device came meanwhile: its terms are the ones to ask at.
+                if host.terms().is_some_and(|now| now != fresh) {
+                    *seat = Seat::Owed { unit: returned, activated_at: None };
+                    return None;
                 }
                 log::warn!(
                     "[plugin_host] engine slot {} unit {}: reactivate failed ({why}); parking",
@@ -945,8 +981,10 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
     let mut ever_seated = false;
     let mut pending_restart: Option<String> = None;
     // A request that comes while the plugin is between two layouts waits here for its restart, but not
-    // across a take that holds the unit in.
-    let mut waiting: Option<OwnerRequest> = None;
+    // across a take that holds the unit in, nor past `LAYOUT_WAIT`.
+    let mut waiting: VecDeque<(Instant, OwnerRequest)> = VecDeque::new();
+    // The plugin could not be saved as its editor closed or its changes went quiet: saved once it can be read.
+    let mut save_owed = false;
     let between = |plugin: &P, seat: &Seat<P::Unit>, pending_restart: &Option<String>| {
         plugin.between_layouts() && !host.held() && (matches!(seat, Seat::Withdrawing { .. }) || pending_restart.is_some())
     };
@@ -1010,7 +1048,6 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
                         seat = Seat::Seated;
                         ever_seated = true;
                         send_answer(&mut ready, slot, id, Answer::Seated { name: name.clone(), tone: restored });
-                        apply_pending_restart(&host, &mut seat, &mut pending_restart);
                     }
                     OpState::Held => {
                         send_answer(&mut ready, slot, id, Answer::Waiting { name: name.clone(), tone: restored });
@@ -1041,31 +1078,33 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
             note_restart(&host, &mut plugin, &mut seat, &mut pending_restart);
             if closed {
                 sink(PluginEvent::EditorClosed);
-                let _ = save(&mut tone, &mut plugin, "editor closed");
+                save_owed = save(&mut tone, &mut plugin, "editor closed").is_err();
             }
 
-            let mut request = if between(&plugin, &seat, &pending_restart) {
+            if between(&plugin, &seat, &pending_restart) {
                 std::thread::sleep(Duration::from_millis(1));
-                None
-            } else if waiting.is_some() {
-                waiting.take()
-            } else if plugin.editor() == Editor::Hosted {
-                wait_for_input(20);
-                requests.try_recv().ok()
-            } else {
-                match requests.recv_timeout(OWNER_POLL) {
-                    Ok(request) => Some(request),
-                    Err(RecvTimeoutError::Timeout) => None,
-                    Err(RecvTimeoutError::Disconnected) => break,
-                }
-            };
-            if request.is_some() {
-                note_restart(&host, &mut plugin, &mut seat, &mut pending_restart);
-                if between(&plugin, &seat, &pending_restart) {
-                    waiting = request.take();
-                }
+            } else if save_owed && !plugin.between_layouts() {
+                save_owed = false;
+                let _ = save(&mut tone, &mut plugin, "owed");
+            } else if waiting.is_empty() {
+                let request = if plugin.editor() == Editor::Hosted {
+                    wait_for_input(20);
+                    requests.try_recv().ok()
+                } else {
+                    match requests.recv_timeout(OWNER_POLL) {
+                        Ok(request) => Some(request),
+                        Err(RecvTimeoutError::Timeout) => None,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                };
+                waiting.extend(request.map(|r| (Instant::now(), r)));
             }
-            if let Some(request) = request.and_then(|r| take_uncancelled(r, slot as u8)) {
+            waiting.extend(requests.try_iter().map(|r| (Instant::now(), r)));
+            if !waiting.is_empty() {
+                note_restart(&host, &mut plugin, &mut seat, &mut pending_restart);
+            }
+            let settling = between(&plugin, &seat, &pending_restart);
+            if let Some(request) = next_request(&mut waiting, settling).and_then(|r| take_uncancelled(r, slot as u8)) {
                 match request {
                     OwnerRequest::OpenEditor(_, reply) => {
                         let was_closed = plugin.editor() == Editor::Closed;
@@ -1078,12 +1117,25 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
                     OwnerRequest::CloseEditor(_, reply) => {
                         if plugin.editor() != Editor::Closed {
                             plugin.editor_close();
-                            let _ = save(&mut tone, &mut plugin, "editor closed");
+                            save_owed = save(&mut tone, &mut plugin, "editor closed").is_err();
                         }
                         let _ = reply.send(Ok(()));
                     }
                     OwnerRequest::SaveTone(reply) => {
                         let _ = reply.send(save(&mut tone, &mut plugin, "asked"));
+                    }
+                    OwnerRequest::SaveWaiting(reply) => {
+                        let mut saved = Ok(());
+                        if tone.dirty() {
+                            saved = save(&mut tone, &mut plugin, "before a session import").map(drop);
+                            // The plugin may take the last edit only at its next block: saved again, should
+                            // the import fail.
+                            tone.note_change(Instant::now());
+                        }
+                        let _ = reply.send(saved);
+                    }
+                    OwnerRequest::ListParams(reply) if settling => {
+                        let _ = reply.send(Err("the plugin keeps changing its layout: its parameters cannot be read".to_string()));
                     }
                     OwnerRequest::ListParams(reply) => {
                         let res = plugin.params();
@@ -1098,7 +1150,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
             }
 
             if tone.poll(Instant::now()) {
-                let _ = save(&mut tone, &mut plugin, "changes went quiet");
+                save_owed |= save(&mut tone, &mut plugin, "changes went quiet").is_err() && plugin.between_layouts();
             }
             report_faults(&faults, slot, &mut reported);
         }
@@ -1461,7 +1513,7 @@ impl UnitOwner {
 
     /// The plugin's parameters, with live values; refreshes the ids `set_param` accepts.
     pub(crate) fn list_params(&self) -> Result<Vec<ParamDesc>, String> {
-        self.ask("list_params", OwnerRequest::ListParams)
+        self.ask("list_params", ASK_TIMEOUT, OwnerRequest::ListParams)
     }
 
     /// Save the plugin's tone now, through its owner, into the store; returns the tone file's bytes.
@@ -1472,7 +1524,12 @@ impl UnitOwner {
 
     /// Save the plugin's tone now, through its owner, into the store; answers what the save did.
     pub(crate) fn save_tone(&self) -> Result<Saved, String> {
-        self.ask("take_tone", OwnerRequest::SaveTone)
+        self.ask("take_tone", ASK_TIMEOUT, OwnerRequest::SaveTone)
+    }
+
+    /// Save a change that waits to be saved, if one does, before a session import replaces the tone.
+    pub(crate) fn save_waiting(&self) -> Result<(), String> {
+        self.ask("save_waiting", SAVE_WAITING_TIMEOUT, OwnerRequest::SaveWaiting)
     }
 
     /// Set a parameter the plugin listed: the unit applies it at the start of the next block it
@@ -1562,10 +1619,11 @@ impl UnitOwner {
         self.join()
     }
 
-    /// One owner round trip for a request with a typed reply, bounded by [`ASK_TIMEOUT`].
+    /// One owner round trip for a request with a typed reply, bounded by `wait`.
     fn ask<T>(
         &self,
         op: &str,
+        wait: Duration,
         build: impl FnOnce(SyncSender<Result<T, String>>) -> OwnerRequest,
     ) -> Result<T, String> {
         let (reply_tx, reply_rx) = std::sync::mpsc::sync_channel(1);
@@ -1573,7 +1631,7 @@ impl UnitOwner {
             .send(build(reply_tx))
             .map_err(|_| "unit owner thread gone".to_string())?;
         reply_rx
-            .recv_timeout(ASK_TIMEOUT)
+            .recv_timeout(wait)
             .map_err(|e| format!("{op} timed out: {e}"))?
     }
 }

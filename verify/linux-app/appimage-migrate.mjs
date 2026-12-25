@@ -59,7 +59,7 @@ const LEGACY_KEYS = (home) => ({
   [`lf.pluginGain.0.${JSON.stringify(['clap', join(home, '.clap/LfTestGain.clap'), GAIN_ID])}`]: (v) => Number(v) === LEVEL,
   'lf.masterVolume': '0.5',
 });
-/** The keys the upgrade reads (`instrument.ts`, `rig-record.ts`, `rig-recall.ts`; unit contract §6): each
+/** The keys the upgrade reads (`rig-record.ts`; unit contract §6): each
  * one the baseline stored must still hold the baseline's value. */
 const MIGRATION_KEY = /^lf\.(rigRecall|rigRecallInFlight|pluginGain\..+|inputSend\..+|slotSource\..+|synthGain\..+|slotInputGain\..+|guitarFirst|masterVolume)$/;
 

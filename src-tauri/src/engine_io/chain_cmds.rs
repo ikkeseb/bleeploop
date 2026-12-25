@@ -1742,6 +1742,13 @@ impl Chains {
         // still seated, saves again, and a failure this call answers parks the tone again (but for a
         // candidate that applied and left before its outcome was read: its load used the tone).
         let redeemed = tone.clone();
+        let seated = lock_registry(&self.registry).get(&unit).cloned();
+        if let Some(Owner::Plugin(p)) = seated.as_deref().map(|entry| &entry.owner) {
+            if let Err(why) = p.owner.save_waiting() {
+                log::warn!("[chain_cmds] slot {slot} unit {unit}: its last change waits out the import: {why}");
+            }
+        }
+        drop(seated);
         let imported = match store.redeem(&key, tone) {
             Ok(imp) => imp,
             Err(why) => {
@@ -1751,13 +1758,21 @@ impl Chains {
                 return Ok(Reloaded::Failed);
             }
         };
-        let binding = ToneBinding { store: store.clone(), key, imported: Some(imported), required: false };
+        let replaced = imported.replaced.clone().map(|replaced| (imported.revision, replaced));
+        let binding = ToneBinding { store: store.clone(), key: key.clone(), imported: Some(imported), required: false };
 
         let inst = self.affinity.lock().unwrap_or_else(|e| e.into_inner()).claim(&plugin.path);
         match open(format, &plugin, unit_host, sink, Some(binding)).map_err(Into::into) {
-            Err(LoadFail { why, exit, .. }) => {
-                // The candidate's owner released it before answering: no outcome is read after this.
+            Err(LoadFail { why, class, exit }) => {
+                // An owner that answered has put back what the redeem replaced. One still in its setup, or that
+                // ended with no answer, has not: the instance that plays on would save nothing until it did.
+                if let (FailClass::Unresolved | FailClass::Host(_), Some((revision, replaced))) = (class, replaced) {
+                    store.unredeem(&key, revision, &replaced);
+                }
+                // The candidate's owner released it before answering, or never answered in time: no outcome is
+                // read after this.
                 forget_reload_refusal(host, new_token);
+                host.end_reload(slot, unit, new_token);
                 {
                     let mut aff = self.affinity.lock().unwrap_or_else(|e| e.into_inner());
                     // The owner may still be in plugin code, or left its unit in the engine: its module
@@ -2609,6 +2624,10 @@ fn serve_builtin(
             }
         }
 
+        if matches!(seat.seat, BuiltinSeat::Parked { .. }) && host.asked_again() {
+            let unit = seat.seat.take_unit().expect("checked Parked");
+            seat.seat = BuiltinSeat::Owed { unit };
+        }
         if matches!(seat.seat, BuiltinSeat::Owed { .. }) {
             let unit = seat.seat.take_unit().expect("checked Owed");
             // Only an add still owed its first answer fails fast: one answered `Waiting` was accepted
@@ -2819,8 +2838,8 @@ fn serve_builtin(
     send_first_answer(&mut ready, Err((FailClass::Host(Retry::Launch), "the host is closing".to_string())));
 }
 
-/// A command's work on the runtime's blocking pool, reading the one shared `PluginHostState` there (as
-/// `host/commands.rs`' `blocking`). A task that failed (it panicked) is the host's fault.
+/// A command's work on the runtime's blocking pool, reading the one shared `PluginHostState` there.
+/// A task that failed (it panicked) is the host's fault.
 async fn blocking<T: Send + 'static>(
     app: tauri::AppHandle,
     op: &'static str,

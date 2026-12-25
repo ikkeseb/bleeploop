@@ -5,20 +5,13 @@
  * (`scanForPlugins`, which queues behind a running one). Empty in the browser build.
  */
 import { createSignal } from 'solid-js';
-import { platform, type PluginFolders, type PluginHost } from '../../platform';
+import { platform, type PluginFolders } from '../../platform';
 import { notifyError } from '../../notify';
 import { scanForPlugins } from './instrument';
 
 const [pluginFolders, setPluginFolders] = createSignal<PluginFolders>({ builtin: [], user: [], unsupported: [], failed: [] });
 // An add (its dialog open) or a remove in flight: the section's buttons wait for it.
 const [pluginFoldersBusy, setPluginFoldersBusy] = createSignal(false);
-
-/** Whether Audio Settings shows its Plugins page: everywhere but a JACK shell with no plugin library (the
- * browser build keeps its page, which says it has no plugin host). Pure, for the guard
- * (`verify/guards/rig-upgrade.mjs`). */
-export function pluginsPageShown(jack: boolean, host: Pick<PluginHost, 'library'>): boolean {
-  return !jack || host.library;
-}
 
 // Counts the answers asked for and published: a read that a later read or a change overtook is
 // dropped, so an old list never lands on a newer one.

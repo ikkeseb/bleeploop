@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from 'solid-js';
 import { createStore } from 'solid-js/store';
-import { offersBuiltin, platform, type PluginParamDesc, type UnitParamId, type UnitState } from '../../platform';
+import { platform, type PluginParamDesc, type UnitParamId, type UnitState } from '../../platform';
 import {
   addUnit,
   appliedHead,
@@ -8,6 +8,7 @@ import {
   chainRefusal,
   chooseSynth,
   editorOpen,
+  LOADING,
   moveRefusal,
   moveUnit,
   pickerPlugins,
@@ -19,6 +20,7 @@ import {
   toggleUnit,
   unitSeated,
   unitStatus,
+  unitsToCome,
 } from '../state/chain';
 import { SYNTHS } from '../state/instruments';
 import { availablePlugins } from '../state/instrument';
@@ -35,12 +37,10 @@ import { faceOpen, registerPlate, toggleFace, type FaceKind } from './face-store
 import { addOttMini } from './ott-loop';
 import { paramOf } from './UnitFace';
 import '../looper/fxpanel.css';
-import '../transport/input-fx.css';
 import './units.css';
 
 /**
- * A slot's chain on its signal line (`InstrumentSlot.tsx` draws it in place of the fixed topology while
- * `platform.chain.available`): one plate per unit in chain order, then the `+` bay. Every plate has the
+ * A slot's chain on its signal line (`InstrumentSlot.tsx`): one plate per unit in chain order, then the `+` bay. Every plate has the
  * row's one anatomy (`slot.css` `.plate`): its lamp (the bypass, `ToggleUnit`), its name, a small mark
  * (a plugin's format and its editor glyph, a built-in's miniature) and the menu chevron (Editor,
  * Parameters, Move left, Move right, Remove). A unit not seated says so under its name, never in a new
@@ -183,6 +183,12 @@ export function ChainLine(props: { slot: 0 | 1; live: boolean; returnFocus?: (el
               );
             }}
           </For>
+          <Show when={chain().units.length === 0 && unitsToCome(props.slot)}>
+            <span class="plate plate--byp" role="listitem">
+              <span class="plate__lamp is-busy" aria-hidden="true" />
+              <span class="unit__status">{LOADING}</span>
+            </span>
+          </Show>
           <Show when={drag()?.gap != null}>
             <i class="unit-drop" aria-hidden="true" style={{ left: `${dropX(line, drag()!.gap!)}px` }} />
           </Show>
@@ -459,15 +465,13 @@ function UnitPlate(props: {
       }),
     );
   });
-  const pluginEditor = () => u().kind === 'plugin' && platform.chain.caps.editor;
-  const params = () => (u().kind === 'plugin' && platform.chain.caps.params) || u().kind === 'synth' || face() !== null;
   const items = (): PlateMenuItem[][] => {
     const i = props.index();
     const gone = u().state === 'leaving';
     const first: PlateMenuItem[] = [];
-    if (pluginEditor())
+    if (u().kind === 'plugin')
       first.push({ key: 'editor', label: 'Editor', icon: 'win', checked: editorOpen(u().id), disabled: !seated(), onSelect: () => void toggleEditor(u().id) });
-    if (params()) first.push({ key: 'params', label: 'Parameters', icon: 'params', checked: isOpen(), disabled: !seated(), onSelect: () => seated() && openParams() });
+    first.push({ key: 'params', label: 'Parameters', icon: 'params', checked: isOpen(), disabled: !seated(), onSelect: () => seated() && openParams() });
     return [
       retryable() ? [{ key: 'retry', label: 'Try again', icon: 'retry', onSelect: () => void retryUnit(u().id) }] : [],
       first,
@@ -534,28 +538,26 @@ function UnitPlate(props: {
         </Show>
       </button>
       <span class="unit__text">
-        <Show when={params()} fallback={<span class="plate__name">{preset() ?? name()}</span>}>
-          <button
-            type="button"
-            ref={(el) => {
-              pop.trigger(el);
-              nameEl = el;
-            }}
-            class="unit__name slot-pop__trigger"
-            aria-haspopup="dialog"
-            aria-expanded={isOpen()}
-            aria-label={`${name()}: parameters`}
-            disabled={!seated()}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (seated()) openParams();
-            }}
-          >
-            <span class="plate__name" classList={{ 'plate__name--fx': u().kind !== 'plugin' && u().kind !== 'synth' }}>
-              {preset() ?? name()}
-            </span>
-          </button>
-        </Show>
+        <button
+          type="button"
+          ref={(el) => {
+            pop.trigger(el);
+            nameEl = el;
+          }}
+          class="unit__name slot-pop__trigger"
+          aria-haspopup="dialog"
+          aria-expanded={isOpen()}
+          aria-label={`${name()}: parameters`}
+          disabled={!seated()}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (seated()) openParams();
+          }}
+        >
+          <span class="plate__name" classList={{ 'plate__name--fx': u().kind !== 'plugin' && u().kind !== 'synth' }}>
+            {preset() ?? name()}
+          </span>
+        </button>
         <Show when={preset()}>
           <span class="unit__status">{name()}</span>
         </Show>
@@ -594,7 +596,7 @@ function UnitMark(props: { unit: UnitState; seated: boolean; compact: boolean })
           {u().kind === 'plugin' ? (u() as Extract<UnitState, { kind: 'plugin' }>).plugin.format.toUpperCase() : ''}
         </span>
         {/* compact: the editor stays in the plate's menu */}
-        <Show when={platform.chain.caps.editor && !props.compact}>
+        <Show when={!props.compact}>
         <button
           type="button"
           class="plate__ed"
@@ -652,7 +654,7 @@ function UnitParams(props: { unit: () => UnitState }) {
   const u = props.unit;
   const synth = u().kind === 'synth';
   return (
-    <div class="fxp infx infx--one">
+    <div class="fxp infx">
       <p class="infx__head">
         <span class="infx__name">{plateName(u())}</span>
         <span class="infx__blurb">{synth ? 'Each instrument’s level' : 'The plugin’s first parameters'}</span>
@@ -693,8 +695,7 @@ function UnitParams(props: { unit: () => UnitState }) {
 /**
  * Each plugin unit's parameter sends, by unit, apart from its drawer: a value the player dragged is sent
  * even if the drawer closes before its turn, while the unit stays seated (a unit no longer seated drops
- * what still waits). One `setParameter` in flight per unit, as the slot drawer's (`PluginControls.tsx`
- * `PluginParams`, which states the rule in full): two sets at once can reach the plugin in either order,
+ * what still waits). One `setParameter` in flight per unit: two sets at once can reach the plugin in either order,
  * and a plugin may echo a set back, so with one in flight the echo of the last set lands last. A drawer
  * opened again joins its unit's queue, so a closed drawer's sends and a new one's never overlap.
  */
@@ -750,7 +751,7 @@ async function sendWaiting(unit: number, q: ParamSends) {
   }
 }
 
-/** Rows a plugin's parameters preview shows at most (as the old drawer's). */
+/** Rows a plugin's parameters preview shows at most. */
 const PLUGIN_PARAMS = 12;
 
 /**
@@ -863,10 +864,8 @@ function AddBay(props: {
   const pop = createRowPopover(props.returnFocus);
   const letter = slotLetter(props.slot);
   const id = `unit-add-${props.slot}`;
-  const caps = platform.chain.caps;
-  const builtin = (kind: Parameters<typeof offersBuiltin>[1]) => offersBuiltin(caps, kind);
   const add = (spec: Parameters<typeof addUnit>[1]) => () => void addUnit(props.slot, spec);
-  const effects = (['echo', 'reverb', 'ring', 'ott'] as const).filter(builtin).map((kind) => ({
+  const effects = (['echo', 'reverb', 'ring', 'ott'] as const).map((kind) => ({
     name: kind === 'ring' ? 'RING MOD' : kind.toUpperCase(), pick: add({ kind }),
   }));
   const pick = (key: string) => {
@@ -892,7 +891,7 @@ function AddBay(props: {
         aria-haspopup="menu"
         aria-expanded={pop.open()}
         aria-controls={id}
-        title={caps.sources ? 'Add an effect, an instrument or a plugin' : 'Add an effect'}
+        title="Add an effect, an instrument or a plugin"
         onFocusIn={props.onFocusIn}
         onFocusOut={props.onFocusOut}
         onClick={(e) => {
@@ -903,8 +902,7 @@ function AddBay(props: {
         <Icon name="plus" size={16} />
       </button>
       <RowPopoverPanel pop={pop} id={id} label={`Add to slot ${letter}`} role="menu" class="sound-pop">
-        <SoundLibrary slot={props.slot} chain plugins={pickerPlugins()} current="" effects={effects}
-          synths={caps.sources && builtin('synth')} pick={pick} close={() => pop.close(false)} />
+        <SoundLibrary slot={props.slot} plugins={pickerPlugins()} effects={effects} pick={pick} close={() => pop.close(false)} />
       </RowPopoverPanel>
     </>
   );

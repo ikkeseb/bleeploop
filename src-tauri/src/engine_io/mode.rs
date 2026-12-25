@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use std::sync::{mpsc, Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use lf_engine::{Command, TimedCommand, SLOT_COUNT};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 
@@ -41,6 +42,9 @@ static APP: OnceLock<EngineApp> = OnceLock::new();
 /// How long the exit waits for the engine's shutdown (the plugins' unloads, then the device's close);
 /// a second shutdown's rig close waits as long for the first's (`rig::Rig::close`).
 pub(super) const SHUTDOWN_WAIT: Duration = Duration::from_secs(8);
+
+/// Past the engine's LIVE ramp (5 ms, `lf_engine::slots`), from the block that took the command.
+const LIVE_FADE: Duration = Duration::from_millis(10);
 
 /// This launch's engine; an error when it did not start (the log says why).
 pub fn engine() -> Result<&'static EngineApp, String> {
@@ -217,17 +221,32 @@ pub(crate) fn shutdown_within(bound: Duration, exit: impl FnOnce() + Send + 'sta
 /// and its event ring still holds (or owes a full ring) reaches the model before the copy it writes (the feed
 /// stopped first, it writes a model those events never reached), and it reads every unit before one leaves
 /// (after `unload_all` it writes an empty record). Then the host is marked closing, so a held removal fails
-/// fast instead of waiting on an open take. Native MIDI and the feed stop (`stop_inputs`), then the units
-/// leave while the device still plays (each crossfades out).
+/// fast instead of waiting on an open take. Native MIDI and the feed stop (`stop_inputs`), so nothing puts a
+/// slot back on LIVE, then both slots go off it ([`leave_live`]) and the units leave while the device still
+/// plays (each crossfades out): a slot whose units are gone passes its bare input on while it is live.
 /// The device closes and the engine goes, a unit whose removal was held back to its owner, before the
 /// units' owners are joined. One worker under one bound: no step waits on one the bound gave up on.
 pub(crate) fn run_shutdown(host: &EngineHost, rig: &Rig, chains: &Chains, stop_inputs: impl FnOnce()) {
     rig.close(host);
     host.set_closing();
     stop_inputs();
+    leave_live(host);
     chains.unload_all(host);
     host.shutdown();
     chains.join_all();
+}
+
+/// Both slots off LIVE, their fade played out where a device runs. With units to unload this makes the exit no
+/// longer: their wait ends a fixed time after the feed's last drain (`chain::STASH_AFTER`), which this is part of.
+fn leave_live(host: &EngineHost) {
+    let off = (0..SLOT_COUNT).map(|slot| TimedCommand { frame: None, command: Command::SetSlotLive(slot as u8, false) });
+    if let Err(why) = host.send_all(off) {
+        log::warn!("[engine_io] the slots stay live as their units leave: {why}");
+    } else if host.device().is_some() {
+        // Bounded: a device that renders nothing sounds nothing either.
+        host.wait_taken(&mut None, Duration::from_millis(100));
+        std::thread::sleep(LIVE_FADE);
+    }
 }
 
 /// The app's one state, for a command.

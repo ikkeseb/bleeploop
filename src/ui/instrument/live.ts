@@ -1,13 +1,12 @@
 import { createSignal } from 'solid-js';
-import { slotPendingCounts, slotTakesInput } from '../state/instrument';
-import { serializeLive, withAt } from '../state/instrument-slots';
+import { serializeLive, slotPendingCounts, withAt } from '../state/instrument-slots';
 import { goLive, holdPress, inputArmed, pressEngineLive, takeHeldPresses } from '../state/native-io';
 import { notifyError } from '../../notify';
-import { chainShown, chainTakesInput } from '../state/chain';
+import { chainTakesInput } from '../state/chain';
 
 /**
  * GO LIVE per slot: the one press path for the slot's cap (`SlotControls.tsx`) and the named action
- * (`src/app/actions.ts`), and a fresh effect pick's auto-start (`PluginControls.tsx`, `state/chain.ts`), with their
+ * (`src/app/actions.ts`), and a fresh plugin's auto-start (`state/chain.ts`), with their
  * in-flight and error state kept per slot rather than per mounted cap. A press is the engine's toggle
  * (`native-io.ts`): every accepted press reaches the engine in order, and none is dropped while another
  * is in flight (`liveBusy` only shows it: a press op is no source op, so the cap stays pressable and a
@@ -27,12 +26,6 @@ export function clearLiveError(slot: 0 | 1): void {
   setError((prev) => withAt(prev, slot, null));
 }
 
-/** Whether slot `slot` shows a GO LIVE cap: its source takes input (with the chain shown, no source heads
- * its chain). */
-export function liveShown(slot: 0 | 1): boolean {
-  return chainShown() ? chainTakesInput(slot) : slotTakesInput(slot);
-}
-
 /** Run `send` as slot `slot`'s GO LIVE op, its failure told unless `quiet` (`wentLive`: the chip's and
  * the toast's words, as the press meant it when it was made). */
 async function liveOp(slot: 0 | 1, quiet: boolean, wentLive: boolean, send: (ownToast: boolean) => Promise<void>): Promise<void> {
@@ -44,7 +37,7 @@ async function liveOp(slot: 0 | 1, quiet: boolean, wentLive: boolean, send: (own
     await send(!quiet);
   } catch (e) {
     // The engine did not get the slot's live flag (its batch was lost), or the slot's op chain failed.
-    console.error('[PluginControls] go-live toggle failed', e);
+    console.error('[live] go-live toggle failed', e);
     if (quiet) return;
     setError((prev) => withAt(prev, slot, wentLive ? 'input failed' : 'stop failed'));
     notifyError(wentLive ? 'Could not go live. Press LIVE again.' : 'Could not stop the live input. Press LIVE again.', e);
@@ -65,7 +58,7 @@ export const livePresses = (slot: 0 | 1): number => presses[slot];
 export function toggleLive(slot: 0 | 1): Promise<void> {
   presses[slot]++;
   const wentLive = !inputArmed()[slot];
-  return liveOp(slot, false, wentLive, (ownToast) => serializeLive(slot, () => pressEngineLive(slot, liveShown(slot), ownToast)));
+  return liveOp(slot, false, wentLive, (ownToast) => serializeLive(slot, () => pressEngineLive(slot, chainTakesInput(slot), ownToast)));
 }
 
 /**
@@ -91,7 +84,7 @@ export function pressGoLive(slot: 0 | 1): boolean {
     if (holdPress(slot)) void applyHeldPresses(slot);
     return true;
   }
-  if (!liveShown(slot)) return false;
+  if (!chainTakesInput(slot)) return false;
   void toggleLive(slot);
   return true;
 }
@@ -99,6 +92,6 @@ export function pressGoLive(slot: 0 | 1): boolean {
 /** Apply the presses counted while a source op held `slot`, once it (and what queued behind it) ran. */
 async function applyHeldPresses(slot: 0 | 1): Promise<void> {
   await serializeLive(slot, async () => {});
-  if (takeHeldPresses(slot) % 2 === 0 || !liveShown(slot)) return;
+  if (takeHeldPresses(slot) % 2 === 0 || !chainTakesInput(slot)) return;
   await toggleLive(slot);
 }

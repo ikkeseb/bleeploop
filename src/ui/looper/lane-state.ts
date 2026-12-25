@@ -93,7 +93,10 @@ function inputName(slot: 0 | 1): string {
 export function takeSilence(i: number): string {
   const t = looper.track(i)();
   if ((t.state !== 'RECORDING' && t.state !== 'OVERDUBBING') || t.autoArmed || t.stopAt !== null || t.fading) return '';
-  if (!reachesTake(0) && !reachesTake(1)) return `NOTHING LIVE · PRESS LIVE ON ${slotLetter(slotToHear())}`;
+  if (!reachesTake(0) && !reachesTake(1)) {
+    const hear = slotToHear();
+    return hear === null ? '' : `NOTHING LIVE · PRESS LIVE ON ${slotLetter(hear)}`;
+  }
   if (!looper.takeUnheard(i)) return '';
   const active = activeSlot();
   const heard = inputReachesTake(active);

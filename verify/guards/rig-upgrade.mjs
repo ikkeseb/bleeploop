@@ -1,5 +1,5 @@
-// verify/guards/rig-upgrade.mjs — the rig record's upgrade (src/ui/state/rig-record.ts, unit contract §6) in
-// plain Node: a v0.8.9 profile's upgrade into the record the page imports, case by case (a plugin slot found
+// verify/guards/rig-upgrade.mjs — the rig record's upgrade (src/ui/state/rig-record.ts, unit contract §6):
+// a v0.8.9 profile's upgrade into the record the page imports, case by case (a plugin slot found
 // or missing from the scan, an effect or not, a stored level; the legacy crash marker; a SYNTH from
 // `lf.slotSource`; unset sources, the guitar-first install's included; an Off slot's input level; each send
 // on, off, at its defaults or not, bound to a pedal or not, no bindings report at all; the OTT, which v0.8.9
@@ -8,7 +8,7 @@
 // and the record its upgrade makes, ids minted from 1); the bindings decision (`legacyBound`) on the real
 // Tauri platform's chain profiles under the module hooks: JACK's rig on, binding no send without asking for a
 // report; Windows waiting for its report as before; and the JACK chain profile's real `bootEngine` up to its
-// one `rig_import` (the legacy plugin's path scanned without a legacy slot host, its untouched level the
+// one `rig_import` (the old rig's plugin scanned by its path, its untouched level the
 // effect default, the edited ECHO kept, the untouched RING MOD absent, no bindings wait). The record's rules
 // from then on (its parse, the placement of `pending`, the units from a report) are native's:
 // `src-tauri/crates/lf-rig`'s tests. What it cannot see: Windows' boot (its resolvers and the handover's
@@ -18,7 +18,9 @@
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { boundKinds, defaultPluginLevel, serializeRig, storedSlotSource, synthParams as synthUnitParams, upgradeRig } from '../../src/ui/state/rig-record.ts';
+import '../harness/hooks.ts';
+
+const { boundKinds, defaultPluginLevel, legacyBound, serializeRig, storedSlotSource, synthParams: synthUnitParams, upgradeRig } = await import('../../src/ui/state/rig-record.ts');
 
 let passed = 0;
 let failed = 0;
@@ -264,8 +266,6 @@ check('the text: a plugin keeps its name inside plugin; an empty pending is not 
 // boot hands `legacyBound`; `known` stands in for `midi.ts` `bindingsKnown`, whose report JACK never sends
 // (`linux_audio/input.rs` sends only `held`). The JACK boot itself runs below.
 
-await import('../harness/hooks.ts');
-const { legacyBound } = await import('../../src/ui/state/rig-record.ts');
 /** The IPC the platform sends, `[command, args]`, and what answers it: `answer(command, args)` per stage. */
 let ipc = [];
 let answer = (command) => (command === 'rig_open' ? { status: 'absent', volumes: null, notice: null } : undefined);
@@ -325,34 +325,16 @@ async function asyncCheck(name, fn) {
 
 await asyncCheck('JACK chain profile: the native rig record is on, over rig_open', async () => {
   ipc = [];
-  assert.equal(jack.chain.available, true, 'the JACK chain profile');
-  assert.equal(jack.pluginHost.available, false, 'no legacy slot host on the JACK chain profile');
-  assert.equal(jack.rig.available, true, 'the rig follows the chain on JACK');
+  assert.equal(jack.rig.available, true);
   assert.deepEqual(await jack.rig.open(), { status: 'absent', volumes: null, notice: null });
   assert.deepEqual(ipc.map(([c]) => c), ['rig_open']);
 });
 
-await asyncCheck('JACK release page: the injected marker alone selects the chain', () => {
-  assert.equal(jackRelease.chain.available, true, 'a bundled JACK page has no chain');
-  assert.equal(jackRelease.rig.available, true, 'the rig follows the chain');
-  assert.equal(jackRelease.pluginHost.available, false, 'legacy slots shown while native runs the chain');
-});
-
-await asyncCheck('Windows release page: the chain and the rig record are on, with no switch', () => {
-  assert.equal(windowsRelease.chain.available, true, 'a Windows release page has no chain');
-  assert.equal(windowsRelease.rig.available, true, 'the rig follows the chain');
-  assert.equal(windowsRelease.pluginHost.available, true);
-});
-
-// The plugin library (scan, folders, the Plugins page, the Rescan) is apart from the legacy slots: every Tauri
-// profile has it, the JACK chain's release page included, whose slot host is off; the page's gate reads it.
-await asyncCheck('the plugin library on every Tauri profile, and the Plugins page with it on the JACK chain', async () => {
-  const profiles = { 'JACK chain DEV': jack, 'JACK chain release': jackRelease, 'Windows chain DEV': windows, 'Windows release': windowsRelease };
-  for (const [name, p] of Object.entries(profiles)) assert.equal(p.pluginHost.library, true, `${name}: the plugin library`);
-  const { pluginsPageShown } = await import('../../src/ui/state/plugin-folders.ts?g=14');
-  assert.equal(pluginsPageShown(true, jackRelease.pluginHost), true, 'the JACK chain release page shows the Plugins page');
-  assert.equal(pluginsPageShown(true, { library: false }), false, 'a JACK page without a library hides it');
-  assert.equal(pluginsPageShown(false, { library: false }), true, 'the browser build keeps its page (no library: the lamp off)');
+// Every Tauri page has the rig record and the plugin library (scan, folders, the Rescan), with no switch.
+await asyncCheck('the rig record and the plugin library on every Tauri page', () => {
+  for (const [name, p] of Object.entries({ jack, jackRelease, windows, windowsRelease })) {
+    assert.deepEqual([p.rig.available, p.pluginHost.library], [true, true], name);
+  }
 });
 
 await asyncCheck('JACK chain profile: legacyBound binds no send and asks for no bindings report', async () => {
@@ -362,8 +344,7 @@ await asyncCheck('JACK chain profile: legacyBound binds no send and asks for no 
   assert.deepEqual(bound, { ott: false, ring: false, echo: false, reverb: false });
 });
 
-await asyncCheck('Windows chain mode keeps its path: it waits for the report, and none counts every send as bound', async () => {
-  assert.equal(windows.chain.available && windows.rig.available, true, 'Windows DEV');
+await asyncCheck('Windows waits for the report, and none counts every send as bound', async () => {
   const { bound, asked } = await decide(windows.chain.caps);
   assert.equal([bound, asked].join(), 'waiting,1', 'Windows waits for its first bindings report');
   const timedOut = await legacyBound(windows.chain.caps, () => Promise.resolve(null));
@@ -454,7 +435,7 @@ await asyncCheck('JACK boot: the scan of the legacy plugin (the full scan only a
     assert.equal(a.volume, defaultPluginLevel(true));
     assert.deepEqual(ipc.filter(([c]) => c === 'plugin_scan_paths').map(([, a]) => a.paths), [[AMP_JACK.path]], "the legacy plugin's own path is scanned, once");
     assert.deepEqual([b.units, b.volume], [[], 1], 'slot B: Off, its input level');
-    assert.deepEqual(ipc.filter(([c]) => c === 'plugin_scan').map(([, a]) => a), [{ force: false }], "the library's full scan runs once, with no legacy slot host");
+    assert.deepEqual(ipc.filter(([c]) => c === 'plugin_scan').map(([, a]) => a), [{ force: false }], "the library's full scan runs once");
     assert.deepEqual(scans, ['paths asked', 'paths answered', 'full asked'], "the full scan is asked for only once the legacy plugin's own scan answered");
     assert.deepEqual(errors.filter((l) => l.startsWith('[instrument]')), [], 'the full scan logs no failure');
     for (const s of [a, b]) {

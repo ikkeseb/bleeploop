@@ -24,7 +24,8 @@
  * blur never among them), while other commands queue, one log line at 10 s; a device that stops during the
  * scan or the bindings wait gets no import (one log line, one toast), and an import with no answer in 5 s is one toast
  * (a late answer still shows its levels and notice, a late rejection is told as any failed import), and an `absent`
- * that comes late still imports; chain edits wait until the handover is over (H12). An untouched plugin the scan did
+ * that comes late still imports; chain edits wait until the handover is over (H12), and a slot the old keys fill says
+ * so from the first picture until then, or until the player heard that it is late. An untouched plugin the scan did
  * not find takes an effect's level once it applies as one.
  *
  * The native load, the scan, the OS close and a real crash are out of reach here: `pnpm native:recall`
@@ -40,7 +41,7 @@ const keyOf = (d) => JSON.stringify([d.format, d.path, d.id]);
 /**
  * Runs before the app on every load: this launch's substituted host, configured by the `recallProbe`
  * sessionStorage entry `chainLaunch()` writes: `holdPaths` holds the scan of the rig's paths until `releasePaths()`. It answers the descriptors of `scan` at
- * those paths, as the full scan answers all of `scan`.
+ * those paths, as the full scan answers all of `scan` (`libraryAfter`: the rig calls made before the first one).
  */
 function installFakeHost() {
   const { scan = [], holdPaths = false } = JSON.parse(sessionStorage.getItem('recallProbe') ?? '{}');
@@ -48,7 +49,10 @@ function installFakeHost() {
   let releasePaths = () => {};
   window.__recallProbe = { calls, releasePaths: () => releasePaths() };
   window.__recallHost = {
-    scanPlugins: async () => scan,
+    scanPlugins: async () => {
+      window.__recallProbe.libraryAfter ??= window.__lf.native.rig.calls.map(([name]) => name);
+      return scan;
+    },
     scanPluginPaths: (paths) => {
       calls.paths.push([...paths]);
       const found = scan.filter((d) => paths.includes(d.path));
@@ -216,7 +220,7 @@ await probe(async ({ open }) => {
   });
 
   /**
-   * One chain-mode launch: reload with this launch's seams (`installChainProbe`; `seed` replaces the whole
+   * One launch: reload with this launch's seams (`installChainProbe`; `seed` replaces the whole
    * storage first), wait for the engine and the MIDI subscription, install the seams, then the first
    * `bindings` report (unless `bindings` is false: the probe emits it later) and the reset frame (`chains`: a
    * WebView reload's; `settings`: what it replays); `holdPaths` holds the restore's scan of its plugins' paths
@@ -354,6 +358,8 @@ await probe(async ({ open }) => {
   r = await rigSettle();
   assert.deepEqual(r.importSaw, { devices: 1, hostInits: 1 }, 'the import comes after the device\'s open answered and host_init');
   assert.deepEqual(r.calls, [['open'], ['import', UPGRADED_V089]], 'open, then one import of the upgrade');
+  await cp.waitForFunction(() => window.__recallProbe.libraryAfter);
+  assert.deepEqual(await cp.evaluate(() => window.__recallProbe.libraryAfter), ['open', 'import'], 'the whole library is scanned once the saved plugins are handed over');
   assert.deepEqual({ adds: r.adds, gains: r.gains, live: r.live, toasts: r.toasts, faders: r.faders }, { adds: 0, gains: [], live: [], toasts: [], faders: ['0.8', '1'] });
   const imported = r;
 
@@ -740,7 +746,7 @@ await probe(async ({ open }) => {
   // past the 10 s log point, while other commands keep coming (each batch busy for a while, so they queue): the
   // four `SetInputSend false` go again in batches of their own until taken, one log line at 10 s (none before),
   // then stop.
-  const sendOffLines = () => chainApp.consumeConsoleErrors(/^\[instrument\] the legacy sends' send-off was refused/);
+  const sendOffLines = () => chainApp.consumeConsoleErrors(/^\[instrument\] the old sends' send-off was refused/);
   await chainLaunch({ seed: V089, rig: { status: 'present', volumes: [1, 1] }, refuse: ['SetInputSend'], sendDelay: 15 });
   await cp.waitForFunction(() => (window.__refusedBatches ?? []).length > 0);
   await cp.evaluate(async () => {
@@ -896,6 +902,23 @@ await probe(async ({ open }) => {
     assert.deepEqual((await rigRead()).toasts, [IN_TIME, told], `${status} late: the player hears that nothing is kept`);
   }
 
+  // The first start after the upgrade: the slot the old plugin goes to says so before native has answered the open, and
+  // on through the scan; the slot that stays empty does not. The import's answer ends it.
+  const line = (slot) => cp.locator(`.slot--${slot} .unit-line`).innerText({ timeout: 5000 });
+  const lines = async () => [await line('a'), await line('b')];
+  let first;
+  await chainLaunch({ seed: { 'lf.rigRecall': JSON.stringify([saved(AMP), null]), 'lf.slotSource.1': 'off' }, holdPaths: true, rig: { hold: ['open'] }, whileBoot: async () => {
+    first = await lines();
+    await cp.waitForFunction(() => '__lf' in window);
+    await cp.evaluate(() => window.__lf.native.rig.release('open'));
+  } });
+  assert.deepEqual(first, ['loading…', ''], 'the first picture');
+  await cp.waitForFunction(() => window.__recallProbe.calls.paths.length > 0);
+  assert.deepEqual(await lines(), ['loading…', ''], 'while the old plugin is looked up');
+  await cp.evaluate(() => window.__recallProbe.releasePaths());
+  await rigSettle();
+  assert.deepEqual(await lines(), ['', ''], 'imported: native says from here what is still to come');
+
   // H12. Chain edits wait for the handover: past the open's timeout, through the late `absent` that imports after
   // all, until the import answered. None reaches the host (it would cost the old plugin); each works after.
   await chainLaunch({ seed: { ...V089, 'lf.synthGain.organ': '0.4' }, rig: { hold: ['open', 'import'] } });
@@ -923,6 +946,7 @@ await probe(async ({ open }) => {
   });
   const waited = { asked: [], sound: 'refused', tag: true };
   assert.deepEqual(await cp.evaluate(() => window.__edits()), waited, 'the open unanswered: the edits wait');
+  assert.deepEqual(await lines(), ['', ''], 'the player heard it is late: no slot goes on saying it loads, nor holds REC');
   await cp.evaluate(() => window.__lf.native.rig.release('open'));
   await cp.waitForFunction(() => window.__rigImportSaw !== undefined, undefined, { timeout: 10_000 });
   const echo = (id, over) => ({ id, kind: 'echo', params: { echoTime: 1, echoFeedback: 0.4, echoLevel: 0.5 }, bypass: false, source: false, name: 'ECHO', latency: 0, state: 'seated', ...over });

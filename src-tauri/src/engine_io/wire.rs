@@ -115,6 +115,8 @@ pub enum InputEvent {
         #[serde(deserialize_with = "pick_instrument")]
         instrument: u8,
     },
+    /// The player chose this slot's notes, or played them (`midi::EngineSide::notes_slot`).
+    NotesSlot(#[serde(deserialize_with = "pick_slot")] u8),
 }
 
 fn pick_slot<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
@@ -1080,12 +1082,16 @@ mod tests {
         assert!(frames.iter().filter(|f| f.reset).all(|f| f.chains.is_some()), "every reset frame carries chains");
         assert!(frames.iter().any(|f| !f.reset && f.chains.is_some()), "a non-reset frame with chains");
         assert!(frames.iter().any(|f| !f.reset && f.chains.is_none()), "a non-reset frame without chains");
+        let restoring = |on: bool| frames.iter().filter_map(|f| f.chains.as_ref()).flatten().any(|c| c.restoring == on);
+        assert!(restoring(true) && restoring(false), "a slot that waits for saved units, and one that does not (absent then)");
         let units: Vec<_> = frames.iter().filter_map(|f| f.chains.as_ref()).flat_map(|c| c.iter()).flat_map(|s| &s.units).collect();
         assert!(units.iter().any(|u| u.kind == lf_engine::UnitKind::Plugin && u.plugin.is_some() && u.params.is_none()), "a plugin unit carries plugin and no params");
         assert!(units.iter().any(|u| u.kind != lf_engine::UnitKind::Plugin && u.params.is_some() && u.plugin.is_none()), "a built-in carries params and no plugin");
         assert!(units.iter().any(|u| u.parked) && units.iter().any(|u| !u.parked), "parked present and absent");
         assert!(units.iter().any(|u| u.held) && units.iter().any(|u| !u.held), "held present and absent");
         assert!(units.iter().any(|u| u.reloading) && units.iter().any(|u| !u.reloading), "reloading present and absent");
+        let slots = || frames.iter().filter_map(|f| f.chains.as_ref()).flatten();
+        assert!(slots().any(|c| c.reseating) && slots().any(|c| !c.reseating), "reseating present and absent");
         assert!(units.iter().any(|u| u.error.is_some()) && units.iter().any(|u| u.error.is_none()), "error present and absent");
         let meters: Vec<_> = frames.iter().filter_map(|f| f.unit_meters.as_ref()).flatten().collect();
         assert!(meters.iter().any(|m| m.bands.is_some()) && meters.iter().any(|m| m.bands.is_none()), "an OTT's meter with bands and one without");
@@ -1306,7 +1312,7 @@ mod tests {
 
     /// Every variant, by position: a new one fails to compile here until it has a number (bump the
     /// count) and an example in the fixture.
-    const INPUT_EVENTS: usize = 5;
+    const INPUT_EVENTS: usize = 6;
     fn input_event_index(e: &InputEvent) -> usize {
         match e {
             InputEvent::Note { .. } => 0,
@@ -1314,6 +1320,7 @@ mod tests {
             InputEvent::SelectTarget { .. } => 2,
             InputEvent::AllNotesOff => 3,
             InputEvent::PickSynth { .. } => 4,
+            InputEvent::NotesSlot(_) => 5,
         }
     }
 

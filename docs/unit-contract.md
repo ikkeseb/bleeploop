@@ -126,8 +126,9 @@ A chain unit's window events are `chain:editor-closed`, `chain:param-changed`, `
 `chain:tone-failed` (its load could not restore the stored tone; with the plugin's `name`), each carrying `unit`
 (`engine_io/chain_cmds.rs`). `reload` writes the
 parked tone to the unit's file before it loads (`ToneStore::redeem`), so the outgoing instance's saves are
-refused while it loads; a fresh instance that never seats puts back what the redeem replaced (the unit file,
-its pin, the import count), so the still-seated one saves again. It answers `reloaded` only when its own
+refused while it loads, and a change of its that waits is saved first; a fresh instance that never seats, or whose
+setup outlasts its wait, gives back what the redeem replaced (the unit file, its pin, the import count), so the
+still-seated one saves again, the change made meanwhile included. It answers `reloaded` only when its own
 candidate took the seat.
 A new `chain` module in `engine_io` (the chain host) keeps the run's model: per slot the ordered ids,
 kinds, plugin identities, each param and bypass **as applied**: it records a built-in's params as the unit
@@ -177,7 +178,11 @@ interface FeedFrame {
   chains?: [ChainState, ChainState]; // as applied: on a reset frame and on change; absent = unchanged
   unitMeters?: UnitMeter[];          // one per unit with a range since the last frame; absent = none
 }
-interface ChainState { units: UnitState[]; latency: Frame; held: boolean }
+interface ChainState {
+  units: UnitState[]; latency: Frame; held: boolean;
+  restoring?: boolean; // saved units still to come (§6): no add, and no REC where the slot is LIVE or its notes chosen
+  reseating?: boolean; // a unit that played is on its way back (a rebuild, its restart): no REC, page or pedal, starts a take
+}
 type UnitState = UnitRecord & { // an interface cannot extend the union
   source: boolean; name: string; latency: Frame; error?: string;
   /** waiting: held until a take ends (§7); failed: no seat, or parked (§3), the plate in its place. */
@@ -239,8 +244,12 @@ today's `FADE_SECONDS`): lifecycle (undelayed input ↔ what the seat sounds), i
   goes back on the return ring, and the empty seat keeps its place, role, latency and line; the rest plays
   on. An install under that id reseats it; one with another latency or role is an edit (§7, held during a
   take). One that cannot be reseated (the reinstall fails, or a mid-chain effect came back an instrument)
-  **parks**: withdrawn, `failed` with the reason, until a restart reseats it or the player removes it. A
+  **parks**: withdrawn, `failed` with the reason, until a restart reseats it, an engine at another rate or
+  block has its owner try once more, or the player removes it. A
   restart, a park and a failed replacement never change LIVE.
+- **A restart asked during a take** waits for the take's end, the unit playing on as it is: its return at
+  another latency would be held (§7) and the take would lose its sound. A VST2 that reported a new layout
+  goes at once, since it can play nothing until it is cycled.
 - **Reset** is a unit's audio state (lines, followers, tails, a carrier's phase), never its params: on
   entering an engine (a fresh build, a re-activation after an eviction), never while seated. No gesture
   resets a unit in this build, so the trait has no `reset`.
@@ -289,7 +298,8 @@ rings out. Two synth slots are two banks.
 - **The keys follow a source** (the page's rule, `src/ui/state/chain.ts` `keysFollowSources`): a source
   newly applied at a chain's head makes its slot the keys slot; the player's own add always, a restored one
   only while the player has chosen nothing this launch and the keys slot's head is no sounding source (a
-  parked one is silent). The role is known only once the unit applies, so the feed decides.
+  parked one is silent). The role is known only once the unit applies, so the feed decides. Keys a restore
+  handed over are no sound in a take until the player picks the slot or plays a note (`sounds.ts` `reachesTake`).
 - **Changes:** `instruments.rs` behind the unit trait; `SelectInstrument` and the router's target lose
   `Builtin`; `instrument.ts` maps a synth pick to a SYNTH unit; `tests/synth.rs`, `voices.rs`,
   `note_ownership.rs` and the router's tests drive the unit, with a same-slot synth pick and a source
@@ -361,10 +371,9 @@ below reads an old key through the resolver that reads it today, so a missing ke
   `pending` holds every migrating send; where its plugin turns out an instrument, native keeps an OTT that was
   on and every send holding a value moved from the engine's default (all but the OTT switched off, the values as
   stored) and drops the rest.
-  `lf.inputSend.*` stays as it is: in chain mode the legacy sends go off on every reset frame and nothing
-  writes their keys.
-- **Rig recall:** `lf.rigRecall` becomes the native record (§1) by one handover: a chain-mode page where
-  the rig host is available (native chains; in the browser build the DEV fake with `__lfRigFake`) listens for
+  `lf.inputSend.*` stays as it is: the old sends go off on every reset frame and nothing writes their keys.
+- **Rig recall:** `lf.rigRecall` becomes the native record (§1) by one handover: a page where
+  the rig host is available (every Tauri build; in the browser build the DEV fake with `__lfRigFake`) listens for
   the restore's notice (`rig:notice`, which brings one raised after the open answered) and calls `rig.open()`
   first, and no device opens before it settled (answered, refused, or 2 s without an answer, one budget
   for the subscription and the open together; a later answer counts as any other, and a
@@ -372,13 +381,21 @@ below reads an old key through the resolver that reads it today, so a missing ke
   still runs, calls `rig.import(record)` (the player is told after 5 s), which native stores only while it has none
   (`src/ui/state/rig-recall.ts` `openRig`, `importRig`). An answer of another shape than D13's counts as a
   refusal. Nothing is imported on a page where a storage read threw. Until the open answered other than `absent`,
-  or the import is over, the page refuses chain edits: the restore yields to what the chain already holds. A unit the player did
+  or the import is over, the page refuses chain edits: the restore yields to what the chain already holds. From
+  then on a slot whose saved units have not all got their plates (`ChainState.restoring`, told at each tick of the
+  restore) refuses an add and a recall alone, and says `loading…` while it is empty; what has come back is the
+  player's at once. It ends with the restore, however that ends. Before the import the old keys say which slots
+  will be filled (`rig-record.ts` `slotsToFill`), and those say it from the first picture until the import answered
+  or the player heard that it is late. REC and a REC pedal wait for them on a slot that is LIVE or whose notes the
+  player chose this launch, and on no other (`EngineSide::between_sounds`; a pedal not before the import, which
+  native knows nothing of). A unit the player did
   put in before the import (a page whose import failed) stays, and the restore adds the old ones beside it: an
   effect of theirs ends up behind the old plugin; a full chain keeps the old plugin in the record for a later launch; an old
   source yields to a source of the player's. The upgrade runs after a scan of the legacy recall's plugin paths: each slot's plugin a
   plugin unit with a fresh id (dropped when the legacy crash marker is stored, as v0.8.9 would have), else its
-  source as `instrument.ts` resolves `lf.slotSource.<n>` (unset: Lead in A, Bass in B, Off on a guitar-first
-  install) as a SYNTH unit or an empty chain. The old keys stay one release.
+  source as `lf.slotSource.<n>` says (unset: Lead in A, Bass in B, Off on a guitar-first
+  install) as a SYNTH unit or an empty chain. The old keys are read and never written or removed: an older BleepLoop
+  opened again finds its rig. Everything that reads them: `src/ui/state/rig-record.ts`.
 - **The restore (native, once per process):** each slot's volume (unless the player set one) and the legacy
   sends' send-off go in as settings and are taken by the engine before any unit is added; then, once a
   device runs, each record unit the chain lacks is added under its id, right after the nearest record unit
@@ -393,11 +410,11 @@ below reads an old key through the resolver that reads it today, so a missing ke
   entry and its tone. What it seats takes Windows' rules:
   a source heads its slot, and an effect that comes back a source behind another seat parks on `Placement`.
 - **Tones:** a migrated plugin unit's first load starts from its slot and plugin's v0.8.9 file (§1).
-- **Slot volume:** a plugin slot takes `savedPluginLevel` (`lf.pluginGain.*`, else 0.9 for a scanned
-  effect, 0.1 otherwise or when the scan did not find it, `instrument.ts`; one not found takes 0.9 once it applies
-  as an effect, unless the player moved the level first, before the import too, `rig-recall.ts` `ByRole`); an empty input-fed slot
+- **Slot volume:** a plugin slot takes its level from `lf.pluginGain.*` (else 0.9 for a scanned
+  effect, 0.1 otherwise or when the scan did not find it; one not found takes 0.9 once it applies
+  as an effect, unless the player moved the level first, before the import too, `rig-record.ts` `ByRole`); an empty input-fed slot
   `lf.slotInputGain.<n>`; a SYNTH slot unity, its instrument levels from `lf.synthGain.<id>` (the input trim
-  never scaled a synth). In chain mode the fader shows what `rig.open` answers (the upgrade's level until
+  never scaled a synth). The fader shows what `rig.open` answers (the upgrade's level until
   the import), and a level gesture is a plain `SetSlotGain`; the player's level always wins over the
   record's (a gesture over everything before it, a reset frame's slot gain over an answer's); the fader stays
   where the player put it, and a refused gesture goes again alone until taken or replaced. The reset's send-off of the legacy sends,
@@ -466,7 +483,8 @@ implement it for plugins (`host/clap_engine.rs`, `vst3_engine.rs`, `vst2_engine.
   compensation while a capture runs and the unit changes anyway. Now an install, removal or reseat that
   changes a chain's sum OR its role (input-fed ↔ source, in or out of the live set: a zero-latency source
   included) stays in its port, the slot's later messages behind it, until no capture holds the alignment,
-  answered `waiting` (`ChainState.held`); the engine judges it at a block start. So does every exchange,
+  answered `waiting` (`ChainState.held`); the engine judges it at a block start (a plugin's
+  own restart waits before it leaves: §3). So does every exchange,
   so a take keeps its sound and its level whole. Any other edit, a move and a bypass apply at once. After any edit that can move audio in time, AUTO REC's listening ignores
   the tap for a fade plus the longest delay any path to it had or has (`Rack::latch_record`): sound
   rendered at the old timing never starts a take.
@@ -500,21 +518,21 @@ implement it for plugins (`host/clap_engine.rs`, `vst3_engine.rs`, `vst2_engine.
   plugin unit's `state` names its tone entry, absent when the plugin kept none. GO LIVE is not stored. A
   reader skips a kind or a param it does not know and says so, so a later kind needs no version 4.
   Recovery writes the same archive without the master and may leave `rig` out.
-- **What an export writes with the chain drawn** (`src/session/rig-archive.ts`, fed by `slot-tones.ts`
+- **What an export writes** (`src/session/rig-archive.ts`, fed by `slot-tones.ts`
   `takeChainRig`): `rig` as below, each slot's units as the feed last reported them, `bypass` always, a
   built-in's `params`, a plugin's identity and display name, and `noteTarget`, the slot the notes go to. A
   unit `leaving` and a failed add (no seat) are left out; a parked unit stays, without a tone. Each seated
-  plugin unit's tone is taken fresh (`takeTone`, where `ChainCaps.exportTones`) into its own entry,
+  plugin unit's tone is taken fresh (`takeTone`) into its own entry,
   `<base>-unit-<id>.tone`; a take that fails, or a unit the feed showed gone, reloading or another plugin
   meanwhile, is left out with a toast and a log line. `plugins` mirrors, per
   slot, the first plugin unit in chain order with a tone, its `file` that unit's entry (no bytes twice), so
-  an import that reads one tone per slot (v0.9.0, this build's fixed slots) restores that one; whether it
+  an import that reads one tone per slot (v0.10.0 and older) restores that one; whether it
   retires is the owner's call. `verify/guards/rig-archive.mjs` holds it.
 - **Tones on import** (`src/ui/state/slot-tones.ts` `restoreSessionTones`; read by `archive-read.ts`, the
   rig checked by `session-schema.ts` `validateSessionRig` and `checkPluginsMirror`, which refuse a malformed
   rig, a slot of more than `MAX_UNITS` units and a `plugins` entry that is not a toned unit of its plugin in
   its slot; a v3 file's rig only is read; a unit taken while it loaded is named by its path's file name; a
-  unit of an unknown kind is skipped, logged once). With the chain drawn and `ChainCaps.tones`, the rig's
+  unit of an unknown kind is skipped, logged once). The rig's
   unit tones go in archive order (without a rig, each `plugins` tone as its slot's one plugin unit, no unit
   hint; with one, the mirror is not read) through `importTone`, parked under a token, then two passes: every
   v3 tone whose unit is seated with its identity takes it first; then each other tone takes the first unit
@@ -529,8 +547,7 @@ implement it for plugins (`host/clap_engine.rs`, `vst3_engine.rs`, `vst2_engine.
   slot's first reload its whole sound is taken (`state/sounds.ts` `beforeImportedTones`): where a tone differed
   from the player's, one toast per slot offers it back with UNDO; a sound that cannot be taken keeps its place,
   told, and the session's tone stays out. On
-  Linux, a tone left without a match because it names a VST2 or a Windows installation says so instead. Otherwise (the fixed slots) today's per-slot
-  import reads `plugins`. `pnpm probe session-tones` holds it on the chain fake; the JACK chain host's take,
+  Linux, a tone left without a match because it names a VST2 or a Windows installation says so instead. `pnpm probe session-tones` holds it on the chain fake; the JACK chain host's take,
   import and reload per unit, `src-tauri/src/linux_audio/chain_tests.rs`.
 - **The import limits fit a full v3 archive:** `maxImportArchiveBytes` budgets five stereo Float32 stems,
   the PCM16 master and `SLOT_COUNT × MAX_UNITS` tones; `parseZip`'s entry cap is `TRACK_COUNT + 2 +

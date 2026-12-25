@@ -155,7 +155,7 @@ export function setKeyboardPlacement(p: KeyboardPlacement): void {
 }
 
 /**
- * The player picked a built-in synth (the slot picker's gesture, never a default or a restore): on a
+ * The player picked a built-in synth (the `+` menu's gesture, never a default or a restore): on a
  * guitar-first install whose keyboard still waits, it shows where a hidden keyboard returns, so the PC
  * keys that hiding paused play the synth. Once only; after it, or once the player placed the keyboard,
  * this does nothing.

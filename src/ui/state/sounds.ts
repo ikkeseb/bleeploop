@@ -1,13 +1,12 @@
 import { createEffect, createSignal, onCleanup } from 'solid-js';
 import { dismissToast, notifyError, notifyNote } from '../../notify';
-import { activeSlot, slotLevel, slotOff, slotPlugins, slotTakesInput, slotUnset } from './instrument';
-import { serializeLive } from './instrument-slots';
+import { activeSlot, slotLevel } from './instrument';
+import { notesSlot, serializeLive } from './instrument-slots';
 import { inputArmed, resumeEngineLive } from './native-io';
 import { platform, type UnitId } from '../../platform';
-import { chainShown, chainTakesInput, slotChain } from './chain';
-import { applyChainSound, captureChainSound, chainDetail, chainKey } from './sound-chain';
-import { applyFixedSound, captureFixedSound, fixedDetail, fixedKey } from './sound-fixed';
-import { markUsed, readNames, readSound, storeSound, type Sound, type SoundRow } from './sound-store';
+import { chainTakesInput, slotChain } from './chain';
+import { applyChainSound, captureChainSound, chainDetail, chainKey, type ChainSound } from './sound-chain';
+import { markUsed, readNames, readSound, storeSound, type SoundRow } from './sound-store';
 import { readPlayingSounds } from './sound-tags';
 import { TRACK_COUNT, type SoundTag } from './looper-types';
 import { looper } from './audio';
@@ -20,15 +19,12 @@ const [soundBusy, setBusy] = createSignal(false);
 const [soundError, setError] = createSignal<string | null>(null);
 export { sounds, soundBusy, soundError };
 const selected = [0, 1].map(() => createSignal<{ key: string; settings: string; edited: boolean; row: SoundRow } | null>(null));
-const sourceKey = (slot: Slot) => chainShown() ? chainKey(slot) : fixedKey(slot);
 function settingsKey(slot: Slot): string {
-  return JSON.stringify([Math.fround(slotLevel(slot) ?? 0), chainShown()
-    ? slotChain(slot).units.map((u) => [u.bypass === true, u.kind === 'plugin' ? null : u.params])
-    : null]);
+  return JSON.stringify([Math.fround(slotLevel(slot)), slotChain(slot).units.map((u) => [u.bypass === true, u.kind === 'plugin' ? null : u.params])]);
 }
 export function currentSound(slot: Slot): SoundRow | null {
   const choice = selected[slot][0]();
-  return choice && choice.key === sourceKey(slot) ? choice.row : null;
+  return choice && choice.key === chainKey(slot) ? choice.row : null;
 }
 function edited(slot: Slot): boolean {
   const choice = selected[slot][0]();
@@ -44,31 +40,31 @@ export function forgetSelection(slot: Slot): void {
   selected[slot][1](null);
 }
 
-const takesInput = (slot: Slot) => chainShown() ? chainTakesInput(slot) : slotTakesInput(slot);
-/** Slot `slot`'s own input reaches a take: its source takes input and the slot is live. Reactive. */
-export const inputReachesTake = (slot: Slot): boolean => takesInput(slot) && inputArmed()[slot];
-/** Slot `slot` can sound in a take: through its live input, or as the slot that gets the notes when its
- * source plays them. A legacy plugin whose kind the host does not know counts as both. The one rule for
- * the names a take carries (below) and the lanes' silence warning (`lane-state.ts`). Reactive. */
-export function reachesTake(slot: Slot): boolean {
-  if (inputReachesTake(slot)) return true;
-  const plugin = chainShown() ? null : slotPlugins()[slot];
-  return activeSlot() === slot && (!takesInput(slot) || (!!plugin && plugin.isEffect == null));
-}
+/** Slot `slot`'s own input reaches a take: its chain takes input and the slot is live. Reactive. */
+export const inputReachesTake = (slot: Slot): boolean => chainTakesInput(slot) && inputArmed()[slot];
+/** Slot `slot` gets the notes, and its source plays them. Reactive. */
+const playsNotes = (slot: Slot): boolean => activeSlot() === slot && !chainTakesInput(slot);
+/** Slot `slot` can sound in a take: through its live input, or by its notes once the player chose the slot or played
+ * it (`notesSlot`). A restored source that got the keys by itself is no sound yet. The lanes' silence warning
+ * (`lane-state.ts`) and LIVE's hint ask it. Reactive. */
+export const reachesTake = (slot: Slot): boolean => inputReachesTake(slot) || (playsNotes(slot) && notesSlot() === slot);
 
-/** The slot whose LIVE a take needs while neither reaches it: the one the player is heard on, else the active one. */
-export function slotToHear(): Slot {
+/** The slot whose LIVE a take needs while neither reaches it: the one the player is heard on, else the active one.
+ * Beside an active slot that plays notes, the other one, once it has a chain or its input is played: LIVE on an
+ * empty slot is a bare microphone. Null where LIVE brings nothing. Reactive. */
+export function slotToHear(): Slot | null {
   const active = activeSlot();
   const other = active === 0 ? 1 : 0;
-  return takesInput(other) && inputPlayed(other) && !inputPlayed(active) ? other : active;
+  if (chainTakesInput(active)) return chainTakesInput(other) && inputPlayed(other) && !inputPlayed(active) ? other : active;
+  return chainTakesInput(other) && (slotChain(other).units.length > 0 || inputPlayed(other)) ? other : null;
 }
 
 // A label names the starting preset. An asterisk marks changes before the base take.
-// Inputs and the slot receiving notes can contribute to the same take.
+// Inputs and the slot receiving notes can contribute to the same take, its first note after the take began too.
 readPlayingSounds(() => {
   const tags: SoundTag[] = [];
   for (const slot of [0, 1] as const) {
-    if (!reachesTake(slot)) continue;
+    if (!inputReachesTake(slot) && !playsNotes(slot)) continue;
     const row = currentSound(slot);
     if (row) tags.push({ id: row.id, name: row.name, slot, ...(edited(slot) && { edited: true }) });
   }
@@ -109,20 +105,15 @@ const liveChoice = [false, false];
 
 export function watchSounds(slot: Slot): void {
   createEffect(() => {
-    if (!soundBusy() && takesInput(slot)) liveChoice[slot] = inputArmed()[slot];
+    if (!soundBusy() && chainTakesInput(slot)) liveChoice[slot] = inputArmed()[slot];
   });
   // A slot without a key is between two states: a reload or a new device brings the same source back.
   createEffect(() => {
-    if (sourceKey(slot) && !currentSound(slot)) forgetSelection(slot);
+    if (chainKey(slot) && !currentSound(slot)) forgetSelection(slot);
   });
-  if (platform.chain.available && platform.chain.caps.params) {
-    const changed = (id: UnitId) => { if (slotChain(slot).units.some((u) => u.id === id)) markSlotEdited(slot); };
-    onCleanup(platform.chain.onParamChanged(({ unit }) => changed(unit)));
-    onCleanup(platform.chain.onParamsChanged(changed));
-  } else if (platform.pluginHost.available) {
-    onCleanup(platform.pluginHost.onParamChanged((e) => { if (e.slot === slot) markSlotEdited(slot); }));
-    onCleanup(platform.pluginHost.onParamsChanged((s) => { if (s === slot) markSlotEdited(slot); }));
-  }
+  const changed = (id: UnitId) => { if (slotChain(slot).units.some((u) => u.id === id)) markSlotEdited(slot); };
+  onCleanup(platform.chain.onParamChanged(({ unit }) => changed(unit)));
+  onCleanup(platform.chain.onParamsChanged(changed));
   if (slot === 0) {
     try {
       const keys: unknown = JSON.parse(localStorage.getItem(recentKey) ?? '[]');
@@ -139,7 +130,7 @@ export function loadSoundNames(): void {
 }
 
 function select(slot: Slot, row: SoundRow): void {
-  const key = sourceKey(slot);
+  const key = chainKey(slot);
   if (key) selected[slot][1]({ key, settings: settingsKey(slot), edited: false, row });
   setSounds((list) => [row, ...list.filter((s) => s.id !== row.id)]);
 }
@@ -162,9 +153,6 @@ async function operate(work: () => Promise<void>): Promise<boolean> {
   }
 }
 
-const capture = (slot: Slot): Promise<Sound> => chainShown() ? captureChainSound(slot) : captureFixedSound(slot);
-const detailOf = (sound: Sound): string => sound.kind === 'chain' ? chainDetail(sound) : fixedDetail(sound);
-
 /** Resolves once no recall, save or import of a sound is under way. */
 async function soundsFree(): Promise<void> {
   while (soundBusy()) await new Promise((resolve) => setTimeout(resolve, 50));
@@ -186,40 +174,37 @@ export const saveSound = (slot: Slot, name: string) => operate(async () => {
   name = name.trim();
   if (!name || name.length > 24 || /\p{Cc}/u.test(name)) throw new Error('Use a name up to 24 characters.');
   if (sounds().some((s) => s.name.toLowerCase() === name.toLowerCase())) throw new Error('That name is taken. Pick a different name.');
-  const key = sourceKey(slot);
-  if (!key && !chainShown()) throw new Error('Pick an available instrument or plugin first.');
-  const sound = await capture(slot);
-  if (sound.kind === 'chain' && !sound.units.length) throw new Error('Add an instrument or effect first.');
-  const row = { id: crypto.randomUUID(), name, detail: detailOf(sound), used: Date.now() };
+  const key = chainKey(slot);
+  const sound = await captureChainSound(slot);
+  if (!sound.units.length) throw new Error('Add an instrument or effect first.');
+  const row = { id: crypto.randomUUID(), name, detail: chainDetail(sound), used: Date.now() };
   try {
     await storeSound(row, sound);
   } catch (e) {
     console.error('[sounds] save failed', e);
     throw new Error('Could not save this sound. Check free space and try again.');
   }
-  if (key === sourceKey(slot)) select(slot, row);
+  if (key === chainKey(slot)) select(slot, row);
   else setSounds((list) => [row, ...list]);
 });
 
 /** What slot A or B played before a saved sound or an imported tone took its place, while My sounds holds no
  * copy of it: `row` is the saved sound it was an edit of. One per slot, in memory until the app closes. Only
  * another unsaved sound takes its place, so a second click on a saved one never costs the player the first. */
-type Replaced = { sound: Sound; row: SoundRow | null };
+type Replaced = { sound: ChainSound; row: SoundRow | null };
 const replaced = [0, 1].map(() => createSignal<Replaced | null>(null));
 /** What UNDO would bring back in `slot`, in words, or null. Reactive. */
 export function replacedDetail(slot: Slot): string | null {
   const old = replaced[slot][0]();
-  return old && (old.row ? `${old.row.name} *` : detailOf(old.sound));
+  return old && (old.row ? `${old.row.name} *` : chainDetail(old.sound));
 }
 
 /** The sound in `slot` as it plays now, or null where nothing is lost with it: an empty slot, or a saved
  * sound nobody changed. Rejects when it cannot be kept, and then nothing may take its place. */
 async function unsavedSound(slot: Slot): Promise<Replaced | null> {
   const row = currentSound(slot);
-  // A fixed slot's Off stays set under a plugin.
-  const empty = chainShown() ? slotChain(slot).units.length === 0 : !slotPlugins()[slot] && (slotOff()[slot] || slotUnset()[slot]);
-  if (empty || (row && !edited(slot))) return null;
-  return { sound: await capture(slot), row };
+  if (slotChain(slot).units.length === 0 || (row && !edited(slot))) return null;
+  return { sound: await captureChainSound(slot), row };
 }
 
 /** Each slot's note about its last replacement: a newer one, or its UNDO, takes it down. Its press waits for a
@@ -239,7 +224,7 @@ const offerUndo = (slot: Slot, message: string): void =>
   tellReplaced(slot, message, 'UNDO is also at the top of My sounds until you quit.', () => void undoReplaced(slot));
 
 /** Swap `slot`'s sound for `sound`, answering the one it replaced (`unsavedSound`). */
-async function exchange(slot: Slot, sound: Sound): Promise<Replaced | null> {
+async function exchange(slot: Slot, sound: ChainSound): Promise<Replaced | null> {
   for (let i = 0; i < TRACK_COUNT; i++) {
     const { state } = looper.track(i)();
     if (state === 'RECORDING' || state === 'OVERDUBBING') throw new Error('Finish the take before changing sounds.');
@@ -247,12 +232,12 @@ async function exchange(slot: Slot, sound: Sound): Promise<Replaced | null> {
   const choice = selected[slot][0]();
   const old = await unsavedSound(slot);
   try {
-    if (sound.kind === 'chain') await applyChainSound(slot, sound);
-    else if (sound.kind === 'fixed') await applyFixedSound(slot, sound);
-    else throw new Error('This sound needs a different version of BleepLoop.');
+    // stored by another build: anything may be there
+    if (sound.kind !== 'chain') throw new Error('This sound needs a different version of BleepLoop.');
+    await applyChainSound(slot, sound);
   } catch (e) {
     // The old sound is back, and it is the saved one it was.
-    if (choice?.key === sourceKey(slot)) selected[slot][1](choice);
+    if (choice?.key === chainKey(slot)) selected[slot][1](choice);
     throw e;
   }
   return old;
@@ -279,18 +264,18 @@ export const recallSound = (slot: Slot, id: string) => operate(async () => {
 export const undoReplaced = (slot: Slot) => operate(async () => {
   const back = replaced[slot][0]();
   if (!back) return;
-  const resume = !takesInput(slot) && liveChoice[slot];
+  const resume = !chainTakesInput(slot) && liveChoice[slot];
   const old = await exchange(slot, back.sound);
   replaced[slot][1](old);
   tellReplaced(slot);
-  if (resume && takesInput(slot)) await serializeLive(slot, async () => resumeEngineLive(slot, true));
-  const key = sourceKey(slot);
+  if (resume && chainTakesInput(slot)) await serializeLive(slot, async () => resumeEngineLive(slot));
+  const key = chainKey(slot);
   selected[slot][1](back.row && key ? { key, settings: settingsKey(slot), edited: true, row: back.row } : null);
 });
 
-/** One plugin's settings as an import put them in: `unit` with the chain drawn. */
+/** One plugin's settings as an import put them in `unit`. */
 export interface ImportedTone {
-  unit?: UnitId;
+  unit: UnitId;
   plugin: string;
   tone: Uint8Array;
 }
@@ -303,10 +288,9 @@ export async function beforeImportedTones(slot: Slot): Promise<(took: readonly I
   const row = currentSound(slot);
   const saved = row && !edited(slot);
   const ids = slotChain(slot).units.map((u) => u.id);
-  const sound = await capture(slot);
-  const had = (unit?: UnitId): Uint8Array | undefined => {
-    if (sound.kind === 'fixed') return 'bytes' in sound ? sound.bytes : undefined;
-    const u = unit === undefined ? undefined : sound.units[ids.indexOf(unit)];
+  const sound = await captureChainSound(slot);
+  const had = (unit: UnitId): Uint8Array | undefined => {
+    const u = sound.units[ids.indexOf(unit)];
     return u?.kind === 'plugin' ? u.tone : undefined;
   };
   return (took) => {

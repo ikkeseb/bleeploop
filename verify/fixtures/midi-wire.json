@@ -7,7 +7,8 @@
     { "selectTarget": { "slot": null, "target": { "Builtin": "lead" } } },
     { "selectTarget": { "slot": null, "target": "Off" } },
     "allNotesOff",
-    { "pickSynth": { "slot": 1, "unit": 7, "instrument": 2 } }
+    { "pickSynth": { "slot": 1, "unit": 7, "instrument": 2 } },
+    { "notesSlot": 1 }
   ],
   "inputEventsAccepted": [
     { "sent": { "blur": null }, "reads": "blur" },

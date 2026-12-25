@@ -40,22 +40,12 @@
   plugin or an edit at a quit: the release log's `[rig]` lines for that exit, then (a) close waiting,
   within its bound, for every add whose loader gate passed, (b) a `try_lock` with deadline on `settings`
   in the last pass.
-- An edit made on a chain unit while a session import's reload of it is in flight can be dropped, and
-  some failed reloads leave the session's tone on disk under the seated unit (read from the code,
-  2026-12-03, not reproduced; both chain hosts). The reload's redeem supersedes the seated instance until
-  the fresh one seats or, failing, undoes the redeem (`ToneKeeper::undo_load`, `host/tone.rs`). (i) A
-  debounced save that comes due in that window is refused and its change cleared (`ToneKeeper::poll`), so
-  a failed reload keeps that edit only if another change follows. Next check, a `host/tone.rs` test: an
-  old keeper's change comes due between a redeem and its `undo_load`, then a poll after the undo; if it
-  saves nothing, keep the debounce due while superseded instead of clearing it. (ii) Two failed reloads
-  of one unit whose cleanups run out of order: an engine refusal ends the reload reservation
-  (`EngineHost::reload_unit`) before the owner's undo, so a second reload can redeem over the first; the
-  first's undo then skips (the second holds the revision) and the second's puts back the first's import
-  and revision, so the session's tone stays on disk and the seated keeper stays superseded. Next check, a
-  `host/tone.rs` test: two redeems of one unit undone first-to-last; if the file keeps the import, hold
-  the reservation until the owner's undo ran. (iii) An owner that ends on a caught panic skips the undo
-  (`allow_save` false in `unit_owner.rs` `ordered_release`). Next check: a fake whose load panics after a
-  reload's redeem; if the unit file keeps the import, run the undo on that end too. (iv) A failed reload
+- Two ends of a failed session import (read from the code, 2026-12-03, not reproduced; both chain hosts).
+  (i) A reload's candidate whose owner panics while its install waits for a take ends with no undo
+  (`allow_save` false in `unit_owner.rs` `ordered_release` and `abandon_in_engine`), so the session's tone
+  stays on disk under the seated unit; a panic inside the load is undone by the reload's call. Next check: a
+  fake that panics in a turn while its candidate is held; if the unit file keeps the import, run
+  `ToneKeeper::undo_load` on that end too, once the held install can no longer apply. (ii) A failed reload
   parks its import again unless its candidate applied (`Table::reload_promoted`). A candidate whose box
   comes back before the feed projects its seat (its row released before the promotion) escapes that
   note, so a spent import is parked again, harmless while the page forgets every token a reload did not
@@ -100,8 +90,8 @@
   exists; a 30 s `Unanswered` add that later ends in an undo puts the file back without parking it (the
   import is lost); an applied add that answers `Err` keeps or retires its file and parks it too (two
   copies); a disk failure inside `redeem` loses it (pre-existing). A session import's reload
-  (`Chains::reload`) shares the spawn failure (`spawn_owner`), the setup timeout before the claim, the
-  `Unanswered` end (a reload the sweep later finds failed parks nothing again) and the `redeem` failure.
+  (`Chains::reload`) shares the `Unanswered` end (a reload the sweep later finds failed parks nothing again)
+  and the `redeem` failure.
   Next check: a `chain_cmds_tests.rs` case
   per end on `Chains::add` with a gated fake (`unload_all` from `before_register_hook`; a failing spawn as in
   `p4f1_2a`). The native rig move, whose restore reads the outcome by token, is where the fix lands.
@@ -150,8 +140,8 @@
   `effBeginSetProgram`/`effEndSetProgram`; the plugin gets notes only (no CC, pitch bend or SysEx)
   and a time info without transport; `FAULT_PROCESS` has no VST2 site (its process call
   answers nothing).
-- A unit whose restart failed stays parked, bypassed, until the plugin's next restart request; a device
-  change does not retry it.
+- A unit whose restart failed stays parked, bypassed, until the plugin's next restart request or a device
+  at another rate or block.
 - An output callback that misses the engine lock reads as a duplex fault. Two ASIO overloads each
   reported to a different stream alone count once in `xruns` (`callback::Run::stream_error`).
 - The ASIO callback is not lock-free: asio-sys holds `BUFFER_CALLBACK.lock()` around every callback,

@@ -1013,6 +1013,10 @@ impl writer::RigModel for FeedWaitSeen<'_> {
         self.entered.store(true, Release);
         writer::RigModel::wait_feed(self.host);
     }
+
+    fn restoring(&self, slots: [bool; 2]) {
+        writer::RigModel::restoring(self.host, slots);
+    }
 }
 
 /// Busy-wait (yielding) until `cond`, [`PATIENCE`] at most: no timer wake-up, which a loaded runner can

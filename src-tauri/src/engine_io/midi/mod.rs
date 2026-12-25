@@ -99,7 +99,7 @@ use std::sync::{Arc, Mutex, MutexGuard, TryLockError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use lf_engine::{Command, NoteTarget, TimedCommand};
+use lf_engine::{Command, NoteTarget, TimedCommand, SLOT_COUNT};
 use serde::Serialize;
 
 pub use bindings::{ActionId, Binding, Target};
@@ -138,11 +138,16 @@ pub trait EngineSide: Send + Sync {
     fn send(&self, command: TimedCommand) -> Result<(), String>;
     /// A device runs ([`super::FrameClock::running`]).
     fn running(&self) -> bool;
-    /// A slot's old sound has left, its new one is not in yet (`rig/recall.rs` `Gap`) and no take runs: a
-    /// take begun now would record silence to its end.
+    /// A slot's old sound has left and its new one is not in yet (`rig/recall.rs` `Gap`), or a unit is on its way
+    /// back into its chain (`Model::reseating`), or a slot the take would record (LIVE is on, or the player chose its
+    /// notes) still waits for saved units (`Model::restoring`), and no take runs: a take begun now would record
+    /// without it to its end.
     fn between_sounds(&self) -> bool {
         false
     }
+
+    /// The player chose `slot`'s notes, or played them, this launch.
+    fn notes_slot(&self, _slot: u8) {}
 
     /// Register what an engine rebuild tells native MIDI; `None` removes it.
     fn set_rebuild_hook(&self, hook: Option<Arc<dyn RebuildHook>>);
@@ -158,7 +163,19 @@ impl EngineSide for EngineHost {
     }
 
     fn between_sounds(&self) -> bool {
-        self.core.sound_gaps.load(Acquire) > 0 && !super::rig::recall::take_runs(self)
+        let waits = || {
+            let settings = self.settings();
+            let played = |slot: usize| {
+                usize::from(self.core.notes_slot.load(Relaxed)) == slot || settings.contains(&Command::SetSlotLive(slot as u8, true))
+            };
+            let state = lock(&self.core.state);
+            (0..SLOT_COUNT).any(|slot| state.model.reseating(slot) || (state.model.restoring(slot) && played(slot)))
+        };
+        (self.core.sound_gaps.load(Acquire) > 0 || waits()) && !super::rig::recall::take_runs(self)
+    }
+
+    fn notes_slot(&self, slot: u8) {
+        self.core.notes_slot.store(slot, Relaxed);
     }
 
     fn set_rebuild_hook(&self, hook: Option<Arc<dyn RebuildHook>>) {
@@ -268,8 +285,8 @@ pub enum MidiEvent {
     Learned { binding: Binding },
     /// MIDI learn consumed a press and ran nothing.
     Refused { reason: LearnRefusal },
-    /// A binding's REC/DUB on `target` (`None`: the selected track) started no take, since a slot is
-    /// between two sounds (the lane says so).
+    /// A binding's REC/DUB, or the page's, on `target` (`None`: the selected track) started no take, since a slot
+    /// is between two sounds (the lane says so).
     RecWaits { target: Target },
     /// A binding fired an action the UI runs.
     Run { action: UiAction },
@@ -1134,6 +1151,11 @@ impl MidiHost {
         self.core.ui(epoch, |st, out| st.router.select_target(slot, target, out))
     }
 
+    /// The player chose `slot`'s notes in document `epoch`, or played them.
+    pub fn notes_slot(&self, epoch: u64, slot: u8) -> Option<Dropped> {
+        self.core.ui(epoch, |_, _| self.core.engine.notes_slot(slot))
+    }
+
     /// Document `epoch` picks `instrument` (the UI's `SYNTHS`
     /// index) on `unit`, the SYNTH heading `slot`'s chain (`router::Router::pick`): the slot becomes the
     /// note target when it is not, what sounds is released, then `SetUnitParam(unit, Instrument, n)`, one
@@ -1170,7 +1192,8 @@ impl MidiHost {
     /// live operation overtakes another (`actions::UiRoute::Live`); dropped while no device runs or the
     /// ring is full. A note, a wheel, the note target, a synth pick or a panic is
     /// refused, the whole batch with it before any of it runs: those go through [`MidiHost::ui_note`],
-    /// [`MidiHost::select_target`], `MidiHost::pick_synth` and [`MidiHost::all_notes_off`]. Answers why a command was dropped,
+    /// [`MidiHost::select_target`], `MidiHost::pick_synth` and [`MidiHost::all_notes_off`]. A REC between two
+    /// sounds is a pedal's there: a bare press, and the lane says why. Answers why a command was dropped,
     /// the first one's reason; the rest of the batch ran.
     pub fn ui_commands(&self, commands: Vec<Command>) -> Result<Option<Dropped>, String> {
         if let Some(command) = commands.iter().find(|c| router_command(c)) {
@@ -1184,7 +1207,11 @@ impl MidiHost {
                 continue;
             }
             if route == UiRoute::Queue {
-                run.push(Out::new(command));
+                let waits = actions::page_rec_target(&command).filter(|_| self.core.engine.between_sounds());
+                if let Some(target) = waits {
+                    self.core.emit(MidiEvent::RecWaits { target });
+                }
+                run.push(Out::new(if waits.is_some() { Command::Press } else { command }));
                 continue;
             }
             let queued = self.ui_run(&mut run);

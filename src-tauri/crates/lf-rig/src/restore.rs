@@ -258,6 +258,22 @@ impl Restore {
         self.done
     }
 
+    /// Whether slot `slot` still waits for a unit of its record: one queued (for the scan, a device, its turn), one
+    /// whose add is out, or a send to place now. Not one held for a later launch, and not one whose add has answered:
+    /// its plate says how it stands.
+    pub fn on_the_way(&self, slot: usize) -> bool {
+        let waits = |u: &UnitRecord| {
+            self.device_retry.contains(&u.id)
+                || matches!(self.plan.dispositions.get(&u.id), Some(Disposition::Queued | Disposition::Issued { token: None }))
+        };
+        self.opened && !self.done && (self.plan.units[slot].iter().any(waits) || (!self.stopped && self.placement_ready(slot)))
+    }
+
+    /// Whether the scan of the record's plugins is still to come or out.
+    pub fn scan_ahead(&self) -> bool {
+        self.opened && !self.done && (!self.scanned || self.waiting == Some(Await::Scan))
+    }
+
     /// What every open answers until the page confirms it (D13).
     pub fn notice(&self) -> Option<&Notice> {
         self.notice.as_ref()

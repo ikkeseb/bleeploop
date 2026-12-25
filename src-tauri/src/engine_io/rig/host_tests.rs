@@ -732,6 +732,41 @@ fn read(folder: &Folder) -> RigRecord {
     RigRecord::read(&folder.bytes(files())).expect("a readable record")
 }
 
+/// A REC waits for a slot's saved units only where the take would record that slot: LIVE is on there, or the player
+/// chose its notes this launch. A slot nobody plays holds no REC back, and none waits once the unit is in.
+#[test]
+fn a_rec_waits_for_the_saved_units_of_a_slot_the_player_plays() {
+    use crate::engine_io::midi::EngineSide;
+    let folder = Folder::new("host-rec-waits");
+    folder.write(files(), &record(vec![echo_unit(1)], Vec::new()));
+    let gated = Arc::new(Gated { inner: ClampingBuiltinFactory::new(), entered: AtomicBool::new(false), open: Mutex::new(false), cv: Condvar::new() });
+    let b = Bench::with(fast_device(), Chains::with_factory(gated.clone()), FakePluginConfig::default(), None);
+    let rig = Rig::with_restore(Some(folder.0.clone()), files(), b.app.clone());
+    assert_eq!(rig.open(&*b.app).status, RigStatus::Present);
+    let t0 = Instant::now();
+    wait_until("the restore's add is held in its build", || {
+        assert!(rig.tick(&*b.app, t0), "the writer goes on");
+        gated.entered.load(Acquire)
+    });
+    let host = b.host();
+    assert!(!host.between_sounds(), "nobody plays slot A");
+    send(host, Command::SetSlotLive(1, true));
+    host.notes_slot(1);
+    assert!(!host.between_sounds(), "the player is on slot B, which waits for nothing");
+    send(host, Command::SetSlotLive(0, true));
+    assert!(host.between_sounds(), "LIVE is on in slot A: a take would hold its unit out");
+    send(host, Command::SetSlotLive(0, false));
+    assert!(!host.between_sounds(), "LIVE is off again");
+    host.notes_slot(0);
+    assert!(host.between_sounds(), "the player chose slot A's notes");
+    gated.release();
+    wait_until("the restore's unit is in", || {
+        assert!(rig.tick(&*b.app, t0), "the writer goes on");
+        b.applied(1) && !host.between_sounds()
+    });
+    rig.close(&*b.app);
+}
+
 /// C1, C19, C24: while the restore's add is held, the player's level gesture reaches the record file
 /// (every write reads the settings' gain), stays through the add and the close, and the next launch
 /// (a fresh engine, its settings empty) answers it and seeds it.
@@ -744,12 +779,15 @@ fn c1_c19_c24_file_holds_gesture_while_restore_held_and_after_restart() {
         let gated = Arc::new(Gated { inner: ClampingBuiltinFactory::new(), entered: AtomicBool::new(false), open: Mutex::new(false), cv: Condvar::new() });
         let b = Bench::with(fast_device(), Chains::with_factory(gated.clone()), FakePluginConfig::default(), None);
         let rig = Rig::with_restore(Some(folder.0.clone()), files(), b.app.clone());
+        let restoring = || b.host().core.chain_snapshot().chains.each_ref().map(|c| c.restoring);
         assert_eq!(rig.open(&*b.app).status, RigStatus::Present);
+        assert_eq!(restoring(), [true, false], "the feed's chains say which slot waits as the open answers");
         let t0 = Instant::now();
         wait_until("the restore's add is held in its build", || {
             assert!(rig.tick(&*b.app, t0), "the writer goes on");
             gated.entered.load(Acquire)
         });
+        assert_eq!(restoring(), [true, false]);
         send(b.host(), Command::SetSlotGain(0, 0.3));
         // A level is a value change: written once quiet for `SAVE_QUIET` from the tick that saw it.
         let t1 = Instant::now();
@@ -763,7 +801,7 @@ fn c1_c19_c24_file_holds_gesture_while_restore_held_and_after_restart() {
         gated.release();
         wait_until("the restore's unit is in", || {
             assert!(rig.tick(&*b.app, later), "the writer goes on");
-            b.applied(1)
+            b.applied(1) && restoring() == [false, false]
         });
         rig.close(&*b.app);
         let after = read(&folder);

@@ -18,7 +18,7 @@
 //   tone plays onto the bus through the limiter's makeup (`LIMITER_MAKEUP`). A DC is read before the pulse
 //   reaches slot A (the capture's first quarter second), and the page lets a REVERB tail ring out before a
 //   capture that must hear none (`RING_OUT` there), so slot A adds exact zeros to it.
-// - The IN FX kind toggles (8, 9): the chain page draws no IN FX row, so the probe runs the action a learned
+// - The IN FX kind toggles (8, 9): the page draws no IN FX row, so the probe runs the action a learned
 //   pedal or key runs (`runAction('inFxReverb' | 'inFxOtt')`). Each kind's toggle must leave the other unit
 //   processing: in 8 the held tone still reads the OTT's level as set (not the bypassed one), and in 9 the
 //   pulse still rings at the REVERB's level under the held tone's DC (exact when the OTT is bypassed, so it is

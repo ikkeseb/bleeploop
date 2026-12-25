@@ -3,7 +3,7 @@
  * web engine fake (`window.__lfEngineFake`) with `__lfDesktop` and a scripted ASIO host in the page:
  *
  * - a first open that fails: the slot note says no audio device is open (not "No plugins found"), the
- *   disabled rescan button's title says why, Diagnostics' engine row carries the reason, and the open's
+ *   rescan button works without a device, Diagnostics' engine row carries the reason, and the open's
  *   toast stays, its message naming no place its action (Audio Settings → DEVICE) names; DEVICE and
  *   DIAGNOSTICS on the rail read one word for the failed open; a driver that starts meanwhile is not
  *   named as what runs, nor the buffer given a block length, until a device runs on it (nor WASAPI
@@ -79,8 +79,15 @@ await probe(async ({ open }) => {
   });
   console.log('failed open', JSON.stringify(failed));
   assert.deepEqual(failed.notes, ['No audio device open. See Audio Settings.', 'No audio device open. See Audio Settings.']);
-  assert.equal(failed.rescan.disabled, true);
-  assert.match(failed.rescan.title, /no audio device is open/);
+  // The saved units wait for a device, and nothing loads until one opens: no slot claims it does.
+  assert.equal(await page.evaluate(() => {
+    const chain = { units: [], latency: 0, held: false, restoring: true };
+    window.__lf.native.emit({ seq: 1, reset: false, events: [], chains: [chain, chain] });
+    const said = document.querySelector('.slot--a').textContent.includes('loading…');
+    window.__lf.native.emit({ seq: 2, reset: false, events: [], chains: [chain, chain].map((c) => ({ ...c, restoring: false })) });
+    return said;
+  }), false, 'a slot with no device open says nothing of loading');
+  assert.deepEqual(failed.rescan, { disabled: false, title: 'Rescan plugins' }, 'the library scans without a device');
   assert.equal(failed.engine, 'no device open: fake: Buffer size 64 is not in the supported range 512..=512');
   assert.ok(failed.toasts.some((t) => t.startsWith('Could not open the audio device.') && t.includes(': fake: Buffer size 64')), 'the open keeps its toast');
   assert.equal(consumeConsoleErrors('[engine] device open failed Error: fake: Buffer size 64').length, 1, 'and its release-log line');

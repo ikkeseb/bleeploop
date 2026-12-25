@@ -5,9 +5,9 @@ VERIFY = how to prove it · `STATUS.md` = what is open. `CLAUDE.md` is a one-lin
 this file. The maintainer's own sessions also read the local, untracked `maintainer/AGENTS.md` when
 it exists.
 
-**BleepLoop** is a desktop instrument for Windows and Linux: an instrument host (two CLAP/VST3 slots,
-VST2 on Windows, + six built-in synths) over an RC-505 MK II–style 5-track looper, all in one native
-audio engine, shipped as a Tauri v2 app (Rust + WebView2 on Windows, WebKitGTK on Linux).
+**BleepLoop** is a desktop instrument for Windows and Linux: an instrument host (two slots, each a chain of
+CLAP/VST3 plugins, VST2 on Windows, and built-in synths and effects) over an RC-505 MK II–style 5-track
+looper, all in one native audio engine, shipped as a Tauri v2 app (Rust + WebView2 on Windows, WebKitGTK on Linux).
 
 ## Read before you work: area briefings
 

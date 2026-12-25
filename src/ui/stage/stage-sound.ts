@@ -1,0 +1,224 @@
+import { SCOPE_MONITOR, looper, type ScopeView } from '../state/audio';
+import { LANES, feed } from './stage-feed';
+import { clamp, light } from './visual';
+
+/**
+ * OWNS: what the picture looks (`picture.ts`: FOLD, FERRO) hear: `voice`, what each lane plays and no other's sound,
+ * and `sound`, the whole's pace and mood. The source is the engine's live scope columns (`wantsScope`): 4 ms of min
+ * and max per lane and for the monitor. A wave longer than a column swings the column's middle, a shorter one its
+ * width, so the pair tells a kick from a hat with no spectrum. Reads the plain feed and `scopeInto` only, and
+ * allocates nothing (invariant 6).
+ */
+export const sound = {
+  /** Seconds since the look opened, and since the last frame. */
+  t: 0,
+  dt: 0,
+  /** 0..1: the level of all that sounds, within 20 dB of its own recent peak, over some 4 s; 1 after a second of silence. */
+  energy: 0,
+  silence: 1,
+  /** Seconds a beat, and the loop's phase, 0..1. */
+  beat: 0.5,
+  phase: 0,
+  /** Slow: the share of short waves. */
+  bright: 0.3,
+};
+export type Sound = typeof sound;
+
+/** The live input's place in `voice`, after the lanes. */
+export const LIVE = LANES;
+/**
+ * What one lane plays, and the live input (`LIVE`): never another's sound. A lane that records or overdubs has the
+ * live input in it, and `LIVE` is still meanwhile.
+ */
+export const voice = {
+  /** 0..1: the level within 20 dB of its own recent peak, quick up and down. */
+  level: new Float32Array(LANES + 1),
+  /** 0..1: its place between its own recent dips and peaks, so each pluck shows in a sound that never stops. */
+  shape: new Float32Array(LANES + 1),
+  /** 0..1: how much of it is long waves (a bass, a kick). */
+  low: new Float32Array(LANES + 1),
+  /** 1 while it has a place in the picture: the lane holds or takes a loop, the input has been heard of late. */
+  there: new Float32Array(LANES + 1),
+  /** 1 while it may sound: neither muted nor stopped. */
+  open: new Float32Array(LANES + 1),
+};
+
+const STALE = 0.1; // s without a column: nothing sounds
+
+const view: ScopeView = { lo: null, hi: null, at: 0, count: 0, frame: 0, bin: 0, epoch: -1 };
+/** Of the whole: its slow and short waves' power, its mean power over some 20 ms with its reference peak in dB, and its level. */
+const m = { seen: 0.5, epoch: 0, idle: 0.5, slow: 0.5, short: 0.5, power: 0.5, ref: -24.5, level: 0.5, quiet: 0.5, beatAt: 0.5, rest: 0.5 };
+
+export function resetSound(): void {
+  Object.assign(sound, { t: 0, dt: 0, energy: 0, silence: 1, beat: 0.5, bright: 0.3 });
+  // The columns already in the ring are from before the look opened.
+  looper.scopeInto(view);
+  Object.assign(m, { seen: view.frame, epoch: view.epoch, idle: 1, slow: 0, short: 0, power: 0, ref: -24, level: 0, quiet: 1.5, beatAt: light.beatAt, rest: REST });
+  middle.fill(0);
+  width.fill(0);
+  top.fill(-40);
+  dips.fill(-40);
+  peaks.fill(-40);
+  voice.level.fill(0);
+  voice.shape.fill(0);
+  voice.low.fill(0.3);
+}
+
+/** The lane has a loop of its own (a first take in flight has none yet: it is heard through the monitor). */
+const owns = (i: number): boolean => feed.kind[i] === 'play' || feed.kind[i] === 'dub' || feed.kind[i] === 'stop';
+
+function column(lo: readonly Float32Array[], hi: readonly Float32Array[], k: number): void {
+  let slow = (lo[SCOPE_MONITOR][k] + hi[SCOPE_MONITOR][k]) / 2;
+  let short = ((hi[SCOPE_MONITOR][k] - lo[SCOPE_MONITOR][k]) / 2) ** 2;
+  for (let i = 0; i < LANES; i++) {
+    if (feed.muted[i]) continue;
+    slow += (lo[i][k] + hi[i][k]) / 2;
+    short += ((hi[i][k] - lo[i][k]) / 2) ** 2;
+  }
+  m.power += (slow * slow + short / 2 - m.power) * 0.33;
+  m.slow += (slow * slow - m.slow) * 0.02;
+  m.short += (short / 2 - m.short) * 0.02;
+}
+
+/** Per voice: mean power of the column's middle and of its width, and the reference peak in dB. */
+const middle = new Float32Array(LANES + 1);
+const width = new Float32Array(LANES + 1);
+const top = new Float32Array(LANES + 1);
+/** The recent dip and peak in dB, for `shape`: they close in on the sound within a second or two. */
+const dips = new Float32Array(LANES + 1);
+const peaks = new Float32Array(LANES + 1);
+const REST = 4; // s the live input keeps its place after its last sound
+
+const takes = (i: number): boolean => feed.kind[i] === 'rec' || feed.kind[i] === 'dub';
+
+function voices(lo: readonly Float32Array[], hi: readonly Float32Array[], k: number): void {
+  let free = 1;
+  for (let i = 0; i < LANES; i++) if (takes(i)) free = 0;
+  const inMid = (lo[SCOPE_MONITOR][k] + hi[SCOPE_MONITOR][k]) / 2;
+  const inWide = ((hi[SCOPE_MONITOR][k] - lo[SCOPE_MONITOR][k]) / 2) ** 2;
+  for (let i = 0; i <= LANES; i++) {
+    const live = i === LIVE ? free : takes(i) ? 1 : 0;
+    const loop = i < LANES && owns(i) && !feed.muted[i] ? 1 : 0;
+    const a = live * inMid + (loop ? (lo[i][k] + hi[i][k]) / 2 : 0);
+    const b = live * inWide + (loop ? ((hi[i][k] - lo[i][k]) / 2) ** 2 : 0);
+    middle[i] += (a * a - middle[i]) * 0.33;
+    width[i] += (b / 2 - width[i]) * 0.33;
+  }
+}
+
+function hearVoices(dt: number, calm: boolean): void {
+  for (let i = 0; i <= LANES; i++) {
+    const v = db(middle[i] + width[i]);
+    top[i] = Math.max(v, top[i] - 0.5 * dt, -40);
+    const to = v > -70 ? clamp(1 + (v - top[i]) / 20, 0, 1) : 0;
+    voice.level[i] = toward(voice.level[i], to, dt, calm ? 1 : 0.008, calm ? 1 : 0.09);
+    peaks[i] = Math.max(v, peaks[i] - 3 * dt, top[i] - 16);
+    dips[i] = Math.max(Math.min(v, dips[i] + 8 * dt), top[i] - 16);
+    // A steady sound swings little: it stands half open and stirs.
+    const swing = Math.max(peaks[i] - dips[i], 5);
+    const place = clamp(1 + (v - peaks[i]) / swing, 0, 1) * clamp(to * 3, 0, 1);
+    voice.shape[i] = toward(voice.shape[i], place, dt, calm ? 1 : 0.008, calm ? 1 : 0.06);
+    if (to > 0.1) voice.low[i] = toward(voice.low[i], middle[i] / (middle[i] + width[i] + 1e-12), dt, 0.15, 0.15);
+    if (i === LIVE) m.rest = to > 0.25 ? 0 : m.rest + dt;
+    voice.there[i] = i === LIVE ? (m.rest < REST ? 1 : 0) : owns(i) || takes(i) ? 1 : 0;
+    voice.open[i] = i === LIVE ? voice.there[i] : (takes(i) || (feed.kind[i] === 'play' && !feed.muted[i])) ? 1 : 0;
+  }
+}
+
+const db = (p: number): number => 10 * Math.log10(p + 1e-12);
+const toward = (from: number, to: number, dt: number, up: number, down: number): number => from + (to - from) * (1 - Math.exp(-dt / (to > from ? up : down)));
+
+/** Hear what came since the last frame. `stepLight` has run for this one. */
+export function hearSound(dtMs: number): void {
+  const s = sound;
+  const dt = clamp(dtMs / 1000, 0.001, 0.1);
+  s.dt = dt;
+  s.t += dt;
+  looper.scopeInto(view);
+  const { lo, hi } = view;
+  let fresh = view.bin > 0 ? Math.round((view.frame - m.seen) / view.bin) : 0;
+  // The stream broke or started over: what it holds now is all new.
+  if (view.epoch !== m.epoch || fresh < 0) fresh = view.count;
+  m.epoch = view.epoch;
+  fresh = Math.min(fresh, view.count, 25);
+  if (lo && hi) for (let k = fresh; k > 0; k--) {
+    const at = (view.at - k + lo[0].length) % lo[0].length;
+    column(lo, hi, at);
+    voices(lo, hi, at);
+  }
+  if (fresh > 0) m.seen = view.frame;
+  m.idle = fresh > 0 ? 0 : m.idle + dt;
+  if (m.idle > STALE) {
+    m.power = 0;
+    middle.fill(0);
+    width.fill(0);
+  }
+
+  // Reduced motion: no blow, no beat and no sway with the loop, the levels alone, slowly.
+  const calm = feed.reduced;
+  s.phase = calm ? 0 : light.phase;
+  hearVoices(dt, calm);
+  const v = db(m.power);
+  m.ref = Math.max(v, m.ref - 0.5 * dt, -24);
+  m.level = toward(m.level, v > -70 ? clamp(1 + (v - m.ref) / 20, 0, 1) : 0, dt, calm ? 1 : 0.01, calm ? 1 : 0.25);
+  s.energy = toward(s.energy, m.level, dt, 4, 4);
+  m.quiet = v < -50 ? m.quiet + dt : 0;
+  const q = clamp((m.quiet - 0.2) / 1, 0, 1);
+  s.silence = m.quiet > 0 ? Math.max(s.silence, q * q * (3 - 2 * q)) : toward(s.silence, 0, dt, 0.05, 0.05);
+  if (m.quiet === 0) s.bright = toward(s.bright, (0.68 * m.short) / (m.short + 2 * m.slow + 1e-9), dt, 0.5, 0.5);
+
+  // The beat is the loop's own (`stepLight`), not a guess from the sound.
+  const struck = light.beatAt > m.beatAt;
+  m.beatAt = light.beatAt;
+  const gap = (light.beatAt - light.prevAt) / 1000;
+  if (calm) s.beat = 8;
+  else if (struck && gap > 0.2 && gap < 2) s.beat = s.beat > 2 ? gap : s.beat + (gap - s.beat) * 0.3;
+}
+
+/** A damped spring toward a target: below 1 `zeta` it overshoots. */
+export function spring(hz: number, zeta: number, x = 0.0) {
+  const w = Math.PI * 2 * hz;
+  return {
+    x,
+    v: 0,
+    step(target: number, dt: number): number {
+      const n = Math.max(1, Math.ceil(dt * 240));
+      for (let i = 0; i < n; i++) {
+        this.v += ((w * w * (target - this.x) - 2 * zeta * w * this.v) * dt) / n;
+        this.x += (this.v * dt) / n;
+      }
+      return this.x;
+    },
+  };
+}
+
+const FRAMES = 512; // of level kept: two seconds at 240 Hz
+
+/** What each of `n` voices was, for a picture where a sound travels: `fill` writes its last values, `every` seconds apart. */
+export function trail(n: number) {
+  const past = new Float32Array(n * FRAMES);
+  const at = new Float64Array(FRAMES).fill(-1e9);
+  let head = 0;
+  return {
+    push(t: number, levels: Float32Array): void {
+      head = (head + 1) % FRAMES;
+      at[head] = t;
+      for (let i = 0; i < n; i++) past[i * FRAMES + head] = levels[i];
+    },
+    fill(i: number, to: Float32Array, from: number, count: number, every: number): void {
+      let j = head;
+      for (let k = 0; k < count; k++) {
+        const when = at[head] - k * every;
+        let next = (j + FRAMES - 1) % FRAMES;
+        while (at[next] > when && next !== head) {
+          j = next;
+          next = (j + FRAMES - 1) % FRAMES;
+        }
+        const gap = at[j] - at[next];
+        const f = gap > 0 ? clamp((at[j] - when) / gap, 0, 1) : 0;
+        // Before the first frame there was nothing.
+        to[from + k] = next === head || gap > 1 ? (k === 0 ? past[i * FRAMES + j] : 0) : past[i * FRAMES + j] * (1 - f) + past[i * FRAMES + next] * f;
+      }
+    },
+  };
+}

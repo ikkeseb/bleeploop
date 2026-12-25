@@ -35,7 +35,7 @@
  */
 import { UNIT_PARAM_DEFS, type ParamRange } from '../params.ts';
 import type { ChainHost, PluginDescriptor, PluginParamDesc, RecallUnit } from './host';
-import { FULL_CHAIN_CAPS, JACK_CHAIN_CAPS } from './host.ts'; // explicit .ts: Node guards import this file
+import { JACK_CHAIN_CAPS, WINDOWS_CHAIN_CAPS } from './host.ts'; // explicit .ts: Node guards import this file
 import {
   MAX_UNITS,
   type BandMeter,
@@ -485,6 +485,8 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
   /** Every reserved id and its slot: from `add` until its removal or a failed add (unit contract §1). */
   const reserved = new Map<UnitId, Slot>();
   const held: [Held[], Held[]] = [[], []];
+  /** Each slot's `restoring` as the last scripted `chains` had it (unit contract §6): the fake restores nothing itself. */
+  let restoring = [false, false];
   /** One structure call at a time per slot (unit contract §2). */
   const tails: [Promise<unknown>, Promise<unknown>] = [Promise.resolve(), Promise.resolve()];
   const sims = new Map<UnitId, OttSim>();
@@ -545,7 +547,7 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
       return s;
     });
     const latency = chains[slot].filter(applied).reduce((s, u) => s + u.state.latency, 0);
-    return { units, latency, held: held[slot].length > 0 };
+    return { ...(restoring[slot] && { restoring: true }), units, latency, held: held[slot].length > 0 };
   }
   const snapshot = (): [ChainState, ChainState] => [chainState(0), chainState(1)];
   /** What moves a take's alignment (unit contract §7): the applied units' latency sum and whether a
@@ -733,12 +735,9 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
   }
 
   const host: ChainHost = {
-    get available() {
-      return deps.forced();
-    },
     /** A probe standing in for the JACK chain profile sets `window.__lfChainCaps = 'jack'` before the app loads. */
     get caps() {
-      return (globalThis as { __lfChainCaps?: unknown }).__lfChainCaps === 'jack' ? JACK_CHAIN_CAPS : FULL_CHAIN_CAPS;
+      return (globalThis as { __lfChainCaps?: unknown }).__lfChainCaps === 'jack' ? JACK_CHAIN_CAPS : WINDOWS_CHAIN_CAPS;
     },
     async add(slot, unit, spec, at, toneToken) {
       fake.calls.push(['add', slot, unit, structuredClone(spec), at, ...(toneToken === undefined ? [] : [toneToken])]);
@@ -1181,6 +1180,7 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
     if (f.chains) {
       // Every call and held edit begun against the old model answers refused, never against the new one.
       gen++;
+      restoring = f.chains.map((c) => c.restoring === true);
       for (const slot of [0, 1] as const) held[slot].splice(0).forEach((h) => h.drop(RESET));
       const before = new Map(all().filter((u) => !u.noSeat).map((u) => [u.state.id, u]));
       reserved.clear();

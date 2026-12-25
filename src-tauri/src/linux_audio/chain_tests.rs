@@ -28,7 +28,7 @@ use crate::engine_io::RebuildHook;
 use crate::host::owned_plugin::{EventSink, PluginFormat};
 use crate::host::tone::{decode as decode_tone, encode as encode_tone, TempDir, Tone, ToneBinding, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit, FakePluginConfig};
-use crate::host::unit_owner::{Answer, UnitOwner};
+use crate::host::unit_owner::{self, Answer, UnitOwner};
 use crate::host::{PluginDescriptor, PluginHostState};
 
 pub(super) const RATE: u32 = 48_000;
@@ -1015,6 +1015,69 @@ fn reload_whose_candidate_seats_and_leaves_before_its_poll_parks_no_tone_again()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A plugin added during a take that asks for a restart before its install has applied plays on in the take:
+/// the restart waits for the take's end, as one asked once seated does.
+#[test]
+fn a_restart_asked_before_the_install_applies_waits_for_the_take() {
+    let mut rig = Rig::new();
+    for command in [Command::SetBpm(240.0), Command::SetFixedLength(false), Command::RecDub(0)] {
+        rig.host.send(TimedCommand { frame: None, command }).unwrap();
+    }
+    let lane = |rig: &mut Rig, what: &str, want: LaneState| {
+        let deadline = Instant::now() + PATIENCE;
+        while !rig.tick().overview.is_some_and(|ov| ov.lane(0).state == want && ov.lane(0).frames > 0) {
+            rig.render(16);
+            assert!(Instant::now() < deadline, "{what}");
+        }
+    };
+    lane(&mut rig, "the take never recorded", LaneState::Recording);
+
+    // Nothing applies the install before this thread renders, so the request meets it under way.
+    rig.host.core.jack.test.renders.store(true, SeqCst);
+    let (exited, asks) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (turns, cycles) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let count = |n: &Arc<AtomicUsize>| -> Arc<dyn Fn() + Send + Sync> {
+        let n = n.clone();
+        Arc::new(move || _ = n.fetch_add(1, SeqCst))
+    };
+    let cfg = FakePluginConfig { restart: Some(asks.clone()), on_turn: Some(count(&turns)), on_reactivate: Some(count(&cycles)), ..exits(&exited) };
+    let add = {
+        let (chains, host) = (rig.chains.clone(), rig.host.clone());
+        std::thread::spawn(move || {
+            let doc = PluginHostState::default();
+            let epoch = doc.begin_frontend_session();
+            chains.add(&host, (&doc, epoch), None, 0, 10, plugin_spec(10), 0, None, Arc::new(|_| {}), &Twins::opener(cfg))
+        })
+    };
+    wait_for("the install is queued", || lock(&rig.host.core.state).model.has_pending_install(0, 10));
+    asks.store(true, SeqCst);
+    wait_for("the owner hears the request", || !asks.load(SeqCst));
+
+    let seated_at = turns.load(SeqCst);
+    let deadline = Instant::now() + PATIENCE;
+    while turns.load(SeqCst) < seated_at + 10 {
+        rig.render(4);
+        rig.tick();
+        assert!(Instant::now() < deadline, "the owner stopped serving");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(add.join().expect("the add's thread"), Ok(Added::Seated));
+    assert_eq!((cycles.load(SeqCst), rig.seat_ids()), (0, vec![10]), "the plugin left the take it plays in");
+
+    rig.host.send(TimedCommand { frame: None, command: Command::RecDub(0) }).unwrap();
+    lane(&mut rig, "the take never closed", LaneState::Playing);
+    let deadline = Instant::now() + PATIENCE;
+    while cycles.load(SeqCst) == 0 || !rig.seated(10) {
+        rig.render(4);
+        rig.tick();
+        assert!(Instant::now() < deadline, "the restart never came after the take");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(cycles.load(SeqCst), 1);
+    rig.host.core.jack.test.renders.store(false, SeqCst);
+    finish(rig, &[exited]);
+}
+
 /// Two instances of one plugin in slot A, each with a tone store binding as the app's add gives it: units 10
 /// and 11 under one identity, their fakes holding `dialed[0]` and `dialed[1]` and restoring the tone a load
 /// reads (`adopt_tone`). The rig, the store, the shared identity, and each owner's exit flag.
@@ -1145,6 +1208,74 @@ fn session_tones_reloaded_per_unit_each_land_on_their_own_instance() {
         assert_eq!(tone.identity, twins.plugin);
         assert_eq!(tone.state.as_slice(), *state, "unit {unit} answers the tone imported for it");
     }
+    twins.finish();
+}
+
+/// A session tone's reload of `unit`, parked and answered.
+fn import_into(twins: &Twins, unit: UnitId, state: &[u8], cfg: FakePluginConfig) -> Result<Reloaded, String> {
+    let rev = lock(&twins.rig.host.core.state).model.snapshot().rev;
+    twins.rig.host.chain_told(rev, 1);
+    let bytes = encode_tone(&Tone { identity: twins.plugin.clone(), name: "FakePlugin".into(), state: state.to_vec() });
+    let imported = twins.rig.chains.tone_import(&twins.rig.host, twins.doc(), Some(&twins.store), 0, &bytes, &twins.plugin, Some(unit)).expect("the tone imports");
+    let token = imported.token.expect("a token for the seated unit");
+    twins.rig.chains.reload(&twins.rig.host, twins.doc(), Some(&twins.store), unit, twins.plugin.clone(), 1, token, Arc::new(|_| {}), &Twins::opener(cfg))
+}
+
+/// A reload whose setup outlasts its wait gives the unit's own tone back at once, not when its thread comes out
+/// of the plugin: the instance that plays on saves again, and neither that thread's late end nor a second reload
+/// that fails around it puts a session's tone, or an older one, over what was saved since.
+#[test]
+fn a_reload_that_times_out_gives_the_units_own_tone_back() {
+    let mut twins = Twins::new("reload-hangs", [b"ten-dialed", b"eleven-dialed"]);
+    let file = twins.dir.join("unit-10.tone");
+    let on_file = || decode_tone(&std::fs::read(&file).expect("unit 10's tone")).expect("it decodes").state;
+    let own = Tone { identity: twins.plugin.clone(), name: "FakePlugin".into(), state: b"ten-before".to_vec() };
+    std::fs::write(&file, encode_tone(&own)).unwrap();
+
+    let gate = Arc::new(AtomicBool::new(false));
+    let hang = |twins: &mut Twins| {
+        let gate = gate.clone();
+        FakePluginConfig { on_load: Some(Arc::new(move || wait_for("the hung setup is let go", || gate.load(SeqCst)))), ..twins.fake() }
+    };
+    let hung = hang(&mut twins);
+    let ended = hung.exited_flag.clone().expect("an exit flag");
+    unit_owner::set_load_wait(Duration::from_millis(100));
+    assert_eq!(import_into(&twins, 10, b"session's", hung), Ok(Reloaded::Failed));
+    assert_eq!(on_file(), b"ten-before", "the session's tone stayed on file after its reload timed out");
+    twins.take(10);
+    assert_eq!(on_file(), b"ten-dialed", "the instance that plays on saves");
+
+    // The hung thread ends inside a second reload, which then fails too.
+    unit_owner::set_load_wait(PATIENCE);
+    let (let_go, first_ended) = (gate.clone(), ended.clone());
+    let failing = FakePluginConfig {
+        on_load: Some(Arc::new(move || {
+            let_go.store(true, SeqCst);
+            wait_for("the hung reload's thread ends", || first_ended.load(SeqCst));
+        })),
+        fail_load: Some("the test fails it".into()),
+        ..twins.fake()
+    };
+    assert_eq!(import_into(&twins, 10, b"session's second", failing), Ok(Reloaded::Failed));
+    assert_eq!(on_file(), b"ten-dialed");
+    twins.finish();
+}
+
+/// A change still waiting to be saved when a session import begins is on file once the import has failed.
+#[test]
+fn a_change_waiting_as_a_failed_import_begins_is_on_file() {
+    let mut twins = Twins::new("reload-waiting", [b"ten-dialed", b"eleven-dialed"]);
+    let doc = (&twins.rig.doc, twins.rig.epoch);
+    let changed = FakePluginConfig { edited: Some(Arc::default()), state_bytes: b"twelve-dialed".to_vec(), ..exits(&Arc::default()) };
+    let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(twins.plugin.clone()), params: None, bypass: false };
+    let added = twins.rig.chains.add(&twins.rig.host, doc, Some(&twins.store), 0, 12, spec, 2, None, Arc::new(|_| {}), &Twins::opener(changed));
+    assert_eq!(added, Ok(Added::Seated));
+    assert_eq!(twins.rig.chains.set_param(&twins.rig.host, doc, 12, 1, 0.75), Ok(()));
+
+    let failing = FakePluginConfig { fail_load: Some("the test fails it".into()), ..twins.fake() };
+    assert_eq!(import_into(&twins, 12, b"session's", failing), Ok(Reloaded::Failed));
+    let kept = std::fs::read(twins.dir.join("unit-12.tone")).expect("the change is on file");
+    assert_eq!(decode_tone(&kept).expect("it decodes").state, b"twelve-dialed");
     twins.finish();
 }
 

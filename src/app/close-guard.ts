@@ -1,6 +1,5 @@
 import { autosave } from '../session/autosave';
 import { exporting } from '../session/export';
-import { rigRecallOnClose } from '../ui/state/rig-recall';
 import { notifyError, notifyNote } from '../notify';
 import { confirmNativeClose, onNativeCloseRequested, platform } from '../platform';
 import { looper, session } from '../ui/state/audio';
@@ -82,8 +81,6 @@ export async function quitWithSave(kind: 'close' | 'update', quit: () => Promise
       );
       return false;
     }
-    // A clean quit: a rig restored this launch comes back at the next one (`rig-recall.ts`).
-    rigRecallOnClose();
     await quit();
     return true;
   } finally {

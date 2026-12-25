@@ -38,13 +38,16 @@ added a line.
   (`docs/unit-contract.md`), and the OTT face is the start he accepted. An own plugin outside BleepLoop
   can share `lf-engine`'s DSP through a VST3 shell (`nih-plug` is in maintenance mode; its community fork
   and Coupler's MIT/Apache `vst3` bindings are the candidates; the VST 3 SDK is MIT since 3.8). (kept 2026-12-09)
+- **After the chain is on both systems:** a DELAY unit beside ECHO (free or synced time with a tap of its own,
+  feedback, dry/wet; then ping-pong and tone in the feedback path), the pedalboard drawing of the chain, and the
+  OTT as a VST3 of its own, null-tested against the native one. (2026-12-25)
 - **Not built on purpose** (no owner or tester ask; each would add its own lap): a FREE tempo-setting
   first take (it meets the bar math every meter shares, `grid.rs`); more built-in
   synths (they fill layers, they do not compete with
   plugins); a recent-jams shelf (keep the last N recovery archives on ✕ ALL and close, offered in
   IMPORT, M); resampling on import or recovery (S); one `.pill` primitive with type tokens. (The GM-kit grooves
   left this list on the owner's word, 2026-11-20: built last and detachable.) (kept 2026-12-09)
-- Stage looks beyond Orbit, Strata, Ember and Horizon (a look is one module and one line in
+- Stage looks beyond Orbit, Strata, Ember, Horizon, Fold and Ferro (a look is one module and one line in
   `src/ui/stage/views.ts`). Those four read each lane's waveform bins, its volume and the input
   meter, so they see neither lane FX nor a fade's level; SCOPE is the look that reads the live columns
   (`lf_engine::scope`), and the same tap would make the loop-drawing looks honest. Band levels, which a spectrum look would want, are not built.

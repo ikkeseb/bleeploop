@@ -71,7 +71,7 @@ async function boot(page, script) {
     const { platform } = await import('/src/platform/index.ts');
     const instrument = await import('/src/ui/state/instrument.ts');
     const deadline = Date.now() + 10000;
-    while (!instrument.nativeHostReady() || instrument.scanning()) {
+    while (instrument.availablePlugins().length === 0 || instrument.scanning()) {
       if (Date.now() > deadline) throw new Error('native host boot did not finish');
       await new Promise((r) => setTimeout(r, 20));
     }

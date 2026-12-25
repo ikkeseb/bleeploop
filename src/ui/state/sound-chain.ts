@@ -1,14 +1,14 @@
-import { mintUnitId, offersBuiltin, platform, type PluginRef, type RecallUnit, type UnitParamId, type UnitState } from '../../platform';
+import { mintUnitId, platform, type PluginRef, type RecallUnit, type UnitParamId, type UnitState } from '../../platform';
 import { UNIT_PARAM_DEFS, type ParamRange } from '../../params';
 import { MAX_TONE_BYTES } from '../../session/archive-limits';
 import { looper } from './audio';
-import { chainTakesInput, MAX_CHAIN, scannedPickerPlugins, slotChain, unitGeneration } from './chain';
+import { chainTakesInput, MAX_CHAIN, scannedPickerPlugins, slotChain, slotRestoring, unitGeneration } from './chain';
 import { serializeSlot, setReplacingChain } from './instrument-slots';
-import { disarmInputInternal, holdEngineLive, inputArmed, resumeEngineLive } from './native-io';
-import { chooseChainUnit, setActiveSlot, setSlotLevel, slotLevel } from './instrument';
+import { holdEngineLive, inputArmed, resumeEngineLive, setEngineLive } from './native-io';
+import { playerChose, setActiveSlot, setSlotLevel, slotLevel } from './instrument';
 import { SYNTHS } from './instruments';
 import { samePluginDescriptor } from './plugin-descriptor';
-import { RESTORING, restoringRig } from './rig-recall';
+import { RESTORING } from './rig-recall';
 import { SLOT_GAIN_MAX } from './rig-record';
 
 type Slot = 0 | 1;
@@ -38,7 +38,6 @@ export function chainKey(slot: Slot): string {
 const TAKE_FIRST = 'Finish the take first.';
 
 function checkIdle(slot: Slot): void {
-  if (!platform.chain.available) throw new Error('This sound requires a chain slot.');
   for (let i = 0; i < looper.trackCount; i++) {
     const { state } = looper.track(i)();
     if (state === 'RECORDING' || state === 'OVERDUBBING') throw new Error(TAKE_FIRST);
@@ -52,19 +51,17 @@ function validParam(def: ParamRange, v: number | undefined): boolean {
 }
 
 function validate(sound: ChainSound): void {
-  const { caps } = platform.chain;
   const invalid = new Error('This chain sound is incomplete or incompatible.');
   if (sound?.kind !== 'chain' || !Array.isArray(sound.units) || sound.units.length > MAX_CHAIN ||
       !Number.isFinite(sound.level) || sound.level < 0 || sound.level > SLOT_GAIN_MAX) throw invalid;
   for (const [i, u] of sound.units.entries()) {
     if (typeof u?.name !== 'string' || !u.name || typeof u.bypass !== 'boolean' ||
-        typeof u.source !== 'boolean' || (u.source && (i !== 0 || !caps.sources))) throw invalid;
+        typeof u.source !== 'boolean' || (u.source && i !== 0)) throw invalid;
     if (u.kind === 'plugin') {
-      if (!caps.tones || !caps.exportTones) throw new Error('This host cannot restore plugin settings.');
       if (!(u.tone instanceof Uint8Array) || !u.tone.length || u.tone.length > MAX_TONE_BYTES) throw invalid;
     } else {
       // A missing parameter would silently load the factory value. Check the full set for each kind.
-      if (!Object.hasOwn(UNIT_PARAM_DEFS, u.kind) || !offersBuiltin(caps, u.kind) || u.source !== (u.kind === 'synth') ||
+      if (!Object.hasOwn(UNIT_PARAM_DEFS, u.kind) || u.source !== (u.kind === 'synth') ||
           !u.params || Object.keys(u.params).length !== UNIT_PARAM_DEFS[u.kind].length ||
           !UNIT_PARAM_DEFS[u.kind].every((def) => validParam(def, u.params[def.key]))) throw invalid;
     }
@@ -90,7 +87,6 @@ function stamp(slot: Slot): string {
 export async function captureChainSound(slot: Slot): Promise<ChainSound> {
   const before = stamp(slot);
   const level = slotLevel(slot);
-  if (level === null) throw new Error('The slot level is unavailable.');
   const units: SoundUnit[] = [];
   for (const u of slotChain(slot).units) {
     const common = { source: u.source, bypass: u.bypass === true, name: u.name };
@@ -141,20 +137,20 @@ async function park(slot: Slot, sound: ChainSound, tokens: number[]): Promise<Re
 // The host owns the exchange: the old sound plays, LIVE with it, until the new one is ready, and the sound plays
 // whole or the old chain is back with its settings.
 async function recall(slot: Slot, sound: ChainSound): Promise<void> {
-  if (restoringRig()) throw new Error(RESTORING);
+  if (slotRestoring(slot)) throw new Error(RESTORING);
   const before = stamp(slot);
   validate(sound);
   await checkInstalled(sound);
   const old = chainKey(slot);
   const tokens: number[] = [];
-  chooseChainUnit(slot);
+  playerChose();
   const wasLive = inputArmed()[slot];
   let muted = false;
   const mute = async () => {
-    if (!(await disarmInputInternal(slot) && await waitFor(() => !inputArmed()[slot]))) throw new Error('Could not stop live input.');
+    if (!(await setEngineLive(slot, false) && await waitFor(() => !inputArmed()[slot]))) throw new Error('Could not stop live input.');
   };
   const resume = () => {
-    if (muted && wasLive && chainTakesInput(slot)) resumeEngineLive(slot, true);
+    if (muted && wasLive && chainTakesInput(slot)) resumeEngineLive(slot);
   };
   setReplacingChain(true);
   let asked = false;
@@ -183,7 +179,7 @@ async function recall(slot: Slot, sound: ChainSound): Promise<void> {
     await waitFor(landed);
     level();
     if (sound.units[0]?.source) setActiveSlot(slot);
-    if (!chainTakesInput(slot) && inputArmed()[slot]) await disarmInputInternal(slot);
+    if (!chainTakesInput(slot) && inputArmed()[slot]) await setEngineLive(slot, false);
     resume();
   } catch (error) {
     for (const token of tokens) {
@@ -197,7 +193,7 @@ async function recall(slot: Slot, sound: ChainSound): Promise<void> {
     const said = String(error);
     const back = !said.includes('could not be put back') && await waitFor(() => chainKey(slot) === old);
     if (back) resume();
-    else if (inputArmed()[slot]) await disarmInputInternal(slot);
+    else if (inputArmed()[slot]) await setEngineLive(slot, false);
     // A plugin's own reason says neither which sound plays now nor, often, anything a player can read.
     if (asked && back && !said.includes(TAKE_FIRST)) throw new Error('Could not load this sound. The one you had is back.', { cause: error });
     throw error;

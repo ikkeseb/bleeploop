@@ -1,8 +1,8 @@
 /**
  * The plugin library on the JACK chain profile's page
- * (the library without the desktop app's device settings, the JACK chain's caps; the platform's own fields are
+ * (the JACK chain's caps; the platform's own fields are
  * `verify/guards/rig-upgrade.mjs`'s), on the browser engine and chain fakes (`__lfEngineFake`,
- * `__lfChainCaps = 'jack'`) with the web plugin host's library on (`__lfPluginLibrary`,
+ * `__lfChainCaps = 'jack'`) with the desktop app's screens on (`__lfDesktop`,
  * `src/platform/host.web.ts`). Drives the real command bar, Audio Settings and the `+` menu, on two pages:
  *
  * - boot's full scan done: the command bar's Rescan is shown and enabled, the Plugins page's rail lamp counts what the scan found, and `+`
@@ -33,7 +33,7 @@ async function run(open, { bootScanFails }) {
       p.addInitScript((fails) => {
         window.__lfEngineFake = true;
         window.__lfChainCaps = 'jack';
-        window.__lfPluginLibrary = true;
+        window.__lfDesktop = true;
         if (fails) window.__lfPluginScanFails = 1;
       }, bootScanFails),
   });
@@ -68,7 +68,7 @@ async function run(open, { bootScanFails }) {
     assert.deepEqual(booted.formats, ['clap', 'vst3'], `${tag}: the JACK chain's caps`);
 
     const rescan = page.getByRole('button', { name: 'Rescan plugins', exact: true });
-    assert.equal(await rescan.count(), 1, `${tag}: the command bar shows Rescan on a chain page with no legacy slots`);
+    assert.equal(await rescan.count(), 1, `${tag}: the command bar shows Rescan`);
     assert.equal(await rescan.isEnabled(), true, `${tag}: Rescan is enabled after the chain boot`);
     assert.equal(booted.library, true, `${tag}: the plugin library on`);
     if (bootScanFails) {

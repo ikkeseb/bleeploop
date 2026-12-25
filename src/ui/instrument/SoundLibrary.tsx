@@ -11,7 +11,6 @@ import './sound-library.css';
 interface Source {
   key: string;
   name: string;
-  label: string;
   group: string;
   path?: string;
   pick?: () => void;
@@ -19,9 +18,7 @@ interface Source {
 
 // One peer suffices for the picker label, preferring a collision in the same parent folder.
 // Index both so even large libraries of same-name plugins only take two passes.
-function pluginSources(plugins: readonly PluginDescriptor[], chain: boolean): Source[] {
-  const names = new Set<string>();
-  const clashes = new Set<string>();
+function pluginSources(plugins: readonly PluginDescriptor[]): Source[] {
   const peers = new Map<string, PluginDescriptor[]>();
   function index(key: string, p: PluginDescriptor) {
     const pair = peers.get(key);
@@ -29,8 +26,6 @@ function pluginSources(plugins: readonly PluginDescriptor[], chain: boolean): So
     else if (pair.length === 1) pair.push(p);
   }
   const indexed = plugins.map((p) => {
-    if (names.has(p.name)) clashes.add(p.name);
-    names.add(p.name);
     const base = JSON.stringify([p.name, p.format]);
     const folder = JSON.stringify([p.name, p.format, p.path.split(/[\\/]/).filter(Boolean).at(-2) ?? p.path]);
     index(base, p);
@@ -39,11 +34,9 @@ function pluginSources(plugins: readonly PluginDescriptor[], chain: boolean): So
   });
   return indexed.map(({ p, base, folder }) => {
     const siblings = peers.get(folder)!;
-    const label = pluginPickerLabel(p, siblings.length > 1 ? siblings : peers.get(base)!);
     return {
       key: pluginDescriptorKey(p),
-      name: chain || clashes.has(p.name) ? label : p.name,
-      label,
+      name: pluginPickerLabel(p, siblings.length > 1 ? siblings : peers.get(base)!),
       path: p.path,
       group: p.isEffect === true ? 'Effects' : p.isEffect === false ? 'Instruments' : 'Other plugins',
     };
@@ -53,12 +46,9 @@ function pluginSources(plugins: readonly PluginDescriptor[], chain: boolean): So
 export function SoundLibrary(props: {
   slot: 0 | 1;
   plugins: readonly PluginDescriptor[];
-  current: string;
   pick: (key: string) => void;
   close: () => void;
-  chain?: boolean;
-  effects?: { name: string; pick: () => void }[];
-  synths?: boolean;
+  effects: { name: string; pick: () => void }[];
 }) {
   let search!: HTMLInputElement;
   const saveHint = `save-sound-hint-${props.slot}`;
@@ -70,14 +60,11 @@ export function SoundLibrary(props: {
   const active = createMemo(() => currentSound(props.slot)?.id);
   const saved = createMemo(() => sounds().filter((s) => `${s.name} ${s.detail}`.toLowerCase().includes(query())));
   const catalog = createMemo(() => {
-    const entries = pluginSources(props.plugins, !!props.chain);
-    for (const { name, pick } of props.effects ?? []) {
-      entries.push({ name, label: name, key: `effect:${name}`, pick, group: 'Built in' });
+    const entries = pluginSources(props.plugins);
+    for (const { name, pick } of props.effects) {
+      entries.push({ name, key: `effect:${name}`, pick, group: 'Built in' });
     }
-    if (props.synths !== false) {
-      for (const { name, id } of SYNTHS) entries.push({ name, label: name, key: id, group: 'Built in' });
-    }
-    if (!props.chain) entries.push({ name: 'Off', label: 'Off', key: 'off', group: 'Built in' });
+    for (const { name, id } of SYNTHS) entries.push({ name, key: id, group: 'Built in' });
     return new Map(entries.map((s) => [s.key, s]));
   });
   // Keep each section mounted as the query narrows, so matching buttons keep their identity.
@@ -92,32 +79,28 @@ export function SoundLibrary(props: {
       if (source) result.get('Recent')!.push(source);
       remaining.delete(key);
     }
-    for (const source of remaining.values()) {
-      const rows = result.get(source.group)!;
-      if (source.key === props.current && source.group !== 'Built in') rows.unshift(source);
-      else rows.push(source);
-    }
+    for (const source of remaining.values()) result.get(source.group)!.push(source);
     return result;
   });
   const filtered = createMemo(() => {
     const result = new Map<string, Source[]>();
     for (const [title, rows] of groups()) {
-      const matches = rows.filter((s) => `${s.label} ${s.group}`.toLowerCase().includes(query()));
+      const matches = rows.filter((s) => `${s.name} ${s.group}`.toLowerCase().includes(query()));
       if (matches.length) result.set(title, matches);
     }
     return result;
   });
 
   function choose(s: Source) {
-    if (s.key !== 'off') rememberSource(s.key);
+    rememberSource(s.key);
     if (s.pick) s.pick();
     else props.pick(s.key);
     props.close();
   }
 
   function keyDown(e: KeyboardEvent & { currentTarget: HTMLDivElement }) {
-    // The chain menu owns Tab in either direction, including from its search field.
-    if ((props.chain && e.key === 'Tab') || (e.key === 'Escape' && !naming())) return;
+    // The `+` menu owns Tab in either direction, including from its search field.
+    if (e.key === 'Tab' || (e.key === 'Escape' && !naming())) return;
     e.stopPropagation();
     if (e.isComposing) return;
     if (e.key === 'Escape') {
@@ -125,7 +108,7 @@ export function SoundLibrary(props: {
       setNaming(false);
       search.focus();
     }
-    // The chain menu opens with its first source focused. A name typed there is a search: left on the source, its
+    // The menu opens with its first source focused. A name typed there is a search: left on the source, its
     // first Space would add that source to the chain.
     if (e.key.length === 1 && e.key !== ' ' && !e.ctrlKey && !e.altKey && !e.metaKey && !(e.target instanceof HTMLInputElement)) search.focus();
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
@@ -152,9 +135,7 @@ export function SoundLibrary(props: {
         <div>
           <div class="sound-library__heading">
             <h4>My sounds</h4>
-            <Show when={props.chain}>
-              <span id={loadHint}>Loading replaces the whole chain in slot {props.slot === 0 ? 'A' : 'B'}</span>
-            </Show>
+            <span id={loadHint}>Loading replaces the whole chain in slot {props.slot === 0 ? 'A' : 'B'}</span>
           </div>
           <Show when={currentSound(props.slot) && soundLabel(props.slot) !== currentSound(props.slot)?.name}>
             <p class="sound-library__hint">* Edited since saving. Loading recalls the saved settings.</p>
@@ -180,7 +161,7 @@ export function SoundLibrary(props: {
               return (
                 <button
                   class="sound-library__row"
-                  aria-describedby={props.chain ? loadHint : undefined}
+                  aria-describedby={loadHint}
                   aria-current={active() === sound.id}
                   disabled={soundBusy()}
                   onClick={async () => {
@@ -199,9 +180,7 @@ export function SoundLibrary(props: {
           </For>
           <Show when={!query()}>
             <p class="sound-library__hint" id={saveHint}>
-              {props.chain
-                ? 'Saves the whole chain, its settings and the slot level.'
-                : 'Saves the source, plugin settings and level. Shared input effects stay as they are.'}
+              Saves the whole chain, its settings and the slot level.
             </p>
             <Show when={naming()} fallback={
               <button class="sound-library__save" aria-describedby={saveHint} disabled={soundBusy()} onClick={() => setNaming(true)}>
@@ -225,7 +204,7 @@ export function SoundLibrary(props: {
             </Show>
           </Show>
         </div>
-        <div role={props.chain ? 'menu' : undefined} aria-label="Sound sources">
+        <div role="menu" aria-label="Sound sources">
           <For each={[...filtered().keys()]} fallback={<p>{query() ? 'No matching sources' : 'No sources available'}</p>}>
             {(title) => (
               <section>
@@ -235,9 +214,8 @@ export function SoundLibrary(props: {
                     {(s) => (
                       <button
                         class={title === 'Built in' ? 'sound-library__key' : 'sound-library__row sound-library__source'}
-                        role={props.chain ? 'menuitem' : undefined}
+                        role="menuitem"
                         title={s.path}
-                        aria-current={s.key === props.current}
                         disabled={soundBusy()}
                         onClick={() => choose(s)}
                       >

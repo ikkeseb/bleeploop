@@ -141,13 +141,15 @@ export type MidiEvent =
  * the notes to `target`, picked on `slot` (null: no slot); `allNotesOff` is the panic. `pickSynth` picks
  * `instrument` (the index in `SYNTHS` order, 0..5) on `unit`, the SYNTH heading `slot`'s chain: the router
  * releases what sounds, selects the slot when it is not the note target, then sends the unit its
- * `instrument` param, one batch (unit contract §4; only the router sends that param). */
+ * `instrument` param, one batch (unit contract §4; only the router sends that param). `notesSlot`: the player
+ * chose this slot's notes, or played them. */
 export type InputEvent =
   | { note: { owner: string; note: number; velocity: number; on: boolean } }
   | 'blur'
   | { selectTarget: { slot: number | null; target: NoteTarget } }
   | 'allNotesOff'
-  | { pickSynth: { slot: number; unit: UnitId; instrument: number } };
+  | { pickSynth: { slot: number; unit: UnitId; instrument: number } }
+  | { notesSlot: number };
 
 /** One item of the UI's outbox (`input_send`, Rust `wire.rs` `InputItem`), in the order it was queued: an
  * engine command, or a note source's input event for the router. */
@@ -275,6 +277,7 @@ export const encodeInput = {
   selectTarget: (slot: number | null, target: NoteTarget): InputEvent => ({ selectTarget: { slot, target } }),
   allNotesOff: (): InputEvent => 'allNotesOff',
   pickSynth: (slot: number, unit: UnitId, instrument: number): InputEvent => ({ pickSynth: { slot, unit, instrument } }),
+  notesSlot: (slot: number): InputEvent => ({ notesSlot: slot }),
 };
 
 /** The outbox's items as the UI queues them (`index.ts`). */
@@ -327,6 +330,9 @@ export function decodeInputEvent(raw: unknown): InputEvent {
       u8(o.instrument, 'InputEvent.pickSynth.instrument', SYNTH_PICKS - 1);
       break;
     }
+    case 'notesSlot':
+      u8(payload, 'InputEvent.notesSlot', ENGINE_SLOTS - 1);
+      break;
     case 'blur':
     case 'allNotesOff':
       if (payload !== undefined && payload !== null) fail(`InputEvent ${name} is a unit variant`, raw);

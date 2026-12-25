@@ -73,20 +73,19 @@ export const INPUT_SENDS = ['echo', 'reverb', 'ring', 'ott'] as const;
 export type InputSendId = (typeof INPUT_SENDS)[number];
 
 const SEND_PARAMS = [
-  { ...DIVISION, key: 'echoTime', send: 'echo', label: 'Time' },
-  { key: 'echoFeedback', send: 'echo', label: 'Fbk', min: 0, max: 0.95, step: 0.01, default: 0.4 },
-  { key: 'echoLevel', send: 'echo', label: 'Level', min: 0, max: 1, step: 0.01, default: 0.5 },
-  { key: 'reverbLevel', send: 'reverb', label: 'Level', min: 0, max: 1, step: 0.01, default: 0.5 },
-  { key: 'ringFreq', send: 'ring', label: 'Freq', min: 20, max: 1500, step: 1, default: 440, unit: 'Hz' },
-  { key: 'ringLevel', send: 'ring', label: 'Level', min: 0, max: 1, step: 0.01, default: 0.5 },
-  { key: 'ottDepth', send: 'ott', label: 'Depth', min: 0, max: 1, step: 0.01, default: 0.5 },
-  { key: 'ottTime', send: 'ott', label: 'Time', min: 0, max: 1, step: 0.01, default: 0.5 },
-  { key: 'ottUpward', send: 'ott', label: 'Up', min: 0, max: 1, step: 0.01, default: 1 },
-  { key: 'ottDownward', send: 'ott', label: 'Down', min: 0, max: 1, step: 0.01, default: 1 },
-] as const satisfies readonly (FxParamDef & { send: InputSendId })[];
+  { key: 'echoTime', send: 'echo', min: 0, max: 3, default: 1, integer: true },
+  { key: 'echoFeedback', send: 'echo', min: 0, max: 0.95, default: 0.4 },
+  { key: 'echoLevel', send: 'echo', min: 0, max: 1, default: 0.5 },
+  { key: 'reverbLevel', send: 'reverb', min: 0, max: 1, default: 0.5 },
+  { key: 'ringFreq', send: 'ring', min: 20, max: 1500, default: 440 },
+  { key: 'ringLevel', send: 'ring', min: 0, max: 1, default: 0.5 },
+  { key: 'ottDepth', send: 'ott', min: 0, max: 1, default: 0.5 },
+  { key: 'ottTime', send: 'ott', min: 0, max: 1, default: 0.5 },
+  { key: 'ottUpward', send: 'ott', min: 0, max: 1, default: 1 },
+  { key: 'ottDownward', send: 'ott', min: 0, max: 1, default: 1 },
+] as const satisfies readonly (ParamRange & { send: InputSendId })[];
 export type InputSendParamId = (typeof SEND_PARAMS)[number]['key'];
-export type InputSendParamDef = FxParamDef<InputSendParamId> & { send: InputSendId };
-export const INPUT_SEND_PARAMS: readonly InputSendParamDef[] = SEND_PARAMS;
+export const INPUT_SEND_PARAMS: readonly (ParamRange<InputSendParamId> & { send: InputSendId })[] = SEND_PARAMS;
 
 const synthGain = <K extends string>(key: K) => ({ key, min: 0, max: 1.5, default: 1 });
 /** SYNTH's pick (the index in the UI's `SYNTHS`) and its per-instrument levels, `gain<Name>` in that order. */

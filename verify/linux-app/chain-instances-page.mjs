@@ -109,10 +109,6 @@ async function reopen(lf, rate) {
 try {
   const lf = await until('the native DEV app', () => window.__lf, 30000);
   if (lf.native || lf.platform.kind !== 'tauri') throw new Error('Expected the real Tauri platform');
-  const caps = lf.platform.chain.caps;
-  if (!caps.editor || !caps.params) throw new Error('The JACK chain profile offers no editor or parameters');
-  // Without these the export carries no tones and the import takes the per-slot path: the round-trip checks fail.
-  await check('the JACK chain profile takes and exports tones per unit', caps.tones && caps.exportTones, JSON.stringify(caps));
   await listen('chain:param-changed', ({ payload }) => {
     if (!params.has(payload.unit)) params.set(payload.unit, []);
     params.get(payload.unit).push(payload);

@@ -242,7 +242,7 @@ pub(super) trait OwnedPlugin {
     /// unit comes back with why, and the plugin is left inactive (VST2: suspended).
     fn reactivate(&mut self, unit: Box<Self::Unit>, terms: Terms) -> Result<Box<Self::Unit>, (Box<Self::Unit>, String)>;
     /// Whether what the plugin declared no longer holds and a restart has yet to read it again: a VST2 then
-    /// lists no parameter and gives no state, so a request waits for that restart.
+    /// lists no parameter and gives no state, so a request waits for that restart, within a bound.
     fn between_layouts(&self) -> bool {
         false
     }

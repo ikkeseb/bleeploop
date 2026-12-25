@@ -100,6 +100,8 @@ struct State {
     trapped: Option<Vec<u8>>,
     /// How many scans ran.
     scans: usize,
+    /// The next scan stops here, until the test lets it go.
+    scan_stop: Option<Arc<Stop>>,
     /// The next feed wait (close's) stops here until the test lets it go.
     feed_stop: Option<Arc<Stop>>,
     /// The next view stops here once its copy is taken, until the test lets it go.
@@ -108,6 +110,8 @@ struct State {
     forget_stop: Option<(UnitId, Arc<Stop>)>,
     /// Every notice the rig told the pages, in order.
     told: Vec<Notice>,
+    /// The slots the page last heard still wait for saved units.
+    restoring: [bool; 2],
 }
 
 struct FakeHost {
@@ -261,6 +265,10 @@ impl RigModel for FakeHost {
         }
     }
 
+    fn restoring(&self, slots: [bool; 2]) {
+        self.st().restoring = slots;
+    }
+
     fn view(&self) -> RigView {
         let (view, release, slow, stop) = {
             let mut st = self.st();
@@ -310,6 +318,10 @@ impl RestoreHost for FakeHost {
     }
 
     fn scan(&self, paths: &[String]) -> Vec<PluginRefView> {
+        let stop = self.st().scan_stop.take();
+        if let Some(stop) = stop {
+            stop.hold();
+        }
         let mut st = self.st();
         st.scans += 1;
         st.installed.iter().filter(|p| paths.contains(&p.path)).cloned().collect()
@@ -1195,6 +1207,74 @@ fn a_settle_counts_from_the_turns_view() {
     l.turns(t0 + SETTLE + Duration::from_millis(30), 10);
     assert_eq!(on_disk(&folder), Some(vec![1]), "its settle began after the turn's view");
     l.until(t0 + SETTLE + LATE, "the marker goes", || on_disk(&folder).is_none());
+}
+
+/// The page hears which slot still waits for saved units, from before the open answers until each has its plate:
+/// a slow amp in A leaves B's empty chain waiting, not empty.
+#[test]
+fn a_slot_waits_until_its_saved_units_are_back() {
+    let folder = Folder::new("waits");
+    let rec = record(vec![amp(1, "slow")], vec![amp(2, "next"), echo_unit(3)]);
+    folder.write(files(), &rec);
+    let l = Launch::new(&folder, &rec);
+    l.fake.script(1, &[Script::Block]);
+    l.fake.script(3, &[Script::Block]);
+    let t0 = Instant::now();
+    l.open();
+    assert_eq!(l.fake.st().restoring, [true, true], "before the open answers");
+    l.until(t0, "A's add is out", || l.fake.adds() == [1]);
+    assert_eq!(l.fake.st().restoring, [true, true], "B waits behind A's amp");
+    l.fake.release(1);
+    l.until(t0, "B's last add is out", || l.fake.adds() == [1, 2, 3]);
+    l.until(t0, "A is back, B waits for its ECHO", || l.fake.st().restoring == [false, true]);
+    l.fake.release(3);
+    l.until(t0, "both are back", || l.fake.st().restoring == [false, false]);
+    l.open();
+    assert_eq!(l.fake.st().restoring, [false, false], "a reload waits for nothing");
+}
+
+/// A scan of the whole library waits for the restore's scan of the saved plugins, from the open on, and no longer.
+#[test]
+fn the_library_scan_waits_for_the_saved_plugins() {
+    let folder = Folder::new("scan-first");
+    let rec = record(vec![amp(1, "saved")], Vec::new());
+    folder.write(files(), &rec);
+    let l = Launch::new(&folder, &rec);
+    l.fake.script(1, &[Script::Block]);
+    let stop = Arc::new(Stop::default());
+    l.fake.st().scan_stop = Some(stop.clone());
+    let t0 = Instant::now();
+    l.rig.saved_scan_first(); // no record open yet: nothing to wait for
+    l.open();
+    std::thread::scope(|s| {
+        let library = s.spawn(|| l.rig.saved_scan_first());
+        l.until(t0, "the saved plugins' scan is out", || stop.reached.is_set());
+        l.turns(t0, 20);
+        assert!(!library.is_finished(), "the library waits for it");
+        stop.go.set();
+        l.until(t0, "the library's turn, while the amp still loads", || library.is_finished());
+        assert!(!l.fake.applied(1));
+    });
+}
+
+/// No slot waits longer than the restore does: not for a plugin the scan does not find, nor behind one whose setup
+/// never answers, nor after an add that ended with no answer.
+#[test]
+fn a_slot_the_restore_gave_up_on_waits_no_longer() {
+    let folder = Folder::new("gives-up");
+    let rec = record(vec![amp(1, "gone"), amp(2, "hangs")], vec![amp(3, "panics"), amp(4, "never")]);
+    folder.write(files(), &rec);
+    let l = Launch::new(&folder, &rec);
+    l.fake.lose(&rec.slots[0].units[0]);
+    l.fake.script(2, &[Script::Unresolved]);
+    l.fake.script(3, &[Script::Panic]);
+    let t0 = Instant::now();
+    l.open();
+    assert_eq!(l.fake.st().restoring, [true, true]);
+    l.until(t0, "B's add is out", || l.fake.adds() == [2, 3]);
+    assert!(!l.fake.st().restoring[0], "A: one held for a later launch, one whose plate still loads");
+    l.until(t0, "B's add panicked", || l.fake.st().restoring == [false, false]);
+    assert_eq!(folder.ids(1), vec![3, 4], "both kept for the next launch");
 }
 
 /// D5b: an add whose thread ended with no answer after it started (a panic) is waited on for the rest

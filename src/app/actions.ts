@@ -1,8 +1,8 @@
 import { activeSlot } from '../ui/state/instrument';
 import { liveInPlay } from '../ui/state/native-io';
-import { platform, sendEngine, type EngineAction, type UnitEffectKindId } from '../platform';
-import { liveShown, pressGoLive } from '../ui/instrument/live';
-import { appliedHead } from '../ui/state/chain';
+import { sendEngine, type EngineAction } from '../platform';
+import { pressGoLive } from '../ui/instrument/live';
+import { appliedHead, chainTakesInput } from '../ui/state/chain';
 import { nextStageView, toggleStage } from '../ui/stage/stage-store';
 import { clock, looper } from '../ui/state/audio';
 import { dismissLaneCue, recallRefusal, refuseOnLane, tapGate } from '../ui/looper/gates';
@@ -19,8 +19,8 @@ import { dismissLaneCue, recallRefusal, refuseOnLane, tapGate } from '../ui/loop
  * A lane action (`LANE`) acts on a `Target`: the SELECTED track, or a named one. A press on a named
  * track leaves the selection alone, except REC/DUB, which selects its track so the transport keys
  * follow the take. Every lane action and the engine's global ones (`ENGINE_GLOBAL`: NEXT/PREV TRACK,
- * ▶/■ ALL, FADE, the toggles CLICK, END STOP, FIXED, RETAKE, AUTO REC and the input effects (in chain
- * mode their built-in units, `Toggle.Units`), and the tuner) go to the engine as its `Action`: on the
+ * ▶/■ ALL, FADE, the toggles CLICK, END STOP, FIXED, RETAKE, AUTO REC and the input effects (every
+ * built-in unit of the kind, `Toggle.Units`), and the tuner) go to the engine as its `Action`: on the
  * lane the engine has selected when the press lands (never the UI's copy of the selection, which a feed
  * frame may not have refreshed yet), or `ActionOn` a named track. The
  * engine gates them, confirms CLEAR per lane (one arm for the lane's CLR, the key and a pedal alike, on
@@ -116,7 +116,7 @@ export function isLaneAction(id: ActionId): id is LaneActionId {
 function goLiveSlot(): 0 | 1 {
   const active = activeSlot();
   const other = active === 0 ? 1 : 0;
-  const rank = (s: 0 | 1) => (!liveShown(s) ? 0 : liveInPlay(s) || appliedHead(s) ? 2 : 1);
+  const rank = (s: 0 | 1) => (!chainTakesInput(s) ? 0 : liveInPlay(s) || appliedHead(s) ? 2 : 1);
   return rank(other) > rank(active) ? other : active;
 }
 
@@ -147,31 +147,16 @@ const ENGINE_GLOBAL: Readonly<Record<EngineGlobalId, EngineAction>> = {
   fixedToggle: { Toggle: 'Fixed' },
   retakeToggle: { Toggle: 'Retake' },
   autoRecToggle: { Toggle: 'AutoRec' },
-  inFxEcho: { Toggle: { Send: 'echo' } },
-  inFxReverb: { Toggle: { Send: 'reverb' } },
-  inFxRing: { Toggle: { Send: 'ring' } },
-  inFxOtt: { Toggle: { Send: 'ott' } },
+  // Every built-in unit of the kind in both chains (unit contract §6), as native MIDI runs their pedals.
+  inFxEcho: { Toggle: { Units: 'echo' } },
+  inFxReverb: { Toggle: { Units: 'reverb' } },
+  inFxRing: { Toggle: { Units: 'ring' } },
+  inFxOtt: { Toggle: { Units: 'ott' } },
   // The engine's tuner, not one of its toggles: it opens or closes it from the value it has when the
   // press lands, refuses to open it while a take exists, and closes it on its own (a take, a stopped
   // device). The overlay follows its `Tuner` event (`src/ui/tuner/`).
   tunerToggle: 'Tuner',
 };
-
-/** The input effects' rows in chain mode (unit contract §6): every built-in unit of the kind in both
- * chains (`Toggle.Units`), as native MIDI runs their pedals there; the legacy sends are silent then. */
-const IN_FX_UNITS: Partial<Readonly<Record<EngineGlobalId, UnitEffectKindId>>> = {
-  inFxEcho: 'echo',
-  inFxReverb: 'reverb',
-  inFxRing: 'ring',
-  inFxOtt: 'ott',
-};
-
-/** The engine's action for global row `id`: an input effect's `Toggle.Units` while the chain is drawn
- * (`platform.chain.available`, fixed for a page), else the table's. */
-function engineGlobal(id: EngineGlobalId): EngineAction {
-  const kind = platform.chain.available ? IN_FX_UNITS[id] : undefined;
-  return kind ? { Toggle: { Units: kind } } : ENGINE_GLOBAL[id];
-}
 
 /** The stage view's own controls. Not looper presses: the engine never hears them, and a pending CLEAR
  * and a lane cue outlive them. */
@@ -210,7 +195,7 @@ export function runAction(id: ActionId, target: Target = null): void {
     GLOBAL[id]();
     return;
   }
-  sendEngine({ Action: engineGlobal(id) });
+  sendEngine({ Action: ENGINE_GLOBAL[id] });
 }
 
 /** A learned MIDI binding fired a looper press natively (native MIDI sent its `Press` or action): the

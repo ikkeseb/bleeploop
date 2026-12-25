@@ -7,7 +7,7 @@
  * standalone in a browser via `pnpm dev` (silent: the browser build has no engine).
  *
  * Every capability differs per platform (web: a stub or a probe's scriptable fake; tauri: invoke/listen):
- *   - PluginHost   — native CLAP, VST3 and VST2 hosting.
+ *   - PluginHost   — the plugin library (the scan and its folders) and the device lists.
  *   - EngineHost   — the native audio engine (`docs/ARCHITECTURE.md`).
  *   - ChainHost    — a slot's chain of units (`docs/unit-contract.md` §2): add, remove, move, reload, by unit.
  *   - RigHost      — the rig record, which the native host owns: the page's one handover.
@@ -24,7 +24,7 @@
  * Live audio NEVER crosses this boundary as PCM; a session save's snapshot does, once, off the RT path
  * (`EngineHost.snapshot` / `loadSession`).
  */
-import type { DeviceRequest, DeviceStatus, FeedFrame, InputPick, PluginRef, UnitId, UnitKindId, UnitSpec } from './engine-wire';
+import type { DeviceRequest, DeviceStatus, FeedFrame, InputPick, PluginRef, UnitId, UnitSpec } from './engine-wire';
 import type { Dropped, InputItem, MidiActionId, MidiEvent } from './midi-wire';
 
 export type PluginSlot = 0 | 1;
@@ -35,31 +35,9 @@ export interface PluginDescriptor {
   name: string;
   format: PluginFormat;
   path: string;
-  /** Output-gain kind: `true` = audio effect (amp-sim/FX), `false` = instrument (synth), `null` =
-   * unclassified. Read at scan from CLAP `features()` / VST3 `subCategories` / VST2's synth flag. The plugin bridge uses
-   * it to pick the per-slot output-gain default (falling back to the input-bus count when null). */
+  /** `true` = audio effect (amp-sim/FX), `false` = instrument (synth), `null` = unclassified. Read at scan from
+   * CLAP `features()` / VST3 `subCategories` / VST2's synth flag. */
   isEffect: boolean | null;
-}
-
-export interface PluginInfo {
-  slot: PluginSlot;
-  descriptor: PluginDescriptor;
-  /** The load's answer: what it did with the plugin's stored tone (`src-tauri/src/host/tone.rs`).
-   * Absent: nothing was stored. */
-  tone?: 'restored' | 'failed';
-}
-
-/** A session import's tone, stored by the native host (`PluginHost.importTone`): the plugin it
- * belongs to, and whether the slot holds that plugin now. */
-export interface ToneImport {
-  /** Non-null: the slot holds that plugin, and its load stopped saving over the stored tone. The
-   * imported tone is parked for the reload that passes this token to its `loadPlugin`; a reload that
-   * does not happen hands it back (`forgetTone`). */
-  reloadToken: number | null;
-  name: string;
-  format: PluginFormat;
-  path: string;
-  id: string;
 }
 
 /** One plugin parameter's metadata. `id` is the stable CLAP param id `setParameter` takes. */
@@ -120,19 +98,13 @@ export interface PluginFolders {
 }
 
 export interface PluginHost {
-  /** The legacy plugin slots (load, unload, editor, params, tones by slot). False in the browser build — UI
-   * then surfaces the six built-in synths in both slots — and on the JACK chain profile, whose chain host
-   * owns its plugins. */
-  readonly available: boolean;
-  /** The plugin library: `scanPlugins`, `scanPluginPaths` and the folders, which the Plugins page, its rail
-   * lamp, the command bar's Rescan and the chain's `+` picker read. True in every Tauri build, the JACK chain
-   * profile's included (its shell answers the scan with no slot host); false in the browser build. */
+  /** The desktop app's own screens: the plugin library (`scanPlugins`, `scanPluginPaths` and the folders: the
+   * Plugins page, its rail lamp, the command bar's Rescan and the chain's `+` picker) and the device settings. True
+   * in every Tauri build, false in the browser build. */
   readonly library: boolean;
   /**
    * Begin this document's session with the native host, which answers the `frontendEpoch` every
-   * slot-changing request carries. Call once per document, before the first `loadPlugin`. No rate
-   * crosses here: each plugin's owner activates it at the engine's running rate, and again when the
-   * engine is rebuilt at another rate. No-op in the web build.
+   * chain and rig call carries. Call once per document, first. No-op in the web build.
    */
   init(): Promise<void>;
   /**
@@ -158,66 +130,6 @@ export interface PluginHost {
   addPluginFolder(): Promise<PluginFolders | null>;
   /** Remove one of the player's folders, spelled as `pluginFolders` listed it; the new lists. */
   removePluginFolder(path: string): Promise<PluginFolders>;
-  /**
-   * `id` is required, not optional: a single `.clap`/`.vst3` bundle can export multiple plugin
-   * descriptors, so `(slot, path)` alone would silently load `descriptor[0]`. Pass the
-   * `PluginDescriptor.id` from `scanPlugins()` to pick the exact one. `toneToken`: the session import's
-   * reload token (`ToneImport.reloadToken`) when this load is that reload.
-   */
-  loadPlugin(slot: PluginSlot, path: string, id: string, toneToken?: number): Promise<PluginInfo>;
-  unloadPlugin(slot: PluginSlot): Promise<void>;
-  /**
-   * List the plugins currently loaded in the native slots (frontend-reload wedge resync). A WebView
-   * reload resets the frontend's slot state to synth defaults while the Rust host keeps its plugins
-   * loaded; the frontend queries this at init to find + unload the strays (else the next load hits
-   * "slot N already has a plugin loaded" and the editor/GO-LIVE chrome never shows). Empty in the web
-   * build.
-   */
-  listLoaded(): Promise<PluginInfo[]>;
-  openEditor(slot: PluginSlot): Promise<void>;
-  closeEditor(slot: PluginSlot): Promise<void>;
-  setParameter(slot: PluginSlot, paramId: number, value: number): Promise<void>;
-  /** Enumerate the loaded plugin's parameters (stable ids + ranges). Empty in the web build. */
-  listParams(slot: PluginSlot): Promise<PluginParamDesc[]>;
-  /**
-   * Subscribe to param changes ORIGINATED BY THE PLUGIN'S OWN EDITOR — a knob drag in the
-   * hosted GUI. Fires `{slot, id, value}` where `id` is the same stable param id `setParameter`/
-   * `listParams` use and `value` is the new value in the parameter's listed range. Returns an unsubscribe fn. No-op
-   * (returns a no-op unsubscribe) in the web build.
-   */
-  onParamChanged(cb: (e: { slot: PluginSlot; id: number; value: number }) => void): () => void;
-  /**
-   * Subscribe to a WHOLESALE parameter change reported by the plugin itself — a preset loaded in its
-   * own GUI, a program change (CLAP `params.rescan`, VST3 `restartComponent(kParamValuesChanged)`, VST2 `audioMasterUpdateDisplay`).
-   * The values the UI holds are stale after this; re-run `listParams`. Returns an unsubscribe fn. No-op
-   * in the web build.
-   */
-  onParamsChanged(cb: (slot: PluginSlot) => void): () => void;
-  /**
-   * Subscribe to editor-closed events emitted when the user closes a hosted/floating editor (its own
-   * close box), so the UI can re-sync an "editor open" toggle. Returns an unsubscribe fn. No-op in the
-   * web build.
-   */
-  onEditorClosed(cb: (slot: PluginSlot) => void): () => void;
-  /**
-   * Tone recall (`src-tauri/src/host/tone.rs`): every load restores the plugin's
-   * stored tone by itself (`PluginInfo.tone`). `takeTone` saves the slot's tone now, through its
-   * owner (the store gets it as from any save), and hands back the tone file's bytes (a session
-   * export's), or null when the plugin keeps no state. `importTone` stores a session's tone under
-   * `plugin`, the plugin session.json names for it (the host refuses a tone file of any other plugin),
-   * and says whether `slot` holds that plugin now; it loads and swaps nothing. `forgetTone` drops the
-   * tone an import parked under `reloadToken` for a reload that did not happen. All three reject in the
-   * browser build.
-   */
-  takeTone(slot: PluginSlot): Promise<Uint8Array | null>;
-  importTone(
-    slot: PluginSlot,
-    bytes: Uint8Array,
-    plugin: Pick<PluginDescriptor, 'format' | 'path' | 'id'>,
-    /** A named pick only parks a token. Persist the settings once the plugin accepts them. */
-    named?: boolean,
-  ): Promise<ToneImport>;
-  forgetTone(slot: PluginSlot, reloadToken: number): Promise<void>;
 
   // ── Devices: the engine opens one input and one output (`EngineHost.open`); these list them ─────────
   /** Enumerate native capture devices. Empty in the web build. */
@@ -373,64 +285,22 @@ export interface EngineHost {
   subscribe(onFrame: (frame: FeedFrame) => void): () => void;
 }
 
-/**
- * What a chain host offers beyond add, remove and move: the UI shows a chain control only where its host
- * answers it, so a host profile reads here instead of a platform test.
- */
+/** What differs between the chain hosts: the UI reads here instead of a platform test. */
 export interface ChainCaps {
-  /** `openEditor`, `closeEditor`, `onEditorClosed`: a plugin plate's editor button and menu item. */
-  readonly editor: boolean;
-  /** `listParams`, `setParameter`, `onParamChanged`, `onParamsChanged`: a plugin plate's parameter drawer. */
-  readonly params: boolean;
-  /** `importTone`, `forgetTone`, `reload`: a session's tone into a unit, and a unit's reload. */
-  readonly tones: boolean;
-  /** `takeTone`: a unit's tone saved fresh, one per instance, for an export (`slot-tones.ts` `takeChainRig`). */
-  readonly exportTones: boolean;
-  /** Sources (SYNTH and instrument plugins) offered by `+`. */
-  readonly sources: boolean;
-  /** The built-in kinds `+` offers. */
-  readonly builtins: 'all' | readonly Exclude<UnitKindId, 'plugin'>[];
   /** The plugin formats `+` offers. */
   readonly pluginFormats: readonly PluginFormat[];
   /** Native MIDI keeps hardware pedal bindings and reports them (`bindings`), which the rig record's upgrade
    * reads to keep a learned IN FX pedal's unit (unit contract §6, `rig-record.ts` `legacyBound`). Without
-   * (the JACK chain profile), no legacy send counts as bound and the upgrade waits for no report. */
+   * (JACK), no old send counts as bound and the upgrade waits for no report. */
   readonly pedalBindings: boolean;
 }
 
-/** The full chain host: Windows native, the browser fake (but under `__lfChainCaps = 'jack'`), and the inert host (which answers nothing anyway). */
-export const FULL_CHAIN_CAPS: ChainCaps = {
-  editor: true,
-  params: true,
-  tones: true,
-  exportTones: true,
-  sources: true,
-  builtins: 'all',
-  pluginFormats: ['clap', 'vst3', 'vst2'],
-  pedalBindings: true,
-};
+/** Windows native, the browser fake (but under `__lfChainCaps = 'jack'`), and the inert host (which answers nothing anyway). */
+export const WINDOWS_CHAIN_CAPS: ChainCaps = { pluginFormats: ['clap', 'vst3', 'vst2'], pedalBindings: true };
 
-/** The JACK chain profile: every built-in and CLAP or VST3 plugins (an instrument heads its chain, effects
- * follow) with their editors, parameters and tones, by unit (a session export takes one tone per instance, an
- * import reloads each unit with its own). The shared tone commands are proven on the JACK chain host in
- * `src-tauri/src/linux_audio/chain_tests.rs` (fake owners) and called on the real app by
- * `verify/linux-app/chain-instances.mjs`. The browser fake takes it under `window.__lfChainCaps = 'jack'`. */
-export const JACK_CHAIN_CAPS: ChainCaps = {
-  editor: true,
-  params: true,
-  tones: true,
-  exportTones: true,
-  sources: true,
-  builtins: 'all',
-  pluginFormats: ['clap', 'vst3'],
-  // JACK opens no MIDI port, so nothing is learned there: no `bindings` report ever comes.
-  pedalBindings: false,
-};
-
-/** Whether `caps` lets `+` offer the built-in `kind`. */
-export function offersBuiltin(caps: ChainCaps, kind: Exclude<UnitKindId, 'plugin'>): boolean {
-  return caps.builtins === 'all' || caps.builtins.includes(kind);
-}
+/** JACK opens no MIDI port, so nothing is learned there: no `bindings` report ever comes. The browser fake takes
+ * it under `window.__lfChainCaps = 'jack'`. */
+export const JACK_CHAIN_CAPS: ChainCaps = { pluginFormats: ['clap', 'vst3'], pedalBindings: false };
 
 /** One unit of a recalled sound (`ChainHost.recall`): what `add` takes, with the role the sound was saved
  * with. A plugin's saved tone is parked first (`importTone`, `named`). */
@@ -446,13 +316,11 @@ export interface RecallUnit {
  * call at a time per slot, never items of the `input_send` batch. Each change is answered on the feed's
  * `chains` (the UI draws the chain from that alone, invariant 3); a call settles on the engine's answer.
  * Bypass and built-in params ride the batch (`SetUnitBypass`, `ToggleUnit`, `Toggle.Units`, `SetUnitParam`).
- * A refusal rejects with the reason. Every Tauri build answers it, and the DEV browser fake; in a
- * production browser build every call rejects (`available` false).
+ * A refusal rejects with the reason. Every Tauri build answers it, and the DEV browser fake while a probe has the
+ * engine fake on; without an engine every call rejects.
  */
 export interface ChainHost {
-  /** True in every Tauri build, and on the DEV browser fake while a probe has the engine fake on. */
-  readonly available: boolean;
-  /** What this host answers beyond add, remove and move; read once, it never changes on a page. */
+  /** Read once, it never changes on a page. */
   readonly caps: ChainCaps;
   /** Reserve `unit` across both slots, build it, hand it over at index `at` (a source goes to the head,
    * replacing a seated one); settles on the engine's answer: `seated`, or `waiting` while a take holds
@@ -473,7 +341,7 @@ export interface ChainHost {
   openEditor(unit: UnitId): Promise<void>;
   closeEditor(unit: UnitId): Promise<void>;
   /** The player closed a unit's editor window by its own close, or the window went with its unit (unit
-   * contract §2: `plugin:editor-closed` carries `unit`). Returns the unsubscribe. */
+   * contract §2: `chain:editor-closed` carries `unit`). Returns the unsubscribe. */
   onEditorClosed(cb: (unit: UnitId) => void): () => void;
   /** A plugin unit could not take the settings stored for it and plays from its defaults (`chain:tone-failed {unit,
    * name}`), whichever load it was: the launch's restore or an add. A load asked for one exact tone (a session's, a
@@ -567,7 +435,7 @@ export function rigNoticeReader(cb: (notice: RigNotice) => void): (raw: unknown)
 /**
  * The rig record, owned by the native host (`src-tauri/crates/lf-rig`): the page never writes it, and
  * hands over the legacy keys' upgrade once. Every Tauri build has it, and the DEV browser fake
- * (`__lfRigFake`); in a production browser build every call rejects (`available` false). A chain-mode page's boot is the one caller (`src/ui/state/rig-recall.ts` `openRig`,
+ * (`__lfRigFake`); in a production browser build every call rejects (`available` false). Boot is the one caller (`src/ui/state/rig-recall.ts` `openRig`,
  * which listens for the notice before it opens).
  */
 export interface RigHost {

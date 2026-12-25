@@ -299,7 +299,7 @@ impl Recall<'_> {
         if stored {
             // Last first, and the ones that played after the rest: of one plugin's tones the slot keeps the
             // last to end.
-            self.retire(slot, old.absent.iter().rev().chain(old.back.iter().rev()));
+            self.retire(slot, old.absent.iter().rev().chain(old.back.iter().rev()), &toneless);
         }
         Ok(true)
     }
@@ -484,13 +484,14 @@ impl Recall<'_> {
         }
     }
 
-    /// The new chain is on disk: the tones of the `old` units end as a removal's do, in this order.
-    fn retire<'u>(&self, slot: usize, old: impl Iterator<Item = &'u UnitRecord>) {
+    /// The new chain is on disk: the tones of the `old` units end as a removal's do, in this order (`toneless`:
+    /// the ones that played without theirs).
+    fn retire<'u>(&self, slot: usize, old: impl Iterator<Item = &'u UnitRecord>, toneless: &BTreeSet<UnitId>) {
         let Some(tones) = self.tones else { return };
         for unit in old {
             let Some(identity) = unit_spec(unit).plugin else { continue };
             let key = ToneKey { unit: unit.id, slot, identity };
-            if let Err(e) = tones.retire(&key, tones.revision(&key)) {
+            if let Err(e) = tones.retire(&key, tones.revision(&key), toneless.contains(&unit.id)) {
                 log::warn!("[rig] unit {}'s tone was not retired after a recall: {e}", unit.id);
             }
         }

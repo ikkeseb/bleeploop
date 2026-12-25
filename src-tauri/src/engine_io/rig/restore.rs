@@ -177,6 +177,8 @@ pub(super) struct Calls {
     /// The attempts whose owner may still run: their latch is read each turn, and once more by close.
     /// A token leaves once its `LatchSet` was fed.
     watch: Vec<InstallToken>,
+    /// An add that started ended with no answer: the restore waits on it and brings nothing more this launch.
+    pub(super) lost: bool,
     /// Test only: run on the call's thread before its gate.
     #[cfg(test)]
     pub(super) before_gate: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -635,6 +637,7 @@ fn receive(calls: &mut Calls) -> Option<&'static str> {
         Err(TryRecvError::Disconnected) => match out.kind {
             Call::Scan => (Some(Event::Scanned(Vec::new())), Some("[rig] the restore's plugin scan ended with no answer; its plugins are held for a later launch")),
             Call::Add { .. } if matches!(out.gate.load(Acquire), STARTED | LOADING) => {
+                calls.lost = true;
                 (None, Some("[rig] a restore add ended with no answer after it started; nothing more is restored this launch, and its load stays in the crash marker"))
             }
             // Never started, or a plugin add that ended before its plugin code: none of it ran.

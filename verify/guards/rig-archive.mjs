@@ -1,5 +1,5 @@
 // verify/guards/rig-archive.mjs — deterministic guard for src/session/rig-archive.ts: what an export writes
-// of the rig with the chain drawn (`docs/unit-contract.md` §8). Imports the REAL pure module (Node TS
+// of the rig (`docs/unit-contract.md` §8). Imports the REAL pure module (Node TS
 // type-stripping) fed chains as the feed reports them, and asserts: each slot's units in chain order with
 // its input pick, volume and the note target; bypass written always, a built-in's params carried, a plugin's
 // identity and name; a unit on its way out and a failed add left out, a parked unit kept without a tone (its

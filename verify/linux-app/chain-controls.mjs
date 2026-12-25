@@ -352,8 +352,7 @@ async function lamp(slot, name, id, bypass) {
   label(`${name} on`)?.click();
   await soft(`${name} bypass ${bypass} on the feed`, () => row(slot).find((u) => u.id === id)?.bypass === bypass);
 }
-/** An IN FX kind toggle: in chain mode the page draws no IN FX row (`engine-store.ts` `engineInputSends`,
- * `InstrumentSlot.tsx`), so the probe runs the action a learned pedal or key runs (`actions.ts` `runAction`,
+/** An IN FX kind toggle: the page draws no control for it, so the probe runs the action a learned pedal or key runs (`actions.ts` `runAction`,
  * `Toggle.Units` of the kind in both chains); no on-screen control is pressed. Skipped under `--no-row`. */
 async function inFxRow(id, kind, slot, unit, bypass) {
   if (control === '--no-row') return log2(`negative control: ${id} not run`);
@@ -493,17 +492,6 @@ try {
   live.click();
   await until('input live', () => label('Live input for slot A').getAttribute('aria-pressed') === 'true');
   await request('dry');
-  if (!lf.platform.chain.available) {
-    // A pre-chain binary can still deliver the dry input. Ask its native command table directly so
-    // the baseline distinguishes an absent command from a hidden row on a chain-capable backend.
-    let answer;
-    try {
-      answer = await window.__TAURI_INTERNALS__.invoke('chain_add', { slot: 0, unit: 17, spec: { kind: 'ring' }, at: 0, toneToken: null, frontendEpoch: 1 });
-    } catch (error) {
-      answer = String(error);
-    }
-    throw new Error(`Native chain unavailable in the row; direct chain_add answered: ${JSON.stringify(answer)}`);
-  }
   if (window.__chainSources) await sources(lf);
   else if (window.__chainFx) await fx(lf);
   else if (window.__chainExternal) await external(lf);

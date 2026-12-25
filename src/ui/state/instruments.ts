@@ -1,4 +1,4 @@
-/** A built-in instrument as the slot picker lists it; the engine plays it (`InstrumentId`). */
+/** A built-in instrument as the `+` menu lists it; the engine plays it (`InstrumentId`). */
 export interface BuiltinInstrument {
   readonly id: string;
   readonly name: string;

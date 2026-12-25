@@ -116,10 +116,6 @@
   font: 500 16px/1.2 var(--font-legend);
 }
 
-.sound-library__source[aria-current='true']::before {
-  background: var(--dim);
-}
-
 .sound-library__heading {
   display: flex;
   flex-wrap: wrap;
@@ -169,13 +165,6 @@
   background: var(--cap-hover);
 }
 
-.sound-library__key[aria-current='true'] {
-  background: var(--key-on);
-  color: var(--engaged);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
 .sound-library button:disabled {
   color: var(--dim);
   cursor: wait;
@@ -207,13 +196,4 @@
   left: clamp(12px, anchor(--slot-pop-plate left), 100vw - 892px);
   position-try-fallbacks: none;
   box-shadow: none;
-}
-
-.plate .plate__fmt--named {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: min(10vw, 150px);
-  letter-spacing: normal;
-  font: 500 calc(14px * var(--ui)) / 1.2 var(--font-name);
 }
