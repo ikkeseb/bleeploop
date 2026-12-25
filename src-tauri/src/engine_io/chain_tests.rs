@@ -4223,3 +4223,25 @@ fn a_new_send_lets_an_eligible_held_command_take_the_free_slot_first() {
     }
     u.release();
 }
+
+/// 59. A device at another rate empties every chain, and a take begun before a plugin is back holds its
+///     install out to the take's end: until it is back, no REC may start one (`EngineSide::between_sounds`).
+#[test]
+fn no_rec_starts_a_take_until_a_rebuilds_plugin_is_back() {
+    use super::midi::EngineSide;
+    let device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
+    let host = device.host().clone();
+    let u = host.unit(0, 10, Spec::Plugin(plugin_ref("amp")), 0, false).unwrap();
+    let op = ok_op(u.submit(LatentUnit::new(1, 64, Arc::new(AtomicUsize::new(0))), u.terms().unwrap()));
+    assert_eq!(host.wait_op(op, Duration::from_secs(2)).unwrap(), OpState::Applied);
+    assert!(!host.between_sounds(), "the plugin plays");
+
+    device.rebuild_at(44_100, 256);
+    let Back::Evicted { unit, .. } = u.take_back().expect("evicted") else { panic!("evicted") };
+    assert!(host.between_sounds(), "the plugin is not back: a take would record without it to its end");
+
+    let op = ok_op(u.submit(unit, u.terms().unwrap()));
+    assert_eq!(host.wait_op(op, Duration::from_secs(2)).unwrap(), OpState::Applied);
+    assert!(!host.between_sounds(), "it is back");
+    u.release();
+}
