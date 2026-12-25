@@ -8,7 +8,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSy
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { desktopShot, hashTree, ps, sleep, treeDiff } from './app.mjs';
-import { doubleClick, trialFolder, START, TEXTS } from './start-folder.mjs';
+import { browsers, doubleClick, trialFolder, START, TEXTS } from './start-folder.mjs';
 
 const out = resolve(process.argv.find((a) => a.startsWith('--out='))?.slice(6) ?? 'out-start');
 mkdirSync(out, { recursive: true });
@@ -58,6 +58,9 @@ const marks = (dir) => ps(`Get-ChildItem -LiteralPath '${dir}' -Recurse -Force |
   check('  the copy is whole', treeDiff(hash, hashTree(trial)).length === 0 && existsSync(join(trial, 'empty')), treeDiff(hash, hashTree(trial)).join(', '));
   check('  the saved folder is untouched', treeDiff(hash, hashTree(app)).length === 0 && marks(app) === mark);
   check('  its texts arrive with their letters', r.said.includes(TEXTS.copying) && r.said.includes(TEXTS.leave));
+  await sleep(2000);
+  const page = browsers();
+  check('  the page opens', /Read(%20| )(%C5%BE|\u017e)lu/i.test(page), page);
   writeFileSync(join(trial, 'rig.json'), 'used');
   const again = run(local);
   check('a second start copies nothing', again.code === 0 && again.said === '' && hashTree(trial)['rig.json'] !== hash['rig.json']);

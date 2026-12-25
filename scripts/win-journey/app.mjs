@@ -14,7 +14,7 @@ export function ps(script, env = {}) {
   return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { encoding: 'utf8', env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
-/** Every file under `dir`: its path below it, size and sha256. */
+/** Every file under `dir`: its path below it, size and sha256 (`held`: a running app has it locked). */
 export function hashTree(dir, skip = '') {
   const out = {};
   const walk = (d) => {
@@ -22,8 +22,15 @@ export function hashTree(dir, skip = '') {
       const p = join(d, e.name);
       if (e.isDirectory()) {
         if (e.name !== skip) walk(p);
+        continue;
       }
-      else out[relative(dir, p).replaceAll('\\', '/')] = `${statSync(p).size} ${createHash('sha256').update(readFileSync(p)).digest('hex').slice(0, 16)}`;
+      let sha = 'held';
+      try {
+        sha = createHash('sha256').update(readFileSync(p)).digest('hex').slice(0, 16);
+      } catch (err) {
+        if (err.code !== 'EBUSY') throw err;
+      }
+      out[relative(dir, p).replaceAll('\\', '/')] = `${statSync(p).size} ${sha}`;
     }
   };
   if (existsSync(dir)) walk(dir);

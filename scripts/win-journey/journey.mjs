@@ -8,7 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { App, hashTree, ps, sleep, stems, treeDiff, writeTone } from './app.mjs';
-import { doubleClick, trialFolder } from './start-folder.mjs';
+import { browsers, doubleClick, trialFolder } from './start-folder.mjs';
 
 const arg = Object.fromEntries(process.argv.slice(2).map((a) => a.replace(/^--/, '').split(/=(.*)/s).slice(0, 2)));
 const out = resolve(arg.out ?? 'out');
@@ -356,7 +356,7 @@ if (await up(app, 'on the copy')) {
   await step('the copy and the page', () => {
     const own = treeDiff(Object.fromEntries(Object.entries(hashes).filter(([f]) => !f.startsWith('EBWebView/'))), hashTree(join(local, NEW), 'EBWebView'));
     app.desktop('first-start');
-    const pages = ps(`Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'msedge.exe', 'chrome.exe', 'firefox.exe' -and $_.CommandLine -notmatch '--type=' } | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`);
+    const pages = browsers();
     for (const l of pages.split(/\r?\n/).filter(Boolean)) spawnSync('taskkill', ['/T', '/F', '/PID', l.split(' ')[0]]);
     return { halfLeft: existsSync(join(local, HALF)), leftOver: existsSync(join(local, NEW, 'left over')), outsideTheWebview: own, pages };
   }, app);

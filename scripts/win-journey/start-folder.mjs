@@ -36,3 +36,8 @@ export function trialFolder(folder, exe) {
 export function doubleClick(folder, env = {}) {
   return Number(ps(`(Start-Process -FilePath '${join(folder, START)}' -WorkingDirectory $env:SystemRoot -PassThru).Id`, { PSExecutionPolicyPreference: 'Restricted', ...env }));
 }
+
+/** The browsers that run, a line each: process id and command line, which names the page it was opened with. */
+export function browsers() {
+  return ps(`Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'msedge.exe', 'chrome.exe', 'firefox.exe' -and $_.CommandLine -notmatch '--type=' } | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`);
+}
