@@ -1,4 +1,4 @@
-import { OUT_HISTORY, type UnitMeterView } from './unit-meters';
+import { OUT_HISTORY, unitMeters, type UnitMeterView } from './unit-meters';
 
 /**
  * Shared canvas, rAF-loop and meter-drawing helpers for the built-in unit faces (`ott-loop.ts`,
@@ -12,56 +12,114 @@ export const clamp = (x: number, lo: number, hi: number): number => Math.min(hi,
 const MET = { g: [79, 217, 143], y: [255, 176, 46], r: [255, 74, 90] } as const;
 const MET_OFF = { g: '#1b2620', y: '#2e2716', r: '#4a2026' } as const;
 
-export function createDrawLoop<T>(name: string, onFrame: (items: Set<T>) => void) {
+/** Whether the faces are covered (the stage view, the tuner): every loop below then queues nothing. */
+let suspended = false;
+const loops: (() => void)[] = [];
+export function suspendUnitDraw(on: boolean): void {
+  suspended = on;
+  for (const sync of loops) sync();
+}
+
+/** One requestAnimationFrame loop over the items added to it, queued only while it holds any and is not
+ * suspended. Returns its `add`, which returns the item's removal. */
+export function createDrawLoop<T>(name: string, onFrame: (items: Set<T>) => void): (item: T) => () => void {
   const items = new Set<T>();
   let rafId = 0;
-  let suspended = false;
+  function sync(): void {
+    const run = items.size > 0 && !suspended;
+    if (run && rafId === 0) rafId = requestAnimationFrame(frame);
+    else if (!run && rafId !== 0) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  }
   function frame(): void {
     rafId = 0;
-    if (items.size === 0 || suspended) return;
     onFrame(items);
-    rafId = requestAnimationFrame(frame);
+    sync();
   }
   Object.defineProperty(frame, 'name', { value: name });
-  return {
-    add(item: T): () => void {
-      items.add(item);
-      if (rafId === 0 && !suspended) rafId = requestAnimationFrame(frame);
-      return () => {
-        items.delete(item);
-        if (items.size === 0 && rafId !== 0) {
-          cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
-      };
-    },
-    suspend(on: boolean): void {
-      suspended = on;
-      if (on) {
-        if (rafId !== 0) cancelAnimationFrame(rafId);
-        rafId = 0;
-      } else if (items.size > 0 && rafId === 0) rafId = requestAnimationFrame(frame);
-    },
+  loops.push(sync);
+  return (item) => {
+    items.add(item);
+    sync();
+    return () => {
+      items.delete(item);
+      sync();
+    };
   };
 }
 
-/** Size `cv`'s backing store to its rendered DPR and clear it, returning the 2D context and CSS size. */
-export function prepCanvas(cv: HTMLCanvasElement): { g: CanvasRenderingContext2D; W: number; H: number } | null {
-  const W = cv.clientWidth;
-  const H = cv.clientHeight;
-  if (W === 0 || H === 0) return null;
-  const dpr = (window.devicePixelRatio || 1) * Math.max(1, cv.getBoundingClientRect().width / W);
+/** One face's glass, a plain record the face's effect writes (`UnitFace.tsx`): its size in CSS pixels and the
+ * face's scale, so the loop never reads the layout, and what its drawing reads of the unit's params. */
+export interface Glass<V> {
+  canvas: HTMLCanvasElement;
+  unit: number;
+  view: V;
+  W: number;
+  H: number;
+  scale: number;
+  /** The effect wrote something since the last draw. */
+  stale: boolean;
+}
+type GlassState = { drawn: number; src: UnitMeterView | undefined; dpr: number; lit: boolean };
+export type GlassLoop<V> = (glass: Glass<V>) => () => void;
+
+/**
+ * A kind of face's draw loop: each glass drawn when its size or view changed, when its meters have news, and
+ * for as long as `draw` answers that something on it still moves. News is a frame that was not silent, or
+ * any frame for a glass that scrolls with them (`everyFrame`, the OTT's). `now` is `performance.now()`.
+ */
+export function createGlassLoop<V>(
+  name: string,
+  draw: (g: CanvasRenderingContext2D, glass: Glass<V>, v: UnitMeterView | undefined, now: number) => boolean,
+  everyFrame = false,
+): GlassLoop<V> {
+  const add = createDrawLoop<Glass<V> & GlassState>(name, (glasses) => {
+    const now = performance.now();
+    const dpr = window.devicePixelRatio || 1;
+    for (const glass of glasses) {
+      const v = unitMeters.get(glass.unit);
+      const news = v !== glass.src || (v !== undefined && (everyFrame ? v.version : v.loud) > glass.drawn);
+      if (!glass.stale && !glass.lit && !news && dpr === glass.dpr) continue;
+      const g = prepCanvas(glass, dpr);
+      if (!g) continue;
+      glass.lit = draw(g, glass, v, now);
+      glass.drawn = v?.version ?? 0;
+      glass.src = v;
+      glass.dpr = dpr;
+      glass.stale = false;
+    }
+  });
+  return (glass) => add(Object.assign(glass, { drawn: -1, src: undefined, dpr: 0, lit: false }));
+}
+
+/** Size the glass's backing store to its rendered DPR and clear it, returning its 2D context. */
+function prepCanvas({ canvas, W, H, scale }: Glass<unknown>, screen: number): CanvasRenderingContext2D | null {
+  const dpr = screen * Math.max(1, scale);
   const bw = Math.round(W * dpr);
   const bh = Math.round(H * dpr);
-  if (cv.width !== bw || cv.height !== bh) {
-    cv.width = bw;
-    cv.height = bh;
+  if (canvas.width !== bw || canvas.height !== bh) {
+    canvas.width = bw;
+    canvas.height = bh;
   }
-  const g = cv.getContext('2d');
+  const g = canvas.getContext('2d');
   if (!g) return null;
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, W, H);
-  return { g, W, H };
+  return g;
+}
+
+/** A bar's light from the centre line outward: its colour and alpha at the line, past the middle and at the end. */
+export type Glow = readonly [Stop, Stop, Stop];
+type Stop = readonly [colour: readonly number[], alpha: number];
+/** Fill with `glow`, dimmed by `f`, for a bar from the centre line `y0` out to `ye`. */
+export function fillGlow(g: CanvasRenderingContext2D, y0: number, ye: number, glow: Glow, f: number): void {
+  const gr = g.createLinearGradient(0, y0, 0, ye);
+  gr.addColorStop(0, rgba(glow[0][0], glow[0][1] * f));
+  gr.addColorStop(0.55, rgba(glow[1][0], glow[1][1] * f));
+  gr.addColorStop(1, rgba(glow[2][0], glow[2][1] * f));
+  g.fillStyle = gr;
 }
 
 /** Bin `v`'s stereo output history into `[b0..b1]` slices of width `sliceS` seconds (max peak per slice). */

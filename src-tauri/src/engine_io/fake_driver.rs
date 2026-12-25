@@ -19,7 +19,7 @@ use lf_engine::grid::Frame;
 use super::callback::{Capture, Rail, Render, Side, Tap};
 use super::driver::{Driver, Endpoints, Mirror, Share, Spec, StartError, Started, Streams, Wiring};
 use super::{Core, DeviceRequest, IoCounters};
-use crate::audio_output::AudioBackend;
+use crate::engine_io::AudioBackend;
 
 /// How much faster than real time a fake device plays: seconds of audio per test, and light enough (one
 /// device at a time, `tests.rs`) that the tests beside it keep their timing.

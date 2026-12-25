@@ -423,7 +423,11 @@ fn apply_pending_restart<U>(host: &UnitHost, seat: &mut Seat<U>, pending_restart
             }
         },
         Seat::Installing { .. } => {
-            // Op in flight: remember the restart and withdraw once seated.
+            // Staged for an exchange: the box comes back, and the next turn activates it again. Else the op
+            // is in flight: remember the restart and withdraw once seated.
+            if host.return_staged() {
+                *pending_restart = None;
+            }
         }
         Seat::Withdrawing { .. } => {
             // Already withdrawing: the upcoming `Back::Withdrawn` will reactivate with latest state.
@@ -626,8 +630,8 @@ fn fail_before_seat<P: OwnedPlugin>(
 enum ToneEnd {
     /// The files stay as they are (a superseded instance; after a panic).
     Stay,
-    /// The unit left for good: its tone retires into the slot's file, unless the removal that ended it
-    /// keeps it (the host's shutdown's, a recall's: `UnitHost::keeps_tone`).
+    /// The unit left for good: its tone retires into the slot's file, unless what ended it keeps it
+    /// (the host's shutdown, a recall's exchange: `UnitHost::keeps_tone`).
     Retire,
     /// A load (an add's, or a reload's fresh instance) whose unit never applied a seat in any engine:
     /// nothing is saved and what the load wrote is undone (`ToneKeeper::undo_load`: a reload's redeem
@@ -684,8 +688,8 @@ fn ordered_release<P: OwnedPlugin>(
     if keep {
         let _ = keep_tone(tone, slot, "unload", name, || plugin.state());
     }
-    // When the host's shutdown's or a recall's removal is what ended the unit, its own file stays for the
-    // unit under the same id (`EngineHost::remove_unit_keeping_tone`, decided with the terminal `Back`);
+    // When the host's shutdown or a recall's exchange is what ended the unit, its own file stays for the
+    // unit under the same id (`unit_host::Row::keep_tone`, decided with the terminal `Back`);
     // any other end (the player's removal, a source replacement) retires it into the slot's file.
     match end {
         ToneEnd::Retire if allow_save && !host.keeps_tone() => tone.retire(),
@@ -895,7 +899,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
         );
     }
 
-    // Linux titles a unit's editor window with its plugin's name, as a slot's (`engine_slot::serve`).
+    // Linux titles a unit's editor window with its plugin's name (Windows keeps its fixed title).
     #[cfg(target_os = "linux")]
     super::super::editor_window::set_editor_title(&name);
     publish_param_ids(&param_ids, &plugin.params().unwrap_or_default());
@@ -1573,6 +1577,7 @@ pub(crate) mod test_support {
     use lf_engine::{SlotEvent, SlotEventKind, UnitCx, UnitInfo, UnitKind, UnitParam, UnitProcessor};
 
     use super::{serve_unit, spawn_owner, spawn_thread, Answer, EventSink, LoadFail, LoadGate, Loaded, OwnedPlugin, PluginFormat, Reported, Setup, Terms, ToneBinding, ToneRestore, UnitCtx, UnitHost, UnitOwner};
+    #[cfg(windows)]
     use crate::engine_io::SlotHost;
     use crate::host::engine_slot::Editor;
     use crate::host::ParamDesc;
@@ -1613,6 +1618,8 @@ pub(crate) mod test_support {
         /// events) it writes this level on both channels, else silence (velocity ignored). `None`: it
         /// passes its input through.
         pub(crate) note_level: Option<f32>,
+        /// What the unit makes of its input while it is no note source.
+        pub(crate) gain: f32,
         /// When set, the plugin lists parameter 1 and takes the owner's edits at its next `process`, as a real
         /// one does: the last value taken lands here.
         pub(crate) edited: Option<Arc<Mutex<Option<f64>>>>,
@@ -1639,6 +1646,7 @@ pub(crate) mod test_support {
                 fail_load: None,
                 restart: None,
                 note_level: None,
+                gain: 1.0,
                 edited: None,
             }
         }
@@ -1648,6 +1656,7 @@ pub(crate) mod test_support {
         source: bool,
         latency: Frame,
         note_level: Option<f32>,
+        gain: f32,
         /// The keys held, one bit each (no allocation on the audio path).
         held: u128,
         /// The owner's edits and where they land ([`FakePluginConfig::edited`]).
@@ -1678,7 +1687,7 @@ pub(crate) mod test_support {
             }
             let Some(level) = self.note_level else {
                 for (o, i) in out.into_iter().zip(input) {
-                    o.copy_from_slice(i);
+                    o.iter_mut().zip(i).for_each(|(o, i)| *o = i * self.gain);
                 }
                 return;
             };
@@ -1725,6 +1734,7 @@ pub(crate) mod test_support {
             asked.then(|| "the test asked for a restart".to_string())
         }
 
+        #[cfg(windows)]
         fn reinstall(&mut self, _unit: Box<Self::Unit>, _slot: &SlotHost) -> Result<(), (Box<Self::Unit>, String)> {
             unreachable!("reinstall is legacy-only")
         }
@@ -1838,7 +1848,7 @@ pub(crate) mod test_support {
                     return Err(why.clone());
                 }
                 let rate = setup.slot.rate().unwrap_or(0);
-                let unit = Box::new(FakePluginUnit { source: cfg.source, latency: cfg.latency, note_level: cfg.note_level, held: 0, edits: cfg.edited.clone().map(|taken| (setup.params, taken)) });
+                let unit = Box::new(FakePluginUnit { source: cfg.source, latency: cfg.latency, note_level: cfg.note_level, gain: cfg.gain, held: 0, edits: cfg.edited.clone().map(|taken| (setup.params, taken)) });
                 let name = cfg.name.clone();
                 Ok(Loaded { plugin: FakeOwnedPlugin { cfg }, unit, name, rate, tone: refused.then_some(ToneRestore::Failed) })
             });

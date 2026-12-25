@@ -189,7 +189,7 @@ pub async fn app_update_download(app: tauri::AppHandle, state: tauri::State<'_, 
 /// Install the update `app_update_download` kept: shut the engine down as an exit does (native MIDI's
 /// ports closed, tones saved, plugins unloaded, the device closed) and start the installer, which quits
 /// the app and opens the new version (Windows: the plugin exits the process once the installer runs).
-/// Linux: the engine's exit (`linux_audio::shutdown`: the rig record's close, tones saved, plugins
+/// Linux: the engine's exit (`EngineApp::shutdown`: the rig record's close, tones saved, plugins
 /// unloaded, the device closed), then the AppImage replaced in place, then [`relaunch`].
 /// Returns only on failure: one before the engine's shutdown (the package would not extract) keeps the
 /// download for another press, and the jam plays on; one after it leaves no engine
@@ -206,7 +206,7 @@ pub async fn app_update_install(app: tauri::AppHandle, state: tauri::State<'_, U
         move || {
             #[cfg(target_os = "linux")]
             {
-                crate::linux_audio::shutdown(&app);
+                crate::engine_io::mode::EngineApp::shutdown();
                 engine_closed.store(true, Ordering::SeqCst);
                 log::info!("[update] the engine is closed; writing the new AppImage");
             }

@@ -40,9 +40,9 @@ import { recallInFlight, rigRecallFinished } from '../ui/state/rig-recall';
 import { toasts } from '../notify';
 import { confirmSeam } from '../ui/confirm/confirm-store';
 import { confirmNativeClose, onNativeCloseRequested, platform, type PluginDescriptor } from '../platform';
+import { logger, sleep } from './probe-kit';
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-const log = (...args: unknown[]) => console.error('[recall]', ...args);
+const log = logger('[recall]');
 
 /** Set by the check phase's first document, so the reloaded one knows it is the second pass. */
 const RELOADED = 'recallProbe.afterRestart';

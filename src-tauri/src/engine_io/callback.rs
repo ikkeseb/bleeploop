@@ -909,7 +909,7 @@ impl Render {
                 rt.out_cycles = if rt.out_cycles == 0 { rt.in_cycles } else { rt.out_cycles + 1 };
                 let same = rt.in_cycles == rt.out_cycles && rt.handoff_len == n && n <= MAX_DEVICE_BLOCK;
                 if !same && rt.out_cycles > 0 {
-                    // Out of step: count it once and resync, as the Stage 1 spike does. The block renders
+                    // Out of step: count it once and resync. The block renders
                     // from silence: its input is damaged.
                     counters.duplex_faults.fetch_add(1, Relaxed);
                     rt.out_cycles = rt.in_cycles;

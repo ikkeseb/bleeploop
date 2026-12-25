@@ -56,8 +56,9 @@ it answered and refill this list from § Not heard yet: at most five, and the do
    FIXED 4. Does the guitar feel immediate, is the tone one you want to play, and does every take keep its
    attacks and endings on the click? Hold a chord across the loop's boundary: is there a click as it wraps?
 2. **Two saved sounds, switched while a loop plays.** Save a clean and a lead sound on the amp and pick one, then
-   the other. Is it the right sound each time, does the loop go on untouched, and is the short silence in the
-   guitar (0.1 to 0.3 s measured) fine? Then open the amp's window. (dev only until heard)
+   the other while you play. The guitar should stay all the way through the change: do you hear a gap, a click or
+   a jump in level? Is it the right sound each time? Then open the amp's window. (dev only until heard; a build
+   from before 2026-12-25 still goes silent for 0.1 to 0.3 s at each pick)
 3. **Close and reopen.** With loops playing, turn a knob on the amp and close the app at once. Are the loops, the
    amp and that last turn back at the next start?
 4. **A take with something heavy starting beside it,** stopped just past a bar line. Does the take stay, with no
@@ -100,6 +101,9 @@ settles.
 - Load a saved sound, or click its name in a track, over a chain you have not saved; then import an old session over the
   amp you play. A note offers UNDO, and ↶ UNDO stays at the top of My sounds until you quit: is it where you look for it,
   and does it bring back what you had? (2026-12-24; machine: `named-sounds`, `session-tones`)
+- The stage view's looks and the lanes are drawn by less code, and the lanes rest while the stage view or the tuner
+  covers them. Open and close both while loops play: is every lane's picture right at once, and does each look move as
+  before? (2026-12-25, dev only until heard; machine: `stage-view`, every canvas call replayed old against new)
 - With ECHO's or REVERB's panel open, or a knob on it held, the arrows pick the track and Space records there; Shift+arrow
   moves the panel: does the next take land where you look? (2026-12-24; machine: `unit-faces`)
 
@@ -109,6 +113,14 @@ Guitar in, ASIO or JACK, a pedal where named: feel, latency, devices, drivers, p
 anything else that needs the interface or a real plugin.
 
 - Fill all five lanes with 60-second takes and play on for a long while, moving faders as you go. Does the screen keep moving while the jam saves itself, REC answer at once, and the app stay up? (2026-12-24; Linux; machine: `feed-channel` guard, `appimage-chain` P0.rt-limit, `recovery-playback`)
+- Open the app with a jam saved: the loops come in about a quarter of a second sooner. Is everything there, the guitar's
+  sound right from the first note, and nothing cut at the start? (2026-12-25; Linux; dev only until heard; machine:
+  `recovery-playback`)
+- Windows and Linux now run the same host around the engine. Change the buffer and the sample rate in Audio Settings with
+  the guitar LIVE, on each system: does the guitar come back with its sound, level and LIVE as they were?
+  (2026-12-25, dev only until heard; machine: `linux-audio-probe`, `rust-test`)
+- A pedal learned before the update still does what it did. (2026-12-25; Windows; dev only until heard; machine:
+  `engine_io/midi/tests.rs`)
 - Pull the interface's cable while a loop plays, count to five, put it back. Do the loops, LIVE and the guitar's sound come back without a press? And does BleepLoop find the interface when it is switched on after the app? (2026-12-24; Linux; machine: `audio-settings` guard)
 - Play with LIVE off. Does the line under LIVE show in time, and stay away when you only touch the strings? Press REC anyway: do you see NOTHING LIVE on the lane from where you stand? (2026-12-24; machine: `jam-keys`)
 - RETAKE, first round: press REC on an empty track in the middle of it. Does that track say NEXT at once, and is the round before it whole? (2026-12-24; machine: `tests/retake.rs`)

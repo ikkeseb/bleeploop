@@ -74,15 +74,9 @@ async function configure() {
   return { picks: values(), device: first };
 }
 
-/** Organ in slot A, as a player picks it: with the chain drawn (every Linux build unless
- * `BLEEPLOOP_TEST_CHAIN=0`), from the `+` menu, which heads the chain with a SYNTH playing Organ (or picks Organ
- * on the SYNTH already there); on the legacy seats, from the slot's source picker. */
+/** Organ in slot A, as a player picks it: from the `+` menu, which heads the chain with a SYNTH playing Organ
+ * (or picks Organ on the SYNTH already there). */
 async function pickOrgan(lf) {
-  if (!lf.platform.chain.available) {
-    select('Source for slot A', 'organ');
-    await until('Organ selected', () => lf.slotIds()[0] === 'organ' && lf.activeSlot() === 0);
-    return;
-  }
   const organ = SYNTHS.findIndex((s) => s.id === 'organ');
   const add = document.querySelector('.slot--a .unit-add');
   check(add && add.getClientRects().length, "Missing slot A's +");

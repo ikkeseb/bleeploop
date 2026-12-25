@@ -4,17 +4,9 @@
   --lift: #fff3e0;
   --cut: #ffb02e;
 }
-.ott__db {
+.ott .uface__db {
   left: 4px;
   width: 24px;
-  transform: translateY(-50%);
-  text-align: right;
-  font: 500 12px / 1 var(--font-num);
-  font-variant-numeric: tabular-nums;
-  color: var(--faint);
-}
-.ott__db.is-zero {
-  color: var(--legend);
 }
 .ott__band {
   top: 8px;

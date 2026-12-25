@@ -1,7 +1,7 @@
 //! The JACK chain profile's lifecycle on the shared chain host (`chain_cmds::Chains`, `unit_host`,
 //! `chain::Model`), as the JACK host drives it: an idle engine serviced and rendered by hand (no
 //! device), a new engine only through the real handoff (`EngineHost::new_engine`), a fault only through
-//! `Core::retire_engine`, fake plugin owners (`unit_owner::test_support`) and fake built-ins. The
+//! `Core::retire_latched`, fake plugin owners (`unit_owner::test_support`) and fake built-ins. The
 //! Windows tests (`engine_io/chain_tests.rs`, `chain_cmds_tests.rs`) prove the shared code on the
 //! Windows device fake; these prove the JACK adapter around it, and the cases only it meets (an
 //! interval with no engine, a close that keeps its engine).
@@ -18,23 +18,23 @@ use lf_engine::{
 };
 use tauri::ipc::Channel;
 
-use super::chain::{GateStatus, PlateState, Plate, PluginRef, UnitSpec, WireParams};
-use super::chain_cmds::{Added, Chains, Reloaded};
-use super::ends::FeedDrain;
-use super::mode;
-use super::plugins::EngineSlot;
-use super::unit_host::{self, Admit, BuiltinFactory, OpState, Params, Terms, Unit, UnitHost};
-use super::wire::{InputEvent, InputItem, WireCommand};
-use super::{lock, Core, DeviceEvent, EngineHost};
+use crate::engine_io::chain::{GateStatus, PlateState, Plate, PluginRef, UnitSpec, WireParams};
+use crate::engine_io::chain_cmds::{Added, Chains, Reloaded};
+use crate::engine_io::ends::FeedDrain;
+use crate::engine_io::plugins::EngineSlot;
+use crate::engine_io::unit_host::{self, Admit, BuiltinFactory, OpState, Params, Terms, Unit, UnitHost};
+use crate::engine_io::wire::{InputEvent, InputItem, WireCommand};
+use super::{lock, DeviceEvent, EngineHost};
+use crate::engine_io::RebuildHook;
 use crate::host::engine_slot::{EventSink, PluginFormat};
-use crate::host::tone::{decode as decode_tone, encode as encode_tone, Tone, ToneBinding, ToneStore};
+use crate::host::tone::{decode as decode_tone, encode as encode_tone, TempDir, Tone, ToneBinding, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit, FakePluginConfig};
 use crate::host::unit_owner::{Answer, UnitOwner};
 use crate::host::{PluginDescriptor, PluginHostState};
 
-const RATE: u32 = 48_000;
-const OTHER: u32 = 44_100;
-const BLOCK: usize = 256;
+pub(super) const RATE: u32 = 48_000;
+pub(super) const OTHER: u32 = 44_100;
+pub(super) const BLOCK: usize = 256;
 /// How long a wait for an owner thread may take before the test fails.
 const PATIENCE: Duration = Duration::from_secs(10);
 const ECHO_LEVEL: UnitParam = UnitParam::Send(InputSendParam::EchoLevel);
@@ -43,21 +43,25 @@ const ECHO_LEVEL: UnitParam = UnitParam::Send(InputSendParam::EchoLevel);
 /// two, so these tests run one after another.
 static ONE_RIG: Mutex<()> = Mutex::new(());
 
-/// One install of the chain host per test: its own core in the chain profile, its own `Chains`.
-struct Rig {
+/// One install of the chain host per test: its own core, its own `Chains`.
+pub(super) struct Rig {
     _one: MutexGuard<'static, ()>,
-    host: EngineHost,
-    /// Shared, so a test can reach it through the JACK profile's [`mode::Guarded`] as the app does.
-    chains: Arc<Chains>,
-    doc: PluginHostState,
-    epoch: u32,
-    slots: Mutex<[EngineSlot; SLOT_COUNT]>,
+    pub(super) host: EngineHost,
+    pub(super) chains: Arc<Chains>,
+    pub(super) doc: PluginHostState,
+    pub(super) epoch: u32,
+    pub(super) slots: Mutex<[EngineSlot; SLOT_COUNT]>,
     frame: i64,
 }
 
 impl Rig {
-    fn new() -> Rig {
+    pub(super) fn new() -> Rig {
         Rig::with_chains(Chains::new())
+    }
+
+    /// The app's chain host on JACK: a player's plugin must be in its scan, which answers `found`.
+    fn scanning(found: Vec<PluginDescriptor>) -> Rig {
+        Rig::with_chains(Chains::new().with_scan(Box::new(move |_: &[String]| Ok(found.clone()))))
     }
 
     fn with_factory(factory: Arc<dyn BuiltinFactory>) -> Rig {
@@ -69,7 +73,7 @@ impl Rig {
         let epoch = doc.begin_frontend_session();
         let rig = Rig {
             _one: lock(&ONE_RIG),
-            host: EngineHost { core: Arc::new(Core::for_chain()) },
+            host: EngineHost::default(),
             chains: Arc::new(chains),
             doc,
             epoch,
@@ -81,22 +85,14 @@ impl Rig {
     }
 
     /// A new engine at `rate` through the device open's handoff; it stays idle (no device).
-    fn engine_at(&self, rate: u32) {
-        self.host
-            .new_engine(rate, |run, engine| {
-                run.idle = Some(engine);
-                Ok(())
-            })
-            .expect("the new engine starts");
+    pub(super) fn engine_at(&self, rate: u32) {
+        self.host.new_engine(rate);
     }
 
     /// The idle engine faults as a callback's would (`stop_device`'s faulted branch): no engine is left.
     fn fault(&self) {
-        let mut run = lock(&self.host.core.run);
-        run.events.push(DeviceEvent::EngineFaulted);
-        let engine = run.idle.take();
-        run.frame = 0;
-        self.host.core.retire_engine(&mut run, engine);
+        self.host.core.latch_fault(&mut lock(&self.host.core.rt));
+        self.host.core.retire_latched(&mut lock(&self.host.core.jack.run));
     }
 
     /// What the feed thread's idle pass does to the slots: apply their ports' messages.
@@ -105,7 +101,7 @@ impl Rig {
     }
 
     /// One feed tick.
-    fn tick(&self) -> FeedDrain {
+    pub(super) fn tick(&self) -> FeedDrain {
         self.host.drain_feed_taps(&mut Vec::new(), None, None, None)
     }
 
@@ -115,14 +111,14 @@ impl Rig {
     }
 
     /// [`Rig::render`], answering the loudest sample of the master's two channels over the blocks.
-    fn render_peak(&mut self, blocks: usize) -> f32 {
+    pub(super) fn render_peak(&mut self, blocks: usize) -> f32 {
         let silent = [0.0f32; BLOCK];
         let (mut l, mut r) = ([0.0; BLOCK], [0.0; BLOCK]);
         let mut peak = 0.0f32;
         for _ in 0..blocks {
             {
-                let mut run = lock(&self.host.core.run);
-                let engine = run.idle.as_mut().expect("an idle engine");
+                let mut rt = lock(&self.host.core.rt);
+                let engine = rt.engine.as_mut().expect("an idle engine");
                 let cx = ProcessContext { frame: self.frame, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
                 engine.process_inputs(&cx, [[&silent, &silent], [&silent, &silent]], &mut l, &mut r);
             }
@@ -133,7 +129,7 @@ impl Rig {
     }
 
     /// Service and tick until `done` holds, at most [`PATIENCE`]; else fail with `what`.
-    fn until(&self, what: &str, mut done: impl FnMut(&Rig) -> bool) {
+    pub(super) fn until(&self, what: &str, mut done: impl FnMut(&Rig) -> bool) {
         let deadline = Instant::now() + PATIENCE;
         loop {
             self.service();
@@ -175,8 +171,8 @@ impl Rig {
 
     /// Slot 0's seats in the idle engine, in engine order, with their bypass (none without an engine).
     fn seats(&self) -> Vec<(UnitId, bool)> {
-        let run = lock(&self.host.core.run);
-        run.idle.as_ref().map(|e| e.chain(0).map(|s| (s.unit, s.bypassed)).collect()).unwrap_or_default()
+        let rt = lock(&self.host.core.rt);
+        rt.engine.as_ref().map(|e| e.chain(0).map(|s| (s.unit, s.bypassed)).collect()).unwrap_or_default()
     }
 
     fn seat_ids(&self) -> Vec<UnitId> {
@@ -188,22 +184,21 @@ impl Rig {
         lock(&self.host.core.state).model.snapshot().chains[0].units.iter().map(|u| u.id).collect()
     }
 
-    fn plate(&self, id: UnitId) -> Option<Plate> {
+    pub(super) fn plate(&self, id: UnitId) -> Option<Plate> {
         lock(&self.host.core.state).model.find_plate(id).map(|(_, p)| p.clone())
     }
 
-    fn seated(&self, id: UnitId) -> bool {
+    pub(super) fn seated(&self, id: UnitId) -> bool {
         self.plate(id).is_some_and(|p| p.seated_in_engine && p.state == PlateState::Seated)
     }
 
-    /// The JACK shutdown's chain steps in its order (`linux_audio::shutdown`, which needs the app's
+    /// The JACK shutdown's chain steps in its order (`mode::run_shutdown`, which closes a rig
     /// handle): closing and the unloads while the engine is there, then the close, the retained engine
     /// evicted, the owners joined.
-    fn shutdown(&self) {
+    pub(super) fn shutdown(&self) {
         self.host.set_closing();
         self.chains.unload_all(&self.host);
-        self.host.close();
-        self.host.core.retire_idle();
+        self.host.shutdown();
         self.chains.join_all();
     }
 }
@@ -386,8 +381,8 @@ fn move_past_a_reseating_unit_acked_before_it_returns_keeps_engine_order() {
 fn move_past_a_reseating_unit_queued_when_it_returns_keeps_engine_order() {
     let (rig, hold, exited) = a_seated_b_reseating();
     let op = {
-        // No idle pass while `run` is held: the move and B's install wait on the port, in that order.
-        let _run = lock(&rig.host.core.run);
+        // No idle pass while `rt` is held: the move and B's install wait on the port, in that order.
+        let _rt = lock(&rig.host.core.rt);
         let op = rig.host.move_unit(10, 1).expect("the move is queued");
         hold.release();
         wait_for("B's install queues behind the move", || lock(&rig.host.core.state).model.has_pending_install(0, 20));
@@ -487,7 +482,7 @@ fn removal_after_a_fault_takes_the_plate_with_no_engine() {
     let exited = Arc::new(AtomicBool::new(false));
     assert_eq!(rig.add(10, 0, exits(&exited)), Ok(Added::Seated));
     rig.fault();
-    assert!(lock(&rig.host.core.run).idle.is_none());
+    assert!(lock(&rig.host.core.rt).engine.is_none());
     assert_eq!(rig.plates(), [10], "the plate outlives the engine");
     assert_eq!(rig.remove(10), Ok(()));
     assert!(rig.plates().is_empty());
@@ -517,15 +512,15 @@ fn refused_install_drained_after_its_id_is_re_added_leaves_the_replacement() {
 
     let exited = Arc::new(AtomicBool::new(false));
     let added = {
-        // No idle pass while `run` is held: the replacement's install stays pending through the drain.
-        let run = lock(&rig.host.core.run);
+        // No idle pass while `rt` is held: the replacement's install stays pending through the drain.
+        let rt = lock(&rig.host.core.rt);
         std::thread::scope(|s| {
             let add = s.spawn(|| rig.add(10, 0, exits(&exited)));
             wait_for("the replacement's install queues behind the refused one", || queued() == 2);
             rig.tick();
             assert_eq!(queued(), 1, "the old refusal settled its own install");
             assert!(lock(&rig.host.core.state).model.has_pending_install(0, 10), "the replacement is still pending");
-            drop(run);
+            drop(rt);
             add.join().unwrap()
         })
     };
@@ -536,13 +531,22 @@ fn refused_install_drained_after_its_id_is_re_added_leaves_the_replacement() {
     assert!(exited.load(SeqCst) && exited_a.load(SeqCst));
 }
 
-/// A close leaves the frame it stopped at as the tuner's fence; a new engine counts from 0.
+/// An engine that panicked while idle is told and retired by the next tick, and one a new rate meets first
+/// neither hangs the open nor comes back.
 #[test]
-fn the_tuner_reads_an_engine_at_another_rate_from_its_first_frame() {
+fn an_idle_fault_is_retired_by_the_tick_and_never_hangs_an_open_at_another_rate() {
     let rig = Rig::new();
-    rig.host.core.tuner_fence.store(600 * 48_000, Relaxed);
+    let faulted = || lock(&rig.host.core.device_events).drain(..).any(|e| e == DeviceEvent::EngineFaulted);
+    rig.host.core.latch_fault(&mut lock(&rig.host.core.rt));
+    rig.host.publish_if_idle();
+    assert!(faulted() && lock(&rig.host.core.rt).engine.is_none(), "the tick retired it");
+    rig.engine_at(48_000);
+    rig.host.core.latch_fault(&mut lock(&rig.host.core.rt));
+    rig.host.core.break_tuner(600 * 48_000); // ten minutes in, a close; the next engine counts from 0
     rig.engine_at(44_100);
-    assert_eq!(rig.host.core.tuner_fence.load(Relaxed), 0);
+    assert_eq!(rig.host.core.tuner_fence.load(Relaxed), 0, "the tuner reads the new engine from its first frame");
+    assert!(faulted() && !lock(&rig.host.core.rt).faulted, "retired on the way to the new engine");
+    assert_eq!(rig.host.core.engine_rate(), Some(44_100));
 }
 
 /// An interval with no engine longer than the reseat deadline (a fault, the player reopening later):
@@ -564,8 +568,8 @@ fn engineless_interval_past_the_reseat_deadline_keeps_plates_and_held_commands()
 
     // Its removal stops the panicky echo during the idle pass: the engine is faulted there.
     let removed = rig.remove(30);
-    assert!(lock(&rig.host.core.run).idle.is_none(), "the idle engine's panic left no engine (remove: {removed:?})");
-    assert!(lock(&rig.host.core.run).events.contains(&DeviceEvent::EngineFaulted));
+    assert!(lock(&rig.host.core.rt).engine.is_none(), "the idle engine's panic left no engine (remove: {removed:?})");
+    assert!(lock(&rig.host.core.device_events).contains(&DeviceEvent::EngineFaulted));
     assert!(lock(&rig.host.core.state).gate.has(10), "the unapplied bypass is held");
 
     lock(&rig.host.core.state).model.advance_clock(Duration::from_secs(20));
@@ -600,11 +604,11 @@ fn queued_page_unit_commands_reach_the_new_engine_in_send_order() {
     }
     assert!(filled, "the command ring fills");
     {
-        let mut run = lock(&rig.host.core.run);
+        let mut input = lock(&rig.host.core.jack.input.0);
         // As beside a running device: a unit command is a one-shot the queue refuses with none.
-        let epoch = run.input.subscribe(&rig.host, 1.0, Channel::new(|_| Ok(())), true);
+        let epoch = input.subscribe(&rig.host, 1.0, Channel::new(|_| Ok(())), true);
         let items = [0.6, 0.9].map(|v| InputItem::Engine(WireCommand(Command::SetUnitParam(20, ECHO_LEVEL, v))));
-        assert_eq!(run.input.send(&rig.host, epoch, items.into(), true), Ok(None), "the page's queue takes both");
+        assert_eq!(input.send(&rig.host, epoch, items.into(), true), Ok(None), "the page's queue takes both");
     }
     rig.engine_at(OTHER);
     rig.until("the echo reseats", |r| r.seated(20));
@@ -641,10 +645,10 @@ fn shutdown_with_a_retained_engine_and_a_held_unload_joins_every_owner() {
     rig.host.set_closing();
     rig.chains.unload_all(&rig.host);
     let held = lock(&rig.host.core.state).model.slot_held(0);
-    rig.host.close();
-    assert!(lock(&rig.host.core.run).idle.is_some(), "the close kept the engine");
-    rig.host.core.retire_idle();
-    assert!(lock(&rig.host.core.run).idle.is_none(), "the shutdown evicted it");
+    rig.host.close().unwrap();
+    assert!(lock(&rig.host.core.rt).engine.is_some(), "the close kept the engine");
+    rig.host.shutdown();
+    assert!(lock(&rig.host.core.rt).engine.is_none(), "the shutdown evicted it");
     rig.chains.join_all();
     let took = started.elapsed();
     assert!(held, "the take held the latent unit's removal");
@@ -653,7 +657,7 @@ fn shutdown_with_a_retained_engine_and_a_held_unload_joins_every_owner() {
     assert_eq!(released.load(SeqCst), 2, "each owner released its plugin");
 }
 
-/// Between a fault's handoff and its retirement taking `settings` and `ends` (`Core::retire_engine`), a
+/// Between a fault's handoff and its retirement taking `settings` and `ends` (`swap_engine`), a
 /// feed tick or a send may win `settings`. The handoff has already settled every plate out of the engine
 /// (none `Seated`) and every kind that has a plate reseating, so the gate holds every unit command there
 /// (a kind toggle with nothing of its kind reseating does go into the old ring, which the retirement
@@ -693,7 +697,7 @@ fn fault_window_before_the_ends_go_lets_no_unit_command_into_the_old_ring() {
         drop(settings);
         fault.join().unwrap();
     });
-    assert!(lock(&rig.host.core.run).idle.is_none());
+    assert!(lock(&rig.host.core.rt).engine.is_none());
     rig.engine_at(RATE);
     hold.release();
     rig.until("both reseat", |r| r.seated(10) && r.seated(20));
@@ -743,14 +747,13 @@ fn reopen_after_a_failed_eviction_restamps_only_the_units_that_came_back() {
 /// An effect added after it seats behind it.
 #[test]
 fn plugin_the_scan_tags_an_effect_that_activates_as_a_source_seats_at_the_head() {
-    let rig = Rig::new();
+    let rig = Rig::scanning(vec![scanned(10, Some(true)), scanned(20, Some(true))]);
     let exited = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
-    let door = rig.door(vec![scanned(10, Some(true)), scanned(20, Some(true))]);
-    let added = rig.add_through(&door, 0, 10, plugin_spec(10), 0, FakePluginConfig { source: true, ..exits(&exited[0]) });
+    let added = rig.add_player(0, 10, plugin_spec(10), 0, FakePluginConfig { source: true, ..exits(&exited[0]) });
     assert_eq!(added, Ok(Added::Seated));
     rig.until("the source seats", |r| r.seated(10));
     assert!(rig.plate(10).is_some_and(|p| p.source), "its plate reads a source");
-    assert_eq!(rig.add_through(&door, 0, 20, plugin_spec(20), 1, exits(&exited[1])), Ok(Added::Seated));
+    assert_eq!(rig.add_player(0, 20, plugin_spec(20), 1, exits(&exited[1])), Ok(Added::Seated));
     rig.until("the effect seats", |r| r.seated(20));
     assert_eq!(rig.plates(), [10, 20]);
     assert_eq!(rig.seat_ids(), [10, 20]);
@@ -788,6 +791,29 @@ fn effect_behind_a_seat_that_reactivates_as_a_source_at_a_rebuild_parks_on_place
     finish(rig, &exited);
 }
 
+/// A device that fails to start gives the engine back as it was: at its frame, so the loops resume in
+/// place, and serviced while idle, so its chain still answers.
+#[test]
+fn a_failed_hand_over_gives_the_engine_back_at_its_frame_and_serviced() {
+    let rig = Rig::new();
+    let exited = Arc::new(AtomicBool::new(false));
+    assert_eq!(rig.add(10, 0, exits(&exited)), Ok(Added::Seated));
+    let core = &rig.host.core;
+    core.frame.store(4096, Relaxed);
+    let refused = rig.host.hand_over(|engine, frame| {
+        assert_eq!(frame, 4096);
+        assert!(core.running.load(Acquire), "no idle service meets it on its way");
+        Err::<(), _>(("no route".to_string(), engine))
+    });
+    assert_eq!(refused, Err("no route".to_string()));
+    assert_eq!(rig.seat_ids(), [10], "the engine there was");
+    assert_eq!(rig.add_echo(20, 1, 0.5), Ok(Added::Seated), "its slots are serviced");
+    let (engine, frame) = core.take_idle(&mut lock(&core.jack.run)).expect("the engine is back");
+    assert_eq!(frame, 4096);
+    core.park(engine, false);
+    finish(rig, std::slice::from_ref(&exited));
+}
+
 /// An effect seated alone that re-activates as a source at a rebuild heads its chain: at the head a seat
 /// may change role, so it reseats in the next engine a source, as on Windows.
 #[test]
@@ -813,6 +839,18 @@ fn effect_alone_that_reactivates_as_a_source_at_a_rebuild_reseats_a_source() {
 /// ECHO seated would do nothing.
 #[test]
 fn kind_toggle_sent_while_a_fault_retires_the_engine_reaches_the_next_one() {
+    /// Runs its closure once, from the swap's `rebuild`: the old engine is out, its ends still there.
+    struct MidSwap<F>(Mutex<Option<F>>);
+    impl<F: FnOnce() + Send> RebuildHook for MidSwap<F> {
+        fn pause(&self) {}
+        fn rebuild(&self, _generation: u64) -> Vec<Command> {
+            if let Some(run) = lock(&self.0).take() {
+                run();
+            }
+            Vec::new()
+        }
+        fn resume(&self) {}
+    }
     let mut rig = Rig::new();
     let exited = Arc::new(AtomicBool::new(false));
     assert_eq!(rig.add(10, 0, exits(&exited)), Ok(Added::Seated));
@@ -820,7 +858,7 @@ fn kind_toggle_sent_while_a_fault_retires_the_engine_reaches_the_next_one() {
     let seen = Arc::new(Mutex::new(None));
     {
         let (host, seen) = (rig.host.clone(), seen.clone());
-        *lock(&rig.host.core.before_retire_locks) = Some(Box::new(move || {
+        *lock(&rig.host.core.rebuild_hook) = Some(Arc::new(MidSwap(Mutex::new(Some(move || {
             let quiet = {
                 let state = lock(&host.core.state);
                 state.gate.is_empty() && !state.model.kind_reseating(UnitKind::Echo) && state.model.kind_reseating(UnitKind::Plugin)
@@ -829,14 +867,14 @@ fn kind_toggle_sent_while_a_fault_retires_the_engine_reaches_the_next_one() {
             let before = pushed();
             let sent = host.send(toggle);
             *lock(&seen) = Some((quiet, sent, before, pushed()));
-        }));
+        })))));
     }
     rig.fault();
     let (quiet, sent, before, after) = lock(&seen).take().expect("the retirement ran the hook");
     assert!(quiet, "the gate is empty, no echo reseats, the plugin does");
     assert_eq!(sent, Ok(()));
     assert_eq!(after, before.map(|n| n + 1), "the gate let the toggle into the old ring");
-    assert!(lock(&rig.host.core.run).idle.is_none());
+    assert!(lock(&rig.host.core.rt).engine.is_none());
     assert!(lock(&rig.host.core.state).gate.holds_kind_toggle(), "the retirement kept the toggle for the next engine");
     rig.engine_at(RATE);
     assert_eq!(rig.add_echo(20, 1, 0.5), Ok(Added::Seated));
@@ -1184,8 +1222,8 @@ fn r_a_c_seated_b_reseating() -> (Rig, Arc<Hold>, [Arc<AtomicBool>; 4]) {
 fn move_behind_a_queued_removal_keeps_its_target_past_a_reseating_unit() {
     let (rig, hold, exited) = r_a_c_seated_b_reseating();
     let (removal, mv) = {
-        // No idle pass while `run` is held: the removal and the move wait on the port, in that order.
-        let _run = lock(&rig.host.core.run);
+        // No idle pass while `rt` is held: the removal and the move wait on the port, in that order.
+        let _rt = lock(&rig.host.core.rt);
         let unit_host::Removal::Sent(removal) = rig.host.remove_unit(5).expect("the removal is queued") else {
             panic!("R is seated: its removal is sent")
         };
@@ -1229,8 +1267,8 @@ mod order_property {
     use lf_engine::grid::Frame;
     use lf_engine::{ChainSeat, SeatOp, SeatOutcome, SeatRefusal, UnitId, UnitKind, SLOT_COUNT};
 
-    use super::super::chain::{Model, PendingKind, PendingOp, PlateState, PlateTarget};
-    use super::super::unit_host::{Op, OpState, Spec, Table};
+    use crate::engine_io::chain::{Model, PendingKind, PendingOp, PlateState, PlateTarget};
+    use crate::engine_io::unit_host::{Op, OpState, Spec, Table};
 
     /// Cases per run; each a fresh model, its seed its index.
     const CASES: u64 = 4000;
@@ -1942,7 +1980,7 @@ mod order_property {
     /// role its plate reads now, so S, an effect, names no place and B heads the row.
     #[test]
     fn move_ahead_of_a_former_source_whose_reseat_a_rebuild_cut_lands_as_asked() {
-        use super::super::unit_host::Activated;
+        use crate::engine_io::unit_host::Activated;
         let mut sim = Sim::new(0);
         let s = sim.add_unit(true, false);
         let (b, c) = (sim.add_unit(false, false), sim.add_unit(false, false));
@@ -2128,7 +2166,7 @@ impl UnitProcessor for TestRole {
 /// G landed behind C. Driven straight through the host.
 #[test]
 fn ninth_plugin_that_activates_as_an_effect_is_refused_full_at_submit_and_a_later_move_keeps_its_place() {
-    use super::unit_host::{Activated, Spec, SubmitError};
+    use crate::engine_io::unit_host::{Activated, Spec, SubmitError};
     let rig = Rig::new();
     let ids: [UnitId; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
     let (s, b, g, x) = (1, 3, 8, 9);
@@ -2196,7 +2234,7 @@ impl UnitProcessor for Latent {
 /// Plugin effect `id` reserved at plate `at` of slot 0 and activated reporting `latency`, driven straight
 /// through the host as its owner would.
 fn latent_host(rig: &Rig, id: UnitId, at: usize, latency: Frame) -> UnitHost {
-    use super::unit_host::{Activated, Spec};
+    use crate::engine_io::unit_host::{Activated, Spec};
     let plugin = PluginRef { format: "clap".into(), path: format!("/tmp/lf-chain-test-latent-{id}.clap"), id: format!("test.latent.{id}") };
     let u = rig.host.unit(0, id, Spec::Plugin(plugin), at, false).expect("a seat is free");
     u.activated(Activated { name: format!("unit {id}"), source: false, latency });
@@ -2210,7 +2248,7 @@ fn submit_latent(u: &UnitHost, latency: Frame) -> Result<unit_host::Op, unit_hos
 
 /// What slot 0's chain sums to in the idle engine.
 fn engine_chain_latency(rig: &Rig) -> Frame {
-    lock(&rig.host.core.run).idle.as_ref().map_or(0, |e| e.chain(0).map(|s| Frame::from(s.latency)).sum())
+    lock(&rig.host.core.rt).engine.as_ref().map_or(0, |e| e.chain(0).map(|s| Frame::from(s.latency)).sum())
 }
 
 /// The host judges the engine's `Latency` at submit by the engine's own comparison (`Rack::judge`:
@@ -2221,7 +2259,7 @@ fn engine_chain_latency(rig: &Rig) -> Frame {
 /// D (0 frames) still fits, and seats.
 #[test]
 fn an_install_that_sums_the_chain_to_its_budget_seats_and_one_frame_past_it_is_refused_at_submit() {
-    use super::unit_host::SubmitError;
+    use crate::engine_io::unit_host::SubmitError;
     let rig = Rig::new();
     let max = max_chain_latency(RATE);
     let ua = latent_host(&rig, 1, 0, 100);
@@ -2251,7 +2289,7 @@ fn an_install_that_sums_the_chain_to_its_budget_seats_and_one_frame_past_it_is_r
 /// reseat then takes the chain past the budget, and is refused `Latency` at submit, as the engine would.
 #[test]
 fn a_reseat_inside_the_budget_beside_a_seat_whose_new_activation_is_past_it_is_not_refused() {
-    use super::unit_host::SubmitError;
+    use crate::engine_io::unit_host::SubmitError;
     let rig = Rig::new();
     let max = max_chain_latency(RATE);
     let ua = latent_host(&rig, 1, 0, 100);
@@ -2264,7 +2302,7 @@ fn a_reseat_inside_the_budget_beside_a_seat_whose_new_activation_is_past_it_is_n
         let op = u.withdraw().expect("the withdrawal is queued");
         rig.until("the withdrawal applies", |r| lock(&r.host.core.state).poll(op) == OpState::Applied);
     }
-    use super::unit_host::Activated;
+    use crate::engine_io::unit_host::Activated;
     ub.activated(Activated { name: "unit 2".into(), source: false, latency: max });
     ua.activated(Activated { name: "unit 1".into(), source: false, latency: max - 1000 });
     assert_eq!(rig.plate(2).map(|p| p.latency), Some(max), "B's plate reads its new activation");
@@ -2305,7 +2343,7 @@ impl UnitProcessor for LatentSource {
 /// the move's engine index (2), the engine refused it `Latency`, and the move named C's own seat.
 #[test]
 fn source_past_the_budget_is_refused_latency_at_submit_and_a_later_move_keeps_its_place() {
-    use super::unit_host::{Activated, Spec, SubmitError};
+    use crate::engine_io::unit_host::{Activated, Spec, SubmitError};
     let rig = Rig::new();
     let max = max_chain_latency(RATE);
     let (a, b, c, s) = (1, 2, 3, 4);
@@ -2349,7 +2387,7 @@ fn source_past_the_budget_is_refused_latency_at_submit_and_a_later_move_keeps_it
 ///    the engine refuses first counts no latency in the projection.
 #[test]
 fn an_install_the_engine_refuses_placement_is_never_answered_latency_at_submit() {
-    use super::unit_host::Activated;
+    use crate::engine_io::unit_host::Activated;
     let rig = Rig::new();
     let max = max_chain_latency(RATE);
     let (a, b) = (1, 2);
@@ -2419,21 +2457,15 @@ fn instrument(exited: &Arc<AtomicBool>) -> FakePluginConfig {
 }
 
 impl Rig {
-    /// The app's door into the chain on JACK ([`mode::Guarded`]), over this rig's chains, its scan
-    /// answering `found`.
-    fn door(&self, found: Vec<PluginDescriptor>) -> mode::Guarded {
-        mode::Guarded::new(self.chains.clone(), Box::new(move |_: &[String]| Ok(found.clone())))
-    }
-
-    /// The player's add through `door` (`chain_add`'s path), a plugin's load a fake made by `cfg`.
-    fn add_through(&self, door: &mode::Guarded, slot: usize, id: UnitId, spec: UnitSpec, at: usize, cfg: FakePluginConfig) -> Result<Added, String> {
+    /// The player's add (`chain_add`'s path), a plugin's load a fake made by `cfg`.
+    fn add_player(&self, slot: usize, id: UnitId, spec: UnitSpec, at: usize, cfg: FakePluginConfig) -> Result<Added, String> {
         let open = move |_: PluginFormat, _: &PluginRef, host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
             spawn_fake_unit(host, sink, tone, cfg.clone())
         };
-        door.add(&self.host, (&self.doc, self.epoch), &self.slots, None, slot, id, spec, at, None, Arc::new(|_| {}), &open)
+        self.chains.add(&self.host, (&self.doc, self.epoch), &self.slots, None, slot, id, spec, at, None, Arc::new(|_| {}), &open)
     }
 
-    fn send_now(&self, command: Command) {
+    pub(super) fn send_now(&self, command: Command) {
         self.host.send(TimedCommand { frame: None, command }).expect("the ring takes it");
     }
 
@@ -2447,15 +2479,14 @@ impl Rig {
     }
 }
 
-/// The player's SYNTH, asked behind an ECHO through the JACK door, seats at the head (a source goes
+/// The player's SYNTH, asked behind an ECHO by the player's add, seats at the head (a source goes
 /// there, as on Windows): `[SYNTH, ECHO]` in the plates and the engine, its plate a source. Slot 0's
 /// notes play it; with no note it is silent.
 #[test]
 fn synth_added_behind_an_effect_through_the_jack_door_seats_at_the_head_and_plays_the_slots_notes() {
     let mut rig = Rig::new();
-    let door = rig.door(Vec::new());
-    assert_eq!(rig.add_through(&door, 0, 10, echo_spec(), 0, FakePluginConfig::default()), Ok(Added::Seated));
-    assert_eq!(rig.add_through(&door, 0, 20, synth_spec(Vec::new()), 1, FakePluginConfig::default()), Ok(Added::Seated));
+    assert_eq!(rig.add_player(0, 10, echo_spec(), 0, FakePluginConfig::default()), Ok(Added::Seated));
+    assert_eq!(rig.add_player(0, 20, synth_spec(Vec::new()), 1, FakePluginConfig::default()), Ok(Added::Seated));
     rig.until("both seated", |r| r.seated(10) && r.seated(20));
     assert_eq!(rig.plates(), [20, 10], "the source went to the head");
     assert_eq!(rig.seat_ids(), [20, 10]);
@@ -2466,14 +2497,13 @@ fn synth_added_behind_an_effect_through_the_jack_door_seats_at_the_head_and_play
     rig.shutdown();
 }
 
-/// A plugin the scan tags an instrument passes the JACK door, seats at the head of an empty chain, reads
+/// A plugin the scan tags an instrument passes the player's add, seats at the head of an empty chain, reads
 /// a source, and hears the slot's notes (the fake plays [`TONE`] while a key is held).
 #[test]
 fn instrument_plugin_the_scan_tags_an_instrument_seats_at_the_head_and_hears_the_notes() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::scanning(vec![scanned(30, Some(false))]);
     let exited = Arc::new(AtomicBool::new(false));
-    let door = rig.door(vec![scanned(30, Some(false))]);
-    assert_eq!(rig.add_through(&door, 0, 30, plugin_spec(30), 0, instrument(&exited)), Ok(Added::Seated));
+    assert_eq!(rig.add_player(0, 30, plugin_spec(30), 0, instrument(&exited)), Ok(Added::Seated));
     rig.until("seated", |r| r.seated(30));
     assert_eq!(rig.seat_ids(), [30]);
     assert!(rig.plate(30).is_some_and(|p| p.source), "its plate reads a source");
@@ -2481,12 +2511,74 @@ fn instrument_plugin_the_scan_tags_an_instrument_seats_at_the_head_and_hears_the
     assert!(quiet < 1e-6, "no note, no sound: {quiet}");
     // Slot gain and master volume are unity; the master limiter (Blink's compressor, threshold -1 dB,
     // ratio 20, hard knee) passes a level this far under its threshold unreduced but always applies
-    // Blink's makeup gain, (1 / curve(1))^0.6 (`dsp/compressor.rs` `latch`): curve(1) is -1 + 1/20 dB.
+    // Blink's makeup gain, (1 / curve(1))^0.6 (`dsp/compressor.rs`): curve(1) is -1 + 1/20 dB.
     let makeup = 10f32.powf((1.0 - 1.0 / 20.0) / 20.0 * 0.6);
     let expected = TONE * makeup;
     assert!((heard - expected).abs() < 0.01 * expected, "the held key plays its level through the master: {heard}, expected {expected}");
     rig.shutdown();
     assert!(exited.load(SeqCst));
+}
+
+/// The player's add and reload of a plugin the scan does not find, or finds under another id, are refused
+/// before anything is built: no load starts, the chain, its tone files and the parked tones stay as they
+/// were, and each edit goes through once the scan finds its plugin.
+#[test]
+fn add_and_reload_of_a_plugin_the_scan_does_not_find_are_refused_and_change_nothing() {
+    for (case, other_id) in [("absent", None), ("another id", Some("test.other"))] {
+        let tones = TempDir::new("jack-unscanned");
+        let store = tones.store();
+        let scan = Arc::new(Mutex::new(vec![scanned(10, Some(true))]));
+        let answers = scan.clone();
+        let rig = Rig::with_chains(Chains::new().with_scan(Box::new(move |_: &[String]| Ok(lock(&answers).clone()))));
+        let doc = (&rig.doc, rig.epoch);
+        let exited: [Arc<AtomicBool>; 3] = std::array::from_fn(|_| Arc::new(AtomicBool::new(false)));
+        let opens = Arc::new(AtomicUsize::new(0));
+        let opener = |exited: &Arc<AtomicBool>| {
+            let (opens, cfg) = (opens.clone(), FakePluginConfig { adopt_tone: true, ..exits(exited) });
+            move |_: PluginFormat, _: &PluginRef, host: UnitHost, sink: EventSink, tone: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
+                opens.fetch_add(1, SeqCst);
+                spawn_fake_unit(host, sink, tone, cfg.clone())
+            }
+        };
+        let (old, new) = (plugin_spec(10).plugin.expect("a plugin spec"), plugin_spec(20).plugin.expect("a plugin spec"));
+        let added = rig.chains.add(&rig.host, doc, &rig.slots, Some(store), 0, 10, plugin_spec(10), 0, None, Arc::new(|_| {}), &opener(&exited[0]));
+        assert_eq!(added, Ok(Added::Seated));
+        let rev = lock(&rig.host.core.state).model.snapshot().rev;
+        rig.host.chain_told(rev, 1);
+        let bytes = |plugin: &PluginRef, state: &[u8]| encode_tone(&Tone { identity: plugin.clone(), name: "FakePlugin".into(), state: state.to_vec() });
+        let imported = rig.chains.tone_import(&rig.host, doc, Some(store), 0, &bytes(&old, b"fresh"), &old, Some(10)).expect("the tone imports");
+        let old_token = imported.token.expect("a token for the seated unit");
+        let named = rig.chains.park_named(doc, Some(store), 0, &bytes(&new, b"named"), &new).expect("the named tone parks");
+        let new_token = named.token.expect("a token for the add");
+        rig.tick();
+
+        let reload = || rig.chains.reload(&rig.host, doc, Some(store), 10, old.clone(), 1, old_token, Arc::new(|_| {}), &opener(&exited[1]));
+        let add = || rig.chains.add(&rig.host, doc, &rig.slots, Some(store), 0, 20, plugin_spec(20), 1, Some(new_token), Arc::new(|_| {}), &opener(&exited[2]));
+        let files = || ["unit-10.tone", "unit-10.pin", "unit-20.tone", "unit-20.pin"].map(|f| std::fs::read(tones.0.join(f)).ok());
+        let before = files();
+        let found = |id| other_id.map(|other: &str| PluginDescriptor { id: other.into(), ..scanned(id, Some(true)) });
+        *lock(&scan) = [found(10), found(20)].into_iter().flatten().collect();
+        let refused = "the plugin is not in this launch's plugin scan";
+        assert_eq!(reload(), Err(refused.to_string()), "{case}: the reload");
+        assert_eq!(add(), Err(refused.to_string()), "{case}: the add");
+        assert_eq!(opens.load(SeqCst), 1, "{case}: only the old unit's load ever ran");
+        assert_eq!((rig.plates(), rig.seat_ids()), (vec![10], vec![10]), "{case}: the old chain plays on");
+        assert!(rig.seated(10) && !exited[0].load(SeqCst), "{case}: the old instance stays");
+        assert_eq!(files(), before, "{case}: every tone file as before");
+        assert!(rig.chains.tone_parked(old_token, &old) && rig.chains.tone_parked(new_token, &new), "{case}: both tones still parked");
+
+        *lock(&scan) = vec![scanned(10, Some(true)), scanned(20, Some(true))];
+        assert_eq!(reload(), Ok(Reloaded::Reloaded), "{case}: the next reload");
+        rig.until("the fresh instance seats", |r| r.seated(10) && !r.plate(10).is_some_and(|p| p.reloading));
+        assert_eq!(add(), Ok(Added::Seated), "{case}: the next add");
+        rig.until("both seated", |r| r.seated(10) && r.seated(20));
+        assert_eq!(rig.seat_ids(), [10, 20], "{case}");
+        for (unit, state) in [(10, b"fresh"), (20, b"named")] {
+            let taken = rig.chains.tone_take(&rig.host, doc, unit).expect("the unit answers a take");
+            assert_eq!(decode_tone(&taken).expect("the take decodes").state, state, "{case}: unit {unit} plays its parked tone");
+        }
+        finish(rig, &exited);
+    }
 }
 
 /// A second source in a slot replaces the seated one at the head, as `UnitHost::submit` sends it on
@@ -2495,14 +2587,13 @@ fn instrument_plugin_the_scan_tags_an_instrument_seats_at_the_head_and_hears_the
 /// stays silent); the next note plays the new head.
 #[test]
 fn a_second_source_replaces_the_head() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::scanning(vec![scanned(30, Some(false))]);
     let exited = Arc::new(AtomicBool::new(false));
-    let door = rig.door(vec![scanned(30, Some(false))]);
-    assert_eq!(rig.add_through(&door, 0, 20, synth_spec(Vec::new()), 0, FakePluginConfig::default()), Ok(Added::Seated));
+    assert_eq!(rig.add_player(0, 20, synth_spec(Vec::new()), 0, FakePluginConfig::default()), Ok(Added::Seated));
     rig.until("the SYNTH seats", |r| r.seated(20));
     let (_, heard) = rig.silent_then_note(60, 32);
     assert!(heard > 1e-3, "the SYNTH plays the held note: {heard}");
-    assert_eq!(rig.add_through(&door, 0, 30, plugin_spec(30), 1, instrument(&exited)), Ok(Added::Seated));
+    assert_eq!(rig.add_player(0, 30, plugin_spec(30), 1, instrument(&exited)), Ok(Added::Seated));
     rig.until("the SYNTH's plate goes", |r| r.plates() == [30] && r.seated(30));
     rig.render(4);
     assert_eq!(rig.seat_ids(), [30], "one source at the head");
@@ -2516,16 +2607,15 @@ fn a_second_source_replaces_the_head() {
     assert!(exited.load(SeqCst));
 }
 
-/// A reload of an instrument plugin through the JACK door seats the fresh instance at the head under the
+/// A reload of an instrument plugin by the player's add seats the fresh instance at the head under the
 /// same id (`Reloaded`), still a source, still playing the slot's notes.
 #[test]
 fn reload_of_an_instrument_plugin_keeps_it_at_the_head() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::scanning(vec![scanned(30, Some(false))]);
     let dir = std::env::temp_dir().join(format!("bleeploop-jack-reload-instrument-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = ToneStore::new(dir.clone());
     let exited = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
-    let door = rig.door(vec![scanned(30, Some(false))]);
     let spec = plugin_spec(30);
     let plugin = spec.plugin.clone().expect("a plugin spec");
     let opener = |cfg: FakePluginConfig| {
@@ -2534,7 +2624,7 @@ fn reload_of_an_instrument_plugin_keeps_it_at_the_head() {
         }
     };
     let doc = (&rig.doc, rig.epoch);
-    let added = door.add(&rig.host, doc, &rig.slots, Some(&store), 0, 30, spec, 0, None, Arc::new(|_| {}), &opener(instrument(&exited[0])));
+    let added = rig.chains.add(&rig.host, doc, &rig.slots, Some(&store), 0, 30, spec, 0, None, Arc::new(|_| {}), &opener(instrument(&exited[0])));
     assert_eq!(added, Ok(Added::Seated));
     let rev = lock(&rig.host.core.state).model.snapshot().rev;
     rig.host.chain_told(rev, 1);
@@ -2542,7 +2632,7 @@ fn reload_of_an_instrument_plugin_keeps_it_at_the_head() {
     let imported = rig.chains.tone_import(&rig.host, doc, Some(&store), 0, &bytes, &plugin, Some(30)).expect("the tone imports");
     let token = imported.token.expect("a token for the seated unit");
     rig.tick();
-    let reloaded = door.reload(&rig.host, doc, Some(&store), 30, plugin.clone(), 1, token, Arc::new(|_| {}), &opener(instrument(&exited[1])));
+    let reloaded = rig.chains.reload(&rig.host, doc, Some(&store), 30, plugin.clone(), 1, token, Arc::new(|_| {}), &opener(instrument(&exited[1])));
     assert_eq!(reloaded, Ok(Reloaded::Reloaded));
     wait_for("the old instance's owner ends", || exited[0].load(SeqCst));
     rig.until("the fresh instance seats", |r| r.seated(30) && !r.plate(30).is_some_and(|p| p.reloading));
@@ -2586,13 +2676,13 @@ impl Rig {
             }
             Ok(())
         });
-        let epoch = lock(&self.host.core.run).input.subscribe(&self.host, 1.0, channel, true);
+        let epoch = lock(&self.host.core.jack.input.0).subscribe(&self.host, 1.0, channel, true);
         Page { epoch, held }
     }
 
     /// The page's batch through `input_send`, as beside a running device.
     fn input(&self, page: &Page, items: Vec<InputItem>) -> Result<Option<&'static str>, String> {
-        lock(&self.host.core.run).input.send(&self.host, page.epoch, items, true)
+        lock(&self.host.core.jack.input.0).send(&self.host, page.epoch, items, true)
     }
 
     /// `unit`'s `param` as its plate reads it (the engine's applied value, through the feed).
@@ -2617,10 +2707,9 @@ impl Rig {
         lock(&self.host.core.ends).as_ref().map_or(0, |ends| ends.pushed)
     }
 
-    /// A SYNTH added at the head of `slot` through the JACK door, seated.
+    /// A SYNTH added at the head of `slot` by the player's add, seated.
     fn seat_synth(&self, slot: usize, id: UnitId, params: Vec<(UnitParam, f64)>) {
-        let door = self.door(Vec::new());
-        assert_eq!(self.add_through(&door, slot, id, synth_spec(params), 0, FakePluginConfig::default()), Ok(Added::Seated));
+        assert_eq!(self.add_player(slot, id, synth_spec(params), 0, FakePluginConfig::default()), Ok(Added::Seated));
         self.until("the SYNTH seats", |r| r.seated(id));
     }
 }
@@ -2648,12 +2737,11 @@ fn select(slot: u8) -> InputItem {
 /// is held) shows the release: it falls silent only when the NoteOff reached the engine.
 #[test]
 fn page_pick_on_a_seated_synth_switches_once_and_releases_what_sounds() {
-    let mut rig = Rig::new();
+    let mut rig = Rig::scanning(vec![scanned(30, Some(true))]);
     let exited = Arc::new(AtomicBool::new(false));
     rig.seat_synth(0, 20, Vec::new());
-    let door = rig.door(vec![scanned(30, Some(true))]);
     let hears_notes = FakePluginConfig { note_level: Some(TONE), ..exits(&exited) };
-    assert_eq!(rig.add_through(&door, 0, 30, plugin_spec(30), 1, hears_notes), Ok(Added::Seated));
+    assert_eq!(rig.add_player(0, 30, plugin_spec(30), 1, hears_notes), Ok(Added::Seated));
     rig.until("the effect seats", |r| r.seated(30));
     assert_eq!(rig.seat_ids(), [20, 30], "the effect behind the SYNTH");
     let page = rig.page();
@@ -2723,7 +2811,7 @@ fn a_pick_the_queue_refuses_is_sent_again() {
 #[test]
 fn a_synth_whose_id_is_reused_takes_the_next_pick() {
     let mut rig = Rig::new();
-    let midi = mode::MidiHost { host: rig.host.clone() };
+    let midi = rig.host.core.jack.input.clone();
     rig.seat_synth(0, 20, Vec::new());
     let page = rig.page();
     assert_eq!(rig.input(&page, vec![select(0), pick(0, 20, ORGAN)]), Ok(None));
@@ -2739,8 +2827,7 @@ fn a_synth_whose_id_is_reused_takes_the_next_pick() {
     rig.shutdown();
 }
 
-/// The chain's page in every build, a release one too (the chain runs in any Linux build unless
-/// `BLEEPLOOP_TEST_CHAIN=0`): a bypass set and a synth pick, each read from the page's JSON as `input_send` reads it,
+/// The chain's page in every build, a release one too: a bypass set and a synth pick, each read from the page's JSON as `input_send` reads it,
 /// are taken and reach the seated SYNTH.
 #[test]
 fn a_chain_page_bypass_and_synth_pick_from_json_are_taken_in_every_build() {
@@ -2778,7 +2865,7 @@ fn synth_level_from_the_page_reaches_its_unit() {
     rig.shutdown();
 }
 
-// ── REVERB and OTT on the JACK chain: seated through its door, played by the slot's input ──────────
+// ── REVERB and OTT on the JACK chain: seated by the player's add, played by the slot's input ──────────
 
 const REVERB_LEVEL: UnitParam = UnitParam::Send(InputSendParam::ReverbLevel);
 const OTT_DEPTH: UnitParam = UnitParam::Send(InputSendParam::OttDepth);
@@ -2794,8 +2881,7 @@ fn engine(commands: Vec<Command>) -> Vec<InputItem> {
 }
 
 impl Rig {
-    /// A built-in added to slot 0 past the JACK door (`Chains::add`, as the Windows chain's door is),
-    /// seated: so a page test fails for the page's path, not the door's.
+    /// A built-in added to slot 0, seated.
     fn seat_builtin(&self, id: UnitId, spec: UnitSpec) {
         let open = |_: PluginFormat, _: &PluginRef, _: UnitHost, _: EventSink, _: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
             Err("a built-in opens no plugin".into())
@@ -2806,14 +2892,14 @@ impl Rig {
     }
 
     /// Slot 0 goes live, as GO LIVE makes it: its chain hears the slot's input.
-    fn go_live(&mut self) {
+    pub(super) fn go_live(&mut self) {
         self.send_now(Command::SetSlotLive(0, true));
         self.render(8);
     }
 
     /// Render `blocks` blocks with `input(frame)` in both channels of slot 0's input (slot 1's silent);
-    /// answers the master's left channel.
-    fn render_input(&mut self, blocks: usize, input: impl Fn(i64) -> f32) -> Vec<f32> {
+    /// answers the master's left channel. Both channels' samples must be finite.
+    pub(super) fn render_input(&mut self, blocks: usize, input: impl Fn(i64) -> f32) -> Vec<f32> {
         let silent = [0.0f32; BLOCK];
         let (mut l, mut r) = ([0.0; BLOCK], [0.0; BLOCK]);
         let mut out = Vec::with_capacity(blocks * BLOCK);
@@ -2821,11 +2907,12 @@ impl Rig {
             let frame = self.frame;
             let x: [f32; BLOCK] = std::array::from_fn(|i| input(frame + i as i64));
             {
-                let mut run = lock(&self.host.core.run);
-                let engine = run.idle.as_mut().expect("an idle engine");
+                let mut rt = lock(&self.host.core.rt);
+                let engine = rt.engine.as_mut().expect("an idle engine");
                 let cx = ProcessContext { frame, xrun: false, damaged: false, align_frames: 0, input_frames: 0 };
                 engine.process_inputs(&cx, [[&x, &x], [&silent, &silent]], &mut l, &mut r);
             }
+            assert!(l.iter().chain(&r).all(|s| s.is_finite()), "a sample that is not finite in the block at frame {frame}");
             out.extend_from_slice(&l);
             self.frame += BLOCK as i64;
         }
@@ -2863,17 +2950,16 @@ impl Rig {
     }
 }
 
-/// The player's REVERB through the JACK door seats in slot 0 as the Windows chain seats it (an effect),
+/// The player's REVERB by the player's add seats in slot 0 as the Windows chain seats it (an effect),
 /// takes the add's level, and changes the slot's sound as its unit does: a burst
 /// into the live slot rings on after the input stops. Bypassed (its tail rung out), the burst stops with
 /// its input.
 #[test]
-fn reverb_added_through_the_jack_door_seats_and_rings_past_the_input_unless_bypassed() {
+fn reverb_added_by_the_player_seats_and_rings_past_the_input_unless_bypassed() {
     let mut rig = Rig::new();
-    let door = rig.door(Vec::new());
     rig.go_live();
-    let added = rig.add_through(&door, 0, 40, effect_spec(UnitKind::Reverb, vec![(REVERB_LEVEL, 0.8)]), 0, FakePluginConfig::default());
-    assert_eq!(added, Ok(Added::Seated), "the JACK door seats REVERB");
+    let added = rig.add_player(0, 40, effect_spec(UnitKind::Reverb, vec![(REVERB_LEVEL, 0.8)]), 0, FakePluginConfig::default());
+    assert_eq!(added, Ok(Added::Seated), "REVERB seats");
     rig.until("the REVERB seats", |r| r.seated(40));
     assert_eq!(rig.seat_ids(), [40]);
     assert!(rig.plate(40).is_some_and(|p| !p.source), "an effect, not a source");
@@ -2888,15 +2974,14 @@ fn reverb_added_through_the_jack_door_seats_and_rings_past_the_input_unless_bypa
     rig.shutdown();
 }
 
-/// The player's OTT through the JACK door seats in slot 0 and changes the slot's sound as its unit does:
+/// The player's OTT by the player's add seats in slot 0 and changes the slot's sound as its unit does:
 /// a quiet steady sine comes out at another level than with the OTT bypassed (its upward band gain).
 #[test]
-fn ott_added_through_the_jack_door_seats_and_changes_a_quiet_inputs_level() {
+fn ott_added_by_the_player_seats_and_changes_a_quiet_inputs_level() {
     let mut rig = Rig::new();
-    let door = rig.door(Vec::new());
     rig.go_live();
-    let added = rig.add_through(&door, 0, 41, effect_spec(UnitKind::Ott, Vec::new()), 0, FakePluginConfig::default());
-    assert_eq!(added, Ok(Added::Seated), "the JACK door seats OTT");
+    let added = rig.add_player(0, 41, effect_spec(UnitKind::Ott, Vec::new()), 0, FakePluginConfig::default());
+    assert_eq!(added, Ok(Added::Seated), "OTT seats");
     rig.until("the OTT seats", |r| r.seated(41));
     assert_eq!(rig.seat_ids(), [41]);
     assert!(rig.plate(41).is_some_and(|p| !p.source), "an effect, not a source");
@@ -2999,7 +3084,7 @@ fn page_params_bypass_and_kind_toggle_reach_a_seated_ott() {
 #[test]
 fn the_chain_pages_send_off_turns_all_four_legacy_sends_off() {
     let mut rig = Rig::new();
-    let sends = |rig: &Rig| lock(&rig.host.core.run).idle.as_ref().expect("an idle engine").toggles();
+    let sends = |rig: &Rig| lock(&rig.host.core.rt).engine.as_ref().expect("an idle engine").toggles();
     for send in InputSend::ALL {
         rig.send_now(Command::SetInputSend(send, true));
     }

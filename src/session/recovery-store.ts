@@ -1,6 +1,6 @@
 // Recovery's store (IndexedDB) as both of its threads use it: the page (`autosave.ts`), which decides what is
-// saved and when, and does every read, delete and promotion; and the session worker (`recovery-worker.ts`),
-// which writes each save, since cloning a full jam's archive into the store would hold the page's thread for
+// saved and when, and does every delete, promotion and read but one; and the session worker (`recovery-worker.ts`),
+// which reads the latest jam ahead at boot and writes each save, since cloning a full jam's archive into the store would hold the page's thread for
 // up to 0.4 s. A worker loads this file: no Solid, Tauri or notify import.
 
 const DB_NAME = 'bleeploop';
@@ -60,6 +60,28 @@ export function requestResult<T>(request: IDBRequest<T>): Promise<T> {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error('IndexedDB request failed'));
   });
+}
+
+/** What the store holds is no recovery record: no retry reads it. */
+export class InvalidRecord extends Error {}
+
+export async function readRecord(key: string): Promise<RecoveryRecord | null> {
+  const db = await openDatabase();
+  const tx = db.transaction(STORE, 'readonly');
+  const done = transactionDone(tx);
+  // Observe both failures immediately: an aborted request also rejects its transaction.
+  const [value] = await Promise.all([requestResult(tx.objectStore(STORE).get(key)), done]);
+  if (value === undefined) return null;
+  const record = value as Partial<RecoveryRecord>;
+  if (
+    record.key !== key ||
+    typeof record.savedAt !== 'number' ||
+    !(record.bytes instanceof ArrayBuffer) ||
+    (record.rate !== undefined && typeof record.rate !== 'number')
+  ) {
+    throw new InvalidRecord('Saved recovery data has an invalid shape');
+  }
+  return record as RecoveryRecord;
 }
 
 /** One write transaction: `place` puts its requests on the store. One that throws as it is placed (a

@@ -35,7 +35,7 @@
   plugin's eviction holds `run` and `settings`; close's clock read gives up on `run`, but its last feed-pass
   read takes `settings` unbounded, so the 8 s exit bound can end the process before the final write (the
   record keeps the last autosave). (c) Tests: U4's one-stamp mutation still passes if the fake callback
-  pauses between its `armed` read and its stamp; the two-line `shutdown` shell around `exit_app` is
+  pauses between its `armed` read and its stamp; the closures `EngineApp::shutdown` hands `run_shutdown` are
   untested; the Windows owed-edit twin (`rig/tests.rs`) is ungated. Next check, only if a player loses a
   plugin or an edit at a quit: the release log's `[rig]` lines for that exit, then (a) close waiting,
   within its bound, for every add whose loader gate passed, (b) a `try_lock` with deadline on `settings`
@@ -72,9 +72,7 @@
   unit the player changed, or one that redeemed an import, retiring into a slot file the release reads,
   and a DEV scan's cache entries. Not new with the native record (DEV chain units did it before).
   Linux's too: every Linux build runs the JACK chain on the ordinary profile, so a debug launch shares
-  the release app's `tones/` and scan cache the same way. A known effect, not a defect: a
-  legacy launch (`BLEEPLOOP_TEST_CHAIN=0`) after chain launches plays its slot's file, which a chain unit of the same plugin may have
-  retired into (rig-restart's T1 runs before any retire, so it hears the slot's own tone). Next check, before chains reach players: a DEV run on a copy of a release profile, diffing `tones/` and
+  the release app's `tones/` and scan cache the same way. Next check, before chains reach players: a DEV run on a copy of a release profile, diffing `tones/` and
   the scan cache after a session; if the release's tones moved, a DEV tone folder of its own with the
   release's as a read-only fallback.
 - A chain boot's full plugin scan (`src/app/boot.ts`, started once the rig's targeted scan settled, or after
@@ -231,8 +229,7 @@
   (where it differs, an imported binding waits until the player assigns it), whether midir's id (the
   device-interface path) is stable across a restart and a replug, which interface class a port
   arrives on (the next check: `src/engine_io/midi/liveness.rs`'s header), and whether WinMM input is
-  multi-client under `wdmaud2`. Owed: the release after the first with native MIDI removes the web
-  build's `lf.midiLearn` key (`src/app/midi-actions.ts`).
+  multi-client under `wdmaud2`.
 - Archetype Plini (VST3) once stalled 4–14 s in 5 of 20 unloads, editor closed, and has not repeated
   since (cause unknown). The VST3 teardown and the unload log per-step timing in release too, so the
   next occurrence names its step.

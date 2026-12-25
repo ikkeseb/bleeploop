@@ -15,8 +15,7 @@
  *   (`missingPlugins`, drawn by `InstrumentSlot.tsx`) until the record forgets or replaces it.
  * - **Chain** (on Windows DEV only until activation, on Linux every build's; `docs/unit-contract.md` §1, §6): the
  *   rig record, its writer, the restore and the crash marker are the native host's (`engine_io/rig/`, its rules
- *   `src-tauri/crates/lf-rig`), on Windows (`lf.chainNative`) and on the JACK chain (off only under
- *   `BLEEPLOOP_TEST_CHAIN=0`) alike.
+ *   `src-tauri/crates/lf-rig`), on Windows (`lf.chainNative`) and on the JACK chain alike.
  *   The page hands over the legacy keys' upgrade once (`openRig`, `importRig`; the record's shape and the
  *   upgrade: `rig-record.ts`) and never reads or writes a chain record itself. What the restore forgot or held
  *   back reaches the page in an answer or, raised after the open answered, as native's `rig:notice` event, which
@@ -40,9 +39,6 @@ const PROBE = import.meta.env.VITE_LF_PROBE as string | undefined;
 const RECALL_PROBES = ['recall-restart', 'tone-recall'];
 const PREFIX = !PROBE ? 'lf.' : RECALL_PROBES.includes(PROBE) ? `lf.probe.${PROBE}.` : null;
 const KEYS = PREFIX === null ? null : { record: `${PREFIX}rigRecall`, marker: `${PREFIX}rigRecallInFlight` };
-/** The WebView's own chain record and its crash marker, from before the native record (D12: deleted by the
- * first chain-mode page of this build, never restored natively). */
-const DEV_RIG_KEYS = PREFIX === null ? [] : [`${PREFIX}rig`, `${PREFIX}rigInFlight`];
 /** How long the marker outlives the last recalled load: a plugin that takes the host down in its
  * first moments of processing is a crash at load too. */
 const SETTLE_MS = 3000;
@@ -352,9 +348,8 @@ async function listenNotices(ms: number): Promise<void> {
 
 /**
  * The handover's first half, before the device opens (SEAT-B: on `present` native seeds the slot levels and
- * the send-off before it answers, so the device that opens next replays them): the DEV cutover (D12: `lf.rig`
- * and `lf.rigInFlight` go, a record never restored natively), the notice's subscription (`listenNotices`), then
- * `rig.open()`, sent once the subscription registered or its wait ended. Both share one NATIVE_WAIT_MS budget
+ * the send-off before it answers, so the device that opens next replays them): the notice's subscription
+ * (`listenNotices`), then `rig.open()`, sent once the subscription registered or its wait ended. Both share one NATIVE_WAIT_MS budget
  * (the device waits on it, unit contract § Rig recall): the open waits only what the subscription left. Its
  * levels go on the faders (but `absent`'s: the upgrade's stay until the import answers), its notice to the
  * player. A rejection, or no answer within the budget, is one log line and one toast (`RIG_TOASTS`) and boot goes
@@ -367,13 +362,6 @@ async function listenNotices(ms: number): Promise<void> {
  */
 export async function openRig(d: RigHandoverDeps): Promise<RigAnswer | null> {
   if (!KEYS) return null;
-  for (const key of DEV_RIG_KEYS) {
-    try {
-      localStorage.removeItem(key);
-    } catch {
-      /* no storage: nothing of the old record to drop */
-    }
-  }
   const until = performance.now() + NATIVE_WAIT_MS;
   await listenNotices(NATIVE_WAIT_MS);
   const call = platform.rig.open();

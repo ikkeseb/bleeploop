@@ -1,10 +1,11 @@
 /**
  * The production browser build's platform: nothing native, nothing scriptable. The release ships under
  * Tauri, so this runs only when someone opens the built `dist` in a plain browser; it must boot, and every
- * capability says it is absent. The scriptable rig (`host.web.ts`) is DEV-only (`index.ts`).
+ * capability says it is absent. The scriptable rig (`host.web.ts`) is DEV-only (`index.ts`); it builds on what
+ * is absent here, and this file never imports it (`vite.config.ts` `noEngineFake`).
  */
 import type { ChainHost, LogFolder, MidiHost, Platform, PluginHost, RigHost } from './host';
-import { FULL_CHAIN_CAPS } from './host';
+import { FULL_CHAIN_CAPS } from './host.ts'; // explicit .ts: Node guards import this file
 
 const ABSENT = 'Not available in the browser build.';
 const absent = async (): Promise<never> => {
@@ -15,7 +16,7 @@ const none = async (): Promise<[]> => [];
 const noFolders = async () => ({ builtin: [], user: [], unsupported: [], failed: [] });
 const notCompiled = async () => ({ status: 'not-compiled' as const, detail: '' });
 
-const pluginHost: PluginHost = {
+export const inertPluginHost: PluginHost = {
   available: false,
   library: false,
   init: nothing,
@@ -46,7 +47,7 @@ const pluginHost: PluginHost = {
   asioDeviceInfo: async () => null,
 };
 
-const logs: LogFolder = { available: false, path: absent, open: absent };
+export const inertLogs: LogFolder = { available: false, path: absent, open: absent };
 
 const midi: MidiHost = {
   // Rejected as native MIDI that does not run; `subscribeMidi` reads it as epoch 0.
@@ -57,8 +58,6 @@ const midi: MidiHost = {
   setMomentary: absent,
   setHold: absent,
   assign: absent,
-  // Nothing to import and nothing to report: the boot asks every launch, and a rejection would toast.
-  importLegacy: async () => null,
 };
 
 // The chain per slot (`docs/unit-contract.md` §2): no engine, so nothing to chain.
@@ -87,7 +86,7 @@ const rig: RigHost = { available: false, open: absent, import: absent, seen: abs
 
 export const inertPlatform: Platform = {
   kind: 'web',
-  pluginHost,
+  pluginHost: inertPluginHost,
   engine: {
     available: false,
     open: absent,
@@ -102,7 +101,7 @@ export const inertPlatform: Platform = {
   chain,
   rig,
   exports: { save: absent },
-  logs,
+  logs: inertLogs,
   updates: { available: false, check: async () => null, download: absent, install: absent, onProgress() {} },
   midi,
   input: { send: absent },

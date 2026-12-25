@@ -2,8 +2,9 @@
  * Browser implementation of the capability boundary. Zero Tauri/Rust dependency.
  * This is what `pnpm dev` runs against.
  */
-import type { AppUpdate, AppUpdates, EngineHost, ExportFiles, InputHost, LogFolder, MidiHost, Platform, PluginHost, RigAnswer, RigHost, RigNotice, RigStatus, UpdateProgress } from './host';
+import type { AppUpdate, AppUpdates, EngineHost, ExportFiles, InputHost, MidiHost, Platform, PluginHost, RigAnswer, RigHost, RigNotice, RigStatus, UpdateProgress } from './host';
 import { decodeRigAnswer, rigNoticeReader } from './host.ts'; // explicit .ts: Node guards import this file
+import { inertLogs, inertPluginHost } from './host.inert.ts';
 import {
   ENGINE_LANES,
   FOUR_FOUR,
@@ -29,13 +30,18 @@ import {
   type SnapshotTrack,
   type StereoPcm,
 } from './engine-wire.ts'; // explicit .ts: Node guards import this file
-import { decodeInputItem, decodeMidiEvent, type Dropped, type ImportReport, type InputEvent, type InputItem, type MidiEvent } from './midi-wire.ts';
+import { FX_META, FX_PARAM_DEFS, defaultFxStates } from '../params.ts';
+import { decodeInputItem, decodeMidiEvent, type Dropped, type InputEvent, type InputItem, type MidiEvent } from './midi-wire.ts';
 import { CANNED_PLUGINS, createChainFake, type ChainFake } from './chain-fake.ts';
 
-const NO_NATIVE_HOST =
-  'Native VST host is unavailable in the browser build. Use the built-in synths.';
-
-const webPluginHost: PluginHost = {
+/**
+ * The absent plugin host (`host.inert.ts`) with what a probe scripts over it. Made in a call marked pure: a
+ * spread at module scope counts as a side effect, and the production bundle would carry this file.
+ */
+const webPluginHost: PluginHost = /* @__PURE__ */ (() => ({
+  ...inertPluginHost,
+  // Written out here, and first in this file: a probe that stands in for the native host flips it in the
+  // served source.
   available: false,
   /** A probe's `window.__lfPluginLibrary`, when set, says it (true: the JACK chain's shell, a library with no
    * slot host; false: none); else the library comes with a native host (a probe that stands in for one flips
@@ -43,9 +49,6 @@ const webPluginHost: PluginHost = {
   get library() {
     const set = (globalThis as { __lfPluginLibrary?: unknown }).__lfPluginLibrary;
     return set === undefined ? this.available : set === true;
-  },
-  async init() {
-    /* no-op — no native host in the browser build */
   },
   async scanPlugins() {
     // The chain fake's canned plugins feed the picker when a probe's init script asks for them
@@ -58,93 +61,7 @@ const webPluginHost: PluginHost = {
     }
     return chainPluginsOn() ? CANNED_PLUGINS.map((p) => ({ ...p.descriptor })) : [];
   },
-  async scanPluginPaths() {
-    return [];
-  },
-  async pluginFolders() {
-    return { builtin: [], user: [], unsupported: [], failed: [] };
-  },
-  async addPluginFolder() {
-    return null; // no native folder dialog in the browser build
-  },
-  async removePluginFolder() {
-    return { builtin: [], user: [], unsupported: [], failed: [] };
-  },
-  async loadPlugin(_slot, _path, _id, _toneToken) {
-    throw new Error(NO_NATIVE_HOST);
-  },
-  async unloadPlugin() {
-    /* no-op */
-  },
-  async listLoaded() {
-    return []; // no native host in the browser build
-  },
-  async openEditor() {
-    throw new Error(NO_NATIVE_HOST);
-  },
-  async closeEditor() {
-    /* no-op */
-  },
-  async setParameter() {
-    /* no-op */
-  },
-  async listParams() {
-    return [];
-  },
-  onParamChanged() {
-    return () => {};
-  },
-  onParamsChanged() {
-    return () => {};
-  },
-  onEditorClosed() {
-    return () => {};
-  },
-  async takeTone() {
-    return null; // no plugin loads in the browser build, so none keeps a tone
-  },
-  async importTone() {
-    throw new Error(NO_NATIVE_HOST);
-  },
-  async forgetTone() {
-    throw new Error(NO_NATIVE_HOST);
-  },
-  async listInputDevices() {
-    return [];
-  },
-  async listOutputDevices() {
-    return [];
-  },
-  async asioStatus() {
-    return { status: 'not-compiled' as const, detail: '' };
-  },
-  async asioProbe() {
-    return { status: 'not-compiled' as const, detail: '' };
-  },
-  async asioSwitch() {
-    return { status: 'not-compiled' as const, detail: '' };
-  },
-  async asioDrivers() {
-    return [];
-  },
-  async asioDeviceInfo() {
-    return null;
-  },
-};
-
-const NO_LOG_FILE = 'The browser build writes no log file.';
-
-// Keep this below `webPluginHost`: probes that stand in for the native host flip the FIRST
-// `available: false` in this file, which must stay the plugin host's.
-const webLogFolder: LogFolder = {
-  available: false,
-  async path() {
-    throw new Error(NO_LOG_FILE);
-  },
-  async open() {
-    throw new Error(NO_LOG_FILE);
-  },
-};
+}))();
 
 /** A DEV probe's scripted export save (`verify/probes/export-context.mjs`), set as `window.__lfExportFake`. */
 interface ExportScript {
@@ -263,7 +180,8 @@ export interface EngineFake extends EngineHost {
    * `open()` answers is `window.__lfEngineFakeRate` (48 kHz unless an init script or a probe sets it).
    */
   refusal: { device: string; from: number; to: number } | null;
-  /** What `snapshot()` answers (a probe sets it; null answers an empty engine). A track without its
+  /** What `snapshot()` answers (a probe sets it; null answers an empty engine). An `open()` at another
+   * rate empties it: the engine built there holds no loops, whatever the feed still shows. A track without its
    * `mix` gets the lane's as the fake's commands and events left it (`fakeMixes`), read when asked; a
    * probe that scripts one keeps it. Asked with the master, the fake adds its stand-in (`fakeMaster`) to
    * these stems, or `masterError` when set. */
@@ -480,44 +398,13 @@ function rigFake(): RigFake {
 
 const NO_ENGINE = 'The native engine is unavailable in the browser build.';
 
-/**
- * A fresh or cleared lane's mix, as the engine's (`LaneMix::default`): unity, unmuted, a plain sum, every
- * effect bypassed at its defaults (the defaults of `FX_PARAM_DEFS`, `src/ui/state/fx-metadata.ts`, which
- * this file may not import; the engine-wire guard holds them equal).
- */
+/** A fresh or cleared lane's mix, as the engine's (`LaneMix::default`): unity, unmuted, a plain sum, every
+ * effect bypassed at its defaults. */
 export function defaultLaneMix(): LaneMix {
-  return {
-    volume: 1,
-    muted: false,
-    dubFeedback: 1,
-    fx: [
-      { bypassed: true, params: { cutoff: 1200, q: 2 } },
-      { bypassed: true, params: { semitones: 0 } },
-      { bypassed: true, params: { rate: 1 } },
-      { bypassed: true, params: { time: 1, feedback: 0.4, mix: 0.3 } },
-      { bypassed: true, params: { amount: 0.3 } },
-    ],
-  };
+  return { volume: 1, muted: false, dubFeedback: 1, fx: defaultFxStates() };
 }
 
-const FX_ORDER = ['filter', 'pitch', 'stutter', 'delay', 'reverb'] as const;
 const copyMix = (m: LaneMix): LaneMix => ({ ...m, fx: m.fx.map((f) => ({ bypassed: f.bypassed, params: { ...f.params } })) });
-
-/**
- * Each FX param's range as the engine applies it (`lf_engine::dsp::fx::FX_PARAM_DEFS`): clamped, and an
- * `integer` one rounded half up. The UI's `FX_PARAM_DEFS` holds the same; the engine-wire guard holds
- * them equal.
- */
-export const FX_PARAM_RANGES: Readonly<Record<string, { min: number; max: number; integer: boolean }>> = {
-  cutoff: { min: 120, max: 14000, integer: false },
-  q: { min: 0.1, max: 14, integer: false },
-  semitones: { min: -12, max: 12, integer: true },
-  rate: { min: 0, max: 3, integer: true },
-  time: { min: 0, max: 3, integer: true },
-  feedback: { min: 0, max: 0.95, integer: false },
-  mix: { min: 0, max: 1, integer: false },
-  amount: { min: 0, max: 1, integer: false },
-};
 
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 
@@ -553,14 +440,15 @@ function applyMixCommand(c: EngineCommand): void {
     else if (m) delete m.pan;
   } else if ('SetFxBypass' in c) {
     const [lane, kind, bypassed] = c.SetFxBypass;
-    const fx = at(lane)?.fx[FX_ORDER.indexOf(kind)];
+    const fx = at(lane)?.fx[FX_META.findIndex((m) => m.kind === kind)];
     if (fx) fx.bypassed = bypassed;
   } else if ('SetFxParam' in c) {
     const [lane, key, value] = c.SetFxParam;
     const fx = at(lane)?.fx.find((f) => key in f.params);
-    const range = FX_PARAM_RANGES[key];
-    if (!fx || !range || !Number.isFinite(value)) return;
-    fx.params[key] = clamp(range.integer ? Math.round(value) : value, range.min, range.max);
+    const def = Object.values(FX_PARAM_DEFS).flat().find((d) => d.key === key);
+    if (!fx || !def || !Number.isFinite(value)) return;
+    // As the engine applies it: an integer one rounded half up, then clamped.
+    fx.params[key] = clamp(def.integer ? Math.round(value) : value, def.min, def.max);
   } else if ('Copy' in c) {
     if (fakeMixes[c.Copy]) copyLatches[c.Copy] = copyMix(fakeMixes[c.Copy]);
   } else if ('ActionOn' in c && c.ActionOn[1] === 'Copy') {
@@ -879,7 +767,7 @@ function applyMixLoad(header: LoadHeader): void {
     applyMixCommand({ SetDubFeedback: [lane, mix.dubFeedback] });
     applyMixCommand({ SetPan: [lane, mix.pan ?? 0] });
     mix.fx.forEach((f, k) => {
-      applyMixCommand({ SetFxBypass: [lane, FX_ORDER[k], f.bypassed] });
+      applyMixCommand({ SetFxBypass: [lane, FX_META[k].kind, f.bypassed] });
       for (const [key, value] of Object.entries(f.params)) applyMixCommand({ SetFxParam: [lane, key as FxParamId, value] });
     });
   }
@@ -957,6 +845,8 @@ function engineForced(): boolean {
 
 const engineSubscribers = new Set<(frame: FeedFrame) => void>();
 let fakeStatus: DeviceStatus | null = null;
+/** The rate the fake's engine was built at, kept while its device is closed; null before the first open. */
+let builtRate: number | null = null;
 const fakeRate = () => (globalThis as { __lfEngineFakeRate?: number }).__lfEngineFakeRate ?? 48000;
 
 // ── The fake's native MIDI and input: recorded, never run but a SYNTH pick ─────────────────────────────
@@ -979,11 +869,10 @@ function emitMidi(raw: unknown): void {
 /**
  * Pre-boot probe seams, read when the boot reaches them (an init script sets them before the app loads):
  * `__lfMidiSubscribeHold`, a promise the subscribe's epoch waits for (input queued meanwhile waits with it),
- * `__lfMidiImportAnswer`, what the boot's `importLegacy` answers (`'fail'`: it rejects), and `__lfLoadHold`, a
- * promise a `loadSession`'s answer waits for (the startup restore's load, recorded at once).
+ * and `__lfLoadHold`, a promise a `loadSession`'s answer waits for (the startup restore's load, recorded at
+ * once).
  */
-const preBoot = () =>
-  globalThis as { __lfMidiSubscribeHold?: Promise<void>; __lfMidiImportAnswer?: ImportReport | 'fail'; __lfLoadHold?: Promise<void> };
+const preBoot = () => globalThis as { __lfMidiSubscribeHold?: Promise<void>; __lfLoadHold?: Promise<void> };
 
 /** Record a native MIDI call at once; its answer waits for `midiHold` while a probe holds it. */
 async function midiCall<T>(call: [string, ...unknown[]], answer: () => T): Promise<T> {
@@ -1032,13 +921,6 @@ const webMidi: MidiHost = {
   },
   assign(epoch, revision, index, portId) {
     return midiCall(['assign', epoch, revision, index, portId], () => webEngineFake.editAnswer);
-  },
-  importLegacy(epoch, json) {
-    return midiCall(['importLegacy', epoch, json], () => {
-      const scripted = preBoot().__lfMidiImportAnswer;
-      if (scripted === 'fail') throw new Error('The fake refused the import (__lfMidiImportAnswer)');
-      return scripted ?? { already: false, unreadable: null, imported: [], blocked: [], rejected: [], skipped: [] };
-    });
   },
 };
 
@@ -1185,10 +1067,13 @@ export const webEngineFake: EngineFake = {
     webEngineFake.opened.push(request);
     webEngineFake.forced.push(force);
     if (webEngineFake.refusal && !force) throw { RateChange: { ...webEngineFake.refusal } };
+    // Emptied before the open answers, as native does: a save polled before the probe's next frame must not
+    // read the departed engine's loops and count them as held by the new one.
+    if (builtRate !== null && builtRate !== fakeRate()) webEngineFake.snapshotBytes = null;
+    builtRate = fakeRate();
     // Auto (null) reads input 2, as the engine picks it; so does a pick the fake's inputs lack, either
     // side of a pair (the engine opens it as auto).
-    const asked = 'inputChannels' in request ? request.inputChannels : [request.inputChannel, request.inputChannel];
-    const picks = asked.map((p) => (p === null || lacksPick(p) ? 1 : Array.isArray(p) ? ([p[0], p[1]] as [number, number]) : p));
+    const picks = request.inputChannels.map((p) => (p === null || lacksPick(p) ? 1 : Array.isArray(p) ? ([p[0], p[1]] as [number, number]) : p));
     fakeStatus = {
       backend: request.backend,
       sampleRate: fakeRate(),
@@ -1199,7 +1084,7 @@ export const webEngineFake: EngineFake = {
       inputFrames: 0,
       inputOpen: true,
       inputChannels: [picks[0], picks[1]],
-      inputRequests: [asked[0], asked[1]],
+      inputRequests: [request.inputChannels[0], request.inputChannels[1]],
     };
     return fakeStatus;
   },
@@ -1298,7 +1183,7 @@ export const webPlatform: Platform = {
     return rigFake();
   },
   exports: webExports,
-  logs: webLogFolder,
+  logs: inertLogs,
   updates: webUpdates,
   midi: webMidi,
   input: webInput,

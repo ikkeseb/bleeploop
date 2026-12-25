@@ -1,6 +1,5 @@
-//! DEV: the loopback chirp and its offline analysis, shared by the Stage 1 spike
-//! (`host/engine_spike.rs`) and the engine probe's lag phase (`engine_io/probe.rs`): a chirp leaves on
-//! one output channel, comes back through a cable on an input, and each arrival is found by normalised
+//! DEV: the loopback chirp and its offline analysis, for the engine probe's lag phase
+//! (`engine_io/probe.rs`): a chirp leaves on one output channel, comes back through a cable on an input, and each arrival is found by normalised
 //! cross-correlation, refined to a sub-frame position (`docs/ARCHITECTURE.md` § Measured premise).
 
 pub(crate) const CHIRP_LEN: usize = 64;
@@ -54,33 +53,19 @@ pub(crate) fn xcorr_peak(sig: &[f32], tmpl: &[f32], from: i64, to: i64) -> Optio
     Some(Hit { pos: off as f64 + delta, ncc: ncc.abs() })
 }
 
-/// The first strong arrival in `sig[from..to]` (direct), then — for echo runs — the strongest one
-/// after it has rung out (the echo). Positions are absolute indices into `sig`.
-pub(crate) fn find_arrivals(sig: &[f32], tmpl: &[f32], from: usize, to: usize, echo: bool) -> (Option<Hit>, Option<Hit>) {
+/// The first strong arrival in `sig[from..to]`. Positions are absolute indices into `sig`.
+pub(crate) fn find_arrival(sig: &[f32], tmpl: &[f32], from: usize, to: usize) -> Option<Hit> {
     let to = to.min(sig.len());
     if from + CHIRP_LEN >= to {
-        return (None, None);
+        return None;
     }
     let win = &sig[from..to];
     let max = win.iter().fold(0.0f32, |m, v| m.max(v.abs()));
     if max <= 0.0 {
-        return (None, None);
+        return None;
     }
     let first = win.iter().position(|v| v.abs() >= 0.5 * max).unwrap() + from;
-    let direct = xcorr_peak(sig, tmpl, first as i64 - CHIRP_LEN as i64, first as i64 + 8);
-    if !echo {
-        return (direct, None);
-    }
-    let Some(d) = direct.as_ref() else { return (None, None) };
-    // The direct chirp has rung out 64 frames + 3 ms after its start.
-    let after = (d.pos as usize + CHIRP_LEN + 144).min(to);
-    let tail = &sig[after..to];
-    let Some((i, _)) = tail.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())) else {
-        return (direct, None);
-    };
-    let at = (after + i) as i64;
-    let echo_hit = xcorr_peak(sig, tmpl, at - CHIRP_LEN as i64, at + 8);
-    (direct, echo_hit)
+    xcorr_peak(sig, tmpl, first as i64 - CHIRP_LEN as i64, first as i64 + 8)
 }
 
 pub(crate) fn median(xs: &[f64]) -> f64 {

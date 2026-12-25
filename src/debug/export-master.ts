@@ -30,29 +30,15 @@ import { selectSynth } from '../ui/state/instrument';
 import { nativeHostReady } from '../ui/state/instrument-slots';
 import { input } from '../platform';
 import { clock, looper, master, session } from '../ui/state/audio';
+import { allEmpty, check, lane, logger, sleep, until } from './probe-kit';
 
 const TAG = '[export-master]';
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-const log = (...args: unknown[]) => console.error(TAG, ...args);
+const log = logger(TAG);
 /** The onset is the first sample past this share of the signal's peak. */
 const ONSET = 0.1;
 /** How far apart the master's and the stem's onsets may lie, in frames. */
 const ALIGN_FRAMES = 2;
 
-async function until(label: string, predicate: () => boolean, seconds: number): Promise<void> {
-  for (let i = 0; i < seconds * 50; i++) {
-    if (predicate()) return;
-    await sleep(20);
-  }
-  throw Error(`timed out after ${seconds} s waiting for ${label}`);
-}
-
-function check(ok: boolean, what: string): void {
-  if (!ok) throw Error(what);
-}
-
-const lane = (i: number) => looper.track(i)();
-const allEmpty = () => Array.from({ length: looper.trackCount }, (_, i) => lane(i).state).every((s) => s === 'EMPTY');
 const peak = (x: Float32Array) => x.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
 const onset = (x: Float32Array) => {
   const level = ONSET * peak(x);

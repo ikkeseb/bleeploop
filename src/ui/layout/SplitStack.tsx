@@ -31,27 +31,23 @@ export interface StackPanel {
   defaultWeight?: number;
 }
 
-const DEFAULT_DIVIDER_PX = 10;
+const DIVIDER_PX = 10;
 
 /**
- * A resizable stack of N panels with a draggable divider between each adjacent pair. Works in both
- * orientations (vertical = stacked rows, horizontal = side-by-side columns). Sizes are fr weights keyed
+ * A resizable stack of N panels, one above the other, with a draggable divider between each adjacent pair.
+ * Sizes are fr weights keyed
  * by panel id (held + persisted by the caller); dragging a divider transfers weight between exactly the
  * two adjacent panels (their sum is preserved, so the rest of the stack doesn't shift). The panes are
  * never remounted on resize — only the container's inline grid template updates — so stateful children
  * (the looper's RAF canvas loop, capture state) survive a drag untouched.
  */
 export function SplitStack(props: {
-  orientation: 'vertical' | 'horizontal';
   panels: StackPanel[];
   sizes: () => Record<string, number>;
   onSizes: (next: Record<string, number>) => void;
-  dividerPx?: number;
 }) {
   let host!: HTMLDivElement;
   const [dragging, setDragging] = createSignal(-1); // index of the divider being dragged, -1 = none
-  const dpx = () => props.dividerPx ?? DEFAULT_DIVIDER_PX;
-  const vertical = () => props.orientation === 'vertical';
   const weight = (id: string) => {
     const w = props.sizes()[id];
     return typeof w === 'number' && Number.isFinite(w) && w > 0 ? w : 1;
@@ -68,8 +64,8 @@ export function SplitStack(props: {
       // the available space; the stack scrolls instead of squeezing an instrument header shut.
       parts.push(p.autoSize ? 'minmax(min-content, auto)' : `minmax(${p.minPx ?? 44}px, ${weight(p.id)}fr)`);
       // One gap track per adjacent pair, ALWAYS — the DOM renders a divider (between two weighted panes)
-      // or a static spacer (next to an autoSize pane) into it, so the (n-1)·dpx accounting below holds.
-      if (i < panels.length - 1) parts.push(`${dpx()}px`);
+      // or a static spacer (next to an autoSize pane) into it, so the (n-1)·DIVIDER_PX accounting below holds.
+      if (i < panels.length - 1) parts.push(`${DIVIDER_PX}px`);
     });
     return parts.join(' ');
   };
@@ -99,15 +95,12 @@ export function SplitStack(props: {
     setDragging(-1);
   };
 
-  const axisSize = (rect: DOMRect) => (vertical() ? rect.height : rect.width);
-  const axisPos = (e: PointerEvent, rect: DOMRect) =>
-    vertical() ? e.clientY - rect.top : e.clientX - rect.left;
   const paneEls = () => host.querySelectorAll<HTMLElement>(':scope > .splitstack__pane');
 
   // Geometry of the fr-WEIGHTED region only. autoSize panels hug their content (an `auto` grid track) and
   // take no part in the weight math, so their MEASURED pixel size is subtracted from the usable axis and
-  // their (unused) weight is left out of the total. Every adjacent pair contributes one dpx gap track
-  // (divider or static spacer), so `(n-1)·dpx` is the exact gap total regardless of autoSize placement.
+  // their (unused) weight is left out of the total. Every adjacent pair contributes one DIVIDER_PX gap track
+  // (divider or static spacer), so `(n-1)·DIVIDER_PX` is the exact gap total regardless of autoSize placement.
   // Returns null when geometry is unavailable (no weighted panels / zero usable) → callers bail. When no
   // panel is autoSize this reduces to the pre-autoSize totalW/usable/pxPerWeight verbatim.
   const weightedGeom = () => {
@@ -118,12 +111,12 @@ export function SplitStack(props: {
     panels.forEach((p, i) => {
       if (p.autoSize) {
         const pane = panes[i];
-        if (pane) autoPx += axisSize(pane.getBoundingClientRect());
+        if (pane) autoPx += pane.getBoundingClientRect().height;
       } else {
         totalW += weight(p.id);
       }
     });
-    const usable = axisSize(host.getBoundingClientRect()) - (panels.length - 1) * dpx() - autoPx;
+    const usable = host.getBoundingClientRect().height - (panels.length - 1) * DIVIDER_PX - autoPx;
     if (usable <= 0 || totalW <= 0) return null;
     return { usable, totalW, pxPerWeight: usable / totalW };
   };
@@ -137,18 +130,18 @@ export function SplitStack(props: {
     const pxPerWeight = g.pxPerWeight;
     // Lead = pixels from the host's leading edge to panel k's leading edge. A weighted panel before k
     // contributes weight·pxPerWeight; an autoSize panel before k contributes its MEASURED content size
-    // (it isn't in weight space). Plus the k gap tracks (dpx each) that sit before divider k.
+    // (it isn't in weight space). Plus the k gap tracks (DIVIDER_PX each) that sit before divider k.
     let lead = 0;
     for (let i = 0; i < k; i++) {
       const p = panels[i];
       if (p.autoSize) {
         const pane = panes[i];
-        if (pane) lead += axisSize(pane.getBoundingClientRect());
+        if (pane) lead += pane.getBoundingClientRect().height;
       } else {
         lead += weight(p.id) * pxPerWeight;
       }
     }
-    lead += k * dpx();
+    lead += k * DIVIDER_PX;
     // The pair straddling divider k is always two WEIGHTED panels (no interactive divider is rendered
     // against an autoSize pane), so pxA/pxB stay in weight space exactly as before.
     const pxA = weight(panels[k].id) * pxPerWeight;
@@ -177,7 +170,7 @@ export function SplitStack(props: {
     // Too-narrow pair (both panes already near their floors): bail rather than overshoot one side's min.
     if (cap.minA + cap.minB >= cap.pairPx) return;
     const rect = host.getBoundingClientRect();
-    let newPxA = axisPos(e, rect) - cap.panelAStart;
+    let newPxA = e.clientY - rect.top - cap.panelAStart;
     newPxA = Math.max(cap.minA, Math.min(cap.pairPx - cap.minB, newPxA));
     const newPxB = cap.pairPx - newPxA;
     props.onSizes({
@@ -258,17 +251,9 @@ export function SplitStack(props: {
   return (
     <div
       ref={host}
-      class="splitstack"
-      classList={{
-        'splitstack--v': vertical(),
-        'splitstack--h': !vertical(),
-        'splitstack--dragging': dragging() >= 0,
-      }}
-      style={
-        vertical()
-          ? { 'grid-template-rows': template() }
-          : { 'grid-template-columns': template() }
-      }
+      class="splitstack splitstack--v"
+      classList={{ 'splitstack--dragging': dragging() >= 0 }}
+      style={{ 'grid-template-rows': template() }}
     >
       <For each={props.panels}>
         {(panel, i) => (
@@ -276,7 +261,7 @@ export function SplitStack(props: {
             <div class="splitstack__pane">{panel.render()}</div>
             <Show when={i() < props.panels.length - 1}>
               {/* Interactive divider between two weighted panes; a static, non-interactive spacer next to
-                  an autoSize pane. Either way it occupies the one dpx gap track the template reserves for
+                  an autoSize pane. Either way it occupies the one DIVIDER_PX gap track the template reserves for
                   this pair, so the pane/gap DOM order stays lockstep with the grid tracks. */}
               <Show
                 when={interactiveDivider(i())}
@@ -286,7 +271,7 @@ export function SplitStack(props: {
                 ref={(el) => onCleanup(() => captureEl === el && resetDrag())}
                 class="splitstack__divider"
                 role="separator"
-                aria-orientation={vertical() ? 'horizontal' : 'vertical'}
+                aria-orientation="horizontal"
                 aria-label={`Resize ${props.panels[i()].label ?? props.panels[i()].id} and ${
                   props.panels[i() + 1]?.label ?? props.panels[i() + 1]?.id ?? ''
                 }`}
@@ -302,12 +287,10 @@ export function SplitStack(props: {
                 onPointerCancel={endDrag}
                 onDblClick={() => resetPair(i())}
                 onKeyDown={(e) => {
-                  const dec = vertical() ? 'ArrowUp' : 'ArrowLeft';
-                  const inc = vertical() ? 'ArrowDown' : 'ArrowRight';
-                  if (e.key === dec) {
+                  if (e.key === 'ArrowUp') {
                     nudge(i(), -1);
                     e.preventDefault();
-                  } else if (e.key === inc) {
+                  } else if (e.key === 'ArrowDown') {
                     nudge(i(), 1);
                     e.preventDefault();
                   } else if (e.key === 'Home' || e.key === 'Enter') {

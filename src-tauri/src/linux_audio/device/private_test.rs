@@ -92,7 +92,7 @@ fn private_jack_quantum_and_routes() {
         "a source's input stream is no output: {outputs:?}"
     );
     let server = DeviceRequest {
-        backend: "Jack".into(),
+        backend: AudioBackend::Jack,
         input: Some("fixture_src".into()),
         output: None,
         input_channels: [Some(InputPick::Pair([0, 1])), Some(InputPick::Mono(7))],

@@ -30,8 +30,9 @@ import {
   isUnitCommand,
   splitSessionBytes,
 } from '../../src/platform/engine-wire.ts';
-import { FX_PARAM_RANGES, defaultLaneMix, fakeMixModel } from '../../src/platform/host.web.ts';
-import { FX_PARAM_DEFS, defaultFxStates, validateFxStates } from '../../src/ui/state/fx-metadata.ts';
+import { defaultLaneMix, fakeMixModel } from '../../src/platform/host.web.ts';
+import { FX_META, FX_PARAM_DEFS, INPUT_SEND_PARAMS, defaultFxStates } from '../../src/params.ts';
+import { validateFxStates } from '../../src/ui/state/fx-metadata.ts';
 
 const fixture = JSON.parse(readFileSync(new URL('../fixtures/engine-wire.json', import.meta.url), 'utf8'));
 
@@ -167,10 +168,6 @@ check('a refusal with a drifted field is refused', () =>
 for (const r of fixture.deviceRequests) {
   check(`device request ${JSON.stringify(r)}`, () => assert.deepEqual(decodeDeviceRequest(structuredClone(r)), r));
 }
-check('a device request with one channel for both slots reads as sent (the Rust side sets both)', () => {
-  const one = { backend: 'Asio', input: null, output: null, inputChannel: 2, buffer: null, sampleRate: null };
-  assert.deepEqual(decodeDeviceRequest(structuredClone(one)), one);
-});
 check('a device request from before the rate pick asks for the device rate (null, as Rust reads it)', () => {
   const old = { backend: 'Wasapi', input: null, output: null, inputChannels: [null, 1], buffer: 256 };
   assert.deepEqual(decodeDeviceRequest(structuredClone(old)), { ...old, sampleRate: null });
@@ -349,8 +346,8 @@ const refused = {
     decodeDeviceRequest({ backend: 'Asio', input: null, output: null, inputChannels: [[0, 1, 2], null], buffer: null }),
   'a device request with a negative channel': () =>
     decodeDeviceRequest({ backend: 'Asio', input: null, output: null, inputChannels: [-1, null], buffer: null }),
-  'a device request whose one channel is a pair': () =>
-    decodeDeviceRequest({ backend: 'Asio', input: null, output: null, inputChannel: [0, 1], buffer: null }),
+  'a device request without a pick per slot': () =>
+    decodeDeviceRequest({ backend: 'Asio', input: null, output: null, inputChannel: 2, buffer: null }),
   'a status that reads auto (null)': () => {
     const s = structuredClone(fixture.deviceStatuses[0]);
     s.inputChannels = [null, 1];
@@ -460,10 +457,26 @@ check("the engine's default mix (the fixture's, written by Rust) is the UI's and
   assert.deepEqual(written.fx, defaultFxStates());
   assert.deepEqual({ ...written, volume: 1 }, defaultLaneMix());
 });
-check("the browser fake's FX ranges are the UI's (the engine's)", () => {
-  const ui = Object.fromEntries(Object.values(FX_PARAM_DEFS).flat().map((d) => [d.key, { min: d.min, max: d.max, integer: d.integer === true }]));
-  assert.deepEqual(FX_PARAM_RANGES, ui);
-});
+// Rust keeps its own ranges, read here from its source: a range changed on one side alone fails.
+{
+  const rust = (file) => readFileSync(new URL(`../../src-tauri/crates/lf-engine/src/${file}`, import.meta.url), 'utf8');
+  const [fx, ott, api] = ['dsp/fx/mod.rs', 'dsp/ott.rs', 'api.rs'].map(rust);
+  const divisions = /const DIVISIONS: \[&str; (\d+)\]/.exec(fx)[1];
+  /** A Rust number: a literal, the last division's index, or a constant of the effects. */
+  const value = (text) => {
+    if (text.includes('DIVISIONS.len() - 1')) return Number(divisions) - 1;
+    const constant = /::([A-Z_]+)$/.exec(text)?.[1];
+    return Number(constant ? new RegExp(`const ${constant}: f64 = ([\\d.]+);`).exec(fx + ott)[1] : text);
+  };
+  check("the lane effects' ranges, steps, defaults and integer rules are Rust's (`FX_PARAM_DEFS`)", () => {
+    const written = [...fx.matchAll(/(integer: true[^}]*)?\bdef\("(\w+)", "[^"]+", ([^)]+)\)/g)].map(([, integer, key, numbers]) => [key, ...numbers.split(', ').map(value), integer !== undefined]);
+    assert.deepEqual(FX_META.flatMap((m) => FX_PARAM_DEFS[m.kind]).map((d) => [d.key, d.min, d.max, d.step, d.default, d.integer === true]), written);
+  });
+  check("the input sends' ranges and defaults are Rust's (`InputSendParam::range`)", () => {
+    const written = [...api.matchAll(/InputSendParam::(\w+) => \((.+), (.+), (.+)\),/g)].map(([, name, ...numbers]) => [name[0].toLowerCase() + name.slice(1), ...numbers.map(value)]);
+    assert.deepEqual(INPUT_SEND_PARAMS.map((d) => [d.key, d.min, d.max, d.default]), written);
+  });
+}
 // The fake's mix model: a reset frame starts it from the defaults, then the commands and events below.
 {
   const frame = (events, extra = {}) => fakeMixModel.frame({ reset: false, events, ...extra });

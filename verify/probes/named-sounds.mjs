@@ -3,7 +3,7 @@
  * Drive My sounds and a note slot's take label while the other slot is live.
  * Reload through IndexedDB, refuse a changed plugin before
  * touching the slot, restore the original bytes, open the recalled amp's editor, and roll back a half-loaded chain. An unsaved
- * sound a saved one replaced comes back by UNDO, from the note and from the library, its LIVE with it. Scripted feed
+ * sound a saved one replaced comes back by UNDO, from the note and from the library, its LIVE with it. LIVE stays on through a pick where it can. Scripted feed
  * and host replies only: no native plugin, real audio, or on-disk desktop upgrade.
  */
 import assert from 'node:assert/strict';
@@ -244,6 +244,26 @@ await probe(async ({ open }) => {
       await page.keyboard.type('fake amp');
       assert.equal((await units()).length, 3, 'a typed name adds nothing to the chain');
       assert.equal(await library.getByRole('searchbox').inputValue(), 'fake amp');
+      // LIVE through a pick: on all the way where the sound can load beside the old one, off and back on where
+      // both hold one plugin file (D29).
+      await page.keyboard.press('Escape');
+      const take = (at) => page.evaluate((i) => window.__lf.native.chain.host.remove(window.__lf.native.chain.chains()[0].units[i].id), at);
+      await take(0);
+      await plays('echo,plugin');
+      await page.locator('.slot--a .slot__live').click();
+      await live(true);
+      const again = () => page.evaluate(async () => {
+        const { applyChainSound, captureChainSound } = await import('/src/ui/state/sound-chain.ts');
+        const from = window.__lf.native.sent.length;
+        await applyChainSound(0, await captureChainSound(0));
+        return window.__lf.native.sent.slice(from).filter((c) => c.SetSlotLive).map((c) => c.SetSlotLive[1]);
+      });
+      assert.deepEqual(await again(), [false, true], 'the same plugin file: off while the slot is empty');
+      await live(true);
+      await take(1);
+      await plays('echo');
+      assert.deepEqual(await again(), [], 'the guitar stays live');
+      await live(true);
       continue;
     }
     const restored = await page.evaluate(() => window.loads);

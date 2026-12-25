@@ -7,9 +7,11 @@
 //! thread, its hop-1 ring and the device.
 
 use super::engine_slot::{
-    own, restore_tone, serve, slot_terms, Editor, EngineSlotEvent, EventSink, Loaded, OwnedPlugin, OwnerCtx, Reported, Restore, Setup,
-    FAULT_PARAM, FAULT_PROCESS, FAULT_START,
+    restore_tone, Editor, EngineSlotEvent, EventSink, Loaded, OwnedPlugin, Reported, Restore, Setup, FAULT_PARAM, FAULT_PROCESS,
+    FAULT_START,
 };
+#[cfg(windows)]
+use super::engine_slot::{own, serve, slot_terms, OwnerCtx};
 #[cfg(any(windows, target_os = "linux"))]
 use super::unit_owner::{serve_unit, UnitCtx};
 use crate::host::tone::MAX_STATE_BYTES;
@@ -23,6 +25,7 @@ use lf_engine::slots::MAX_SLOT_EVENTS;
 use lf_engine::{SlotEvent, SlotEventKind, SlotKind, UnitCx, UnitInfo, UnitKind, UnitProcessor};
 
 use crate::engine_io::unit_host::Terms as UnitTerms;
+#[cfg(windows)]
 use crate::engine_io::SlotHost;
 
 enum Processor {
@@ -575,6 +578,7 @@ fn load_state(instance: &mut PluginInstance<LfHost>, state: &[u8]) -> Result<(),
 /// The engine-mode CLAP owner (`engine_slot::serve`): clack's main thread for this slot. `open`
 /// yields the entry (a bundle path in production, an in-process fixture in the tests); returns the
 /// teardown's result.
+#[cfg(windows)]
 pub(super) fn run(
     ctx: OwnerCtx,
     id: &str,
@@ -692,6 +696,7 @@ impl OwnedPlugin for Clap {
         asked.then(|| "restart at the plugin's request".to_string())
     }
 
+    #[cfg(windows)]
     fn reinstall(&mut self, unit: Box<ClapUnit>, slot: &SlotHost) -> Result<(), (Box<ClapUnit>, String)> {
         let (unit, rate) = self.reactivate_with(unit, || slot_terms(slot))?;
         slot.install(unit, rate).map_err(|(unit, e)| {

@@ -1,7 +1,6 @@
-import { For, onCleanup, onMount } from 'solid-js';
-import type { UnitState } from '../../platform';
-import { FaceKnob, UnitFace, paramOf, type KnobDef } from './UnitFace';
-import { DB_LINES, SPAN, levelShare, registerReverbGlass, reverbGeometry } from './reverb-loop';
+import { For } from 'solid-js';
+import { Print, UnitFace, paramOf, type FaceProps, type KnobDef } from './UnitFace';
+import { DB_LINES, SPAN, levelShare, reverbGeometry, reverbGlass } from './reverb-loop';
 import './reverb-face.css';
 
 /**
@@ -16,66 +15,45 @@ const KNOBS: readonly KnobDef[] = [
 ];
 const GLASS = { w: 314, wide: 168, narrow: 126 };
 
-export function ReverbFace(props: { unit: () => UnitState; slotLetter: () => string; close: (keyboard: boolean) => void }) {
+export function ReverbFace(props: FaceProps) {
   const level = () => paramOf(props.unit(), 'reverbLevel', DEF_LEVEL);
   return (
-    <UnitFace unit={props.unit} slotLetter={props.slotLetter} close={props.close} kind="reverb" name="REVERB" spec="STEREO HALL">
-      {(narrow) => (
-        <>
-          <Glass unit={props.unit().id} narrow={narrow()} level={level()} />
-          <For each={KNOBS}>{(k) => <FaceKnob def={k} narrow={narrow} unit={props.unit} unitName="REVERB" />}</For>
-        </>
-      )}
-    </UnitFace>
-  );
-}
-
-function Glass(props: { unit: number; narrow: boolean; level: number }) {
-  let canvas!: HTMLCanvasElement;
-  onMount(() => onCleanup(registerReverbGlass(canvas, props.unit)));
-  const G = () => reverbGeometry(GLASS.w, props.narrow ? GLASS.narrow : GLASS.wide);
-  const X = (ago: number) => G().X1 - (ago / SPAN) * (G().X1 - G().X0);
-  const dbTop = (db: number, dir: -1 | 1) => G().YC + dir * levelShare(db) * G().HALF;
-  return (
-    <div class="uface__bezel">
-      <div class="uface__glass">
-        <canvas ref={canvas} class="uface__canvas reverb__canvas" aria-hidden="true" />
-        <span class="reverb__cap" style={{ left: `${G().X0}px`, top: `${G().headTop}px` }} aria-hidden="true">
-          LEVEL
-        </span>
-        <span class="reverb__read" style={{ left: `${G().X1}px`, top: `${G().headTop}px` }} aria-hidden="true">
-          {Math.round(props.level * 100)}
-          <span class="uface__u">%</span>
-        </span>
-        <For each={DB_LINES.filter((d) => !props.narrow || d === 0 || d === -40)}>
-          {(db) => (
-            <For each={[-1, 1] as const}>
-              {(dir) => (
-                <span class="reverb__db" classList={{ 'is-zero': db === 0 }} style={{ top: `${dbTop(db, dir)}px` }} aria-hidden="true">
-                  {db === 0 ? '0' : `−${-db}`}
-                </span>
+    <UnitFace {...props} kind="reverb" name="REVERB" spec="STEREO HALL" glass={GLASS} loop={reverbGlass} view={undefined} knobs={KNOBS}>
+      {(H) => {
+        const G = () => reverbGeometry(GLASS.w, H());
+        const X = (ago: number) => G().X1 - (ago / SPAN) * (G().X1 - G().X0);
+        return (
+          <>
+            <Print class="uface__title" x={G().X0} y={G().headTop}>LEVEL</Print>
+            <Print class="uface__read" x={G().X1} y={G().headTop}>
+              {Math.round(level() * 100)}
+              <span class="uface__u">%</span>
+            </Print>
+            <For each={DB_LINES.filter((d) => H() === GLASS.wide || d === 0 || d === -40)}>
+              {(db) => (
+                <For each={[-1, 1] as const}>
+                  {(dir) => (
+                    <Print class={db === 0 ? 'uface__db is-zero' : 'uface__db'} y={G().YC + dir * levelShare(db) * G().HALF}>
+                      {db === 0 ? '0' : `−${-db}`}
+                    </Print>
+                  )}
+                </For>
               )}
             </For>
-          )}
-        </For>
-        <span class="reverb__ago reverb__now" style={{ left: `${G().X1}px`, top: `${G().print}px` }} aria-hidden="true">
-          NOW
-        </span>
-        <For each={[2, 4, 6]}>
-          {(s) => (
-            <span class="reverb__ago" style={{ left: `${X(s)}px`, top: `${G().print}px` }} aria-hidden="true">
-              −{s}
-              <span class="uface__u">s</span>
-            </span>
-          )}
-        </For>
-        <span class="reverb__ch" style={{ left: `${G().X1 + 14}px`, top: `${G().YC - G().HALF / 2 - 6}px` }} aria-hidden="true">
-          L
-        </span>
-        <span class="reverb__ch" style={{ left: `${G().X1 + 14}px`, top: `${G().YC + G().HALF / 2 - 6}px` }} aria-hidden="true">
-          R
-        </span>
-      </div>
-    </div>
+            <Print class="uface__ago uface__now" x={G().X1} y={G().print}>NOW</Print>
+            <For each={[2, 4, 6]}>
+              {(s) => (
+                <Print class="uface__ago" x={X(s)} y={G().print}>
+                  −{s}
+                  <span class="uface__u">s</span>
+                </Print>
+              )}
+            </For>
+            <Print class="uface__ch" x={G().X1 + 14} y={G().YC - G().HALF / 2 - 6}>L</Print>
+            <Print class="uface__ch" x={G().X1 + 14} y={G().YC + G().HALF / 2 - 6}>R</Print>
+          </>
+        );
+      }}
+    </UnitFace>
   );
 }

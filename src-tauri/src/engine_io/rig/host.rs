@@ -57,6 +57,8 @@ use super::super::mode::engine;
 use super::super::plugins::EngineSlot;
 use super::super::unit_host::UnitHost;
 use super::super::EngineHost;
+#[cfg(all(test, target_os = "linux"))]
+use super::super::chain_cmds::Scan;
 use crate::host::engine_slot::{EventSink, PluginFormat};
 use crate::host::tone::{ToneBinding, ToneStore};
 use crate::host::unit_owner::{self, Answer, LoadFail, LoadGate, UnitOwner};
@@ -145,6 +147,9 @@ pub(crate) struct AppHost {
     /// Test-only: run as an add passed its engine check, before the chain host's add.
     #[cfg(test)]
     checked: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// Test-only: what the scan answers, in place of the plugins on disk.
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) found: Option<Scan>,
 }
 
 impl AppHost {
@@ -167,6 +172,8 @@ impl AppHost {
             passed: Mutex::new(None),
             #[cfg(test)]
             checked: Mutex::new(None),
+            #[cfg(all(test, target_os = "linux"))]
+            found: None,
         }
     }
 
@@ -237,7 +244,10 @@ impl RestoreHost for AppHost {
     fn scan(&self, paths: &[String]) -> Vec<PluginRefView> {
         let cache = self.data_dir.as_ref().map(|dir| dir.join(SCAN_CACHE));
         let folders = self.data_dir.as_ref().map(|dir| dir.join(FOLDERS_FILE));
-        match crate::host::scan_paths(cache.as_deref(), folders.as_deref(), paths) {
+        let scan = || crate::host::scan_paths(cache.as_deref(), folders.as_deref(), paths);
+        #[cfg(all(test, target_os = "linux"))]
+        let scan = || self.found.as_ref().map_or_else(scan, |found| found(paths));
+        match scan() {
             Ok(found) => found.into_iter().map(|d| PluginRefView { format: d.format, path: d.path, id: d.id }).collect(),
             Err(why) => {
                 log::warn!("[rig] the restore's plugin scan failed ({why}); its plugins are held for a later launch");

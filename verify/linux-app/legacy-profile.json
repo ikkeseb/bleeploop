@@ -1,0 +1,29 @@
+{
+  "recorded": "The one-plugin host's own profile, written by the last commit that had it on Linux (68b27191 under BLEEPLOOP_TEST_CHAIN=0): LF Test Gain in slot A from its picker, GAIN 1.5, level 0.8. The probe's own settings are left out.",
+  "home": "/tmp/bleeploop-rig-restart-jVfxBC/home",
+  "storage": {
+    "lf.fadeBars": "2",
+    "lf.inputSend.echo": "0",
+    "lf.inputSend.echoFeedback": "0.4",
+    "lf.inputSend.echoLevel": "0.5",
+    "lf.inputSend.echoTime": "1",
+    "lf.inputSend.ott": "0",
+    "lf.inputSend.ottDepth": "0.5",
+    "lf.inputSend.ottDownward": "1",
+    "lf.inputSend.ottTime": "0.5",
+    "lf.inputSend.ottUpward": "1",
+    "lf.inputSend.reverb": "0",
+    "lf.inputSend.reverbLevel": "0.5",
+    "lf.inputSend.ring": "0",
+    "lf.inputSend.ringFreq": "440",
+    "lf.inputSend.ringLevel": "0.5",
+    "lf.meter": "0",
+    "lf.pluginGain.0.[\"clap\",\"/tmp/bleeploop-rig-restart-jVfxBC/home/.clap/LfTestGain.clap\",\"dev.bleeploop.test-gain\"]": "0.8",
+    "lf.rigRecall": "[{\"format\":\"clap\",\"path\":\"/tmp/bleeploop-rig-restart-jVfxBC/home/.clap/LfTestGain.clap\",\"id\":\"dev.bleeploop.test-gain\",\"name\":\"LF Test Gain\"},null]",
+    "lf.slotSource.0": "off"
+  },
+  "tone": {
+    "file": "slot0-8c186a7eb85e57db.tone",
+    "base64": "QkxUTgEABAAAAGNsYXA8AAAAL3RtcC9ibGVlcGxvb3AtcmlnLXJlc3RhcnQtalZmeEJDL2hvbWUvLmNsYXAvTGZUZXN0R2Fpbi5jbGFwFwAAAGRldi5ibGVlcGxvb3AudGVzdC1nYWluDAAAAExGIFRlc3QgR2FpbggAAAAAAAAAAAD4Pwm9LEw/J8oA"
+  }
+}

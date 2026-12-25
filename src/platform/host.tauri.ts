@@ -26,7 +26,7 @@ import type {
 } from './host';
 import { decodeRigAnswer, FULL_CHAIN_CAPS, JACK_CHAIN_CAPS, offersBuiltin, rigNoticeReader } from './host';
 import { decodeDeviceStatus, decodeFeedFrame, isUnitCommand, type PluginRef, type UnitId } from './engine-wire';
-import { decodeDropped, decodeEpoch, decodeImportReport, decodeMidiEvent } from './midi-wire';
+import { decodeDropped, decodeEpoch, decodeMidiEvent } from './midi-wire';
 // notify.ts is a ROOT-level module (src/notify.ts), not an app layer, so importing it from a platform/
 // file is boundary-clean: verify/guards/boundary.mjs's leak regex flags only the app layers above platform/. It's the one user-visible error surface, imported here so a native transport failure below
 // reaches the user (not just console.error → the release log).
@@ -76,8 +76,7 @@ function requireEpoch(): number {
 /** Present before the app loads in the Linux JACK shell. A browser on Linux still uses its own platform. */
 export const jackHost = '__LF_JACK__' in globalThis;
 
-/** Windows DEV opt-in, read once per page. JACK follows the marker its host injects in every build unless
- * `BLEEPLOOP_TEST_CHAIN=0` keeps the legacy one-plugin seats. */
+/** Windows DEV opt-in, read once per page. JACK always runs the chain. */
 function readWindowsChain(): boolean {
   if (jackHost || !import.meta.env.DEV) return false;
   try {
@@ -88,11 +87,10 @@ function readWindowsChain(): boolean {
 }
 
 const windowsChain = readWindowsChain();
-const jackChain = jackHost && '__LF_TEST_CHAIN__' in globalThis;
-const chainNative = windowsChain || jackChain;
+const chainNative = windowsChain || jackHost;
 
 const tauriPluginHost: PluginHost = {
-  available: !jackChain,
+  available: !jackHost,
   library: true,
   async init() {
     frontendEpoch = await invoke<number>('host_init');
@@ -380,11 +378,6 @@ const tauriMidi: MidiHost = {
   assign(epoch, revision, index, portId) {
     return invoke<boolean>('midi_assign', { epoch, revision, index, portId });
   },
-  async importLegacy(epoch, json) {
-    if (jackHost) return null; // Hardware MIDI bindings are Windows-only.
-    const report = await invoke<unknown>('midi_import_legacy', { epoch, json });
-    return report === null ? null : decodeImportReport(report);
-  },
 };
 
 /** The outbox's batches over Tauri IPC (`input_send`, synchronous on the main thread natively). */
@@ -446,7 +439,7 @@ const tauriUpdates: AppUpdates = {
   },
 };
 
-const NO_CHAIN = 'The native chain host is off (enable lf.chainNative in DEV; on JACK, BLEEPLOOP_TEST_CHAIN=0 turns it off).';
+const NO_CHAIN = 'The native chain host is off (enable lf.chainNative in DEV).';
 const noChain = async (): Promise<never> => {
   throw new Error(NO_CHAIN);
 };
@@ -503,12 +496,13 @@ const tauriChainHost: ChainHost = chainNative
           if (slot !== undefined && chainUnitSlots.get(unit) === slot) chainUnitSlots.delete(unit);
         });
       },
-      async recall(slot, units) {
+      async recall(slot, units, level, quiet) {
         const frontendEpoch = requireEpoch();
         return onChainSlot(slot, async () => {
-          await invoke('chain_recall', { slot, units, frontendEpoch });
+          if (!await invoke<boolean>('chain_recall', { slot, units, level, quiet, frontendEpoch })) return false;
           for (const [unit, at] of chainUnitSlots) if (at === slot) chainUnitSlots.delete(unit);
           for (const { id } of units) chainUnitSlots.set(id, slot);
+          return true;
         });
       },
       async reload(unit, plugin, since, toneToken) {
@@ -585,7 +579,7 @@ const tauriChainHost: ChainHost = chainNative
       ...noChainTake,
     };
 
-const NO_RIG = 'The native rig record is off (enable lf.chainNative in DEV; on JACK, BLEEPLOOP_TEST_CHAIN=0 turns it off).';
+const NO_RIG = 'The native rig record is off (enable lf.chainNative in DEV).';
 
 /** The event native tells every page a restore notice with (`src-tauri/src/engine_io/rig/host.rs` `RIG_NOTICE`). */
 const RIG_NOTICE = 'rig:notice';
@@ -708,15 +702,6 @@ async function runBenchStalls(): Promise<void> {
       })
       .catch(() => clearInterval(timer));
   }, everyMs);
-}
-
-/**
- * DEV: end the host process at once (`debug_abort`: `std::process::abort`, as a plugin crashing the host
- * would), for the storage-kill probe (`src/debug/storage-kill.ts`). `setAt` is the page's `Date.now()` at
- * the write it measures; Rust prints the lag. Resolves never when it works; rejects in a release build.
- */
-export function tauriDebugAbort(setAt: number): Promise<void> {
-  return invoke('debug_abort', { setAt });
 }
 
 async function emitDiag(report: Record<string, unknown>): Promise<void> {

@@ -313,6 +313,8 @@ async function returnToRate({ browser, open }, recordAtOtherRate, refuseLoad = f
     otherJam = null;
   }
   if (refuseLoad) {
+    // The feed still shows the other jam when the open answers, so a poll from then on would save the take.
+    if (refuseLoad === 'clear') await holdPolls(page, true);
     await page.evaluate((mode) => {
       const native = window.__lf.native;
       const open = native.open;
@@ -362,6 +364,7 @@ async function returnToRate({ browser, open }, recordAtOtherRate, refuseLoad = f
     }
     await current.evaluate(() => (window.__lf.native.snapshotBytes = null));
     await clearLanes(current);
+    await holdPolls(current, false);
     await current.evaluate(() => window.__lf.autosave.flush());
     assert.deepEqual((await loaded(current))?.sigs, original, 'clearing the new take restores the original jam');
     await saveAnotherLane(current, original);
@@ -548,6 +551,7 @@ async function failedClearOpen({ browser, open }, asio) {
   const original = await commitJam(page, 48000, 24);
   await page.evaluate(() => window.__lf.autosave.flush());
   await page.evaluate(() => (window.__lf.native.snapshotBytes = null));
+  await holdPolls(page, true); // the open meets the clear first, and no poll retries it before the checks
   await clearLanes(page);
   const attempt = await page.evaluate(async (asio) => {
     const { native, platform } = window.__lf;
@@ -576,6 +580,7 @@ async function failedClearOpen({ browser, open }, asio) {
   assert.deepEqual((await slot(page, 'latest'))?.stems, original, 'a rejected delete left the archive intact');
   await page.locator('.toast__msg', { hasText: 'Could not clear the saved loops before opening the audio device.' }).waitFor();
   assert.ok(consumeConsoleErrors('injected clear failure').length > 0);
+  await holdPolls(page, false);
   await page.evaluate(() => window.__lf.autosave.flush());
   assert.equal(await slot(page, 'latest'), null, 'the clear can retry once storage works');
   await context.close();

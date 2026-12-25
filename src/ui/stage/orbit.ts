@@ -1,4 +1,4 @@
-import { PEAK_FRAMES, looper } from '../state/audio';
+import { looper } from '../state/audio';
 import { LANES, feed } from './stage-feed';
 import {
   ALPHAS,
@@ -8,20 +8,17 @@ import {
   contourColor,
   createStamp,
   decay,
+  emptyArc,
   env,
-  holdsAudio,
-  hudBand,
-  hudMsg,
-  hudPad,
   laneChanged,
   light,
   lightColor,
   mutedLook,
-  peaks,
-  sampleEnvelope,
+  ringStack,
+  sampleLane,
   turnTo,
   waitColor,
-  withAlpha,
+  wake,
   type Palette,
   type StageViewDef,
   type Surface,
@@ -51,8 +48,6 @@ for (let k = 0; k <= N; k++) {
   SIN[k] = Math.sin(TOP + (TAU * k) / N);
 }
 const DIGITS = ['1', '2', '3', '4', '5'];
-const DASH = [3, 5];
-const NO_DASH: number[] = [];
 const CORE_STEPS = 6; // the input core's discs
 
 interface Wakes {
@@ -101,10 +96,7 @@ function createOrbit(): ViewDraw {
 
   function layout(s: Surface): void {
     dpr = s.dpr;
-    // The stack fills the height between the top HUD band and the message line, never more than 0.46 of the width a side.
-    const top = hudBand(s.h) + 8;
-    const bottom = hudPad(s.h) + hudMsg(s.h) * 1.3 + 6;
-    const half = Math.max(40, Math.min(0.46 * s.w, (s.h - top - bottom) / 2));
+    const half = ringStack(s, 0.46);
     // Outside ring 1: the selection circle (0.4 G), then the beat ticks.
     const Rcss = (half - 16) / 1.016;
     R = Math.round(Rcss * dpr);
@@ -124,30 +116,16 @@ function createOrbit(): ViewDraw {
     heavy = Math.max(line + 1, Math.round(2.5 * dpr));
     tab = Math.min(T * 0.8, 18 * dpr);
     tabFont = `600 ${Math.round(tab * 0.78)}px 'Instrument Sans', system-ui, sans-serif`;
-    cx = Math.round((s.w / 2) * dpr);
-    cy = Math.round((top + half) * dpr);
+    cx = Math.round(s.countX * dpr);
+    cy = Math.round(s.countY * dpr);
     side = Math.ceil(half * dpr) * 2;
     bitmap.width = side;
     bitmap.height = side;
-    s.countX = s.w / 2;
-    s.countY = top + half;
     // Inside the hole at every size: a digit is about 0.6 em wide and 0.72 em tall.
     s.countSize = Math.min(clamp(0.36 * s.h, 140, 480), 0.59 * Rcss);
     wakes = null;
     dirty = true;
     full = true;
-  }
-
-  /** A wake: the lane colour rising from nothing, one beat behind the playhead, to full at it. */
-  function wake(c: CanvasRenderingContext2D, color: string, span: number): CanvasGradient {
-    const g = c.createConicGradient(-span, 0, 0);
-    const end = span / TAU;
-    g.addColorStop(0, withAlpha(color, 0));
-    g.addColorStop(end * 0.6, withAlpha(color, 0.35));
-    g.addColorStop(end, withAlpha(color, 1));
-    g.addColorStop(Math.min(1, end + 0.0005), withAlpha(color, 0));
-    g.addColorStop(1, withAlpha(color, 0));
-    return g;
   }
 
   /**
@@ -178,9 +156,7 @@ function createOrbit(): ViewDraw {
   function paintLane(c: CanvasRenderingContext2D, pal: Palette, i: number, mid: number, master: number): void {
     const kind = feed.kind[i];
     if (stale[i]) {
-      looper.peaksInto(i, peaks);
-      const span = stamp.span[i];
-      const held = holdsAudio(kind) ? sampleEnvelope(N, span > 0 ? span / PEAK_FRAMES : peaks.count) : 0;
+      const held = sampleLane(stamp, i, N);
       for (let k = 0; k < held; k++) {
         hi[i][k] = env.hi[k];
         lo[i][k] = env.lo[k];
@@ -194,14 +170,7 @@ function createOrbit(): ViewDraw {
     if (n < N) {
       // Where no audio is: a hairline, or the dotted rec-red "tape to fill" of a later take.
       const tape = kind === 'rec' && master > 0;
-      c.strokeStyle = tape ? pal.rec : pal.text;
-      c.globalAlpha = tape ? 0.6 : 0.07;
-      c.lineWidth = tape ? line : hair;
-      c.setLineDash(tape ? DASH : NO_DASH);
-      c.beginPath();
-      c.arc(mid, mid, r[i], TOP + (TAU * n) / N, TOP + TAU);
-      c.stroke();
-      c.setLineDash(NO_DASH);
+      emptyArc(c, pal, mid, mid, r[i], TOP + (TAU * n) / N, tape, tape ? line : hair, 0.6, 0.07);
     }
     if (n > 0) {
       const mul = contourAlpha(i);
@@ -303,7 +272,8 @@ function createOrbit(): ViewDraw {
     }
     if (!wakes) {
       const span = beats > 0 ? TAU / beats : TAU / 16;
-      wakes = { play: wake(c, pal.play, span), dub: wake(c, pal.dub, span), faint: wake(c, pal.faint, span) };
+      // Up to the playhead. No helper closure: one that captures `c` costs every frame an allocation.
+      wakes = { play: wake(c, pal.play, -span, span, 0.6, 0.35), dub: wake(c, pal.dub, -span, span, 0.6, 0.35), faint: wake(c, pal.faint, -span, span, 0.6, 0.35) };
     }
 
     const still = feed.reduced;

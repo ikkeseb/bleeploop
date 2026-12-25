@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use lf_engine::InputSendParam;
 use lf_rig::place::{anchor, find_match, head_role, placed};
 use lf_rig::{
-    Disposition, HeadRole, InstallToken, Match, Place, PlateState, PlateView, PluginRecord, PluginRefView, RigView, Role, UnitBody, UnitId,
+    Disposition, HeadRole, InstallToken, Match, Place, PlateState, PlateView, PluginRecord, PluginRefView, RigRecord, RigView, Role, UnitBody, UnitId,
     UnitKind, UnitRecord,
 };
 
@@ -49,7 +49,8 @@ fn head_role_by_kind_applied_source_or_hold() {
 /// An OTT record as the page writes it, parsed through the record's JSON (D12), so a stored default
 /// compares as the engine's own.
 fn ott(id: UnitId, params: &str, bypass: bool) -> UnitRecord {
-    serde_json::from_str(&format!(r#"{{"id":{id},"kind":"ott","params":{params},"bypass":{bypass}}}"#)).expect("an OTT record")
+    let text = format!(r#"{{"version":1,"slots":[{{"units":[{{"id":{id},"kind":"ott","params":{params},"bypass":{bypass}}}]}},{{}}]}}"#);
+    RigRecord::read(text.as_bytes()).expect("a v1 record").slots[0].units.remove(0)
 }
 
 #[test]

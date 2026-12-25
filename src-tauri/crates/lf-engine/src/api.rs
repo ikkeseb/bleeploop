@@ -445,7 +445,7 @@ impl InputSendParam {
         }
     }
 
-    /// Minimum, maximum and default (the UI's too: `src/ui/state/engine-store.ts`).
+    /// Minimum, maximum and default (the UI's too: `src/params.ts`).
     pub fn range(self) -> (f64, f64, f64) {
         match self {
             InputSendParam::EchoTime => (0.0, (crate::dsp::fx::DIVISIONS.len() - 1) as f64, 1.0),
@@ -847,8 +847,8 @@ pub enum Event {
     /// next publish, at the value then. The UI shows the tuner exactly while the last one said on.
     Tuner { frame: Frame, on: bool },
     /// The engine's answer to a slot port's message ([`crate::SlotPort`]): applied on
-    /// `frame` (a block start; a move that dips, on its reorder's frame), refused, or waiting (an edit held
-    /// until no capture holds the alignment). Every held (`Waiting`) message gets exactly one second
+    /// `frame` (a block start; a move that dips, on its reorder's frame; an exchange, as its new chain starts
+    /// to run in), refused, or waiting (an edit held until no capture holds the alignment). Every held (`Waiting`) message gets exactly one second
     /// `Event::Seat` when it resolves — `Applied` on its frame (ahead of its [`Event::Chain`]) or
     /// `Refused(why)`. Owed until the ring takes it, as a lane's `Mix` is. In order within a slot, not across
     /// the two: the slots take turns at the ring, so a newer reply of one slot can arrive ahead of an
@@ -1104,24 +1104,27 @@ pub enum SeatOp {
     /// The unit leaves and its seat stays (`docs/unit-contract.md` §3 lifecycle).
     Withdraw,
     Move,
+    /// The slot's whole chain and its gain for another's ([`crate::SlotPort::exchange`]); its answer names
+    /// the new head, or 0 for an empty chain.
+    Exchange,
 }
 
-/// Why a port message did nothing: the unit of a refused install comes straight back on the port,
-/// never started or stopped.
+/// Why a port message did nothing: the units a refused install or exchange brought come straight back on
+/// the port, never started or stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeatRefusal {
     /// The chain already seats [`MAX_UNITS`].
     Full,
     /// The chain would sum past [`max_chain_latency`].
     Latency,
-    /// The id is 0 or already seated in either slot.
+    /// The id is 0, already seated in either slot, or twice in one exchange.
     Id,
     /// A source goes only at the head (a seated source is replaced only when the install names it in
     /// `replaces`), and no effect goes ahead of a source; a move cannot take a source from the head or
     /// put an effect ahead of it.
     Placement,
     /// A removal, withdrawal or move of an id the slot does not seat (a withdrawal: one it seats a unit
-    /// in), or an install that `replaces` one; or an install whose unit panicked when its kind was read.
+    /// in), or an install that `replaces` one; or a message one of whose units panicked when its kind was read or its bypass set.
     Unknown,
 }
 
@@ -1131,7 +1134,7 @@ pub enum SeatOutcome {
     Applied,
     Refused(SeatRefusal),
     /// Held in its port, the slot's later messages behind it, until no capture holds the alignment: an
-    /// install, removal or reseat that changes the chain's latency sum or its role
+    /// install, removal or reseat that changes the chain's latency sum or its role, and every exchange
     /// (`docs/unit-contract.md` §7). When the hold ends it resolves with one second [`Event::Seat`]:
     /// `Applied` on its frame (before its [`Event::Chain`]) or `Refused(why)`.
     Waiting,

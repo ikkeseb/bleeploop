@@ -1,7 +1,7 @@
 //! DEV-only global-allocator shim (invariant #5: "no allocation in the RT path"). It is a thin
 //! wrapper over `System` that, when a thread-local `rt_guard` is set, bumps that thread's count
 //! ([`allocations`]: guarded code read from its own thread, so tests running side by side never count
-//! each other's) and the process's (`RT_ALLOCS`: guarded threads read from another). Each audio
+//! each other's). Each audio
 //! callback, input, output and Share output's, sets the guard around its whole body
 //! (`engine_io::callback::RtSection`), so any steady-state heap allocation on the RT thread is
 //! *measured* (not asserted) and counted in its `rt_allocs`; the unit and pipe tests assert zero. Const-initialised
@@ -10,9 +10,6 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU64, Ordering};
-/// Every thread's allocations under its guard so far.
-pub static RT_ALLOCS: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     static RT_GUARD: Cell<bool> = const { Cell::new(false) };
@@ -27,7 +24,6 @@ pub fn allocations() -> u64 {
 fn count() {
     if RT_GUARD.with(Cell::get) {
         THREAD_ALLOCS.with(|n| n.set(n.get() + 1));
-        RT_ALLOCS.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -50,8 +46,8 @@ impl Drop for Guard {
 pub struct Shim;
 
 // SAFETY: every method forwards to the System allocator; the only extra work is const-init
-// thread-locals without destructors (readable at any point of a thread's life) and a relaxed atomic
-// add, none of which allocates or re-enters alloc.
+// thread-locals without destructors (readable at any point of a thread's life), which neither allocates
+// nor re-enters alloc.
 unsafe impl GlobalAlloc for Shim {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         count();

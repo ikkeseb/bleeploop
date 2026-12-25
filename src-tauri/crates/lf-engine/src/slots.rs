@@ -1,9 +1,9 @@
-//! OWNS: the slots' chains inside the callback: the units the host installs, moves, withdraws and takes
-//! back through each slot's [`SlotPort`] (each under its [`UnitId`], each message answered once by an
-//! [`Event::Seat`], each applied chain sent as an [`Event::Chain`]), their crossfades, their bypass, the
-//! notes a slot holds, the live flag and gain, and where a slot's output goes. The processors themselves
-//! are the host's (`src-tauri/src/host`, which implements [`UnitProcessor`] for CLAP, VST3 and VST2) or a
-//! test's.
+//! OWNS: the slots' chains inside the callback: the units the host installs, moves, withdraws, takes back
+//! and exchanges a chain at a time through each slot's [`SlotPort`] (each under its [`UnitId`], each
+//! message answered once by an [`Event::Seat`], each applied chain sent as an [`Event::Chain`]), their
+//! crossfades, their bypass, the notes a slot holds, the live flag and gain, and where a slot's output
+//! goes. The processors themselves are the host's (`src-tauri/src/host`, which implements
+//! [`UnitProcessor`] for CLAP, VST3 and VST2) or a test's.
 //!
 //! Every signal here is a stereo pair, planar: a slot's input is one channel or a pair as the device
 //! side picked it (a mono pick is that channel on both sides), and every unit takes and gives two
@@ -54,38 +54,54 @@
 //! its bypass, or the player removes it. A reseat the seat cannot take (a mid-chain effect come back a
 //! source) is refused and leaves it withdrawn: parked.
 //!
+//! An **exchange** ([`SlotPort::exchange`], a sound picked while the player plays) swaps the whole chain
+//! and its gain for another's without either hearing the other. A slot has two chains, the one the host
+//! sees and a leaving one that seats nothing otherwise, under one set of rules. The message is judged
+//! whole (its ids, a source at the head alone, its latency sum) and refused or taken whole, once no seat
+//! is leaving, withdrawing or being replaced and no dip runs. On its frame the new chain takes the old
+//! one's place in every index, sum, note, parameter and level; both render the same gated input and the
+//! slot's events, and the old one alone is heard while the new one runs in: for its latency sum, so a
+//! late first output leaves no silence, and a fade's frames more, so its filters, gates and detectors are
+//! awake. Then one linear crossfade over a fade's frames between the two chains' finished outputs, each
+//! after its own gain (the new one settled at the message's from its first frame) and its own OTT, on the
+//! wet and on the bus alike, so each frame lies between the two sounds, what is recorded is what is heard,
+//! and an effect chain and a source chain change places. The monitor waits for nothing meanwhile. At its
+//! end the old units get the releases of what they still hold, stop and go back. An empty chain for an
+//! empty one is its gain alone, gliding.
+//!
 //! **An edit that moves the alignment waits for the take** (`docs/unit-contract.md` §7): an install, a
 //! removal, a replacement or a reseat that changes its chain's latency sum or its role (input-fed ↔
-//! source, a zero-latency source included) is judged at a block start, and while a capture holds the
-//! alignment it stays in its port, the slot's later messages behind it, answered `Waiting` once; it
-//! resolves at the first block start after with one second [`Event::Seat`] (`Applied` on its frame,
-//! ahead of its [`Event::Chain`], or `Refused`). A move, a
-//! bypass, a withdrawal and an edit that changes neither apply at once. So the latched alignment and
-//! every chain's own sum hold for a whole capture, and the alignment changes on an edit's own frame: a
-//! leaving seat's latency counts nowhere from its removal on, and only its own crossfade records off it.
+//! source, a zero-latency source included), and an exchange always (its sound and its level are the
+//! take's), is judged at a block start, and while a capture holds the alignment it stays in its port, the
+//! slot's later messages behind it, answered `Waiting` once; it resolves at the first block start after
+//! with one second [`Event::Seat`] (`Applied` on its frame, ahead of its [`Event::Chain`], or `Refused`).
+//! A move, a bypass, a withdrawal and any other edit that changes neither apply at once. A take that
+//! starts while an exchange runs records what is heard. So the latched alignment and every chain's own sum
+//! hold for a whole capture, and the alignment changes on an edit's own frame: a leaving seat's latency
+//! counts nowhere from its removal on, and only its own crossfade records off it.
 //!
-//! Each slot runs its own instance of the input OTT (`dsp::ott`, stereo, its detectors linked) on its
-//! output, after the slot's gain and before that output splits into the wet signal, the bus and the
-//! record lines: an effect chain's, a source chain's and an empty live slot's dry input alike, so what
-//! is heard and what is recorded are the same processed signal. A source chain's input fading out of
-//! the wet over its head's install or removal does not pass it. Every instance always runs (off and
-//! settled, bit-transparent) and takes the engine's one OTT setting on the same frame
-//! ([`Rack::set_ott`]).
+//! Each chain has its own instance of the input OTT (`dsp::ott`, stereo, its detectors linked) on its
+//! output, after its gain and before that output splits into the wet signal, the bus and the record lines:
+//! an effect chain's, a source chain's and an empty live slot's dry input alike, so what is heard and what
+//! is recorded are the same processed signal. A source chain's input fading out of the wet over its head's
+//! install or removal does not pass it. The instance of the chain the host sees always runs (off and
+//! settled, bit-transparent); an exchange starts the new chain's from the old one's state. Every instance
+//! takes the engine's one OTT setting on the same frame ([`Rack::set_ott`]).
 //!
-//! Lifecycle never stops the audio, and nothing here drops a unit. A message leaves its ring only once
-//! its answer and its chain have their places among those the slot owes the event ring and, an install,
-//! once the return ring has a place for it beside every unit the slot holds: a full ring keeps the
+//! Lifecycle never stops the audio, and nothing here drops a unit. A message leaves its ring only once its
+//! answer and its chain have their places among those the slot owes the event ring and once the return
+//! ring has a place for each unit it brings beside every unit the slot holds: a full ring keeps the
 //! message waiting, in order (a bypass command too, in the engine's table), and nothing owed is ever
-//! dropped or folded; the slots take turns at the event ring. A slot takes no message while a move's reorder, a
-//! replacement's crossfade, a withdrawal or a leaving source is under way (at most the fade's frames).
-//! With no device running the ports are serviced at once, without fades, and one silent frame of
-//! `process` carries a leaving unit's release. An eviction hands back every seat with its bypass and
-//! every install its ring has room for (the host reads its returns and evicts again for the rest); a
-//! refused install goes straight back with its reason, never started or stopped. A unit's methods run
-//! only while the slot holds it (a seat, or the message taken from its ring), so a panic the
-//! callback's guard catches unwinds past no unit held as a local. A call whose output holds a NaN or an
-//! infinity is silenced, counted, so nothing downstream (the mix, the input sends, the limiter, a
-//! capture) ever sees it.
+//! dropped or folded; the slots take turns at the event ring. A slot takes no message while a move's
+//! reorder, a replacement's crossfade, a withdrawal or a leaving source is under way (at most the fade's
+//! frames), nor while an exchange is (its latency sum and two fades). With no device running the ports are
+//! serviced at once, without fades, and one silent frame of `process` carries a leaving unit's release. An
+//! eviction hands back every seat with its bypass and every message's units its ring has room for (the
+//! host reads its returns and evicts again for the rest); a refused unit goes straight back with its
+//! reason, never started or stopped. A unit's methods run only while the slot holds it (a seat of either
+//! chain, or the message taken from its ring), so a panic the callback's guard catches unwinds past no
+//! unit held as a local. A call whose output holds a NaN or an infinity is silenced, counted, so nothing
+//! downstream (the mix, the input sends, the limiter, a capture) ever sees it.
 //!
 //! The engine renders the slots once per range, not per chunk: from where they stopped up to the next
 //! frame a slot command waits for (a note, the target, a slot's live flag or gain, the OTT's switch or
@@ -115,7 +131,9 @@ const GAIN_TAU_SECONDS: f64 = 0.012;
 pub const MAX_SLOT_EVENTS: usize = 256;
 /// Messages one slot's port holds: a whole chain's installs and removals with room to spare.
 const MSG_CAPACITY: usize = 2 * MAX_UNITS;
-/// Units on their way back: every seat and every message's install at once.
+/// Units on their way back: a whole chain's and every single install's at once, or two chains' beside the
+/// one an exchange brings. A message waits for its units' places ([`Slot::can_take`]), an eviction goes in
+/// rounds ([`Rack::evict`]).
 const RETURN_CAPACITY: usize = MAX_UNITS + MSG_CAPACITY;
 /// What one slot owes the event ring: an answer ([`Event::Seat`]) and a chain ([`Event::Chain`]) per
 /// message, and one place kept for an eviction's chain. A bypass's chain takes a free place, or its
@@ -124,17 +142,47 @@ const OWED_CAPACITY: usize = 2 * MSG_CAPACITY + 1;
 
 type Unit = Box<dyn UnitProcessor>;
 
+/// An activated unit on its way into a slot ([`SlotPort::exchange`]).
+pub struct Incoming {
+    pub id: UnitId,
+    pub token: InstallToken,
+    pub bypassed: bool,
+    pub unit: Box<dyn UnitProcessor>,
+}
+
 enum SlotMsg {
-    Install { id: UnitId, token: InstallToken, at: usize, bypassed: bool, replaces: Option<UnitId>, unit: Unit },
+    Install { incoming: Option<Incoming>, at: usize, replaces: Option<UnitId> },
     Remove { id: UnitId },
     Withdraw { id: UnitId },
     Move { id: UnitId, to: usize },
+    /// The units head first, in the first places: inline, so nothing is freed on the audio thread.
+    Exchange { units: [Option<Incoming>; MAX_UNITS], gain: f32 },
 }
 
 impl SlotMsg {
+    /// The id its answer carries: an exchange's, its head's (0 for an empty chain).
     fn id(&self) -> UnitId {
         match *self {
-            SlotMsg::Install { id, .. } | SlotMsg::Remove { id } | SlotMsg::Withdraw { id } | SlotMsg::Move { id, .. } => id,
+            SlotMsg::Remove { id } | SlotMsg::Withdraw { id } | SlotMsg::Move { id, .. } => id,
+            SlotMsg::Install { .. } | SlotMsg::Exchange { .. } => self.incoming().next().map_or(0, |u| u.id),
+        }
+    }
+
+    /// The units it brings, head first.
+    fn incoming(&self) -> impl Iterator<Item = &Incoming> {
+        let units = match self {
+            SlotMsg::Install { incoming, .. } => std::slice::from_ref(incoming),
+            SlotMsg::Exchange { units, .. } => &units[..],
+            _ => &[],
+        };
+        units.iter().flatten()
+    }
+
+    fn incoming_mut(&mut self) -> &mut [Option<Incoming>] {
+        match self {
+            SlotMsg::Install { incoming, .. } => std::slice::from_mut(incoming),
+            SlotMsg::Exchange { units, .. } => &mut units[..],
+            _ => &mut [],
         }
     }
 
@@ -144,6 +192,7 @@ impl SlotMsg {
             SlotMsg::Remove { .. } => SeatOp::Remove,
             SlotMsg::Withdraw { .. } => SeatOp::Withdraw,
             SlotMsg::Move { .. } => SeatOp::Move,
+            SlotMsg::Exchange { .. } => SeatOp::Exchange,
         }
     }
 }
@@ -151,7 +200,7 @@ impl SlotMsg {
 /// Why a unit left the engine ([`Returned::left`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Left {
-    /// A removal took it.
+    /// A removal or an exchange of its chain took it.
     Removed,
     /// An install that `replaces` it, or a same-id reload, took its seat.
     Replaced,
@@ -159,11 +208,11 @@ pub enum Left {
     Withdrawn,
     /// [`crate::Engine::evict_slots`] took a seated unit.
     Evicted,
-    /// [`crate::Engine::evict_slots`] took an install still in the ring or the taken place, never applied
-    /// because it had no place for its answer (an install with reply room applies in `evict`'s idle
-    /// service first and leaves as [`Left::Evicted`], with its predecessor as [`Left::Replaced`]).
+    /// [`crate::Engine::evict_slots`] took a unit whose message (an install, an exchange) was still in the
+    /// ring or the taken place, never applied because it had no place for its answer (one with reply room
+    /// applies in `evict`'s idle service first and leaves as [`Left::Evicted`], with its predecessor as [`Left::Replaced`]).
     Unsent,
-    /// Its install was refused (the unit never started or stopped).
+    /// Its install or its exchange was refused (the unit never started or stopped).
     Refused(SeatRefusal),
 }
 
@@ -239,12 +288,37 @@ impl SlotPort {
     /// engine has answered it. Gives the unit back when the message ring is full (the engine is not
     /// rendering and has not been serviced, or the host has not read its returns).
     pub fn install_at(&mut self, id: UnitId, token: InstallToken, at: usize, bypassed: bool, replaces: Option<UnitId>, unit: Unit) -> Result<Ticket, Unit> {
-        self.tx.push(SlotMsg::Install { id, token, at, bypassed, replaces, unit }).map_err(|PushError::Full(msg)| match msg {
-            SlotMsg::Install { unit, .. } => unit,
+        let incoming = Some(Incoming { id, token, bypassed, unit });
+        self.tx.push(SlotMsg::Install { incoming, at, replaces }).map_err(|PushError::Full(msg)| match msg {
+            SlotMsg::Install { incoming: Some(incoming), .. } => incoming.unit,
             _ => unreachable!(),
         })?;
+        Ok(self.ticket())
+    }
+
+    /// Hand the slot a whole chain, `units` head first, with the slot gain it plays at: it takes the place
+    /// of all the slot seats in one crossfade, heard once every unit has run its latency in (the module
+    /// doc). Judged whole: refused, every unit comes back [`Left::Refused`]; applied, every unit it
+    /// replaced comes back [`Left::Removed`] once the crossfade ends. Always an edit a take holds, the gain
+    /// with it. Answered by one [`Event::Seat`] under the head's id (0 for an empty chain). Gives the units
+    /// back when they are more than [`MAX_UNITS`] or the message ring is full.
+    pub fn exchange(&mut self, units: Vec<Incoming>, gain: f32) -> Result<Ticket, Vec<Incoming>> {
+        if units.len() > MAX_UNITS {
+            return Err(units);
+        }
+        let mut units = units.into_iter();
+        let units = std::array::from_fn(|_| units.next());
+        self.tx.push(SlotMsg::Exchange { units, gain }).map_err(|PushError::Full(msg)| match msg {
+            SlotMsg::Exchange { units, .. } => units.into_iter().flatten().collect::<Vec<_>>(),
+            _ => unreachable!(),
+        })?;
+        Ok(self.ticket())
+    }
+
+    /// The ticket of the message just pushed.
+    fn ticket(&mut self) -> Ticket {
         self.sent += 1;
-        Ok(Ticket { seq: self.sent, taken: self.taken.clone() })
+        Ticket { seq: self.sent, taken: self.taken.clone() }
     }
 
     /// Ask for unit `id` back: the unit releases the notes it holds, the seat crossfades to its input,
@@ -309,6 +383,25 @@ struct SlotEnd {
     tx: Producer<Back>,
     taken: Arc<AtomicU64>,
     holding: Arc<AtomicBool>,
+}
+
+impl SlotEnd {
+    /// Hand a unit back on the return ring. Never full: a message is taken only while the ring has a
+    /// place for every unit the slot holds and those it brings ([`Slot::can_take`]). Should that ever
+    /// fail, the unit leaks, counted, rather than drop (a drop frees memory and calls into the plugin's DLL).
+    fn give_back(&mut self, back: Back, errors: &mut u64) {
+        if let Err(PushError::Full(back)) = self.tx.push(back) {
+            *errors += 1;
+            std::mem::forget(back);
+        }
+    }
+
+    /// Hand back every unit of a message that never applied.
+    fn give_back_message(&mut self, mut msg: SlotMsg, left: Left, errors: &mut u64) {
+        for Incoming { id, token, bypassed, unit } in msg.incoming_mut().iter_mut().filter_map(Option::take) {
+            self.give_back(Back { id, token, unit, bypassed, left }, errors);
+        }
+    }
 }
 
 fn slot_channel() -> (SlotPort, SlotEnd) {
@@ -397,6 +490,29 @@ impl Seat {
         self.unit.is_some() as usize + self.outgoing.is_some() as usize
     }
 
+    /// Take a unit in as a seat new to its chain, its lifecycle crossfade at `fade` of `n`, holding no
+    /// note, its line empty.
+    fn board(&mut self, id: UnitId, token: InstallToken, info: UnitInfo, unit: Unit, fade: u32, n: u32) {
+        (self.id, self.token, self.info, self.unit) = (id, token, info, Some(unit));
+        (self.removing, self.evicting, self.engaged, self.fade) = (false, false, true, fade);
+        (self.withdrawing, self.outgoing, self.swap) = (false, None, n);
+        (self.line_at, self.filled, self.held, self.owes, self.sent) = (0, 0, [0; 2], true, 0);
+        self.params_owed = [None; UnitParam::COUNT];
+        self.meter_out = [0.0; 2];
+        self.meter_frames = 0;
+    }
+
+    /// Hand a SYNTH seated in the note target's slot (installed, replacing, reseated after a withdrawal,
+    /// which took no wheel meanwhile, or come with its chain) the engine's last wheels on its applied
+    /// frame, in a call of no frames ahead of everything the slot sends it: as `Instruments::select`
+    /// hands the instrument it picks the wheels it keeps.
+    fn take_wheels(&mut self, [semitones, depth]: [f64; 2], cx: &UnitCx) {
+        if let (UnitKind::Synth, Some(unit)) = (self.info.kind, self.unit.as_mut()) {
+            let wheels = [SlotEvent { offset: 0, kind: SlotEventKind::PitchBend { semitones } }, SlotEvent { offset: 0, kind: SlotEventKind::Modulation { depth } }];
+            unit.process(cx, [&[], &[]], &wheels, [&mut [], &mut []]);
+        }
+    }
+
     fn summary(&self) -> ChainSeat {
         ChainSeat { unit: self.id, kind: self.info.kind, bypassed: self.bypassed, latency: self.info.latency.clamp(0, u32::MAX as Frame) as u32 }
     }
@@ -432,9 +548,9 @@ enum Owed {
 /// A message taken from the ring and not yet applied: judged now, or held for a take.
 struct Taken {
     msg: SlotMsg,
-    /// An install's unit's [`UnitInfo`], read once with the unit held here; `tried` once that began (a
-    /// unit that panicked there is never asked again).
-    info: Option<UnitInfo>,
+    /// The [`UnitInfo`] of each unit it brings, read once with the units held here; `tried` once that
+    /// began (a unit that panicked there is never asked again).
+    infos: Option<[UnitInfo; MAX_UNITS]>,
     tried: bool,
     /// Answered `Waiting` already: its ticket was answered, and it still owes its terminal [`Event::Seat`]
     /// (`Applied` or `Refused`) when the hold ends.
@@ -444,24 +560,53 @@ struct Taken {
 /// What a message would do now.
 enum Verdict {
     Refuse(SeatRefusal),
-    /// Applies; `edit`: it changes the chain's latency sum or its role (held while a capture runs).
+    /// Applies; `edit`: held while a capture runs (it changes the chain's latency sum or its role, or
+    /// exchanges the chain).
     Apply { edit: bool },
     /// Cannot apply yet, unanswered: a source (new, or a reseat that turns the head into one) while a
     /// seat ahead of where it lands is still leaving (it goes at physical index 0, the head's record
-    /// path, once that seat has gone).
+    /// path, once that seat has gone); an exchange while a seat is leaving or a move's dip rises.
     Wait,
+}
+
+/// One chain of seats and what its finished sound takes: a slot has two ([`Slot::chain`],
+/// [`Slot::leaving`]), both allocated with the rack and under one set of rules.
+struct Chain {
+    /// `MAX_UNITS` seats; the chain is the first `len`, head first.
+    seats: Vec<Seat>,
+    len: usize,
+    /// The chain's latency as the source record line reads it: its sum at the last edit that left it
+    /// seating a unit (an emptied chain keeps it, so a source's delayed tail plays out once).
+    line_latency: Frame,
+    /// A source chain's gated input fading out of the wet against its head's fade in.
+    dry: [Vec<f32>; 2],
+    /// The chain's output over a render call (its last seat's, whichever that was at each frame).
+    tail: [Vec<f32>; 2],
+    /// The slot gain, smoothed towards its target.
+    gain_target: f64,
+    gain: f64,
+    /// The input OTT on the chain's output, after its gain.
+    ott: StereoOtt,
+}
+
+/// An exchange under way ([`SlotPort::exchange`]), counted in rendered frames so both ends land on an
+/// exact frame at any block size: the leaving chain is heard alone for `run` frames more, while the new
+/// one runs in, then `fade` counts the crossfade from it to the new one.
+#[derive(Clone, Copy)]
+struct Exchange {
+    run: u32,
+    fade: u32,
 }
 
 struct Slot {
     end: SlotEnd,
-    /// `MAX_UNITS` seats; the chain is the first `len`, head first.
-    seats: Vec<Seat>,
-    len: usize,
+    /// The chain the host sees: what every edit, note, parameter and level reaches.
+    chain: Chain,
+    /// While `exchange` runs, the chain it replaces, still heard; it seats nothing otherwise.
+    leaving: Chain,
+    exchange: Option<Exchange>,
     /// A message taken from the ring: the one being judged, or one held for a take.
     taken: Option<Taken>,
-    /// The chain's latency as the source record line reads it: its sum at the last edit that left it
-    /// seating a unit (an emptied chain keeps it, so a source's delayed tail plays out once).
-    line_latency: Frame,
     /// GO LIVE as asked: the live gate's target, and what the record latency follows.
     live: bool,
     /// The live gate ramps linearly from `live_gain` at frame `live_end - Rack::live_frames` to the
@@ -473,12 +618,6 @@ struct Slot {
     shut: u64,
     /// The gated input over a render call that a ramp touches.
     gated: [Vec<f32>; 2],
-    /// A source chain's gated input fading out of the wet against its head's fade in.
-    dry: [Vec<f32>; 2],
-    /// The chain's output over a render call (its last seat's, whichever that was at each frame).
-    tail: [Vec<f32>; 2],
-    gain_target: f64,
-    gain: f64,
     /// The notes this slot's chain holds (bit per key).
     notes: [u64; 2],
     events: Vec<SlotEvent>,
@@ -492,11 +631,9 @@ struct Slot {
     /// [`Rack::latch_record`] last took it ([`Slot::reach`]).
     reach: Frame,
     /// The frames the crossfades of an edit taken since the last latch run (a move's dip, down and back
-    /// up, twice the fade); 0: none ([`Rack::latch_record`]).
+    /// up, twice the fade; an exchange's run-in and its fade); 0: none ([`Rack::latch_record`]).
     edit: Frame,
     write: usize,
-    /// The input OTT on this slot's output, after its gain.
-    ott: StereoOtt,
     /// Answers and chains the event ring has not taken yet, oldest first: none is ever dropped or
     /// folded into another ([`Slot::room`]).
     owed: Vec<Owed>,
@@ -508,6 +645,11 @@ struct Slot {
     /// The move's dip: down to silence on this frame (the reorder's), back up over the fade's frames
     /// after it. `None`: no dip.
     dip: Option<Frame>,
+}
+
+/// A slot gain as asked: no number or below 0 is silence.
+fn slot_level(gain: f32) -> f64 {
+    if gain.is_finite() { gain.max(0.0) as f64 } else { 0.0 }
 }
 
 /// The live gate at frame `f` heading for `live` (1 or 0), its ramp of `n` frames ending at `end` from
@@ -768,29 +910,29 @@ fn run_chain(seats: &mut [Seat], gated: [&[f32]; 2], zeros: &[f32], dry: &mut [V
     }
 }
 
-impl Slot {
+impl Chain {
     /// The physical indices of the chain as the host sees it: every seat not leaving.
-    fn chain(&self) -> impl Iterator<Item = usize> + '_ {
+    fn order(&self) -> impl Iterator<Item = usize> + '_ {
         (0..self.len).filter(|&k| !self.seats[k].removing)
     }
 
     fn chain_len(&self) -> usize {
-        self.chain().count()
+        self.order().count()
     }
 
     /// The physical index of the `t`-th seat of the chain, or `len` past its end.
     fn physical(&self, t: usize) -> usize {
-        self.chain().nth(t).unwrap_or(self.len)
+        self.order().nth(t).unwrap_or(self.len)
     }
 
     /// The physical index of unit `id`'s seat in the chain (withdrawn included, leaving not).
     fn find(&self, id: UnitId) -> Option<usize> {
-        self.chain().find(|&k| self.seats[k].id == id)
+        self.order().find(|&k| self.seats[k].id == id)
     }
 
     /// The chain's role: its head (as the host sees it) is a source.
     fn source_chain(&self) -> bool {
-        self.chain().next().is_some_and(|k| self.seats[k].info.source)
+        self.order().next().is_some_and(|k| self.seats[k].info.source)
     }
 
     /// The physical head is a source, leaving or not: the chain routes to the bus until it is gone.
@@ -800,7 +942,7 @@ impl Slot {
 
     /// The chain's latency: its seats' sum, a withdrawn seat's included, a leaving seat's not.
     fn latency(&self) -> Frame {
-        self.chain().map(|k| self.seats[k].info.latency).sum()
+        self.order().map(|k| self.seats[k].info.latency).sum()
     }
 
     /// The most frames any audio can take from the slot's input to the record tap now, given the record
@@ -820,49 +962,206 @@ impl Slot {
 
     /// A seat takes notes: one holds a unit and is not leaving.
     fn plays(&self) -> bool {
-        self.chain().any(|k| self.seats[k].unit.is_some())
+        self.order().any(|k| self.seats[k].unit.is_some())
     }
 
     /// A seat takes the wheels: one holds a SYNTH that plays (not removed, withdrawing or withdrawn).
     /// Only such a chain is handed them (and only then do they split the slots' render), so a chain
     /// without one, or whose SYNTH is on its way out, renders as before.
     fn takes_wheels(&self) -> bool {
-        self.chain().any(|k| {
+        self.order().any(|k| {
             let seat = &self.seats[k];
             seat.unit.is_some() && !seat.withdrawing && seat.info.kind == UnitKind::Synth
         })
     }
 
-    /// Units the slot holds: every seat's, and an install taken from its ring.
-    fn units(&self) -> usize {
-        self.seats[..self.len].iter().map(Seat::units).sum::<usize>() + self.taken.as_ref().is_some_and(|t| matches!(t.msg, SlotMsg::Install { .. })) as usize
+    /// The chain as [`Event::Chain`] carries it.
+    fn summary(&self) -> (u8, [ChainSeat; MAX_UNITS]) {
+        let mut seats = [ChainSeat::EMPTY; MAX_UNITS];
+        let mut len = 0;
+        for k in self.order() {
+            seats[len] = self.seats[k].summary();
+            len += 1;
+        }
+        (len as u8, seats)
     }
 
-    /// A transition that indices or the role would shift under: a move's reorder, a replacement's
-    /// crossfade, a withdrawal, a leaving source, or a leaving seat of a full chain (its place is
-    /// free once it has gone, not before). The slot's messages wait for its end.
-    fn busy(&self) -> bool {
-        self.reorder.is_some()
-            || self.seats[..self.len].iter().any(|s| s.outgoing.is_some() || s.withdrawing || (s.removing && (s.info.source || self.len == MAX_UNITS)))
+    /// The seat at `k` leaves: its unit stopped while the seat still holds it, then handed back with
+    /// `left` (`Left::Removed` or `Left::Evicted`), and the seats after it close up. A `stop` that panics
+    /// unwinds with the unit left in its seat, for the owner's eviction (or the engine's drop, off the audio thread).
+    fn finish_removal(&mut self, end: &mut SlotEnd, k: usize, left: Left, errors: &mut u64) {
+        if let Some(unit) = self.seats[k].unit.as_mut() {
+            unit.stop();
+        }
+        let seat = &mut self.seats[k];
+        let left = if seat.evicting { Left::Evicted } else { left };
+        if let Some(unit) = seat.unit.take() {
+            let (id, token, bypassed) = (seat.id, seat.token, seat.bypassed);
+            end.give_back(Back { id, token, unit, bypassed, left }, errors);
+        }
+        let seat = &mut self.seats[k];
+        seat.removing = false;
+        seat.evicting = false;
+        seat.engaged = false;
+        seat.fade = 0;
+        seat.params_owed = [None; UnitParam::COUNT];
+        seat.meter_out = [0.0; 2];
+        seat.meter_frames = 0;
+        self.seats[k..self.len].rotate_left(1);
+        self.len -= 1;
     }
 
-    /// Hand a unit back on the return ring. Never full: a message is taken only while the ring has a
-    /// place for every unit the slot holds and one more ([`Rack::service`]). Should that ever fail, the
-    /// unit leaks, counted, rather than drop (a drop frees memory and calls into the plugin's DLL).
-    fn give_back(&mut self, back: Back, errors: &mut u64) {
-        if let Err(PushError::Full(back)) = self.end.tx.push(back) {
-            *errors += 1;
-            std::mem::forget(back);
+    /// The seat at `k`'s unit leaves (its bypass reached): stopped while the seat holds it, handed back
+    /// with its bypass; the seat stays.
+    fn finish_withdrawal(&mut self, end: &mut SlotEnd, k: usize, errors: &mut u64) {
+        if let Some(unit) = self.seats[k].unit.as_mut() {
+            unit.stop();
+        }
+        let seat = &mut self.seats[k];
+        seat.withdrawing = false;
+        // The seat stays under its id: what it output since its last publish waits for a same-id reseat
+        // (a seat without its unit publishes nothing) and goes out with that unit's first range.
+        if let Some(unit) = seat.unit.take() {
+            let (id, token, bypassed) = (seat.id, seat.token, seat.bypassed);
+            end.give_back(Back { id, token, unit, bypassed, left: Left::Withdrawn }, errors);
         }
     }
 
+    /// The seat at `k`'s replaced unit leaves (the crossfade reached the new one): stopped, handed back.
+    fn finish_swap(&mut self, end: &mut SlotEnd, k: usize, errors: &mut u64) {
+        if let Some((_, _, old, _)) = self.seats[k].outgoing.as_mut() {
+            old.stop();
+        }
+        if let Some((id, token, unit, bypassed)) = self.seats[k].outgoing.take() {
+            end.give_back(Back { id, token, unit, bypassed, left: Left::Replaced }, errors);
+        }
+    }
+
+    /// After a render call (or at once, idle): every transition that reached its end finishes.
+    fn finish(&mut self, end: &mut SlotEnd, n: u32, removal_left: Left, errors: &mut u64) {
+        let mut k = 0;
+        while k < self.len {
+            let seat = &self.seats[k];
+            if seat.removing && seat.fade == 0 {
+                self.finish_removal(end, k, removal_left, errors);
+                continue;
+            }
+            if seat.withdrawing && seat.wet == 0 {
+                self.finish_withdrawal(end, k, errors);
+            }
+            if self.seats[k].outgoing.is_some() && self.seats[k].swap == n {
+                self.finish_swap(end, k, errors);
+            }
+            k += 1;
+        }
+    }
+
+    /// An exchange's end, an idle removal, withdrawal or replacement, or an eviction: no block will carry
+    /// the releases of the units leaving, so one silent frame from `frame` (the next the engine would render) does, to
+    /// each that holds a key, and a restarted unit holds no note. The slot's own events stay queued for
+    /// the units that stay. A unit whose owner's edits wait for a block ([`UnitProcessor::owes_edits`])
+    /// gets that frame too, staying or leaving.
+    fn flush(&mut self, cx: &UnitCx, zeros: &[f32]) {
+        for seat in self.seats[..self.len].iter_mut() {
+            let [l, r] = &mut seat.out;
+            let leaving = seat.removing || seat.withdrawing;
+            if let Some(unit) = seat.unit.as_mut() {
+                if leaving {
+                    unit_events(&mut seat.ev, (&mut seat.held, &mut seat.owes), &[], false, seat.info.kind == UnitKind::Synth);
+                }
+                let released: &[SlotEvent] = if leaving { &seat.ev } else { &[] };
+                if !released.is_empty() || unit.owes_edits() {
+                    unit.process(cx, [&zeros[..1], &zeros[..1]], released, [&mut l[..1], &mut r[..1]]);
+                }
+            }
+            if let Some((_, _, old, _)) = seat.outgoing.as_mut() {
+                unit_events(&mut seat.ev, (&mut seat.old_held, &mut seat.old_owes), &[], false, seat.old_kind == UnitKind::Synth);
+                if !seat.ev.is_empty() {
+                    old.process(cx, [&zeros[..1], &zeros[..1]], &seat.ev, [&mut l[..1], &mut r[..1]]);
+                }
+            }
+        }
+    }
+
+    /// Unit `id` (not leaving) to index `to` among the seats not leaving, at once.
+    fn reorder(&mut self, id: UnitId, to: usize) {
+        let Some(p) = self.find(id) else { return };
+        let len = self.len;
+        let seats = &mut self.seats[..len];
+        seats[p..].rotate_left(1);
+        // The others in [..len - 1], the moved one parked at `len - 1`.
+        let q = (0..len - 1).filter(|&k| !seats[k].removing).nth(to).unwrap_or(len - 1);
+        seats[q..].rotate_right(1);
+    }
+
+    /// Frame `j` of the last render call as the chain gives it on, (heard, onto the bus): its output, a
+    /// source's dry side beside it while `j` is short of `to_bus`, after its gain.
+    #[inline(always)]
+    fn finished(&mut self, j: usize, to_bus: usize, coef: f64) -> ([f32; 2], [f32; 2]) {
+        let y = [self.tail[0][j], self.tail[1][j]];
+        let dry = if j < to_bus { [self.dry[0][j], self.dry[1][j]] } else { [0.0; 2] };
+        self.gain = crate::glide(self.gain, self.gain_target, coef);
+        let g = self.gain;
+        let (y, dry) = if g == 1.0 { (y, dry) } else { (y.map(|v| (g * v as f64) as f32), dry.map(|v| (g * v as f64) as f32)) };
+        // The input OTT, on the output before it splits: heard and recorded the same.
+        let y = self.ott.frame(y);
+        if j < to_bus { (dry, y) } else { (y, [0.0; 2]) }
+    }
+}
+
+impl Slot {
+    /// Both its chains, the one the host sees first (the leaving one seats nothing outside an exchange).
+    fn chains(&self) -> [&Chain; 2] {
+        [&self.chain, &self.leaving]
+    }
+
+    /// Every seat in use, a leaving chain's included.
+    fn seated(&self) -> impl Iterator<Item = &Seat> {
+        self.chain.seats[..self.chain.len].iter().chain(&self.leaving.seats[..self.leaving.len])
+    }
+
+    /// Units the slot holds: every seat's, and those of a message taken from its ring.
+    fn units(&self) -> usize {
+        self.seated().map(Seat::units).sum::<usize>() + self.taken.as_ref().map_or(0, |t| t.msg.incoming().count())
+    }
+
+    /// Whether a unit `id` sits in the slot, leaving and outgoing included.
+    fn holds(&self, id: UnitId) -> bool {
+        self.seated().any(|seat| seat.id == id || seat.outgoing.as_ref().is_some_and(|&(x, ..)| x == id))
+    }
+
+    /// The chain heard now: the leaving one until an exchange ends.
+    fn heard(&self) -> &Chain {
+        if self.exchange.is_some() { &self.leaving } else { &self.chain }
+    }
+
+    /// Whether the slot passes its dry input alone over the next `m` frames: it seats nothing, or it is
+    /// an empty chain that is still heard alone while the one that replaces it runs in.
+    fn empty(&self, m: usize) -> bool {
+        match self.exchange {
+            Some(x) if self.leaving.len == 0 => x.run as usize >= m,
+            _ => self.chain.len == 0 && self.leaving.len == 0,
+        }
+    }
+
+    /// A transition that indices or the role would shift under: a move's reorder, a replacement's
+    /// crossfade, a withdrawal, a leaving source, a leaving seat of a full chain (its place is free once
+    /// it has gone, not before), or an exchange. The slot's messages wait for its end.
+    fn busy(&self) -> bool {
+        let c = &self.chain;
+        self.reorder.is_some()
+            || self.exchange.is_some()
+            || c.seats[..c.len].iter().any(|s| s.outgoing.is_some() || s.withdrawing || (s.removing && (s.info.source || c.len == MAX_UNITS)))
+    }
+
     /// Whether the slot can take its next message from the ring now: the event ring's answer has a
-    /// place among the owed, and an install a place on the return ring beside every unit the slot holds
-    /// (so a refusal, a removal and an eviction always find one). A message that cannot waits in its
-    /// ring.
+    /// place among the owed, and each unit it brings a place on the return ring beside every unit the
+    /// slot holds (so a refusal, a removal and an eviction always find one). A message that cannot waits
+    /// in its ring.
     fn can_take(&self) -> bool {
         let Ok(msg) = self.end.rx.peek() else { return false };
-        self.room(3) && (!matches!(msg, SlotMsg::Install { .. }) || self.end.tx.slots() > self.units())
+        let brings = msg.incoming().count();
+        self.room(3) && (brings == 0 || self.end.tx.slots() >= self.units() + brings)
     }
 
     fn queue(&mut self, kind: SlotEventKind, offset: u32, dropped: &mut u64) {
@@ -882,7 +1181,7 @@ impl Slot {
     /// releases of 128 keys at most, and at most two events (a marker and a note) for each other command
     /// a block takes (`engine.rs` `MAX_PENDING`, 64): 128 + 2 × 64 = [`MAX_SLOT_EVENTS`].
     fn release_all(&mut self, offset: u32, dropped: &mut u64) {
-        if self.seats[..self.len].iter().any(|s| s.unit.is_some() && s.info.kind == UnitKind::Synth) {
+        if self.seated().any(|s| s.unit.is_some() && s.info.kind == UnitKind::Synth) {
             self.queue(SlotEventKind::AllNotesOff, offset, dropped);
         }
         for key in 0..128u8 {
@@ -913,7 +1212,7 @@ impl Slot {
 
     /// Owe the chain as it now stands, on `frame`.
     fn owe_chain(&mut self, frame: Frame, errors: &mut u64) {
-        let (len, seats) = self.summary();
+        let (len, seats) = self.chain.summary();
         owe(&mut self.owed, Owed::Chain { frame, len, seats }, errors);
     }
 
@@ -926,128 +1225,46 @@ impl Slot {
         owe(owed, Owed::Chain { frame, len, seats }, errors);
     }
 
-    /// The chain as [`Event::Chain`] carries it.
-    fn summary(&self) -> (u8, [ChainSeat; MAX_UNITS]) {
-        let mut seats = [ChainSeat::EMPTY; MAX_UNITS];
-        let mut len = 0;
-        for k in self.chain() {
-            seats[len] = self.seats[k].summary();
-            len += 1;
-        }
-        (len as u8, seats)
-    }
-
-    /// The seat at `k` leaves: its unit stopped while the seat still holds it, then handed back with
-    /// `left` (`Left::Removed` or `Left::Evicted`), and the seats after it close up. A `stop` that panics
-    /// unwinds with the unit left in its seat, for the owner's eviction (or the engine's drop, off the audio thread).
-    fn finish_removal(&mut self, k: usize, left: Left, errors: &mut u64) {
-        if let Some(unit) = self.seats[k].unit.as_mut() {
-            unit.stop();
-        }
-        let seat = &mut self.seats[k];
-        let left = if seat.evicting { Left::Evicted } else { left };
-        if let Some(unit) = seat.unit.take() {
-            let (id, token, bypassed) = (seat.id, seat.token, seat.bypassed);
-            self.give_back(Back { id, token, unit, bypassed, left }, errors);
-        }
-        let seat = &mut self.seats[k];
-        seat.removing = false;
-        seat.evicting = false;
-        seat.engaged = false;
-        seat.fade = 0;
-        seat.params_owed = [None; UnitParam::COUNT];
-        seat.meter_out = [0.0; 2];
-        seat.meter_frames = 0;
-        self.seats[k..self.len].rotate_left(1);
-        self.len -= 1;
-        if self.len == 0 {
+    /// The chain's transitions that reached their end finish ([`Chain::finish`]); one left empty holds
+    /// no note.
+    fn finish(&mut self, n: u32, removal_left: Left, errors: &mut u64) {
+        let seated = self.chain.len > 0;
+        self.chain.finish(&mut self.end, n, removal_left, errors);
+        if seated && self.chain.len == 0 {
             self.notes = [0; 2];
             self.events.clear();
         }
     }
 
-    /// The seat at `k`'s unit leaves (its bypass reached): stopped while the seat holds it, handed back
-    /// with its bypass; the seat stays.
-    fn finish_withdrawal(&mut self, k: usize, errors: &mut u64) {
-        if let Some(unit) = self.seats[k].unit.as_mut() {
-            unit.stop();
+    /// An exchange ends: every unit of the leaving chain is released, stopped and handed back.
+    fn end_exchange(&mut self, cx: &UnitCx, zeros: &[f32], n: u32, errors: &mut u64) {
+        let old = &mut self.leaving;
+        for seat in old.seats[..old.len].iter_mut() {
+            (seat.removing, seat.engaged, seat.fade) = (true, false, 0);
         }
-        let seat = &mut self.seats[k];
-        seat.withdrawing = false;
-        // The seat stays under its id: what it output since its last publish waits for a same-id reseat
-        // (a seat without its unit publishes nothing) and goes out with that unit's first range.
-        if let Some(unit) = seat.unit.take() {
-            let (id, token, bypassed) = (seat.id, seat.token, seat.bypassed);
-            self.give_back(Back { id, token, unit, bypassed, left: Left::Withdrawn }, errors);
-        }
-    }
-
-    /// The seat at `k`'s replaced unit leaves (the crossfade reached the new one): stopped, handed back.
-    fn finish_swap(&mut self, k: usize, errors: &mut u64) {
-        if let Some((_, _, old, _)) = self.seats[k].outgoing.as_mut() {
-            old.stop();
-        }
-        if let Some((id, token, unit, bypassed)) = self.seats[k].outgoing.take() {
-            self.give_back(Back { id, token, unit, bypassed, left: Left::Replaced }, errors);
+        old.flush(cx, zeros);
+        old.finish(&mut self.end, n, Left::Removed, errors);
+        self.exchange = None;
+        if self.chain.len == 0 {
+            self.notes = [0; 2];
+            self.events.clear();
         }
     }
 
-    /// After a render call (or at once, idle): every transition that reached its end finishes.
-    fn finish(&mut self, n: u32, removal_left: Left, errors: &mut u64) {
-        let mut k = 0;
-        while k < self.len {
-            let seat = &self.seats[k];
-            if seat.removing && seat.fade == 0 {
-                self.finish_removal(k, removal_left, errors);
-                continue;
-            }
-            if seat.withdrawing && seat.wet == 0 {
-                self.finish_withdrawal(k, errors);
-            }
-            if self.seats[k].outgoing.is_some() && self.seats[k].swap == n {
-                self.finish_swap(k, errors);
-            }
-            k += 1;
-        }
-    }
-
-    /// An idle removal, withdrawal or replacement, or an eviction: no block will carry the releases of
-    /// the units leaving, so one silent frame from `frame` (the next the engine would render) does, to
-    /// each that holds a key, and a restarted unit holds no note. The slot's own events stay queued for
-    /// the units that stay. A unit whose owner's edits wait for a block ([`UnitProcessor::owes_edits`])
-    /// gets that frame too, staying or leaving.
-    fn flush(&mut self, cx: &UnitCx, zeros: &[f32]) {
-        for seat in self.seats[..self.len].iter_mut() {
-            let [l, r] = &mut seat.out;
-            let leaving = seat.removing || seat.withdrawing;
-            if let Some(unit) = seat.unit.as_mut() {
-                if leaving {
-                    unit_events(&mut seat.ev, (&mut seat.held, &mut seat.owes), &[], false, seat.info.kind == UnitKind::Synth);
-                }
-                let released: &[SlotEvent] = if leaving { &seat.ev } else { &[] };
-                if !released.is_empty() || unit.owes_edits() {
-                    unit.process(cx, [&zeros[..1], &zeros[..1]], released, [&mut l[..1], &mut r[..1]]);
-                }
-            }
-            if let Some((_, _, old, _)) = seat.outgoing.as_mut() {
-                unit_events(&mut seat.ev, (&mut seat.old_held, &mut seat.old_owes), &[], false, seat.old_kind == UnitKind::Synth);
-                if !seat.ev.is_empty() {
-                    old.process(cx, [&zeros[..1], &zeros[..1]], &seat.ev, [&mut l[..1], &mut r[..1]]);
-                }
-            }
-        }
-    }
-
-    /// No device runs: every transition under way ends at once (a move's reorder, a seat's leaving, a
-    /// withdrawal, a replacement), the leaving units flushed, stopped and handed back.
+    /// No device runs: every transition under way ends at once (an exchange, a move's reorder, a seat's
+    /// leaving, a withdrawal, a replacement), the leaving units flushed, stopped and handed back.
     fn finish_idle(&mut self, cx: &UnitCx, zeros: &[f32], n: u32, removal_left: Left, errors: &mut u64) {
+        if self.exchange.is_some() {
+            self.end_exchange(cx, zeros, n, errors);
+        }
         if let Some((id, to)) = self.reorder.take() {
-            self.apply_reorder(id, to);
-            let summary = self.summary();
+            self.chain.reorder(id, to);
+            let summary = self.chain.summary();
             Slot::reordered(&mut self.owed, &self.end, summary, id, cx.frame, errors);
         }
         self.dip = None;
-        for seat in self.seats[..self.len].iter_mut() {
+        let len = self.chain.len;
+        for seat in self.chain.seats[..len].iter_mut() {
             if seat.removing {
                 seat.fade = 0;
             }
@@ -1058,7 +1275,7 @@ impl Slot {
                 seat.swap = n;
             }
         }
-        self.flush(cx, zeros);
+        self.chain.flush(cx, zeros);
         self.finish(n, removal_left, errors);
     }
 
@@ -1068,27 +1285,13 @@ impl Slot {
         if let (Some((id, to)), Some(at)) = (self.reorder, self.dip) {
             if at <= frame {
                 self.reorder = None;
-                self.apply_reorder(id, to);
-                let summary = self.summary();
+                self.chain.reorder(id, to);
+                let summary = self.chain.summary();
                 Slot::reordered(&mut self.owed, &self.end, summary, id, frame, errors);
             }
         }
     }
 
-    /// Unit `id` to index `to` of the chain, at once.
-    fn apply_reorder(&mut self, id: UnitId, to: usize) {
-        reorder(&mut self.seats[..self.len], id, to);
-    }
-}
-
-/// Unit `id` (not leaving) to index `to` among the seats not leaving of `seats`, at once.
-fn reorder(seats: &mut [Seat], id: UnitId, to: usize) {
-    let len = seats.len();
-    let Some(p) = seats.iter().position(|s| s.id == id && !s.removing) else { return };
-    seats[p..].rotate_left(1);
-    // The others in [..len - 1], the moved one parked at `len - 1`.
-    let q = (0..len - 1).filter(|&k| !seats[k].removing).nth(to).unwrap_or(len - 1);
-    seats[q..].rotate_right(1);
 }
 
 /// The engine's clock the units read ([`UnitCx`]): `skipped` is set once per block
@@ -1126,7 +1329,7 @@ pub(crate) struct Rack {
     /// The host's word moved since the last render: the input itself switched hard there, so the overlap
     /// follows at once, with no ramp that would pass the new input twice meanwhile.
     shared_moved: bool,
-    /// One dry input between two empty slots on one pick: on while `shared` and both chains are empty,
+    /// One dry input between two empty slots on one pick: on while `shared` and both sound an empty chain,
     /// a gate as the live gate is (`overlap_end`, `overlap_gain`) but ramped over the bypass fade, against
     /// the crossfade of the unit whose arrival or departure switched it ([`Rack::render`]).
     overlap: bool,
@@ -1177,11 +1380,7 @@ impl Rack {
         while meter_tx.push(empty_meter).is_ok() {}
         while meter_rx.pop().is_ok() {}
         let mut ports = Vec::with_capacity(SLOT_COUNT);
-        let slots = std::array::from_fn(|_| {
-            let (port, end) = slot_channel();
-            ports.push(port);
-            Slot {
-                end,
+        let chain = || Chain {
                 seats: (0..MAX_UNITS)
                     .map(|_| Seat {
                         id: 0,
@@ -1218,17 +1417,27 @@ impl Rack {
                     })
                     .collect(),
                 len: 0,
-                taken: None,
                 line_latency: 0,
+                dry: [vec![0.0; block], vec![0.0; block]],
+                tail: [vec![0.0; block], vec![0.0; block]],
+                gain_target: 1.0,
+                gain: 1.0,
+                ott: StereoOtt::new(sample_rate),
+        };
+        let slots = std::array::from_fn(|_| {
+            let (port, end) = slot_channel();
+            ports.push(port);
+            Slot {
+                end,
+                chain: chain(),
+                leaving: chain(),
+                exchange: None,
+                taken: None,
                 live: false,
                 live_end: Frame::MIN,
                 live_gain: 0.0,
                 shut: 0,
                 gated: [vec![0.0; block], vec![0.0; block]],
-                dry: [vec![0.0; block], vec![0.0; block]],
-                tail: [vec![0.0; block], vec![0.0; block]],
-                gain_target: 1.0,
-                gain: 1.0,
                 notes: [0; 2],
                 events: Vec::with_capacity(MAX_SLOT_EVENTS),
                 line: vec![[0.0; 2]; line],
@@ -1237,7 +1446,6 @@ impl Rack {
                 reach: 0,
                 edit: 0,
                 write: 0,
-                ott: StereoOtt::new(sample_rate),
                 owed: Vec::with_capacity(OWED_CAPACITY),
                 reorder: None,
                 reserved: false,
@@ -1282,12 +1490,10 @@ impl Rack {
         UnitCx { frame, dsp_frame: frame - self.clock.skipped, bpm: self.clock.bpm, meter: self.clock.meter }
     }
 
-    /// Whether `id` is spoken for in a slot other than `i`: seated there (leaving included), held there
-    /// as an outgoing unit, or the install it has taken from its ring and not applied.
+    /// Whether `id` is spoken for in a slot other than `i`: a unit it holds, or one of the message it has
+    /// taken from its ring and not applied.
     fn claimed_elsewhere(&self, i: usize, id: UnitId) -> bool {
-        self.slots.iter().enumerate().filter(|&(j, _)| j != i).any(|(_, s)| {
-            s.seats[..s.len].iter().any(|seat| seat.id == id || seat.outgoing.as_ref().is_some_and(|&(x, ..)| x == id)) || s.taken.as_ref().is_some_and(|t| matches!(t.msg, SlotMsg::Install { id: x, .. } if x == id))
-        })
+        self.slots.iter().enumerate().any(|(j, s)| j != i && (s.holds(id) || s.taken.as_ref().is_some_and(|t| t.msg.incoming().any(|u| u.id == id))))
     }
 
     /// Apply the ports' messages at `frame`, a block start (or, idle, the frame the next block would
@@ -1319,7 +1525,7 @@ impl Rack {
                         break;
                     }
                     let Ok(msg) = self.slots[i].end.rx.pop() else { break };
-                    self.slots[i].taken = Some(Taken { msg, info: None, tried: false, answered: false });
+                    self.slots[i].taken = Some(Taken { msg, infos: None, tried: false, answered: false });
                 }
                 let verdict = self.judge(i);
                 let s = &mut self.slots[i];
@@ -1344,8 +1550,8 @@ impl Rack {
                     },
                     Verdict::Refuse(why) => {
                         let s = &mut self.slots[i];
-                        if let Some(Taken { msg: SlotMsg::Install { id, token, bypassed, unit, .. }, .. }) = s.taken.take() {
-                            s.give_back(Back { id, token, unit, bypassed, left: Left::Refused(why) }, &mut self.protocol_errors);
+                        if let Some(t) = s.taken.take() {
+                            s.end.give_back_message(t.msg, Left::Refused(why), &mut self.protocol_errors);
                         }
                         (SeatOutcome::Refused(why), false)
                     }
@@ -1374,57 +1580,61 @@ impl Rack {
         }
     }
 
-    /// What slot `i`'s taken message would do now. An install's unit's kind is read here, once, while
-    /// the slot holds it (a unit that panicked there is refused as `Unknown` when asked again).
+    /// What slot `i`'s taken message would do now. The kind of each unit it brings is read here, once,
+    /// while the slot holds it (a message whose unit panicked there is refused as `Unknown` when asked
+    /// again).
     fn judge(&mut self, i: usize) -> Verdict {
         let max_latency = self.max_latency;
         let Some(t) = self.slots[i].taken.as_mut() else { return Verdict::Refuse(SeatRefusal::Unknown) };
-        if let SlotMsg::Install { unit, .. } = &t.msg {
-            if !t.tried {
-                t.tried = true;
-                let info = unit.info();
-                t.info = Some(UnitInfo { latency: info.latency.max(0), ..info });
+        if !t.tried {
+            t.tried = true;
+            let mut infos = [UnitInfo { kind: UnitKind::Plugin, source: false, latency: 0 }; MAX_UNITS];
+            for (info, new) in infos.iter_mut().zip(t.msg.incoming()) {
+                *info = new.unit.info();
+                info.latency = info.latency.max(0);
             }
+            t.infos = Some(infos);
         }
-        let info = t.info;
+        let infos = t.infos;
         let s = &self.slots[i];
-        let (sum, role) = (s.latency(), s.source_chain());
+        let (sum, role) = (s.chain.latency(), s.chain.source_chain());
         match s.taken.as_ref().map(|t| &t.msg) {
-            Some(&SlotMsg::Install { id, at, replaces, .. }) => {
-                let Some(info) = info else { return Verdict::Refuse(SeatRefusal::Unknown) };
+            Some(msg @ &SlotMsg::Install { at, replaces, .. }) => {
+                let id = msg.id();
+                let Some([info, ..]) = infos else { return Verdict::Refuse(SeatRefusal::Unknown) };
                 if id == 0 || self.claimed_elsewhere(i, id) {
                     return Verdict::Refuse(SeatRefusal::Id);
                 }
                 // The seat it takes: a withdrawn seat under its id, the one it replaces, or a new one.
-                let own = s.find(id);
+                let own = s.chain.find(id);
                 let into = match (replaces, own) {
-                    (Some(r), _) => match s.find(r) {
+                    (Some(r), _) => match s.chain.find(r) {
                         Some(k) if own.is_none_or(|o| o == k) => Some(k),
                         Some(_) => return Verdict::Refuse(SeatRefusal::Id),
                         None => return Verdict::Refuse(SeatRefusal::Unknown),
                     },
-                    (None, Some(k)) if s.seats[k].unit.is_none() => Some(k),
+                    (None, Some(k)) if s.chain.seats[k].unit.is_none() => Some(k),
                     (None, Some(_)) => return Verdict::Refuse(SeatRefusal::Id),
                     (None, None) => None,
                 };
                 // A leaving seat with this id still holds its unit: a new one waits for no seat of its,
                 // whichever seat it goes to (a slot with an outgoing unit takes no message).
-                if s.seats[..s.len].iter().enumerate().any(|(k, seat)| into != Some(k) && seat.id == id) {
+                if s.chain.seats[..s.chain.len].iter().enumerate().any(|(k, seat)| into != Some(k) && seat.id == id) {
                     return Verdict::Refuse(SeatRefusal::Id);
                 }
                 let (t, before) = match into {
-                    Some(k) => (s.chain().position(|p| p == k).unwrap_or(0), s.seats[k].info.latency),
-                    None if s.len == MAX_UNITS => return Verdict::Refuse(SeatRefusal::Full),
+                    Some(k) => (s.chain.order().position(|p| p == k).unwrap_or(0), s.chain.seats[k].info.latency),
+                    None if s.chain.len == MAX_UNITS => return Verdict::Refuse(SeatRefusal::Full),
                     None if info.source => (0, 0),
-                    None => (at.min(s.chain_len()), 0),
+                    None => (at.min(s.chain.chain_len()), 0),
                 };
                 // A replacement keeps its seat's role: the crossfade and the seat's line assume it.
-                if replaces.is_some() && into.is_some_and(|k| s.seats[k].info.source != info.source) {
+                if replaces.is_some() && into.is_some_and(|k| s.chain.seats[k].info.source != info.source) {
                     return Verdict::Refuse(SeatRefusal::Placement);
                 }
                 // A source only at the head (one there is replaced only when named); no effect ahead of
                 // a source.
-                let head_source = role && into.is_none_or(|k| s.chain().next() != Some(k));
+                let head_source = role && into.is_none_or(|k| s.chain.order().next() != Some(k));
                 if (info.source && t > 0) || (info.source && into.is_none() && role) || (!info.source && t == 0 && head_source) {
                     return Verdict::Refuse(SeatRefusal::Placement);
                 }
@@ -1437,27 +1647,27 @@ impl Rack {
                 // A source lands at physical index 0, the head's record path: one whose seat would sit
                 // behind a leaving seat (a new source, or a role-changing reseat of the logical head)
                 // waits for it to have gone.
-                if info.source && into.unwrap_or_else(|| s.physical(0)) > 0 {
+                if info.source && into.unwrap_or_else(|| s.chain.physical(0)) > 0 {
                     return Verdict::Wait;
                 }
                 Verdict::Apply { edit: after != sum || new_role != role }
             }
-            Some(&SlotMsg::Remove { id }) => match s.find(id) {
+            Some(&SlotMsg::Remove { id }) => match s.chain.find(id) {
                 Some(k) => {
-                    let head = s.chain().next() == Some(k);
-                    Verdict::Apply { edit: s.seats[k].info.latency != 0 || (head && s.seats[k].info.source) }
+                    let head = s.chain.order().next() == Some(k);
+                    Verdict::Apply { edit: s.chain.seats[k].info.latency != 0 || (head && s.chain.seats[k].info.source) }
                 }
                 None => Verdict::Refuse(SeatRefusal::Unknown),
             },
-            Some(&SlotMsg::Withdraw { id }) => match s.find(id) {
-                Some(k) if s.seats[k].unit.is_some() => Verdict::Apply { edit: false },
+            Some(&SlotMsg::Withdraw { id }) => match s.chain.find(id) {
+                Some(k) if s.chain.seats[k].unit.is_some() => Verdict::Apply { edit: false },
                 _ => Verdict::Refuse(SeatRefusal::Unknown),
             },
-            Some(&SlotMsg::Move { id, to }) => match s.find(id) {
+            Some(&SlotMsg::Move { id, to }) => match s.chain.find(id) {
                 Some(k) => {
-                    let to = to.min(s.chain_len() - 1);
-                    let from = s.chain().position(|p| p == k).unwrap_or(0);
-                    if from != to && (s.seats[k].info.source || (to == 0 && role)) {
+                    let to = to.min(s.chain.chain_len() - 1);
+                    let from = s.chain.order().position(|p| p == k).unwrap_or(0);
+                    if from != to && (s.chain.seats[k].info.source || (to == 0 && role)) {
                         Verdict::Refuse(SeatRefusal::Placement)
                     } else {
                         Verdict::Apply { edit: false }
@@ -1465,6 +1675,27 @@ impl Rack {
                 }
                 None => Verdict::Refuse(SeatRefusal::Unknown),
             },
+            Some(msg @ SlotMsg::Exchange { .. }) => {
+                let Some(infos) = infos else { return Verdict::Refuse(SeatRefusal::Unknown) };
+                let mut sum = 0;
+                for (k, (id, info)) in msg.incoming().map(|u| u.id).zip(infos).enumerate() {
+                    if id == 0 || s.holds(id) || self.claimed_elsewhere(i, id) || msg.incoming().take(k).any(|u| u.id == id) {
+                        return Verdict::Refuse(SeatRefusal::Id);
+                    }
+                    if info.source && k > 0 {
+                        return Verdict::Refuse(SeatRefusal::Placement);
+                    }
+                    if info.latency > max_latency - sum {
+                        return Verdict::Refuse(SeatRefusal::Latency);
+                    }
+                    sum += info.latency;
+                }
+                // Only a chain at rest leaves whole ([`Slot::busy`] holds the other transitions back).
+                if s.dip.is_some() || s.seated().any(|seat| seat.removing) {
+                    return Verdict::Wait;
+                }
+                Verdict::Apply { edit: true }
+            }
             None => Verdict::Refuse(SeatRefusal::Unknown),
         }
     }
@@ -1476,34 +1707,37 @@ impl Rack {
         let rendered = self.rendered;
         let cx = self.unit_cx(frame);
         let s = &mut self.slots[i];
-        // An install's bypass is set while the slot still holds the message: a unit that panics there
-        // leaves the chain as it was, and the message (its info unread) is refused `Unknown` and goes
-        // back, answered once. A same-id reseat or reload keeps its seat's latest bypass.
-        let mut install_bypass = None;
-        if let Some(&SlotMsg::Install { id, bypassed, replaces, .. }) = s.taken.as_ref().map(|t| &t.msg) {
-            let kept = replaces.and_then(|r| s.find(r)).or_else(|| s.find(id)).filter(|&k| s.seats[k].id == id).map(|k| s.seats[k].bypassed);
-            let target = kept.unwrap_or(bypassed);
-            let mut handled = false;
-            if let Some(t) = s.taken.as_mut() {
-                let info = t.info.take();
-                if let (SlotMsg::Install { unit, .. }, true) = (&mut t.msg, target || target != bypassed) {
-                    handled = unit.set_bypass(&cx, target);
-                }
-                t.info = info;
+        // The bypass of each unit it brings is set while the slot still holds the message: a unit that
+        // panics there leaves the chain as it was, and the message (its infos unread) is refused `Unknown`
+        // and goes back, answered once. A same-id reseat or reload keeps its seat's latest bypass.
+        let mut handled = [false; MAX_UNITS];
+        let Some(t) = s.taken.as_mut() else { return Some(false) };
+        let kept = match &t.msg {
+            &SlotMsg::Install { replaces, .. } => {
+                let id = t.msg.id();
+                replaces.and_then(|r| s.chain.find(r)).or_else(|| s.chain.find(id)).filter(|&k| s.chain.seats[k].id == id).map(|k| s.chain.seats[k].bypassed)
             }
-            install_bypass = Some((target, handled));
+            _ => None,
+        };
+        let infos = t.infos.take();
+        for (handled, new) in handled.iter_mut().zip(t.msg.incoming_mut().iter_mut().flatten()) {
+            let target = kept.unwrap_or(new.bypassed);
+            if target || target != new.bypassed {
+                *handled = new.unit.set_bypass(&cx, target);
+            }
+            new.bypassed = target;
         }
-        let Some(t) = s.taken.take() else { return Some(false) };
+        let (Some(infos), Some(t)) = (infos, s.taken.take()) else { return Some(false) };
         match t.msg {
-            SlotMsg::Install { id, token, at, replaces, unit, .. } => {
-                let (bypassed, handled) = install_bypass.unwrap_or_default();
-                let info = t.info.unwrap_or(UnitInfo { kind: UnitKind::Plugin, source: false, latency: 0 });
-                let into = replaces.and_then(|r| s.find(r)).or_else(|| s.find(id));
+            SlotMsg::Install { incoming, at, replaces } => {
+                let Some(Incoming { id, token, bypassed, unit }) = incoming else { return Some(false) };
+                let (info, handled) = (infos[0], handled[0]);
+                let into = replaces.and_then(|r| s.chain.find(r)).or_else(|| s.chain.find(id));
                 let k = match into {
                     Some(k) => {
                         // The old unit crossfades out of the seat (at once, idle) and goes back, taking
                         // the keys it holds with it (released as it leaves); the new one holds none.
-                        let seat = &mut s.seats[k];
+                        let seat = &mut s.chain.seats[k];
                         if let Some(old) = seat.unit.take() {
                             seat.outgoing = Some((seat.id, seat.token, old, seat.bypassed));
                             seat.swap = if fade { 0 } else { n };
@@ -1513,7 +1747,7 @@ impl Rack {
                         (seat.held, seat.owes, seat.sent) = ([0; 2], true, 0);
                         // The line holds this seat's input while it was an effect, at any latency: a
                         // role change starts it empty.
-                        let seat = &mut s.seats[k];
+                        let seat = &mut s.chain.seats[k];
                         if seat.info.source != info.source {
                             seat.filled = 0;
                         }
@@ -1531,27 +1765,21 @@ impl Rack {
                         k
                     }
                     None => {
-                        let k = s.len;
-                        let p = if info.source { s.physical(0) } else { s.physical(at.min(s.chain_len())) };
-                        if s.len == 0 {
+                        let k = s.chain.len;
+                        let p = if info.source { s.chain.physical(0) } else { s.chain.physical(at.min(s.chain.chain_len())) };
+                        if s.chain.len == 0 {
                             // A chain that held nothing holds no note.
                             s.notes = [0; 2];
                             s.events.clear();
                         }
-                        let seat = &mut s.seats[k];
-                        (seat.id, seat.token, seat.info, seat.unit) = (id, token, info, Some(unit));
-                        (seat.removing, seat.evicting, seat.engaged, seat.fade) = (false, false, true, if engaged { n } else { 0 });
-                        (seat.withdrawing, seat.outgoing, seat.swap) = (false, None, n);
-                        (seat.line_at, seat.filled, seat.held, seat.owes, seat.sent) = (0, 0, [0; 2], true, 0);
-                        seat.params_owed = [None; UnitParam::COUNT];
-                        seat.meter_out = [0.0; 2];
-                        seat.meter_frames = 0;
-                        s.len += 1;
-                        s.seats[p..=k].rotate_right(1);
+                        let seat = &mut s.chain.seats[k];
+                        seat.board(id, token, info, unit, if engaged { n } else { 0 }, n);
+                        s.chain.len += 1;
+                        s.chain.seats[p..=k].rotate_right(1);
                         p
                     }
                 };
-                let seat = &mut s.seats[k];
+                let seat = &mut s.chain.seats[k];
                 seat.bypassed = bypassed;
                 seat.wet_on = !bypassed || handled;
                 // A new seat starts at its bypass (its lifecycle fade carries it in), and so does a
@@ -1560,22 +1788,14 @@ impl Rack {
                 if into.is_none() || !fade || !rendered || seat.outgoing.is_some() {
                     seat.wet = if seat.wet_on { n } else { 0 };
                 }
-                // A SYNTH seated in the note target's slot (installed, replacing, or reseated after a
-                // withdrawal, which took no wheel meanwhile) is handed the engine's last wheels on its
-                // applied frame, in a call of no frames ahead of everything the slot sends it: as
-                // `Instruments::select` hands the instrument it picks the wheels it keeps.
-                if self.target == Some(i) && info.kind == UnitKind::Synth {
-                    if let Some(unit) = seat.unit.as_mut() {
-                        let [semitones, depth] = self.wheels;
-                        let wheels = [SlotEvent { offset: 0, kind: SlotEventKind::PitchBend { semitones } }, SlotEvent { offset: 0, kind: SlotEventKind::Modulation { depth } }];
-                        unit.process(&cx, [&[], &[]], &wheels, [&mut [], &mut []]);
-                    }
+                if self.target == Some(i) {
+                    seat.take_wheels(self.wheels, &cx);
                 }
             }
             SlotMsg::Remove { id } => {
-                let Some(k) = s.find(id) else { return Some(false) };
+                let Some(k) = s.chain.find(id) else { return Some(false) };
                 // Its unit gets the releases of what it holds as it leaves; the others keep theirs.
-                let seat = &mut s.seats[k];
+                let seat = &mut s.chain.seats[k];
                 seat.removing = true;
                 seat.engaged = false;
                 if !fade {
@@ -1583,9 +1803,9 @@ impl Rack {
                 }
             }
             SlotMsg::Withdraw { id } => {
-                let Some(k) = s.find(id) else { return Some(false) };
+                let Some(k) = s.chain.find(id) else { return Some(false) };
                 // Its unit gets the releases of what it holds as it leaves; the seat fades to its bypass.
-                let seat = &mut s.seats[k];
+                let seat = &mut s.chain.seats[k];
                 seat.withdrawing = true;
                 seat.wet_on = false;
                 if !fade {
@@ -1593,13 +1813,13 @@ impl Rack {
                 }
             }
             SlotMsg::Move { id, to } => {
-                let Some(k) = s.find(id) else { return Some(false) };
-                let to = to.min(s.chain_len() - 1);
-                if s.chain().position(|p| p == k) == Some(to) {
+                let Some(k) = s.chain.find(id) else { return Some(false) };
+                let to = to.min(s.chain.chain_len() - 1);
+                if s.chain.order().position(|p| p == k) == Some(to) {
                     return Some(false);
                 }
                 if !fade || !rendered {
-                    s.apply_reorder(id, to);
+                    s.chain.reorder(id, to);
                 } else {
                     // Down from where the dip is now (rising after an earlier move, or level) to silence.
                     let up = s.dip.map_or(n as Frame, |at| (frame - at).clamp(0, n as Frame));
@@ -1611,12 +1831,50 @@ impl Rack {
                         return None;
                     }
                     // Silent already: the reorder lands on this frame.
-                    s.apply_reorder(id, to);
+                    s.chain.reorder(id, to);
+                }
+            }
+            SlotMsg::Exchange { units, gain } => {
+                let gain = slot_level(gain);
+                if s.chain.len == 0 && units[0].is_none() {
+                    // The same dry input either way: the gain alone, gliding.
+                    s.chain.gain_target = gain;
+                } else {
+                    if s.chain.len == 0 {
+                        // A chain that held nothing holds no note.
+                        s.notes = [0; 2];
+                        s.events.clear();
+                    }
+                    std::mem::swap(&mut s.chain, &mut s.leaving);
+                    let new = &mut s.chain;
+                    (new.gain, new.gain_target, new.line_latency) = (gain, gain, s.leaving.line_latency);
+                    // Its settings, and its detectors where the old sound left them.
+                    new.ott = s.leaving.ott.clone();
+                    for ((new_unit, info), handled) in units.into_iter().flatten().zip(infos).zip(handled) {
+                        let Incoming { id, token, bypassed, unit } = new_unit;
+                        let seat = &mut new.seats[new.len];
+                        seat.board(id, token, info, unit, n, n);
+                        (seat.bypassed, seat.wet_on) = (bypassed, !bypassed || handled);
+                        seat.wet = if seat.wet_on { n } else { 0 };
+                        new.len += 1;
+                    }
+                    // Unheard until its latency has run through it and its filters, gates and detectors are
+                    // awake; at once when nothing sounds.
+                    let run = new.latency() as u32 + n;
+                    if engaged || !fade {
+                        s.exchange = Some(Exchange { run: 0, fade: n });
+                    } else {
+                        s.exchange = Some(Exchange { run, fade: 0 });
+                        s.edit = s.edit.max((run + n) as Frame);
+                    }
+                    if self.target == Some(i) && new.len > 0 {
+                        new.seats[0].take_wheels(self.wheels, &cx);
+                    }
                 }
             }
         }
-        if s.chain().next().is_some() {
-            s.line_latency = s.latency();
+        if s.chain.order().next().is_some() {
+            s.chain.line_latency = s.chain.latency();
         }
         s.edit = s.edit.max(n as Frame);
         Some(true)
@@ -1642,13 +1900,13 @@ impl Rack {
     /// counted. The engine applies it only while its chain has a place ([`Rack::bypass_room`]).
     pub(crate) fn set_unit_bypass(&mut self, id: UnitId, bypassed: Option<bool>, now: Frame) {
         let (n, rendered, cx) = (self.fade_frames, self.rendered, self.unit_cx(now));
-        let found = (0..SLOT_COUNT).find_map(|i| self.slots[i].find(id).map(|k| (i, k)));
+        let found = (0..SLOT_COUNT).find_map(|i| self.slots[i].chain.find(id).map(|k| (i, k)));
         let Some((i, k)) = found else {
             self.unit_commands_dropped += 1;
             return;
         };
         let s = &mut self.slots[i];
-        let seat = &mut s.seats[k];
+        let seat = &mut s.chain.seats[k];
         let b = bypassed.unwrap_or(!seat.bypassed);
         Self::apply_seat_bypass(seat, b, &cx, n, rendered);
         s.owe_chain(now, &mut self.protocol_errors);
@@ -1656,14 +1914,14 @@ impl Rack {
 
     /// Whether any seated unit (non-removing) of `kind` exists in either slot.
     pub(crate) fn has_unit_kind(&self, kind: UnitKind) -> bool {
-        self.slots.iter().any(|s| s.chain().any(|k| s.seats[k].info.kind == kind))
+        self.slots.iter().any(|s| s.chain.order().any(|k| s.chain.seats[k].info.kind == kind))
     }
 
     /// Whether any seated unit (non-removing) of `kind` in either slot is currently on (not bypassed).
     pub(crate) fn any_unit_on(&self, kind: UnitKind) -> bool {
         self.slots.iter().any(|s| {
-            s.chain().any(|k| {
-                let seat = &s.seats[k];
+            s.chain.order().any(|k| {
+                let seat = &s.chain.seats[k];
                 seat.info.kind == kind && !seat.bypassed
             })
         })
@@ -1680,8 +1938,8 @@ impl Rack {
         let mut any_seated = false;
         let mut any_on = false;
         for s in &self.slots {
-            for k in s.chain() {
-                let seat = &s.seats[k];
+            for k in s.chain.order() {
+                let seat = &s.chain.seats[k];
                 if seat.info.kind == kind {
                     any_seated = true;
                     if !seat.bypassed {
@@ -1697,8 +1955,8 @@ impl Rack {
         let (n, rendered, cx) = (self.fade_frames, self.rendered, self.unit_cx(now));
         for s in &mut self.slots {
             let mut changed = false;
-            for k in 0..s.len {
-                let seat = &mut s.seats[k];
+            for k in 0..s.chain.len {
+                let seat = &mut s.chain.seats[k];
                 if seat.removing || seat.info.kind != kind || seat.bypassed == target_bypassed {
                     continue;
                 }
@@ -1725,13 +1983,13 @@ impl Rack {
     /// it; a pick then a NoteOn plays the new one. Any other unit's call is untouched.
     pub(crate) fn set_unit_param(&mut self, id: UnitId, param: UnitParam, value: f64, now: Frame) {
         let cx = self.unit_cx(now);
-        let found = (0..SLOT_COUNT).find_map(|i| self.slots[i].find(id).map(|k| (i, k)));
+        let found = (0..SLOT_COUNT).find_map(|i| self.slots[i].chain.find(id).map(|k| (i, k)));
         let Some((i, k)) = found else {
             self.unit_commands_dropped += 1;
             return;
         };
-        let Slot { seats, events, .. } = &mut self.slots[i];
-        let seat = &mut seats[k];
+        let Slot { chain, events, .. } = &mut self.slots[i];
+        let seat = &mut chain.seats[k];
         if seat.withdrawing {
             self.unit_commands_dropped += 1;
             return;
@@ -1758,8 +2016,8 @@ impl Rack {
     /// event ring has not taken yet. Not for the audio thread.
     pub(crate) fn unsent_unit_params(&self) -> impl Iterator<Item = (UnitId, UnitParam, f64)> + '_ {
         self.slots.iter().flat_map(|s| {
-            s.chain().flat_map(move |k| {
-                let seat = &s.seats[k];
+            s.chain.order().flat_map(move |k| {
+                let seat = &s.chain.seats[k];
                 let unit = seat.id;
                 UnitParam::ALL
                     .into_iter()
@@ -1776,7 +2034,7 @@ impl Rack {
     pub(crate) fn bypass_room(&self, target: BypassTarget) -> bool {
         match target {
             BypassTarget::Unit(id) => {
-                self.slots.iter().find(|s| s.find(id).is_some()).is_none_or(|s| s.owed.len() + s.kept() < OWED_CAPACITY)
+                self.slots.iter().find(|s| s.chain.find(id).is_some()).is_none_or(|s| s.owed.len() + s.kept() < OWED_CAPACITY)
             }
             BypassTarget::Kind(kind) => {
                 if !kind.is_builtin_effect() {
@@ -1784,8 +2042,8 @@ impl Rack {
                 }
                 let target_bypassed = self.any_unit_on(kind);
                 self.slots.iter().all(|s| {
-                    let would_change = s.chain().any(|k| {
-                        let seat = &s.seats[k];
+                    let would_change = s.chain.order().any(|k| {
+                        let seat = &s.chain.seats[k];
                         seat.info.kind == kind && seat.bypassed != target_bypassed
                     });
                     !would_change || s.owed.len() + s.kept() < OWED_CAPACITY
@@ -1805,13 +2063,13 @@ impl Rack {
         for target in waiting {
             match target {
                 BypassTarget::Unit(id) => {
-                    if let Some(s) = self.slots.iter_mut().find(|s| s.find(id).is_some()) {
+                    if let Some(s) = self.slots.iter_mut().find(|s| s.chain.find(id).is_some()) {
                         s.reserved = true;
                     }
                 }
                 BypassTarget::Kind(kind) => {
                     for s in self.slots.iter_mut() {
-                        if s.chain().any(|k| s.seats[k].info.kind == kind) {
+                        if s.chain.order().any(|k| s.chain.seats[k].info.kind == kind) {
                             s.reserved = true;
                         }
                     }
@@ -1842,7 +2100,7 @@ impl Rack {
             s.owed.drain(..taken);
             let mut moved = taken > 0;
             if s.owed.is_empty() {
-                'params: for seat in &mut s.seats[..s.len] {
+                'params: for seat in &mut s.chain.seats[..s.chain.len] {
                     if seat.removing {
                         continue;
                     }
@@ -1887,7 +2145,7 @@ impl Rack {
     /// slots' render range mid-block.
     pub(crate) fn reads_tempo(&self) -> bool {
         self.slots.iter().any(|s| {
-            s.seats[..s.len].iter().any(|seat| {
+            s.seated().any(|seat| {
                 (seat.unit.is_some() && seat.info.kind == UnitKind::Echo)
                     || (seat.outgoing.is_some() && seat.old_kind == UnitKind::Echo)
             })
@@ -1934,10 +2192,10 @@ impl Rack {
         self.service_idle(frame, false);
         let (cx, n) = (self.unit_cx(frame), self.fade_frames);
         for s in self.slots.iter_mut() {
-            if s.len > 0 {
+            if s.chain.len > 0 {
                 s.release_all(0, &mut self.events_dropped);
                 s.edit = s.edit.max(n as Frame);
-                for seat in s.seats[..s.len].iter_mut() {
+                for seat in s.chain.seats[..s.chain.len].iter_mut() {
                     seat.removing = true;
                     seat.evicting = true;
                     seat.engaged = false;
@@ -1949,22 +2207,18 @@ impl Rack {
             // Each unit's return is published before its ticket is answered, so a host that sees the
             // answer finds the unit on the port.
             if let Some(t) = s.taken.take() {
-                if let SlotMsg::Install { id, token, bypassed, unit, .. } = t.msg {
-                    s.give_back(Back { id, token, unit, bypassed, left: Left::Unsent }, &mut self.protocol_errors);
-                }
+                s.end.give_back_message(t.msg, Left::Unsent, &mut self.protocol_errors);
                 if !t.answered {
                     s.end.taken.fetch_add(1, Release);
                 }
                 s.end.holding.store(false, Release);
             }
             while let Ok(msg) = s.end.rx.peek() {
-                if matches!(msg, SlotMsg::Install { .. }) && s.end.tx.slots() == 0 {
+                if s.end.tx.slots() < msg.incoming().count() {
                     break;
                 }
                 let Ok(msg) = s.end.rx.pop() else { break };
-                if let SlotMsg::Install { id, token, bypassed, unit, .. } = msg {
-                    s.give_back(Back { id, token, unit, bypassed, left: Left::Unsent }, &mut self.protocol_errors);
-                }
+                s.end.give_back_message(msg, Left::Unsent, &mut self.protocol_errors);
                 s.end.taken.fetch_add(1, Release);
             }
         }
@@ -1972,7 +2226,7 @@ impl Rack {
 
     /// The largest latency of a live input-fed chain now: what [`Rack::latch_record`] takes while open.
     pub(crate) fn live_latency(&self) -> Frame {
-        self.slots.iter().filter(|s| s.live && s.shut == 0 && !s.source_chain()).map(Slot::latency).max().unwrap_or(0)
+        self.slots.iter().filter(|s| s.live && s.shut == 0 && !s.chain.source_chain()).map(|s| s.chain.latency()).max().unwrap_or(0)
     }
 
     /// At a block start `now`, after the ports were serviced: while `open`, the alignment follows the
@@ -1983,10 +2237,11 @@ impl Rack {
     /// the play path (the input sends take the aligned wet) drops out.
     ///
     /// The record tap's timing changed when a chain was edited since the last latch (a seat installed,
-    /// removed, replaced, reseated, withdrawn or moved; a bypass does not: it keeps the seat's
-    /// latency) or the alignment changed. Audio rendered at the old timing then still arrives for a
+    /// removed, replaced, reseated, withdrawn or moved, the chain exchanged; a bypass does not: it keeps the
+    /// seat's latency) or the alignment changed. Audio rendered at the old timing then still arrives for a
     /// while, so this is one conservative rule and no per-path arithmetic: it returns the frame from
-    /// which the tap is all at the new timing, the edit's crossfades (the fade's frames, a move's two)
+    /// which the tap is all at the new timing, the edit's crossfades (the fade's frames, a move's two, an
+    /// exchange's run-in and fade)
     /// after `now` plus the most any path to the tap can take at the old or the new timing
     /// ([`Slot::reach`], the old one as last latched). Equal sums, latency downstream of an edit and
     /// crossfades that overlap lie inside that bound; a zero-latency edit blinds it for its fade, which
@@ -2000,9 +2255,9 @@ impl Rack {
         let mut run = if rec != before { self.fade_frames as Frame } else { 0 };
         let mut reach = 0;
         for s in self.slots.iter_mut() {
-            let own = if !s.source_chain() { s.latency() } else { 0 };
+            let own = if !s.chain.source_chain() { s.chain.latency() } else { 0 };
             s.dw = (rec - own).clamp(0, (s.wet_line.len() - 1) as Frame) as usize;
-            let now_reach = s.reach(rec, s.dw, side);
+            let now_reach = s.chains().map(|c| c.reach(rec, s.dw, side)).into_iter().max().unwrap_or(0);
             reach = reach.max(s.reach).max(now_reach);
             s.reach = now_reach;
             run = run.max(std::mem::take(&mut s.edit));
@@ -2018,13 +2273,13 @@ impl Rack {
     /// Slot `slot`'s chain: its role and its latency, `None` while it seats nothing (a leaving seat
     /// counts until it has left).
     pub(crate) fn installed(&self, slot: usize) -> Option<(SlotKind, Frame)> {
-        let s = self.slots.get(slot).filter(|s| s.len > 0)?;
-        Some((if s.source_head() { SlotKind::Instrument } else { SlotKind::Effect }, s.latency()))
+        let s = self.slots.get(slot).filter(|s| s.chain.len > 0)?;
+        Some((if s.chain.source_head() { SlotKind::Instrument } else { SlotKind::Effect }, s.chain.latency()))
     }
 
     /// Slot `slot`'s chain as the host sees it, head first.
     pub(crate) fn chain(&self, slot: usize) -> impl Iterator<Item = ChainSeat> + '_ {
-        self.slots.get(slot).into_iter().flat_map(|s| s.chain().map(|k| s.seats[k].summary()))
+        self.slots.get(slot).into_iter().flat_map(|s| s.chain.order().map(|k| s.chain.seats[k].summary()))
     }
 
     fn offset(&self, now: Frame) -> u32 {
@@ -2047,7 +2302,7 @@ impl Rack {
         let landed = target.filter(|&i| self.target != Some(i));
         self.target = target;
         if let Some(s) = landed.map(|i| &mut self.slots[i]) {
-            if s.takes_wheels() {
+            if s.chain.takes_wheels() {
                 let [semitones, depth] = self.wheels;
                 s.queue(SlotEventKind::PitchBend { semitones }, offset, &mut self.events_dropped);
                 s.queue(SlotEventKind::Modulation { depth }, offset, &mut self.events_dropped);
@@ -2058,7 +2313,7 @@ impl Rack {
     pub(crate) fn note_on(&mut self, key: u8, velocity: f32, now: Frame) {
         let offset = self.offset(now);
         let Some(s) = self.target.map(|i| &mut self.slots[i]) else { return };
-        if key > 127 || !s.plays() {
+        if key > 127 || !s.chain.plays() {
             return;
         }
         let velocity = if velocity.is_finite() { velocity.clamp(0.0, 1.0) } else { 0.0 };
@@ -2086,7 +2341,7 @@ impl Rack {
     /// Whether the note target's chain takes the wheels now (it seats a SYNTH): only then is a wheel
     /// command a slot command that splits the slots' render (`engine.rs` `first_slot_pending`).
     pub(crate) fn takes_wheels(&self) -> bool {
-        self.target.is_some_and(|i| self.slots[i].takes_wheels())
+        self.target.is_some_and(|i| self.slots[i].chain.takes_wheels())
     }
 
     /// A wheel ([`SlotEventKind::PitchBend`] or [`SlotEventKind::Modulation`]) for the note target's
@@ -2101,7 +2356,7 @@ impl Rack {
         }
         let offset = self.offset(now);
         let Some(s) = self.target.map(|i| &mut self.slots[i]) else { return };
-        if s.takes_wheels() {
+        if s.chain.takes_wheels() {
             s.queue(kind, offset, &mut self.events_dropped);
         }
     }
@@ -2168,20 +2423,21 @@ impl Rack {
 
     pub(crate) fn set_gain(&mut self, slot: usize, gain: f32) {
         if let Some(s) = self.slots.get_mut(slot) {
-            s.gain_target = if gain.is_finite() { gain.max(0.0) as f64 } else { 0.0 };
+            s.chain.gain_target = slot_level(gain);
         }
     }
 
     /// The input OTT's setting, on every slot's instance from the next frame rendered.
     pub(crate) fn set_ott(&mut self, setting: Setting) {
         for s in self.slots.iter_mut() {
-            s.ott.set(setting);
+            s.chain.ott.set(setting);
+            s.leaving.ott.set(setting);
         }
     }
 
     /// Whether the input OTT is on, as last set.
     pub(crate) fn ott_on(&self) -> bool {
-        self.slots[0].ott.on()
+        self.slots[0].chain.ott.on()
     }
 
     /// Render both slots over `m` frames from the cursor, slot `s` reading the pair `inputs[s]`: `wet`,
@@ -2205,20 +2461,23 @@ impl Rack {
         // with no step. Ownership follows both levels frame by frame along their glides, so a slot
         // turned down never mutes the other, and the input goes through one slot's OTT, never split
         // over two. A chain with a unit is never touched (parallel processing): its first unit's
-        // arrival turns `overlap` off and its last one's departure on, over the fade.
-        let overlap = self.shared && self.slots.iter().all(|s| s.len == 0);
+        // arrival turns `overlap` off and its last one's departure on, over the fade (an exchange's: as
+        // the chain that is heard is an empty one or not, [`Slot::empty`]).
+        let overlap = self.shared && self.slots.iter().all(|s| s.empty(m));
         if overlap != self.overlap {
             let from = live_gate(self.overlap, self.overlap_end, self.overlap_gain, frame, fade_frames as Frame);
             self.overlap = overlap;
+            // Against the crossfade that ends it: an exchange's starts once the new chain has run in.
+            let starts = self.slots.iter().filter(|s| !s.empty(m)).map(|s| s.exchange.map_or(0, |x| x.run)).min().unwrap_or(0);
             let to = if overlap { 1.0 } else { 0.0 };
-            (self.overlap_end, self.overlap_gain) = if !self.rendered || self.shared_moved || from == to { (Frame::MIN, to) } else { (frame + fade_frames as Frame, from) };
+            (self.overlap_end, self.overlap_gain) = if !self.rendered || self.shared_moved || from == to { (Frame::MIN, to) } else { (frame + (starts + fade_frames) as Frame, from) };
         }
         self.shared_moved = false;
         let o = (self.overlap, self.overlap_end, self.overlap_gain);
         let gate = |s: &Slot| if s.shut == 0 { (s.live, s.live_end, s.live_gain) } else { (false, Frame::MIN, 0.0) };
         let gates = [gate(&self.slots[0]), gate(&self.slots[1])];
         // Each level as the frame loop below will glide it: the same steps from the same start.
-        let levels = self.slots.each_ref().map(|s| (s.gain, s.gain_target));
+        let levels = self.slots.each_ref().map(|s| (s.heard().gain, s.heard().gain_target));
         let coef = self.gain_coef;
         let zeros = &self.zeros[..m];
         self.rendered |= m > 0;
@@ -2282,7 +2541,7 @@ impl Rack {
             }
             // A source head routes the chain to the bus for the frames before its removal completes;
             // from there the chain is input-fed (an empty slot passes what an empty slot does).
-            let mut to_bus = if s.source_head() { m } else { 0 };
+            let mut to_bus = if s.chain.source_head() { m } else { 0 };
             // A move's reorder inside this call splits it there: every unit is called once on each side.
             // One the device jumped past (it never delivered the reorder's frame) applies on this call's
             // first frame, the dip rising on from where the device clock puts it.
@@ -2290,42 +2549,58 @@ impl Rack {
                 (Some(_), Some(at)) if at < frame + m as Frame => (at - frame).max(0) as usize,
                 _ => m,
             };
-            let len = s.len;
+            let (cx, c) = (self_cx(&self.clock, frame), &mut s.chain);
             let first = s.events.iter().take_while(|e| (e.offset as usize) < split).count();
-            run_chain(&mut s.seats[..len], gated, zeros, &mut s.dry, &mut s.tail, &s.events[..first], &self_cx(&self.clock, frame), (0, split), fade_frames, &mut to_bus, &mut self.protocol_errors);
+            run_chain(&mut c.seats[..c.len], gated, zeros, &mut c.dry, &mut c.tail, &s.events[..first], &cx, (0, split), fade_frames, &mut to_bus, &mut self.protocol_errors);
             if split < m {
                 if let Some((id, to)) = s.reorder.take() {
-                    reorder(&mut s.seats[..len], id, to);
-                    let summary = s.summary();
+                    c.reorder(id, to);
+                    let summary = c.summary();
                     Slot::reordered(&mut s.owed, &s.end, summary, id, frame + split as Frame, &mut self.protocol_errors);
                 }
                 for e in s.events[first..].iter_mut() {
                     e.offset -= split as u32;
                 }
-                run_chain(&mut s.seats[..len], gated, zeros, &mut s.dry, &mut s.tail, &s.events[first..], &self_cx(&self.clock, frame + split as Frame), (split, m), fade_frames, &mut to_bus, &mut self.protocol_errors);
+                run_chain(&mut c.seats[..c.len], gated, zeros, &mut c.dry, &mut c.tail, &s.events[first..], &self_cx(&self.clock, frame + split as Frame), (split, m), fade_frames, &mut to_bus, &mut self.protocol_errors);
+            }
+            // An exchange's leaving chain, over the frames it is still heard: on the same input and events.
+            let left = s.exchange.map_or(0, |x| m.min((x.run + fade_frames - x.fade) as usize));
+            let left_to_bus = if s.leaving.source_head() { left } else { 0 };
+            if left > 0 {
+                let c = &mut s.leaving;
+                let first = s.events.iter().take_while(|e| (e.offset as usize) < left).count();
+                run_chain(&mut c.seats[..c.len], gated, zeros, &mut c.dry, &mut c.tail, &s.events[..first], &cx, (0, left), fade_frames, &mut { left_to_bus }, &mut self.protocol_errors);
             }
             s.events.clear();
-            for seat in s.seats.iter_mut() {
+            for seat in s.chain.seats.iter_mut() {
                 seat.sent = 0;
             }
-            let dipping = s.dip.is_some();
-            let len = s.line.len();
-            let (d, dw) = ((delay - s.line_latency).clamp(0, (len - 1) as Frame) as usize, s.dw);
-            for j in 0..m {
-                let mut y = [s.tail[0][j], s.tail[1][j]];
-                if dipping {
+            if s.dip.is_some() {
+                for j in 0..m {
                     let g = dip_gain(s.dip, frame + j as Frame, fade_frames as Frame);
                     if g != 1.0 {
-                        y = y.map(|v| v * g);
+                        s.chain.tail[0][j] *= g;
+                        s.chain.tail[1][j] *= g;
                     }
                 }
-                let dry = if j < to_bus { [s.dry[0][j], s.dry[1][j]] } else { [0.0; 2] };
-                s.gain = crate::glide(s.gain, s.gain_target, self.gain_coef);
-                let g = s.gain;
-                let (y, dry) = if g == 1.0 { (y, dry) } else { (y.map(|v| (g * v as f64) as f32), dry.map(|v| (g * v as f64) as f32)) };
-                // The input OTT, on the output before it splits: heard and recorded the same.
-                let y = s.ott.frame(y);
-                let (heard, onto_bus) = if j < to_bus { (dry, y) } else { (y, [0.0; 2]) };
+            }
+            let len = s.line.len();
+            let (d, dw) = ((delay - s.chain.line_latency).clamp(0, (len - 1) as Frame) as usize, s.dw);
+            for j in 0..m {
+                let (mut heard, mut onto_bus) = s.chain.finished(j, to_bus, self.gain_coef);
+                if let Some(x) = s.exchange.as_mut().filter(|_| j < left) {
+                    // The two finished sounds, each on its own way: what is heard and recorded is the mix.
+                    let (old, old_bus) = s.leaving.finished(j, left_to_bus, self.gain_coef);
+                    for c in 0..2 {
+                        heard[c] = crossfade(old[c], heard[c], x.fade, fade_frames);
+                        onto_bus[c] = crossfade(old_bus[c], onto_bus[c], x.fade, fade_frames);
+                    }
+                    if x.run > 0 {
+                        x.run -= 1;
+                    } else {
+                        x.fade += 1;
+                    }
+                }
                 bus_l[j] += onto_bus[0];
                 bus_r[j] += onto_bus[1];
                 wet_l[j] += heard[0];
@@ -2347,6 +2622,9 @@ impl Rack {
                 }
             }
             s.finish(fade_frames, Left::Removed, &mut self.protocol_errors);
+            if s.exchange.is_some_and(|x| x.fade == fade_frames) {
+                s.end_exchange(&self_cx(&self.clock, frame + left as Frame), zeros, fade_frames, &mut self.protocol_errors);
+            }
         }
         for (r, (&l, &rr)) in record.iter_mut().zip(al_l.iter().zip(al_r.iter())) {
             r[0] += l;
@@ -2372,10 +2650,10 @@ impl Rack {
             let slot_idx = idx / MAX_UNITS;
             let seat_idx = idx % MAX_UNITS;
             let s = &mut self.slots[slot_idx];
-            if seat_idx >= s.len {
+            if seat_idx >= s.chain.len {
                 continue;
             }
-            let seat = &mut s.seats[seat_idx];
+            let seat = &mut s.chain.seats[seat_idx];
             if seat.removing || seat.withdrawing || seat.meter_frames < self.meter_interval {
                 continue;
             }

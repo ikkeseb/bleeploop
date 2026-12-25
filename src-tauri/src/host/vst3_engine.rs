@@ -3,16 +3,16 @@
 //! the shared owner loop `engine_slot::serve` drives): the load, activation, a restart and a
 //! re-activation after an eviction, and the teardown's order, keeping the plugin's tone as `engine_slot` describes: the component's and the edit controller's states in
 //! one container (`save_state`, `restore_state`). It followed the WebView bridge's VST3 owner (deleted in
-//! Stage 6) minus its RT thread, its hop-1 ring and the device; the Stage 1 spike's `PluginUnit` was
-//! the unit's prototype. Unlike that owner's, this load creates the
+//! Stage 6) minus its RT thread, its hop-1 ring and the device. Unlike that owner's, this load creates the
 //! edit controller and sets its component handler before the component activates, the SDK host's
 //! order, so a stored tone reaches both halves before anything processes; a component that refuses the
 //! tone is torn down and created again from the same module (`load`).
 
 use super::super::engine_slot::{
-    own, restore_tone, serve, slot_terms, Editor, EngineSlotEvent, EventSink, Loaded, OwnedPlugin, OwnerCtx, Reported,
-    Restore, Setup, FAULT_PROCESS, FAULT_START,
+    restore_tone, Editor, EngineSlotEvent, EventSink, Loaded, OwnedPlugin, Reported, Restore, Setup, FAULT_PROCESS, FAULT_START,
 };
+#[cfg(windows)]
+use super::super::engine_slot::{own, serve, slot_terms, OwnerCtx};
 #[cfg(any(windows, target_os = "linux"))]
 use super::super::unit_owner::{serve_unit, UnitCtx};
 use super::super::super::tone;
@@ -23,6 +23,7 @@ use lf_engine::grid::Frame;
 use lf_engine::{SlotEvent, SlotKind, UnitCx, UnitInfo, UnitKind, UnitProcessor};
 
 use crate::engine_io::unit_host::Terms;
+#[cfg(windows)]
 use crate::engine_io::SlotHost;
 
 /// One activated VST3 processor with its event and parameter lists and pre-sized rows, built on
@@ -126,7 +127,7 @@ impl UnitProcessor for Vst3Unit {
                 return;
             }
             // SAFETY: the processor is active (the owner activated it before the install);
-            // setProcessing runs on the thread that processes, as the Stage 1 spike does. It is an
+            // setProcessing runs on the thread that processes. It is an
             // optional notification: the SDK's AudioEffect answers kNotImplemented and processes.
             let started = unsafe { self.processor.setProcessing(1) };
             if started != kResultOk && started != kNotImplemented {
@@ -406,6 +407,7 @@ fn open_bundle(path: String) -> Result<Opened, String> {
 }
 
 /// The production owner: load the bundle at `path`.
+#[cfg(windows)]
 pub(in super::super) fn run(ctx: OwnerCtx, path: String, id: &str) -> Result<(), String> {
     run_with(ctx, id, move || open_bundle(path))
 }
@@ -525,6 +527,7 @@ fn load(
 
 /// The engine-mode VST3 owner (`engine_slot::serve`). `open` yields the module and factory (a bundle
 /// in production, an in-process factory in the tests); returns the teardown's result.
+#[cfg(windows)]
 pub(super) fn run_with(
     ctx: OwnerCtx,
     id: &str,
@@ -613,6 +616,7 @@ impl OwnedPlugin for Vst3 {
         (flags != 0).then(|| format!("restartComponent({})", restart_flag_names(flags)))
     }
 
+    #[cfg(windows)]
     fn reinstall(&mut self, unit: Box<Vst3Unit>, slot: &SlotHost) -> Result<(), (Box<Vst3Unit>, String)> {
         let (unit, rate) = self.reactivate_with(unit, || slot_terms(slot))?;
         slot.install(unit, rate).map_err(|(unit, e)| (own(unit), e))

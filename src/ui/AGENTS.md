@@ -55,14 +55,15 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
 - **Invariant 6 lives here:** the 60 fps canvas draw loop reads a plain mutable object, never a
   signal (`looper/waveform.ts` reads non-reactive looper getters). One exception: the bar grid reads
   the BPM and sample-rate signals only when the master loop's length changes, and caches the bar
-  count (`waveform.ts` `rasterise`); the meter's beats a bar reach it plain (`setGridBeats`). The stage view's own loop (`stage/stage-loop.ts`) holds the same
+  count (`waveform.ts` `rasterise`); the meter's beats a bar reach it plain (`setGridBeats`). Under the stage view and the tuner the loop draws nothing and runs on for what a
+  later frame could not make up (`coverLanes`). The stage view's own loop (`stage/stage-loop.ts`) holds the same
   line through a plain feed that Solid effects write. `verify/guards/stage-draw.mjs` checks both loops,
   the grid's exception by name and only inside its master-length gate, and the tuner's
   (`tuner/tuner-loop.ts`), which tells its Solid side the note, the in-tune state and the no-signal
-  state through a callback, on change only; and the unit faces' (`units/ott-loop.ts`: the OTT face's glass
-  and its plate's miniature; `units/echo-loop.ts`: the ECHO face's tape, its params and tempo a plain view
-  the face's effect writes; `units/reverb-loop.ts`: the REVERB face's glass; `units/ring-loop.ts`: the RING MOD face's carrier, its params a plain view the
-  face's effect writes), which read the units' meter mirror (`units/unit-meters.ts`) the engine store
+  state through a callback, on change only; and the unit faces' (`units/ott-loop.ts`, its plate's miniature too,
+  `echo-loop.ts`, `reverb-loop.ts` and `ring-loop.ts`, on the one glass loop of `units/unit-draw.ts`; the
+  glass's size and scale and the unit's params are a plain record `UnitFace.tsx`'s effect writes, so the loop
+  reads no layout either), which read the units' meter mirror (`units/unit-meters.ts`) the engine store
   writes from the feed's `unitMeters`, never a signal. The tuner overlay shows exactly while the feed's last
   `Tuner` event said on (every reset frame turns it off before its events apply); Esc and its close
   send `SetTuner(false)`, never a local flip.
@@ -92,7 +93,7 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   effect pick's auto-start) `SetSlotLive`; the cap shows the feed's `live` (`state/native-io.ts`).
 - **The chain seam:** DEV opts in with `__lfChainFake` in the browser and `lf.chainNative` (localStorage,
   read once per page: `src/platform/host.tauri.ts`) on Windows; a Windows release never does. JACK runs
-  it in any Linux build unless `BLEEPLOOP_TEST_CHAIN=0`.
+  it in every Linux build.
   When `platform.chain.available`, each slot draws the feed's `chains` (`units/ChainLine.tsx`,
   `state/chain.ts`): one plate anatomy, the `+`, moves by menu and drag, the OTT's, the ECHO's, the REVERB's and the RING MOD's faces (one
   frame, `units/UnitFace.tsx`: home just under the plate, nothing drawn between them, moved and scaled by
@@ -125,7 +126,7 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
 ## Open threads (non-gate)
 
 - **Chain mode's activation.** Without its platform's opt-in, `tauriChainHost` rejects chain calls before IPC:
-  Windows' is DEV only (`lf.chainNative`); JACK's is native's marker in any build (absent only under `BLEEPLOOP_TEST_CHAIN=0`), which
+  Windows' is DEV only (`lf.chainNative`); JACK's is native's marker in every build, which
   also gives the chain the plugin library (`PluginHost.library`: Plugins page, Rescan, `+`) without a legacy slot host.
   The JACK switch enables every built-in and CLAP/VST3 plugins of any role (not VST2). Both hosts support contract §6's durable migration
   (the record, its restore and its crash marker native, `engine_io/rig/` with its rules in

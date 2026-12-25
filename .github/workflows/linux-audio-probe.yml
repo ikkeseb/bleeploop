@@ -29,8 +29,7 @@ jobs:
       - run: cargo test --locked -p app --lib
         working-directory: src-tauri
 
-      # The JACK host as a release build compiles it: the chain's switch (on unless BLEEPLOOP_TEST_CHAIN=0)
-      # works in every Linux build, and the legacy profile's queue admits what it did before the picks.
+      # The JACK host as a release build compiles it: the chain's page and its picks work there too.
       - run: "cargo test --locked --release -p app --lib linux_audio::"
         working-directory: src-tauri
 

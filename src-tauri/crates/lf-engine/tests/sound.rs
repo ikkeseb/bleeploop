@@ -412,8 +412,9 @@ fn an_fx_parameter_is_clamped_to_its_range_and_a_note_past_127_does_nothing() {
     let mut rig = playing();
     rig.set(Command::SetFxParam(0, FxParam::Cutoff, -5.0));
     rig.set(Command::SetFxParam(0, FxParam::Feedback, 3.0));
-    let chain = rig.engine.fx().chain(0);
-    assert_eq!((chain.param(FxParam::Cutoff), chain.param(FxParam::Feedback)), (FxParam::Cutoff.def().min, FxParam::Feedback.def().max));
+    let state = rig.engine.fx().chain(0).get_state();
+    let param = |p: FxParam| state[p.kind().index()].params[p.index()];
+    assert_eq!((param(FxParam::Cutoff), param(FxParam::Feedback)), (FxParam::Cutoff.def().min, FxParam::Feedback.def().max));
     let mut rig = Rig::new();
     rig.set(Command::SelectInstrument(NoteTarget::Builtin(Instrument::Bass)));
     rig.keep_output();

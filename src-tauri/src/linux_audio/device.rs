@@ -1,7 +1,5 @@
 //! One JACK client owns a duplex graph cycle. A candidate runs silence until its routes and actual
 //! quantum are known; only then does the host hand it the engine from the preceding run.
-#[path = "../engine_io/fpu.rs"]
-mod fpu;
 #[cfg(test)]
 mod endpoint_test;
 mod jack;
@@ -20,79 +18,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use jack::{check, Client, Port, RawClient, INPUT, OUTPUT, PHYSICAL};
 use lf_engine::{Engine, ProcessContext, SLOT_COUNT};
 use rtrb::{Consumer, Producer, RingBuffer};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum InputPick {
-    Mono(u32),
-    Pair([u32; 2]),
-}
-impl InputPick {
-    pub fn sides(self) -> [u32; 2] {
-        match self {
-            Self::Mono(c) => [c, c],
-            Self::Pair(c) => c,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", from = "RequestWire")]
-pub struct DeviceRequest {
-    pub backend: String,
-    pub input: Option<String>,
-    pub output: Option<String>,
-    pub input_channels: [Option<InputPick>; SLOT_COUNT],
-    pub buffer: Option<u32>,
-    pub sample_rate: Option<u32>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RequestWire {
-    backend: String,
-    input: Option<String>,
-    output: Option<String>,
-    input_channels: Option<[Option<InputPick>; SLOT_COUNT]>,
-    input_channel: Option<u32>,
-    buffer: Option<u32>,
-    sample_rate: Option<u32>,
-}
-
-impl From<RequestWire> for DeviceRequest {
-    fn from(w: RequestWire) -> Self {
-        Self {
-            backend: w.backend,
-            input: w.input,
-            output: w.output,
-            input_channels: w
-                .input_channels
-                .unwrap_or([w.input_channel.map(InputPick::Mono); SLOT_COUNT]),
-            buffer: w.buffer,
-            sample_rate: w.sample_rate,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeviceStatus {
-    pub backend: String,
-    pub sample_rate: u32,
-    pub block: u32,
-    pub input_name: String,
-    pub output_name: String,
-    pub input_open: bool,
-    pub input_channels: [InputPick; SLOT_COUNT],
-    pub input_requests: [Option<InputPick>; SLOT_COUNT],
-    pub align_frames: i64,
-    pub input_frames: i64,
-    #[serde(default)]
-    pub xruns: u64,
-    #[serde(default)]
-    pub missing_frames: u64,
-}
+use crate::engine_io::{fpu, AudioBackend, DeviceRequest, DeviceStatus, InputPick};
 
 #[derive(Debug, Serialize)]
 pub struct Endpoint {
@@ -393,12 +321,6 @@ pub struct Device {
 
 impl Prepared {
     pub fn new(request: &DeviceRequest) -> Result<Self, String> {
-        if request.backend != "Jack" {
-            return Err(format!(
-                "Linux audio requires JACK, got {:?}",
-                request.backend
-            ));
-        }
         if request.buffer == Some(0) {
             return Err("A JACK buffer must contain at least one frame".into());
         }
@@ -546,7 +468,7 @@ impl Prepared {
             return Err(format!("JACK is running at {rate} Hz. Change the server rate or choose the server default."));
         }
         let status = DeviceStatus {
-            backend: "Jack".into(),
+            backend: AudioBackend::Jack,
             sample_rate: rate,
             block: run.signals.block.load(Acquire),
             input_name,
@@ -602,25 +524,24 @@ impl Prepared {
     pub fn rate(&self) -> u32 {
         self.status.sample_rate
     }
+    /// What can still stop this route from taking an engine: the client failed, or a route went.
+    pub fn check(&self) -> Result<(), String> {
+        if let Some(why) = self.run.signals.failure() {
+            return Err(why.into());
+        }
+        if !self.run.routes_connected() {
+            return Err("A JACK route disappeared during device switching".into());
+        }
+        Ok(())
+    }
     pub fn start(
         mut self,
         engine: Box<Engine>,
         first_frame: i64,
     ) -> Result<Device, (String, Box<Engine>)> {
-        if let Some(why) = self.run.signals.failure() {
-            return Err((why.into(), engine));
-        }
-        if engine.config().sample_rate != self.rate() || engine.config().max_block == 0 {
-            return Err((
-                "Engine and JACK device configurations disagree".into(),
-                engine,
-            ));
-        }
-        if !self.run.routes_connected() {
-            return Err((
-                "A JACK route disappeared during device switching".into(),
-                engine,
-            ));
+        debug_assert!(engine.config().sample_rate == self.rate() && engine.config().max_block != 0);
+        if let Err(why) = self.check() {
+            return Err((why, engine));
         }
         self.run.sender.push((engine, first_frame)).map_err(
             |rtrb::PushError::Full((engine, _))| {

@@ -30,7 +30,9 @@ import { autosave } from '../session/autosave';
 /**
  * The boot chain: subscribe to the engine's feed (its reset frame brings the engine's settings), put an
  * engine refusal on its lane, start the ASIO driver when it is the saved choice and open the saved
- * device. Everything that needs a running engine waits for the first device: Share output, local
+ * device. Beside it the session worker reads the saved jam (`autosave.readAhead`), and on JACK the device
+ * lists are read: its open refuses a saved endpoint that is gone (`openEngineDevice`). On Windows the open waits
+ * for the lists, whose prune drops a stale id. Everything that needs a running engine waits for the first device: Share output, local
  * recovery (its restore loads into an engine at the device's rate) and the plugin host, activated at
  * the device's rate: it resyncs the slots a WebView reload stranded, reloads each slot's plugin from the
  * last run (`rig-recall.ts`) from a scan of those plugins' own paths, and meanwhile scans every
@@ -57,7 +59,6 @@ export function bootEngine(): () => void {
       autosave.saveUnsaved();
     } else refuseOnLane(ev.lane, refusalText(ev.reason));
   });
-  let stopAutosave: (() => void) | null = null;
   let disposed = false;
   if (platform.pluginHost.available) setNativeHostReady(false);
   // The native rig's open goes first, and no device opens before it settled: boot's, nor one Audio Settings
@@ -65,6 +66,8 @@ export function bootEngine(): () => void {
   const rigNative = platform.chain.available && platform.rig.available;
   const opening = rigNative ? openRig({ levels: showRigLevels }) : Promise.resolve(null);
   if (rigNative) holdDeviceOpens(opening);
+  let stopAutosave = autosave.readAhead();
+  if (jackHost) void refreshAndPruneDevices();
   void (async () => {
     try {
       // A chain without a plugin host (the JACK chain profile) still carries the host's document epoch on
@@ -73,7 +76,7 @@ export function bootEngine(): () => void {
       if (platform.chain.available && !platform.pluginHost.available) await platform.pluginHost.init();
       if (hasDeviceSettings()) {
         await initAudioDeviceSettings();
-        await refreshAndPruneDevices();
+        if (!jackHost) await refreshAndPruneDevices();
       }
       const opened = await opening;
       await openEngineDevice();
@@ -144,7 +147,7 @@ export function bootEngine(): () => void {
   })();
   return () => {
     disposed = true;
-    stopAutosave?.();
+    stopAutosave();
     stopFeed();
     stopRefusals();
   };

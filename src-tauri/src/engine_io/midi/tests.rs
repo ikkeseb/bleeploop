@@ -6,7 +6,7 @@ use lf_engine::{Action, Instrument, Toggle};
 
 use super::bindings::Kind;
 use super::learn::RELEASE_WAIT;
-use super::store::{Origin, FILE_NAME};
+use super::store::FILE_NAME;
 
 const A: u32 = 1;
 const B: u32 = 2;
@@ -77,23 +77,17 @@ fn hold_pedal(port_name: &str, number: u8) -> Binding {
     }
 }
 
-/// A store holding `list`, learned natively.
+/// A store holding `list`.
 fn holding(list: Vec<Binding>) -> Store {
     let mut store = store::empty();
     store.replace(&[], list);
     store
 }
 
-/// A web record (`port`, as `midi-actions.ts` saves it): a momentary pedal on CC `number`.
-fn legacy(port: &str, port_name: &str, number: u8, action: &str) -> serde_json::Value {
-    serde_json::json!({
-        "port": port, "portName": port_name, "channel": 0, "kind": "cc", "number": number,
-        "action": action, "pressHigh": true, "momentary": true, "target": null, "hold": false,
-    })
-}
-
-fn legacy_list(records: &[serde_json::Value]) -> String {
-    serde_json::to_string(records).unwrap()
+/// A momentary pedal on CC `number`, as the web import of v0.8.4 to v0.10.0 left it until it met its port:
+/// under `port`, a Web MIDI run's id.
+fn imported(port: &str, port_name: &str, number: u8, action: ActionId) -> Binding {
+    Binding { port_id: port.into(), action, hold: false, ..hold_pedal(port_name, number) }
 }
 
 /// A scratch folder for `midi-bindings.json`, removed on drop.
@@ -234,8 +228,8 @@ impl Rig {
         (0..128).filter(|&n| held.contains(n)).collect()
     }
 
-    fn states(&self) -> Vec<(String, bool, BindingState)> {
-        self.host.listed().into_iter().map(|l| (l.listed.binding.port_name, l.listed.ordinal, l.state)).collect()
+    fn states(&self) -> Vec<(String, BindingState)> {
+        self.host.listed().into_iter().map(|l| (l.binding.port_name, l.state)).collect()
     }
 }
 
@@ -282,12 +276,12 @@ fn a_learn_is_heard_and_its_release_wait_ends_by_the_timer() {
         momentary: false,
         hold: false,
     };
-    let listed = Listed { binding: b.clone(), origin: Origin::Native, ordinal: false, blocked: None, display_name: "Probe a".into() };
+    let listed = ListedBinding { binding: b.clone(), display_name: "Probe a".into(), state: BindingState::Live };
     assert_eq!(
         r.events(),
         [
             MidiEvent::Learned { binding: b.clone() },
-            MidiEvent::Bindings { bindings: vec![ListedBinding { listed, state: BindingState::Live }], revision: 1 },
+            MidiEvent::Bindings { bindings: vec![listed], revision: 1 },
             MidiEvent::Learning { learning: None },
             MidiEvent::AwaitingRelease { binding: Some(b) },
         ]
@@ -556,51 +550,105 @@ fn the_tuners_press_and_close_keep_their_order_and_a_close_with_no_device_is_dro
     assert_eq!(r.take(), [], "nothing was held for the next device");
 }
 
-// Decisions 8 and 9: a legacy record activates on the one present port with its name, and the move
-// is saved (its real id replaces the ordinal one).
+// An older build's file with what its web import brought (`legacy`): a pedal that met its port, a pair two
+// Web MIDI runs learned for one message (`blocked`) and one that never met its port (`ordinal`). Every one is
+// read, and the last runs once the one port of its name is here. The pair runs nothing and never plays the
+// synth, wherever the pedal goes, until the player assigns one of the two; the other still never runs. The
+// file written keeps every record and every field the older builds require.
 #[test]
-fn a_legacy_record_runs_on_the_one_port_with_its_name_and_the_move_is_saved() {
-    let dir = Scratch::new("follow");
-    let mut r = Rig::with(dir.load(), Some(dir.0.clone()), vec![port("Keys", Some(B)), port("Pedal", Some(A))]);
-    let report = r.host.import_legacy(r.epoch(), &legacy_list(&[legacy("input-3", "Pedal", 20, "recDub")])).unwrap();
-    assert_eq!(report.imported, [0]);
-    let listed = &r.host.listed()[0];
-    assert_eq!((listed.state, listed.listed.ordinal, listed.listed.origin), (BindingState::Live, false, Origin::Legacy));
-    assert_eq!(listed.listed.binding.port_id, id("Pedal"));
-    r.send(A, &[[0xb0, 20, 127]]);
-    assert_eq!(r.take(), [Command::Action(Action::RecDub)]);
-    assert_eq!(r.wait(Duration::ZERO), None);
-    let (saved, problem) = dir.load();
+fn an_older_builds_imported_bindings_are_read_whole_and_its_blocked_pair_waits_for_the_player() {
+    let dir = Scratch::new("imported");
+    let pedal = |n: u32, conn: u32| port_at(&format!(r"\\?\usb#{n}"), "Pedal", Some(conn));
+    let note = |port: &str, action: ActionId| Binding { kind: Kind::Note, ..imported(port, "Pedal", 36, action) };
+    let record = |binding: Binding, blocked: Option<&str>| {
+        serde_json::json!({ "origin": "legacy", "ordinal": binding.port_id.starts_with("input-"), "blocked": blocked, "binding": binding })
+    };
+    let why = Some("\"Pedal\" bound this message under several port ids (input-1, input-3); a renumbered run may have relearned it");
+    let old = serde_json::json!({
+        "version": 1,
+        "revision": 4,
+        "bindings": [
+            record(imported(&pedal(1, A).id, "Pedal", 21, ActionId::StopAll), None),
+            record(note("input-1", ActionId::PlayAll), why),
+            record(note("input-3", ActionId::Undo), why),
+            record(imported("input-1", "Keys", 20, ActionId::RecDub), None),
+        ],
+        "rejected": [],
+        "legacy": { "imported": true },
+    });
+    std::fs::write(dir.0.join(FILE_NAME), serde_json::to_vec_pretty(&old).unwrap()).unwrap();
+    let (store, problem) = dir.load();
     assert_eq!(problem, None);
-    let saved = &saved.listed()[0];
-    assert_eq!((saved.binding.port_id.as_str(), saved.ordinal), (id("Pedal").as_str(), false), "the move is on disk");
-    assert!(!r.events().iter().any(|e| matches!(e, MidiEvent::Store { .. })));
+    let mut r = Rig::with((store, problem), Some(dir.0.clone()), vec![pedal(1, A)]);
+    let states = |r: &Rig| r.states().into_iter().map(|(_, state)| state).collect::<Vec<_>>();
+    use BindingState::{Live, NoPort, SeveralAbsent, SeveralPorts};
+    assert_eq!(states(&r), [Live, SeveralAbsent, SeveralAbsent, NoPort]);
+    let press = |r: &Rig, conn: u32| {
+        r.send(conn, &[[0x90, 36, 100], [0x80, 36, 0], [0xb0, 21, 127], [0xb0, 21, 0]]);
+        r.take()
+    };
+    let stop = Command::Action(Action::StopAll);
+    assert_eq!(press(&r, A), [stop], "the pair runs nothing, and its note never sounds");
+
+    // The pedal on another USB port, and the other controller here for the first time.
+    r.host.core.set_ports(vec![pedal(2, A), port("Keys", Some(B))]);
+    assert_eq!(states(&r), [Live, SeveralAbsent, SeveralAbsent, Live]);
+    assert_eq!(press(&r, A), [stop]);
+    r.send(B, &[[0xb0, 20, 127]]);
+    assert_eq!(r.take(), [Command::Action(Action::RecDub)]);
+
+    // Two controllers named Pedal: one of the pair assigned to the first, the other never takes the second.
+    r.host.core.set_ports(vec![pedal(2, A), pedal(3, B)]);
+    assert_eq!(states(&r), [Live, SeveralPorts, SeveralPorts, NoPort]);
+    assert_eq!(r.host.assign(r.epoch(), r.revision(), 1, &pedal(2, A).id), Ok(true));
+    assert_eq!(states(&r), [Live, Live, SeveralPorts, NoPort]);
+    assert_eq!((press(&r, A), press(&r, B)), (vec![Command::Action(Action::PlayAll), stop], vec![]));
+    r.host.core.set_ports(vec![pedal(3, B)]);
+    assert_eq!(states(&r), [Live, Live, SeveralAbsent, NoPort], "nor when it is the only one here");
+    assert_eq!(press(&r, B), [Command::Action(Action::PlayAll), stop]);
+
+    assert_eq!(r.wait(Duration::ZERO), None);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.0.join(FILE_NAME)).unwrap()).unwrap();
+    let now = |binding: Binding| serde_json::json!({ "origin": "native", "ordinal": false, "blocked": null, "binding": binding });
+    let expected = serde_json::json!({
+        "version": 1,
+        "revision": 5,
+        "bindings": [
+            now(imported(&pedal(3, B).id, "Pedal", 21, ActionId::StopAll)),
+            now(note(&pedal(3, B).id, ActionId::PlayAll)),
+            now(note("input-3", ActionId::Undo)),
+            now(imported(&id("Keys"), "Keys", 20, ActionId::RecDub)),
+        ],
+        "rejected": [],
+        "legacy": { "imported": true },
+    });
+    assert_eq!(saved, expected);
 }
 
-// Decision 9: two present ports with its name leave a legacy record unrun and unmoved; once one of
-// them goes, the other is the one port with the name.
+// Two present ports with its name leave an imported binding unrun and unmoved; once one of them goes, the
+// other is the one port with the name.
 #[test]
-fn two_ports_with_its_name_leave_a_legacy_record_unrun() {
-    let r = Rig::with((store::empty(), None), None, vec![port_at(r"\\?\usb#1", "Pedal", Some(A)), port_at(r"\\?\usb#2", "Pedal", Some(B))]);
-    r.host.import_legacy(r.epoch(), &legacy_list(&[legacy("input-3", "Pedal", 20, "recDub")]));
-    assert_eq!(r.states(), [("Pedal".into(), true, BindingState::SeveralPorts)]);
+fn two_ports_with_its_name_leave_an_imported_binding_unrun() {
+    let ports = vec![port_at(r"\\?\usb#1", "Pedal", Some(A)), port_at(r"\\?\usb#2", "Pedal", Some(B))];
+    let r = Rig::with((holding(vec![imported("input-3", "Pedal", 20, ActionId::RecDub)]), None), None, ports);
+    assert_eq!(r.states(), [("Pedal".into(), BindingState::SeveralPorts)]);
     r.send(A, &[[0xb0, 20, 127]]);
     r.send(B, &[[0xb0, 20, 127]]);
     assert_eq!(r.take(), [], "neither port runs it");
     r.host.core.set_ports(vec![port_at(r"\\?\usb#2", "Pedal", Some(B))]);
-    assert_eq!(r.states(), [("Pedal".into(), false, BindingState::Live)]);
+    assert_eq!(r.states(), [("Pedal".into(), BindingState::Live)]);
     r.send(B, &[[0xb0, 20, 127]]);
     assert_eq!(r.take(), [Command::Action(Action::RecDub)]);
 }
 
-// Two legacy records on one ordinal id under two names are two controllers: neither reaches MIDI
+// Two imported bindings on one run's id under two names are two controllers: neither reaches MIDI
 // learn on that id (it would read them as one control); each runs once resolution gives it its
 // port's real id.
 #[test]
-fn an_ordinal_pair_with_one_id_never_reaches_learn() {
-    let r = Rig::with((store::empty(), None), None, vec![port("Keys", Some(B))]);
-    r.host.import_legacy(r.epoch(), &legacy_list(&[legacy("input-1", "Pedal", 20, "playAll"), legacy("input-1", "Keys", 20, "stopAll")]));
-    assert_eq!(r.states(), [("Pedal".into(), true, BindingState::NoPort), ("Keys".into(), false, BindingState::Live)]);
+fn an_imported_pair_with_one_id_never_reaches_learn() {
+    let pair = vec![imported("input-1", "Pedal", 20, ActionId::PlayAll), imported("input-1", "Keys", 20, ActionId::StopAll)];
+    let r = Rig::with((holding(pair), None), None, vec![port("Keys", Some(B))]);
+    assert_eq!(r.states(), [("Pedal".into(), BindingState::NoPort), ("Keys".into(), BindingState::Live)]);
     assert_eq!(r.live().iter().map(|b| b.port_id.clone()).collect::<Vec<_>>(), [id("Keys")]);
     r.send(B, &[[0xb0, 20, 127]]);
     assert_eq!(r.take(), [Command::Action(Action::StopAll)]);
@@ -623,7 +671,7 @@ fn a_store_conflict_becomes_an_event() {
     let dir = Scratch::new("conflict");
     let mut r = Rig::with(dir.load(), Some(dir.0.clone()), vec![port("Probe a", Some(A))]);
     let (mut other, _) = store::load(&dir.0);
-    other.import_legacy("[]");
+    other.replace(&[], vec![hold_pedal("Probe b", 21)]);
     other.snapshot().write(&dir.0).unwrap();
     r.learn(ActionId::Undo, None, A, &[[0xb0, 20, 127], [0xb0, 20, 0]]);
     r.events();
@@ -662,7 +710,7 @@ fn a_failed_store_write_is_retried_on_a_bounded_backoff_until_it_lands() {
     const FILE_SHARE_READ: u32 = 1;
     let dir = Scratch::new("retry");
     let mut r = Rig::with(dir.load(), Some(dir.0.clone()), vec![port("Probe a", Some(A))]);
-    r.host.import_legacy(r.epoch(), &legacy_list(&[legacy("input-1", "Probe a", 20, "undo")]));
+    r.learn(ActionId::Undo, None, A, &[[0xb0, 20, 127], [0xb0, 20, 0]]);
     assert_eq!(r.wait(Duration::ZERO), None, "written");
     let store_events = |r: &Rig| r.events().into_iter().filter(|e| matches!(e, MidiEvent::Store { .. })).count();
     store_events(&r);
@@ -686,63 +734,59 @@ fn a_failed_store_write_is_retried_on_a_bounded_backoff_until_it_lands() {
     drop(held);
     assert_eq!(r.wait(waited), None, "the retry lands");
     assert_eq!(r.host.core.lock().problem, None);
-    assert!(!dir.load().0.listed()[0].binding.momentary, "the edit is on disk");
+    assert!(!dir.load().0.bindings()[0].momentary, "the edit is on disk");
     r.subscribe();
     assert_eq!(store_events(&r), 0, "a later listener hears no problem");
 }
 
-// The port's name under WinMM may not be the one Web MIDI stored: a legacy record no present port
+// The port's name under WinMM may not be the one Web MIDI stored: a binding no present port
 // answers to is assigned by the player like any unresolved one; it runs there, and the port's id
 // and name are saved, so the next start resolves it by its own rules.
 #[test]
 fn a_record_no_port_answers_to_is_assigned_to_a_present_port() {
     let dir = Scratch::new("assign-noport");
-    let mut r = Rig::with(dir.load(), Some(dir.0.clone()), vec![port("Pedal", Some(A))]);
-    r.host.import_legacy(r.epoch(), &legacy_list(&[legacy("input-1", "Pedal (USB MIDI)", 20, "undo")]));
-    assert_eq!(r.states(), [("Pedal (USB MIDI)".into(), true, BindingState::NoPort)]);
+    let store = holding(vec![imported("input-1", "Pedal (USB MIDI)", 20, ActionId::Undo)]);
+    let mut r = Rig::with((store, None), Some(dir.0.clone()), vec![port("Pedal", Some(A))]);
+    assert_eq!(r.states(), [("Pedal (USB MIDI)".into(), BindingState::NoPort)]);
     r.send(A, &[[0xb0, 20, 127]]);
     assert_eq!(r.take(), [], "nothing runs it");
 
     assert_eq!(r.host.assign(r.epoch(), r.revision(), 0, &id("Pedal")), Ok(true));
-    assert_eq!(r.states(), [("Pedal".into(), false, BindingState::Live)]);
-    assert_eq!(r.host.listed()[0].listed.origin, Origin::Legacy, "the origin stays");
+    assert_eq!(r.states(), [("Pedal".into(), BindingState::Live)]);
     r.send(A, &[[0xb0, 20, 127]]);
     assert_eq!(r.take(), [Command::Action(Action::Undo)]);
     assert_eq!(r.wait(Duration::ZERO), None);
 
-    let saved = dir.load().0.listed().remove(0);
-    assert_eq!((saved.binding.port_id.as_str(), saved.binding.port_name.as_str(), saved.ordinal), (id("Pedal").as_str(), "Pedal", false));
-    assert_eq!((saved.blocked.as_deref(), saved.origin), (None, Origin::Legacy));
+    assert_eq!(dir.load().0.bindings(), [imported(&id("Pedal"), "Pedal", 20, ActionId::Undo)]);
     let next = Rig::with(dir.load(), Some(dir.0.clone()), vec![port("Pedal", Some(A))]);
-    assert_eq!(next.states(), [("Pedal".into(), false, BindingState::Live)], "the next start runs it");
+    assert_eq!(next.states(), [("Pedal".into(), BindingState::Live)], "the next start runs it");
 }
 
 // The player's edits go to the store by listed index and reach MIDI learn through its hand-off: a
 // HOLD an edit ends is released and its pedal's release spent (midi-actions.ts update); a forgotten
-// binding hands its message back; an assignment runs a blocked record on the port picked.
+// binding hands its message back; an assignment runs a binding on the port picked.
 #[test]
 fn the_players_edits_reach_learn_and_release_what_they_end() {
-    let r = Rig::with((holding(vec![hold_pedal("Probe a", 20)]), None), None, vec![port("Probe a", Some(A)), port("Probe b", Some(B))]);
+    let list = vec![hold_pedal("Probe a", 20), imported("input-1", "Pedal", 20, ActionId::Undo)];
+    let r = Rig::with((holding(list), None), None, vec![port("Probe a", Some(A)), port("Probe b", Some(B))]);
     r.send(A, &[[0xb0, 20, 127]]);
     assert_eq!(r.take(), [Command::Action(Action::Hold(0))]);
     assert_eq!(r.host.set_momentary(r.epoch(), r.revision(), 0, false), Ok(true));
     assert_eq!(r.take(), [Command::Action(Action::Release(0))]);
-    assert_eq!((r.host.listed()[0].listed.binding.momentary, r.host.listed()[0].listed.binding.hold), (false, false));
+    assert_eq!((r.host.listed()[0].binding.momentary, r.host.listed()[0].binding.hold), (false, false));
     r.send(A, &[[0xb0, 20, 0]]);
     assert_eq!(r.take(), [], "the pedal's own release is spent");
     r.send(A, &[[0xb0, 20, 0]]);
     assert_eq!(r.take(), [Command::Action(Action::RecDub)], "latching now");
     assert!(r.host.set_hold(r.epoch(), r.revision(), 0, true).is_err(), "a latching pedal has no HOLD");
     assert_eq!(r.host.forget(r.epoch(), r.revision(), 0), Ok(true));
-    assert_eq!(r.host.listed(), []);
+    assert_eq!(r.states(), [("Pedal".into(), BindingState::NoPort)]);
     r.send(A, &[[0xb0, 20, 127]]);
     assert_eq!(r.take(), [], "the message reaches the play path again, where CC20 does nothing");
 
-    r.host.import_legacy(r.epoch(), &legacy_list(&[legacy("input-1", "Pedal", 20, "undo"), legacy("input-3", "Pedal", 20, "undo")]));
-    assert!(r.states().iter().all(|s| s.2 == BindingState::Blocked));
     assert!(r.host.assign(r.epoch(), r.revision(), 0, "winmm:0:nowhere:Pedal").is_err(), "no such port");
     assert_eq!(r.host.assign(r.epoch(), r.revision(), 0, &id("Probe b")), Ok(true));
-    assert_eq!(r.states()[0], ("Probe b".into(), false, BindingState::Live));
+    assert_eq!(r.states(), [("Probe b".into(), BindingState::Live)]);
     r.send(B, &[[0xb0, 20, 127]]);
     assert_eq!(r.take(), [Command::Action(Action::Undo)]);
 }
@@ -915,7 +959,6 @@ fn a_replaced_pages_learn_calls_change_nothing() {
     assert_eq!(r.host.set_momentary(old, revision, 0, false), Ok(false));
     assert_eq!(r.host.set_hold(old, revision, 0, false), Ok(false));
     assert_eq!(r.host.assign(old, revision, 0, &id("Probe a")), Ok(false));
-    assert_eq!(r.host.import_legacy(old, &legacy_list(&[legacy("input-1", "Pedal", 30, "undo")])), None);
     assert_eq!(r.events(), [], "nothing listens, nothing changed");
     assert_eq!(r.host.listed().len(), 1);
     r.send(A, &[[0xb0, 31, 127]]);
@@ -923,33 +966,6 @@ fn a_replaced_pages_learn_calls_change_nothing() {
     assert!(r.host.learn(new, ActionId::Undo, None));
     assert!(!r.host.cancel_learn(old), "an old page's cancel ends no learn of the new page");
     assert_eq!(r.events(), [MidiEvent::Learning { learning: Some(LearnPick { action: ActionId::Undo, target: None }) }]);
-    assert!(r.host.import_legacy(new, "[]").is_some());
-}
-
-// A record learn does not run, arriving while its control is held (the import landed after the port
-// played): the release the router owes passes, a note-off and a pedal-up alike; the next press is
-// consumed.
-#[test]
-fn an_unrun_record_arriving_mid_hold_lets_its_release_pass() {
-    let r = Rig::with((store::empty(), None), None, vec![port("Pedal", Some(A))]);
-    // Channel 2's key holds 36; channel 1's pedal sustains 40.
-    r.send(A, &[[0x91, 36, 100], [0xb0, 64, 127], [0x90, 40, 100], [0x80, 40, 0]]);
-    assert_eq!(r.take(), [on(36, 100), on(40, 100)], "36 held, 40 under the pedal");
-    let note = |port: &str| {
-        let mut record = legacy(port, "Pedal", 36, "playAll");
-        record["kind"] = "note".into();
-        record["channel"] = 1.into();
-        record
-    };
-    let records = [note("input-1"), note("input-3"), legacy("input-1", "Pedal", 64, "undo"), legacy("input-3", "Pedal", 64, "undo")];
-    r.host.import_legacy(r.epoch(), &legacy_list(&records));
-    assert!(r.host.listed().iter().all(|l| l.state == BindingState::Blocked));
-    r.send(A, &[[0x81, 36, 0]]);
-    assert_eq!(r.take(), [Command::NoteOff(36)], "the held note's release passes");
-    r.send(A, &[[0xb0, 64, 0]]);
-    assert_eq!(r.take(), [Command::NoteOff(40)], "the pedal's release lets go of what it sustained");
-    r.send(A, &[[0x91, 36, 100], [0x81, 36, 0], [0xb0, 64, 127], [0x90, 41, 100], [0x80, 41, 0], [0xb0, 64, 0]]);
-    assert_eq!(r.take(), [on(41, 100), Command::NoteOff(41)], "the next press is consumed: no note, no sustain");
 }
 
 // A binding made live (here by the player's assignment) while its note or pedal is held through the
@@ -957,16 +973,14 @@ fn an_unrun_record_arriving_mid_hold_lets_its_release_pass() {
 // channel's hold only.
 #[test]
 fn a_binding_made_live_mid_hold_releases_what_the_router_held_under_it() {
-    let r = Rig::with((store::empty(), None), None, vec![port("Pedal", Some(A)), port("Keys", Some(B))]);
+    let waiting = |number: u8| imported("input-1", "Pedal (USB MIDI)", number, ActionId::PlayAll);
+    let list = vec![Binding { kind: Kind::Note, channel: 1, ..waiting(36) }, waiting(64)];
+    let r = Rig::with((holding(list), None), None, vec![port("Pedal", Some(A)), port("Keys", Some(B))]);
     // Channel 2's key holds 36, as Keys does; channel 1's pedal sustains 40.
     r.send(A, &[[0x91, 36, 100], [0xb0, 64, 127], [0x90, 40, 100], [0x80, 40, 0]]);
     r.send(B, &[[0x91, 36, 100]]);
     assert_eq!(r.take(), [on(36, 100), on(40, 100)]);
-    let mut note = legacy("input-1", "Pedal (USB MIDI)", 36, "playAll");
-    note["kind"] = "note".into();
-    note["channel"] = 1.into();
-    r.host.import_legacy(r.epoch(), &legacy_list(&[note, legacy("input-1", "Pedal (USB MIDI)", 64, "undo")]));
-    assert!(r.states().iter().all(|s| s.2 == BindingState::NoPort));
+    assert!(r.states().iter().all(|s| s.1 == BindingState::NoPort));
 
     assert_eq!(r.host.assign(r.epoch(), r.revision(), 0, &id("Pedal")), Ok(true));
     assert_eq!((r.take(), r.held()), (vec![], vec![36]), "Keys still holds 36");
@@ -976,7 +990,7 @@ fn a_binding_made_live_mid_hold_releases_what_the_router_held_under_it() {
     assert_eq!(r.take(), [Command::NoteOff(40)], "the pedal lets go of what it sustained");
     r.send(A, &[[0x81, 36, 0], [0xb0, 64, 0]]);
     assert_eq!((r.take(), r.held()), (vec![], vec![]), "learn takes both releases, and nothing hangs");
-    assert_eq!(r.states().iter().map(|s| s.2).collect::<Vec<_>>(), [BindingState::Live; 2]);
+    assert_eq!(r.states().iter().map(|s| s.1).collect::<Vec<_>>(), [BindingState::Live; 2]);
 }
 
 // The UI hears why its input did nothing: a fresh note or press while no device runs or the engine
@@ -1010,7 +1024,7 @@ fn an_edit_made_against_an_older_list_is_refused() {
     assert!(revision > seen);
     let heard: Vec<u64> = r.events().into_iter().filter_map(|e| if let MidiEvent::Bindings { revision, .. } = e { Some(revision) } else { None }).collect();
     assert_eq!(heard, [revision], "the new list went out with its revision");
-    let numbers = |r: &Rig| r.host.listed().iter().map(|l| (l.listed.binding.number, l.listed.binding.momentary)).collect::<Vec<_>>();
+    let numbers = |r: &Rig| r.host.listed().iter().map(|l| (l.binding.number, l.binding.momentary)).collect::<Vec<_>>();
     assert_eq!(r.host.set_momentary(r.epoch(), seen, 1, false), Ok(false), "made against the list before the forget");
     assert_eq!(r.host.forget(r.epoch(), seen, 1), Ok(false));
     assert_eq!(r.host.assign(r.epoch(), seen, 0, &id("Probe a")), Ok(false));
@@ -1033,24 +1047,23 @@ fn with_no_data_folder_the_ui_hears_the_bindings_are_not_kept() {
     assert_eq!(r.take(), [Command::Action(Action::Undo)], "the binding works in memory");
 }
 
-// A record learn does not run (blocked, or still on its legacy ordinal id) owns its control on a port
-// of its name: a pedal waiting for the player's assignment never plays the synth, its note neither
-// strikes nor releases, and the same message on a port of another name plays as before.
+// An ambiguous binding owns its control on a port of its name: a pedal waiting for the player's
+// assignment never plays the synth, its note neither strikes nor releases, and the same message on a
+// port of another name plays as before.
 #[test]
-fn an_unrun_records_control_runs_nothing_on_a_port_of_its_name() {
-    let both = |n: u8| legacy("input-1", "Pedal", n, "undo");
-    let note = |port: &str, number: u8, action: &str| {
-        let mut record = legacy(port, "Pedal", number, action);
-        record["kind"] = "note".into();
-        record
-    };
-    // CC 20 and note 36 blocked (two legacy ids bind them); note 40 ordinal, two ports named Pedal.
-    let records = [both(20), legacy("input-3", "Pedal", 20, "undo"), note("input-1", 36, "playAll"), note("input-3", 36, "playAll"), note("input-1", 40, "stopAll")];
+fn an_unrun_bindings_control_runs_nothing_on_a_port_of_its_name() {
+    let note = |port: &str, number: u8, action: ActionId| Binding { kind: Kind::Note, ..imported(port, "Pedal", number, action) };
+    // CC 20 and note 36 under two runs' ids, note 40 under one; two ports named Pedal.
+    let list = vec![
+        imported("input-1", "Pedal", 20, ActionId::Undo),
+        imported("input-3", "Pedal", 20, ActionId::Undo),
+        note("input-1", 36, ActionId::PlayAll),
+        note("input-3", 36, ActionId::PlayAll),
+        note("input-1", 40, ActionId::StopAll),
+    ];
     let ports = vec![port_at(r"\\?\usb#1", "Pedal", Some(A)), port_at(r"\\?\usb#2", "Pedal", Some(B)), port_at(r"\\?\usb#3", "Keys", Some(3))];
-    let r = Rig::with((store::empty(), None), None, ports);
-    r.host.import_legacy(r.epoch(), &legacy_list(&records));
-    let states: Vec<BindingState> = r.host.listed().iter().map(|l| l.state).collect();
-    assert_eq!(states, [BindingState::Blocked, BindingState::Blocked, BindingState::Blocked, BindingState::Blocked, BindingState::SeveralPorts]);
+    let r = Rig::with((holding(list), None), None, ports);
+    assert_eq!(r.states().iter().map(|s| s.1).collect::<Vec<_>>(), [BindingState::SeveralPorts; 5]);
     r.send(A, &[[0xb0, 20, 127], [0x90, 36, 100], [0x80, 36, 0], [0x90, 40, 100]]);
     r.send(B, &[[0x90, 40, 100], [0x80, 40, 0], [0x90, 36, 100]]);
     assert_eq!(r.take(), [], "no action, no note");
@@ -1063,7 +1076,7 @@ fn an_unrun_records_control_runs_nothing_on_a_port_of_its_name() {
     r.send(A, &[[0x90, 36, 100]]);
     assert_eq!(r.take(), [Command::Action(Action::PlayAll)]);
     r.send(B, &[[0x90, 36, 100]]);
-    assert_eq!(r.take(), [], "the blocked record still owns it there");
+    assert_eq!(r.take(), [], "the other still owns it there");
 }
 
 // An ambiguous record (its port absent, and several present ports, or several stored ports, carry
@@ -1133,16 +1146,16 @@ fn a_refused_repeat_of_a_held_hold_press_still_gets_its_release() {
     assert_eq!(r.take(), [Command::Action(Action::Release(0))]);
 }
 
-// The import never guesses: two present controllers named Pedal, one legacy binding assigned to the
-// first. The other stays unresolved: two present ports carry its name, whichever is claimed.
+// Two present controllers named Pedal, one imported binding assigned to the first. The other stays
+// unresolved: two present ports carry its name, whichever is claimed.
 #[test]
-fn a_legacy_record_never_follows_a_name_two_present_ports_carry() {
+fn an_imported_binding_never_follows_a_name_two_present_ports_carry() {
     let (a, b) = (port_at(r"\\?\usb#1", "Pedal", Some(A)), port_at(r"\\?\usb#2", "Pedal", Some(B)));
     let a_id = a.id.clone();
-    let r = Rig::with((store::empty(), None), None, vec![a, b]);
-    r.host.import_legacy(r.epoch(), &legacy_list(&[legacy("input-1", "Pedal", 20, "playAll"), legacy("input-1", "Pedal", 21, "stopAll")]));
+    let list = vec![imported("input-1", "Pedal", 20, ActionId::PlayAll), imported("input-1", "Pedal", 21, ActionId::StopAll)];
+    let r = Rig::with((holding(list), None), None, vec![a, b]);
     assert_eq!(r.host.assign(r.epoch(), r.revision(), 0, &a_id), Ok(true));
-    assert_eq!(r.states(), [("Pedal".into(), false, BindingState::Live), ("Pedal".into(), true, BindingState::SeveralPorts)]);
+    assert_eq!(r.states(), [("Pedal".into(), BindingState::Live), ("Pedal".into(), BindingState::SeveralPorts)]);
     r.send(B, &[[0xb0, 21, 127]]);
     assert_eq!(r.take(), [], "port b does not run it");
 }
@@ -1209,8 +1222,7 @@ impl EngineSide for Recorded {
 /// The device owner's rebuild: a new engine in place of the old, through `swap_engine`.
 fn rebuild(io: &super::super::Core) {
     let config = lf_engine::EngineConfig { max_loop_seconds: 1.0, ..lf_engine::EngineConfig::new(48_000) };
-    let (engine, handle) = lf_engine::Engine::new(config);
-    drop(super::super::owner::swap_engine(io, engine, handle, config));
+    drop(super::super::rebuild::swap_engine(io, Some(lf_engine::Engine::new(config))));
 }
 
 // Review fix: the rebuild's handshake runs while its caller holds every slot port, so it hands the UI
@@ -1638,7 +1650,7 @@ fn a_v089_profiles_in_fx_pedals_switch_the_send_or_in_chain_mode_the_units_of_th
     let (store, problem) = dir.load();
     assert_eq!(problem, None, "v0.8.9's file loads as it is");
     let r = Rig::with((store, problem), Some(dir.0.clone()), vec![port("Pedal", Some(A))]);
-    assert_eq!(r.states(), vec![("Pedal".to_string(), false, BindingState::Live); 3]);
+    assert_eq!(r.states(), vec![("Pedal".to_string(), BindingState::Live); 3]);
     r.learn(ActionId::InFxOtt, None, A, &[[0xb0, 23, 127], [0xb0, 23, 0]]);
     r.take();
     let pedals = [(20, InputSend::Echo, UnitKind::Echo), (21, InputSend::Reverb, UnitKind::Reverb), (22, InputSend::Ring, UnitKind::Ring), (23, InputSend::Ott, UnitKind::Ott)];

@@ -9,7 +9,7 @@ use crate::host::clap::ProcessMono;
 use rtrb::RingBuffer;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use std::thread::ThreadId;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use vst3::Steinberg::Vst::{IoMode, MediaType, RoutingInfo, SpeakerArrangement};
 use vst3::Steinberg::{kNotImplemented, IBStream, TBool};
 

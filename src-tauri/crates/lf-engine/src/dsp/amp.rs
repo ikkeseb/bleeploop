@@ -134,6 +134,14 @@ pub(super) fn flush(x: f64) -> f64 {
     }
 }
 
+pub(super) fn knob(x: f32, old: f32, lo: f32, hi: f32) -> f32 {
+    if x.is_nan() {
+        old
+    } else {
+        x.clamp(lo, hi)
+    }
+}
+
 // TPT integrators. The tone shelves mix the low or high output with dry, moving the pole
 // with gain to keep the shelf midpoint at its panel frequency for both boost and cut.
 #[derive(Default)]
@@ -154,13 +162,13 @@ pub(super) fn pole(g: f64) -> f64 {
 }
 
 #[derive(Default)]
-struct Resonator {
+pub(super) struct Resonator {
     s1: f64,
     s2: f64,
 }
 
 #[derive(Clone, Copy)]
-struct Tuning {
+pub(super) struct Tuning {
     a: f64,
     b: f64,
     c: f64,
@@ -168,7 +176,7 @@ struct Tuning {
 }
 
 impl Tuning {
-    fn new(rate: f64, hz: f64, q: f64) -> Self {
+    pub(super) fn new(rate: f64, hz: f64, q: f64) -> Self {
         let g = (PI * hz / rate).tan();
         let damping = 1.0 / q;
         let a = 1.0 / (1.0 + g * (g + damping));
@@ -182,8 +190,9 @@ impl Tuning {
 }
 
 impl Resonator {
+    // (band, low); the high output is x - band - low.
     #[inline]
-    fn bands(&mut self, x: f64, t: Tuning) -> (f64, f64) {
+    pub(super) fn bands(&mut self, x: f64, t: Tuning) -> (f64, f64) {
         let v = x - self.s2;
         let band = t.a * self.s1 + t.b * v;
         let low = self.s2 + t.b * self.s1 + t.c * v;
@@ -799,13 +808,6 @@ impl Amp {
     }
 
     pub fn set_params(&mut self, p: &AmpParams) {
-        fn knob(x: f32, old: f32, lo: f32, hi: f32) -> f32 {
-            if x.is_nan() {
-                old
-            } else {
-                x.clamp(lo, hi)
-            }
-        }
         let old = self.params;
         let params = AmpParams {
             gain: knob(p.gain, old.gain, 0.0, 10.0),

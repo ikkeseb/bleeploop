@@ -24,6 +24,7 @@
 //!
 //! Cost at 48 kHz, release, both on: 6 to 9 µs per 64-frame block on the dev PC.
 
+use super::amp::{flush, knob, pole, Pole, Resonator, Tuning};
 use std::f64::consts::{PI, TAU};
 
 /// Panel positions.
@@ -86,30 +87,8 @@ const HF_RATIO: f64 = 0.4;
 // Wet level: a sustained guitar's reverb at size 5 and mix 10 about as loud as its dry.
 const REVERB_LEVEL: f64 = 0.33;
 
-#[inline]
-fn flush(x: f64) -> f64 {
-    if x.abs() < 1e-25 {
-        0.0
-    } else {
-        x
-    }
-}
-
-fn pole(rate: f64, hz: f64) -> f64 {
-    let g = (PI * hz / rate).tan();
-    g / (1.0 + g)
-}
-
 fn smoothstep(r: f64) -> f64 {
     r * r * (3.0 - 2.0 * r)
-}
-
-fn knob(x: f32, old: f32, lo: f32, hi: f32) -> f32 {
-    if x.is_nan() {
-        old
-    } else {
-        x.clamp(lo, hi)
-    }
 }
 
 fn mix_gain(k: f32) -> f64 {
@@ -124,61 +103,6 @@ fn decay_time(size: f32) -> f64 {
         0.4 * 4f64.powf(size / 5.0)
     } else {
         1.6 * 3.75f64.powf((size - 5.0) / 5.0)
-    }
-}
-
-// TPT one-pole low-pass.
-#[derive(Default)]
-struct Pole(f64);
-
-impl Pole {
-    #[inline]
-    fn low(&mut self, x: f64, coef: f64) -> f64 {
-        let step = (x - self.0) * coef;
-        let y = self.0 + step;
-        self.0 = flush(y + step);
-        y
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Tuning {
-    a: f64,
-    b: f64,
-    c: f64,
-    damping: f64,
-}
-
-impl Tuning {
-    fn new(rate: f64, hz: f64, q: f64) -> Self {
-        let g = (PI * hz / rate).tan();
-        let damping = 1.0 / q;
-        let a = 1.0 / (1.0 + g * (g + damping));
-        Self {
-            a,
-            b: g * a,
-            c: g * g * a,
-            damping,
-        }
-    }
-}
-
-// TPT state-variable filter: (low, high).
-#[derive(Default)]
-struct Svf {
-    s1: f64,
-    s2: f64,
-}
-
-impl Svf {
-    #[inline]
-    fn tick(&mut self, x: f64, t: Tuning) -> (f64, f64) {
-        let v = x - self.s2;
-        let band = t.a * self.s1 + t.b * v;
-        let low = self.s2 + t.b * self.s1 + t.c * v;
-        self.s1 = flush(2.0 * band - self.s1);
-        self.s2 = flush(2.0 * low - self.s2);
-        (low, x - t.damping * band - low)
     }
 }
 
@@ -327,7 +251,7 @@ struct Delay {
     wow_depth: f64,
     low_cut: Pole,
     low_cut_coef: f64,
-    high_cut: Svf,
+    high_cut: Resonator,
     high_cut_tuning: Tuning,
     side_cut: Pole,
     side_cut_coef: f64,
@@ -345,7 +269,7 @@ impl Delay {
         self.next = self.asked;
         self.head = 0.0;
         self.low_cut = Pole::default();
-        self.high_cut = Svf::default();
+        self.high_cut = Resonator::default();
         self.side_cut = Pole::default();
         self.stale = false;
     }
@@ -369,7 +293,7 @@ impl Delay {
             }
         }
         let y = y - self.low_cut.low(y, self.low_cut_coef);
-        let y = self.high_cut.tick(y, self.high_cut_tuning).0;
+        let y = self.high_cut.bands(y, self.high_cut_tuning).1;
         let regen = feedback * y;
         self.line.write(x + TAPE * regen / (TAPE * TAPE + regen * regen).sqrt());
         let side = self.side.read(self.side_len);
@@ -379,7 +303,7 @@ impl Delay {
 }
 
 struct Reverb {
-    low_cut: Svf,
+    low_cut: Resonator,
     low_cut_tuning: Tuning,
     predelay: Line,
     predelay_len: usize,
@@ -405,7 +329,7 @@ struct Reverb {
 
 impl Reverb {
     fn clear(&mut self) {
-        self.low_cut = Svf::default();
+        self.low_cut = Resonator::default();
         self.predelay.clear();
         for a in self.diffusers.iter_mut().chain(self.inner.iter_mut()) {
             a.line.clear();
@@ -438,7 +362,8 @@ impl Reverb {
             self.hf[i] += k * (self.hf_target[i] - self.hf[i]);
         }
         self.level += k * (self.level_target - self.level);
-        let x = self.low_cut.tick(x, self.low_cut_tuning).1;
+        let (band, low) = self.low_cut.bands(x, self.low_cut_tuning);
+        let x = x - band - low;
         let held = self.predelay.read(self.predelay_len);
         self.predelay.write(x);
         let mut x = held;
@@ -520,11 +445,11 @@ impl Ambience {
                 wow: Lfo::new(rate, WOW_HZ, 0.0),
                 wow_depth: WOW_S * rate,
                 low_cut: Pole::default(),
-                low_cut_coef: pole(rate, 180.0),
-                high_cut: Svf::default(),
+                low_cut_coef: pole((PI * 180.0 / rate).tan()),
+                high_cut: Resonator::default(),
                 high_cut_tuning: Tuning::new(rate, 3500.0, std::f64::consts::FRAC_1_SQRT_2),
                 side_cut: Pole::default(),
-                side_cut_coef: pole(rate, 300.0),
+                side_cut_coef: pole((PI * 300.0 / rate).tan()),
                 feedback: 0.0,
                 mix: 0.0,
                 fade: Fade {
@@ -535,7 +460,7 @@ impl Ambience {
                 stale: false,
             },
             reverb: Reverb {
-                low_cut: Svf::default(),
+                low_cut: Resonator::default(),
                 low_cut_tuning: Tuning::new(rate, 180.0, std::f64::consts::FRAC_1_SQRT_2),
                 predelay: Line::new(samples(PREDELAY_S)),
                 predelay_len: samples(PREDELAY_S),
@@ -544,7 +469,7 @@ impl Ambience {
                 lens,
                 inner: INNER_S.map(|s| Allpass::new(samples(s).max(1), INNER_G)),
                 shelf: Default::default(),
-                shelf_coef: pole(rate, 4500.0),
+                shelf_coef: pole((PI * 4500.0 / rate).tan()),
                 mods: std::array::from_fn(|j| Lfo::new(rate, MODULATED[j].1, j as f64 * 1.7)),
                 mod_depth: depth,
                 gain: [0.0; 8],

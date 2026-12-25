@@ -1,4 +1,4 @@
-import { looper, type PeakView } from '../state/audio';
+import { PEAK_FRAMES, looper, type PeakView } from '../state/audio';
 import { LANES, feed, type LaneKind } from './stage-feed';
 
 /**
@@ -156,27 +156,43 @@ export const hudPad = (h: number): number => clamp(0.02 * h, 12, 24);
 export const hudBand = (h: number): number => clamp(0.074 * h, 48, 104);
 export const hudMsg = (h: number): number => clamp(0.045 * h, 28, 56);
 
+/**
+ * The ring looks' stack: it fills the height between the top HUD band and the message line, never more than
+ * `share` of the width a side. Leaves its centre as the count-in numeral's (`countX`, `countY`); returns half
+ * its height (CSS px).
+ */
+export function ringStack(s: Surface, share: number): number {
+  const top = hudBand(s.h) + HUD_GAP;
+  const bottom = hudPad(s.h) + hudMsg(s.h) * 1.3 + 6;
+  const half = Math.max(40, Math.min(share * s.w, (s.h - top - bottom) / 2));
+  s.countX = s.w / 2;
+  s.countY = top + half;
+  return half;
+}
+
 // ── The lane envelope ─────────────────────────────────────────────────────────────────────────────
 
 /** The one peak view every stage read fills: no allocation per frame. */
-export const peaks: PeakView = { min: null, max: null, count: 0, version: 0 };
+const peaks: PeakView = { min: null, max: null, count: 0, version: 0 };
 
-/** Column buffers for `sampleEnvelope`; they grow on a rasterise, never in the steady state. */
+/** Column buffers for `sampleLane`; they grow on a rasterise, never in the steady state. */
 export const env = { lo: new Float32Array(0), hi: new Float32Array(0), body: new Float32Array(0) };
 
 /**
- * Down-sample the lane in `peaks` to `n` columns over `across` bins (the loop's count, or a recording
- * take's span in bins): per column the peak pair clamped to [-1, 1] and the one-pole-smoothed
+ * Down-sample lane `i`'s take to `n` columns of `env`, over its loop's bins or a recording take's span
+ * (`st`, which `laneChanged` keeps): per column the peak pair clamped to [-1, 1] and the one-pole-smoothed
  * mean-|peak| body, waveform.ts's two-layer envelope. Returns how many columns hold audio.
  */
-export function sampleEnvelope(n: number, across: number): number {
+export function sampleLane(st: Stamp, i: number, n: number): number {
   if (env.hi.length < n) {
     env.lo = new Float32Array(n);
     env.hi = new Float32Array(n);
     env.body = new Float32Array(n);
   }
+  looper.peaksInto(i, peaks);
   const { min, max, count } = peaks;
-  if (!min || !max || count <= 0 || across <= 0) return 0;
+  if (!holdsAudio(feed.kind[i]) || !min || !max || count <= 0) return 0;
+  const across = st.span[i] > 0 ? st.span[i] / PEAK_FRAMES : count;
   let body = 0;
   let x = 0;
   for (; x < n; x++) {
@@ -197,6 +213,54 @@ export function sampleEnvelope(n: number, across: number): number {
     env.body[x] = body * 1.7 > 1 ? 1 : body * 1.7;
   }
   return x;
+}
+
+/** One layer of the envelope over `cols` columns from `x0`: up by `hi`, down by `lo`. */
+function layer(c: CanvasRenderingContext2D, x0: number, cols: number, mid: number, reach: number, hi: Float32Array, lo: Float32Array | null): void {
+  c.beginPath();
+  c.moveTo(x0, mid - Math.max(0.5, reach * hi[0]));
+  for (let x = 1; x < cols; x++) c.lineTo(x0 + x + 0.5, mid - Math.max(0.5, reach * hi[x]));
+  c.lineTo(x0 + cols, mid);
+  for (let x = cols - 1; x >= 0; x--) c.lineTo(x0 + x + 0.5, mid + Math.max(0.5, reach * (lo ? -lo[x] : hi[x])));
+  c.closePath();
+  c.fill();
+}
+
+/** The take `sampleLane` left in `env` as a flat contour in `c`'s fill: its peaks at alpha `outer`, its
+ * body over them at `inner`. Leaves the alpha at `inner`. */
+export function contour(c: CanvasRenderingContext2D, x0: number, cols: number, mid: number, reach: number, outer: number, inner: number): void {
+  c.globalAlpha = outer;
+  layer(c, x0, cols, mid, reach, env.hi, env.lo);
+  c.globalAlpha = inner;
+  layer(c, x0, cols, mid, reach, env.body, null);
+}
+
+/** A ring's wake as a conic gradient from `from` radians over `span`: `color` rising from nothing through
+ * `alpha` at `knee` of the way to full at its end. */
+export function wake(c: CanvasRenderingContext2D, color: string, from: number, span: number, knee: number, alpha: number): CanvasGradient {
+  const g = c.createConicGradient(from, 0, 0);
+  const end = span / (Math.PI * 2);
+  g.addColorStop(0, withAlpha(color, 0));
+  g.addColorStop(end * knee, withAlpha(color, alpha));
+  g.addColorStop(end, withAlpha(color, 1));
+  g.addColorStop(Math.min(1, end + 0.0005), withAlpha(color, 0));
+  g.addColorStop(1, withAlpha(color, 0));
+  return g;
+}
+
+const DASH = [3, 5];
+const NO_DASH: number[] = [];
+/** The stretch of a ring round (x, y) that holds no audio, from `from` radians on to twelve o'clock: a hairline
+ * at alpha `rest`, or the dotted rec-red "tape to fill" of a later take (`tape`) at alpha `dots`. */
+export function emptyArc(c: CanvasRenderingContext2D, pal: Palette, x: number, y: number, radius: number, from: number, tape: boolean, width: number, dots: number, rest: number): void {
+  c.strokeStyle = tape ? pal.rec : pal.text;
+  c.globalAlpha = tape ? dots : rest;
+  c.lineWidth = width;
+  c.setLineDash(tape ? DASH : NO_DASH);
+  c.beginPath();
+  c.arc(x, y, radius, from, Math.PI * 1.5);
+  c.stroke();
+  c.setLineDash(NO_DASH);
 }
 
 /** What a lane's cached drawing was made from: it is redrawn when any of these moves. */
@@ -220,7 +284,7 @@ export function createStamp(): Stamp {
 
 /**
  * Did lane `i`'s drawn form change since `st` (waveform.ts's dirty set: peaks, state, mute, master
- * length, a recording take's span)? Leaves the lane in `peaks` and its span in `st.span[i]`.
+ * length, a recording take's span)? Leaves its span in `st.span[i]`.
  */
 export function laneChanged(st: Stamp, i: number): boolean {
   looper.peaksInto(i, peaks);
@@ -494,7 +558,7 @@ const GROOVE_HI = 'rgba(255,255,255,0.035)';
 const LANE_NAMES = ['1', '2', '3', '4', '5'];
 const BAND_TOP = 0.1; // of the height: under the top HUD band
 const BAND = 0.78; // of the height: above the message line
-const HUD_GAP = 8; // CSS px: the card's least gap under the HUD band (as ORBIT and EMBER)
+const HUD_GAP = 8; // CSS px: a panel's card's or a ring stack's least gap under the HUD band
 const GUTTER = 84; // CSS px: the head column's least width
 /** The head column's least margin each side of the widest lane number, of the number's size: the
  * tightest the 84 px column gives at 1000x700 to 1920x1080 (SCOPE at 1920x1080, 0.29), so the column
@@ -624,7 +688,8 @@ export function layoutPanel(p: Panel, s: Surface, leadUnits: number, leadPx: num
   s.countSize = clamp(0.36 * s.h, 140, 480);
 }
 
-/** The lane a point is over (CSS px: a lane's head or bay, inside the card's span), or -1. */
+/** The lane a point is over (CSS px: a lane's head or bay, inside the card's span), or -1: SCOPE's hero bay
+ * is the room, no lane. */
 export function panelHit(p: Panel, x: number, y: number): number {
   const dx = x * p.dpr;
   if (dx < p.px || dx >= p.px + p.ww) return -1;

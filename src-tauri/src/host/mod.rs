@@ -61,8 +61,6 @@ pub use commands::*;
 pub use state::PluginHostState;
 pub(crate) use state::{ParamDesc, PluginDescriptor, PluginInfo, ToneImport};
 #[cfg(all(windows, debug_assertions))]
-pub(crate) use clap::engine_spike_run;
-#[cfg(all(windows, debug_assertions))]
 pub(crate) use scan::scan_one;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) use scan::scan_paths;

@@ -5,7 +5,6 @@
 import { engineDevice } from '../../src/ui/state/engine-store';
 import { setSlotLevel, slotLevel } from '../../src/ui/state/instrument';
 import { toasts } from '../../src/notify';
-import { platform } from '../../src/platform';
 
 const GAIN = 7; // The CLAP fixture's GAIN parameter id.
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -106,59 +105,13 @@ async function closePopover(range) {
   document.activeElement?.blur();
 }
 
-/** Every lf.* key as it is now. */
-const storage = () => ({ storage: Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('lf.')).map((k) => [k, localStorage.getItem(k)])) });
-
-/** Launch 0: G into slot A of the ordinary profile through the slot's own picker, its GAIN and level. */
-async function legacy(gain, level) {
-  const select = () => document.querySelector('select[aria-label="Source for slot A"]');
-  const option = await until("slot A's LF Test Gain (CLAP) in the picker", () =>
-    [...(select()?.options ?? [])].find((o) => {
-      try {
-        const [format, , id] = JSON.parse(o.value);
-        return format === 'clap' && id === 'dev.bleeploop.test-gain';
-      } catch {
-        return false;
-      }
-    }), 30000);
-  select().value = option.value;
-  select().dispatchEvent(new Event('change', { bubbles: true }));
-  await until('G loaded in slot A', async () => (await platform.pluginHost.listLoaded()).some((p) => p.slot === 0), 15000);
-  await platform.pluginHost.setParameter(0, GAIN, gain);
-  await until(`G at GAIN ${gain}`, async () => (await platform.pluginHost.listParams(0)).find((p) => p.id === GAIN)?.value === gain);
-  await until('the slot level to take', () => slotLevel(0) !== null);
-  setSlotLevel(0, level);
-  await until(`the slot level ${level} stored`, () =>
-    Object.keys(localStorage).some((k) => k.startsWith('lf.pluginGain.0.') && Number(localStorage.getItem(k)) === level) &&
-    localStorage.getItem('lf.rigRecall'));
-  return storage();
-}
-
-/** A legacy launch after chain launches: what slot A's own recall brought back (no picker, no change), its plugin,
- * GAIN and level; a recall that never comes reports what is there after its bound. */
-async function legacyCheck(level) {
-  const loaded = await until('a plugin recalled into slot A', async () => (await platform.pluginHost.listLoaded()).find((p) => p.slot === 0), 15000).catch(() => null);
-  const gain = loaded ? (await platform.pluginHost.listParams(0)).find((p) => p.id === GAIN)?.value ?? null : null;
-  await until(`the slot level ${level}`, () => slotLevel(0) === level, 5000).catch(() => {});
-  const d = loaded?.descriptor;
-  return { plugin: d ? { format: d.format, id: d.id, path: d.path } : null, tone: loaded?.tone ?? null, gain, level: slotLevel(0) };
-}
-
 async function step(lf, action) {
   switch (action.do) {
-    case 'legacy':
-      await device();
-      return legacy(action.gain, action.level);
-    case 'legacyCheck':
-      await device();
-      return legacyCheck(action.level);
     case 'settle':
       await device();
       return settle(action.count);
     case 'snap':
       return snapshot(lf);
-    case 'storage':
-      return storage();
     case 'hold':
       return {};
     case 'live': {

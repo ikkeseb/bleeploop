@@ -42,6 +42,7 @@ use super::{
     EVENT_RING_CAP,
 };
 use crate::engine_io::unit_host::Terms;
+#[cfg(windows)]
 use crate::engine_io::SlotHost;
 
 /// The plugin formats this host knows, and the ONE place a format is told from a path or a stored
@@ -172,6 +173,7 @@ impl LoadClaim {
 }
 
 /// What an engine-mode owner thread starts with.
+#[cfg(windows)]
 pub(super) struct OwnerCtx {
     pub(super) slot: SlotHost,
     pub(super) running: Arc<AtomicBool>,
@@ -194,6 +196,7 @@ pub(super) struct OwnerCtx {
 }
 
 /// An installed load, as the owner reports it.
+#[cfg(windows)]
 pub(super) struct Ready {
     pub(super) name: String,
     pub(super) kind: SlotKind,
@@ -302,6 +305,7 @@ pub(super) trait Place {
     fn max_block(&self) -> usize;
 }
 
+#[cfg(windows)]
 impl Place for SlotHost {
     fn slot(&self) -> usize {
         SlotHost::slot(self)
@@ -358,6 +362,7 @@ pub(super) trait OwnedPlugin {
     /// Deactivate what the unit holds, activate again at the engine's current terms and install it:
     /// `reactivate` at the slot's terms ([`slot_terms`]), then the install. On failure the unit comes
     /// back to the caller, and the plugin is left inactive.
+    #[cfg(windows)]
     fn reinstall(&mut self, unit: Box<Self::Unit>, slot: &SlotHost) -> Result<(), (Box<Self::Unit>, String)>;
     /// After a withdrawal, an eviction or a plugin-asked restart: deactivate what the unit holds and
     /// activate again at `terms` (a chain owner's `UnitHost::terms`, the legacy owner's
@@ -388,6 +393,7 @@ pub(super) trait OwnedPlugin {
 
 /// The legacy owner's terms: the slot's rate (0 = no device open, which `reactivate` refuses) and
 /// largest block. The generation is a chain owner's, unused here.
+#[cfg(windows)]
 pub(super) fn slot_terms(slot: &SlotHost) -> Terms {
     Terms { generation: 0, rate: slot.rate().unwrap_or(0), max_block: slot.max_block() }
 }
@@ -407,6 +413,7 @@ pub(super) fn own<U: UnitProcessor + 'static>(unit: Box<dyn UnitProcessor>) -> B
 /// thread, from `Setup`); this installs the unit, reports the load, serves the plugin until the
 /// unload and tears it down. A load its caller gave up on is undone here. Returns the teardown's
 /// result.
+#[cfg(windows)]
 pub(super) fn serve<P: OwnedPlugin>(
     ctx: OwnerCtx,
     load: impl FnOnce(Setup<'_>) -> Result<Loaded<P>, String>,
@@ -422,9 +429,6 @@ pub(super) fn serve<P: OwnedPlugin>(
             return Ok(());
         }
     };
-    // Linux titles an editor window with the plugin's name (Windows keeps its fixed title).
-    #[cfg(target_os = "linux")]
-    super::super::editor_window::set_editor_title(&name);
     // Before the load is reported, so the caller's first `set_param` finds its ids.
     publish_param_ids(&param_ids, &plugin.params().unwrap_or_default());
     let kind = if unit.info().source { SlotKind::Instrument } else { SlotKind::Effect };
@@ -557,6 +561,7 @@ pub(super) fn serve<P: OwnedPlugin>(
 }
 
 /// Owner turn: cycle the plugin now if it asked for a restart, so what comes next reads it as it is.
+#[cfg(windows)]
 fn settle<P: OwnedPlugin>(plugin: &mut P, slot: &SlotHost, parked: &mut Option<Box<P::Unit>>) {
     if let Some(why) = plugin.take_restart() {
         cycle(plugin, slot, parked, None, &why);
@@ -566,6 +571,7 @@ fn settle<P: OwnedPlugin>(plugin: &mut P, slot: &SlotHost, parked: &mut Option<B
 /// A restart or an eviction: get the unit back (it came from the engine, the owner still holds it
 /// from a failed cycle, or the engine hands it back now) and reinstall it. A failed cycle parks the
 /// unit, the slot bypassed, until the next one.
+#[cfg(windows)]
 fn cycle<P: OwnedPlugin>(
     plugin: &mut P,
     slot: &SlotHost,
@@ -602,6 +608,7 @@ fn cycle<P: OwnedPlugin>(
 /// plugin goes in its format's order (`OwnedPlugin::release`), its module last. A unit the engine does
 /// not hand back keeps the plugin loaded (leaked) rather than unloading code a processor still runs;
 /// its tone is saved as every other save is, with the unit still processing.
+#[cfg(windows)]
 fn teardown<P: OwnedPlugin>(
     slot: &SlotHost,
     mut plugin: P,
@@ -645,6 +652,7 @@ fn teardown<P: OwnedPlugin>(
 /// engine, with the plugin's tone restored from `tone` (`None`: no store, nothing kept). Err when no
 /// device has opened yet (`SlotHost::rate` is `None`), the slot already holds a unit, or the plugin
 /// fails to load or activate; never because of its tone.
+#[cfg(windows)]
 pub(crate) fn load(
     format: PluginFormat,
     path: String,
@@ -665,20 +673,15 @@ pub(crate) fn load(
         PluginFormat::Vst3 => spawn(format, slot, editor_parent, sink, tone, move |ctx| {
             super::vst3_host::engine::run(ctx, path, &id)
         }),
-        #[cfg(windows)]
         PluginFormat::Vst2 => spawn(format, slot, editor_parent, sink, tone, move |ctx| {
             super::vst2_engine::run(ctx, path, &id)
         }),
-        #[cfg(not(windows))]
-        PluginFormat::Vst2 => {
-            let _ = (path, id, slot, editor_parent, sink, tone);
-            Err("VST2 plugins are hosted on Windows only".to_string())
-        }
     }
 }
 
 /// Spawn an owner running `run` and wait for its report. The fixtures come in here with an
 /// in-process plugin instead of a path.
+#[cfg(windows)]
 pub(super) fn spawn(
     format: PluginFormat,
     slot: SlotHost,
@@ -692,6 +695,7 @@ pub(super) fn spawn(
 
 /// `spawn`, each wait for the owner's report `wait` given its bound (`LOAD_TIMEOUT`, then
 /// `REMOVE_TIMEOUT` for a claimed load's report): the bound itself, or a test's wait on its own cue.
+#[cfg(windows)]
 fn spawn_within(
     mut wait: impl FnMut(&Receiver<Result<Ready, String>>, Duration) -> Result<Result<Ready, String>, RecvTimeoutError>,
     format: PluginFormat,
@@ -772,6 +776,7 @@ fn spawn_within(
 
 /// A loaded engine slot. Every method is callable from any non-RT thread; dropping the handle
 /// unloads like `unload`.
+#[cfg(windows)]
 pub(crate) struct EngineSlotHandle {
     slot: usize,
     format: PluginFormat,
@@ -790,6 +795,7 @@ pub(crate) struct EngineSlotHandle {
     pushed: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
+#[cfg(windows)]
 impl EngineSlotHandle {
     pub(crate) fn name(&self) -> &str {
         &self.name
@@ -910,6 +916,7 @@ impl EngineSlotHandle {
     }
 }
 
+#[cfg(windows)]
 impl Drop for EngineSlotHandle {
     fn drop(&mut self) {
         if let Err(e) = self.shutdown() {
@@ -921,7 +928,7 @@ impl Drop for EngineSlotHandle {
 /// Test-only: an owner with no plugin behind it, whose unit is `unit` (`engine_io/plugins.rs`'s slot
 /// tests). `in_engine` runs once the unit is installed, before the owner reports the load; `leaving`
 /// once an unload has asked, before the unit leaves the engine.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) fn stand_in(
     slot: SlotHost,
     unit: Box<dyn lf_engine::UnitProcessor>,
@@ -932,7 +939,7 @@ pub(crate) fn stand_in(
 }
 
 /// Test-only: `stand_in`'s owner.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 fn stand_in_owner(
     unit: Box<dyn lf_engine::UnitProcessor>,
     in_engine: impl FnOnce() + Send + 'static,
@@ -964,7 +971,7 @@ fn stand_in_owner(
 /// abandons a load its owner has not claimed; one it has, it gives up on only when the report outlasts
 /// a second wait too, and then drops the rendezvous. Which the owner meets decides how it undoes the
 /// load.
-#[cfg(test)]
+#[cfg(all(test, windows))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum GaveUp {
     /// Before the check: the owner never installs its unit, and reports the cancel.
@@ -977,7 +984,7 @@ pub(super) enum GaveUp {
 /// Test-only: run an owner as `spawn` does for a caller that `gave_up` on its load, and wait (≤ 10 s)
 /// for the owner to end. Returns what the owner returned and, for `Before`, what it reported (the
 /// plugin's name when it reported a load).
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(super) fn spawn_given_up(
     slot: SlotHost,
     gave_up: GaveUp,

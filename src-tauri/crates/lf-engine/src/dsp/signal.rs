@@ -22,7 +22,7 @@
 //! Ported from Chromium (Blink), Copyright The Chromium Authors, BSD-3-Clause.
 
 use super::gain::GainNode;
-use super::param::{AudioParam, Rate, ToneParam, Units, QUANTUM};
+use super::param::{AudioParam, ToneParam, Units, QUANTUM};
 
 const Q: usize = QUANTUM;
 
@@ -38,16 +38,9 @@ impl Signal {
         Signal { param: ToneParam::new(Self::offset(sample_rate), units, Some(value), frame), out: [0.0; Q] }
     }
 
-    /// `new Signal({ value, units, convert: false })`.
-    pub fn unconverted(sample_rate: f32, units: Units, value: f64, frame: u64) -> Self {
-        let mut param = ToneParam::new(Self::offset(sample_rate), units, None, frame).without_conversion();
-        param.reset(Some(value), frame);
-        Signal { param, out: [0.0; Q] }
-    }
-
     /// ConstantSourceNode.offset: a-rate, default 1, the whole float range.
     fn offset(sample_rate: f32) -> AudioParam {
-        AudioParam::new(sample_rate as f64, 1.0, f32::MIN, f32::MAX, Rate::A)
+        AudioParam::new(sample_rate as f64, 1.0, f32::MIN, f32::MAX)
     }
 
     /// Back to a freshly built signal with `value`.
@@ -58,14 +51,7 @@ impl Signal {
     /// Render the quantum at `q` (once per quantum, in order); `input` sums into the offset once
     /// something is connected to it.
     pub fn process(&mut self, q: u64, input: Option<&[f32; Q]>) -> &[f32; Q] {
-        let p = &mut self.param.native;
-        let sample_accurate = p.has_sample_accurate_values(q);
-        if sample_accurate && p.rate() == Rate::A {
-            p.calculate_sample_accurate_values(q, &mut self.out, input);
-        } else {
-            let value = if sample_accurate { p.final_value(q, input.map(|x| x[0])) } else { p.value(q) };
-            self.out.fill(value);
-        }
+        self.param.native.fill(q, &mut self.out, input);
         &self.out
     }
 

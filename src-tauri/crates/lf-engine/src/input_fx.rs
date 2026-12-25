@@ -72,7 +72,7 @@ use crate::dsp::convolver::Convolver;
 use crate::dsp::delay::DelayNode;
 use crate::dsp::fdlibm;
 use crate::dsp::fx::{clamp_index, division_beats, Ctl, DIVISIONS, MAX_FEEDBACK, RAMP};
-use crate::dsp::param::{AudioParam, Rate, ToneParam, Units, QUANTUM};
+use crate::dsp::param::{AudioParam, ToneParam, Units, QUANTUM};
 use crate::grid::{frames_per_bar, Frame, Meter};
 
 /// The echo line's longest delay: a quarter note at 40 BPM, the slowest tempo, is 1.5 s (a compound
@@ -85,21 +85,16 @@ pub(crate) const START_BEAT_PERIOD: f64 = 0.5;
 
 /// A param starting at `value`: a gain, or the ring's frequency.
 fn gain(sample_rate: f32, units: Units, value: f64, frame: u64) -> ToneParam {
-    let native = AudioParam::new(sample_rate as f64, 1.0, f32::MIN, f32::MAX, Rate::A);
+    let native = AudioParam::new(sample_rate as f64, 1.0, f32::MIN, f32::MAX);
     ToneParam::new(native, units, Some(value), frame)
 }
 
 /// `param`'s values for the quantum at `q`: sample-accurate while it is automated, else its one value.
 /// False when every value is 0.
 fn fill(param: &mut ToneParam, q: u64, values: &mut [f32; QUANTUM]) -> bool {
-    let native = &mut param.native;
-    if native.has_sample_accurate_values(q) {
-        native.calculate_sample_accurate_values(q, values, None);
-        values.iter().any(|&v| v != 0.0)
-    } else {
-        let v = native.value(q);
-        values.fill(v);
-        v != 0.0
+    match param.native.fill(q, values, None) {
+        Some(v) => v != 0.0,
+        None => values.iter().any(|&v| v != 0.0),
     }
 }
 

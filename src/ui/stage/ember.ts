@@ -1,4 +1,4 @@
-import { PEAK_FRAMES, looper } from '../state/audio';
+import { looper } from '../state/audio';
 import { LANES, feed, type LaneKind } from './stage-feed';
 import {
   ALPHAS,
@@ -7,18 +7,16 @@ import {
   clamp,
   createStamp,
   decay,
+  emptyArc,
   env,
-  holdsAudio,
-  hudBand,
-  hudMsg,
-  hudPad,
   laneChanged,
   light,
   mutedLook,
-  peaks,
-  sampleEnvelope,
+  ringStack,
+  sampleLane,
   turnTo,
   waitColor,
+  wake,
   withAlpha,
   type Palette,
   type StageViewDef,
@@ -123,8 +121,6 @@ const SEC = 0; // the frame's time in seconds
 const SWAY = 1; // the filament's swing, device px
 const GLOW = 2; // the sparks' alpha
 const mem = new Float64Array(3);
-const DASH = [3, 5];
-const NO_DASH: number[] = [];
 
 /** `a` moved `t` of the way to `b`, both `#rrggbb` (a token in another form comes back as `a`). */
 function mix(a: string, b: string, t: number): string {
@@ -300,10 +296,7 @@ function createEmber(): ViewDraw {
   function layout(s: Surface): void {
     const pal = s.pal;
     dpr = s.dpr;
-    // The stack fills the height between the top HUD band and the message line, never more than 0.47 of the width a side.
-    const top = hudBand(s.h) + 8;
-    const bottom = hudPad(s.h) + hudMsg(s.h) * 1.3 + 6;
-    const half = Math.max(40, Math.min(0.47 * s.w, (s.h - top - bottom) / 2));
+    const half = ringStack(s, 0.47);
     // Outside ring 1 only its band's reach (0.46 S, 0.08 R) and its bloom.
     const Rcss = half / 1.08;
     R = Math.round(Rcss * dpr);
@@ -317,8 +310,8 @@ function createEmber(): ViewDraw {
     hair = Math.max(1, Math.round(dpr));
     line = Math.max(1, Math.round(1.5 * dpr));
     bold = Math.max(2, Math.round(2 * dpr));
-    cx = Math.round((s.w / 2) * dpr);
-    cy = Math.round((top + half) * dpr);
+    cx = Math.round(s.countX * dpr);
+    cy = Math.round(s.countY * dpr);
     ground.width = base.width = s.dw;
     ground.height = base.height = s.dh;
     reach = Math.ceil(Math.hypot(Math.max(cx, s.dw - cx), Math.max(cy, s.dh - cy)) + 40 * dpr);
@@ -491,8 +484,6 @@ function createEmber(): ViewDraw {
     strandEmber = fall(amber);
     strandRec = fall(pal.rec);
 
-    s.countX = s.w / 2;
-    s.countY = top + half;
     // Inside ring 5's band (0.22 R) at every size: a digit is about 0.6 em wide and 0.72 em tall.
     s.countSize = Math.min(clamp(0.36 * s.h, 140, 480), 0.5 * Rcss);
     stale.fill(1);
@@ -501,19 +492,6 @@ function createEmber(): ViewDraw {
     wakes = null;
     dirty = true;
     full = true;
-  }
-
-  /** A wake: the lane's light rising from nothing a beat behind the playhead to full at it, drawn
-   * turned to a beat before the head (`wakeSteps`), so it runs from 0 to `span`. */
-  function wake(c: CanvasRenderingContext2D, color: string, span: number): CanvasGradient {
-    const g = c.createConicGradient(0, 0, 0);
-    const end = span / TAU;
-    g.addColorStop(0, withAlpha(color, 0));
-    g.addColorStop(end * 0.55, withAlpha(color, 0.3));
-    g.addColorStop(end, withAlpha(color, 1));
-    g.addColorStop(Math.min(1, end + 0.0005), withAlpha(color, 0));
-    g.addColorStop(1, withAlpha(color, 0));
-    return g;
   }
 
   /**
@@ -570,10 +548,8 @@ function createEmber(): ViewDraw {
    * attack's edge), the loop's end eased into its start where it fills the ring (no cut at twelve
    * o'clock), a take's start eased in from silence over a long stretch (a taper, no cap or lump). */
   function sample(i: number): void {
-    looper.peaksInto(i, peaks);
-    const span = stamp.span[i];
     const N = n[i];
-    const held = holdsAudio(feed.kind[i]) ? sampleEnvelope(N, span > 0 ? span / PEAK_FRAMES : peaks.count) : 0;
+    const held = sampleLane(stamp, i, N);
     const h = hi[i];
     const l = lo[i];
     const b = body[i];
@@ -619,14 +595,7 @@ function createEmber(): ViewDraw {
     if (k < N) {
       // Where no audio is: a hairline, or the dotted rec-red tape a later take will fill.
       const tape = kind === 'rec' && master > 0;
-      c.strokeStyle = tape ? pal.rec : pal.text;
-      c.globalAlpha = tape ? 0.55 : 0.06;
-      c.lineWidth = tape ? line : hair;
-      c.setLineDash(tape ? DASH : NO_DASH);
-      c.beginPath();
-      c.arc(cx, cy, r[i], end, TOP + TAU);
-      c.stroke();
-      c.setLineDash(NO_DASH);
+      emptyArc(c, pal, cx, cy, r[i], end, tape, tape ? line : hair, 0.55, 0.06);
     }
     if (k > 0) {
       const t = toneOf(i);
@@ -839,7 +808,9 @@ function createEmber(): ViewDraw {
     }
     if (!wakes) {
       const span = SPANS[wakeSteps];
-      wakes = { ice: wake(c, ice, span), ember: wake(c, amber, span), ghost: wake(c, pal.faint, span) };
+      // Drawn turned to a beat before the head (`wakeSteps`), so each runs from 0 to `span`.
+      // No helper closure: one that captures `c` costs every frame an allocation.
+      wakes = { ice: wake(c, ice, 0, span, 0.55, 0.3), ember: wake(c, amber, 0, span, 0.55, 0.3), ghost: wake(c, pal.faint, 0, span, 0.55, 0.3) };
     }
 
     const still = feed.reduced;

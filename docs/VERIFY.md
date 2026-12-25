@@ -107,8 +107,7 @@ displays. The first selects the endpoints in Audio Settings. It pins the observe
 offers it, and otherwise verifies the server-default preference.
 The second reopens the same private profile and verifies the controls and native device status.
 The test records two notes from the built-in organ using the lane and keyboard controls; it picks
-the organ from slot A's `+`, as the chain every Linux build runs offers it, or from the legacy source
-picker when `BLEEPLOOP_TEST_CHAIN=0` is set. The
+the organ from slot A's `+`, as the chain offers it. The
 stereo sink monitor must contain the live phrase and two matching replays at the engine's bar
 length followed by silence. The runner prints its temporary directory with the unamplified WAV,
 app logs and measurements. An increase in JACK xruns or skipped device frames fails the timing
@@ -141,7 +140,7 @@ node verify/linux-app/chain-probe.mjs src-tauri/target/debug/app
 
 The probe starts a fresh app profile, a private PipeWire graph and an Xvfb display.
 It runs the debug process serving the development frontend with the chain, which every Linux build
-runs (`BLEEPLOOP_TEST_CHAIN=0` keeps the legacy one-plugin seats), a bundled one included, on the ordinary
+runs, a bundled one included, on the ordinary
 profile (`com.bleeploop.app`: native data, WebView storage and autosave). Its first launch on a
 profile upgrades the legacy setup in place, and the legacy keys stay (`docs/unit-contract.md` §6),
 so any launch on a real legacy profile migrates it. A debug build keeps its
@@ -307,8 +306,8 @@ Each must fail its copy's value, level, archive tone and post-import value, leve
 node verify/linux-app/rig-restart.mjs src-tauri/target/debug/app "$fixtures" [CONTROL]
 ```
 
-The same rig and fixtures, sixteen launches on one private ordinary profile, which the chain shares
-(about 2.5 min, 99 checks). The page
+The same rig and fixtures, thirteen launches on one private ordinary profile, which the chain shares
+(about 2 min). The page
 (`verify/linux-app/rig-restart-page.mjs`) asks the runner for each step and reports what it sees;
 the runner keeps the disk side (the rig record and its crash marker, `lf_rig::DEV_FILES`, and
 `tones/` in the profile's `com.bleeploop.app` folder), the sound at the sink and the app's own exit status (the
@@ -317,10 +316,10 @@ failure). With a 0.1 pulse and the master at 0.5, the CLAP gain at 1.5 (G) and a
 VST3 signed square (Q, whose place changes the level) and ECHO at level 0 (no repeat), the order
 and each copy's tone are heard.
 
-0. The same binary with `BLEEPLOOP_TEST_CHAIN=0`: G into slot A through its picker, GAIN 1.5, level
-   0.8, a graceful exit: `lf.rigRecall` names G and `slot0-*.tone` holds 1.5. Nothing is copied or
-   injected: the chain launches run on this profile as it is, plus the probe's own seed, ECHO's send
-   on at level 0 (RING MOD's untouched).
+0. No launch: `verify/linux-app/legacy-profile.json` is what the one-plugin host Linux had stored (recorded once,
+   before it went) with G in slot A, GAIN 1.5, level 0.8: `lf.rigRecall` names G, `slot0-*.tone` holds 1.5. The
+   runner moves its paths to this run's HOME (the tone's checksum and file name made anew), and seeds it
+   with the probe's own ECHO send, on at level 0 (RING MOD's untouched).
 1. The upgrade in place: `rig_open` answers `absent`, the import `present`; slot A is G (1.5 from the legacy
    tone, fader 0.8) and ECHO with its value; no RING MOD, on the page or on disk; heard at 0.06.
    Then Q and G2 (0.25) are added, Q moved behind G, the levels set to 1.2 and 0.7: heard at
@@ -329,15 +328,8 @@ and each copy's tone are heard.
    `unit-<id>.tone`, else the `unit-<id>.pin` it started from) decodes to its own gain; G2's reads
    0.25, written within 2 s of that change (`SAVE_QUIET`), so only the exit's own save can have
    written it. The record is in `com.bleeploop.app`, no `.chain-test` folder exists, and every
-   `lf.*` key but the probe's own is as launch 0's own snapshot holds it, the seeded send by value
+   `lf.*` key but the probe's own is as the stored profile holds it, the seeded send by value
    (read by the next launch's first page).
-
-- T1, a legacy launch (no flag) after the chain's: G is back in slot A from `lf.rigRecall`, its tone
-  restored from the slot file (GAIN 1.5), at level 0.8, heard at 0.06; the record and every
-  `unit-*` file are byte-identical after it.
-- T2, a chain launch after it: `rig_open` answers `present`, no import call leaves the page; launch
-  1's chain is back with its gains and faders, and the legacy launch's keys are as its own last
-  snapshot holds them (read by launch 2).
 
 2. The restart: the same ids, order, values, faders and sound; the crash marker gone after the
    settle; a reload adds nothing; 48 → 44.1 → 48 kHz keeps the chain and the record, heard at each.
@@ -383,7 +375,7 @@ its scenario runs with the fault and the run stops there, printing `CONTROL HELD
 checks it names failed and nothing else did (its launch's exit, the earlier launches, the run and the
 teardown included); its list names what follows from its fault too (`CONTROLS` in the runner). `--kill-at-exit` (SIGKILL where launch 1 exits: G2's tone and the exit's
 save), `--late-exit` (the exit 3 s after G2's change: the exit's save, the quiet save having written
-it), `--no-legacy` (no launch 0 and no seed, an empty profile: the upgrade's plugin, level and sound),
+it), `--no-legacy` (nothing seeded, an empty profile: the upgrade's plugin, level and sound),
 `--drop-record` (the record deleted before launch 2: the ids and order), `--swap-tones` (G's and
 G2's tones swapped: their gains and the sound), `--keep-file` (Q's bundle stays: the held chain and
 its sound), `--drop-marker` (the marker deleted before launch 7: the app aborts again; it holds only on the app's
@@ -397,18 +389,19 @@ and must be gone (a failed check if one is not).
 
 ## Linux plugin hosting
 
-The Linux app hosts CLAP and VST3 plugins in its slots with the Windows host's owners
-(`src-tauri/src/linux_audio/plugins.rs`). Two tests load real test plugins through that host and
-render offline on the idle engine, no device and nothing audible: a steady input through slot 0 with
+The Linux app hosts CLAP and VST3 plugins as units of its slots' chains, with the Windows host's owners
+(`host/unit_owner.rs`). Two tests (`src-tauri/src/linux_audio/plugin_tests.rs`) add real test plugins as a
+player's add does and render offline on the idle engine, no device and nothing audible: a steady input through slot 0 with
 GO LIVE must come out ×0.5 at the plugin's default, ×1.5 after a host-set parameter, ×1.5 again once a
-rebuild at 44.1 kHz has evicted and re-activated it, dry after the unload, and ×1.5 at the next load
-from the tone the unload saved. A pass-through build of the plugin fails the first check. A third
+rebuild at 44.1 kHz has evicted and re-activated it, dry after its removal, and ×1.5 at the next load
+from the tone the removal saved. A pass-through build of the plugin fails the first check. A third
 runs the CLAP plugin's own 10 ms timer and fd (a socket pair it writes on each tick) through the
 owner loop with no editor and no display: both counts (its TICKS and FD WAKES parameters) must rise
 while it is loaded, and the plugin aborts the process on a callback after its `destroy` or for a
 registration it does not hold. A fourth stores the tone `LEAKREGS`, which the plugin refuses and then
 leaves its timer and fd registered at `destroy`: the owner creates the next instance on the same loop,
 and the host must have forgotten both (without `forget_registrations` on that path the plugin aborts).
+The plugin's own count of instances destroyed so must rise by one, so build it from the same tree.
 The same filter selects the Surge editor tests below; without `DISPLAY` and their plugin they print
 `SKIPPED` and pass.
 
@@ -416,7 +409,7 @@ The same filter selects the Surge editor tests below; without `DISPLAY` and thei
 sh verify/linux-plugins/build.sh /tmp/lf-plugins
 cd src-tauri && LF_TEST_CLAP=/tmp/lf-plugins/clap/LfTestGain.clap \
   LF_TEST_VST3=/tmp/lf-plugins/vst3/LfTestGain.vst3 \
-  cargo test --lib linux_audio::plugins -- --ignored --nocapture
+  cargo test --lib linux_audio::plugin_tests -- --ignored --nocapture --skip amp_clap_round_trip
 ```
 
 The scan child runs on its own too: `target/debug/app --scan-one <path>` prints the descriptor. The
@@ -432,9 +425,9 @@ Surge XT's CLAP and VST3 editors from slot 0 on a private X display. Each must s
 plugin draws into, take an XTEST drag that moves exactly one parameter, the host reads it back (VST3:
 it reaches the host as that parameter's `performEdit`) and the plugin redraws the drag's area; stay open
 across a rebuild at 44.1 kHz whose re-activated unit plays a note, where the same drag back must move the
-same parameter again; close by `CloseEditor` and by a `WM_DELETE_WINDOW` sent as a window manager sends
+same parameter again; close by the app and by a `WM_DELETE_WINDOW` sent as a window manager sends
 it, only after the window advertised it in `WM_PROTOCOLS` (arriving as `EditorClosed`), and leave no
-window behind after either or after an unload with it open. Surge XT 1.3.4 passes both (the drag moves
+window behind after either or after a removal with it open. Surge XT 1.3.4 passes both (the drag moves
 "A LFO 1 Delay"); `LF_TEST_SHOTS` keeps a screenshot of each step.
 
 No window manager runs on the Xvfb, so the test's own X client stands in for one: it interns the
@@ -449,7 +442,7 @@ Xvfb :93 -screen 0 1600x1000x24 -nolisten tcp &
 mkdir -p /tmp/lf-home/.local/share && ln -s "$SURGE/share/surge-xt" /tmp/lf-home/.local/share/
 cd src-tauri && env -u WAYLAND_DISPLAY DISPLAY=:93 HOME=/tmp/lf-home LF_TEST_SHOTS=/tmp/lf-shots \
   LF_TEST_SURGE_CLAP="$SURGE/lib/clap/Surge XT.clap" LF_TEST_SURGE_VST3="$SURGE/lib/vst3/Surge XT.vst3" \
-  cargo test --lib linux_audio::plugins::tests::surge -- --ignored --nocapture --test-threads=1
+  cargo test --lib linux_audio::plugin_tests::surge -- --ignored --nocapture --test-threads=1
 ```
 
 Where the window opens: the ignored `an_editor_window_asks_for_its_centred_place` gives the window a
@@ -466,15 +459,15 @@ Hyprland session shows.
 In the app: `verify/linux-app/plugin-probe.mjs` runs a debug app (built with `build.devUrl`
 `http://127.0.0.1:14937`, as § Linux desktop audio builds it) on a private PipeWire graph of two null
 sinks, its own X display and a temporary HOME, with the test plugins as its only plugin folders, and
-picks the CLAP one in slot A and the VST3 one in slot B through the slots' own pickers. Each must load,
-show its name on the slot and list its Gain; then Off in slot A must unload its plugin from the running
-engine. Given an unpacked Surge XT release as a fourth argument, the page then picks Surge XT (CLAP) in
-slot A, whose editor opens with the pick, closes and reopens it with the slot's editor control, and
-picks Surge XT (VST3) there; at each open the runner must find the editor window on the display
+adds the CLAP one in slot A and the VST3 one in slot B from the slots' own `+` menus. Each must seat
+and list its Gain; then slot A's must leave the running
+engine. Given an unpacked Surge XT release as a fourth argument, the page then adds Surge XT (CLAP) in
+slot A, opens its editor, closes and reopens it with its plate's editor control, removes it and
+adds Surge XT (VST3) there; at each open the runner must find the editor window on the display
 (`xprop`: the plugin's name, the host's `WM_CLASS`), check that the window the app logged
-(`editor window 0x… open`) is alive, and screenshot the whole display beside `probe.png`; after the
-close by the control and after the unload, that window must be gone (`xprop -id` fails with
-`BadWindow`; any other failure fails the probe). It passes with Surge XT 1.3.4 on the Omarchy PC
+(`editor window 0x… open`) is alive and centred on the monitor, and screenshot the whole display beside `probe.png`; after the
+close by the control and after the removal, that window must be gone (`xprop -id` fails with
+`BadWindow`; any other failure fails the probe). On the slot pickers it had until the chain became the only slot host it passed with Surge XT 1.3.4 on the Omarchy PC
 (`/usr/bin/Xvfb`; the app's own GTK window has interned the window manager atoms there).
 
 ```sh
@@ -492,14 +485,17 @@ BleepLoop Amp, the built-in guitar amp as a CLAP effect (`src-tauri/crates/lf-am
 cargo test -p lf-amp-clap --test gui -- --ignored
 ```
 
-The real-host test scans, loads, drives and recalls it through a Linux slot:
+The real-host test scans, loads, drives and recalls it on the Linux chain:
 
 ```sh
-LF_AMP_CLAP="<dir>/BleepLoop Amp.clap" cargo test --lib --no-default-features linux_audio::plugins::tests::amp_clap_round_trip -- --ignored --nocapture --test-threads=1
+LF_AMP_CLAP="<dir>/BleepLoop Amp.clap" cargo test --lib --no-default-features linux_audio::plugin_tests::amp_clap_round_trip -- --ignored --nocapture --test-threads=1
 ```
 
-The DSP's tests are `lf-engine`'s `tests/amp.rs`; `cargo run --release -p lf-engine --example amp_render -- <dir>`
-writes a synthetic dry phrase and three level-matched takes for the ear.
+With `DISPLAY` naming a private Xvfb, `plugin_tests::a_second_amp_takes_over_and_opens_its_editor` run the same
+way exchanges one amp for a second, measures the change against the sound of either, and opens the second's
+window and a third's (D29's exemption).
+
+The DSP's tests are `lf-engine`'s `tests/amp.rs`.
 
 ## Linux AppImage
 
@@ -509,18 +505,16 @@ without FUSE 2 and prints its version (`--version`, before Tauri starts). The sm
 click would, on a private graph and display with a temporary HOME. The first launch must log its
 startup and plugin scan. A second launch sharing its profile must exit successfully before startup,
 leaving the first launch running. The test then closes the first app.
-It clears `BLEEPLOOP_TEST_CHAIN`, so it launches as a player does: the chain.
 
 ```sh
 XVFB=/path/to/Xvfb sh verify/linux-app/appimage-smoke.sh \
   src-tauri/target/release/bundle/appimage/BleepLoop-x86_64.AppImage /tmp/appimage.png /tmp/lf-plugins
 ```
 
-The JACK chain is the AppImage's default; `BLEEPLOOP_TEST_CHAIN=0` keeps the legacy one-plugin seats. On disk, an
+On disk, an
 empty profile's first chain launch writes the release record, rig.json, in the `com.bleeploop.app` data folder (a debug
-build keeps rig.dev.json), and `rig.lock` is free after exit; a launch with `BLEEPLOOP_TEST_CHAIN=0` on that profile
-leaves rig.json byte-identical. The
-release log (`com.bleeploop.app/logs/bleeploop.log`) names neither mode: a clean rig open logs nothing.
+build keeps rig.dev.json), and `rig.lock` is free after exit. In the
+release log (`com.bleeploop.app/logs/bleeploop.log`) a clean rig open logs nothing.
 
 **An AppImage built on Arch never runs on the owner's profile.** It bundles Arch's WebKitGTK, which on its first
 launch moves the profile's IndexedDB (`databases/indexeddb/v1/tauri_localhost_0/…/IndexedDB.sqlite3`) to a newer
@@ -650,11 +644,9 @@ These commands run on Windows node, and from WSL through the `pnpm` wrapper:
 |---|---|
 | `pnpm rust:check` | `cargo check` without and with `asio`, then `cargo test`, all `--no-default-features`, from `src-tauri/`. It fails the asio step when `CPAL_ASIO_DIR` lacks the SDK. |
 | `pnpm native:smoke` | Editor smoke (`src/debug/editor-smoke.ts`): every installed plugin loads into slot 0, and its editor opens (a CLAP plugin's own floating window when it offers one, else the host window) and closes. |
-| `node scripts/native-probe.mjs editor-premise --case=<reload\|other\|b-first>` | The editor wedge the affinity guard exists for, measured past the guard (`src/debug/editor-premise.ts`): one plugin file (`--filter=`, default Archetype; `--format=`) in both slots, then A's editor after A goes Off and loads it again (`reload`), B's after A's opened and closed (`other`), or B's first with A's never opened (`b-first`). Each open races 45 s; the verdict line reads `no wedge` or `WEDGED` with the host's answer. Its PASS only means the run finished. Opens the plugin's editor on the desktop. |
 | `pnpm native:survey` | Restart survey (`src/debug/restart-survey.ts`): which plugins raise a restart or rescan request, and on which parameter. Also prints a `value-check` line per plugin (controller value vs what the host set). |
 | `pnpm native:swap` | Swap stress (`src/debug/swap-stress.ts`): every ordered pair is swapped in place in slot 0, first with the editor closed, then open, after tweaking the loaded plugin. A step that takes longer than 30 s prints `TIMEOUT`. The summary `complete: N swapped, F failed, E with an editor open` fails the run unless F is 0 and E at least 1 (an editor that did not open counts as failed). |
 | `pnpm native:recall` | Rig recall (`src/debug/recall-restart.ts`), five launches: two plugins loaded and an input channel set come back after a restart and after a WebView reload, unarmed, and a close through the window's close button right after that reload keeps them for the next launch; a launch whose app.exe is killed while restoring makes the next one skip the recall with one log line and one toast; the launch after that is clean. |
-| `pnpm native:spike` | The engine's premise spike (`docs/ARCHITECTURE.md` § Measured premise): builds the debug app with ASIO and runs `--probe-engine-spike` (one-callback ASIO alignment, the echo round trip with Pro-Q, the amp-sim's callback cost, WASAPI) and `--probe-share` one process at a time, then prints one PASS/FAIL table. Needs the loopback cable (default line out R → input 2) and makes audible chirps; runs at the device's current rate. `--only=`, `--blocks=`, `--launches=`, `--long-min=` narrow it. |
 | `pnpm native:engine` | The device side's rig run: builds the debug app with ASIO and runs one `--probe-engine` process (`src-tauri/src/engine_io/probe.rs`): the engine at ASIO 128 with the amp-sim and Pro-Q in its two slots, a loop on lane 0, a 10-minute soak, 20 backend/buffer switches and 4 plugin swaps while the loop plays. Prints each phase's counters and block time (with `over_budget=N` when N callbacks took their whole period or more) and one PASS/FAIL per check; exit 0 = all pass. `--scene=heavy` soaks the probe's heavy scene instead of one idle loop (all five lanes with every effect, the input sends, the slots live, a held chord, the click: the probe's header). `--profile=rig` builds and runs the optimized `target/rig/app.exe` (`[profile.rig]` in `src-tauri/Cargo.toml`); the debug build's block times include `app_lib` at opt-level 0, so they are not the release build's. Needs no cable but for `--tone=` and `--lag=1`; the take records `--in` (default input 1). `--seconds=`, `--switches=`, `--swaps=`, `--buffer=`, `--amp=`/`--proq=` (empty: no plugin) narrow it; `--mute=1` plays silence; `--share=<endpoint id>` turns Share output on after the open (the id the release log names, `wasapi:{…}.{…}`), so the soak counts the mirror's starves, overruns and trims. `--cycle=` names the switches' round (`asio64`, `asio128`, `asio256`, `wasapi`, comma-separated; `--backend=wasapi --buffer=default --cycle=wasapi` closes and reopens WASAPI at every switch, with no ASIO in the process), `--hold=` the seconds each switch plays (default 2), `--pause=` closes the device and waits that many ms before every switch to WASAPI, `--log=<name>` the log's name. After every WASAPI phase it prints the join's pushes and pulls since that open (the `j` lines: time, frames, the fill each pull found, zero-fills, trims; the debug build keeps an open's first ~10 s). `--tone=1 --mute=1` (ASIO; needs the loopback cable from output `--out=`, 0 or 1 and default 1, into that input, which slot 1 then reads) plays a steady sine through the soak and watches its return for loopback discontinuities, each tied to the nearest callback that ran long or entered late: the `tone` check ends `tone: clean`, `tone: discontinuities` or `tone: not measured` (the probe's header; an event may be the input side's). Each long or late callback in its log says when it finished after the wakes' best phase, in periods, and what share of the time-stamp counter's ticks its thread ran (near 100 %: not taken off the CPU; `tone::cycle_stamp` says what that cannot tell). `--tone-from=S` starts the tone S seconds into the stream, before the setup (default: 10 s, after it), and `--tone-level=X` plays it at amplitude X (default 0.25); an event that opens with no residual spike gets a trace of its windows' phase and level. `--load=test` runs a build's load beside the soak (the workspace's `cargo test` in cargo's order at normal priority, pass after pass, from the tone's calibration; `--load-affinity=<hex>` keeps it to those processors), prints each pass and the seconds loaded, and exits 3 when the probe passed but the load never ran, failed or ran no test. `--lag=1 --in=1 --seconds=10` runs only the lag phase instead (needs the loopback cable, audible chirps): the premise's alignment bar on the engine's own open path, the chirp's lag against the driver's reported latency within 1 ms; `--preopen=0` skips the ASIO preopen (`src-tauri/src/engine_io/cpal_driver.rs`) for a before-and-after. |
 | `pnpm native:engine-smoke` | The UI on the native engine (`src/debug/engine-smoke.ts`), ASIO, in its own app profile (`scripts/engine-probe.tauri.json`): the device reopens at `--buffer=` (default 128) and the rate pick `--rate=` (44100 or 48000; default none: the driver's own), picked as Audio Settings does, and must then run at that rate; a FIXED 1-bar first take counts in 4-3-2-1 with the click (feed and screen) and plays one bar at the rate that runs; a later take, an overdub with UNDO, STOP ALL, PLAY ALL and CLEAR change the lanes; `--plugin=<name>[:<format>]` (e.g. `Pro-Q:vst3`) also loads that plugin into slot 1, goes live and checks that the input meter moves. Fails on any other frontend `console.error`; the run ends with a close through the window, as the close button does. |
 | `pnpm native:tuner` | The tuner on the native engine (`src/debug/tuner-smoke.ts`), ASIO, in engine-smoke's profile, one launch: `--buffer=` and `--rate=` as engine-smoke's, master volume 0.05, slot 1 Off and live on input `--channel=` (0-based, default 0 = input 1), the scope taps on, and a FIXED 1-bar loop on lane 1 with the click under it all. With the tuner off the monitor's scope columns must not be all exactly zero, or the mute cannot be shown: the feed sends a column to 3 decimals, so under the master's 0.05 only an input above about -40 dBFS shows, and an unplugged input's noise (about -86 dBFS peak on input 1) reads 0; such a run checks everything else and ends `mute: not measured` (the engine's tests hold the mute; under `--signal=1` it fails instead). The N key and Escape, then the command bar's key and the overlay's close, each open and close it: `Tuner` on and off on the feed, the overlay shown and gone, readings arriving, the monitor's columns exactly zero from 28 ms after the on frame until the off, lane 1 PLAYING, every beat clicked and the master not silent meanwhile, the monitor back after. On a quiet input no reading has a pitch and the overlay says no signal after about a second; `--signal=1`, with a guitar played into the input from launch to verdict (it also makes the mute measurable), wants a pitched reading instead (logged with the note shown). REC on lane 2 closes it no later than the take's first frame and the take is one bar long (its length, not its sound); N while it records is refused (`TunerCapturing`) with the lane's cue; a device reopen at another buffer closes it. It hears nothing, and without a guitar it proves no pitch. |
@@ -662,14 +654,13 @@ These commands run on Windows node, and from WSL through the `pnpm` wrapper:
 | `pnpm native:tone-recall` | Tone recall on the engine (`src/debug/tone-recall.ts`), WASAPI, in its own profile (`scripts/tone-probe.tauri.json`), master muted, three launches. Save: loads two plugins (default `Pro-Q 3:vst3,Surge XT Effects:clap`, `--plugins=`), moves their first parameters through the host's set_param, unloads and loads both, keeps per slot the first parameter that came back exactly and away from its default, moves it once more and closes, so the exit path saves. Check: rig recall restores both at that value; an export carries a tone per slot; moving the values and importing restores them and keeps slot A's GO LIVE; an import with slot B emptied toasts and loads nothing there, and the plugin's next load restores the session's value; the runner kills app.exe 3.5 s after the last change. After: that change is back (the debounced save alone). Hears nothing and cannot reach a plugin's own editor (`performEdit`, CLAP output events and `mark_dirty` are the Rust fixtures'). |
 | `pnpm native:export-master` | The export's wet master on the engine (`src/debug/export-master.ts`), WASAPI, in its own profile (`scripts/export-probe.tauri.json`), one launch: the output moves to the endpoint named like "CABLE Input" (VB-Audio Virtual Cable) when there is one, else the master volume goes to 0.1; one Lead note (velocity 100) through native MIDI's router (`input`) into a FIXED 1-bar take at 120 BPM, click off; `buildExportBundle`'s session.json says `master.kind` 'wet-engine', the master WAV is stereo, one loop long and not silent, and its onset lies within 2 frames of the stem's. Clears the looper and closes through its window. Hears nothing: how the master sounds is the owner's ear. |
 | `pnpm native:midi` | The UI's note sources through native MIDI's router (`src/debug/midi-switch.ts`), WASAPI, in its own profile (`scripts/midi-probe.tauri.json`), one launch with one WebView reload inside it, the master muted and at volume 0 (read back from the feed's reset frame before any note), the click off, no plugin, no take. Native MIDI's resync reaches a new listener (ports, bindings, learning null, held); the page's Web MIDI request is refused; PC keys through the keyboard's own handler: a keydown lights its key from native MIDI's held set, its keyup clears it, two keys on one note (an octave shift between them) hold it until the last lets go, a window blur and a slot switch to the other built-in synth each release a held key and its later keyup sends nothing, a key held across a reload (the old document silenced) is released at the new document's subscribe (a newer epoch; its first resync already holds no note) and the new document's keys land under its epoch, and a learn listening across that reload is cancelled (the new resync says learning null). It reads the document's own events and epoch from `devMidi` (`src/ui/state/midi.ts`, DEV). Fails on any other frontend `console.error` or a Rust ERROR line. Needs no MIDI port and drives no MIDI-side traffic; it cannot hear the instrument (the feed has no instrument level). |
-| `pnpm native:storage-kill` | Whether a `localStorage.setItem` survives app.exe dying soon after it (`src/debug/storage-kill.ts`; the rig restore's crash marker is written so), WASAPI, in its own profile (`scripts/storage-probe.tauri.json`), ten launches, nothing played: app.exe aborts itself (the DEV `debug_abort`, as a plugin crash would) 0, 50, 500 and 2000 ms after the write, then the runner kills it on the page's line after a write; a launch after each reads the key back. After each launch it counts the profile's msedgewebview2.exe processes and waits for them to go. Prints a table (way, write-to-death lag, WebView2 processes and how long they lived on, survived yes/no); it measures and passes on any outcome once every phase ran. |
 | `node scripts/native-probe.mjs bench-load --asio` | The MIDI latency benchmark's jam load, unattended (`src/debug/bench-load.ts`), in engine-smoke's profile, one launch with `LF_MIDI_BENCH` set (§ MIDI latency benchmark): ASIO 128 at the driver's rate, master volume 0, the amp-sim (Archetype Petrucci X, else Pro-Q 3) live in slot 1, three FIXED 1-bar lanes at 120 BPM with the click, the stage view open. It plays no note; it holds the load until the benchmark's stalls have stopped for 15 s (or `--hold=` seconds, default 900, a failure), then empties the lanes and closes through the window. Passes only when the log carries the benchmark's report. |
 | `pnpm native:engine-loopback` | Where takes land against the click on the engine (`src/debug/engine-loopback.ts`), ASIO, in engine-smoke's profile, one launch: with an interface output cabled into input 2 (`--channel=<0-based>`, default 1), at each of `--buffers=` (default `64,128,256`), at the rate pick `--rate=` (as engine-smoke's), a FIXED first take of the click (A), a later take of lane 1's playback (B), STOP ALL → PLAY ALL, the click again (C) and lane 1 again (D), a multiply take of the click at two loops (E) and, over the grown loop, the click again (F); then, after CLEAR ALL and a first take of half the bars, a FREE take (FIXED off) of the click stopped 1.75 loops in, which records on to two loops and grows the loop (G, E10), and lane 2 TRIMmed to half the small loop's bars and taken through the cable by lane 3 (H, F16); then FADE (all) over two bars, pressed half a second before a loop boundary with lane 1 alone heard, while lane 4 takes the cable from that boundary (I). An offset is the recorded click's onset (the 30 % crossing in the 10 ms before its window's peak) against its beat in the committed lane PCM, less the detector's lag on the engine's ideal click; nothing is fitted. Sound between the clicks that is not theirs is logged per take, and at 0.3 of a click or more fails the run as stray sound (source unknown; a self-test proves the bar catches a doubled click). Bars: \|A\| ≤ 2 ms, spread ≤ 1 ms, drift ≤ 0.1 ms/min, the accent on beat 1, and B = 2·A, C = A, D = B, E = A, F = A, G = A, H = B within 0.1 ms, lane 1 holds its loop twice, bit for bit, after the multiply and after the free take, the trimmed lane's PCM is its first bars repeated bit for bit, every beat of H clicks, and UNDO gives the trimmed lane back bit for bit; in I the fading lanes stop on the downbeat two bars on, each beat's click through the cable falls, at ((8 − k)/8)² of the first within 10 % for k ≤ 5 (the fade's squared ramp), silence follows the bar line, and PLAY ALL brings lane 1 back at its level (the input meter's peak within 0.8..1.25 of before, its volume unchanged); any failed bar fails the run. `--plugin=` picks the live effect (default `Pro-Q:vst3`; `none` = MIC, the input dry), `--bars=` the take length; `--echo=1` has IN FX's ECHO (1/16, no feedback, level 0.5) on while A records and bars, beat by beat, an echo after every click, each one sixteenth after it (within 0.05 ms) at half its level (a check that first fails a synthetic take whose echoes stop partway), C = A then saying the echo left the dry click in place; with MIC, `--unload-first=<plugin>` loads and unloads that plugin in slot 1 first, and the take's `peak gain` (cable × slot gain) should equal a run without it. Audible clicks. |
 | `pnpm release:smoke` | The RELEASE build on the engine, driven from outside (`scripts/release-smoke.mjs`). It needs a release exe in a profile of its own. For a release a runner builds it, in the job that builds the shipped exe (the same pinned ASIO SDK) and with nothing compiled on the PC: `gh workflow run build-exe.yml --ref <branch> -f smoke=true`, whose `BleepLoop-smoke-<sha>` artifact goes in through `--exe=` (the commands: § The owner's loopback run below; a run that built another commit has no such artifact). Or build it here: `pnpm exec tauri build --no-bundle --features asio --config scripts/release-smoke.tauri.json`, which leaves `src-tauri/target/release/app.exe`, the default. It launches the exe with WebView2's remote-debugging port and attaches Playwright over CDP: the UI boots with no CSP violation or uncaught error, on the engine. The exe must name the checkout's HEAD as its build commit in Help → About this build; a build of another commit, of a tree with uncommitted changes or made without git fails there (`scripts/release-exe-rule.mjs`), so a commit after the build needs a new build or a checkout of the built commit. ASIO at `--buffer=` (default 128) is picked in Audio Settings, and the driver that answered is named in the run's `device` line rather than judged by brand (`--driver=<substring>` pins it when a run must prove one interface); slot A goes Off on input `--channel=` (default 1 = input 2) and live in its header; the feed moves the beat LEDs, the meter and a playhead; a FIXED 1-bar take with the click goes armed → rec → play with a waveform, neither flat nor run away (the meter at −1 dBFS or more during the take, or more than half the bar's columns tall: the loop through the cable feeding back, or the level too hot); a press on Export ends in the success toast, and the file it names starts with `PK` and is deleted; CLEAR ALL and the OS close end the process within 60 s with no ERROR in the release log. `--fresh` starts from an empty profile, `--exe=` drives another exe (the owner's identifier is refused without `--owner-profile`). It hears nothing: timing is `native:engine-loopback`'s. The take records the input first, which needs the loopback cable at a working level: with the line out turned low the clicks read 9 of 63 px, under its 15 % bar. A flat input take fails the run when this release must prove the input path again (`scripts/release-input-rule.mjs`), judged against the last Windows release (the nearest `v*` tag that is not this version's own, so the run belongs on a clean tree after the version bump): no such tag, no answer from git, a tree that is not clean (commit first), a changed path under `src-tauri/src/engine_io/` or `src-tauri/src/host/`, `audio_output.rs` or `asio_startup.rs`, a `src-tauri/Cargo.toml` that differs beyond its `[package]` version line, or a `cpal` or `asio-sys` entry of `src-tauri/Cargo.lock` that differs, came or went; otherwise lane 1 is cleared and a held Organ chord (four PC keys: 47 of 69 px on the rig) is recorded in its place, and the `take` line says which take passed. Only a run with the cable in proves the input path. The build on the PC leaves its exe, with the smoke identifier, at the path `pnpm build:app` writes. Once `build` passed, the run records its verdict on GitHub as the commit's `release-smoke` status, success or failure (the commit pushed, `gh` logged in with access to commit statuses; a PASS it could not record exits 3), and a Windows tag on a commit whose newest such status is no pass publishes nothing (`scripts/release-smoke-rule.mjs`); `--no-record` skips the post for a run that gates no release. |
 | `pnpm native:kill` | Stops `app`, `cargo` and whatever owns port 1420. |
 
 A `native:*` probe run by `scripts/native-probe.mjs` launches `tauri dev` (WASAPI; `--asio` for ASIO; `native:engine`
-and `native:spike` instead build the app and launch it directly, headless) with the probe's
+instead builds the app and launches it directly, headless) with the probe's
 `VITE_LF_PROBE`, waits for its verdict line, stops the run and prints
 `=== <probe>: PASS|FAIL: … ===`. `native:recall` launches once per phase (`VITE_LF_PROBE_PHASE`) and
 lets the app close itself between phases, except after the check phase, whose window the runner sends
@@ -704,7 +695,7 @@ blocks until the verdict, so an agent harness should run it in the background.
   on it.
 - **The app runs at Normal priority class on the rig, as the owner's does.** Windows processes
   started from the rig PC's logon tmux session run at below-normal priority (the scheduled task's
-  priority 7), `cargo` included. `native:engine`, `native:spike` and `release:smoke` raise the app
+  priority 7), `cargo` included. `native:engine` and `release:smoke` raise the app
   they spawn to Normal (MMCSS callback threads sit at 24–25 either way); `scripts/native-probe.mjs` launches
   through `tauri dev` and keeps the shell's class, as does an exe started by hand:
   `cmd.exe /c start /normal /b /wait <exe> …` launches at normal. Whether the class moves a result is

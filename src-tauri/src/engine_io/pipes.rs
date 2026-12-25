@@ -12,7 +12,7 @@
 //! the interpolator. Nothing here logs or allocates after [`pipe`].
 //!
 //! Startup, starves and trims: the pipe primes (plays silence, consumes nothing) until the ring reaches
-//! the setpoint, then drops any backlog above it (the Stage 1 spike's WASAPI join carried a 298 ms
+//! the setpoint, then drops any backlog above it (the premise runs' WASAPI join carried a 298 ms
 //! startup backlog it never drained: `docs/ARCHITECTURE.md` § Measured premise). A ring that runs short
 //! after that serves what it holds, zero-fills the rest and primes again, so a pusher that stalls comes
 //! back at the setpoint instead of limping along on an empty ring. A ring that runs over by more than
@@ -568,7 +568,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_first_pull_drops_a_startup_backlog_to_the_setpoint() {
-        // ~300 ms pushed before the output opens (the Stage 1 spike's 298 ms join ring). Equal rates and
+        // ~300 ms pushed before the output opens (the premise runs' 298 ms join ring). Equal rates and
         // the frame index as the signal, so the output names the frame it plays; the pull lands
         // mid-period so push/pull order never hangs on a float tie.
         let config = PipeConfig { setpoint: 0.020, ..config(48_000, 48_000) };

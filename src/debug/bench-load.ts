@@ -26,30 +26,15 @@ import { engineDevice } from '../ui/state/engine-store';
 import { usingAsio } from '../ui/state/audio-devices';
 import type { BufferFrames } from '../ui/state/audio-settings';
 import { pickDevice } from './engine-smoke';
+import { allEmpty, check, lane, logger, sleep, until } from './probe-kit';
 
 const TAG = '[bench-load]';
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-const log = (...args: unknown[]) => console.error(TAG, ...args);
+const log = logger(TAG);
 const AMPS = ['archetype petrucci x', 'pro-q 3'];
 /** A main-thread task this long is one of the benchmark's stalls (250 ms by default). */
 const STALL_MIN_MS = 150;
 /** No stall for this long, after some: the benchmark has ended. */
 const QUIET_MS = 15_000;
-
-async function until(label: string, predicate: () => boolean, seconds: number): Promise<void> {
-  for (let i = 0; i < seconds * 50; i++) {
-    if (predicate()) return;
-    await sleep(20);
-  }
-  throw Error(`timed out after ${seconds} s waiting for ${label}`);
-}
-
-function check(ok: boolean, what: string): void {
-  if (!ok) throw Error(what);
-}
-
-const lane = (i: number) => looper.track(i)();
-const allEmpty = () => Array.from({ length: looper.trackCount }, (_, i) => lane(i).state).every((s) => s === 'EMPTY');
 
 export async function runBenchLoad(): Promise<void> {
   const volume = master.volume();

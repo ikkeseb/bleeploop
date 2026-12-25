@@ -28,7 +28,7 @@
 //!
 //! - Building blocks, one of each: param automation ([`param`], with Blink's time and quantum helpers),
 //!   [`gain`], Tone's signal plumbing and `Scale` ([`signal`]), buffer playback and noise ([`buffer_source`],
-//!   [`noise`]), [`oscillator`], [`envelope`], the delay line ([`delay`]), [`biquad`] and Tone's
+//!   [`noise`]), [`oscillator`], when a source sounds (`schedule.rs`), [`envelope`], the delay line ([`delay`]), [`biquad`] and Tone's
 //!   [`filter`], [`crossfade`], Blink's ConvolverNode ([`convolver`]), fdlibm ([`fdlibm`]), the seeded
 //!   `Math.random` ([`rng`]) and the soft ceiling the OTT and the final output share ([`ceiling`]).
 //! - Instruments and effects: the lead, piano, organ and pad synths with the app's poly layer and
@@ -66,5 +66,6 @@ pub mod ott;
 pub mod param;
 pub mod reverb_ir;
 pub mod rng;
+mod schedule;
 pub mod signal;
 pub mod synth;

@@ -491,7 +491,7 @@ await probe(async ({ open }) => {
         await settle();
         assert.equal(await lastTime(), 2, 'a press on 1/8.');
         assert.match(await page.locator('.echo .echo__st.is-on').textContent(), /^1\/8\.$/, 'the position lit');
-        assert.match(await page.locator('.echo .echo__span').textContent(), /^375\s*ms$/, 'the glass’s span');
+        assert.match(await page.locator('.echo .uface__read').textContent(), /^375\s*ms$/, 'the glass’s span');
         // a drag down by two steps: 1/8. to 1/16
         const kb = await time.boundingBox();
         await drag(kb.x + kb.width / 2, kb.y + kb.height / 2, 0, 74, 6);
@@ -1556,20 +1556,19 @@ await probe(async ({ open }) => {
         await atHome('ott');
         await page.evaluate(() => {
           const origRaf = window.requestAnimationFrame.bind(window);
-          window.__drawSpy = { origRaf, echo: 0, ott: 0 };
+          window.__drawSpy = { origRaf, 'unit-draw:echo': 0, 'unit-draw:ott': 0, 'unit-draw:ott-mini': 0 };
           window.requestAnimationFrame = (cb) => {
-            const kind = cb.name === 'unit-draw:ott' ? 'ott' : cb.name === 'unit-draw:echo' ? 'echo' : null;
             return origRaf((ts) => {
-              if (kind && window.__drawSpy) window.__drawSpy[kind]++;
+              if (window.__drawSpy?.[cb.name] !== undefined) window.__drawSpy[cb.name]++;
               cb(ts);
             });
           };
         });
         try {
-          const ran = () => page.evaluate(() => ({ echo: window.__drawSpy.echo, ott: window.__drawSpy.ott }));
+          const ran = () => page.evaluate(() => ({ ECHO: window.__drawSpy['unit-draw:echo'], OTT: window.__drawSpy['unit-draw:ott'], 'OTT miniature': window.__drawSpy['unit-draw:ott-mini'] }));
           await page.waitForTimeout(120);
           const shown = await ran();
-          assert.ok(shown.echo > 0 && shown.ott > 0, `premise: both faces draw while shown ${JSON.stringify(shown)}`);
+          assert.ok(Object.values(shown).every((n) => n > 0), `premise: both faces and the miniature draw while shown ${JSON.stringify(shown)}`);
           await ottFace().focus();
           await page.keyboard.press('b');
           await page.locator('.sv').waitFor({ timeout: 2000 });
@@ -1581,8 +1580,7 @@ await probe(async ({ open }) => {
           await page.locator('.sv').waitFor({ state: 'detached', timeout: 2000 });
           await page.waitForTimeout(200);
           const back = await ran();
-          assert.ok(back.echo > hidden0.echo, `the ECHO draws again after the stage view (${hidden0.echo} -> ${back.echo})`);
-          assert.ok(back.ott > hidden0.ott, `the OTT draws again after the stage view (${hidden0.ott} -> ${back.ott})`);
+          for (const k of Object.keys(back)) assert.ok(back[k] > hidden0[k], `the ${k} draws again after the stage view (${hidden0[k]} -> ${back[k]})`);
           assert.equal((await echoFace().count()) + (await ottFace().count()), 2, 'both faces still open');
         } finally {
           await page.evaluate(() => {
@@ -1905,8 +1903,8 @@ await probe(async ({ open }) => {
         const ring = await unitOf('ring');
         const freq = page.getByRole('slider', { name: 'RING MOD frequency' });
         const freqVal = page.locator('.ring .uface__ctl:has([data-param="ringFreq"]) .uface__val');
-        const glassCap = page.locator('.ring .ring__cap');
-        const glassRead = page.locator('.ring .ring__read');
+        const glassCap = page.locator('.ring .uface__title');
+        const glassRead = page.locator('.ring .uface__read');
         assert.equal(await freq.getAttribute('aria-valuetext'), '440 Hz, A4', 'default 440 Hz · A4');
         assert.match(await freqVal.textContent(), /^440\s*Hz\s*·\s*A4$/);
         assert.match(await glassCap.textContent(), /^SINE\s*·\s*A4$/);
@@ -2265,7 +2263,7 @@ await probe(async ({ open }) => {
           const origCancel = window.cancelAnimationFrame.bind(window);
           window.__ottSpy = { origRaf, origCancel, lastId: 0, cancelled: [], ranAfter: 0, closed: false };
           window.requestAnimationFrame = (cb) => {
-            const isOtt = cb.name === 'unit-draw:ott';
+            const isOtt = cb.name === 'unit-draw:ott-mini';
             const id = origRaf((ts) => {
               if (isOtt && window.__ottSpy.closed) window.__ottSpy.ranAfter++;
               cb(ts);

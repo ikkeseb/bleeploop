@@ -15,10 +15,12 @@
 //! Every attack is nudged one sample past the previous one, so Tone never restarts its source at its
 //! last start time. Time and frame rules are [`super::poly`]'s.
 
+use std::slice::{from_mut, from_ref};
+
 use super::poly::{midi_to_freq, ModulationBus};
 use crate::dsp::biquad::FilterType;
-use crate::dsp::envelope::{Adsr, AmplitudeEnvelope, FrequencyEnvelope};
-use crate::dsp::filter::{Filter, Rolloff};
+use crate::dsp::envelope::{Adsr, Envelope, FrequencyEnvelope};
+use crate::dsp::filter::Filter;
 use crate::dsp::gain::GainNode;
 use crate::dsp::oscillator::{OscillatorType, PeriodicWave, ToneOscillator};
 use crate::dsp::param::{self, Units, QUANTUM};
@@ -50,7 +52,7 @@ pub struct MonoSynth {
     pub oscillator: ToneOscillator,
     pub filter: Filter,
     pub filter_envelope: FrequencyEnvelope,
-    pub envelope: AmplitudeEnvelope,
+    pub envelope: Envelope,
     /// The Instrument's output `Volume` (dB).
     pub volume: GainNode,
     osc_out: [f32; Q],
@@ -63,7 +65,7 @@ impl MonoSynth {
     /// `new MonoSynth({...})` with `createBass`'s options (allocates the square wave's tables).
     pub fn bass(sample_rate: f32, frame: u64) -> Self {
         let wave = PeriodicWave::shared(OscillatorType::Square, sample_rate);
-        let mut filter = Filter::new(sample_rate, FilterType::Lowpass, FILTER_FREQUENCY, FILTER_Q, Rolloff::Db24, frame);
+        let mut filter = Filter::new(sample_rate, FilterType::Lowpass, FILTER_FREQUENCY, FILTER_Q, 2, frame);
         // `filterEnvelope.connect(filter.frequency)`.
         filter.frequency.param.connect_signal(true, frame);
         MonoSynth {
@@ -72,7 +74,7 @@ impl MonoSynth {
             oscillator: ToneOscillator::new(wave, sample_rate, frame),
             filter,
             filter_envelope: FrequencyEnvelope::new(FILTER_ENVELOPE, FILTER_BASE_FREQUENCY, FILTER_OCTAVES, FILTER_EXPONENT, sample_rate, frame),
-            envelope: AmplitudeEnvelope::new(ENVELOPE, sample_rate, frame),
+            envelope: Envelope::new(ENVELOPE, sample_rate, frame),
             volume: GainNode::new(sample_rate as f64, VOLUME_DB, Units::Decibels, frame),
             osc_out: [0.0; Q],
             filtered: [0.0; Q],
@@ -83,10 +85,10 @@ impl MonoSynth {
 
     /// `triggerAttack(frequency, time, velocity)`: both envelopes, the oscillator, then the note.
     pub fn trigger_attack(&mut self, frequency: f64, time: f64, velocity: f64, frame: u64) {
-        self.envelope.envelope.trigger_attack(time, velocity, frame);
+        self.envelope.trigger_attack(time, velocity, frame);
         self.filter_envelope.envelope.trigger_attack(time, 1.0, frame);
         self.oscillator.start(time, frame);
-        let adsr = self.envelope.envelope.adsr;
+        let adsr = self.envelope.adsr;
         if adsr.sustain == 0.0 {
             self.oscillator.stop(time + adsr.attack + adsr.decay, frame);
         }
@@ -95,9 +97,9 @@ impl MonoSynth {
 
     /// `triggerRelease(time)`.
     pub fn trigger_release(&mut self, time: f64, frame: u64) {
-        self.envelope.envelope.trigger_release(time, frame);
+        self.envelope.trigger_release(time, frame);
         self.filter_envelope.envelope.trigger_release(time, frame);
-        self.oscillator.stop(time + self.envelope.envelope.adsr.release, frame);
+        self.oscillator.stop(time + self.envelope.adsr.release, frame);
     }
 
     /// Render the quantum at `q`; `None` when the output is silent.
@@ -109,8 +111,8 @@ impl MonoSynth {
         let cutoff = self.filter_envelope.process(q);
         self.filter.begin_quantum_driven(q, Some(cutoff));
         self.filter.process(0, &self.osc_out, &mut self.filtered);
-        let silent = self.envelope.process(q, Some(&self.filtered), &mut self.env_out);
-        let silent = self.volume.process(q, (!silent).then_some(std::slice::from_ref(&self.env_out)), &mut self.out);
+        let silent = self.envelope.apply(q, Some(from_ref(&self.filtered)), from_mut(&mut self.env_out));
+        let silent = self.volume.process(q, (!silent).then_some(from_ref(&self.env_out)), &mut self.out);
         (!silent).then_some(&self.out[0])
     }
 }

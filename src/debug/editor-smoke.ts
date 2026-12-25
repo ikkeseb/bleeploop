@@ -13,9 +13,9 @@
 import { availablePlugins, clearPlugin, selectPlugin } from '../ui/state/instrument';
 import { nativeHostReady, slotPlugins } from '../ui/state/instrument-slots';
 import { platform } from '../platform';
+import { logger, sleep } from './probe-kit';
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-const log = (...args: unknown[]) => console.error('[smoke]', ...args);
+const log = logger('[smoke]');
 
 export async function runEditorSmoke(): Promise<void> {
   const filter = (import.meta.env.VITE_LF_PROBE_FILTER as string | undefined)

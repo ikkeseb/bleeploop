@@ -1,4 +1,5 @@
 import { mintUnitId, offersBuiltin, platform, type PluginRef, type RecallUnit, type UnitParamId, type UnitState } from '../../platform';
+import { UNIT_PARAM_DEFS, type ParamRange } from '../../params';
 import { MAX_TONE_BYTES } from '../../session/archive-limits';
 import { looper } from './audio';
 import { chainTakesInput, MAX_CHAIN, scannedPickerPlugins, slotChain, unitGeneration } from './chain';
@@ -32,31 +33,21 @@ export function chainKey(slot: Slot): string {
   return JSON.stringify(units.map((u) => [u.id, u.kind, u.kind === 'plugin' ? u.plugin : u.params?.instrument]));
 }
 
+/** The host's words too, for a take that starts while a sound loads (`rig/recall.rs`). */
+const TAKE_FIRST = 'Finish the take first.';
+
 function checkIdle(slot: Slot): void {
   if (!platform.chain.available) throw new Error('This sound requires a chain slot.');
   for (let i = 0; i < looper.trackCount; i++) {
     const { state } = looper.track(i)();
-    if (state === 'RECORDING' || state === 'OVERDUBBING') throw new Error('Finish the take first.');
+    if (state === 'RECORDING' || state === 'OVERDUBBING') throw new Error(TAKE_FIRST);
   }
   if (slotChain(slot).held) throw new Error('Wait for the pending chain edit to finish.');
 }
 
-// A missing parameter would silently load the factory value. Check the full set for each kind.
-const fields: Record<Builtin, UnitParamId[]> = {
-  synth: ['instrument', 'gainLead', 'gainBass', 'gainPad', 'gainPiano', 'gainOrgan', 'gainDrum'],
-  echo: ['echoTime', 'echoLevel', 'echoFeedback'],
-  ott: ['ottDepth', 'ottTime', 'ottUpward', 'ottDownward'],
-  ring: ['ringFreq', 'ringLevel'],
-  reverb: ['reverbLevel'],
-};
-
-function validParam(key: UnitParamId, v: number | undefined): boolean {
-  if (v === undefined || !Number.isFinite(v) || v < 0) return false;
-  if (key === 'instrument') return Number.isInteger(v) && v < SYNTHS.length;
-  if (key === 'echoTime') return Number.isInteger(v) && v <= 3;
-  if (key === 'ringFreq') return v >= 20 && v <= 1500;
-  if (key === 'echoFeedback') return v <= 0.95;
-  return v <= (key.startsWith('gain') ? SLOT_GAIN_MAX : 1);
+function validParam(def: ParamRange, v: number | undefined): boolean {
+  if (v === undefined || !Number.isFinite(v)) return false;
+  return v >= def.min && v <= def.max && (!def.integer || Number.isInteger(v));
 }
 
 function validate(sound: ChainSound): void {
@@ -71,9 +62,10 @@ function validate(sound: ChainSound): void {
       if (!caps.tones || !caps.exportTones) throw new Error('This host cannot restore plugin settings.');
       if (!(u.tone instanceof Uint8Array) || !u.tone.length || u.tone.length > MAX_TONE_BYTES) throw invalid;
     } else {
-      if (!Object.hasOwn(fields, u.kind) || !offersBuiltin(caps, u.kind) || u.source !== (u.kind === 'synth') ||
-          !u.params || Object.keys(u.params).length !== fields[u.kind].length ||
-          !fields[u.kind].every((key) => validParam(key, u.params[key]))) throw invalid;
+      // A missing parameter would silently load the factory value. Check the full set for each kind.
+      if (!Object.hasOwn(UNIT_PARAM_DEFS, u.kind) || !offersBuiltin(caps, u.kind) || u.source !== (u.kind === 'synth') ||
+          !u.params || Object.keys(u.params).length !== UNIT_PARAM_DEFS[u.kind].length ||
+          !UNIT_PARAM_DEFS[u.kind].every((def) => validParam(def, u.params[def.key]))) throw invalid;
     }
   }
 }
@@ -145,7 +137,8 @@ async function park(slot: Slot, sound: ChainSound, tokens: number[]): Promise<Re
   return units;
 }
 
-// The host owns the exchange: the sound plays whole, or the old chain is back with its settings.
+// The host owns the exchange: the old sound plays, LIVE with it, until the new one is ready, and the sound plays
+// whole or the old chain is back with its settings.
 async function recall(slot: Slot, sound: ChainSound): Promise<void> {
   const before = stamp(slot);
   validate(sound);
@@ -154,25 +147,41 @@ async function recall(slot: Slot, sound: ChainSound): Promise<void> {
   const tokens: number[] = [];
   chooseChainUnit(slot);
   const wasLive = inputArmed()[slot];
-  const resume = () => {
-    if (wasLive && chainTakesInput(slot)) resumeEngineLive(slot, true);
+  let muted = false;
+  const mute = async () => {
+    if (!(await disarmInputInternal(slot) && await waitFor(() => !inputArmed()[slot]))) throw new Error('Could not stop live input.');
   };
-  holdEngineLive(slot, wasLive);
+  const resume = () => {
+    if (muted && wasLive && chainTakesInput(slot)) resumeEngineLive(slot, true);
+  };
   setReplacingChain(true);
-  let exchanged = false;
+  let asked = false;
+  let watch: ReturnType<typeof setInterval> | undefined;
   try {
     const units = await park(slot, sound, tokens);
-    // Never expose an empty chain or a plugin's initial settings to the player's live input.
-    if (wasLive && !(await disarmInputInternal(slot) && await waitFor(() => !inputArmed()[slot]))) {
-      throw new Error('Could not stop live input.');
-    }
     if (stamp(slot) !== before) throw new Error('The chain changed. Try again.');
-    exchanged = true;
-    await platform.chain.recall(slot, units);
     const ids = units.map((u) => u.id).join();
-    await waitFor(() => chainKey(slot) !== '' && slotChain(slot).units.map((u) => u.id).join() === ids);
-    setSlotLevel(slot, sound.level);
+    const landed = () => chainKey(slot) !== '' && slotChain(slot).units.map((u) => u.id).join() === ids;
+    // The knob is the sound's as the new chain shows, and the player's from there on: the host answers only
+    // once the old plugins have closed, which can take seconds.
+    let levelled = false;
+    const level = () => {
+      if (!levelled) setSlotLevel(slot, sound.level);
+      levelled = true;
+    };
+    watch = setInterval(() => { if (landed()) level(); }, 25);
+    asked = true;
+    if (!await platform.chain.recall(slot, units, sound.level, !wasLive)) {
+      // This sound loads only once the old one has left: an empty chain must not reach the live input.
+      muted = true;
+      holdEngineLive(slot, wasLive);
+      await mute();
+      await platform.chain.recall(slot, units, sound.level, true);
+    }
+    await waitFor(landed);
+    level();
     if (sound.units[0]?.source) setActiveSlot(slot);
+    if (!chainTakesInput(slot) && inputArmed()[slot]) await disarmInputInternal(slot);
     resume();
   } catch (error) {
     for (const token of tokens) {
@@ -180,18 +189,20 @@ async function recall(slot: Slot, sound: ChainSound): Promise<void> {
         console.error('[sounds] could not drop the parked chain tone', e);
       });
     }
-    // A chain the host could not put back whole stays muted.
+    // A chain the host could not put back whole is muted.
     // The host's word on it (`rig/recall.rs` `put_back`) comes ahead of the feed, which may still show the old chain.
     // Tauri rejects with the host's text, the fake with an `Error`.
-    const lost = String(error).includes('could not be put back');
-    const back = !lost && await waitFor(() => chainKey(slot) === old);
+    const said = String(error);
+    const back = !said.includes('could not be put back') && await waitFor(() => chainKey(slot) === old);
     if (back) resume();
+    else if (inputArmed()[slot]) await disarmInputInternal(slot);
     // A plugin's own reason says neither which sound plays now nor, often, anything a player can read.
-    if (exchanged && back) throw new Error('Could not load this sound. The one you had is back.', { cause: error });
+    if (asked && back && !said.includes(TAKE_FIRST)) throw new Error('Could not load this sound. The one you had is back.', { cause: error });
     throw error;
   } finally {
+    clearInterval(watch);
     setReplacingChain(false);
-    holdEngineLive(slot, false);
+    if (muted) holdEngineLive(slot, false);
   }
 }
 

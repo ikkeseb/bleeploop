@@ -17,8 +17,8 @@
  *   `layout-reachability`), the read-outs at their widest (`L 100`, `−40.0 dB`);
  * - (d) accessibility: each lane's pan is a slider named `Track N pan` whose `aria-valuetext` is its
  *   read-out, disabled on an EMPTY lane as the volume is;
- * - (e) autosave: a jam saved and clean saves again when only a lane's pan changes (its fingerprint
- *   holds the pan), once (the archive's pan: `engine-session`);
+ * - (e) autosave: a jam saved and clean saves again when only a lane's pan changes (its `Mix`
+ *   moves the change counter), once (the archive's pan: `engine-session`);
  * - (f) the mix row's read-outs always show (the owner's call): at home and untouched, the mouse parked
  *   and nothing focused, every lane shows `+0.0 dB` and `C`, visible and with a width.
  *

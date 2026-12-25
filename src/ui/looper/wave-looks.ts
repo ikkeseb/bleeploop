@@ -1,9 +1,8 @@
 /**
- * The wave's looks: the one switch over how `waveform.ts` draws a take, and the three looks beside its
- * own smooth body (`plain`, drawn there). The wave is a half-open point (the owner keeps several on the
- * table and judges them on his own takes), so the app draws all four behind one key (`transport-keys.ts`)
- * and keeps the pick in `localStorage`; nothing here changes what a state looks like, only how a take's
- * level is drawn:
+ * The wave's looks: the one switch over how `waveform.ts` draws a take, and the four looks. The wave is a
+ * half-open point (the owner keeps several on the table and judges them on his own takes), so the app draws
+ * all four behind one key (`transport-keys.ts`) and keeps the pick in `localStorage`; nothing here changes
+ * what a state looks like, only how a take's level is drawn:
  *
  * - `stripes` (the default): stripes on the musical grid, the meter's beats a bar times a power of two
  *   per bar, the count whose pitch lands nearest `STRIPE_PITCH` CSS px, so every bar and beat line falls
@@ -15,12 +14,14 @@
  *   bright core over the level falling off to a soft dim tip at the peak; a short trail burns behind the
  *   playhead.
  * - `bars`: light bars, a rounded bar on a 5 CSS px pitch, the dim peak with the bright level inside it.
+ * - `plain`: one filled, anti-aliased body, the take's level mirrored on the centre line, its own edge the
+ *   only edge (no second silhouette around it).
  *
  * No element reaches past the recorded boundary (`WaveInput.end`): a slice the take only partly covers
  * is sampled over what it holds, and its element drawn once it fits inside the take (`fit`).
  *
- * Every look draws the part to come the same take turned down (`PART_AHEAD`) and the part already played
- * lit (`PART_ON`); `waveform.ts` keeps both bitmaps and shows each on its side of the playhead, the cut
+ * Every look but `plain` draws the part to come the same take turned down (`PART_AHEAD`) and the part already
+ * played lit (`PART_ON`); `waveform.ts` keeps both bitmaps and shows each on its side of the playhead, the cut
  * snapped so the element under the head counts as played (`cutAt`). An overdub's played part shows the
  * layer being laid (`WaveInput.nu`) as a warm core where the look has one, never the mixed level: audio
  * the dub left unchanged keeps the state's own colour.
@@ -92,80 +93,53 @@ export interface WaveRGB {
  * the bins on the display's scale and the cubic's slopes (`waveform.ts` `slopes`, stride `z`), the
  * device size, and per-slice scratch this module owns.
  */
-export interface WaveInput {
-  dw: number;
-  dh: number;
-  dpr: number;
+export class WaveInput {
+  constructor(readonly rgb: WaveRGB) {}
+  dw = 0;
+  dh = 0;
+  dpr = 1;
+  /** A lane wide enough for the wider playhead (`waveform.ts` `PLAYHEAD_WIDE`). */
+  wide = false;
   /** The loudest peak's reach from the centre line, device px. */
-  A: number;
+  A = 0;
   /** Bins held, and bins across the full width (a recording take's span in bins, else `count`). */
-  count: number;
-  across: number;
-  hs: Float32Array;
-  ls: Float32Array;
-  lv: Float64Array;
-  sl: Float32Array;
-  z: number;
+  count = 0;
+  across = 0;
+  hs = new Float32Array(0);
+  ls = new Float32Array(0);
+  lv = new Float64Array(0);
+  sl = new Float32Array(0);
+  z = 0;
   /** While a layer sums: per bin, the level the layer adds over the loop as the dub began (display
    * scale); else null. */
-  nu: Float64Array | null;
+  nu: Float64Array | null = null;
   /** The grid's bar count across the width (0: no loop yet, the stripes run free), and the meter's
    * counted beats a bar (`waveform.ts` `setGridBeats`; 6/8 counts two). */
-  bars: number;
-  beats: number;
+  bars = 0;
+  beats = 4;
   /** The recorded boundary, device px: no element reaches past it (a take that records ends short of the
    * width; else `dw`). */
-  end: number;
-  rgb: WaveRGB;
-  /** Per slice, filled by `prepare`: the peak, the level, the layer's level (display scale). */
-  pk: Float32Array;
-  rm: Float32Array;
-  nr: Float32Array;
-  tmp: Float32Array;
+  end = 0;
+  /** Per slice, filled by `prepare`: the peak, the level, the layer's level (display scale). The plain body
+   * keeps its top and its bottom edge per device column in the first two (`columns`). */
+  pk = new Float32Array(0);
+  rm = new Float32Array(0);
+  nr = new Float32Array(0);
+  tmp = new Float32Array(0);
   /** The look's element geometry, device px (`prepare`): pitch, and the first element's left edge. */
-  pitch: number;
-  width: number;
+  pitch = 1;
+  width = 1;
   /** The cut (`cutAt`): element j's left edge is round(j·pitch + co); it is played once j·pitch + co + cq
    * is left of the head. */
-  co: number;
-  cq: number;
+  co = 0;
+  cq = 0;
   /** Gradient caches: the stripes' (lane-tall, rebuilt when `gradH` is not the lane's height) and the
    * dense bars' (unit height, scaled per bar, never stale). */
-  stripeGrads: (CanvasGradient | undefined)[];
-  gradH: number;
-  denseGrads: (CanvasGradient | undefined)[];
-}
-
-export function waveInput(rgb: WaveRGB): WaveInput {
-  return {
-    dw: 0,
-    dh: 0,
-    dpr: 1,
-    A: 0,
-    count: 0,
-    across: 0,
-    hs: new Float32Array(0),
-    ls: new Float32Array(0),
-    lv: new Float64Array(0),
-    sl: new Float32Array(0),
-    z: 0,
-    nu: null,
-    bars: 0,
-    beats: 4,
-    end: 0,
-    rgb,
-    pk: new Float32Array(0),
-    rm: new Float32Array(0),
-    nr: new Float32Array(0),
-    tmp: new Float32Array(0),
-    pitch: 1,
-    width: 1,
-    co: 0,
-    cq: 0,
-    stripeGrads: [],
-    gradH: -1,
-    denseGrads: [],
-  };
+  stripeGrads: (CanvasGradient | undefined)[] = [];
+  gradH = -1;
+  denseGrads: (CanvasGradient | undefined)[] = [];
+  /** The plain body's colour per tone, as a string made once: a take draws it again on every new bin. */
+  plainColors: (string | undefined)[] = [];
 }
 
 // ── colour ──────────────────────────────────────────────────────────────────────────────────────────
@@ -231,7 +205,8 @@ function room(w: WaveInput, n: number): void {
   w.tmp = new Float32Array(size);
 }
 
-/** The cubic Hermite between `y1` and `y2` (as `waveform.ts` `hermite`). */
+/** The cubic Hermite between knots `y1` (f = 0) and `y2` (f = 1), leaving `y1` at slope `m1` and
+ * arriving at `y2` at `m2` (`waveform.ts` `slopes`). */
 function hermite(y1: number, y2: number, m1: number, m2: number, f: number): number {
   const f2 = f * f;
   const f3 = f2 * f;
@@ -289,6 +264,61 @@ function sample(w: WaveInput, n: number, p: number): number {
   return drawn;
 }
 
+/**
+ * The plain body, sampled once per device column up to the recorded boundary: its top edge into `pk`, its
+ * bottom into `rm`, both signed. A column narrower than a bin takes the monotone cubic through the bin
+ * centres at its own centre, which passes through every bin's value and never past its neighbours, so a
+ * peak keeps its height and an attack rises within its bin, with no stair-steps and no invented shape; a
+ * column wider than a bin takes its bins' extremes, and their mean level for the body. Returns the columns
+ * written.
+ */
+function columns(w: WaveInput): number {
+  const cols = Math.ceil(w.end);
+  room(w, cols);
+  const { count, hs, ls, lv, sl, z, pk, rm } = w;
+  const per = w.across / w.dw; // bins per column
+  const last = count - 1;
+  let n = 0;
+  for (let x = 0; x < cols; x++) {
+    let hi: number;
+    let lo: number;
+    let body: number;
+    if (per >= 1 || last === 0) {
+      const p0 = Math.floor(x * per);
+      if (p0 > last) break;
+      let p1 = Math.floor((x + 1) * per);
+      if (p1 <= p0) p1 = p0 + 1;
+      if (p1 > count) p1 = count;
+      hi = hs[p0];
+      lo = ls[p0];
+      body = 0;
+      for (let p = p0; p < p1; p++) {
+        if (hs[p] > hi) hi = hs[p];
+        if (ls[p] < lo) lo = ls[p];
+        body += lv[p];
+      }
+      body /= p1 - p0;
+    } else {
+      // The column's centre in bin-centre units (bin b's knot sits at b + 0.5 bins), held to the take.
+      let t = (x + 0.5) * per - 0.5;
+      if (t < 0) t = 0;
+      else if (t > last) t = last;
+      const i = t >= last ? last - 1 : Math.floor(t);
+      const f = t - i;
+      hi = hermite(hs[i], hs[i + 1], sl[z + i], sl[i + 1], f);
+      lo = hermite(ls[i], ls[i + 1], sl[3 * z + i], sl[2 * z + i + 1], f);
+      body = hermite(lv[i], lv[i + 1], sl[5 * z + i], sl[4 * z + i + 1], f);
+    }
+    // The body never passes the outer.
+    const capHi = hi > 0 ? hi : 0;
+    const capLo = lo < 0 ? lo : 0;
+    pk[x] = body < capHi ? body : capHi;
+    rm[x] = -body > capLo ? -body : capLo;
+    n = x + 1;
+  }
+  return n;
+}
+
 /** Of the first `n` elements, those whose right edge lies at or before the recorded boundary (`end`): a
  * slice the take only partly covers is sampled over what it holds, and its element waits until it fits. */
 function fit(w: WaveInput, n: number): number {
@@ -324,6 +354,7 @@ function smooth(a: Float32Array, tmp: Float32Array, n: number): void {
  * take. Sets the geometry `cutAt` and `paint` read.
  */
 export function prepare(lk: WaveLook, w: WaveInput): number {
+  if (lk === 'plain') return columns(w);
   const { dw, dpr } = w;
   if (lk === 'stripes') {
     // The meter's beats a bar times a power of two, the count whose pitch lands nearest STRIPE_PITCH and
@@ -390,12 +421,14 @@ export function cutAt(w: WaveInput, x: number): number {
 
 // ── the looks ───────────────────────────────────────────────────────────────────────────────────────
 
-/** Draw `look`'s first `n` elements into `g` (device px, identity transform) as `tone`'s `part`. */
+/** Draw `look`'s first `n` elements into `g` (device px, identity transform) as `tone`'s `part`, over the
+ * alpha `g` holds. */
 export function paint(lk: WaveLook, w: WaveInput, g: CanvasRenderingContext2D, n: number, tone: number, part: number): void {
   if (n < 1) return;
   if (lk === 'stripes') paintStripes(w, g, n, tone, part);
   else if (lk === 'dense') paintDense(w, g, n, tone, part);
-  else paintBars(w, g, n, tone, part);
+  else if (lk === 'bars') paintBars(w, g, n, tone, part);
+  else paintPlain(w, g, n, tone);
   g.setTransform(1, 0, 0, 1, 0, 0);
 }
 
@@ -517,8 +550,8 @@ function denseGrad(w: WaveInput, g: CanvasRenderingContext2D, tone: number, kind
   return gr;
 }
 
-/** The dense look's state colour: muted a cool grey a step under stopped's. */
-function denseColor(rgb: WaveRGB, tone: number): number {
+/** A tone's colour, the token as it is: a silent take's is grey. */
+function toneColor(rgb: WaveRGB, tone: number): number {
   switch (tone) {
     case TONE_PLAY:
       return rgb.play;
@@ -526,12 +559,13 @@ function denseColor(rgb: WaveRGB, tone: number): number {
       return rgb.rec;
     case TONE_DUB:
       return rgb.dub;
-    case TONE_STOPPED:
-      return rgb.dim;
     default:
-      return mix(rgb.dim, 0.25, rgb.glass);
+      return rgb.dim;
   }
 }
+
+/** The dense look's state colour: muted a cool grey a step under stopped's. */
+const denseColor = (rgb: WaveRGB, tone: number): number => (tone === TONE_MUTED ? mix(rgb.dim, 0.25, rgb.glass) : toneColor(rgb, tone));
 
 const ri = (v: number): number => Math.round((v < 0 ? 0 : v > 0.97 ? 0.97 : v) * R_STEPS);
 
@@ -598,8 +632,14 @@ function paintDense(w: WaveInput, g: CanvasRenderingContext2D, n: number, tone: 
   g.globalAlpha = alpha;
 }
 
-/** In 1/SUB device px under a 1/SUB scale, as `waveform.ts` `SUB` (every path argument a small integer). */
+/** Path coordinates go to the canvas in 1/`SUB` device px, as integers, under a 1/`SUB` scale: the
+ * edge keeps its sub-pixel placement (the anti-aliasing sees the same shape to 1/16 px), and every
+ * `lineTo` argument is a small integer, so V8 passes it unboxed. A fractional double argument is boxed
+ * into a fresh heap number per call: ~7000 calls a rasterise were ~5 MB/s of garbage while a take
+ * records. */
 const SUB = 16;
+
+/** `v` (device px, >= 0) in 1/`SUB` px, rounded to an integer. */
 const sub = (v: number): number => (v * SUB + 0.5) | 0;
 
 /**
@@ -652,4 +692,87 @@ function paintBars(w: WaveInput, g: CanvasRenderingContext2D, n: number, tone: n
     }
     g.stroke();
   }
+}
+
+/** The plain body's alpha per state: a sounding take is saturated; a stopped one is a solid grey body,
+ * quieter than any sounding take; a muted one is a darker grey body under a crisp grey contour
+ * (`MUTED_EDGE`), quieter than stopped and plainly there. The other looks keep the same order of states. */
+const PLAIN_SOUNDING = 0.94;
+const PLAIN_STOPPED = 0.42;
+const PLAIN_MUTED = 0.2;
+/** A muted take's contour: its alpha and width in CSS px, `wide` on a wide lane (`WaveInput.wide`: 2 device
+ * px on a 2560 display at 100 %), so it holds from the chair. */
+const MUTED_EDGE = { alpha: 0.6, width: 1.5, wide: 2 };
+
+/**
+ * The plain body: the band between `columns`' two rows as one anti-aliased fill, a vertex at each `step`th
+ * column's centre, cut square at the recorded boundary, at least half a px either side of the centre line,
+ * so a take reads as one line in its colour through a silent stretch. A muted take's top and bottom edges
+ * are stroked too, as its contour.
+ */
+function paintPlain(w: WaveInput, g: CanvasRenderingContext2D, n: number, tone: number): void {
+  const { pk, rm, A } = w;
+  // A vertex every 2 device px where a bin spans 4 or more (the cubic is near-straight over 2 px), else one
+  // per column, which keeps every bin's extremes.
+  const step = w.across * 4 <= w.dw ? 2 : 1;
+  const mid = w.dh / 2;
+  const alpha = g.globalAlpha;
+  const color = (w.plainColors[tone] ??= css(toneColor(w.rgb, tone)));
+  // Each row's y, held clear of the centre (no closures: a rasterise allocates nothing per column).
+  const top = sub(mid - 0.5);
+  const bot = sub(mid + 0.5);
+  const e = sub(w.end);
+  const half = SUB >> 1;
+  g.fillStyle = color;
+  g.globalAlpha = (tone === TONE_MUTED ? PLAIN_MUTED : tone === TONE_STOPPED ? PLAIN_STOPPED : PLAIN_SOUNDING) * alpha;
+  g.setTransform(1 / SUB, 0, 0, 1 / SUB, 0, 0);
+  g.beginPath();
+  let y = sub(mid - pk[0] * A);
+  g.moveTo(0, y > top ? top : y);
+  // Every `step`th column and the last one, out along the top and back along the bottom.
+  for (let x = 0; ; x = x + step < n - 1 ? x + step : n - 1) {
+    y = sub(mid - pk[x] * A);
+    const cx = x * SUB + half;
+    g.lineTo(cx < e ? cx : e, y > top ? top : y);
+    if (x === n - 1) break;
+  }
+  g.lineTo(e, y > top ? top : y);
+  for (let x = n - 1; ; x = x === n - 1 ? Math.floor((n - 2) / step) * step : x - step) {
+    y = sub(mid - rm[x] * A);
+    const cx = x * SUB + half;
+    if (x === n - 1) g.lineTo(e, y < bot ? bot : y);
+    g.lineTo(cx < e ? cx : e, y < bot ? bot : y);
+    if (x === 0) break;
+  }
+  g.lineTo(0, y < bot ? bot : y);
+  g.closePath();
+  g.fill();
+  if (tone === TONE_MUTED) {
+    // Round joins, so the contour is as smooth as the fill; through silence the two edges meet in one line
+    // on the centre.
+    g.strokeStyle = color;
+    g.globalAlpha = MUTED_EDGE.alpha * alpha;
+    g.lineWidth = (w.wide ? MUTED_EDGE.wide : MUTED_EDGE.width) * w.dpr * SUB;
+    g.lineJoin = 'round';
+    g.beginPath();
+    edgePath(g, pk, n, e, mid, A, step);
+    edgePath(g, rm, n, e, mid, A, step);
+    g.stroke();
+  }
+  g.globalAlpha = alpha;
+}
+
+/** One of `columns`' rows over its first `n` columns as an open subpath, a vertex at each `step`th column's
+ * centre, cut square at `e` (1/`SUB` px). */
+function edgePath(g: CanvasRenderingContext2D, row: Float32Array, n: number, e: number, mid: number, A: number, step: number): void {
+  const half = SUB >> 1;
+  let y = sub(mid - row[0] * A);
+  g.moveTo(0, y);
+  for (let x = 0; ; x = x + step < n - 1 ? x + step : n - 1) {
+    y = sub(mid - row[x] * A);
+    const cx = x * SUB + half;
+    g.lineTo(cx < e ? cx : e, y);
+    if (x === n - 1) break;
+  }
+  g.lineTo(e, y);
 }

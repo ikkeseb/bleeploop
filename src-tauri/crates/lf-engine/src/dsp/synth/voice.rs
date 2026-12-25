@@ -15,10 +15,11 @@
 //! copy), so they are left out, as are the zero-valued signals a `connectSignal` leaves behind.
 //! `portamento` is 0 in every production voice and not ported.
 
+use std::slice::{from_mut, from_ref};
 use std::sync::Arc;
 
-use crate::dsp::envelope::{Adsr, AmplitudeEnvelope};
-use crate::dsp::gain::{GainNode, ParamGain};
+use crate::dsp::envelope::{Adsr, Envelope};
+use crate::dsp::gain::{modulate, GainNode};
 use crate::dsp::oscillator::{PeriodicWave, ToneOscillator};
 use crate::dsp::param::{Units, QUANTUM};
 use crate::dsp::signal::{Signal, WaveShaper};
@@ -32,7 +33,7 @@ pub struct Synth {
     /// The OmniOscillator's detune signal (cents).
     pub detune: Signal,
     pub oscillator: ToneOscillator,
-    pub envelope: AmplitudeEnvelope,
+    pub envelope: Envelope,
     /// The Instrument's output `Volume` (dB).
     pub volume: GainNode,
     osc_out: [f32; Q],
@@ -47,7 +48,7 @@ impl Synth {
             frequency: Signal::new(sample_rate, Units::Frequency, 440.0, frame),
             detune: Signal::new(sample_rate, Units::Cents, 0.0, frame),
             oscillator: ToneOscillator::new(wave, sample_rate, frame),
-            envelope: AmplitudeEnvelope::new(envelope, sample_rate, frame),
+            envelope: Envelope::new(envelope, sample_rate, frame),
             volume: GainNode::new(sample_rate as f64, volume_db, Units::Decibels, frame),
             osc_out: [0.0; Q],
             env_out: [0.0; Q],
@@ -75,17 +76,17 @@ impl Synth {
     }
 
     pub(crate) fn trigger_envelope_attack(&mut self, time: f64, velocity: f64, frame: u64) {
-        self.envelope.envelope.trigger_attack(time, velocity, frame);
+        self.envelope.trigger_attack(time, velocity, frame);
         self.oscillator.start(time, frame);
-        let adsr = self.envelope.envelope.adsr;
+        let adsr = self.envelope.adsr;
         if adsr.sustain == 0.0 {
             self.oscillator.stop(time + adsr.attack + adsr.decay, frame);
         }
     }
 
     pub(crate) fn trigger_envelope_release(&mut self, time: f64, frame: u64) {
-        self.envelope.envelope.trigger_release(time, frame);
-        self.oscillator.stop(time + self.envelope.envelope.adsr.release, frame);
+        self.envelope.trigger_release(time, frame);
+        self.oscillator.stop(time + self.envelope.adsr.release, frame);
     }
 
     /// Silent from the next quantum rendered after `frame`: the amplitude envelope back to 0 with
@@ -101,8 +102,8 @@ impl Synth {
         let f = self.frequency.process(q, frequency);
         let d = self.detune.process(q, detune);
         let silent = self.oscillator.process(q, f, d, &mut self.osc_out);
-        let silent = self.envelope.process(q, (!silent).then_some(&self.osc_out), &mut self.env_out);
-        let silent = self.volume.process(q, (!silent).then_some(std::slice::from_ref(&self.env_out)), &mut self.out);
+        let silent = self.envelope.apply(q, (!silent).then_some(from_ref(&self.osc_out)), from_mut(&mut self.env_out));
+        let silent = self.volume.process(q, (!silent).then_some(from_ref(&self.env_out)), &mut self.out);
         (!silent).then_some(&self.out[0])
     }
 }
@@ -126,8 +127,7 @@ pub struct ModulationSynth {
     harmonicity: GainNode,
     /// FMSynth's Multiply: frequency × modulationIndex feeds the modulation gain.
     modulation_index: Option<GainNode>,
-    /// The gain the modulator (AM: mapped by `audio_to_gain`) drives.
-    modulation_node: ParamGain,
+    /// AM: maps the modulator before it drives the modulation gain.
     audio_to_gain: Option<WaveShaper>,
     pub carrier: Synth,
     pub modulator: Synth,
@@ -169,9 +169,6 @@ impl ModulationSynth {
                 Modulation::Fm { modulation_index } => Some(multiply(modulation_index)),
                 Modulation::Am => None,
             },
-            // AM connects through a SignalOperator (connectSignal), FM with a plain connect; the gain's
-            // schedule is 0 at 0 either way.
-            modulation_node: ParamGain::new(sample_rate, 0.0, options.modulation == Modulation::Am, frame),
             audio_to_gain: (options.modulation == Modulation::Am).then(WaveShaper::audio_to_gain),
             carrier: Synth::new(carrier, options.envelope, -10.0, sample_rate, frame),
             modulator: Synth::new(modulator, options.modulation_envelope, -10.0, sample_rate, frame),
@@ -213,7 +210,7 @@ impl ModulationSynth {
     pub fn process(&mut self, q: u64) -> Option<&[f32; Q]> {
         let f = self.frequency.process(q, None);
         let d = self.detune.process(q, None);
-        self.harmonicity.process(q, Some(std::slice::from_ref(f)), &mut self.harmonic);
+        self.harmonicity.process(q, Some(from_ref(f)), &mut self.harmonic);
         let modulator = self.modulator.process(q, Some(&self.harmonic[0]), Some(d));
         match modulator {
             Some(m) => self.modulator_out.copy_from_slice(m),
@@ -223,9 +220,9 @@ impl ModulationSynth {
         let carrier_silent = match self.modulation {
             Modulation::Fm { .. } => {
                 let index = self.modulation_index.as_mut().expect("FM has an index");
-                index.process(q, Some(std::slice::from_ref(f)), &mut self.indexed);
+                index.process(q, Some(from_ref(f)), &mut self.indexed);
                 let gain_input = (!modulator_silent).then_some(&self.modulator_out);
-                self.modulation_node.process(q, Some(&self.indexed[0]), gain_input, &mut self.modulated);
+                modulate(Some(&self.indexed), gain_input, from_mut(&mut self.modulated));
                 // The carrier's frequency signal sums the voice's frequency and the modulation.
                 for ((c, &f), &m) in self.carrier_frequency.iter_mut().zip(f).zip(&self.modulated) {
                     *c = f + m;
@@ -242,10 +239,10 @@ impl ModulationSynth {
                 let shaper = self.audio_to_gain.as_ref().expect("AM has a shaper");
                 shaper.process(&self.modulator_out, &mut self.shaped);
                 let carrier = self.carrier.process(q, Some(f), Some(d));
-                self.modulation_node.process(q, carrier, Some(&self.shaped), &mut self.carrier_out)
+                modulate(carrier.map(from_ref), Some(&self.shaped), from_mut(&mut self.carrier_out))
             }
         };
-        let silent = self.volume.process(q, (!carrier_silent).then_some(std::slice::from_ref(&self.carrier_out)), &mut self.out);
+        let silent = self.volume.process(q, (!carrier_silent).then_some(from_ref(&self.carrier_out)), &mut self.out);
         (!silent).then_some(&self.out[0])
     }
 }

@@ -68,8 +68,8 @@ session format and feed consumed by the desktop controls. A graph buffer prefere
 other clients, so the initial setting follows the server. JACK graph xruns and skipped callback
 frames are counted separately. A discontinuity in this client's frame clock invalidates an
 overlapping capture. A graph-only xrun invalidates a take when a live slot could have supplied
-external samples. A frame-contiguous built-in synth can still finish its take. Its CLAP/VST3 slots
-meet the shared plugin owners (`src-tauri/src/host/`) in `linux_audio/plugins.rs`; it opens no MIDI
+external samples. A frame-contiguous built-in synth can still finish its take. Its CLAP/VST3 plugins
+are chain units on the shared chain host (`engine_io/chain_cmds.rs`, `linux_audio/mod.rs`); it opens no MIDI
 input.
 
 ## Audio architecture
@@ -146,7 +146,8 @@ mixdown (`master.kind` 'dry-fallback'); recovery autosaves never ask for a maste
 the archive. Legacy missing state and OVERDUBBING restore as PLAYING. Autosave saves once the committed
 loops have held still, also while a take records or a layer sums (a lane mid-overdub is saved as its
 loop before the layer); an abrupt crash inside that window can lose the latest committed change. The
-engine cannot resample. Recovery starts once a device runs. Starting the app or selecting a device in
+engine cannot resample. Recovery starts once a device runs; boot reads the latest jam ahead of that, beside the
+device's open, and the restore reads again if anything changed the store meanwhile. Starting the app or selecting a device in
 Audio Settings restores the jam at its rate when the engine has lost it. If a new take beats the
 restore, both jams stay in recovery. If startup could not read the archives, the first save or clear
 must finish that scan before replacing anything. The latest plays on restart. Only the player's clear that
@@ -239,10 +240,8 @@ machine (WASAPI-shared, no ASIO) absolute latency is high and its report cannot 
 
 ### Measured premise
 
-Measured before any engine code (the premise spike: `pnpm native:spike`, `app.exe
---probe-engine-spike` and `--probe-share`, `src-tauri/src/host/engine_spike.rs`,
-`src-tauri/src/share_probe.rs`), then on the engine's own open path (`app.exe --probe-engine asio 128
---lag`). Rig: the dev PC, Scarlett 2i2 3rd gen at 44.1 kHz, a cable from line out R into input 2; a
+Measured before any engine code by a premise spike (`pnpm native:spike`; the tool is in git history),
+then on the engine's own open path (`app.exe --probe-engine asio 128 --lag`). Rig: the dev PC, Scarlett 2i2 3rd gen at 44.1 kHz, a cable from line out R into input 2; a
 64-frame chirp played out and captured on one frame counter, cross-correlated offline. A virtual cable
 cannot stand in: it measures Windows' buffering, not the driver's report.
 
@@ -263,8 +262,9 @@ both, before and after the change:
 
 - **L1, the rig protocol:** the alignment, spread and drift bars above at 64/128/256 (no trim).
 - **L2, a physical loopback measurement:** play the click out, capture it through the working
-  guitar input, cross-correlate scheduled against heard: the premise spike, and `pnpm
-  native:engine-loopback` for a take in the running app (baseline: `docs/VERIFY.md`).
+  guitar input, cross-correlate scheduled against heard: `pnpm native:engine-loopback`, a take in the
+  running app (baseline: `docs/VERIFY.md`). The round trip heard through a plugin has no tool of its
+  own any more.
 
 ## Decided: native MIDI (D22)
 
@@ -329,11 +329,12 @@ input port may be exclusive: the WebView's Web MIDI permission is denied (`src-t
   saved. An ambiguous binding stays inactive and listed until a matching port appears alone or the
   player assigns it (ASSIGN in the learn row); it never fires another controller's action, and its
   control, on a port of its name, runs nothing meanwhile.
-- **The import never guesses** (the owner's call): at start, before input runs any action, the web
-  build's list (`lf.midiLearn`) is imported once. Its port ids were per-run ordinals, so a record's
-  port name is its identity: it activates on the one present port with that name. Records of one name
-  from several legacy ids that bind the same message stay inactive (a renumbered run may have relearned
-  it). The key is removed one release later, once the native store has written the import.
+- **A binding the web build's list brought** (imported once by v0.8.4 to v0.10.0) keeps a Web MIDI run's
+  id until it meets its port. The id named no port, so it runs only on the one present port of its name
+  that no other binding has, and only while no other absent binding carries that name; it never holds
+  back a binding that has met its port. Two that a renumbered run learned for one message therefore wait
+  for ASSIGN, and the one not assigned never starts beside the other. The file keeps the fields those
+  versions require.
 - **Port liveness** (`engine_io/midi/liveness.rs`): Windows' interface notifications, registered
   before the first enumeration on both classes a WinMM port may arrive on, end a connection on removal
   (its notes, pedal and HOLD are released, the UI shows a toast) and reopen a port on arrival once the

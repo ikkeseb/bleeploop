@@ -45,10 +45,10 @@ import { platform, type EngineEvent } from '../platform';
 import { SCOPE_MASTER, SCOPE_MONITOR, clock, looper, master, type ScopeView, type TunerReading } from '../ui/state/audio';
 import { engineDevice, engineResets, onEngineEvent, setEngineInputChannel } from '../ui/state/engine-store';
 import { pickDevice, probeRate } from './engine-smoke';
+import { allEmpty, check, lane, logger, sleep, until } from './probe-kit';
 
 const TAG = '[tuner-smoke]';
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-const log = (...args: unknown[]) => console.error(TAG, ...args);
+const log = logger(TAG);
 
 /** The overlay's words (`src/ui/tuner/TunerView.tsx`) and the refusal's (`src/ui/looper/gates.ts`). */
 const NO_SIGNAL_LINE = "no signal on the input, check the cable and the slot's input";
@@ -59,20 +59,6 @@ const MUTE_MS = 28;
 /** The tuner stays on this long in each open. */
 const HOLD_MS = 2500;
 
-async function until(label: string, predicate: () => boolean, seconds: number): Promise<void> {
-  for (let i = 0; i < seconds * 50; i++) {
-    if (predicate()) return;
-    await sleep(20);
-  }
-  throw Error(`timed out after ${seconds} s waiting for ${label}`);
-}
-
-function check(ok: boolean, what: string): void {
-  if (!ok) throw Error(what);
-}
-
-const lane = (i: number) => looper.track(i)();
-const allEmpty = () => Array.from({ length: looper.trackCount }, (_, i) => lane(i).state).every((s) => s === 'EMPTY');
 const overlay = () => document.querySelector<HTMLElement>('.tn');
 const dB = (x: number) => (x > 0 ? (20 * Math.log10(x)).toFixed(1) : '-inf');
 

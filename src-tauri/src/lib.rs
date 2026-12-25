@@ -7,24 +7,16 @@ mod audio_input;
 // Native audio output devices, the backend type and the ASIO driver cache the engine opens from.
 #[cfg(windows)]
 mod audio_output;
-// The native engine's device side (briefing: `engine_io/mod.rs`): engine mode
-// (`engine_io::mode`) runs it; a DEV probe drives it too.
-#[cfg(windows)]
+// The native engine's host (briefing: `engine_io/mod.rs`): engine mode (`engine_io::mode`) runs it; a DEV
+// probe drives it too.
+// JACK opens no device owner, MIDI port, Share output or legacy slot: what is theirs alone goes unused there
+// (the Windows build judges it).
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 mod engine_io;
+// JACK's device, its transitions and its page input over `engine_io`'s host.
 #[cfg(target_os = "linux")]
 mod linux_audio;
-// The shared plugin owners (`host/engine_slot.rs`, `clap_engine.rs`, `vst3_engine.rs`, `unit_owner.rs`)
-// reach a slot's engine handshake as `crate::engine_io::SlotHost` and the chain host as
-// `engine_io::{unit_host, chain, chain_cmds}`: on Linux the JACK host's slot (`linux_audio/plugins.rs`)
-// and the shared chain modules as `linux_audio` includes them; the rig record's commands as
-// `engine_io::rig`.
-#[cfg(target_os = "linux")]
-mod engine_io {
-    pub(crate) use crate::linux_audio::plugins::SlotHost;
-    #[allow(unused_imports)]
-    pub(crate) use crate::linux_audio::{chain, chain_cmds, rig, unit_host};
-}
-// DEV: the loopback chirp analysis the spike and the engine probe share.
+// DEV: the loopback chirp analysis of the engine probe's lag phase.
 #[cfg(all(windows, debug_assertions))]
 mod chirp_lag;
 // A session export's .zip, written in parts into the player's Downloads folder.
@@ -34,9 +26,6 @@ mod export_save;
 mod rt_limit_linux;
 // A session's bytes between the page and the engine host, in parts: both hosts' snapshot and load.
 mod session_parts;
-// Stage 1 silent-share probe (docs/ARCHITECTURE.md § Measured premise, S1).
-#[cfg(all(windows, debug_assertions))]
-mod share_probe;
 // One running app, in release builds (`single_instance.rs`): `run()` is its one caller.
 #[cfg(windows)]
 #[cfg_attr(debug_assertions, allow(dead_code))]
@@ -84,18 +73,6 @@ fn panic_hook(prev: PanicHook, log: fn(&str)) -> PanicHook {
 fn diag(report: String) {
     println!("[diag] {report}");
     log::info!("diag: {report}");
-}
-
-/// DEV: end the process at once, as a plugin crashing the host would (`std::process::abort`: no
-/// unwinding, no exit handlers, nothing flushed). The storage-kill probe (`src/debug/storage-kill.ts`)
-/// calls it right after a `localStorage.setItem`; `set_at` is the page's `Date.now()` at that write,
-/// printed beside this side's clock on stderr (unbuffered), so the run's log shows the lag.
-#[cfg(debug_assertions)]
-#[tauri::command]
-fn debug_abort(set_at: f64) {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
-    eprintln!("[storage-kill] abort: called {:.0} ms after the page's write", now - set_at);
-    std::process::abort();
 }
 
 /// Close guard (2026-08-16): a window close used to kill a jam with zero warning. The frontend owns
@@ -254,17 +231,6 @@ pub fn run() {
     #[cfg(any(windows, target_os = "linux"))]
     {
         let args: Vec<String> = std::env::args().collect();
-        // Native-engine Stage 1 premise spike (`docs/ARCHITECTURE.md` § Measured premise).
-        #[cfg(all(windows, debug_assertions))]
-        if let Some(pos) = args.iter().position(|a| a == "--probe-engine-spike") {
-            match host::engine_spike_run(&args[pos + 1..]) {
-                Ok(()) => std::process::exit(0),
-                Err(error) => {
-                    eprintln!("[engine-spike] {error}");
-                    std::process::exit(1);
-                }
-            }
-        }
         // The native engine's rig probe (`engine_io/probe.rs`).
         #[cfg(all(windows, debug_assertions))]
         if let Some(pos) = args.iter().position(|a| a == "--probe-engine") {
@@ -272,16 +238,6 @@ pub fn run() {
                 Ok(()) => std::process::exit(0),
                 Err(error) => {
                     eprintln!("[engine-probe] {error}");
-                    std::process::exit(1);
-                }
-            }
-        }
-        #[cfg(all(windows, debug_assertions))]
-        if let Some(pos) = args.iter().position(|a| a == "--probe-share" || a == "--probe-share-child") {
-            match share_probe::run(args[pos] == "--probe-share-child", &args[pos + 1..]) {
-                Ok(()) => std::process::exit(0),
-                Err(error) => {
-                    eprintln!("[share-probe] {error}");
                     std::process::exit(1);
                 }
             }
@@ -342,17 +298,9 @@ pub fn run() {
     } else {
         builder
     };
-    // The page's chain marker, in every Linux build unless the chain's switch turns it off (`chain_enabled`:
-    // `BLEEPLOOP_TEST_CHAIN=0`, the legacy one-plugin seats).
-    // The chain shares the ordinary profile (the identifier selects native app data, WebKit storage and the
-    // autosave): its first launch upgrades the legacy setup in place, and the legacy keys stay (unit-contract §6).
-    // The release AppImage's chain and that upgrade are driven by `verify/linux-app/appimage-chain.mjs`.
-    #[cfg(target_os = "linux")]
-    let builder = if linux_audio::chain_enabled() {
-        builder.append_invoke_initialization_script("Object.defineProperty(window, '__LF_TEST_CHAIN__', {value:true});")
-    } else {
-        builder
-    };
+    // The Linux chain shares the ordinary profile (the identifier selects native app data, WebKit storage and
+    // the autosave): its first launch upgrades the legacy setup in place, and the legacy keys stay
+    // (unit-contract §6). `verify/linux-app/appimage-chain.mjs` drives the release AppImage's chain and that upgrade.
     builder
         // Shared host state: the WebView document epoch (`host_init`).
         .manage(host::PluginHostState::default())
@@ -395,14 +343,11 @@ pub fn run() {
                 if let Some(window) = app.get_webview_window("main") {
                     register_midi_permission_deny(&window);
                 }
-                // The native engine: its device owner, feed and native MIDI, once per launch.
-                engine_io::mode::EngineApp::setup(app.handle());
             }
             #[cfg(target_os = "linux")]
-            {
-                host::keep_main_window(app);
-                linux_audio::setup(app)?;
-            }
+            host::keep_main_window(app);
+            // The native engine: its device side, its feed and (Windows) native MIDI, once per launch.
+            engine_io::mode::EngineApp::setup(app.handle());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -417,8 +362,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             #[cfg(debug_assertions)]
             diag,
-            #[cfg(debug_assertions)]
-            debug_abort,
             frontend_log,
             app_log_dir,
             app_open_log_dir,
@@ -435,42 +378,34 @@ pub fn run() {
             host::plugin_folders,
             host::plugin_folder_add,
             host::plugin_folder_remove,
+            #[cfg(windows)]
             host::plugin_load,
+            #[cfg(windows)]
             host::plugin_unload,
+            #[cfg(windows)]
             host::plugin_list_loaded,
+            #[cfg(windows)]
             host::plugin_set_param,
+            #[cfg(windows)]
             host::plugin_list_params,
             // Tone recall (host/tone.rs): a session export's and import's tones.
+            #[cfg(windows)]
             host::plugin_tone_take,
+            #[cfg(windows)]
             host::plugin_tone_import,
+            #[cfg(windows)]
             host::plugin_tone_forget,
+            #[cfg(windows)]
             host::plugin_open_editor,
+            #[cfg(windows)]
             host::plugin_close_editor,
             // Device pickers (native devices; the engine opens them).
             host::plugin_list_input_devices,
             host::plugin_list_output_devices,
             #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_open,
+            linux_audio::input::midi_subscribe,
             #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_close,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_status,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_feed,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_feed_ack,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_set_slot_input_channel,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_set_share,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::midi_subscribe,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::input_send,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_snapshot,
-            #[cfg(target_os = "linux")]
-            linux_audio::ipc::engine_load_session,
+            linux_audio::input::input_send,
             // The ASIO tier: availability, cached driver, startup probe and driver switch.
             host::plugin_asio_device_info,
             host::plugin_asio_status,
@@ -478,27 +413,16 @@ pub fn run() {
             host::plugin_asio_switch,
             host::plugin_asio_drivers,
             // The native engine (`engine_io/mode.rs`).
-            #[cfg(windows)]
             engine_io::mode::engine_open,
-            #[cfg(windows)]
             engine_io::mode::engine_close,
-            #[cfg(windows)]
             engine_io::mode::engine_status,
-            #[cfg(windows)]
             engine_io::mode::engine_set_slot_input_channel,
-            #[cfg(windows)]
             engine_io::mode::engine_set_share,
-            #[cfg(windows)]
             engine_io::mode::engine_feed,
-            #[cfg(windows)]
             engine_io::mode::engine_feed_ack,
-            #[cfg(windows)]
             engine_io::mode::engine_snapshot,
-            #[cfg(windows)]
             engine_io::mode::engine_load_session,
-            // The ChainHost: DEV only on Windows (lf.chainNative); on JACK every build registers them and
-            // they refuse only under BLEEPLOOP_TEST_CHAIN=0 (`engine_io` is the shim above, `linux_audio`'s
-            // chain host).
+            // The ChainHost: DEV only on Windows (lf.chainNative); on JACK every build registers them.
             #[cfg(any(debug_assertions, target_os = "linux"))]
             engine_io::chain_cmds::chain_add,
             #[cfg(any(debug_assertions, target_os = "linux"))]
@@ -549,8 +473,6 @@ pub fn run() {
             engine_io::midi_mode::midi_set_hold,
             #[cfg(windows)]
             engine_io::midi_mode::midi_assign,
-            #[cfg(windows)]
-            engine_io::midi_mode::midi_import_legacy,
             // DEV: the subscribe of a page in chain mode (its IN FX pedals switch units), in lockstep
             // with the `chain_*` commands.
             #[cfg(all(windows, debug_assertions))]
@@ -568,19 +490,11 @@ pub fn run() {
         ])
         .build(context)
         .expect("error while building tauri application")
-        .run(|app, event| {
+        .run(|_app, event| {
             // The engine closes its device and drops the engine on its own threads, not in a destructor.
-            let _ = app;
-            #[cfg(windows)]
             if let tauri::RunEvent::Exit = event {
                 engine_io::mode::EngineApp::shutdown();
             }
-            #[cfg(target_os = "linux")]
-            if let tauri::RunEvent::Exit = event {
-                linux_audio::shutdown(app);
-            }
-            #[cfg(not(any(windows, target_os = "linux")))]
-            let _ = event;
         });
 }
 

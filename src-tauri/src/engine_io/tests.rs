@@ -16,7 +16,7 @@ use super::owner::Request;
 use super::{DeviceEvent, DeviceRequest, DeviceStatus, EngineHost, HostConfig, InputPick, OpenError, LOAD_BINS};
 use InputPick::{Mono, Pair};
 use crate::asio_startup::{AsioStartupStatus, AsioStatusReport};
-use crate::audio_output::AudioBackend;
+use crate::engine_io::AudioBackend;
 
 /// The longest any wait here takes: the fake plays faster than real time, so a wait that runs this long
 /// is a failure, not a slow machine.
@@ -1916,7 +1916,7 @@ fn a_reopen_on_a_driver_with_fewer_inputs_takes_auto_for_the_pick_it_lacks() {
 }
 
 #[test]
-fn a_reopen_keeps_each_slots_channel_and_one_input_channel_sets_both() {
+fn a_reopen_keeps_each_slots_channel_and_one_channel_on_both_passes_once() {
     let h = Harness::new();
     h.fake.asio.lock().unwrap().as_mut().unwrap().in_channels = 4;
     h.fake.set_input(|_| 0.0625);
@@ -1931,9 +1931,7 @@ fn a_reopen_keeps_each_slots_channel_and_one_input_channel_sets_both() {
     let events = h.device_events(2);
     assert!(matches!(events[1], DeviceEvent::Recovered(_)), "{events:?}");
     assert_heard(&h, 0.1, 0.0625 + 0.1875, "both picks survive the reopen");
-    // A request with one channel (the Audio Settings pick) sets both slots.
-    let one: DeviceRequest = serde_json::from_value(serde_json::json!({ "backend": "Asio", "input": null, "output": null, "inputChannel": 3, "buffer": 128 })).unwrap();
-    h.open(one);
+    h.open(DeviceRequest { input_channels: [Some(Mono(3)); 2], ..asio(Some(128)) });
     assert_heard(&h, 0.1, 0.25, "input 4 on both slots, passed once");
 }
 
@@ -2196,7 +2194,7 @@ fn a_tempo_and_meter_sent_while_a_rebuild_swaps_the_engine_reach_the_new_one() {
     use lf_engine::grid::Meter;
     use std::sync::Weak;
     /// The UI's tempo and meter, which bypass the input path's pause: sent from the hook's `rebuild`,
-    /// once the old engine is out and before its ends are replaced (`owner::swap_engine`), once.
+    /// once the old engine is out and before its ends are replaced (`rebuild::swap_engine`), once.
     struct SendsMidSwap(Weak<super::Core>, Mutex<Vec<Command>>);
     impl super::RebuildHook for SendsMidSwap {
         fn pause(&self) {}
