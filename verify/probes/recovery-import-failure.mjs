@@ -144,18 +144,12 @@ await probe(async ({ open, browser }) => {
     if (scenario.otherRate) assert.ok(other?.sampleRate === 44100 && other.first === 0.75);
 
     if (scenario.failure === 'read') {
-      // Boot's read in the session worker fails, silently, and so does the restore's own.
+      // The page's first read fails, silently, and so does the restore's own.
       await page.addInitScript(() => {
-        window.Worker = class extends window.Worker {
-          postMessage(message, transfer) {
-            if (message?.latest === true) throw new Error('injected early read failure');
-            super.postMessage(message, transfer);
-          }
-        };
         const real = IDBObjectStore.prototype.get;
         let calls = 0;
         IDBObjectStore.prototype.get = function (...args) {
-          if (this.name === 'recovery' && this.transaction.db.name === 'bleeploop' && calls++ === 0) {
+          if (this.name === 'recovery' && this.transaction.db.name === 'bleeploop' && calls++ < 2) {
             throw new DOMException('injected recovery read failure', 'UnknownError');
           }
           return real.apply(this, args);
