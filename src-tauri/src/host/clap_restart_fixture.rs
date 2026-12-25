@@ -209,9 +209,8 @@ unsafe extern "C" fn activate(plugin: *const clap_plugin, rate: f64, _: u32, max
     s.activations.fetch_add(1, Relaxed);
     s.main_thread_calls.lock().unwrap().push(std::thread::current().id());
     if s.restart_in_activate.load(Relaxed) {
-        let host = s.host.load(Relaxed);
         // SAFETY: the host lives while the plugin does; `request_restart` is thread-safe.
-        unsafe { ((*host).request_restart.unwrap())(host) };
+        unsafe { ((*s.host).request_restart.unwrap())(s.host) };
     }
     let parked = s.park_in_activate.lock().unwrap().take();
     if let Some((there, go)) = parked {
