@@ -27,12 +27,12 @@ use lf_engine::{Engine, EngineConfig, LaneState, SLOT_COUNT, TRACK_COUNT};
 #[cfg(test)]
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use device::{Device, Prepared};
 
 use crate::engine_io::rebuild::{end_engine, swap_engine};
-use crate::engine_io::{lock, AudioBackend, Core, DeviceEvent, DeviceRequest, DeviceStatus, EngineHost, HostConfig, InputPick, OpenError};
+use crate::engine_io::{lock, AudioBackend, Core, DeviceEvent, DeviceRequest, DeviceStatus, EngineHost, HostConfig, InputPick, OpenError, Rt};
 
 #[cfg(test)]
 impl Default for EngineHost {
@@ -110,20 +110,26 @@ impl Core {
         }
     }
 
-    /// Take the idle engine out for a device, or for a rebuild, with the frame it stopped at: `running` goes
-    /// up first, so nobody services it or the slots' ports until [`Core::park`] puts one back. One that
-    /// faulted while idle is retired instead. Under the caller's `run`, as every hand-over is.
-    fn take_idle(&self, run: &mut Run) -> Option<(Box<Engine>, i64)> {
+    /// Keep everyone else off the idle engine and the slots' ports: `running` goes up in the section that
+    /// finds it sound, until [`Core::park`] (or `new_engine`) lowers it. One that faulted while idle is retired
+    /// instead. Under the caller's `run`, as every hand-over is.
+    fn claim_idle(&self, run: &mut Run) -> MutexGuard<'_, Rt> {
         loop {
             self.retire_latched(run);
-            let mut rt = lock(&self.rt);
+            let rt = lock(&self.rt);
             if rt.faulted {
                 continue;
             }
             // `running` is read again under this lock before anyone touches the engine.
             self.running.store(rt.engine.is_some(), Release);
-            return rt.engine.take().map(|engine| (Box::new(engine), self.frame.load(Relaxed)));
+            return rt;
         }
+    }
+
+    /// Take the idle engine out for a device, with the frame it stopped at.
+    fn take_idle(&self, run: &mut Run) -> Option<(Box<Engine>, i64)> {
+        let engine = self.claim_idle(run).engine.take()?;
+        Some((Box::new(engine), self.frame.load(Relaxed)))
     }
 
     /// The device is gone (or never started): its engine is idle again, and `running` goes down after it.
@@ -306,11 +312,13 @@ impl EngineHost {
         let new = Engine::new(EngineConfig { max_loop_seconds: self.core.jack.config.max_loop_seconds, ..EngineConfig::new(rate) });
         let old = {
             let mut run = lock(&self.core.jack.run);
-            // One that faulted while idle is retired as that, so the page hears of it.
-            self.core.retire_latched(&mut run);
+            // One that faulted while idle is retired as that, so the page hears of it; none can fault from here
+            // until the swap has taken it out.
+            drop(self.core.claim_idle(&mut run));
             let old = swap_engine(&self.core, Some(new));
             self.core.frame.store(0, Relaxed);
             self.core.break_tuner(0);
+            self.core.running.store(false, Release);
             old
         };
         drop(old);
