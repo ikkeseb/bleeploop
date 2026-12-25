@@ -87,16 +87,14 @@ function engineScript({ rate }) {
   };
 }
 
-/** Hold boot's decode of the latest jam (the session worker's first read, `autosave.readAhead`) until
+/** Hold boot's read of the latest jam (the session worker's, `autosave.readAhead`) until
  * `window.__releaseRecoveryRead()`. */
 function gateRecoveryRead() {
   const gate = Promise.withResolvers();
   window.__releaseRecoveryRead = gate.resolve;
-  let held = false;
   window.Worker = class extends window.Worker {
     postMessage(message, transfer) {
-      if (held || message?.job !== 'read') return super.postMessage(message, transfer);
-      held = true;
+      if (message?.latest !== true) return super.postMessage(message, transfer);
       void gate.promise.then(() => super.postMessage(message, transfer));
     }
   };
@@ -144,12 +142,18 @@ await probe(async ({ open, browser }) => {
     if (scenario.otherRate) assert.ok(other?.sampleRate === 44100 && other.first === 0.75);
 
     if (scenario.failure === 'read') {
-      // The page's first read fails, silently, and so does the restore's own.
+      // Boot's read in the session worker fails, silently, and so does the restore's own.
       await page.addInitScript(() => {
+        window.Worker = class extends window.Worker {
+          postMessage(message, transfer) {
+            if (message?.latest === true) throw new Error('injected early read failure');
+            super.postMessage(message, transfer);
+          }
+        };
         const real = IDBObjectStore.prototype.get;
         let calls = 0;
         IDBObjectStore.prototype.get = function (...args) {
-          if (this.name === 'recovery' && this.transaction.db.name === 'bleeploop' && calls++ < 2) {
+          if (this.name === 'recovery' && this.transaction.db.name === 'bleeploop' && calls++ === 0) {
             throw new DOMException('injected recovery read failure', 'UnknownError');
           }
           return real.apply(this, args);

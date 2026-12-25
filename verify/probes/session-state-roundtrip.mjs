@@ -186,20 +186,13 @@ await probe(async ({ browser, open }) => {
   assert.deepEqual(heard.map((h) => h.again), [0, 0, 0, 1], 'one note once saving works again');
   consumeConsoleErrors('[autosave] Jam autosave failed');
 
-  // A fresh engine: the reloaded page restores the jam into it. The first ask for the latest jam notes how many devices had opened.
+  // A fresh engine: the reloaded page restores the jam into it. Each read job notes how many devices had opened.
   await page.addInitScript(() => {
-    window.__reads = 0;
-    const get = IDBObjectStore.prototype.get;
-    IDBObjectStore.prototype.get = function (key) {
-      if (key === 'latest') window.__askedAt ??= window.__lf?.native.opened.length ?? 0;
-      return get.call(this, key);
-    };
+    window.__reads = [];
     window.Worker = class extends window.Worker {
       postMessage(message, transfer) {
-        if (message?.job === 'read') {
-          window.__reads++;
-          this.addEventListener('message', ({ data }) => window.__readAhead?.('read' in data));
-        }
+        if (message?.job === 'read') window.__reads.push(window.__lf?.native.opened.length ?? 0);
+        if (message?.latest) window.__readAhead = new Promise((done) => this.addEventListener('message', ({ data }) => 'asked' in data || done('read' in data)));
         super.postMessage(message, transfer);
       }
     };
@@ -213,7 +206,7 @@ await probe(async ({ browser, open }) => {
   console.log('restored', JSON.stringify(restored));
   assert.deepEqual(restored.tracks.map((t) => [t.index, t.state]), [[0, 'Stopped'], [1, 'Stopped'], [2, 'Stopped']], 'the jam comes back with all three lanes STOPPED');
   assert.deepEqual([restored.meter, restored.bars], [THREE, 3], 'the jam comes back in its meter: three bars of 3/4');
-  assert.deepEqual(await page.evaluate(() => [window.__askedAt, window.__reads]), [0, 1], 'one read, asked before the device opened, was the one restored');
+  assert.deepEqual(await page.evaluate(() => window.__reads), [0], 'one read, asked before the device opened, was the one restored');
 
   // A second copy of the recovery, as another boot: the jam goes after it was read ahead.
   const loads = await page.evaluate(async () => {
@@ -221,9 +214,8 @@ await probe(async ({ browser, open }) => {
     const count = async (copy, between = async () => {}) => {
       const { autosave } = await import(`/src/session/autosave.ts?${copy}`);
       let loaded = 0;
-      const read = new Promise((done) => { window.__readAhead = done; });
       autosave.readAhead();
-      if (!(await read)) throw new Error('the jam was not read ahead');
+      if (!(await window.__readAhead)) throw new Error('the jam was not read ahead');
       await between(autosave);
       autosave.start({ ...session, loadSession: async () => void loaded++ })();
       await autosave.ready();

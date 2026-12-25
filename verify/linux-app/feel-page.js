@@ -42,7 +42,7 @@ const FEEL_PLAN = {};
   window.Worker = class extends window.Worker {
     postMessage(message, transfer) {
       once(`worker ${message?.job} >`);
-      this.addEventListener('message', () => once(`worker ${message?.job} <`), { once: true });
+      this.addEventListener('message', ({ data }) => once(`worker ${message?.job} ${data?.asked ? 'asked' : '<'}`));
       super.postMessage(message, transfer);
     }
   };

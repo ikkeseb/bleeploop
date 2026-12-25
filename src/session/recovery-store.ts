@@ -1,6 +1,6 @@
 // Recovery's store (IndexedDB) as both of its threads use it: the page (`autosave.ts`), which decides what is
-// saved and when, and does every read, delete and promotion; and the session worker (`recovery-worker.ts`),
-// which writes each save, since cloning a full jam's archive into the store would hold the page's thread for
+// saved and when, and does every delete, promotion and read but one; and the session worker (`recovery-worker.ts`),
+// which reads the latest jam ahead at boot and writes each save, since cloning a full jam's archive into the store would hold the page's thread for
 // up to 0.4 s. A worker loads this file: no Solid, Tauri or notify import.
 
 const DB_NAME = 'bleeploop';

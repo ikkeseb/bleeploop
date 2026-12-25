@@ -11,8 +11,9 @@ import type { ZipInput } from './zip';
 /** For the packing alone: a save's write has no limit, however slow the disk. */
 const ENCODE_TIMEOUT_MS = 30_000;
 
-/** Run one job; `accept` reads its answer (undefined: not this job's answer). */
-function runJob<T>(request: SessionWorkerRequest, transfer: ArrayBuffer[], accept: (data: RecoveryEncodeResult) => T | undefined): Promise<T> {
+/** Run one job; `accept` reads its answer (undefined: not this job's answer), `asked` hears that a read of the
+ * latest jam has gone out to the store. */
+function runJob<T>(request: SessionWorkerRequest, transfer: ArrayBuffer[], accept: (data: RecoveryEncodeResult) => T | undefined, asked?: () => void): Promise<T> {
   return new Promise((resolve, reject) => {
     const worker = new RecoveryWorker();
     let settled = false;
@@ -28,6 +29,7 @@ function runJob<T>(request: SessionWorkerRequest, transfer: ArrayBuffer[], accep
     worker.onmessage = ({ data }: MessageEvent<RecoveryEncodeResult>) => {
       if (!data || typeof data !== 'object') return finish(new Error('The session worker returned invalid data'));
       if ('error' in data) return finish(Object.assign(new Error(String(data.error)), { name: data.name }));
+      if ('asked' in data) return asked?.();
       if ('packed' in data) {
         clearTimeout(timeout);
         worker.postMessage(null); // Go ahead and write.
@@ -81,4 +83,10 @@ export function zipInWorker(entries: ZipInput[]): Promise<Uint8Array<ArrayBuffer
 /** `readSessionArchive` of `bytes`, in the worker; owns `bytes` (detached once handed over). */
 export function readArchiveInWorker(bytes: ArrayBuffer, rate: number, meters: readonly TimeSignature[]): Promise<ReturnType<typeof readSessionArchive>> {
   return runJob({ job: 'read', bytes, rate, meters }, [bytes], (data) => ('read' in data ? data.read : undefined));
+}
+
+/** The latest saved jam, read from the store and decoded in the worker, with the rate it was decoded at. */
+export function readLatestInWorker(meters: readonly TimeSignature[], asked?: () => void) {
+  return runJob({ job: 'read', latest: true, meters }, [], (data) =>
+    'read' in data && data.saved ? { read: data.read, ...data.saved } : undefined, asked);
 }

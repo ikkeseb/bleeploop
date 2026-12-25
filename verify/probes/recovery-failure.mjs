@@ -1,8 +1,8 @@
 /**
- * Recovery (`src/session/autosave.ts`) survives a real IndexedDB VersionError on the first two opens (the
- * page's early read, which fails silently, and the startup restore's own), in disposable browser storage: the
- * production open call is substituted with one that opens version 1 against a database already seeded at
- * version 2, then falls through to the real open on the third call. On the web engine fake (`src/platform/host.web.ts`), whose feed and
+ * Recovery (`src/session/autosave.ts`) survives a real IndexedDB VersionError on the very first open,
+ * in disposable browser storage: the production open call is substituted with one that opens version 1
+ * against a database already seeded at version 2 (so the startup restore fails), then falls through to
+ * the real open on the next call. On the web engine fake (`src/platform/host.web.ts`), whose feed and
  * snapshot the probe scripts: a committed loop saves, restores exactly (the session the fake engine was
  * asked to load), and the player's CLEAR ALL deletes it. Two attempts, each in a fresh browser context,
  * to catch order-dependent bugs a single run would hide.
@@ -28,7 +28,7 @@ await probe(async ({ open, browser }) => {
           window.__recoveryOpenCalls = 0;
           indexedDB.open = (...args) => {
             window.__recoveryOpenCalls++;
-            return window.__recoveryOpenCalls <= 2 ? open('lf-test-open-failure', 1) : open(...args);
+            return window.__recoveryOpenCalls === 1 ? open('lf-test-open-failure', 1) : open(...args);
           };
         }),
       });
@@ -74,8 +74,8 @@ await probe(async ({ open, browser }) => {
         }
       });
       console.log(JSON.stringify({ attempt: attempt + 1, ...result }));
-      assert.deepEqual(result, { saved: true, restored: true, exact: true, cleared: true, opens: 3 });
-      assert.equal(consumeConsoleErrors('[autosave] Jam recovery could not be restored VersionError').length, 1, 'the restore\'s failed open is logged');
+      assert.deepEqual(result, { saved: true, restored: true, exact: true, cleared: true, opens: 2 });
+      assert.equal(consumeConsoleErrors('[autosave] Jam recovery could not be restored VersionError').length, 1, 'the failed first open is logged');
     } finally {
       await context.close();
     }
