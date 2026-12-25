@@ -227,9 +227,45 @@ export class App {
   async waitLane(i, state, ms = 30_000) {
     await this.page.waitForFunction(([n, s]) => /** @type {HTMLElement | undefined} */ (document.querySelectorAll('.lp-lane')[/** @type {number} */ (n)])?.dataset.state === s, [i, state], { timeout: ms });
   }
-  async record(i) {
-    await this.page.locator('.lp-lane').nth(i).locator('.lp-core').click();
-    await this.waitLane(i, 'play');
+  /** A take on lane `i`. The runner's virtual devices drop blocks now and then, and the app then refuses the
+   * take rather than keep a hole in it: press again, as its toast says. Returns the presses it took. */
+  async record(i, ms = 30_000) {
+    for (let n = 1; n <= 12; n++) {
+      await this.page.locator('.lp-lane').nth(i).locator('.lp-core').click();
+      const end = Date.now() + ms;
+      let left = false;
+      while (Date.now() < end) {
+        const s = (await this.lanes())[i];
+        if (s === 'play') return n;
+        if (s !== 'empty') left = true;
+        else if (left) break;
+        await sleep(100);
+      }
+      await sleep(500);
+    }
+    throw Error(`track ${i + 1} kept no take in 12 presses`);
+  }
+  async clearLane(i) {
+    await this.btn(`Track ${i + 1} clear`).click();
+    await this.btn(`Track ${i + 1} clear, press again to confirm`).click();
+    await this.waitLane(i, 'empty');
+  }
+  /** Slot A's ECHO and REVERB on or off. */
+  async effects(on) {
+    await this.showSlot('A');
+    if (this.chain) {
+      for (const n of ['ECHO', 'REVERB']) {
+        const lamp = this.page.locator(`.slot--a button[aria-label="${n} on"]`);
+        if ((await lamp.getAttribute('aria-pressed')) !== String(on)) await lamp.click();
+      }
+    } else {
+      const fold = this.btn('Input effects');
+      const folded = (await fold.count()) > 0;
+      if (folded) await fold.click();
+      for (const n of ['Input echo', 'Input reverb']) await this.setPressed(n, on);
+      if (folded) await this.escape();
+    }
+    await sleep(500);
   }
   async fixedOneBar() {
     await this.setPressed('Fixed take length', true);
@@ -333,7 +369,19 @@ export class App {
   /** Close it as the window's X does and wait until nothing holds its folder. */
   async close() {
     const t0 = Date.now();
-    const sent = ps(`$p = Get-Process -Id ${this.pid} -ErrorAction SilentlyContinue; if ($p) { $p.CloseMainWindow() } else { 'gone' }`);
+    // WM_CLOSE to the app's own window: with a plugin's window open, the process's "main window" is that one.
+    const sent = ps(`Add-Type -TypeDefinition @"
+using System; using System.Runtime.InteropServices;
+public static class Wj {
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string t);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+}
+"@
+$h = [Wj]::FindWindowW('BleepLoopMainWindow', [NullString]::Value)
+$owner = [uint32]0
+[Wj]::GetWindowThreadProcessId($h, [ref]$owner) | Out-Null
+if ($owner -eq ${this.pid}) { [Wj]::PostMessageW($h, 16, [IntPtr]::Zero, [IntPtr]::Zero) } else { "window $h belongs to $owner" }`);
     while (alive(this.pid) && Date.now() - t0 < 60_000) await sleep(200);
     const ms = Date.now() - t0;
     const hung = alive(this.pid);

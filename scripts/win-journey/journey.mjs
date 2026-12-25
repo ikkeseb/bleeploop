@@ -93,9 +93,39 @@ async function takeInput(app, i) {
   return step(`take of slot A's live input on track ${i + 1}`, async () => {
     await app.showSlot('A');
     await app.setPressed('Live input for slot A', true);
-    await sleep(1500);
-    await app.record(i);
-    return app.lanes();
+    await sleep(5000); // an echo's and a delay's build-up
+    const presses = await app.record(i);
+    return { presses, lanes: await app.lanes() };
+  }, app);
+}
+/** On tracks 4 and 5: slot A with its effects, without them, and slot B's organ, each exported. */
+async function takes(app, key) {
+  await step('FIXED 1 bar', () => app.fixedOneBar(), app);
+  await takeInput(app, 3);
+  await step('ECHO and REVERB off', () => app.effects(false), app);
+  await takeInput(app, 4);
+  await step('ECHO and REVERB on', () => app.effects(true), app);
+  await stopAll(app);
+  await exported(app, `${key}-takes`);
+  if (SURGE) return;
+  await step('clear track 5', () => app.clearLane(4), app);
+  await takeChord(app, 4);
+  await stopAll(app);
+  await exported(app, `${key}-organ`);
+}
+/** 40 s of playing live over the loops: what the release log counted. */
+async function soak(app) {
+  return step('40 s live over the loops', async () => {
+    await app.showSlot('A');
+    await app.setPressed('Live input for slot A', true);
+    await app.page.locator('button[aria-label="Play all tracks"]').click();
+    const from = app.log().length;
+    await sleep(40_000);
+    const lines = app.log().slice(from).filter((l) => /audio glitch/.test(l));
+    const sum = (re) => lines.reduce((n, l) => n + Number(l.match(re)?.[1] ?? 0), 0);
+    await stopAll(app);
+    await app.setPressed('Live input for slot A', false);
+    return { seconds: lines.length, starves: sum(/join_starves=(\d+)/), trims: sum(/join_trims=(\d+)/), overBudget: sum(/over_budget=(\d+)/), blockP50: lines.map((l) => l.match(/p50<(\d+)/)?.[1]).join(' ') };
   }, app);
 }
 async function takeChord(app, i) {
@@ -108,13 +138,14 @@ async function takeChord(app, i) {
     await app.page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
     const keys = ['a', 'd', 'g', 'k'];
     for (const k of keys) await app.page.keyboard.down(k);
-    await sleep(500);
+    await sleep(1500);
+    let presses = 0;
     try {
-      await app.record(i);
+      presses = await app.record(i);
     } finally {
       for (const k of keys) await app.page.keyboard.up(k);
     }
-    return app.lanes();
+    return { presses, lanes: await app.lanes() };
   }, app);
 }
 async function stopAll(app) {
@@ -199,10 +230,10 @@ await step('three of its parameters', async () => {
   await app.btn('Menu for slot A').click();
   await app.page.getByRole('menuitemcheckbox', { name: 'Parameters' }).click();
   await sleep(500);
-  const names = SURGE ? Object.keys(await app.params('A')).slice(0, 3) : ['Gain', 'Treble', 'Mid'];
+  const names = SURGE ? ['Input Channel', 'Feedback/EQ Feedback', 'Output Mix'] : ['Gain', 'Treble', 'Mid'];
   for (const [i, n] of names.entries()) {
     const r = app.page.locator(`#slot-0-params input[aria-label="${n}"]`).first();
-    await app.setRange(r, SURGE ? [0.3, 0.62, 0.81][i] : [8.2, 2.5, 7.1][i]);
+    await app.setRange(r, SURGE ? [0.3, 0.35, 0.81][i] : [8.2, 2.5, 7.1][i]);
   }
   return app.params('A');
 }, app);
@@ -242,7 +273,13 @@ await step(`${SURGE ? ADDED : 'the Organ'} in slot B, its level`, async () => {
   await sleep(1500);
   await app.showSlot('B');
   await app.setRange(app.page.locator('input[aria-label="Volume for slot B"]'), 0.75);
-  if (SURGE) await app.setRange(app.page.locator('#slot-1-params input[aria-label="Gain"]'), 3.4);
+  if (SURGE) {
+    await app.btn('Menu for slot B').click();
+    await app.page.getByRole('menuitemcheckbox', { name: 'Parameters' }).click();
+    await sleep(500);
+    await app.setRange(app.page.locator('#slot-1-params input[aria-label="Gain"]'), 3.4);
+    await sleep(2000);
+  }
 }, app);
 await step('FIXED 1 bar, master 80', async () => {
   await app.fixedOneBar();
@@ -252,7 +289,10 @@ await step('FIXED 1 bar, master 80', async () => {
 await takeInput(app, 0);
 await app.shot('take-1');
 await takeChord(app, 1);
-await step("track 2's fader", () => app.setRange(app.page.locator('input[aria-label="Track 2 volume"]'), 70), app);
+await step('ECHO and REVERB off', () => app.effects(false), app);
+await takeInput(app, 2);
+await step('ECHO and REVERB on', () => app.effects(true), app);
+await step("track 3's fader", () => app.setRange(app.page.locator('input[aria-label="Track 3 volume"]'), 70), app);
 await sleep(1500);
 await stopAll(app);
 await exported(app, 'v0100-made');
@@ -266,6 +306,7 @@ app = released();
 if (await up(app, 'again')) {
   await snapped(app, 'old');
   await exported(app, 'v0100-old');
+  await soak(app);
   await closed(app, 'before the copy');
 }
 showDiff('v0.10.0 made -> opened again', report.made, report.old, ['jam.records.latest.saved']);
@@ -299,12 +340,9 @@ if (await up(app, 'on the copy')) {
     return app.lanes();
   }, app);
   await stopAll(app);
+  await soak(app);
   // the same playing through the new build: does it sound the same?
-  await step('FIXED 1 bar', () => app.fixedOneBar(), app);
-  await takeInput(app, 2);
-  await takeChord(app, 3);
-  await stopAll(app);
-  await exported(app, 'trial-takes');
+  await takes(app, 'trial');
 
   // ── 5. what a player does ───────────────────────────────────────────────────────────────────
   say('== the trial build, used');
@@ -338,24 +376,22 @@ if (await up(app, 'on the copy')) {
     await app.shot('effect-added');
     return { units, lanes: await app.lanes(), glitches: app.glitches() };
   }, app);
-  await step('its editor: close, open, close', async () => {
-    const ed = app.btn('Editor for Surge XT Effects');
+  await step("the third-party plugin's own window: open, close, open", async () => {
     const states = [];
-    if (!(await ed.count())) return 'no editor key on the plate (compact)';
+    const entry = async () => {
+      await app.page.locator('button[aria-label^="Menu for Surge XT Effects in slot A"]').first().click();
+      return app.page.locator('.slot-menu:visible [data-key="editor"]');
+    };
     for (let i = 0; i < 3; i++) {
-      await ed.click();
-      await sleep(3000);
-      states.push(await ed.getAttribute('aria-pressed'));
-      if (i === 0) app.desktop('surge-editor-after-1');
-      if (i === 1) app.desktop('surge-editor-after-2');
+      await (await entry()).click();
+      await sleep(2500);
+      states.push(await (await entry()).getAttribute('aria-checked'));
+      await app.escape();
+      app.desktop(`editor-${i + 1}`);
     }
-    if (states.at(-1) === 'true') {
-      await ed.click();
-      await sleep(1500);
-    }
-    return { states, glitches: app.glitches() };
+    return { states, lanes: await app.lanes(), glitches: app.glitches() };
   }, app);
-  await step('move it in front of the amp', async () => {
+  await step('move it to the front', async () => {
     const units = [];
     for (let i = 0; i < 6; i++) {
       units.push((await unitsA()).map((u) => u.split(',')[0]).join(' > '));
@@ -391,19 +427,22 @@ if (await up(app, 'on the copy')) {
     await app.shot('plugin-back');
     return { knob, before, after, units, toasts, live: await app.pressed('Live input for slot A'), lanes: await app.lanes(), glitches: app.glitches() };
   }, app);
-  await step('dub over the jam, and a new take on track 5', async () => {
-    await app.page.locator('.lp-lane').nth(0).locator('.lp-core').click();
+  await step('dub over the jam', async () => {
+    const core = app.page.locator('.lp-lane').nth(0).locator('.lp-core');
+    await core.click();
     await sleep(3500);
     const during = await app.lanes();
-    await app.page.locator('.lp-lane').nth(0).locator('.lp-core').click();
+    await core.click();
     await sleep(2500);
-    // an 8-bar take over the 1-bar loop
+    return { during, after: await app.lanes(), toasts: (await app.toasts()).slice(-1), glitches: app.glitches() };
+  }, app);
+  await step('an 8-bar take on track 5 over the 1-bar loop', async () => {
+    if ((await app.lanes())[4] !== 'empty') await app.clearLane(4);
     const key = app.btn('Fixed take length');
     for (let k = 0; k < 7; k++) await key.press('ArrowUp');
     await app.page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
-    await app.page.locator('.lp-lane').nth(4).locator('.lp-core').click();
-    await app.waitLane(4, 'play', 60_000);
-    return { during, bars: await key.locator('.k-key__v').textContent(), after: await app.lanes(), glitches: app.glitches() };
+    const presses = await app.record(4, 60_000);
+    return { bars: await key.locator('.k-key__v').textContent(), presses, after: await app.lanes(), glitches: app.glitches() };
   }, app);
   await step('another input and a lower master', async () => {
     await app.page.locator('select[aria-label="Input for slot A"]').selectOption('1');
@@ -414,6 +453,7 @@ if (await up(app, 'on the copy')) {
   await stopAll(app);
   await step('Copy diagnostics', async () => {
     await app.btn('Help').click();
+    await app.page.getByRole('tab', { name: 'Manual' }).click();
     await app.page.getByText('Copy diagnostics').first().click();
     await sleep(800);
     await app.escape();
@@ -448,11 +488,7 @@ if (await up(app, 'after the trial')) {
   await snapped(app, 'back');
   showDiff('v0.10.0 before -> after the trial', report.old, report.back);
   await exported(app, 'v0100-back');
-  await step('FIXED 1 bar', () => app.fixedOneBar(), app);
-  await takeInput(app, 2);
-  await takeChord(app, 3);
-  await stopAll(app);
-  await exported(app, 'v0100-back-takes');
+  await takes(app, 'v0100-back');
   await closed(app, 'at the end');
 }
 
