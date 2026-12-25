@@ -32,8 +32,8 @@ const SOFT_SIDE = 480; // the same on software GL
 const MAX_PIXELS = 2.1e6;
 const MIN_SCALE = 0.2;
 const SLOW_MS = 19; // a mean frame over this is a missed 60
-const HELD_MS = 16; // a draw that holds the page this long is software GL
-const STUCK_MS = 100;
+const STUCK_MS = 100; // two draws in a row that hold the page this long are software GL
+const HELD_MS = 16; // there, a draw this long is followed by a rest
 const AGAIN = 60; // half seconds of full pace before a sharper picture is tried again, twice as many each time
 const LEVELS = 5;
 
@@ -146,6 +146,9 @@ function createPicture(def: Picture): ViewDraw {
   let wait = AGAIN;
   let held = 0;
   let stuck = 0;
+  /** On software GL: quick draws in a row, and how many call it a GPU after all. */
+  let quick = 0;
+  let again = 120;
   let soft = false;
   let linked = false;
   let broken = false;
@@ -350,19 +353,27 @@ function createPicture(def: Picture): ViewDraw {
       s.ctx.globalAlpha = 1;
       s.ctx.drawImage(canvas, 0, 0, s.dw, s.dh);
       const took = performance.now() - from;
-      m.free = took > HELD_MS ? now + (soft ? 10 * took : Math.min(10 * took, 500)) : 0;
-      held = took > HELD_MS ? held + 1 : 0;
-      stuck = took > STUCK_MS ? stuck + 1 : 0;
-      // One long draw may be a GPU building its pipeline; two in a row are software GL.
-      if (held < 3 && (soft || stuck < 2)) return;
-      held = 0;
       if (soft) {
-        m.scale = Math.max(0.5, m.scale * 0.6);
-        return;
+        m.free = took > HELD_MS ? now + 10 * took : 0;
+        held = took > HELD_MS ? held + 1 : 0;
+        quick = took < HELD_MS / 2 ? quick + 1 : 0;
+        if (held === 3) {
+          held = 0;
+          m.scale = Math.max(0.5, m.scale * 0.6);
+        }
+        if (quick < again) return;
+        again *= 4; // a GPU after all, held up by a busy machine
+      } else {
+        // One draw may wait for a pipeline to be built; two in a row that hold the page this long are software GL.
+        // A slow GPU is `pace`'s to follow.
+        stuck = took > STUCK_MS ? stuck + 1 : 0;
+        if (stuck < 2) return;
+        m.light = 1; // no fade in at a frame a second
       }
+      soft = !soft;
+      held = quick = stuck = 0;
       m.free = 0;
-      soft = true;
-      m.light = 1; // no fade in at a frame a second
+      m.scale = 1;
       size(s);
     },
     hit: (x, y) => plain?.hit(x, y) ?? -1,
