@@ -1091,7 +1091,7 @@ mod engine {
 
     fn store_tone(dir: &TempDir, state: &[u8]) {
         let t = tone::Tone { identity: identity(), name: "Restart fixture".into(), state: state.to_vec() };
-        dir.binding(0, identity()).store.save_encoded(0, &tone::encode(&t)).unwrap();
+        dir.store().save_encoded(0, &tone::encode(&t)).unwrap();
     }
 
     #[test]

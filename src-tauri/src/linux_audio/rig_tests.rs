@@ -41,7 +41,7 @@ use crate::engine_io::unit_host::{BuiltinFactory, Params, Terms, Unit, UnitHost,
 use super::{lock, EngineHost, FeedAt};
 use crate::engine_io::mode::{run_shutdown, shutdown_within};
 use crate::host::owned_plugin::{EventSink, PluginFormat};
-use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneIdentity, ToneKey, ToneStore};
+use crate::host::tone::{encode as encode_tone, Tone, ToneBinding, ToneIdentity, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit_gated, FakePluginConfig};
 use crate::host::unit_owner::{Answer, LoadFail, LoadGate, UnitOwner};
 use crate::host::{PluginDescriptor, PluginHostState};
@@ -259,10 +259,7 @@ impl Loader for SharedLoader {
         let mut config = (self.0.config)(plugin);
         let restored = Arc::new(Mutex::new(Vec::new()));
         config.restores = Some(restored.clone());
-        let named = tone.as_ref().and_then(|b| match b.key {
-            ToneKey::Unit { unit, .. } => Some(unit),
-            ToneKey::Slot { .. } => None,
-        });
+        let named = tone.as_ref().map(|b| b.key.unit);
         lock(&self.0.loads).push(Load { plugin: plugin.id.clone(), unit: named, restored });
         let opened = lock(&self.0.opened).clone();
         if let Some(hook) = opened {

@@ -455,8 +455,8 @@ impl Recall<'_> {
         let Some(tones) = self.tones else { return };
         for unit in old {
             let Some(identity) = unit_spec(unit).plugin else { continue };
-            let key = ToneKey::Unit { unit: unit.id, slot, identity };
-            if let Err(e) = tones.retire(&key, tones.revision_key(&key)) {
+            let key = ToneKey { unit: unit.id, slot, identity };
+            if let Err(e) = tones.retire(&key, tones.revision(&key)) {
                 log::warn!("[rig] unit {}'s tone was not retired after a recall: {e}", unit.id);
             }
         }

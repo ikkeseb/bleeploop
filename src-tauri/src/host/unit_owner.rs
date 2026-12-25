@@ -1954,9 +1954,9 @@ pub(super) mod in_chain {
         let id = NEXT.fetch_add(1, Relaxed);
         let plugin = tone.as_ref().map_or_else(
             || ToneIdentity { format: format.as_str().into(), path: "fixture".into(), id: "fixture".into() },
-            |t| t.key.identity().clone(),
+            |t| t.key.identity.clone(),
         );
-        let tone = tone.map(|t| ToneBinding { key: ToneKey::Unit { unit: id, slot, identity: plugin.clone() }, ..t });
+        let tone = tone.map(|t| ToneBinding { key: ToneKey { unit: id, slot, identity: plugin.clone() }, ..t });
         let (host, seen) = (device.host().clone(), Seen::default());
         let unit = host.unit(slot, id, Spec::Plugin(plugin), 0, false).expect("the chain takes a unit");
         let heard = seen.clone();
@@ -2040,7 +2040,7 @@ mod tests {
         let uh_a = host.unit(0, 610, Spec::Plugin(synth_a.clone()), 0, false).unwrap();
         let binding_a = ToneBinding {
             store: store.clone(),
-            key: ToneKey::Unit { unit: 610, slot: 0, identity: synth_a.clone() },
+            key: ToneKey { unit: 610, slot: 0, identity: synth_a.clone() },
             imported: None,
             required: false,
         };
@@ -2143,7 +2143,7 @@ mod tests {
         let amp = PluginRef { format: "clap".into(), path: "C:\\plugins\\Amp.clap".into(), id: "amp".into() };
 
         for (unit, refuses, required) in [(630, true, false), (631, true, true), (632, false, false)] {
-            let key = ToneKey::Unit { unit, slot: 0, identity: amp.clone() };
+            let key = ToneKey { unit, slot: 0, identity: amp.clone() };
             store.redeem(&key, Tone { identity: amp.clone(), name: "Amp".into(), state: b"dialed-in".to_vec() }).unwrap();
             let told = Arc::new(std::sync::Mutex::new(Vec::new()));
             let events = told.clone();

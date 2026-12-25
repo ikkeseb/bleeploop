@@ -3148,7 +3148,7 @@ impl KeepRig {
         use crate::host::tone::ToneKey;
         use crate::host::unit_owner::test_support::{spawn_fake_unit, FakePluginConfig};
 
-        let key = ToneKey::Unit { unit: self.id, slot: 0, identity: self.plugin.clone() };
+        let key = ToneKey { unit: self.id, slot: 0, identity: self.plugin.clone() };
         let tone = Tone { identity: self.plugin.clone(), name: "Reloaded".into(), state: self.reloaded_state() };
         let imported = self.store.redeem(&key, tone).expect("redeem the reload's tone");
         let candidate = self.host().reload_unit(self.id, self.plugin.clone()).expect("a reload candidate");

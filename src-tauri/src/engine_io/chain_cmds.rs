@@ -1153,7 +1153,7 @@ impl Chains {
             (store, load_tone) => {
                 let prepare = || -> Result<ToneBinding, String> {
                     let store = store.ok_or_else(|| "no app-local data folder to keep tones in".to_string())?;
-                    let key = ToneKey::Unit { unit, slot, identity: plugin.clone() };
+                    let key = ToneKey { unit, slot, identity: plugin.clone() };
                     let imported = if let LoadTone::Parked(tok) = load_tone {
                         let parked = self.tokens.lock().unwrap_or_else(|e| e.into_inner()).take(tok, &plugin)
                             .ok_or_else(|| format!("tone token {tok} is not parked for {}", plugin.path))?;
@@ -1760,7 +1760,7 @@ impl Chains {
             unit_host.release();
             return Ok(Reloaded::Failed);
         };
-        let key = ToneKey::Unit { unit, slot, identity: plugin.clone() };
+        let key = ToneKey { unit, slot, identity: plugin.clone() };
         // The redeem lands before the open, so the fresh instance's load restores it; a fresh instance
         // that never seats puts back what it replaced (`ToneKeeper::undo_load`), so the old instance,
         // still seated, saves again, and a failure this call answers parks the tone again (but for a

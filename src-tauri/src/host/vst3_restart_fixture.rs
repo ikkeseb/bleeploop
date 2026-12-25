@@ -974,7 +974,7 @@ mod engine {
 
     fn store_tone(dir: &TempDir, component: &[u8], controller: &[u8]) {
         let t = tone::Tone { identity: identity(), name: "Engine fixture".into(), state: tone::encode_vst3(component, controller) };
-        dir.binding(0, identity()).store.save_encoded(0, &tone::encode(&t)).unwrap();
+        dir.store().save_encoded(0, &tone::encode(&t)).unwrap();
     }
 
     #[test]
