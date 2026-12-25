@@ -979,7 +979,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
     // A request that comes while the plugin is between two layouts waits here for its restart, but not
     // across a take that holds the unit in, nor past `LAYOUT_WAIT`.
     let mut waiting: VecDeque<(Instant, OwnerRequest)> = VecDeque::new();
-    // The editor closed while the plugin could not be saved: saved once it can.
+    // The plugin could not be saved as its editor closed or its changes went quiet: saved once it can be read.
     let mut save_owed = false;
     let between = |plugin: &P, seat: &Seat<P::Unit>, pending_restart: &Option<String>| {
         plugin.between_layouts() && !host.held() && (matches!(seat, Seat::Withdrawing { .. }) || pending_restart.is_some())
@@ -1079,8 +1079,9 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
 
             if between(&plugin, &seat, &pending_restart) {
                 std::thread::sleep(Duration::from_millis(1));
-            } else if std::mem::take(&mut save_owed) {
-                let _ = save(&mut tone, &mut plugin, "editor closed");
+            } else if save_owed && !plugin.between_layouts() {
+                save_owed = false;
+                let _ = save(&mut tone, &mut plugin, "owed");
             } else if waiting.is_empty() {
                 let request = if plugin.editor() == Editor::Hosted {
                     wait_for_input(20);
@@ -1135,7 +1136,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
             }
 
             if tone.poll(Instant::now()) {
-                let _ = save(&mut tone, &mut plugin, "changes went quiet");
+                save_owed |= save(&mut tone, &mut plugin, "changes went quiet").is_err() && plugin.between_layouts();
             }
             report_faults(&faults, slot, &mut reported);
         }
