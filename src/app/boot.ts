@@ -44,11 +44,18 @@ import { autosave } from '../session/autosave';
  * the device and the plugin host run (if there is one), scans the legacy recall's plugins, upgrades the old
  * keys and imports the result once while the device still runs (`importRig`). So a launch whose device does
  * not open never recalls the rig, and cannot forget it on the loads that would fail. The browser build has no engine (unless a DEV probe forces the fake on): it boots nothing
- * and stays silent. Returns the dispose fn.
+ * and stays silent. `asked` is called once the device's open is on its way and the feed's first frame is applied
+ * (at once without an engine): the first render waits for it (`src/main.tsx`), since the settings that frame
+ * makes the page send (the master volume) must not wait behind the render while the device starts.
+ * Returns the dispose fn.
  */
-export function bootEngine(): () => void {
-  if (!platform.engine.available) return () => {};
-  const stopFeed = startEngineStore();
+export function bootEngine(asked: () => void = () => {}): () => void {
+  if (!platform.engine.available) {
+    asked();
+    return () => {};
+  }
+  let stopFeed = () => {};
+  const heard = new Promise<void>((resolve) => (stopFeed = startEngineStore(resolve)));
   const stopRefusals = onEngineEvent((ev) => {
     if (ev.type !== 'Refused') return;
     // CLEAR's first press is no refusal on the lane, which shows the engine's arm itself
@@ -79,7 +86,10 @@ export function bootEngine(): () => void {
         if (!jackHost) await refreshAndPruneDevices();
       }
       const opened = await opening;
-      await openEngineDevice();
+      const device = openEngineDevice();
+      // The open queue sends it in this task's microtasks.
+      void heard.then(() => setTimeout(asked));
+      await device;
       await whenDevice();
       if (disposed) return;
       if (!jackHost) restoreEngineShare();

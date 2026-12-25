@@ -21,15 +21,13 @@ import { suspendStageDraw } from './ui/stage/stage-loop';
 import { currentStageView, setStageOpen, stageOpen, toggleStage } from './ui/stage/stage-store';
 import { TunerView } from './ui/tuner/TunerView';
 import * as layoutStore from './ui/layout/layout-store';
-import { installFrontendLogPipe, platform } from './platform';
+import { platform } from './platform';
 import { looper } from './ui/state/audio';
 import { hasDeviceSettings } from './ui/state/audio-devices';
 import { engineDevice, engineOpenFailure, engineResets } from './ui/state/engine-store';
-import { bootEngine } from './app/boot';
 import { installCloseGuard } from './app/close-guard';
 import { checkForUpdate, updateOffered } from './app/update';
 import { installCmdFit } from './app/cmd-fit';
-import { installMidiActions } from './app/midi-actions';
 import { runAction } from './app/actions';
 import { installTransportKeys, type TransportKeys } from './app/transport-keys';
 import { installLfDebug } from './debug/lf';
@@ -226,13 +224,7 @@ export function App() {
   );
 
   onMount(() => {
-    // First: pipe console.error + uncaught errors into the native log, so even a plugin-host init
-    // failure below is captured in a release build (no visible WebView2 console otherwise).
-    installFrontendLogPipe();
-    // Native MIDI next, before anything sends: its subscribe answers the input epoch every command and
-    // note of this page carries (the outbox holds them until then), and natively releases what an earlier
-    // page held. Its events, what its bindings fire in the UI (`src/app/midi-actions.ts`).
-    onCleanup(installMidiActions());
+    // The log pipe, native MIDI and the engine's boot chain started before this render (`src/main.tsx`).
     onCleanup(registerSettingsOpener(showSettings));
     // Keyboard transport (the named actions of `src/app/actions.ts`, plus 1–5) + the Escape popover
     // close + the pointer-blur discipline: `src/app/transport-keys.ts`. Window-level, so it never
@@ -256,9 +248,6 @@ export function App() {
     onCleanup(installCloseGuard());
     // No master volume to send here: the feed's first (reset) frame sends the persisted one when the
     // engine has none (`adoptSettings`, `src/ui/state/engine-store.ts`).
-    // The engine's boot chain — its device, local recovery of the jam, the plugin host (a no-op in the
-    // browser build, which has no engine): `src/app/boot.ts`.
-    onCleanup(bootEngine());
     // A release build asks once whether a newer version is out (`src/app/update.ts`).
     void checkForUpdate();
 

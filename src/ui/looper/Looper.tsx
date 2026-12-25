@@ -436,7 +436,7 @@ function TrackLane(props: {
     if (selected && !was && !pressed && laneEl) revealLane(laneEl);
     pressed = false;
     return selected;
-  }, looper.selectedTrack() === props.index);
+  }, props.index === 0); // the store's start: a page reloaded onto another lane mounts with it selected
 
   return (
     <div
@@ -717,7 +717,7 @@ export function Looper(props: { returnFocus?: (el: HTMLElement | undefined) => v
     silence: '',
   }));
   let prevHasMaster = false;
-  let prevSelected = looper.selectedTrack();
+  let prevSelected = 0;
   createEffect(() => {
     const cur = Array.from({ length: looper.trackCount }, (_, i) => {
       const t = looper.track(i)();
