@@ -85,9 +85,7 @@ which it answers with `Tuner` or `Refused` (it does not close the tuner when a s
 that rule is the engine's, `tests/tuner.rs`), and the take chain's mark (`SetChain`) on a lane scripted
 EMPTY, which it answers with the lane's `Lane` (the handoff is scripted),
 so a probe proves gesture → command and frame → screen, never the engine
-(`verify/probes/engine-seam.mjs` is the pattern). The chain per slot is modelled whole (`src/platform/chain-fake.ts`, `docs/unit-contract.md` §10), on when the init
-script also sets `window.__lfChainFake = true` (without it the platform's `chain` is unavailable and the slot
-row draws the fixed topology, which no Tauri build does): the platform's
+(`verify/probes/engine-seam.mjs` is the pattern). The chain per slot is modelled whole (`src/platform/chain-fake.ts`, `docs/unit-contract.md` §10): the platform's
 `chain` answers add, remove, move and reload with `chains` frames, the batch's unit commands switch the
 model, each seated unit gets a meter on every frame the fake makes (an active OTT's bands and an active
 ECHO's, REVERB's and RING MOD's `out` on the fake's own 60 Hz timer), and its seams sit on
@@ -105,8 +103,10 @@ refuse an edit (`editAnswer`), and, set by an init script, hold the subscribe's 
 (or the one a probe scripts). The export's master is the engine's; asked with the master, the fake
 answers a dry sum under those tracks' volume and mute and the master's the UI sent (NOT the engine's
 sound: no probe tests the master's sound).
-Where a probe needs another native answer (plugin host, ASIO, device
-lists), it substitutes the platform host in the page, so it proves the frontend's handling of that
+The desktop app's own screens (the device settings, the plugin library) show with
+`window.__lfDesktop = true`. Where a probe needs another native answer (plugin host, ASIO, device lists), it
+sets a function there, called with the platform before the app boots, or substitutes
+the platform host in the page, so it proves the frontend's handling of that
 answer, never the native side. It sees Chromium, not WebView2 on the rig.
 
 `pnpm probe` starts Vite on a free port (no HMR, no file watcher), runs each probe as its own process

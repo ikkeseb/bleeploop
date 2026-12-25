@@ -269,7 +269,7 @@ fn editor_open(
     let mut handle = instance.plugin_handle();
     let gui = handle
         .get_extension::<PluginGui>()
-        .ok_or_else(|| "plugin has no gui extension".to_string())?;
+        .ok_or_else(|| "no editor".to_string())?;
 
     // 1. Preferred path: a plugin-owned floating window.
     let floating = GuiConfiguration {

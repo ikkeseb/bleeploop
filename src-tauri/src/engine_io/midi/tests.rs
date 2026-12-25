@@ -20,6 +20,8 @@ const MS: Duration = Duration::from_millis(1);
 struct TestEngine {
     sent: Mutex<Vec<Command>>,
     running: AtomicBool,
+    /// A slot is between two sounds and no take runs.
+    between: AtomicBool,
     full: AtomicBool,
     /// While `full`, how many more sends the ring still takes.
     pass: AtomicU64,
@@ -38,6 +40,10 @@ impl EngineSide for TestEngine {
 
     fn running(&self) -> bool {
         self.running.load(Relaxed)
+    }
+
+    fn between_sounds(&self) -> bool {
+        self.between.load(Relaxed)
     }
 
     fn set_rebuild_hook(&self, hook: Option<Arc<dyn RebuildHook>>) {
@@ -853,6 +859,39 @@ fn in_a_device_gap_a_hold_release_passes_and_a_hold_press_is_dropped() {
     assert_eq!(r.take(), [Command::Action(Action::Hold(0))]);
 }
 
+// Between two sounds a pedal starts no take: REC/DUB, on the selected lane or a named one, and a HOLD press
+// are a bare looper press, and that HOLD's release runs nothing. Every other press runs, a HOLD's release
+// from before the gap ends its take, and a REC/DUB while a take runs (no gap to `between_sounds`) ends it.
+#[test]
+fn between_two_sounds_a_pedal_starts_no_take_and_still_ends_one() {
+    let bound = |number, action, target| Binding { action, target, hold: false, ..hold_pedal("Probe a", number) };
+    let list = vec![
+        hold_pedal("Probe a", 20),
+        hold_pedal("Probe a", 21),
+        bound(22, ActionId::RecDub, None),
+        bound(23, ActionId::RecDub, Some(2)),
+        bound(24, ActionId::PlayStop, None),
+    ];
+    let r = Rig::with((holding(list), None), None, vec![port("Probe a", Some(A))]);
+    let tap = |number: u8| r.send(A, &[[0xb0, number, 127], [0xb0, number, 0]]);
+    r.send(A, &[[0xb0, 20, 127]]);
+    assert_eq!(r.take(), [Command::Action(Action::Hold(0))]);
+    r.engine.between.store(true, Relaxed);
+    r.send(A, &[[0xb0, 20, 0]]);
+    assert_eq!(r.take(), [Command::Action(Action::Release(0))], "a take's end passes");
+    r.events();
+    for number in [21, 22, 23] {
+        tap(number);
+        assert_eq!((r.take(), r.events()), (vec![Command::Press], vec![MidiEvent::Pressed]), "pedal {number}");
+    }
+    tap(24);
+    assert_eq!(r.take(), [Command::Action(Action::PlayStop)]);
+    r.engine.between.store(false, Relaxed);
+    tap(22);
+    tap(21);
+    assert_eq!(r.take(), [Action::RecDub, Action::Hold(0), Action::Release(0)].map(Command::Action));
+}
+
 // Decision 7: a new document (a reload, a recovery) subscribes, which releases the old one's holds and
 // refuses its late input of every kind (a note, a slot pick, a panic, a blur), and cancels a learn
 // the old page left listening (an unload runs no cleanup); a blur releases the document's holds;
@@ -1545,6 +1584,135 @@ fn a_queued_synth_pick_reaches_its_reseated_synth_through_the_gate_before_a_late
     assert_eq!(host.core.gate_dropped.load(Relaxed), 0);
 
     synth.release();
+}
+
+/// A recall's plugin loads, each waiting inside its load until `open`.
+struct SlowLoads {
+    entered: Arc<AtomicBool>,
+    open: Arc<AtomicBool>,
+}
+
+impl super::super::rig::host::Loader for SlowLoads {
+    fn open(
+        &self,
+        _: crate::host::owned_plugin::PluginFormat,
+        _: &super::super::chain::PluginRef,
+        unit: super::super::unit_host::UnitHost,
+        sink: crate::host::owned_plugin::EventSink,
+        tone: Option<crate::host::tone::ToneBinding>,
+        gate: Option<crate::host::unit_owner::LoadGate>,
+    ) -> Result<(crate::host::unit_owner::UnitOwner, crate::host::unit_owner::Answer), crate::host::unit_owner::LoadFail> {
+        use crate::host::unit_owner::test_support::{spawn_fake_unit_gated, FakePluginConfig};
+        let (entered, open) = (self.entered.clone(), self.open.clone());
+        let on_load: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            entered.store(true, Relaxed);
+            while !open.load(Relaxed) {
+                std::thread::sleep(MS);
+            }
+        });
+        spawn_fake_unit_gated(unit, sink, tone, FakePluginConfig { on_load: Some(on_load), ..Default::default() }, gate)
+    }
+
+    fn sink(&self, _: lf_engine::UnitId) -> crate::host::owned_plugin::EventSink {
+        Arc::new(|_| {})
+    }
+
+    fn notice(&self, _: &lf_rig::Notice) {}
+}
+
+// A named sound that keeps the plugin file of the one playing loads only once the old chain has left and
+// closed (`rig/recall.rs`). A REC pedal pressed in that time starts nothing: the engine would hold the new
+// chain until the take ended, so the take would be silent from end to end. Once the sound plays the same
+// pedal records.
+#[test]
+fn a_rec_pedal_starts_no_take_while_the_old_sound_has_left_and_the_new_one_loads() {
+    use super::super::chain::{PluginRef, UnitSpec};
+    use super::super::chain_cmds::{Added, Chains};
+    use super::super::rig::recall::{Recall, RecallUnit};
+    use super::super::test_rig::{TestDevice, PATIENCE};
+    use crate::host::tone::{encode, Tone, ToneStore};
+    use crate::host::unit_owner::test_support::{spawn_fake_unit, FakePluginConfig};
+    use lf_engine::{LaneState, UnitKind};
+
+    let until = |what: &str, cond: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + PATIENCE;
+        while !cond() {
+            assert!(Instant::now() < deadline, "timed out waiting for: {what}");
+            std::thread::sleep(MS);
+        }
+    };
+    let folder = Scratch::new("recall-gap");
+    let tones = ToneStore::new(folder.0.join("tones"));
+    std::fs::create_dir_all(folder.0.join("tones")).unwrap();
+    let device = TestDevice::start(48_000, 256, MS, |_| 0.0);
+    let host = device.host().clone();
+    let feed = super::super::feed::FeedThread::spawn(host.clone()).unwrap();
+    let lane = || super::super::lock(&host.core.ends).as_ref().expect("an engine").overview.lane(0).state;
+    let playing = || super::super::lock(&host.core.state).model.snapshot().chains[0].units.iter().map(|u| u.id).collect::<Vec<_>>();
+
+    // The sound that plays: the amp as unit 1.
+    let amp = PluginRef { format: "clap".into(), path: r"C:\plugins\amp.clap".into(), id: "test.amp".into() };
+    let spec = || UnitSpec { kind: UnitKind::Plugin, plugin: Some(amp.clone()), params: None, bypass: false };
+    let doc = Arc::new(crate::host::PluginHostState::default());
+    let page = doc.begin_frontend_session();
+    let chains = Arc::new(Chains::new());
+    let fake = |_: crate::host::owned_plugin::PluginFormat, _: &PluginRef, unit, sink, tone| spawn_fake_unit(unit, sink, tone, FakePluginConfig::default());
+    assert_eq!(chains.add(&host, (&doc, page), Some(&tones), 0, 1, spec(), 0, None, Arc::new(|_| {}), &fake), Ok(Added::Seated));
+    let rig = Arc::new(super::super::rig::Rig::new(Some(folder.0.clone()), super::super::rig::files()));
+    rig.open(&host);
+
+    // The pedal: REC/DUB on the selected track.
+    let core = hosted(Arc::new(host.clone()), store::empty(), None, None, None);
+    core.set_ports(vec![port("Pedal", Some(A))]);
+    let midi = MidiHost { core, wake: None, port_thread: None };
+    let epoch = midi.subscribe(1.0, Box::new(|_| {}));
+    assert!(midi.learn(epoch, ActionId::RecDub, None));
+    let press = || {
+        for value in [127, 0] {
+            midi.core.message(A, Instant::now(), &[0xb0, 20, value]);
+        }
+        assert!(device.wait_blocks(8), "the device runs");
+    };
+    press();
+    for command in [Command::SetBpm(240.0), Command::SetFixedLength(false)] {
+        host.send(TimedCommand { frame: None, command }).unwrap();
+    }
+    assert_eq!(lane(), LaneState::Empty, "the learn itself runs nothing");
+
+    // The other sound: the same amp under its own settings, as unit 10.
+    let saved = encode(&Tone { identity: amp.clone(), name: "a saved sound".into(), state: b"saved".to_vec() });
+    let tone_token = chains.park_named((&doc, page), Some(&tones), 0, &saved, &amp).unwrap().token;
+    let units = vec![RecallUnit { id: 10, spec: spec(), source: false, tone_token }];
+    let (entered, open) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let recall = {
+        let loader = SlowLoads { entered: entered.clone(), open: open.clone() };
+        let (rig, host, chains, tones, doc) = (rig.clone(), host.clone(), chains.clone(), tones.clone(), doc.clone());
+        std::thread::spawn(move || {
+            Recall { rig: &rig, host: &host, chains: &chains, tones: Some(&tones), loader: &loader }.run((&doc, page), 0, &units, 1.0, true)
+        })
+    };
+    until("the new sound's amp loads", &|| entered.load(Relaxed) || recall.is_finished());
+    let sounding = playing();
+    press();
+    let pressed = lane();
+    open.store(true, Relaxed);
+    if pressed != LaneState::Empty {
+        // The take holds the new chain out: end it, so the recall answers.
+        host.send(TimedCommand { frame: None, command: Command::Clear(0) }).unwrap();
+    }
+    until("the recall answers", &|| recall.is_finished());
+    assert_eq!((recall.join().unwrap(), sounding, playing()), (Ok(true), vec![], vec![10]), "the old sound left before the new one came");
+    assert_eq!(pressed, LaneState::Empty, "a take began while the slot had no sound");
+
+    press();
+    assert_eq!(lane(), LaneState::Recording, "with the sound in, the pedal records");
+    press();
+    assert_ne!(lane(), LaneState::Recording, "and ends its take");
+    drop(midi);
+    rig.close(&host);
+    chains.unload_all(&host);
+    chains.join_all();
+    feed.stop();
 }
 
 /// What v0.8.9's store wrote (`git show v0.8.9:src-tauri/src/engine_io/midi/store.rs`, `Store::write`:

@@ -84,7 +84,7 @@ await probe(async ({ browser, open }) => {
     const { page } = await open({
       context,
       viewport: { width: 1280, height: 820 },
-      init: (p) => p.addInitScript(() => { window.__lfEngineFake = true; window.__lfChainFake = true; }),
+      init: (p) => p.addInitScript(() => { window.__lfEngineFake = true; }),
     });
     await page.waitForFunction(() => window.__lf.native.opened.length > 0, undefined, { timeout: 10_000 });
     await page.evaluate(async (dir) => {

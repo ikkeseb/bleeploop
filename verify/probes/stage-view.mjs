@@ -1585,6 +1585,9 @@ await probe(async ({ browser, open }) => {
   });
 
   await group('count', async () => {
+    // a synth in slot A: a take has something to hear, so the line has nothing to warn of
+    await page.evaluate(() => window.__lf.selectSynth(0, 'lead'));
+    await page.waitForFunction(() => window.__lf.chainRow()[0].units[0]?.state === 'seated');
     await setOpen(true);
     for (const v of VIEWS) {
       await showView(v.id);
@@ -1644,6 +1647,8 @@ await probe(async ({ browser, open }) => {
     const drift = await moved(250);
     console.log(JSON.stringify({ countedLater: { count: counted.count, msg: counted.msg, movedPx: drift, ...rest } }));
     assert.ok(drift < 20, `under that count the loop is held at its start (${drift} px moved in 250 ms)`);
+    await boot(page);
+    await page.evaluate(() => { const { host, chains } = window.__lf.native.chain; return host.remove(chains()[0].units[0].id); });
   });
 
   await group('cue', async () => {
@@ -2581,8 +2586,11 @@ await probe(async ({ browser, open }) => {
       });
       return seen;
     };
-    // Slot A plays its input, so its card has a meter.
-    await page.evaluate(() => import('/src/ui/state/instrument.ts').then((m) => m.selectOff(0)));
+    // Slot A plays its input, so its card has a meter: the keys group's drum synth goes.
+    await page.evaluate(async () => {
+      const { host, chains } = window.__lf.native.chain;
+      for (const u of chains()[0].units) await host.remove(u.id);
+    });
     for (const end of ['resize', 'takes', 'tempo']) {
       const open = await lanesAfter(null, end);
       assert.ok(open.drawn > 0, 'the count sees the lanes draw');

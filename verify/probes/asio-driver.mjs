@@ -1,7 +1,6 @@
 /**
  * The ASIO driver picker, the driver-range Buffer select and the no-device honesty, in engine mode on the
- * web engine fake (`window.__lfEngineFake`) with the native chrome on (host.web.ts served with
- * `available: true`) and a scripted ASIO host in the page:
+ * web engine fake (`window.__lfEngineFake`) with `__lfDesktop` and a scripted ASIO host in the page:
  *
  * - a first open that fails: the slot note says no audio device is open (not "No plugins found"), the
  *   disabled rescan button's title says why, Diagnostics' engine row carries the reason, and the open's
@@ -45,18 +44,16 @@ await probe(async ({ open }) => {
     init: async (p) => {
       await p.addInitScript(() => {
         window.__lfEngineFake = true;
-        window.__lfFakeOpenError = 'fake: Buffer size 64 is not in the supported range 512..=512';
+        window.__openError = 'fake: Buffer size 64 is not in the supported range 512..=512';
+        window.__lfDesktop = ({ engine }) => {
+          const open = engine.open;
+          engine.open = async (request, force) => {
+            if (!window.__openError) return open(request, force);
+            engine.opened.push(request);
+            throw new Error(window.__openError);
+          };
+        };
         localStorage.setItem('lf.audioDevices', JSON.stringify({ bufferFrames: 64, asioEnabled: true }));
-      });
-      await p.route('**/src/platform/host.web.ts*', async (route) => {
-        const response = await route.fetch();
-        let body = await response.text();
-        const push = 'webEngineFake.opened.push(request);';
-        if (!body.includes('available: false') || !body.includes(push)) throw new Error('Could not script host.web.ts');
-        body = body
-          .replace('available: false', 'available: true')
-          .replace(push, `${push} if (globalThis.__lfFakeOpenError) throw new Error(globalThis.__lfFakeOpenError);`);
-        await route.fulfill({ response, body });
       });
     },
   });
@@ -148,7 +145,7 @@ await probe(async ({ open }) => {
     const close = engine.close.bind(engine);
     engine.close = async () => { calls.push('close'); return close(); };
     window.__asioFake = asio;
-    delete window.__lfFakeOpenError;
+    delete window.__openError;
     await settings.probeAsio(true);
     // The driver started and no device runs yet: DEVICE claims neither low latency nor a block length.
     const deviceRow = async () => {

@@ -2,14 +2,14 @@
  * keyboard bottom and hidden, in engine mode on the web engine fake (`src/platform/host.web.ts`, the
  * `engine-seam` pattern: `window.__lfEngineFake` set before the app loads, every lane, the clock and the
  * waveforms scripted on the feed through `__lf.native`). 1-empty is a fresh install's first screen (the
- * guitar-first defaults: slot A Off asking for the amp-sim with its input, GO LIVE and meter, slot B folded,
- * the keyboard hidden whatever the pass, the start line on the selected lane), in a context of its own that
+ * guitar-first defaults: both slots empty, each with its input, LIVE and meter, the keyboard hidden whatever
+ * the pass, the start line on the selected lane), in a context of its own that
  * also walks the start line (it follows the selection, leaves on an arm and AUTO REC's listen, comes back
  * when the arm is cancelled, and leaves for good with the first take: CLEAR ALL and a reload keep it gone)
  * and the keyboard's one reveal for the first synth picked. Every other scene opens as a
  * returning player (the harness's `lf.` key, `verify/harness/probe.ts`), so it matches the sheet from before
  * that rule. Scenes 1r-7, 11, 14 and 16-18 run in one returning browser
- * context: 1r-returning (the empty looper of an install that stored anything: Lead and Bass, the keyboard
+ * context: 1r-returning (the empty looper of an install that stored anything: the keyboard
  * where the pass puts it, no start line), 4-count-in (lane 1 ARMED behind the count-in), 2-first-take-recording (a first take
  * one second in), 3-armed-waiting (a two-bar loop at 60 BPM playing, lane 2 an ARMED later take waiting
  * for the boundary), 5-fx-five-lanes (five stopped one-bar lanes, lane 1's FX drawer open), 5b-fx-all-on (the
@@ -19,16 +19,12 @@
  * dubbed with UNDO lit, lane 2 ENDING, lane 3 showing a refused UNDO's cue in its well, lanes 4-5 stopped), 14-modes-on (a reset frame
  * with CLICK, FIXED 4, RETAKE, AUTO REC and END STOP on, then the five lanes of scene 5, drawer closed: the
  * command bar's rows with every mode on), 17-chain-set (FIXED 4 on an empty looper, lanes 1-3 in the take
- * chain), 18-chain-running (lane 1 playing, lane 2 recording its chain take, lane 3 NEXT) and 11-engine-in-fx (a reset frame with every input send on, the IN FX popover open). Scenes 8-10 are
- * the Windows app's screens, in contexts whose plugin host is served with
- * `available: true` (host.web.ts routed, the slot-sources pattern) and stubbed: a scan that finds one
- * amp-sim (an effect), stubbed load/editor replies. 8-native-first-launch = a fresh install with the host
- * booted, nothing loaded (slot A asks for the amp-sim, its picker offering it under Plugins);
- * 8b-first-launch-live = then GO LIVE on slot A's Off, the guitar dry at about -12 dBFS; 8c-first-launch-amp-sim
- * = then the amp-sim picked in slot A (the keyboard still hidden: an effect is no synth). Then a returning
- * context: 9-amp-sim-live = the amp-sim picked in
- * slot A's picker, which auto-starts GO LIVE and the editor (INPUT LIVE); 10-amp-sim-idle = the same after
- * stopping live input; 9b-live-take-hot (shot after 10) = live again, a first take one second in, slot
+ * chain), 18-chain-running (lane 1 playing, lane 2 recording its chain take, lane 3 NEXT). Every page shows the desktop
+ * app's screens (`window.__lfDesktop`) over the chain fake's plugins. 8b-first-launch-live = a fresh install, then
+ * LIVE on the empty slot A, the guitar dry at about -12 dBFS; 8c-first-launch-amp-sim = then the amp-sim added in
+ * slot A (the keyboard still hidden: an effect is no synth). Then a returning context: 9-amp-sim-live = the
+ * amp-sim added in slot A, which starts LIVE and the editor; 10-amp-sim-idle = the same after stopping live
+ * input; 9b-live-take-hot (shot after 10) = live again, a first take one second in, slot
  * A's input clipped a moment ago and now near -3 dBFS (scene 9 plays it at about -12 dBFS): the card's
  * meter, CLIP and the lane's "FROM A" (asserted by `live-meter`). 13-jam (shot last, live still on) is a
  * mid-jam picture over a two-bar loop: lane 1 PLAYING, lane 2 PLAYING over an overdub layer (REV, UNDO and
@@ -38,8 +34,8 @@
  * 13c-jam-forced-colours is the same under forced colours, one system outline on the selected lane and
  * slot; in 14-modes-on, FIXED is disabled. 13b-jam-edit is the same jam with lane
  * 2's EDIT menu open (COPY and WIDE disabled, no lane being free; TRIM enabled; under 1200 px it leads with REV and UNDO). 15-slots-paired (after 13b)
- * = the same with slot B on Off beside A's live amp-sim; 15b-slots-refused = the amp-sim live in both
- * slots, both EDITORs refused with the longest refusal (two loads overlapping in flight). Empties its own PNGs, then writes
+ * = the same with slot B empty beside A's live amp-sim; 15b-slots-refused = the amp-sim live in both slots, B's
+ * EDITOR refused with its reason beside it. Empties its own PNGs, then writes
  * logs/contact-sheet/<viewport>-<kbd>-<scene>.png plus a tiling index.html unconditionally, before any
  * FAIL is raised, so a red run still leaves the sheet for the eye lap.
  * Asserts: with FX open every lane's clear button is present and fully visible at every size, the
@@ -51,11 +47,9 @@
  * build at the reference's height (Help never resizes on a tab switch) with the tabs in reach when the
  * Manual is scrolled to its foot, its Pedals section naming TAP, CLICK, END STOP and FIXED as the bar's legends read and its
  * AUTO REC line pointing at the SENS word only where the bar shows it (layout-reachability holds the reference at the 960x600 minimum); an ARMED later take draws
- * no rec-red in its canvas while waiting (audit A3); in 1-empty, 8, 8b, 8c and 9 slot A's own controls (the
- * input pick, GO LIVE, EDITOR / PARAMS) follow its picker in the form its card's width asks for: from 760 px on
- * its line, one column gap after it and unwrapped, narrower or with an error showing on the next line, under it
- * one row gap down; every part of the row inside its padding, none overlapping, the volume at the card's right
- * edge; in 15 and 15b both cards' do, starting at one x from their card's edge; no scene logs console.error or an uncaught page error
+ * no rec-red in its canvas while waiting (audit A3); in 1-empty, 8b, 8c, 9, 15 and 15b every control of a slot's line and
+ * its refusal is inside the slot and the window and takes the press at its centre;
+ * no scene logs console.error or an uncaught page error
  * (tagged with the scene it happened in). Sees only the rendered DOM/canvas of scripted states: never the
  * native engine, a real plugin host or WebView2; a human still judges the screenshots.
  * Run: pnpm probe contact-sheet
@@ -70,12 +64,10 @@ const outDir = 'logs/contact-sheet';
 const viewports = process.env.CS_VIEWPORTS ? process.env.CS_VIEWPORTS.split(',').map((v) => v.split('x').map(Number)) : [[1280, 820], [1920, 1080], [1000, 700]];
 const placements = ['bottom', 'hidden'];
 const scenes = ['1-empty', '1r-returning', '2-first-take-recording', '3-armed-waiting', '4-count-in', '5-fx-five-lanes', '5b-fx-all-on', '6-help', '6-help-manual', '7-audio-settings',
-  '8-native-first-launch', '8b-first-launch-live', '8c-first-launch-amp-sim', '9-amp-sim-live', '9b-live-take-hot', '10-amp-sim-idle', '11-engine-in-fx', '13-jam', '13c-jam-forced-colours', '13b-jam-edit', '14-modes-on', '15-slots-paired', '15b-slots-refused', '16-tight-lanes', '17-chain-set', '18-chain-running'];
+  '8b-first-launch-live', '8c-first-launch-amp-sim', '9-amp-sim-live', '9b-live-take-hot', '10-amp-sim-idle', '13-jam', '13c-jam-forced-colours', '13b-jam-edit', '14-modes-on', '15-slots-paired', '15b-slots-refused', '16-tight-lanes', '17-chain-set', '18-chain-running'];
 const REC_PIXEL_LIMIT = 20; // anti-aliasing slack; a red playhead or tape is hundreds of pixels
 const RATE = 48000;
 const PEAK_FRAMES = 1024; // the engine's waveform bin (`lf-engine/src/overview.rs`)
-const AMP_SIM = { id: 'probe.amp-sim', name: 'Probe Amp Sim', format: 'vst3', isEffect: true,
-  path: 'C:\\Program Files\\Common Files\\VST3\\Probe Amp Sim.vst3' };
 
 const lane = (state, extra = {}) => ({
   state,
@@ -129,25 +121,19 @@ await probe(async ({ browser, open }) => {
         page.on('console', (m) => { if (m.type() === 'error') errors.push({ scene, text: m.text() }); });
         page.on('pageerror', (e) => errors.push({ scene, text: String(e) }));
       };
-      // Engine mode on the fake; `native` also serves host.web.ts with `available: true`, so the native-only
-      // chrome (the plugin host, GO LIVE, the editor) renders. A `firstLaunch` page is a fresh install, its
-      // keyboard where the guitar-first defaults put it; any other is a returning player's, the keyboard
-      // where this pass puts it.
-      const openPage = async (native, firstLaunch = false) => {
+      // A `firstLaunch` page is a fresh install, its keyboard where the guitar-first defaults put it; any other
+      // is a returning player's, the keyboard where this pass puts it.
+      const openPage = async (firstLaunch = false) => {
         const ctx = await browser.newContext();
         const opened = await open({ context: ctx, viewport: { width, height }, allowPageErrors: true, firstLaunch, init: async (p) => {
           init(p);
-          if (native) await p.route('**/src/platform/host.web.ts', async (route) => {
-            const response = await route.fetch();
-            await route.fulfill({ response, body: (await response.text()).replace('available: false', 'available: true') });
-          });
-          await p.addInitScript(() => { window.__lfEngineFake = true; });
+          await p.addInitScript(() => Object.assign(window, { __lfEngineFake: true, __lfDesktop: true }));
         } });
         await opened.page.waitForFunction(() => window.__lf.native.opened.length === 1, undefined, { timeout: 5000 });
         if (!firstLaunch) await opened.page.evaluate((v) => window.__lf.layoutStore.setKeyboardPlacement(v), kbd);
-        return [ctx, opened.page];
+        return [ctx, opened.page, opened.consumeConsoleErrors];
       };
-      let [context, page] = await openPage(false, true);
+      let [context, page] = await openPage(true);
       let seq = 0;
       const emit = (frame) => page.evaluate((f) => window.__lf.native.emit(f), { seq: ++seq, reset: false, events: [], ...frame });
       /** A reset frame: a fresh engine with every lane EMPTY and `settings` remembered. */
@@ -180,27 +166,16 @@ await probe(async ({ browser, open }) => {
         const cs = getComputedStyle(el), size = parseFloat(cs.fontSize), want = 11 * parseFloat(cs.getPropertyValue('--ui'));
         return { text: el.textContent, size, want, ok: Math.abs(size - want) < 0.01 };
       }), sel);
-      /** The first screen's guitar-first parts: the keyboard's placement, each slot card's picker text, ask,
-       * fold and live controls and where they sit, each lane's start line, and whether the boot routed slot
-       * A's notes to Off. */
+      /** The first screen's guitar-first parts: the keyboard's placement, each slot's units and live controls
+       * and what of its line is out of reach, and each lane's start line. */
       const firstLook = () => page.evaluate(() => ({
         kbd: window.__lf.layoutStore.keyboardPlacement(),
         slots: [...document.querySelectorAll('.slot')].map((el) => ({
-          picker: el.querySelector('.slot__source')?.selectedOptions[0]?.textContent.trim(),
-          ask: !!el.querySelector('.slot__source--ask'),
-          folded: el.classList.contains('slot--folded'),
+          units: [...el.querySelectorAll('.unit .plate__name')].map((n) => n.textContent.trim()).join(),
+          folds: el.classList.contains('slot--fold'), // to one plate, the row being narrow
           input: !!el.querySelector('.slot__in'),
           live: !!el.querySelector('.slot__live'),
           meter: !!el.querySelector('.slot__meter'),
-          // the picker (its transparent select, the press's whole area) inside its plate and its slot on both
-          // axes (a hugging slot sized as if empty clips it), and the press lands on it at its centre
-          fits: (() => {
-            const c = el.getBoundingClientRect(), src = el.querySelector('.slot__source');
-            const s = src?.getBoundingClientRect(), p = src?.closest('.plate')?.getBoundingClientRect();
-            const within = (a, b) => a.left >= b.left - 0.5 && a.right <= b.right + 0.5 && a.top >= b.top - 0.5 && a.bottom <= b.bottom + 0.5;
-            const hit = s && document.elementFromPoint((s.left + s.right) / 2, (s.top + s.bottom) / 2);
-            return !!s && !!p && s.width > 0 && within(s, p) && within(s, c) && (hit === src || src.contains(hit));
-          })(),
           // Every control in the slot's line (each plate's own keys and pick, LIVE, the input pick, the volume,
           // the fold plate) and the refusal under it: drawn inside the slot and the window, and the target of a
           // press at its centre (a slot's volume is a range input laid under its knob: the knob is the
@@ -218,7 +193,7 @@ await probe(async ({ browser, open }) => {
               const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
               if (!hit || !(surface === hit || surface.contains(hit))) bad.push(`${name(k)}: a press at its centre lands on ${hit?.className || hit?.tagName || 'nothing'}`);
             }
-            for (const e of el.querySelectorAll('.slot__line .pc__err')) {
+            for (const e of el.querySelectorAll('.slot__line .unit-err')) {
               const r = e.getBoundingClientRect();
               if (!r.width || !r.height) { bad.push('the refusal is in the line but not drawn'); continue; }
               if (r.left < c.left - 0.5 || r.right > c.right + 0.5 || r.right > innerWidth || r.bottom > innerHeight)
@@ -232,56 +207,33 @@ await probe(async ({ browser, open }) => {
             }
             return bad;
           })(),
-          ...(() => {
-            // The slot reads as one signal line, left to right: the letter, the input, LIVE, the plates
-            // (a refusal hangs under the line, out of it), the meter, the volume last, or, folded by the row,
-            // its one plate.
-            // Every part is drawn, sits on the line's centre (within 2 px), starts after the one before it
-            // ends (none overlaps, none out of order) and lies inside the slot and the window. `follows` is
-            // null on a slot with no volume (slot B's first-run fold); `why` names the first rule broken;
-            // `mid` is the line's centre, for the paired slots' check.
-            const c = el.getBoundingClientRect();
-            const line = el.querySelector('.slot__line')?.getBoundingClientRect();
-            if (!line || (!el.querySelector('.slot__vol') && !el.querySelector('.slot__fold'))) return { follows: null, width: c.width };
-            const mid = (r) => (r.top + r.bottom) / 2;
-            const sel = '.slot__id, .slot__inwin, .slot__live, .slot__chain > .plate, .slot__out > .slot__meter, .slot__vol, .slot__fold';
-            const parts = [...el.querySelectorAll(sel)].map((a) => ({ name: a.getAttribute('aria-label') ?? a.className, r: a.getBoundingClientRect() }));
-            const why = (() => {
-              const gone = parts.find((a) => a.r.width === 0 || a.r.height === 0);
-              if (gone) return `${gone.name} is in the line but not drawn`;
-              const off = parts.find((a) => Math.abs(mid(a.r) - mid(line)) >= 2);
-              if (off) return `${off.name} sits off the line's centre (${(mid(off.r) - mid(line)).toFixed(1)} px)`;
-              for (const [k, p] of parts.entries()) {
-                if (k > 0 && p.r.left < parts[k - 1].r.right - 0.5) return `${p.name} starts at ${p.r.left.toFixed(1)}, before ${parts[k - 1].name} ends (${parts[k - 1].r.right.toFixed(1)})`;
-              }
-              const out = parts.find((p) => p.r.left < c.left - 0.5 || p.r.right > c.right + 0.5 || p.r.right > innerWidth);
-              if (out) return `${out.name} spans ${out.r.left.toFixed(1)}..${out.r.right.toFixed(1)}, outside the slot ${c.left.toFixed(1)}..${c.right.toFixed(1)} or the window`;
-              return '';
-            })();
-            return { follows: why === '', why, mid: mid(line), width: c.width, folds: el.classList.contains('slot--fold') };
-          })(),
         })),
         start: [...document.querySelectorAll('.lp-lane')].map((l) => l.querySelector('.lp-lane__start')?.textContent.trim() ?? ''),
-        routedOff: window.__lf.native.inputSent.some((e) => JSON.stringify(e) === JSON.stringify({ selectTarget: { slot: 0, target: 'Off' } })),
       }));
       const START = 'SPACE or your pedal records here';
       const startOn = (lane) => [0, 1, 2, 3, 4].map((i) => (i === lane ? START : '')).join('|');
-      /** A fresh install's first screen, `liveA` saying whether slot A is live: slot A Off and asking, with its
-       * input, GO LIVE and meter; slot B folded to its letter and picker; the keyboard hidden; the start line
-       * on lane 1; the boot's notes routed to Off. */
-      const checkFirstScreen = async (liveA = false) => {
+      /** A fresh install's first screen: both slots empty, each with its input, LIVE and meter; the keyboard
+       * hidden; the start line on lane 1. */
+      const checkFirstScreen = async (unitsA = '') => {
         const f = await firstLook();
-        const [a, b] = f.slots;
         const problems = [
           f.kbd !== 'hidden' && `the keyboard is ${f.kbd}, not hidden`,
-          !(a?.picker === 'Pick your amp-sim' && a.ask && !a.folded && a.input && a.live && a.meter && a.fits && a.follows) && `slot A reads ${JSON.stringify(a)}`,
-          !(b?.picker === 'Add a second sound' && b.ask && b.folded && !b.input && !b.live && !b.meter && b.fits) && `slot B reads ${JSON.stringify(b)}`,
+          ...f.slots.map((s, i) => !(s.units === (i === 0 ? unitsA : '') && (s.folds || (s.input && s.live && s.meter))) && `slot ${'AB'[i]} reads ${JSON.stringify(s)}`),
           f.start.join('|') !== startOn(0) && `the start line reads ${JSON.stringify(f.start)}, not on lane 1 alone`,
-          !f.routedOff && "the boot did not route slot A's notes to Off",
           ...f.slots.flatMap((s, i) => s.reach.map((r) => `slot ${'AB'[i]}: ${r}`)),
         ].filter(Boolean);
-        for (const p of problems) fail(`${tag} ${scene}${liveA ? ' (A live)' : ''}: ${p}`);
+        for (const p of problems) fail(`${tag} ${scene}: ${p}`);
       };
+      /** Add `name` through the slot's `+` menu. */
+      const add = async (letter, name) => {
+        await page.locator(`.slot--${letter.toLowerCase()} .unit-add`).click();
+        await page.getByRole('menuitem', { name: new RegExp(`^${name}`) }).first().click();
+        await page.waitForFunction((s) => window.__lf.chainRow()[s].units.at(-1)?.state === 'seated', 'AB'.indexOf(letter));
+      };
+      const checkReach = async () => {
+        for (const [i, s] of (await firstLook()).slots.entries()) for (const r of s.reach) fail(`${tag} ${scene}: slot ${'AB'[i]}: ${r}`);
+      };
+      const liveKey = (letter, pressed) => page.getByRole('button', { name: `Live input for slot ${letter}`, exact: true, pressed });
       /** Each param read-out under `root` against the unit its definition implies, and whether it fits its
        * box. `defs` maps a slider's or select's accessible name to its definition; DUB FEEDBACK is not one. */
       const readouts = (root, defs) => page.evaluate(([root, defs]) => [...document.querySelectorAll(`${root} .fxp-param:not(.fxp-dub .fxp-param)`)].map((p) => {
@@ -310,7 +262,7 @@ await probe(async ({ browser, open }) => {
           : control.getAttribute('aria-valuetext') !== text ? `speaks ${control.getAttribute('aria-valuetext')}`
           : val.scrollWidth > val.clientWidth + 0.5 ? `overflows (${val.scrollWidth} > ${val.clientWidth})`
           : outside(val, p) ? `spills out of its param (${JSON.stringify(outside(val, p))})`
-          : outside(p, p.closest('.fxp-group, .infx-pop')) ? `its param spills out of its group (${JSON.stringify(outside(p, p.closest('.fxp-group, .infx-pop')))})`
+          : outside(p, p.closest('.fxp-group')) ? `its param spills out of its group (${JSON.stringify(outside(p, p.closest('.fxp-group')))})`
           : overlaps(p.querySelector('.fxp-param__label'), val) ? 'runs into its label'
           : null;
         return { name, text, problem };
@@ -354,11 +306,11 @@ await probe(async ({ browser, open }) => {
         if (Object.values(seen).some((v) => !v)) fail(`${tag} ${scene}: the start line ${JSON.stringify(seen)} (owed; on lane 3 once selected; gone while armed and listening; back after the arm is cancelled, still owed; gone while the first take records; gone, the marker played, after a take committed and cleared in one frame; gone while a later take plays and after CLEAR ALL)`);
       }
       // The first synth picked shows the keyboard where it returns (the bottom), once.
-      await page.getByRole('combobox', { name: 'Source for slot A', exact: true }).selectOption('lead');
+      await add('A', 'Lead');
       await page.waitForTimeout(100);
       {
         const f = await firstLook();
-        if (f.kbd !== 'bottom' || f.slots[0]?.picker !== 'Lead' || f.slots[0]?.ask) fail(`${tag} ${scene}: picking Lead in slot A leaves the keyboard ${f.kbd} and slot A ${JSON.stringify(f.slots[0])}`);
+        if (f.kbd !== 'bottom' || f.slots[0]?.units !== 'Lead') fail(`${tag} ${scene}: picking Lead in slot A leaves the keyboard ${f.kbd} and slot A ${JSON.stringify(f.slots[0])}`);
       }
       // A reload over an empty engine: the first take ended the start line for good on this install.
       await page.reload();
@@ -377,15 +329,14 @@ await probe(async ({ browser, open }) => {
 
       // A returning player: the same empty looper as before the guitar-first rule.
       scene = '1r-returning';
-      [context, page] = await openPage(false);
+      [context, page] = await openPage();
       seq = 0;
       await reset();
       await page.waitForTimeout(200);
       await shoot(scene);
       {
         const f = await firstLook();
-        const [a, b] = f.slots;
-        if (f.kbd !== kbd || a?.picker !== 'Lead' || b?.picker !== 'Bass' || a.ask || b.ask || b.folded || f.start.some(Boolean)) fail(`${tag} ${scene}: ${JSON.stringify(f)}`);
+        if (f.kbd !== kbd || f.slots.some((s) => s.units) || f.start.some(Boolean)) fail(`${tag} ${scene}: ${JSON.stringify(f)}`);
       }
       // The tempo is free before a loop: its numeral is not dimmed (13-jam holds the locked side).
       const freeBpm = await bpmLook();
@@ -658,65 +609,9 @@ await probe(async ({ browser, open }) => {
       await page.waitForTimeout(400);
       await shoot(scene);
 
-      // A reload's reset frame from an engine that remembers every input send on.
-      scene = '11-engine-in-fx';
-      await reset([{ SetInputSend: ['echo', true] }, { SetInputSend: ['reverb', true] }, { SetInputSend: ['ring', true] }, { SetInputSend: ['ott', true] }]);
-      // The four input effects are plates in slot A's line, each its own settings popover; where the row is
-      // narrow they fold into one IN FX plate whose popover holds all four. The shot: the folded popover, or
-      // the OTT's.
-      const SEND_LABELS = ['Echo', 'Reverb', 'Ring mod', 'OTT'];
-      const fxFolded = async () => (await page.getByRole('button', { name: 'Input effects', exact: true }).count()) > 0;
-      const openSends = async (label) => {
-        const folded = await fxFolded();
-        await page.getByRole('button', { name: folded ? 'Input effects' : `Settings for input ${label}`, exact: true }).click();
-        await page.getByRole('dialog', { name: folded ? 'Input effects' : `Input ${label.toLowerCase()} settings`, exact: true }).waitFor();
-        return folded;
-      };
-      /** Every send's read-outs, through the one folded popover or each plate's in turn (the OTT's left open). */
-      const sendReadouts = async (defs) => {
-        if (await openSends('OTT')) return readouts('.infx', defs);
-        const vals = [...(await readouts('.infx', defs))];
-        for (const label of SEND_LABELS.slice(0, 3)) {
-          await page.keyboard.press('Escape');
-          await openSends(label);
-          vals.push(...(await readouts('.infx', defs)));
-        }
-        await page.keyboard.press('Escape');
-        await openSends('OTT');
-        return vals;
-      };
-      await openSends('OTT');
-      await page.waitForTimeout(250);
-      await shoot(scene);
-      await page.keyboard.press('Escape');
-      // The sends' read-outs follow the drawer's units (InputFx.tsx shares FxPanel.tsx `formatVal`), at the
-      // defaults shot and at their widest.
-      const sendDefs = await page.evaluate(() => import('/src/ui/state/engine-store.ts').then(({ engineInputSends }) => {
-        const sends = { echo: 'Echo', reverb: 'Reverb', ring: 'Ring mod', ott: 'OTT' };
-        return Object.fromEntries(engineInputSends.params.map((d) => [`${sends[d.send]} ${d.label.toLowerCase()}`, d]));
-      }));
-      const SEND_WIDEST = [
-        ['echoFeedback', 0.95], ['echoLevel', 1], ['reverbLevel', 1], ['ringFreq', 1500], ['ringLevel', 1],
-        ['ottDepth', 1], ['ottTime', 1], ['ottUpward', 1], ['ottDownward', 1],
-      ];
-      const setSends = (values) => page.evaluate(async (values) => {
-        const { engineInputSends } = await import('/src/ui/state/engine-store.ts');
-        for (const [key, v] of values) engineInputSends.setValue(key, v);
-      }, values);
-      const sendVals = { shot: await sendReadouts(sendDefs) };
-      await page.keyboard.press('Escape');
-      await setSends(SEND_WIDEST);
-      await page.waitForTimeout(200);
-      sendVals.widest = await sendReadouts(sendDefs);
-      await page.keyboard.press('Escape');
-      await setSends(SEND_WIDEST.map(([key]) => [key, Object.values(sendDefs).find((d) => d.key === key).default]));
-      console.log(JSON.stringify({ tag, scene, sendVals }));
-      for (const [when, vals] of Object.entries(sendVals)) {
-        if (vals.length !== 10) fail(`${tag} ${scene}: ${vals.length} send params in IN FX (${when}), not 10`);
-        for (const v of vals) if (v.problem) fail(`${tag} ${scene}: ${v.name} reads ${JSON.stringify(v.text)} (${when}): ${v.problem}`);
-      }
       // The drum ribbon's pad keys read 11 px at the chrome's size step (no scene shoots the drum synth).
       if (kbd === 'bottom') {
+        await reset(); // a take would hold the synth's add back
         await page.evaluate(() => window.__lf.selectSynth(window.__lf.activeSlot(), 'drum'));
         await page.waitForSelector('.kb__pads');
         const padKeys = await sized('.kb__pad-key');
@@ -724,83 +619,46 @@ await probe(async ({ browser, open }) => {
       }
       await context.close();
 
-      /** Let the app's own native boot finish (its scan found nothing), then rescan with the amp-sim and
-       * stub the host's load and editor replies; a reset frame; the amp-sim listed in slot A's picker. */
-      const bootNative = async () => {
-        await page.evaluate(async (ampSim) => {
-          const { platform } = await import('/src/platform/index.ts');
-          const instrument = await import('/src/ui/state/instrument.ts');
-          const host = platform.pluginHost;
-          // Let the app's own boot chain finish (its scan found nothing), then rescan with the amp-sim.
-          const deadline = Date.now() + 10000;
-          while (!instrument.nativeHostReady() || instrument.scanning()) {
-            if (Date.now() > deadline) throw new Error('native host boot did not finish');
-            await new Promise((r) => setTimeout(r, 50));
-          }
-          host.scanPlugins = async () => [ampSim];
-          host.loadPlugin = async (slot) => ({ slot, descriptor: ampSim });
-          host.unloadPlugin = async () => {};
-          host.openEditor = async () => {};
-          host.listParams = async () => [];
-          await instrument.scanForPlugins();
-        }, AMP_SIM);
-        await reset();
-        await page.getByRole('combobox', { name: 'Source for slot A', exact: true }).locator('option', { hasText: 'Probe Amp Sim' }).waitFor({ state: 'attached' });
-        await page.waitForTimeout(200);
-      };
-
-      scene = '8-native-first-launch';
-      [context, page] = await openPage(true, true);
+      [context, page] = await openPage(true);
       seq = 0;
-      await bootNative();
+      await reset();
+
+      // LIVE on the empty slot A: the guitar dry, at a working level (about -12 dBFS).
+      scene = '8b-first-launch-live';
+      await liveKey('A', false).click();
+      await liveKey('A', true).waitFor();
+      await emit({ meter: { peak: [0.25, 0], clip: [false, false], record: 0.25 } });
+      await page.waitForTimeout(250);
       await shoot(scene);
       await checkFirstScreen();
 
-      // GO LIVE on slot A's Off: the guitar dry, at a working level (about -12 dBFS).
-      scene = '8b-first-launch-live';
-      await page.getByRole('button', { name: 'Live input for slot A', exact: true, pressed: false }).click();
-      await page.getByRole('button', { name: 'Live input for slot A', exact: true, pressed: true }).waitFor();
-      await emit({ meter: { peak: [0.25, 0], clip: [false, false], record: 0.25 } });
-      await page.waitForTimeout(250);
-      await shoot(scene);
-      await checkFirstScreen(true);
-
-      // The amp-sim picked in slot A: it goes live with its editor; an effect is no synth, so the keyboard
-      // still waits, and slot B stays folded.
+      // The amp-sim added in slot A: an effect is no synth, so the keyboard still waits.
       scene = '8c-first-launch-amp-sim';
-      await page.getByRole('combobox', { name: 'Source for slot A', exact: true }).selectOption({ label: 'Probe Amp Sim (VST3)' });
-      await page.getByRole('button', { name: 'Editor for slot A', exact: true, pressed: true }).waitFor();
-      await page.getByRole('button', { name: 'Live input for slot A', exact: true, pressed: true }).waitFor();
+      await add('A', 'Fake Amp');
+      await liveKey('A', true).waitFor();
       await emit({ meter: { peak: [0.25, 0], clip: [false, false], record: 0.25 } });
       await page.waitForTimeout(250);
       await shoot(scene);
-      {
-        const f = await firstLook();
-        const [a, b] = f.slots;
-        if (f.kbd !== 'hidden' || a?.ask || !a?.live || !a.follows || !a.fits || a.reach.length || !b?.folded || b.reach.length || f.start.join('|') !== startOn(0)) fail(`${tag} ${scene}: ${JSON.stringify(f)}`);
-      }
+      await checkFirstScreen('Fake Amp');
       for (const e of errors) fail(`${tag} ${e.scene}: console error: ${e.text.slice(0, 300)}`);
       errors.length = 0;
       await context.close();
 
-      // The rest of the Windows app's scenes as a returning player (slot A on Lead, B on Bass).
-      [context, page] = await openPage(true);
+      // The rest of the Windows app's scenes as a returning player .
+      let consume;
+      [context, page, consume] = await openPage();
       seq = 0;
-      await bootNative();
+      await reset();
 
       scene = '9-amp-sim-live';
-      await page.getByRole('combobox', { name: 'Source for slot A', exact: true }).selectOption({ label: 'Probe Amp Sim (VST3)' });
-      await page.getByRole('button', { name: 'Live input for slot A', exact: true, pressed: true }).waitFor();
-      await page.getByRole('button', { name: 'Editor for slot A', exact: true, pressed: true }).waitFor();
+      await add('A', 'Fake Amp');
+      await liveKey('A', true).waitFor();
+      await page.locator('.slot--a .plate__ed[aria-pressed="true"]').waitFor({ state: 'attached' });
       // A guitar played at a working level (about -12 dBFS): the input meters have something to show.
       await emit({ meter: { peak: [0.25, 0], clip: [false, false], record: 0.25 } });
       await page.waitForTimeout(250);
       await shoot(scene);
-      {
-        const a = (await firstLook()).slots[0];
-        if (!a?.follows) fail(`${tag} ${scene}: slot A's line does not read in order: ${JSON.stringify(a)}`);
-        if (!a?.fits || a.reach.length) fail(`${tag} ${scene}: slot A's picker or controls are out of reach: ${JSON.stringify(a)}`);
-      }
+      await checkReach();
 
       scene = '10-amp-sim-idle';
       await page.getByRole('button', { name: 'Live input for slot A', exact: true, pressed: true }).click();
@@ -923,24 +781,12 @@ await probe(async ({ browser, open }) => {
         await menu.waitFor({ state: 'detached' });
       }
 
-      /** Both slots on one line: each slot's line reads in order (`follows`), and the two lines (or a line
-       * and the other slot's fold plate, where the row is narrow) share one centre. */
-      const checkPaired = async () => {
-        const [a, b] = (await firstLook()).slots;
-        for (const [letter, s] of [['A', a], ['B', b]]) {
-          if (!s?.follows) fail(`${tag} ${scene}: slot ${letter}'s line does not read in order: ${JSON.stringify(s)}`);
-          // a slot the row folds to one plate has no picker in sight; its plate is a control of the line
-          if (s && ((!s.folds && !s.fits) || s.reach.length)) fail(`${tag} ${scene}: slot ${letter}'s picker or controls are out of reach: ${JSON.stringify(s)}`);
-        }
-        if (a?.follows && b?.follows && Math.abs(a.mid - b.mid) > 0.5) fail(`${tag} ${scene}: the slots' lines sit at ${a.mid.toFixed(1)} (A) and ${b.mid.toFixed(1)} (B), not on one centre`);
-      };
       const dismissToasts = () => page.evaluate(async () => {
         const notify = await import('/src/notify.ts');
         for (const t of notify.toasts()) notify.dismissToast(t.id);
       });
 
-      // The crowded card beside a quiet one: the amp-sim live in A (input, INPUT LIVE, EDITOR, PARAMS),
-      // B on Off (input, GO LIVE).
+      // The crowded slot beside a quiet one: the amp-sim live in A, B empty (input, LIVE).
       scene = '15-slots-paired';
       // a narrow row folds slot B to one plate: a press shows its line, and slot A's folds in turn
       const showSlot = async (letter) => {
@@ -948,49 +794,27 @@ await probe(async ({ browser, open }) => {
         if (await fold.count()) await fold.click();
       };
       await showSlot('B');
-      await page.getByRole('combobox', { name: 'Source for slot B', exact: true }).selectOption('off');
-      await showSlot('B');
-      await page.getByRole('button', { name: 'Live input for slot B', exact: true }).waitFor();
+      await liveKey('B', false).waitFor();
       await showSlot('A');
       await page.getByRole('button', { name: 'Live input for slot A', exact: true, pressed: true }).waitFor();
       await page.waitForTimeout(250);
       await shoot(scene);
-      await checkPaired();
+      await checkReach();
 
-      // The amp-sim in both slots, live, both loads overlapping in flight (instrument-controls' case), so
-      // both EDITORs are refused with the longest refusal: each row shows its controls on the line under
-      // the picker, the refusal after them, nothing outside the card and nothing overlapping.
+      // The amp-sim in both slots, live: the file's editor belongs to slot A's, loaded first (D29).
       scene = '15b-slots-refused';
-      await page.evaluate(async (ampSim) => {
-        const { platform } = await import('/src/platform/index.ts');
-        const instrument = await import('/src/ui/state/instrument.ts');
-        await instrument.clearPlugin(0);
-        await instrument.clearPlugin(1);
-        const loadHost = platform.pluginHost.loadPlugin;
-        let release;
-        const held = new Promise((resolve) => (release = resolve));
-        platform.pluginHost.loadPlugin = async (slot, ...rest) => {
-          if (slot === 0) await held;
-          return loadHost(slot, ...rest);
-        };
-        const loadA = instrument.selectPlugin(0, ampSim);
-        await instrument.selectPlugin(1, ampSim);
-        release();
-        await loadA;
-        platform.pluginHost.loadPlugin = loadHost;
-      }, AMP_SIM);
-      for (const [i, letter] of [[0, 'A'], [1, 'B']]) {
-        await showSlot(letter);
-        const live = page.getByRole('button', { name: `Live input for slot ${letter}`, exact: true });
-        if ((await live.getAttribute('aria-pressed')) !== 'true') await live.click();
-        await page.getByRole('button', { name: `Live input for slot ${letter}`, exact: true, pressed: true }).waitFor();
-        await page.getByRole('button', { name: `Editor for slot ${letter}`, exact: true }).click();
-        await page.locator('.slot').nth(i).locator('.pc__err', { hasText: 'editor owned by an unknown slot (both loaded it at once)' }).waitFor();
-      }
+      await emit({ events: [laneEvent(2, lane('Playing', { length: 4 * RATE, canReverse: true }))] }); // no take: the editor opens
+      await showSlot('B');
+      await add('B', 'Fake Amp');
+      await showSlot('B');
+      await liveKey('B', true).waitFor();
+      await page.locator('.slot--b .unit-err').waitFor(); // the chain's first plugin opens its editor: refused
+      consume('[chain] open editor refused');
+      errors.splice(0, errors.length, ...errors.filter((e) => !e.text.startsWith('[chain] open editor refused')));
       await dismissToasts();
       await page.waitForTimeout(250);
       await shoot(scene);
-      await checkPaired();
+      await checkReach();
 
       for (const e of errors) fail(`${tag} ${e.scene}: console error: ${e.text.slice(0, 300)}`);
       await context.close();

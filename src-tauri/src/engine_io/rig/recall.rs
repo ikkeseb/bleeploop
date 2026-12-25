@@ -32,6 +32,9 @@
 //! once the old chain has left (an exchange for an empty one) and ended, so the slot is silent meanwhile, and
 //! the player's input must not be live: [`Recall::run`] answers false, nothing changed, until its caller says
 //! the slot is `quiet`. An old instance that does not end in time fails the sound ([`Chains::stage`]).
+//! A take that began in between would hold the new chain out and record silence to its end, so no pedal
+//! starts one until a sound is back ([`Gap`]); a press sent just before it is waited for, and its take
+//! refuses the recall.
 //!
 //! **A take** that runs refuses the recall, up to the moment of the exchange. One under way when the engine
 //! comes to the message holds it: the take keeps the old sound and its level whole, and the new one follows when
@@ -44,7 +47,7 @@
 //! recalls all the same, with nothing to protect it from a crash.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::Ordering::Acquire;
+use std::sync::atomic::{AtomicU32, Ordering::{AcqRel, Acquire}};
 use std::time::{Duration, Instant};
 
 use lf_engine::{InstallToken, LaneState, UnitId, UnitKind, MAX_UNITS, SLOT_COUNT, TRACK_COUNT};
@@ -104,6 +107,31 @@ struct Old {
     back: Vec<UnitRecord>,
     /// The rest of the held record, `pending` too: what a sound that works ends with no plate to take out.
     absent: Vec<UnitRecord>,
+}
+
+/// A slot has no sound of its own, or is about to have none, until this drops
+/// ([`super::super::Core::sound_gaps`]): a value, so an error, a panic and a shutdown end it too.
+struct Gap<'a>(&'a AtomicU32);
+
+impl<'a> Gap<'a> {
+    fn new(gaps: &'a AtomicU32) -> Self {
+        gaps.fetch_add(1, AcqRel);
+        Gap(gaps)
+    }
+}
+
+impl Drop for Gap<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, AcqRel);
+    }
+}
+
+/// Whether a track records or overdubs, its count-in and AUTO REC's wait included, as the engine's last
+/// block left it.
+pub(crate) fn take_runs(host: &EngineHost) -> bool {
+    lock(&host.core.ends).as_ref().is_some_and(|ends| {
+        (0..TRACK_COUNT).any(|i| matches!(ends.overview.lane(i).state, LaneState::Recording | LaneState::Overdubbing))
+    })
 }
 
 impl Rig {
@@ -254,10 +282,18 @@ impl Recall<'_> {
             }
         };
         let mut taken = Vec::new();
+        // Before `replace` asks for a take, and until a sound plays: the new one, or the old one put back.
+        let gap = (!late.is_empty()).then(|| {
+            let gap = Gap::new(&self.host.core.sound_gaps);
+            // A press sent before the gap is in the engine's ring: `replace` must see its take.
+            RigModel::wait_feed(self.host);
+            gap
+        });
         if let Err(why) = self.replace(slot, units, &late, level, &mut taken) {
             self.chains.wait_departed(self.host, &taken);
             return Err(self.put_back(slot, units, &old.back, &leaving, &toneless, why));
         }
+        drop(gap);
         let stored = self.rig.release(self.host, slot, true);
         self.chains.wait_departed(self.host, &taken);
         if stored {
@@ -356,12 +392,9 @@ impl Recall<'_> {
         if self.closing() { Err(CLOSING.to_string()) } else { Ok(()) }
     }
 
-    /// Refused while a track records or overdubs, as the engine's last block left it.
+    /// Refused while a take runs.
     fn no_take(&self) -> Result<(), String> {
-        let taking = lock(&self.host.core.ends).as_ref().is_some_and(|ends| {
-            (0..TRACK_COUNT).any(|i| matches!(ends.overview.lane(i).state, LaneState::Recording | LaneState::Overdubbing))
-        });
-        if taking { Err(TAKE.to_string()) } else { Ok(()) }
+        if take_runs(self.host) { Err(TAKE.to_string()) } else { Ok(()) }
     }
 
     fn level(&self, slot: usize) -> f64 {

@@ -697,6 +697,9 @@ pub(crate) struct Core {
     pub(crate) stash: Mutex<chain::Stash>,
     /// Set during app shutdown so waits that meet `Held` stop at once (`EngineHost::set_closing`).
     pub(crate) closing: AtomicBool,
+    /// How many slots are between two sounds: the old chain leaves before the new one can load
+    /// (`rig/recall.rs` `Gap`). No pedal starts a take meanwhile (`EngineSide::between_sounds`).
+    pub(crate) sound_gaps: AtomicU32,
     /// Count of `Event::Seat` protocol mismatches (`Model::on_seat`).
     pub(crate) chain_protocol_errors: AtomicU64,
     /// The feed's completed drains (`EngineHost::drain_feed_taps`), each bumped under `settings` at
@@ -835,6 +838,7 @@ impl Core {
             state: Mutex::new(unit_host::HostState::new()),
             stash: Mutex::new(chain::Stash::new()),
             closing: AtomicBool::new(false),
+            sound_gaps: AtomicU32::new(0),
             chain_protocol_errors: AtomicU64::new(0),
             feed_passes: AtomicU64::new(0),
             gate_dropped: AtomicU64::new(0),

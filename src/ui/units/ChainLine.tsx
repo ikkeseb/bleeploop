@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createSignal, on, onCleanup, onMount } from 'solid-js';
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from 'solid-js';
 import { createStore } from 'solid-js/store';
 import { offersBuiltin, platform, type PluginParamDesc, type UnitParamId, type UnitState } from '../../platform';
 import {
@@ -705,6 +705,8 @@ interface ParamSends {
   flight: { id: number; value: number } | null;
 }
 const paramSends = new Map<number, ParamSends>();
+/** The open drawer's relist, by unit: a plugin that refuses a value shows the one it kept. */
+const relists = new Map<number, () => Promise<void>>();
 
 /** The values the player set that the plugin may not hold yet, by param: the one in flight, then the
  * waiting ones over it. A relist begun while one is held keeps the drawer on it. */
@@ -732,7 +734,14 @@ async function sendWaiting(unit: number, q: ParamSends) {
       // held until the call settles, not just while it waits: a relist begun before the plugin has the
       // value would otherwise reseed the slider with the old one (a CLAP plugin need not echo a set)
       q.flight = { id, value };
-      await platform.chain.setParameter(unit, id, value).then(() => markUnitEdited(unit), (err: unknown) => console.error('[chain] plugin parameter refused', err));
+      try {
+        await platform.chain.setParameter(unit, id, value);
+        markUnitEdited(unit);
+      } catch (e) {
+        console.error('[chain] plugin parameter refused', e);
+        q.flight = null; // no longer held, so the relist takes the plugin's value; one dragged since still is
+        void relists.get(unit)?.();
+      }
       q.flight = null;
     }
   } finally {
@@ -783,6 +792,8 @@ function PluginParamRows(props: { unit: number }) {
     setList(ps);
   }
   onMount(() => void refresh());
+  relists.set(props.unit, refresh);
+  onCleanup(() => relists.delete(props.unit));
   onCleanup(
     platform.chain.onParamsChanged((unit) => {
       if (unit === props.unit) void refresh();
@@ -802,10 +813,15 @@ function PluginParamRows(props: { unit: number }) {
     sendParam(props.unit, id, value);
   }
 
+  // a nameless parameter says nothing beside a slider: it counts among the ones the editor has
+  const shown = createMemo(() => (list() ?? []).filter((p) => p.name.trim() !== '').slice(0, PLUGIN_PARAMS));
+  const hidden = () => (list()?.length ?? 0) - shown().length;
+  const read = (p: PluginParamDesc) => (values[p.id] ?? p.value).toFixed(2);
+
   return (
-    <Show when={(list() ?? []).length > 0} fallback={<p class="unit-params__none">{list() === undefined ? 'Reading parameters…' : 'This plugin lists no parameters. Its editor has them.'}</p>}>
+    <Show when={shown().length > 0} fallback={<p class="unit-params__none">{list() === undefined ? 'Reading parameters…' : 'This plugin lists no parameters. Its editor has them.'}</p>}>
       <div class="fxp-mod__params">
-        <For each={(list() ?? []).slice(0, PLUGIN_PARAMS)}>
+        <For each={shown()}>
           {(p) => (
             <label class="fxp-param">
               <span class="fxp-param__label" title={p.name}>
@@ -819,12 +835,17 @@ function PluginParamRows(props: { unit: number }) {
                 step={(p.maxValue - p.minValue) / 200}
                 value={values[p.id] ?? p.value}
                 aria-label={p.name}
+                aria-valuetext={read(p)}
                 onInput={(e) => onSlider(p.id, Number(e.currentTarget.value))}
               />
+              <span class="fxp-param__val">{read(p)}</span>
             </label>
           )}
         </For>
       </div>
+      <Show when={hidden() > 0}>
+        <p class="unit-params__none">+{hidden()} more params, use the editor</p>
+      </Show>
     </Show>
   );
 }

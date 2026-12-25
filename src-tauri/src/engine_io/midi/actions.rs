@@ -98,6 +98,16 @@ fn on(target: Option<u8>, action: Action) -> Command {
     }
 }
 
+/// Whether `fire` is REC/DUB's press: the one binding that can start a take.
+pub(crate) fn records(fire: &Fire) -> bool {
+    matches!(fire, Fire::Run { action: ActionId::RecDub, .. } | Fire::HoldPress { .. })
+}
+
+/// A looper press that runs nothing of its own, as the page's own refused REC press.
+pub(crate) fn press() -> Run {
+    Run { out: vec![Out::new(Command::Press)], events: vec![MidiEvent::Pressed] }
+}
+
 /// What `fire` runs: `runAction`, `pressHold` or `releaseHold`.
 pub(crate) fn run(fire: Fire) -> Run {
     let commands: Vec<Command>;

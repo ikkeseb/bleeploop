@@ -2,7 +2,7 @@ import { activeSlot } from '../ui/state/instrument';
 import { liveInPlay } from '../ui/state/native-io';
 import { platform, sendEngine, type EngineAction, type UnitEffectKindId } from '../platform';
 import { liveShown, pressGoLive } from '../ui/instrument/live';
-import { chainShown } from '../ui/state/chain';
+import { appliedHead } from '../ui/state/chain';
 import { nextStageView, toggleStage } from '../ui/stage/stage-store';
 import { clock, looper } from '../ui/state/audio';
 import { dismissLaneCue, recallRefusal, refuseOnLane, tapGate } from '../ui/looper/gates';
@@ -109,15 +109,15 @@ export function isLaneAction(id: ActionId): id is LaneActionId {
   return Object.hasOwn(LANE, id);
 }
 
-/** GO LIVE's slot: the active one, unless only the other slot takes input (`liveShown`: the amp a guitarist goes
- * live on while the active slot plays a synth layer; an empty chain is raw input). By the chain alone: a flag left
- * on under a source passes nothing. The browser rig's fixed slots also count a slot with GO LIVE in play
- * (`liveInPlay`: a tone reload holds it live while its plugin is briefly gone, or a press waits for its op). */
+/** GO LIVE's slot: the active one, unless the other has more to do with the input: a slot with GO LIVE in play
+ * or an effect in it (the amp a guitarist goes live on while the active slot plays a synth layer) goes before an
+ * empty chain, so a press meant for the amp never opens a bare microphone, and both before one a source heads,
+ * whose live flag passes nothing. */
 function goLiveSlot(): 0 | 1 {
   const active = activeSlot();
   const other = active === 0 ? 1 : 0;
-  const takesInput = (s: 0 | 1) => liveShown(s) || (!chainShown() && liveInPlay(s));
-  return !takesInput(active) && takesInput(other) ? other : active;
+  const rank = (s: 0 | 1) => (!liveShown(s) ? 0 : liveInPlay(s) || appliedHead(s) ? 2 : 1);
+  return rank(other) > rank(active) ? other : active;
 }
 
 /** The global rows the UI owns: their control's facade call. */

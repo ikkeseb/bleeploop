@@ -821,7 +821,7 @@ fn plugin_here(shape: Shape) -> Vst2Plugin {
 fn the_editor_opens_resizes_on_request_closes_and_reopens() {
     let bare = Probe::new();
     let mut plugin = plugin_here(instrument(bare));
-    assert_eq!(plugin.embed_editor().unwrap_err(), "plugin has no editor");
+    assert_eq!(plugin.embed_editor().unwrap_err(), "no editor");
     assert_eq!(bare.opcodes(), [(EFF_OPEN, 0), (EFF_GET_PLUG_CATEGORY, 0)], "a plugin without the flag is not asked");
     drop(plugin);
 

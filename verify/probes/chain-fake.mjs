@@ -63,7 +63,6 @@ await probe(async ({ open }) => {
     init: (p) =>
       p.addInitScript(() => {
         window.__lfEngineFake = true;
-        window.__lfChainFake = true;
         // The meters' timer: every interval at 60 Hz the page holds live, so a leaked one shows.
         window.__intervals = new Set();
         const set = window.setInterval;
