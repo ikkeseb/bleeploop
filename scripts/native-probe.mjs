@@ -122,14 +122,15 @@ const PROBES = {
     requireLine: /\[midi-bench\] report: /,
     phases: [{ name: 'load', end: /^(complete: .*|FAIL.*)$/, pass: /^complete: /, exit: 'os-close' }],
   },
-  // `recallLines`: how many `[rig-recall]` log lines the phase must print.
+  // `recallLines`: how many `[rig-recall]` log lines the phase must print. `marker`: the native rig's crash
+  // marker must name a unit on disk at the verdict line, before the window's close or the kill.
   'recall-restart': {
     tag: 'recall',
     config: CLASSIC,
     phases: [
       { name: 'save', end: /^(saved: .*|FAIL.*)$/, pass: /^saved: /, exit: 'close', recallLines: 0 },
-      { name: 'check', end: /^(restored: .*|FAIL.*)$/, pass: /^restored: /, exit: 'os-close', recallLines: 0 },
-      { name: 'crash', end: /^(in flight: .*|FAIL.*)$/, pass: /^in flight: /, exit: 'crash' },
+      { name: 'check', end: /^(restored: .*|FAIL.*)$/, pass: /^restored: /, exit: 'os-close', marker: true, recallLines: 0 },
+      { name: 'crash', end: /^(in flight: .*|FAIL.*)$/, pass: /^in flight: /, exit: 'crash', marker: true },
       { name: 'skip', end: /^(skipped: .*|FAIL.*)$/, pass: /^skipped: /, exit: 'close', recallLines: 1 },
       { name: 'after', end: /^(clean: .*|FAIL.*)$/, pass: /^clean: /, exit: 'close', recallLines: 0 },
     ],
@@ -173,6 +174,14 @@ const identifier = JSON.parse(readFileSync(join(root, spec.config), 'utf8')).ide
 if (!identifier || identifier === 'com.bleeploop.app') {
   console.error(`native probe ${name}: ${spec.config} must name a probe profile of its own`);
   process.exit(1);
+}
+/** Whether the native rig's crash marker (`src-tauri/crates/lf-rig/src/marker.rs`, a DEV build's) names a unit. */
+function markerNamesUnit() {
+  try {
+    return JSON.parse(readFileSync(join(process.env.LOCALAPPDATA, identifier, 'rig-inflight.dev.json'), 'utf8')).units.length > 0;
+  } catch {
+    return false;
+  }
 }
 const logPath = join(root, 'logs', `native-${name}.log`);
 mkdirSync(dirname(logPath), { recursive: true });
@@ -222,6 +231,7 @@ function launch(phase, phaseEnv) {
     // notice, as after a real crash).
     const afterVerdict = async (line) => {
       verdict = line;
+      if (phase.marker && phase.pass.test(line) && !markerNamesUnit()) return done(null, `the crash marker names no unit at: ${line}`);
       if (phase.exit === 'os-close') {
         const t0 = Date.now();
         if (!closeAppWindow()) return done(null, `no app window to close after: ${line}`);
@@ -338,10 +348,10 @@ process.exit(ok ? 0 : 1);
 function surveySummary() {
   const text = readFileSync(logPath, 'utf8');
   const flags = new Map();
-  // The engine's plugin owners' lines (`host/vst3_engine.rs`, `host/clap_engine.rs`).
-  for (const m of text.matchAll(/engine slot \d+ restartComponent\(([^)]*)\)/g)) flags.set(m[1], (flags.get(m[1]) ?? 0) + 1);
+  // The unit owner's lines (`host/unit_owner.rs` `note_restart`).
+  for (const m of text.matchAll(/plugin requested restart \(restartComponent\(([^)]*)\)/g)) flags.set(m[1], (flags.get(m[1]) ?? 0) + 1);
   const vst3 = [...flags.values()].reduce((a, b) => a + b, 0);
-  const clap = (text.match(/engine slot \d+ restart at the plugin's request/g) ?? []).length;
+  const clap = (text.match(/plugin requested restart \(restart at the plugin's request\)/g) ?? []).length;
   const failed = (text.match(/\[survey\] LOAD FAILED/g) ?? []).length;
   const byFlag = [...flags].map(([f, n]) => `${f} ${n}`).join(', ');
   return `${vst3} VST3 restartComponent${byFlag ? ` (${byFlag})` : ''}, ${clap} CLAP request_restart line(s), ${failed} load failure(s)`;

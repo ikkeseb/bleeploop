@@ -86,7 +86,7 @@ export function engineInputLive(): boolean {
 }
 
 /**
- * The looper facade's MIC, set outright (the native probes' path; the player sets a slot to Off and goes
+ * The looper facade's MIC, set outright (only the live-meter probe's path; the player sets a slot to Off and goes
  * live instead): the device input dry through a slot without a plugin, heard and recorded. On: an Off
  * slot first, the active one first, else a slot without a plugin. Off: every such slot stops. With a
  * plugin in both slots none is empty, and it says so. Resolves true once the host took every flag it

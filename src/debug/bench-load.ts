@@ -7,7 +7,7 @@
  *   device    the saved ASIO device at buffer 128 (the driver's own rate), as engine-smoke picks it
  *   master    volume 0: the engine still renders and multiplies every sample; only the output is quiet
  *   plugin    the amp-sim `pnpm native:engine` loads (Archetype Petrucci X; Pro-Q if absent) loaded into
- *             slot 1 and live
+ *             slot A's chain and live
  *   lanes     three FIXED 1-bar takes at 120 BPM, the click on, all three looping
  *   stage     the stage view open
  *
@@ -18,19 +18,16 @@
  * stage closed and the master level restored, so the runner's window close meets no jam question.
  */
 import { setStageOpen } from '../ui/stage/stage-store';
-import { availablePlugins, nativeHostReady, selectPlugin, slotPlugins } from '../ui/state/instrument';
-import { goLive, inputArmed } from '../ui/state/native-io';
 import { platform } from '../platform';
 import { clock, looper, master } from '../ui/state/audio';
 import { engineDevice } from '../ui/state/engine-store';
 import { usingAsio } from '../ui/state/audio-devices';
 import type { BufferFrames } from '../ui/state/audio-settings';
 import { pickDevice } from './engine-smoke';
-import { allEmpty, check, lane, logger, sleep, until } from './probe-kit';
+import { allEmpty, check, lane, logger, pluginNamed, seat, sleep, takeLive, until } from './probe-kit';
 
 const TAG = '[bench-load]';
 const log = logger(TAG);
-const AMPS = ['archetype petrucci x', 'pro-q 3'];
 /** A main-thread task this long is one of the benchmark's stalls (250 ms by default). */
 const STALL_MIN_MS = 150;
 /** No stall for this long, after some: the benchmark has ended. */
@@ -72,19 +69,11 @@ async function run(): Promise<string> {
   master.setVolume(0);
   log(`device: ${device!.backend} ${device!.inputName} → ${device!.outputName}, ${device!.sampleRate} Hz, ${device!.block} frames; master volume 0`);
 
-  // ── The amp-sim live in slot 1 ──────────────────────────────────────────────────────────────────
-  await until('the plugin scan', () => nativeHostReady() && availablePlugins().length > 0, 300);
-  let desc;
-  for (const want of AMPS) {
-    desc = availablePlugins().find((d) => d.name.toLowerCase().includes(want) && d.format === 'vst3');
-    if (desc) break;
-  }
-  check(desc !== undefined, `no scanned plugin matches ${AMPS.join(' or ')}`);
-  await selectPlugin(0, desc!);
-  check(slotPlugins()[0]?.id === desc!.id, `could not load ${desc!.name}`);
-  await goLive(0);
-  await until('the feed to show slot 1 live (GO LIVE)', () => inputArmed()[0], 5);
-  log(`plugin: ${desc!.name} (${desc!.format}) live in slot 1`);
+  // ── The amp-sim live in slot A ──────────────────────────────────────────────────────────────────
+  const desc = await pluginNamed('archetype petrucci x:vst3').catch(() => pluginNamed('pro-q 3:vst3'));
+  await seat(0, desc);
+  await takeLive(0);
+  log(`plugin: ${desc.name} (${desc.format}) live in slot A`);
 
   // ── Three lanes looping ─────────────────────────────────────────────────────────────────────────
   clock.setBpm(120);

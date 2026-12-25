@@ -6,7 +6,7 @@
  *   output  the WASAPI output moves to the endpoint named like "CABLE Input" (VB-Audio Virtual Cable)
  *           when there is one, so the room hears nothing; without one, the master volume goes to 0.1
  *           (the render keeps it: the master stays audible in the file, quietly in the room)
- *   take    the built-in Lead on slot A, a FIXED 1-bar first take at 120 BPM on lane 1, the click off;
+ *   take    a SYNTH on Lead in slot A, a FIXED 1-bar first take at 120 BPM on lane 1, the click off;
  *           one note (MIDI velocity 100) played through native MIDI's router (`input`, as a PC key) while
  *           the take records, so the record tap takes the synth
  *   export  `buildExportBundle` (the Export button's bundle): session.json's `master.kind` is
@@ -26,11 +26,10 @@ import { framesPerBar } from '../ui/state/quantize';
 import { openEngineDevice, engineDevice } from '../ui/state/engine-store';
 import { outputDevices, refreshOutputDevices } from '../ui/state/audio-devices';
 import { writeAudioDeviceSettings } from '../ui/state/audio-settings';
-import { selectSynth } from '../ui/state/instrument';
-import { nativeHostReady } from '../ui/state/instrument-slots';
+import { libraryReady, setActiveSlot } from '../ui/state/instrument';
 import { input } from '../platform';
 import { clock, looper, master, session } from '../ui/state/audio';
-import { allEmpty, check, lane, logger, sleep, until } from './probe-kit';
+import { allEmpty, check, lane, logger, seat, sleep, until } from './probe-kit';
 
 const TAG = '[export-master]';
 const log = logger(TAG);
@@ -59,7 +58,7 @@ async function run(): Promise<void> {
   // ── Output: the virtual cable when there is one ─────────────────────────────────────────────────
   await until('the engine device', () => engineDevice() !== null, 90);
   // host_init has given this document its epoch, without which native MIDI's router takes no note.
-  await until('the plugin host', () => nativeHostReady(), 90);
+  await until('the plugin host', libraryReady, 90);
   check(engineDevice()!.backend === 'Wasapi', `the device is ${engineDevice()!.backend}: this probe runs on WASAPI`);
   check(await refreshOutputDevices(), 'the outputs could not be listed');
   const cable = outputDevices().find((d) => /^CABLE Input\b/i.test(d.name));
@@ -79,7 +78,8 @@ async function run(): Promise<void> {
   // A profile of its own, but an earlier run may have left loops in the engine if it died.
   looper.clearAll();
   await until('an empty looper', () => allEmpty() && looper.masterLengthFrames() === 0 && !clock.bpmLocked(), 5);
-  selectSynth(0, 'lead');
+  await seat(0, { kind: 'synth', params: { instrument: 0 } });
+  setActiveSlot(0);
   clock.setMetronome(false);
   clock.setBpm(120);
   await until('120 BPM on the feed', () => clock.bpm() === 120, 5);

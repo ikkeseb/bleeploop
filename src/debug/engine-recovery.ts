@@ -3,7 +3,7 @@
  * the engine's snapshot and session load (`src/ui/state/engine-store.ts` `engineSession`).
  * `pnpm native:engine-recovery` runs the ASIO dev app in engine-smoke's own profile, twice:
  *
- *   save     two lanes recorded from the input (MIC: an empty slot live) with the click on, so the loopback
+ *   save     two lanes recorded from the input (slot A's empty chain live, the input dry) with the click on, so the loopback
  *            cable (docs/VERIFY.md) gives them audio; lane 1 at volume 0.7, lane 2 muted; exported to a zip in memory
  *            (stems + wet master + session.json), CLEAR ALL, the zip imported back: both lanes PLAYING
  *            again with the same PCM and mix; then, once autosave has the jam, `saved: …` and the
@@ -25,7 +25,8 @@ import { parseZip } from '../session/unzip';
 import { platform } from '../platform';
 import { clock, looper, session } from '../ui/state/audio';
 import { engineDevice } from '../ui/state/engine-store';
-import { allEmpty, check, lane, logger, sleep, untilEvery } from './probe-kit';
+import { stopLive } from '../ui/state/native-io';
+import { allEmpty, check, lane, logger, sleep, takeLive, untilEvery } from './probe-kit';
 
 const TAG = '[engine-recovery]';
 const log = logger(TAG);
@@ -69,13 +70,13 @@ async function save(): Promise<void> {
   clock.setMetronome(true);
   looper.setFixedLengthEnabled(true);
   looper.setFixedLengthBars(1);
-  if (!looper.inputArmed()) check(await looper.setInput(true), 'MIC could not take an empty slot live');
+  await takeLive(0);
   void looper.recDub(0);
   await until('lane 1 PLAYING', () => lane(0).state === 'PLAYING', 12);
   void looper.recDub(1);
   await until('lane 2 PLAYING', () => lane(1).state === 'PLAYING', 8);
   clock.setMetronome(false);
-  await looper.setInput(false);
+  await stopLive(0);
   looper.setVolume(0, 0.7);
   looper.setMute(1, true);
   const recorded = await measure();

@@ -1,6 +1,6 @@
 /**
  * DEV probe: which installed plugins raise a restart/rescan request, and when. Loads every scanned
- * plugin into slot 0 in turn, waits for load-time flags, sweeps each parameter through min → max →
+ * plugin into slot A's chain in turn, waits for load-time flags, sweeps each parameter through min → max →
  * default, then unloads. Everything it learns is written as `[survey]` lines through `console.error`
  * (→ `frontend_log` → the same stdout/log file as the Rust host), so a `tauri dev` log can be read
  * afterwards next to the host's `restartComponent(...)` / `request_restart` lines.
@@ -9,24 +9,14 @@
  *   `VITE_LF_PROBE_FILTER`  comma-separated name substrings; only matching plugins are surveyed
  *   `VITE_LF_PROBE_SETTLE`  ms to wait after each parameter's three sets (default 0 = fast pass)
  */
-import { availablePlugins, clearPlugin, selectPlugin } from '../ui/state/instrument';
-import { nativeHostReady, slotPlugins } from '../ui/state/instrument-slots';
-import { platform } from '../platform';
-import { logger, sleep } from './probe-kit';
+import { platform, type PluginParamDesc } from '../platform';
+import { emptySlot, filteredPlugins, logger, seat, sleep } from './probe-kit';
 
 const log = logger('[survey]');
 
 export async function runRestartSurvey(): Promise<void> {
-  const filter = (import.meta.env.VITE_LF_PROBE_FILTER as string | undefined)
-    ?.split(',')
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
   const settle = Number(import.meta.env.VITE_LF_PROBE_SETTLE ?? 0) || 0;
-  // Wait for the boot chain: host ready + scan published.
-  for (let i = 0; i < 600 && !(nativeHostReady() && availablePlugins().length); i++) await sleep(100);
-  const list = availablePlugins().filter(
-    (d) => !filter?.length || filter.some((f) => d.name.toLowerCase().includes(f)),
-  );
+  const list = await filteredPlugins();
   if (!list.length) {
     log('no plugins to survey (scan empty or filter matched nothing)');
     return;
@@ -36,16 +26,19 @@ export async function runRestartSurvey(): Promise<void> {
     const tag = `${desc.name} [${desc.format}]`;
     log(`load ${tag} ${desc.path}`);
     const t0 = performance.now();
-    await selectPlugin(0, desc);
-    if (slotPlugins()[0]?.id !== desc.id) {
-      log(`LOAD FAILED ${tag}`);
+    let unit;
+    try {
+      unit = await seat(0, desc);
+    } catch (e) {
+      log(`LOAD FAILED ${tag}: ${String(e)}`);
+      await emptySlot(0);
       continue;
     }
     log(`loaded ${tag} in ${Math.round(performance.now() - t0)} ms`);
     await sleep(2500); // load-time flags land within the owner loop's 2 s recv_timeout
-    let params: Awaited<ReturnType<typeof platform.pluginHost.listParams>> = [];
+    let params: PluginParamDesc[] = [];
     try {
-      params = await platform.pluginHost.listParams(0);
+      params = await platform.chain.listParams(unit);
     } catch (e) {
       log(`listParams failed ${tag}: ${String(e)}`);
     }
@@ -54,7 +47,7 @@ export async function runRestartSurvey(): Promise<void> {
       log(`  param ${p.id} "${p.name}" [${p.minValue}..${p.maxValue}] def ${p.defaultValue}`);
       for (const v of [p.minValue, p.maxValue, p.defaultValue]) {
         try {
-          await platform.pluginHost.setParameter(0, p.id, v);
+          await platform.chain.setParameter(unit, p.id, v);
         } catch (e) {
           log(`  setParameter failed ${p.id}=${v}: ${String(e)}`);
         }
@@ -67,7 +60,7 @@ export async function runRestartSurvey(): Promise<void> {
     // reports and what the plugin GUI shows) must agree with what the host just set. Plugins may
     // quantise (stepped params), so count mismatches beyond a coarse tolerance.
     try {
-      const after = await platform.pluginHost.listParams(0);
+      const after = await platform.chain.listParams(unit);
       const byId = new Map(params.map((p) => [p.id, p]));
       let mismatched = 0;
       let first = '';
@@ -84,7 +77,7 @@ export async function runRestartSurvey(): Promise<void> {
     } catch (e) {
       log(`value-check failed ${tag}: ${String(e)}`);
     }
-    await clearPlugin(0);
+    await emptySlot(0);
     await sleep(500);
     log(`unloaded ${tag}`);
   }

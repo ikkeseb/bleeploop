@@ -12,7 +12,7 @@
  *   take B    lane 2, a later take over that master: ARMED, recording, PLAYING at the master's length
  *   dub       an overdub on lane 1 commits (UNDO offered), and UNDO is taken without a refusal
  *   transport STOP ALL stops both lanes, PLAY ALL restarts them, CLEAR and CLEAR ALL empty them
- *   plugin    (`VITE_LF_PROBE_PLUGIN` set) that plugin loads into slot 1, GO LIVE takes it live and the
+ *   plugin    (`VITE_LF_PROBE_PLUGIN` set) that plugin loads into slot A's chain, GO LIVE takes it live and the
  *             input meter moves
  *
  * It ends with every lane empty, so the runner's window close meets no jam question. `[engine-smoke]` lines go through `console.error`
@@ -21,18 +21,16 @@
  * Trigger: `VITE_LF_PROBE=engine-smoke` at Vite start (DEV only). Knobs:
  *   `VITE_LF_PROBE_BUFFER`  the ASIO buffer in frames (default 128)
  *   `VITE_LF_PROBE_RATE`    the rate pick, 44100 or 48000 (default: none, the driver's own rate)
- *   `VITE_LF_PROBE_PLUGIN`  `<name substring>[:<format>]` to load into slot 1 and go live on, e.g.
+ *   `VITE_LF_PROBE_PLUGIN`  `<name substring>[:<format>]` to load into slot A and go live on, e.g.
  *                           `Pro-Q:vst3` (default: none)
  */
 import { framesPerBar } from '../ui/state/quantize';
 import { sampleRatePick, setBufferSize, setSampleRatePick, usingAsio } from '../ui/state/audio-devices';
 import { SAMPLE_RATE_OPTIONS, type BufferFrames, type SampleRate } from '../ui/state/audio-settings';
-import { availablePlugins, nativeHostReady, selectPlugin, slotPlugins } from '../ui/state/instrument';
-import { goLive, inputArmed } from '../ui/state/native-io';
 import { platform, type EngineEvent } from '../platform';
 import { clock, looper } from '../ui/state/audio';
 import { engineDevice, onEngineEvent, openEngineDevice } from '../ui/state/engine-store';
-import { allEmpty, check, lane, logger, sleep, until } from './probe-kit';
+import { allEmpty, check, lane, logger, pluginNamed, seat, sleep, takeLive, until } from './probe-kit';
 
 const TAG = '[engine-smoke]';
 const log = logger(TAG);
@@ -168,23 +166,19 @@ async function run(): Promise<void> {
   await until('lane 2 EMPTY', () => lane(1).state === 'EMPTY', 5);
   log('transport: STOP ALL, PLAY ALL and CLEAR changed the lanes');
 
-  // ── A plugin live (once the engine routes plugins) ──────────────────────────────────────────────
-  const [want, format] = String(import.meta.env.VITE_LF_PROBE_PLUGIN ?? '').toLowerCase().split(':');
+  // ── A plugin live ───────────────────────────────────────────────────────────────────────────────
+  const want = import.meta.env.VITE_LF_PROBE_PLUGIN as string | undefined;
   if (want) {
-    await until('the plugin scan', () => nativeHostReady() && availablePlugins().length > 0, 300);
-    const desc = availablePlugins().find((d) => d.name.toLowerCase().includes(want) && (!format || d.format === format));
-    check(desc !== undefined, `no scanned plugin matches "${want}${format ? `:${format}` : ''}"`);
-    await selectPlugin(0, desc!);
-    check(slotPlugins()[0]?.id === desc!.id, `could not load ${desc!.name}`);
-    await goLive(0);
-    await until('the feed to show slot 1 live (GO LIVE)', () => inputArmed()[0], 5);
+    const desc = await pluginNamed(want);
+    await seat(0, desc);
+    await takeLive(0);
     const levels: number[] = [];
     for (let i = 0; i < 50; i++) {
       levels.push(looper.levelValue());
       await sleep(40);
     }
     const moved = new Set(levels.map((l) => l.toFixed(6))).size > 1;
-    log(`plugin: ${desc!.name} (${desc!.format}) live in slot 1, input peak ${Math.min(...levels).toExponential(2)}..${Math.max(...levels).toExponential(2)}`);
+    log(`plugin: ${desc.name} (${desc.format}) live in slot A, input peak ${Math.min(...levels).toExponential(2)}..${Math.max(...levels).toExponential(2)}`);
     check(moved, 'the input meter did not move');
   }
 

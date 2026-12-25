@@ -51,8 +51,8 @@
  * Feedback: the record tap is the live slot's output, and the engine plays that same wet after the
  * limiter, so the cable closes a loop (input → slot gain → master volume → out → cable → input). The
  * slot gain scales the heard and the recorded wet alike and the master volume scales the click with the
- * wet, so no setting records the cable without hearing it: the probe runs the product path (the effect's
- * default gain, master 1) and reports the loop gain it measured. A clipping input stops the live slot and
+ * wet, so no setting records the cable without hearing it: the probe runs the product path (the slot's
+ * level, master 1) and reports the loop gain it measured. A clipping input stops the live slot and
  * fails the run. `[engine-loopback]` lines go through `console.error` (→ the same log as the Rust host).
  *
  * Trigger: `VITE_LF_PROBE=engine-loopback` at Vite start (DEV only). Knobs:
@@ -61,29 +61,29 @@
  *   `VITE_LF_PROBE_RATE`     the rate pick, 44100 or 48000 (default: none, the driver's own rate), picked
  *                            with the first buffer; every buffer must then run at it
  *   `VITE_LF_PROBE_BARS`     take length in bars at 120 BPM (default 8)
- *   `VITE_LF_PROBE_PLUGIN`   `<name substring>[:<format>]` loaded into slot 1 and taken live (default
- *                            `Pro-Q:vst3`); empty or `none`: MIC, the input dry through an empty live slot
- *   `VITE_LF_PROBE_ECHO`     `1`: IN FX's ECHO (1/16, no feedback, level 0.5) is on while A records, and
+ *   `VITE_LF_PROBE_PLUGIN`   `<name substring>[:<format>]` loaded into slot A and taken live (default
+ *                            `Pro-Q:vst3`); empty or `none`: MIC, the input dry through slot A's empty chain
+ *   `VITE_LF_PROBE_ECHO`     `1`: an ECHO (1/16, no feedback, level 0.5) ends slot A's chain while A records, and
  *                            every click in A must have its echo clear of the noise floor, each one
  *                            sixteenth later (within 0.05 ms) at half its level (0.45..0.55), beat by
  *                            beat: a lost echo is named, never averaged away. The check first passes a
  *                            synthetic take with every echo and fails one whose echoes stop 20 beats
- *                            into 32 (`echoSelfTest`). C (echo off) = A is then the bar that the echo
+ *                            into 32 (`echoSelfTest`). C (echo removed) = A is then the bar that the echo
  *                            leaves the dry click where it was
- *   `VITE_LF_PROBE_UNLOAD_FIRST`  with MIC only: `<name substring>[:<format>]` loaded into slot 1 and
+ *   `VITE_LF_PROBE_UNLOAD_FIRST`  with MIC only: `<name substring>[:<format>]` loaded into slot A and
  *                            unloaded before MIC takes that slot, so the MIC takes' peak gain shows what
  *                            the unload left on the slot (compare it with a run without this knob)
  */
 import { framesPerBar } from '../ui/state/quantize';
 import { usingAsio } from '../ui/state/audio-devices';
 import { BUFFER_FRAMES_OPTIONS, writeAudioDeviceSettings, type BufferFrames, type SampleRate } from '../ui/state/audio-settings';
-import { availablePlugins, clearPlugin, nativeHostReady, pluginGain, selectPlugin, slotPlugins } from '../ui/state/instrument';
-import { goLive, inputArmed, stopLive } from '../ui/state/native-io';
-import { platform, type DeviceStatus, type PluginDescriptor } from '../platform';
+import { slotLevel } from '../ui/state/instrument';
+import { stopLive } from '../ui/state/native-io';
+import { platform, type DeviceStatus } from '../platform';
 import { clock, looper, master, session } from '../ui/state/audio';
-import { engineDevice, engineFade, engineInputSends, onEngineEvent, setEngineInputChannel, trimLane } from '../ui/state/engine-store';
+import { engineDevice, engineFade, onEngineEvent, setEngineInputChannel, trimLane } from '../ui/state/engine-store';
 import { pickDevice, probeRate } from './engine-smoke';
-import { allEmpty, check, lane, sleep } from './probe-kit';
+import { allEmpty, check, emptySlot, lane, pluginNamed, seat, sleep, takeLive } from './probe-kit';
 
 const TAG = '[engine-loopback]';
 const BPM = 120;
@@ -419,7 +419,7 @@ function strayEvents(name: string, pcm: Float32Array, rate: number, floor: numbe
   return loudest;
 }
 
-/** IN FX's echo in a take of the click (ECHO at 1/16, no feedback), beat by beat. */
+/** The chain's echo in a take of the click (ECHO at 1/16, no feedback), beat by beat. */
 interface EchoStats {
   /** Beats whose click stands clear of the noise floor, as `analyse` counts a click. */
   clicks: number;
@@ -589,36 +589,18 @@ interface BufferResult {
 
 // ── The run ───────────────────────────────────────────────────────────────────────────────────────────
 
-/** The slot the input feeds (the plugin's, or MIC's empty one): taken off live on a failure. */
-let liveSlot: 0 | 1 | null = null;
-
 export async function runEngineLoopback(): Promise<void> {
   try {
     await run();
   } catch (e) {
     unwatchInput();
     // Break the loop through the cable first, then empty the looper for the runner's window close.
-    if (liveSlot !== null) await stopLive(liveSlot).catch(() => {});
+    await stopLive(0).catch(() => {});
     clock.setMetronome(false);
     looper.clearAll();
     await sleep(1000);
     log(`FAIL ${String(e instanceof Error ? e.message : e)}`);
   }
-}
-
-/** Load the scanned plugin matching `name` (and `format`) into slot 1, once the scan has finished. */
-async function loadInSlot1(name: string, format: string | undefined): Promise<PluginDescriptor> {
-  for (let waited = 0; !(nativeHostReady() && availablePlugins().length > 0); waited += 60) {
-    check(waited < 600, 'the plugin scan did not finish within 10 min');
-    log(`  waiting for the plugin scan (${waited} s)`);
-    const deadline = performance.now() + 60_000;
-    while (performance.now() < deadline && !(nativeHostReady() && availablePlugins().length > 0)) await sleep(200);
-  }
-  const desc = availablePlugins().find((d) => d.name.toLowerCase().includes(name) && (!format || d.format === format));
-  check(desc !== undefined, `no scanned plugin matches "${name}${format ? `:${format}` : ''}"`);
-  if (slotPlugins()[0]?.id !== desc!.id) await selectPlugin(0, desc!);
-  check(slotPlugins()[0]?.id === desc!.id, `could not load ${desc!.name}`);
-  return desc!;
 }
 
 async function run(): Promise<void> {
@@ -632,7 +614,6 @@ async function run(): Promise<void> {
   const bars = Number(import.meta.env.VITE_LF_PROBE_BARS ?? 8) || 8;
   const pick = probeRate();
   const pluginKnob = String(import.meta.env.VITE_LF_PROBE_PLUGIN ?? 'Pro-Q:vst3').trim().toLowerCase();
-  const [want, format] = pluginKnob === 'none' ? [''] : pluginKnob.split(':');
   const rejected: string[] = [];
   onEngineEvent((ev) => {
     if (ev.type === 'TakeRejected') rejected.push(`lane ${ev.lane + 1}${ev.overdub ? ' overdub' : ''}`);
@@ -647,31 +628,23 @@ async function run(): Promise<void> {
   looper.clearAll();
   await until('an empty looper', () => allEmpty() && looper.masterLengthFrames() === 0, 5);
 
-  let source: string;
-  let short: string;
-  if (want) {
-    const desc = await loadInSlot1(want, format);
-    await goLive(0);
-    await until(`the feed to show ${desc.name} live (GO LIVE)`, () => inputArmed()[0], 5);
+  let short = 'MIC';
+  let source = "MIC (the input dry through slot A's empty chain)";
+  if (pluginKnob && pluginKnob !== 'none') {
+    const desc = await pluginNamed(pluginKnob);
+    await seat(0, desc);
     short = `${desc.name} [${desc.format}]`;
-    source = `${short} live in slot 1, gain ${pluginGain()[0]}`;
+    source = `${short} live in slot A, level ${slotLevel(0)}`;
   } else {
-    const unloadKnob = String(import.meta.env.VITE_LF_PROBE_UNLOAD_FIRST ?? '').trim().toLowerCase();
-    let unloaded = '';
+    const unloadKnob = String(import.meta.env.VITE_LF_PROBE_UNLOAD_FIRST ?? '').trim();
     if (unloadKnob) {
-      const [name, fmt] = unloadKnob.split(':');
-      const desc = await loadInSlot1(name, fmt);
-      await clearPlugin(0);
-      check(!slotPlugins()[0], `could not unload ${desc.name}`);
-      unloaded = `, after ${desc.name} [${desc.format}] was loaded there and unloaded`;
+      const desc = await pluginNamed(unloadKnob);
+      await seat(0, desc);
+      await emptySlot(0);
+      source += `, after ${desc.name} [${desc.format}] was loaded there and unloaded`;
     }
-    check(!slotPlugins()[0] || !slotPlugins()[1], 'MIC needs an empty slot');
-    if (!looper.inputArmed()) check(await looper.setInput(true), 'MIC could not take an empty slot live');
-    await until('the feed to show MIC live', () => looper.inputArmed(), 5);
-    short = 'MIC';
-    source = `MIC (the input dry through an empty live slot ${inputArmed()[0] ? 1 : 2}${unloaded})`;
   }
-  liveSlot = inputArmed()[0] ? 0 : inputArmed()[1] ? 1 : null;
+  await takeLive(0);
   master.setMuted(false);
   master.setVolume(1);
   clock.setClickVolume(CLICK_VOLUME);
@@ -681,8 +654,7 @@ async function run(): Promise<void> {
   const withEcho = !['', '0'].includes(String(import.meta.env.VITE_LF_PROBE_ECHO ?? '').trim());
   for (const buffer of buffers) results.push(await runBuffer(buffer as BufferFrames, pick, bars, channel, rejected, withEcho));
 
-  if (liveSlot !== null) await stopLive(liveSlot);
-  liveSlot = null;
+  await stopLive(0);
   clock.setMetronome(false);
   looper.clearAll();
   await until('an empty looper at the end', () => allEmpty() && looper.masterLengthFrames() === 0, 5);
@@ -810,16 +782,15 @@ async function runBuffer(buffer: BufferFrames, pick: SampleRate | null, bars: nu
   try {
     // ── A: the click, a FIXED first take ─────────────────────────────────────────────────────────────
     clock.setMetronome(true);
+    let echoUnit = null;
     if (withEcho) {
       echoSelfTest(rate);
-      engineInputSends.setValue('echoTime', 3); // 1/16 (the lane delay's divisions)
-      engineInputSends.setValue('echoFeedback', 0);
-      engineInputSends.setValue('echoLevel', 0.5);
-      engineInputSends.setOn('echo', true);
+      // echoTime 3: 1/16 (the lane delay's divisions)
+      echoUnit = await seat(0, { kind: 'echo', params: { echoTime: 3, echoFeedback: 0, echoLevel: 0.5 } });
       await sleep(300);
     }
     const msA = await take(0, 'A', 2 + masterFrames / rate + 15);
-    if (withEcho) engineInputSends.setOn('echo', false);
+    if (echoUnit !== null) await platform.chain.remove(echoUnit);
     check(looper.masterLengthFrames() === masterFrames, `the master is ${looper.masterLengthFrames()} frames, expected ${masterFrames}`);
     const pcmA = await committedPcm(0, masterFrames);
     const a = analyse('A', 0, pcmA, rate, ref, channel, withEcho);
@@ -977,6 +948,5 @@ async function runBuffer(buffer: BufferFrames, pick: SampleRate | null, bars: nu
     return { device, a, b, c, d, e, f, g, h, fade, echo, bars: barList };
   } finally {
     unwatchInput();
-    if (withEcho) engineInputSends.setOn('echo', false);
   }
 }

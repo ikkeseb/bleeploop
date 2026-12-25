@@ -18,7 +18,7 @@
  *   4 owners keyup clears the held set; two keys on one note (an octave shift between them) keep it held
  *            until the last lets go
  *   5 blur   the window's blur releases a held key; its later keyup sends no note
- *   7 slot   switching the active slot to the other built-in synth releases a held key; its keyup sends
+ *   7 slot   switching the active slot to the other slot's SYNTH releases a held key; its keyup sends
  *            no note; then back
  *   6 reload a key held across a WebView reload (the old document sends nothing more) is released at the
  *            new document's subscribe: its epoch is newer, the resync that answers the subscribe (the
@@ -41,11 +41,11 @@
 import { platform, input, type EngineCommand, type FeedFrame, type InputItem, type MidiEvent } from '../platform';
 import { engineDevice, startEngineStore } from '../ui/state/engine-store';
 import { clock, looper, master } from '../ui/state/audio';
-import { activeSlot, selectSynth, setActiveSlot, slotIds, slotPlugins } from '../ui/state/instrument';
-import { nativeHostReady } from '../ui/state/instrument-slots';
+import { activeSlot, libraryReady, setActiveSlot } from '../ui/state/instrument';
 import { bindings, devMidi, heldNotes, learn, learning, ports } from '../ui/state/midi';
 import { keyboardOctave } from '../ui/keyboard/Keyboard';
-import { check as expect, logger, sleep, until } from './probe-kit';
+import { revealKeyboardForSynth } from '../ui/layout/layout-store';
+import { check as expect, logger, seat, sleep, until } from './probe-kit';
 
 const TAG = '[midi-switch]';
 const STATE_KEY = 'lf.probe.midi-switch';
@@ -257,8 +257,6 @@ async function checkBlur(): Promise<string> {
 
 async function checkSlotSwitch(): Promise<string> {
   expect(activeSlot() === 0, `slot ${activeSlot() + 1} is active`);
-  const [a, b] = slotIds();
-  expect(slotPlugins()[0] === null && slotPlugins()[1] === null, 'a slot holds a plugin');
   key('keydown', 'd');
   await until('note 64 held', () => heldNotes().has(64), 5);
   const from = sent.length;
@@ -277,19 +275,21 @@ async function checkSlotSwitch(): Promise<string> {
   setActiveSlot(0);
   await settle();
   expect(activeSlot() === 0 && heldNotes().size === 0, `back on slot ${activeSlot() + 1}, held ${heldText()}`);
-  return `keydown d → held [64] on slot A (${a}); slot B (${b}) active → ${JSON.stringify(targets[0].event)} → held [], key dark; the keyup sent nothing; back to slot A, held []`;
+  return `keydown d → held [64] on slot A (Lead); slot B (Bass) active → ${JSON.stringify(targets[0].event)} → held [], key dark; the keyup sent nothing; back to slot A, held []`;
 }
 
 /** The first document: everything but the reload's second half. */
 async function firstDocument(): Promise<void> {
   await until('the engine device', () => engineDevice() !== null, 90);
-  await until('the plugin host', () => nativeHostReady(), 90);
+  await until('the plugin host', libraryReady, 90);
   const device = engineDevice()!;
   if (device.backend !== 'Wasapi') return log(`FAIL the device is ${device.backend}: this probe runs on WASAPI only`);
-  // Two built-in synths, slot A active, an empty looper; nothing sounds yet.
+  // A SYNTH in each slot, slot A active, an empty looper; nothing sounds yet.
   if (looper.masterLengthFrames() !== 0) return log('FAIL the looper holds audio in a profile of its own: refusing to play');
-  selectSynth(1, 'bass');
-  selectSynth(0, 'lead');
+  await seat(0, { kind: 'synth', params: { instrument: 0 } });
+  await seat(1, { kind: 'synth', params: { instrument: 1 } });
+  revealKeyboardForSynth(); // as the `+` menu's pick does on a guitar-first profile
+  setActiveSlot(0);
   let safe: string;
   try {
     safe = await silence();
@@ -355,7 +355,7 @@ async function secondDocument(saved: Saved): Promise<void> {
     expect(heldEvents[0].notes.length === 0, `the subscribe's resync holds [${heldEvents[0].notes.join(',')}]: the old document's note 65 was not released at the subscribe`);
     expect(!heldEvents.some((e) => e.notes.includes(65)), 'an event of the new document holds note 65');
     await until('the engine device after the reload', () => engineDevice() !== null, 60);
-    await until('the plugin host after the reload', () => nativeHostReady(), 60);
+    await until('the plugin host after the reload', libraryReady, 60);
     const safe = await silence();
     await settle();
     expect(heldNotes().size === 0 && !lit(65), `held ${heldText()}, note 65 ${lit(65) ? 'lit' : 'dark'}`);

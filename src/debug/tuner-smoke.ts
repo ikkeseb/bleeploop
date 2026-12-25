@@ -5,8 +5,8 @@
  * REC, an Audio Settings reopen), reading back through the feed, the DOM and the engine's scope taps:
  *
  *   device    the buffer (default 128) and rate pick as engine-smoke's; master volume 0.05 (the click
- *             faint, but above 0: the monitor's tap sits under it); slot 1 Off on input `--channel=`,
- *             no plugin, live (the input dry, MIC); the scope taps on (`SetScope`, the command the
+ *             faint, but above 0: the monitor's tap sits under it); slot A's empty chain live on input
+ *             `--channel=` (the input dry); the scope taps on (`SetScope`, the command the
  *             stage view's owner sends; the view itself would make the command bar inert)
  *   loop      a FIXED 1-bar first take on lane 1 at 120 BPM with the click, playing under the rest
  *   baseline  the tuner off, the monitor's scope columns are not all exactly zero (the input's noise).
@@ -31,21 +31,18 @@
  * Trigger: `VITE_LF_PROBE=tuner-smoke` at Vite start (DEV only). Knobs:
  *   `VITE_LF_PROBE_BUFFER`   the ASIO buffer in frames (default 128)
  *   `VITE_LF_PROBE_RATE`     the rate pick, 44100 or 48000 (default: none, the driver's own rate)
- *   `VITE_LF_PROBE_CHANNEL`  0-based input channel slot 1 reads (default 0 = input 1)
+ *   `VITE_LF_PROBE_CHANNEL`  0-based input channel slot A reads (default 0 = input 1)
  *   `VITE_LF_PROBE_SIGNAL`   `1`: a guitar plays into that input, so a reading must carry a pitch and the mute must be
  *                            measured
  */
 import { framesPerBar } from '../ui/state/quantize';
 import { usingAsio } from '../ui/state/audio-devices';
 import { writeAudioDeviceSettings, type BufferFrames } from '../ui/state/audio-settings';
-import { nativeHostReady, selectOff, setActiveSlot, slotPlugins } from '../ui/state/instrument';
-import { slotOff } from '../ui/state/instrument-slots';
-import { goLive, inputArmed } from '../ui/state/native-io';
 import { platform, type EngineEvent } from '../platform';
 import { SCOPE_MASTER, SCOPE_MONITOR, clock, looper, master, type ScopeView, type TunerReading } from '../ui/state/audio';
 import { engineDevice, engineResets, onEngineEvent, setEngineInputChannel } from '../ui/state/engine-store';
 import { pickDevice, probeRate } from './engine-smoke';
-import { allEmpty, check, lane, logger, sleep, until } from './probe-kit';
+import { allEmpty, check, lane, logger, sleep, takeLive, until } from './probe-kit';
 
 const TAG = '[tuner-smoke]';
 const log = logger(TAG);
@@ -174,18 +171,12 @@ async function run(): Promise<void> {
   volumeBefore = master.volume();
   master.setMuted(false);
   master.setVolume(0.05);
-  // Slot 1 Off and live, as the player does it: the input dry.
-  await until('the plugin host', () => nativeHostReady(), 300);
-  setActiveSlot(0);
-  selectOff(0);
-  await until('slot 1 Off with no plugin', () => slotOff()[0] && !slotPlugins()[0], 30);
-  await goLive(0);
-  await until('the feed to show slot 1 live', () => inputArmed()[0], 5);
+  await takeLive(0);
   check(await looper.setScope(true), 'SetScope(true) did not reach the engine');
   const scope = watchScope();
   await until('scope columns on the feed', () => scope.cols.length > 50, 5);
   log(
-    `device: ${device!.backend} ${device!.inputName} → ${device!.outputName}, ${rate} Hz, ${device!.block} frames; slot 1 Off and live on input ${channel + 1} (channel ${channel}); master 0.05; scope on, ${scope.bin()}-frame columns; ${signal ? 'a guitar plays (--signal=1)' : 'a quiet input'}`,
+    `device: ${device!.backend} ${device!.inputName} → ${device!.outputName}, ${rate} Hz, ${device!.block} frames; slot A empty and live on input ${channel + 1} (channel ${channel}); master 0.05; scope on, ${scope.bin()}-frame columns; ${signal ? 'a guitar plays (--signal=1)' : 'a quiet input'}`,
   );
 
   // ── 2. Loop: a FIXED 1-bar first take on lane 1 ─────────────────────────────────────────────────

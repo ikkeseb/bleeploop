@@ -79,6 +79,7 @@ export const jackHost = '__LF_JACK__' in globalThis;
 /** Windows DEV opt-in, read once per page. JACK always runs the chain. */
 function readWindowsChain(): boolean {
   if (jackHost || !import.meta.env.DEV) return false;
+  if (import.meta.env.VITE_LF_PROBE) return true; // the native probes drive the chain; goes with this flag
   try {
     return typeof localStorage !== 'undefined' && localStorage.getItem('lf.chainNative') === '1';
   } catch {
