@@ -31,7 +31,7 @@
  * - the GO LIVE pedal passes a slot a SYNTH heads: it stops and starts the amp in the other slot;
  * - the keys slot follows a source once it applies at a chain's head: the player's add of a SYNTH or of an
  *   instrument plugin (an effect's add moves nothing), a restored one (a scripted report, no call) only while
- *   the player has chosen nothing this launch;
+ *   the player has chosen nothing this launch; keys a restore gave are no sound in a take until a note is played;
  * - on a guitar-first install (a first launch), the keyboard waits hidden through an effect's add, and the
  *   `+` menu's built-in instrument shows it where it returns and spends the wait (the stored layout);
  * - the slot's level and the note target: `SetSlotGain`, `{ Slot: n }`, never
@@ -1557,6 +1557,68 @@ await probe(async ({ open }) => {
       await emit({ chains: [{ units: [parked], latency: 0, held: false }, { units: [synth(0x922, 1)], latency: 0, held: false }] });
       await page.waitForTimeout(150);
       assert.equal(await page.evaluate(() => window.__lf.activeSlot()), 1, 'B, which sounds, takes the keys');
+    });
+    await page.close();
+  }
+
+  {
+    // a launch that brings back an amp in A and a SYNTH in B, LIVE off as at every start: the SYNTH has the keys, and
+    // nobody has played it, so a take started now hears nothing
+    const { page } = await open({
+      viewport: { width: 1920, height: 1080 },
+      init: (p) =>
+        p.addInitScript(() => {
+          window.__lfEngineFake = true;
+        }),
+    });
+    current = page;
+    page.setDefaultTimeout(4000);
+    let seq = 10;
+    const emit = (frame) => page.evaluate((f) => window.__lf.native.emit(f), { seq: ++seq, reset: false, events: [], ...frame });
+    const amp = { id: 0x931, kind: 'reverb', params: { reverbLevel: 1 }, bypass: false, source: false, name: 'REVERB', latency: 0, state: 'seated' };
+    const synth = { id: 0x932, kind: 'synth', params: { instrument: 1 }, bypass: false, source: true, name: 'Bass', latency: 0, state: 'seated' };
+    const launch = (a, b) =>
+      emit({ reset: true, settings: [], events: emptyLanes(), chains: [a, b].map((units) => ({ units, latency: 0, held: false })) });
+    const cue = () => page.evaluate(() => document.querySelector('.lp-lane .lp-lane__cue')?.textContent ?? '');
+    const rec = async () => {
+      await emit({ events: [{ Lane: { frame: 0, lane: 0, info: lane('Recording') } }] });
+      await page.waitForTimeout(150);
+      return cue();
+    };
+    const NOTHING = 'NOTHING LIVE · PRESS LIVE ON A';
+    let changes = 0;
+    const held = async (...notes) => {
+      await page.evaluate((h) => window.__lf.native.midiEmit({ held: h }), { notes, changes: ++changes });
+      await page.waitForTimeout(100);
+    };
+    await launch([amp], [synth]);
+    await held(); // native MIDI's first report, as at every launch
+    await check('REC with nothing live says so, when a restored SYNTH has the keys and nobody has played it', async () => {
+      assert.equal(await page.evaluate(() => window.__lf.activeSlot()), 1, 'the restored SYNTH took the keys');
+      assert.equal(await rec(), NOTHING, 'and the lane sends the player to the amp');
+    });
+    await check('REC says nothing once a note reached the restored SYNTH', async () => {
+      await held(60);
+      assert.equal(await cue(), '', 'a held note');
+      await held();
+      assert.equal(await cue(), '', 'and after it');
+    });
+    await check('REC says nothing once LIVE is on', async () => {
+      await page.reload();
+      await page.waitForFunction(() => window.__lf?.native);
+      await launch([amp], [synth]);
+      assert.equal(await rec(), NOTHING, 'a new launch, nothing played');
+      await page.getByRole('button', { name: 'Live input for slot A', exact: true }).click();
+      await page.waitForTimeout(150);
+      assert.equal(await cue(), '');
+    });
+    await check('REC beside an empty slot A sends nobody to LIVE there until its input is played', async () => {
+      await page.reload();
+      await page.waitForFunction(() => window.__lf?.native);
+      await launch([], [synth]);
+      assert.equal(await rec(), '', 'an empty slot live is a bare microphone');
+      for (let n = 0; n < 14; n++) await emit({ meter: { peak: [0.1, 0], clip: [false, false] } });
+      assert.equal(await cue(), NOTHING, 'a guitar played into it is what the take misses');
     });
     await page.close();
   }

@@ -86,6 +86,9 @@ export const [nativeHostReady, setNativeHostReady] = createSignal(false);
 
 /** The slot the keys and MIDI play. */
 export const [activeSlot, setActiveSlotSignal] = createSignal<0 | 1>(0);
+/** The slot whose notes the player last chose, or played, this launch; null before. A restore that hands the keys
+ * over leaves it. */
+export const [notesSlot, setNotesSlot] = createSignal<0 | 1 | null>(null);
 
 // Number of source operations (a sound's recall) either running or queued for each slot. Incrementing when
 // one is enqueued (rather than when it starts) keeps the UI continuously pending between two. A GO LIVE op

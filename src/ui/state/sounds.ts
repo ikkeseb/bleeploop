@@ -1,7 +1,7 @@
 import { createEffect, createSignal, onCleanup } from 'solid-js';
 import { dismissToast, notifyError, notifyNote } from '../../notify';
 import { activeSlot, slotLevel } from './instrument';
-import { serializeLive } from './instrument-slots';
+import { notesSlot, serializeLive } from './instrument-slots';
 import { inputArmed, resumeEngineLive } from './native-io';
 import { platform, type UnitId } from '../../platform';
 import { chainTakesInput, slotChain } from './chain';
@@ -42,25 +42,29 @@ export function forgetSelection(slot: Slot): void {
 
 /** Slot `slot`'s own input reaches a take: its chain takes input and the slot is live. Reactive. */
 export const inputReachesTake = (slot: Slot): boolean => chainTakesInput(slot) && inputArmed()[slot];
-/** Slot `slot` can sound in a take: through its live input, or as the slot that gets the notes when its
- * source plays them. The one rule for the names a take carries (below) and the lanes' silence warning
- * (`lane-state.ts`). Reactive. */
-export const reachesTake = (slot: Slot): boolean =>
-  inputReachesTake(slot) || (activeSlot() === slot && !chainTakesInput(slot));
+/** Slot `slot` gets the notes, and its source plays them. Reactive. */
+const playsNotes = (slot: Slot): boolean => activeSlot() === slot && !chainTakesInput(slot);
+/** Slot `slot` can sound in a take: through its live input, or by its notes once the player chose the slot or played
+ * it (`notesSlot`). A restored source that got the keys by itself is no sound yet. The lanes' silence warning
+ * (`lane-state.ts`) and LIVE's hint ask it. Reactive. */
+export const reachesTake = (slot: Slot): boolean => inputReachesTake(slot) || (playsNotes(slot) && notesSlot() === slot);
 
-/** The slot whose LIVE a take needs while neither reaches it: the one the player is heard on, else the active one. */
-export function slotToHear(): Slot {
+/** The slot whose LIVE a take needs while neither reaches it: the one the player is heard on, else the active one.
+ * Beside an active slot that plays notes, the other one, once it has a chain or its input is played: LIVE on an
+ * empty slot is a bare microphone. Null where LIVE brings nothing. Reactive. */
+export function slotToHear(): Slot | null {
   const active = activeSlot();
   const other = active === 0 ? 1 : 0;
-  return chainTakesInput(other) && inputPlayed(other) && !inputPlayed(active) ? other : active;
+  if (chainTakesInput(active)) return chainTakesInput(other) && inputPlayed(other) && !inputPlayed(active) ? other : active;
+  return chainTakesInput(other) && (slotChain(other).units.length > 0 || inputPlayed(other)) ? other : null;
 }
 
 // A label names the starting preset. An asterisk marks changes before the base take.
-// Inputs and the slot receiving notes can contribute to the same take.
+// Inputs and the slot receiving notes can contribute to the same take, its first note after the take began too.
 readPlayingSounds(() => {
   const tags: SoundTag[] = [];
   for (const slot of [0, 1] as const) {
-    if (!reachesTake(slot)) continue;
+    if (!inputReachesTake(slot) && !playsNotes(slot)) continue;
     const row = currentSound(slot);
     if (row) tags.push({ id: row.id, name: row.name, slot, ...(edited(slot) && { edited: true }) });
   }

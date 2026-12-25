@@ -8,7 +8,7 @@ import { createSignal } from 'solid-js';
 import { SYNTHS } from './instruments';
 import { input, platform, sendEngine, sendEngineAlone, type PluginDescriptor } from '../../platform';
 import { notifyError } from '../../notify';
-import { activeSlot, nativeHostReady, setActiveSlotSignal, slotPendingCounts, withAt } from './instrument-slots';
+import { activeSlot, nativeHostReady, setActiveSlotSignal, setNotesSlot, slotPendingCounts, withAt } from './instrument-slots';
 import { disarmEngineLive } from './native-io';
 import { dropLevelByRole, SLOT_GAIN_MAX, upgradeLevels } from './rig-record';
 import { appliedHead, headSynthPick } from './chain';
@@ -96,6 +96,7 @@ function activateSlot(i: 0 | 1): void {
 /** Make slot `i` the one the keys and MIDI play: the player's choice. */
 export function setActiveSlot(i: 0 | 1): void {
   chosen = true;
+  setNotesSlot(i);
   activateSlot(i);
 }
 

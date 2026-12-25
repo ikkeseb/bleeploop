@@ -289,7 +289,8 @@ rings out. Two synth slots are two banks.
 - **The keys follow a source** (the page's rule, `src/ui/state/chain.ts` `keysFollowSources`): a source
   newly applied at a chain's head makes its slot the keys slot; the player's own add always, a restored one
   only while the player has chosen nothing this launch and the keys slot's head is no sounding source (a
-  parked one is silent). The role is known only once the unit applies, so the feed decides.
+  parked one is silent). The role is known only once the unit applies, so the feed decides. Keys a restore
+  handed over are no sound in a take until the player picks the slot or plays a note (`sounds.ts` `reachesTake`).
 - **Changes:** `instruments.rs` behind the unit trait; `SelectInstrument` and the router's target lose
   `Builtin`; `instrument.ts` maps a synth pick to a SYNTH unit; `tests/synth.rs`, `voices.rs`,
   `note_ownership.rs` and the router's tests drive the unit, with a same-slot synth pick and a source

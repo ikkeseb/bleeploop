@@ -17,6 +17,7 @@ import {
 } from '../../platform';
 import { notifyError } from '../../notify';
 import { settingsAction } from '../../settings-opener';
+import { activeSlot, setNotesSlot } from './instrument-slots';
 
 /**
  * OWNS: native MIDI as the UI shows it, built from native MIDI's events (`platform.midi`): the input
@@ -64,6 +65,8 @@ export { awaitingRelease };
 const [heldNotes, setHeldNotes] = createSignal<ReadonlySet<number>>(new Set());
 /** The notes held down now, by any source (not the ones a pedal sustains): native MIDI's held set. */
 export { heldNotes };
+/** The held set's change count as last heard: a tap shorter than a report moves it and holds nothing. */
+let heldChanges: number | null = null;
 
 /** A port can learn: at least one is open. */
 export const anyPortOpen = (): boolean => ports().some((p) => p.state === 'open');
@@ -156,6 +159,8 @@ function onEvent(ev: MidiEvent): void {
       break;
     }
     case 'held':
+      if (ev.notes.length > 0 || (heldChanges !== null && ev.changes > heldChanges)) setNotesSlot(activeSlot());
+      heldChanges = ev.changes;
       setHeldNotes(new Set(ev.notes));
       break;
   }
