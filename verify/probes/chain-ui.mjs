@@ -1301,7 +1301,7 @@ await probe(async ({ open }) => {
       const amp = (await units(0)).at(-1);
       assert.deepEqual(await started(), { live: [0], editors: [amp] });
       await add('a', 'Fake Lookahead');
-      assert.deepEqual((await started()).editors, [], 'no second window');
+      assert.deepEqual(await started(), { live: [0], editors: [] }, 'live, and no second window');
     });
     await check('a picked plugin: an instrument takes no input, so its editor alone opens', async () => {
       await add('b', 'Fake Synth');

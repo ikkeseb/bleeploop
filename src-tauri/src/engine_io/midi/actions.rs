@@ -278,16 +278,13 @@ mod tests {
         }
     }
 
-    // Every unit command but a DEV synth pick (the router's: `the_uis_commands_split_into_input_router_and_settings`);
-    // a release build queues the pick too, as before the pick existed.
+    // Every unit command but a synth pick (the router's: `the_uis_commands_split_into_input_router_and_settings`).
     #[test]
     fn all_four_unit_command_forms_route_to_the_queue() {
         let unit_commands = [
             Command::SetUnitBypass(10, true),
             Command::SetUnitParam(10, UnitParam::Send(InputSendParam::EchoLevel), 0.5),
             Command::SetUnitParam(10, UnitParam::Gain(Instrument::Bass), 0.5),
-            #[cfg(not(debug_assertions))]
-            Command::SetUnitParam(10, UnitParam::Instrument, 2.0),
             Command::Action(Action::ToggleUnit(10)),
             Command::ActionOn(1, Action::ToggleUnit(10)),
         ];

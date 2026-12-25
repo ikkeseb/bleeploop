@@ -38,9 +38,8 @@
 //!   `SelectTrack` and toggles ([`MidiHost::ui_commands`]). A setting and GO LIVE's toggle go straight
 //!   to `EngineHost::send` (**Every toggle has one owner, the engine**); a note, a wheel, the note
 //!   target, a synth pick (`SetUnitParam(_, Instrument, _)`, `docs/unit-contract.md` §2: "sent only
-//!   by the note router"; a release build queues it as any unit command, as before the pick existed) or
-//!   a panic from the UI goes through the router's own calls, never past it (a UI batch that holds one
-//!   is refused whole, before any of it runs).
+//!   by the note router") or a panic from the UI goes through the router's own calls, never past it (a UI
+//!   batch that holds one is refused whole, before any of it runs).
 //! - **No device here** (the rule: **The no-device rule**, `EngineSide::running`): the router records
 //!   no owner for a refused attack, learn no HOLD for a refused press. Releases, pedals, wheels, the
 //!   target and a synth pick wait in the queue until a device runs; the port thread looks again every `IDLE_RETRY`, and every `RETRY` after a
