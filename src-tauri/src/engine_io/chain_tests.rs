@@ -1264,113 +1264,6 @@ fn legacy_install_during_take_returns_within_settle_seats_on_end_and_surfaces_re
     }
 }
 
-/// 17. Finding 2: shutdown through `mode::run_shutdown` (without setting `closing` by hand) with
-///     a take open and a held legacy removal sets `closing` first, fails the held removal fast, and
-///     ends inside 3 s.
-#[test]
-fn shutdown_mode_with_take_open_and_held_legacy_removal_ends_before_the_watchdog() {
-    let fake = FakeDriver(Fake::new());
-    let host = EngineHost::with_driver(HostConfig { max_loop_seconds: 2.0 }, fake).unwrap();
-    host.open(
-        DeviceRequest {
-            backend: AudioBackend::Asio,
-            input: None,
-            output: None,
-            input_channels: [None; lf_engine::SLOT_COUNT],
-            buffer: Some(256),
-            sample_rate: None,
-        },
-        false,
-    )
-    .unwrap();
-    let feed = super::feed::FeedThread::spawn(host.clone()).unwrap();
-
-    let stops = Arc::new(AtomicUsize::new(0));
-    let slot = host.slot(0);
-    assert!(slot.install(LatentUnit::new(1, 64, stops.clone()), 48_000).is_ok());
-
-    // Record a 1-bar loop, then open an indefinite overdub take on lane 0 so the capture holds
-    // alignment indefinitely (far past 3 s) without needing a large loop buffer.
-    host.send(TimedCommand { frame: None, command: Command::SetBpm(240.0) }).unwrap();
-    host.send(TimedCommand { frame: None, command: Command::SetFixedLength(true) }).unwrap();
-    host.send(TimedCommand { frame: None, command: Command::SetFixedBars(1.0) }).unwrap();
-    host.send(TimedCommand { frame: None, command: Command::RecDub(0) }).unwrap();
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        let playing = {
-            let ends = host.core.ends.lock().unwrap();
-            ends.as_ref().is_some_and(|e| e.overview.lane(0).state == LaneState::Playing)
-        };
-        if playing {
-            break;
-        }
-        assert!(Instant::now() < deadline, "initial 1-bar loop never committed");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    host.send(TimedCommand { frame: None, command: Command::RecDub(0) }).unwrap();
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        let overdubbing = {
-            let ends = host.core.ends.lock().unwrap();
-            ends.as_ref().is_some_and(|e| e.overview.lane(0).state == LaneState::Overdubbing)
-        };
-        if overdubbing {
-            break;
-        }
-        assert!(Instant::now() < deadline, "overdub take never started");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-
-    // Run `mode::run_shutdown` WITHOUT calling `host.set_closing()` by hand, with a held legacy
-    // removal inside the `unload_all` step (matching `plugins::unload_all` + `teardown`). A
-    // watchdog stops the overdub past 7.2 s so a broken shutdown fails cleanly instead of hanging; the
-    // 6.5 s bound below leaves room for a loaded test run (3-4 s seen in full runs, under 1 s alone).
-    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let done_wd = done.clone();
-    let host_wd = host.clone();
-    let watchdog = std::thread::spawn(move || {
-        let limit = Instant::now() + Duration::from_millis(7200);
-        while !done_wd.load(std::sync::atomic::Ordering::Acquire) {
-            if Instant::now() >= limit {
-                let _ = host_wd.send(TimedCommand { frame: None, command: Command::Stop(0) });
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    });
-
-    let began = Instant::now();
-    let mut remove_res = None;
-    super::mode::run_shutdown(
-        &host,
-        &super::rig::Rig::new(None, super::rig::files()),
-        &super::chain_cmds::Chains::new(),
-        || feed.stop(),
-        || {
-            let _ = host.silence_slot(0, Duration::from_secs(1));
-            let res = slot.remove(Duration::from_secs(10));
-            if res.is_err() {
-                slot.abandon();
-            }
-            remove_res = Some(res);
-        },
-    );
-    let elapsed = began.elapsed();
-    done.store(true, std::sync::atomic::Ordering::Release);
-    let _ = watchdog.join();
-
-    assert!(
-        elapsed < Duration::from_millis(6500),
-        "mode::run_shutdown with held legacy removal took {} ms (must be < 6500 ms)",
-        elapsed.as_millis()
-    );
-    assert!(
-        remove_res.expect("unload ran").is_err(),
-        "held legacy removal must fail fast while closing"
-    );
-    assert_eq!(stops.load(SeqCst), 1, "host.shutdown stopped and evicted the abandoned unit");
-}
-
 /// 18. Review round B, finding 1: a param answer the event ring took and nobody drained, then a
 ///     rebuild: the handoff drains the old ring into the model before it advances, so the model and
 ///     the unit rebuilt from it carry the new value (not the one before it).
@@ -2548,11 +2441,11 @@ fn d2_astra3_unit_reservation_drops_stale_gated_commands_for_same_id() {
     u2.release();
 }
 
-/// 39. Round D2 / Astra 6(a) + counter-read `push_all` Gone: a withdrawn seat expires after
+/// 39. Round D2 / Astra 6(a) + counter-read `send` Gone: a withdrawn seat expires after
 ///     `GATE_DEADLINE`, drops its gated commands, marks the plate `Failed`, and drops further sends
 ///     instead of forwarding them to the still-withdrawn seat; a late submit still seats cleanly.
 #[test]
-fn d2_astra6a_withdrawn_seat_expires_after_deadline_and_push_all_drops_gone() {
+fn d2_astra6a_withdrawn_seat_expires_after_deadline_and_send_drops_gone() {
     let device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
     let host = device.host().clone();
     let applied = ParamRecorder::new();
@@ -4560,7 +4453,7 @@ fn a_kind_toggle_waits_for_its_kinds_reseat_and_holds_later_unit_commands() {
 /// 58. A held entry that may go takes a freed ring slot before a new send: with the ring one slot short
 ///     of full and an eligible command in the gate (its unit seated, nothing before it), an ordinary
 ///     send flushes the gate first, so the held command takes the slot and the send is refused. Without
-///     the flush in `push_all`, the send would take the slot and leave the held command waiting, which
+///     the flush in `push_locked`, the send would take the slot and leave the held command waiting, which
 ///     sends that refill the ring after every block could do forever.
 #[test]
 fn a_new_send_lets_an_eligible_held_command_take_the_free_slot_first() {

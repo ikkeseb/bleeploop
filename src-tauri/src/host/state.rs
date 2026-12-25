@@ -28,34 +28,8 @@ pub struct PluginDescriptor {
     pub is_effect: Option<bool>,
 }
 
-/// Mirrors `PluginInfo` in `src/platform/host.ts`.
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct PluginInfo {
-    pub slot: u8,
-    pub descriptor: PluginDescriptor,
-    /// The load's answer: what it did with the plugin's stored tone (`host/tone.rs`). `None`: nothing
-    /// was stored.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tone: Option<ToneRestore>,
-}
-
-/// A session import's tone, stored (`plugin_tone_import`). Mirrors `ToneImport` in
-/// `src/platform/host.ts`: the plugin it belongs to, and when the slot holds that plugin now, the
-/// token of the reload that hears it (the caller passes it to that reload's `plugin_load`).
-#[derive(Serialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct ToneImport {
-    pub reload_token: Option<u32>,
-    pub name: String,
-    pub format: String,
-    pub path: String,
-    pub id: String,
-}
-
-/// What a load did with the plugin's stored tone. Mirrors `PluginInfo.tone` in `src/platform/host.ts`.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
+/// What a load did with the plugin's stored tone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToneRestore {
     Restored,
     /// The file was unreadable or the plugin refused it: the plugin runs at its defaults.
@@ -150,12 +124,11 @@ pub struct PluginFolders {
 }
 
 /// Shared host state managed by Tauri (`.manage()` in `lib.rs`): the WebView document epoch, the
-/// plugin folder list's locks and what the last scan did not list. The plugin slots themselves
-/// live in engine mode's state (`engine_io::plugins`).
+/// plugin folder list's locks and what the last scan did not list.
 #[derive(Default)]
 pub struct PluginHostState {
-    /// Bumped by every `host_init` (one call per WebView document). Loads must present the current
-    /// epoch, so an IPC request from a document being replaced cannot reserve or park a slot later.
+    /// Bumped by every `host_init` (one call per WebView document). Every chain and rig call must present
+    /// the current one, so an IPC request from a replaced document changes nothing.
     pub(crate) frontend_epoch: std::sync::atomic::AtomicU32,
     /// Held across each change of the plugin folder list, from its read to its rename
     /// (`host/folders.rs`); never while the folder dialog is open or a scan child runs.
@@ -168,8 +141,7 @@ pub struct PluginHostState {
 }
 
 impl PluginHostState {
-    /// Begin one WebView document's session: the next epoch (never 0). A load still running for the
-    /// old document finds the epoch moved and unloads what it made (`engine_io::plugins`). One atomic
+    /// Begin one WebView document's session: the next epoch (never 0). One atomic
     /// read-modify-write, so two overlapping `host_init`s never get the same epoch.
     pub(crate) fn begin_frontend_session(&self) -> u32 {
         use std::sync::atomic::Ordering::Relaxed;

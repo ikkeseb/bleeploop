@@ -1268,7 +1268,7 @@ fn go_lives_toggle_never_lands_after_a_later_live_off() {
     assert!(!render(), "the refused press never lands");
 
     assert_eq!(press(), Ok(None));
-    host.silence_slot(0, Duration::ZERO).expect("an unload's live-off");
+    host.send(TimedCommand { frame: None, command: live_off }).expect("a live-off from the host");
     midi.core.tick(Instant::now() + IDLE_RETRY);
     assert!(!render(), "the press, then the live-off");
     let toggle = Command::Action(Action::Toggle(Toggle::Live(0)));

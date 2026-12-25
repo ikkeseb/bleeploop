@@ -2,17 +2,8 @@
 //!
 //! This module is the Rust side of the `PluginHost` capability boundary (`src/platform/host.ts`).
 //! P9.1 added an out-of-process scan; the plugins themselves run as units inside the native
-//! engine's callback, each on its own owner thread (`engine_slot.rs`, routed from
-//! `engine_io/plugins.rs`).
-//!
-//! Contract notes mirrored from `host.ts`:
-//!   - `slot` is 0 | 1 (two native slots); we take it as `u8` and validate.
-//!   - `loadPlugin` REQUIRES `id`: one `.clap` bundle can export several descriptors, so
-//!     `(slot, path)` alone would silently load `descriptor[0]`.
-//!   - a tone is a tone file's bytes (`tone.rs`), raw both ways: JS sees an ArrayBuffer and sends a
-//!     Uint8Array.
-//!   - every command returns `Result<_, String>` so a stub/error surfaces as a rejected JS promise
-//!     rather than a panic across the IPC boundary.
+//! engine's callback, each on its own owner thread (`unit_owner.rs`, driven by the chain host,
+//! `engine_io/chain_cmds.rs`).
 //!
 //! Split out of the original single-file `plugin_host.rs`: `state.rs` (shared IPC-mirrored types +
 //! `PluginHostState`), `commands.rs` (the `#[tauri::command]` surface), `scan.rs` (out-of-process
@@ -59,7 +50,9 @@ mod vst2_abi;
 
 pub use commands::*;
 pub use state::PluginHostState;
-pub(crate) use state::{ParamDesc, PluginDescriptor, PluginInfo, ToneImport};
+pub(crate) use state::ParamDesc;
+#[cfg(target_os = "linux")]
+pub(crate) use state::PluginDescriptor;
 #[cfg(all(windows, debug_assertions))]
 pub(crate) use scan::scan_one;
 #[cfg(any(windows, target_os = "linux"))]

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use lf_engine::dsp::fx::{FxKind, FxParam};
 use lf_engine::grid::Frame;
-use lf_engine::{max_chain_latency, Command, InputSend, ProcessContext, SeatRefusal, SlotEvent, TimedCommand, UnitCx, UnitId, UnitInfo, UnitKind, UnitProcessor, SLOT_COUNT, TRACK_COUNT};
+use lf_engine::{max_chain_latency, Command, InputSend, ProcessContext, SeatRefusal, SlotEvent, TimedCommand, UnitCx, UnitId, UnitInfo, UnitKind, UnitProcessor, TRACK_COUNT};
 use lf_rig::{AddFail, AddOk, AddState, Notice, Place, PluginRecord, PluginRefView, Retry, RigRecord, RigStatus, UnitBody, UnitRecord, SAVE_QUIET};
 
 use super::host::{AppHost, Loader};
@@ -19,10 +19,9 @@ use super::test_support::{echo_unit, record, wait_until, Folder};
 use super::{files, writer, Forgot, RestoreHost, Rig, SeedTaken};
 use crate::engine_io::builtins::Builtins;
 use crate::engine_io::chain::{PlateState, PluginRef, UnitSpec};
-use crate::engine_io::chain_cmds::tests::{empty_slots, ClampingBuiltinFactory};
+use crate::engine_io::chain_cmds::tests::{ClampingBuiltinFactory};
 use crate::engine_io::chain_cmds::Chains;
 use crate::engine_io::chain_tests::Unforeseen;
-use crate::engine_io::plugins::EngineSlot;
 use crate::engine_io::test_rig::{start_take, TestDevice, PATIENCE};
 use crate::engine_io::unit_host::{Activated, Back, BuiltinFactory, OpState, Params, Removal, Spec, Terms, Unit, UnitHost, BEFORE_RESERVE_STATE};
 use crate::engine_io::EngineHost;
@@ -61,7 +60,6 @@ fn noop_sink() -> EventSink {
 struct Bench {
     device: TestDevice,
     chains: Arc<Chains>,
-    slots: Arc<Mutex<[EngineSlot; SLOT_COUNT]>>,
     /// The fake loader's next load fails with this reason, once.
     fail: Arc<Mutex<Option<String>>>,
     app: Arc<AppHost>,
@@ -74,11 +72,10 @@ impl Bench {
 
     fn with(device: TestDevice, chains: Chains, cfg: FakePluginConfig, tones: Option<ToneStore>) -> Bench {
         let chains = Arc::new(chains);
-        let slots = Arc::new(empty_slots());
         let fail = Arc::new(Mutex::new(None));
         let loader = Box::new(FakeLoader { cfg, fail: fail.clone() });
-        let app = Arc::new(AppHost::new(device.host().clone(), chains.clone(), slots.clone(), tones, None, loader));
-        Bench { device, chains, slots, fail, app }
+        let app = Arc::new(AppHost::new(device.host().clone(), chains.clone(), tones, None, loader));
+        Bench { device, chains, fail, app }
     }
 
     fn host(&self) -> &EngineHost {
@@ -91,7 +88,7 @@ impl Bench {
         let open = |_: PluginFormat, _: &PluginRef, _: UnitHost, _: EventSink, _: Option<ToneBinding>| -> Result<(UnitOwner, Answer), LoadFail> {
             Err(LoadFail::from("no plugin here".to_string()))
         };
-        self.chains.add_unit(self.host(), &self.slots, None, slot, id, spec, at, None, noop_sink(), &open)
+        self.chains.add_unit(self.host(), None, slot, id, spec, at, None, noop_sink(), &open)
     }
 
     /// The plate ids of `slot`, in order (failed adds' included).
@@ -674,7 +671,7 @@ fn add_refused_before_the_mint_without_a_device_and_once_closing() {
 }
 
 /// The shutdown marks the host closing while an add is on its way to `state` for its reservation (past
-/// its first closing checks, its plugin slots' lock held: `Chains::mint`): the add reserves nothing
+/// its first closing checks: `Chains::mint`): the add reserves nothing
 /// (`Host`, no token, no plate), so no unit escapes the shutdown's removal of the units it sees. The
 /// host closes at the reservation's last step before the lock (`BEFORE_RESERVE_STATE`), so a closing
 /// read made anywhere ahead of the lock misses it.

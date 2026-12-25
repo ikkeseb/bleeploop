@@ -1,21 +1,20 @@
 //! OWNS: engine mode on both systems: the process's [`EngineApp`] with its
-//! one [`EngineHost`], its feed, its chains and rig record, on Windows its native MIDI (`MidiHost`) and its
-//! plugin slots (`plugins`), the `engine_*` Tauri commands, and the shutdown on exit.
+//! one [`EngineHost`], its feed, its chains and rig record, on Windows its native MIDI (`MidiHost`), the
+//! `engine_*` Tauri commands, and the shutdown on exit.
 //!
 //! The app always runs on the engine: setup starts the host (its device owner; no device opens until
 //! the UI asks), the feed and native MIDI (its ports open at once) once per launch. If the host or the
 //! feed does not start, the launch has no audio and no MIDI: every `engine_*` command but
 //! `engine_status` answers an error, and so do the `midi_*` commands, `input_send` (`midi_mode`, which
-//! carries the UI's engine commands too) and the `plugin_*` commands that route to the engine's slots
-//! (`engine()`). Blocking work (an open waits up to 15 s) runs off the IPC thread.
+//! carries the UI's engine commands too) and the `chain_*` commands (`engine()`). Blocking work (an open waits up to 15 s) runs off the IPC thread.
 //!
-//! JACK runs no native MIDI and no legacy slot: the page's notes and picks come through its page input
-//! (`linux_audio/input.rs`), and `slots` stays empty.
+//! JACK runs no native MIDI: the page's notes and picks come through its page input (`linux_audio/input.rs`).
 
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+#[cfg(windows)]
+use std::sync::Mutex;
+use std::sync::{mpsc, Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use lf_engine::SLOT_COUNT;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager};
 
@@ -23,10 +22,7 @@ use super::chain_cmds::Chains;
 use super::feed::{FeedHold, FeedThread};
 #[cfg(windows)]
 use super::midi::MidiHost;
-use super::plugins::EngineSlot;
 use super::rig::{self, Rig};
-#[cfg(windows)]
-use crate::host::tone::ToneHandoff;
 use crate::host::tone::ToneStore;
 #[cfg(target_os = "linux")]
 use crate::linux_audio::input::PageInput;
@@ -61,7 +57,7 @@ pub fn switch_asio(
     engine()?.host()?.switch_asio(switch)
 }
 
-/// Engine mode's state: the host, its feed, native MIDI, its plugin slots, its chains and the tone store.
+/// Engine mode's state: the host, its feed, native MIDI, its chains and the tone store.
 pub struct EngineApp {
     /// `None` when the engine did not start this launch.
     engine: Option<(EngineHost, FeedThread)>,
@@ -70,15 +66,10 @@ pub struct EngineApp {
     /// call in flight and drops it before the host shuts down.
     #[cfg(windows)]
     midi: Mutex<Option<MidiHost>>,
-    /// Shared with the rig's restore host (`rig::host::AppHost`), as are `chains` and `tones`. Always empty on
-    /// JACK.
-    pub(super) slots: Arc<Mutex<[EngineSlot; SLOT_COUNT]>>,
+    /// Shared with the rig's restore host (`rig::host::AppHost`), as is `tones`.
     pub(super) chains: Arc<Chains>,
     /// `None` without an app-local data folder: plugins then load at their defaults and keep nothing.
     pub(super) tones: Option<ToneStore>,
-    /// A session import's tone, parked for the reload of the slot that held its plugin (`plugins`).
-    #[cfg(windows)]
-    pub(super) reload_tones: Mutex<ToneHandoff<SLOT_COUNT>>,
     /// The chains' rig record (`engine_io/rig`): opened by the page's `rig_open`, closed first at shutdown.
     pub(super) rig: Arc<Rig>,
 }
@@ -127,7 +118,6 @@ impl EngineApp {
         // handshake on the host.
         #[cfg(windows)]
         let midi = engine.as_ref().map(|(host, _)| MidiHost::start(Arc::new(host.clone()), data_dir.clone()));
-        let slots = Arc::new(Mutex::new(std::array::from_fn(|_| EngineSlot::Empty)));
         let chains = Chains::new();
         #[cfg(target_os = "linux")]
         let chains = chains.with_scan({
@@ -139,7 +129,7 @@ impl EngineApp {
         let rig = Arc::new(match &engine {
             Some((host, _)) => {
                 let loader = Box::new(rig::host::AppLoader { app: app.clone() });
-                let restore = rig::host::AppHost::new(host.clone(), chains.clone(), slots.clone(), tones.clone(), data_dir.clone(), loader);
+                let restore = rig::host::AppHost::new(host.clone(), chains.clone(), tones.clone(), data_dir.clone(), loader);
                 Rig::with_restore(data_dir, rig::files(), Arc::new(restore))
             }
             None => Rig::new(data_dir, rig::files()),
@@ -148,11 +138,8 @@ impl EngineApp {
             engine,
             #[cfg(windows)]
             midi: Mutex::new(midi),
-            slots,
             chains,
             tones,
-            #[cfg(windows)]
-            reload_tones: Mutex::default(),
             rig,
         }
     }
@@ -198,15 +185,7 @@ impl EngineApp {
                 }
                 feed.stop();
             };
-            let unload_legacy = || {
-                // Every slot's tone (bounded on its own), then the plugins.
-                #[cfg(windows)]
-                {
-                    app.save_tones_on_exit();
-                    app.unload_all();
-                }
-            };
-            run_shutdown(host, &app.rig, &app.chains, stop_inputs, unload_legacy);
+            run_shutdown(host, &app.rig, &app.chains, stop_inputs);
         });
     }
 }
@@ -238,15 +217,14 @@ pub(crate) fn shutdown_within(bound: Duration, exit: impl FnOnce() + Send + 'sta
 /// and its event ring still holds (or owes a full ring) reaches the model before the copy it writes (the feed
 /// stopped first, it writes a model those events never reached), and it reads every unit before one leaves
 /// (after `unload_all` it writes an empty record). Then the host is marked closing, so a held removal fails
-/// fast instead of waiting on an open take. Native MIDI and the feed stop (`stop_inputs`), then the legacy
-/// plugins (`unload_legacy`) and the chain units leave while the device still plays (each crossfades out).
-/// The device closes and the engine goes, a unit whose removal was held back to its owner, before the chain
+/// fast instead of waiting on an open take. Native MIDI and the feed stop (`stop_inputs`), then the units
+/// leave while the device still plays (each crossfades out).
+/// The device closes and the engine goes, a unit whose removal was held back to its owner, before the
 /// units' owners are joined. One worker under one bound: no step waits on one the bound gave up on.
-pub(crate) fn run_shutdown(host: &EngineHost, rig: &Rig, chains: &Chains, stop_inputs: impl FnOnce(), unload_legacy: impl FnOnce()) {
+pub(crate) fn run_shutdown(host: &EngineHost, rig: &Rig, chains: &Chains, stop_inputs: impl FnOnce()) {
     rig.close(host);
     host.set_closing();
     stop_inputs();
-    unload_legacy();
     chains.unload_all(host);
     host.shutdown();
     chains.join_all();

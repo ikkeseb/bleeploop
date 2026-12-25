@@ -44,7 +44,7 @@ use std::sync::atomic::Ordering::Acquire;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use lf_engine::{UnitId, UnitKind, SLOT_COUNT};
+use lf_engine::{UnitId, UnitKind};
 use lf_rig::{AddFail, AddOk, InstallToken, Notice, Place, PluginRefView, Retry, RigView, UnitBody, UnitRecord, Volumes};
 use tauri::Emitter;
 #[cfg(windows)]
@@ -54,7 +54,6 @@ use super::{lock, Forgot, RestoreHost, RigModel, SeedTaken};
 use super::super::chain::{PluginRef, UnitSpec, WireParams};
 use super::super::chain_cmds::{chain_event, forget_picks, Chains};
 use super::super::mode::engine;
-use super::super::plugins::EngineSlot;
 use super::super::unit_host::UnitHost;
 use super::super::EngineHost;
 #[cfg(all(test, target_os = "linux"))]
@@ -130,7 +129,6 @@ impl Loader for AppLoader {
 pub(crate) struct AppHost {
     host: EngineHost,
     chains: Arc<Chains>,
-    slots: Arc<Mutex<[EngineSlot; SLOT_COUNT]>>,
     /// `None` without an app-local data folder: no tone is loaded or kept, and a forget moves nothing.
     tones: Option<ToneStore>,
     /// The app-local data folder, for the scan's cache and the player's plugin folders.
@@ -156,7 +154,6 @@ impl AppHost {
     pub(crate) fn new(
         host: EngineHost,
         chains: Arc<Chains>,
-        slots: Arc<Mutex<[EngineSlot; SLOT_COUNT]>>,
         tones: Option<ToneStore>,
         data_dir: Option<PathBuf>,
         loader: Box<dyn Loader>,
@@ -164,7 +161,6 @@ impl AppHost {
         AppHost {
             host,
             chains,
-            slots,
             tones,
             data_dir,
             loader,
@@ -281,7 +277,7 @@ impl RestoreHost for AppHost {
         let open = |format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
             self.loader.open(format, plugin, unit, sink, tone, lock(&gate).take())
         };
-        let added = self.chains.add_as_host(&self.host, &self.slots, self.tones.as_ref(), slot, id, unit_spec(unit), place, passed, self.loader.sink(id), &open);
+        let added = self.chains.add_as_host(&self.host, self.tones.as_ref(), slot, id, unit_spec(unit), place, passed, self.loader.sink(id), &open);
         self.loader.added(slot, id);
         added
     }

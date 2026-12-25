@@ -1297,7 +1297,7 @@ pub(crate) const GATE_DEADLINE: Duration = Duration::from_secs(15);
 /// already held (lock order: ports → settings → ends → state; nothing is taken under `state`).
 ///
 /// Returns true when an entry that may go found the ring full: the next free slot is its, so a caller
-/// about to push something else refuses that instead (`push_all`).
+/// about to push something else refuses that instead (`EngineHost::push_locked`).
 pub(crate) fn flush_gate_locked(core: &Core, settings: &mut Settings, ends: &mut Ends, state: &mut HostState) -> bool {
     let now = Instant::now();
     let expired = state.model.expire_reseats(now, state.gate_deadline);

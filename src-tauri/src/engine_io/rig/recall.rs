@@ -45,7 +45,6 @@
 
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering::Acquire;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use lf_engine::{InstallToken, LaneState, UnitId, UnitKind, MAX_UNITS, SLOT_COUNT, TRACK_COUNT};
@@ -56,7 +55,6 @@ use super::host::{unit_spec, AppLoader, Loader};
 use super::restore::Turn;
 use super::super::chain::{PlateState, PluginRef, UnitSpec, UnitState};
 use super::super::chain_cmds::{binds_window, current_document, fail_why, refusal_reason, Chains, LoadTone};
-use super::super::plugins::EngineSlot;
 use super::super::unit_host::{drain_if_stale, service_if_idle, Op, OpState, Spec, UnitHost, GATE_DEADLINE};
 use super::super::EngineHost;
 use super::{blocking, lock, Rig, RigModel};
@@ -214,7 +212,6 @@ pub(crate) struct Recall<'a> {
     pub(crate) rig: &'a Rig,
     pub(crate) host: &'a EngineHost,
     pub(crate) chains: &'a Chains,
-    pub(crate) slots: &'a Mutex<[EngineSlot; SLOT_COUNT]>,
     pub(crate) tones: Option<&'a ToneStore>,
     pub(crate) loader: &'a dyn Loader,
 }
@@ -398,7 +395,7 @@ impl Recall<'_> {
         let open = |format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
             self.loader.open(format, plugin, unit, sink, tone, None)
         };
-        self.chains.stage(self.host, self.slots, self.tones, slot, id, spec, load_tone, self.loader.sink(id), &open).map(drop).map_err(fail_why)
+        self.chains.stage(self.host, self.tones, slot, id, spec, load_tone, self.loader.sink(id), &open).map(drop).map_err(fail_why)
     }
 
     /// The prepared units `into`, each with the role it must play, in for `slot`'s whole chain, at `level`:
@@ -516,7 +513,6 @@ pub async fn chain_recall(slot: u8, units: Vec<RecallUnit>, level: f64, quiet: b
             rig: &engine_app.rig,
             host: &host,
             chains: &engine_app.chains,
-            slots: &engine_app.slots,
             tones: engine_app.tones.as_ref(),
             loader: &loader,
         };

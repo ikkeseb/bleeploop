@@ -64,7 +64,7 @@ impl Rig {
         let open = |format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
             unit_owner::load_unit(format, plugin.path.clone(), plugin.id.clone(), unit, 0, sink, tone)
         };
-        let added = self.chains.add(&self.host, (&self.doc, self.epoch), &self.slots, tones, 0, unit, spec, 0, None, sink, &open);
+        let added = self.chains.add(&self.host, (&self.doc, self.epoch), tones, 0, unit, spec, 0, None, sink, &open);
         assert_eq!(added, Ok(Added::Seated), "the plugin loads");
         self.until("the plugin seats", |r| r.seated(unit));
     }
@@ -269,7 +269,7 @@ fn a_second_amp_takes_over_and_opens_its_editor() {
     let open = |format: PluginFormat, plugin: &PluginRef, unit: UnitHost, sink: EventSink, tone: Option<ToneBinding>| {
         unit_owner::load_unit(format, plugin.path.clone(), plugin.id.clone(), unit, 0, sink, tone)
     };
-    rig.chains.stage(&rig.host, &rig.slots, Some(tones.store()), 0, AGAIN, spec, LoadTone::Stored, Arc::new(|_| {}), &open).expect("a second amp loads");
+    rig.chains.stage(&rig.host, Some(tones.store()), 0, AGAIN, spec, LoadTone::Stored, Arc::new(|_| {}), &open).expect("a second amp loads");
     assert!(rig.plate(AGAIN).is_none(), "prepared, and not in the chain");
     rig.host.core.jack.test.renders.store(true, SeqCst);
     let settled = rig.render_input(1, sine);

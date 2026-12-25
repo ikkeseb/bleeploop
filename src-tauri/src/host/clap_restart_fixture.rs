@@ -3383,7 +3383,7 @@ mod chain_cmds {
     use super::unit_owner::FeedStandIn;
     use super::*;
     use crate::engine_io::chain::{ChainState, PlateState, PluginRef, UnitSpec, WireParams};
-    use crate::engine_io::chain_cmds::tests::{empty_slots, join_all, unload_all, ClampingBuiltinFactory};
+    use crate::engine_io::chain_cmds::tests::{join_all, unload_all, ClampingBuiltinFactory};
     use crate::engine_io::chain_cmds::{chain_event, Added, ChainToneImport, Chains, Reloaded, EDITOR_CLOSED};
     use crate::engine_io::test_rig::TestDevice;
     use crate::engine_io::unit_host::UnitHost;
@@ -3461,7 +3461,7 @@ mod chain_cmds {
             self.spawn(move |r| {
                 let open = opener(obs);
                 // Every slot is empty: the legacy plugin slots take no part in these tests.
-                r.chains.add(&r.host, r.doc(), &empty_slots(), Some(&r.store), slot, unit, plugin_spec(bypass), at, None, r.sink(unit), &open)
+                r.chains.add(&r.host, r.doc(), Some(&r.store), slot, unit, plugin_spec(bypass), at, None, r.sink(unit), &open)
             })
         }
 
@@ -3479,7 +3479,7 @@ mod chain_cmds {
                     params: Some(WireParams(vec![(UnitParam::Send(InputSendParam::EchoLevel), level)])),
                     bypass: false,
                 };
-                r.chains.add(&r.host, r.doc(), &empty_slots(), Some(&r.store), slot, unit, spec, at, None, r.sink(unit), &no_open)
+                r.chains.add(&r.host, r.doc(), Some(&r.store), slot, unit, spec, at, None, r.sink(unit), &no_open)
             })
         }
 

@@ -10,7 +10,7 @@ use super::chain;
 pub(crate) struct Ends {
     pub(crate) commands: Producer<TimedCommand>,
     /// The commands `commands` took, in all: the engine's overview counts the ones it has taken
-    /// ([`EngineHost::silence_slot`] waits on a block after its own).
+    /// ([`super::EngineHost::wait_taken`] waits on a block after its own).
     pub(crate) pushed: u64,
     pub(crate) events: Consumer<Event>,
     pub(crate) overview: Arc<Overview>,

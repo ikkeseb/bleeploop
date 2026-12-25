@@ -29,7 +29,7 @@
 //! | `unit_host` | the chain units' handshake with the engine: the table of installs (one row per `UnitHost`, its install token and mailbox), each port message as an op settled from the slot's `Event::Seat`s, the gate that holds a reseating unit's commands and the kind toggles (`Toggle::Units`) behind or before them, in one send order, a rebuild's handoff of every row |
 //! | `chain` | the model of the slots' chains as the engine applied them, and its wire shapes: what the feed's `chains` carries |
 //! | `builtins` | the chain host's built-in factory: ECHO, REVERB, RING MOD, OTT and SYNTH from `lf_engine::units` at the engine's rate, their params applied and answered as the engine would (a SYNTH with no pick plays Lead) |
-//! | `chain_cmds` | the chain host (`Chains`): the `chain_*` Tauri commands, the per-slot call order, the unit owners and their join at shutdown, the run's exclusion with legacy plugin slots, editor affinity, tone tokens, `chain:*` window events |
+//! | `chain_cmds` | the chain host (`Chains`): the `chain_*` Tauri commands, the per-slot call order, the unit owners and their join at shutdown, editor affinity, tone tokens, `chain:*` window events |
 //! | `fpu` | the float mode every audio callback runs in: flush-to-zero and denormals-are-zero |
 //! | `frame_clock` | W: [`FrameClock`]: the callback's (time, frame) stamp, whether a device runs, the feed's anchor; DEV, the stamps' history a frame turns into time through |
 //! | `pipes` | W: [`pipes::PullPipe`]: frames pushed on one clock, pulled resampled on another (the WASAPI join, Share output) |
@@ -37,7 +37,6 @@
 //! | `mode` | engine mode: the managed host, the tone store's folder, native MIDI's start and stop, the `engine_*` Tauri commands, shutdown on exit |
 //! | `midi_mode` | W: native MIDI's Tauri commands: the UI's one ordered input path (`input_send`: its engine commands, through native MIDI's routing, and its note input), the document's subscription and input epoch (`midi_subscribe`), the learn UI's `midi_*` calls |
 //! | `rig` | chain mode's rig record on disk (`Rig`, one per process): its files and lock, the page's handover (`rig_*`), the writer's tick and the close at shutdown; its rules are `crates/lf-rig` |
-//! | `plugins` | W: engine mode's plugin slots: the `plugin_*` commands routed to the engine slot owners, and tone recall's (`host/tone.rs`) |
 //! | `session` | a session's bytes to and from the engine: the snapshot the UI saves (an export's with the wet master, rendered offline from the snapshot, its lanes' mix and the kept master volume and mute), the load it imports (each lane with its mix) |
 //! | `settings` | the last value of every setting, replayed into each new engine; a lane's mix as the engine applied it (its `Event::Mix`) |
 //! | `share` | W: Share output: the master without the click (the engine's Share mix) mirrored to a WASAPI endpoint while ASIO plays |
@@ -191,16 +190,6 @@ pub mod mode;
 mod owner;
 #[cfg(windows)]
 pub(crate) mod pipes;
-#[cfg(windows)]
-mod plugins;
-/// What the chain host reads of the legacy plugin slots: its adds refuse beside a loaded one. Linux has
-/// none, so its table is always empty.
-#[cfg(target_os = "linux")]
-pub(crate) mod plugins {
-    pub(crate) enum EngineSlot {
-        Empty,
-    }
-}
 pub(crate) mod rebuild;
 pub mod rig;
 #[cfg(all(windows, debug_assertions))]
@@ -1234,19 +1223,15 @@ impl EngineHost {
     /// release and a `Press` are dropped (nothing can be held, no CLEAR armed), and any other action
     /// makes it an error.
     pub fn send_all(&self, commands: impl IntoIterator<Item = TimedCommand>) -> Result<(), String> {
-        self.push_all(commands).map(|_| ())
-    }
-
-    /// [`EngineHost::send_all`], and where its last command went: the engine generation, that engine's
-    /// overview and the ring's count through the command (`Ends::pushed`); `None` with no engine.
-    fn push_all(&self, commands: impl IntoIterator<Item = TimedCommand>) -> Result<Option<(u64, Arc<Overview>, u64)>, String> {
         let mut settings = lock_at(&self.core.settings, LockSite::SettingsSend).unwrap_or_else(|e| e.into_inner());
-        self.push_locked(&mut settings, commands)
+        self.push_locked(&mut settings, commands).map(drop)
     }
 
-    /// [`EngineHost::push_all`]'s body, under `settings` (held by the caller, which may decide what to
-    /// send under it: [`EngineHost::seed`]); takes `ends`, then `state` per command.
-    fn push_locked(&self, settings: &mut settings::Settings, commands: impl IntoIterator<Item = TimedCommand>) -> Result<Option<(u64, Arc<Overview>, u64)>, String> {
+    /// [`EngineHost::send_all`]'s body, under `settings` (held by the caller, which may decide what to
+    /// send under it: [`EngineHost::seed`]); takes `ends`, then `state` per command. Answers where the last
+    /// command went: the engine generation and the ring's count through it (`Ends::pushed`); `None` with
+    /// no engine.
+    fn push_locked(&self, settings: &mut settings::Settings, commands: impl IntoIterator<Item = TimedCommand>) -> Result<Option<(u64, u64)>, String> {
         let mut ends = lock_at(&self.core.ends, LockSite::EndsSend).unwrap_or_else(|e| e.into_inner());
         let mut refused = false;
         let mut mark = None;
@@ -1268,7 +1253,7 @@ impl EngineHost {
                     match unit_host::admit(&self.core, &mut state, command) {
                         unit_host::Admit::Pass => {}
                         unit_host::Admit::Held | unit_host::Admit::Dropped => {
-                            mark = Some((self.core.engine_gen.load(Acquire), ends.overview.clone(), ends.pushed));
+                            mark = Some((self.core.engine_gen.load(Acquire), ends.pushed));
                             continue;
                         }
                     }
@@ -1282,7 +1267,7 @@ impl EngineHost {
                     settings.record(&command.command);
                     settings.pushed(&command.command);
                     // Under `ends`, which a rebuild raises the generation under.
-                    mark = Some((self.core.engine_gen.load(Acquire), ends.overview.clone(), ends.pushed));
+                    mark = Some((self.core.engine_gen.load(Acquire), ends.pushed));
                 }
                 None => refused |= !settings.record(&command.command) && !matches!(command.command, Command::NoteOff(_) | Command::AllNotesOff | Command::Press),
             }
@@ -1290,54 +1275,10 @@ impl EngineHost {
         if refused { Err("no audio device is open".to_string()) } else { Ok(mark) }
     }
 
-    /// Take slot `slot` off live and wait (≤ `timeout`) until the engine's gate has closed on it: what a
-    /// plugin's final unload does before its unit leaves (`plugins.rs`), since a removal crossfades the
-    /// unit toward the gated input and a live slot would pass the dry input on to the monitor and the
-    /// record path. The live-off is an ordinary setting (`send`), so a rebuild replays it. With a device
-    /// running, the answer is a block the engine rendered after it took this live-off (the ring's count
-    /// up to it, in the engine generation that took it; a rebuild's replay carries it into the next),
-    /// never a gate the overview showed closed before. With none, the engine's gate is shut here, at
-    /// once and with no ramp, under its lock, until the live-off has applied (`Engine::close_slot_idle`):
-    /// it waits in the ring, perhaps more than a block's take behind a GO LIVE, and applied when a device
-    /// starts it would ramp from the old gain through the emptied slot. Err when the ring refused it or
-    /// the gate did not close in time.
-    #[cfg(windows)]
-    pub(crate) fn silence_slot(&self, slot: u8, timeout: Duration) -> Result<(), String> {
-        let mark = self.push_all([TimedCommand { frame: None, command: Command::SetSlotLive(slot, false) }])?;
-        let deadline = Instant::now() + timeout;
-        // The engine generation and the ring's count the answer must reach: the live-off's own.
-        let mut target: Option<(u64, u64)> = mark.as_ref().map(|&(gen, _, pushed)| (gen, pushed));
-        loop {
-            if !self.core.running.load(Acquire) && self.close_slot_idle(slot, mark.as_ref().map(|(_, overview, pushed)| (overview, *pushed))) {
-                return Ok(());
-            }
-            {
-                let ends = lock_at(&self.core.ends, LockSite::Ends).map_err(|_| "engine ends poisoned".to_string())?;
-                let gen = self.core.engine_gen.load(Acquire);
-                match ends.as_ref() {
-                    // No engine: the next one replays the live-off before its first block, settled.
-                    None => return Ok(()),
-                    Some(ends) => {
-                        if target.is_none_or(|(g, _)| g != gen) {
-                            target = Some((gen, ends.pushed));
-                        }
-                        if target.is_some_and(|(_, taken)| ends.overview.slot_gate_closed(usize::from(slot), taken)) {
-                            return Ok(());
-                        }
-                    }
-                }
-            }
-            if Instant::now() >= deadline {
-                return Err(format!("slot {slot}'s live input did not close within {} ms", timeout.as_millis()));
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-
     /// The rig restore's seed (D1, D2): each slot's level from `volumes` (A, B) as a `SetSlotGain`, but
     /// for a slot whose gain the settings memory already holds (a gesture's, or an earlier seed's that
     /// the ring took), and the four input sends off, pushed as one batch. Decided and pushed under one
-    /// `settings` (`push_all`'s order: `settings → ends → state`), so a gesture is never overwritten,
+    /// `settings` (`send_all`'s order: `settings → ends → state`), so a gesture is never overwritten,
     /// before or between retries. `Ok(mark)`: the ring took it whole; the mark is the engine generation
     /// and the ring's count through the batch, `None` with no engine (the settings memory keeps it, and
     /// the next engine replays it). `Err` when the ring refused it or took part of it: a part it took
@@ -1355,8 +1296,7 @@ impl EngineHost {
         let gains = (0..SLOT_COUNT).filter(|&s| !held[s]).map(|s| Command::SetSlotGain(s as u8, volumes.get(s).copied().unwrap_or(1.0) as f32));
         let sends = lf_engine::InputSend::ALL.into_iter().map(|send| Command::SetInputSend(send, false));
         let batch: Vec<TimedCommand> = gains.chain(sends).map(|command| TimedCommand { frame: None, command }).collect();
-        let mark = self.push_locked(&mut settings, batch)?;
-        Ok(mark.map(|(gen, _, pushed)| (gen, pushed)))
+        self.push_locked(&mut settings, batch)
     }
 
     /// The running engine's generation (`Core::engine_gen`), `None` while no device runs or no engine
@@ -1367,8 +1307,8 @@ impl EngineHost {
         (self.core.running.load(Acquire) && ends.is_some()).then(|| self.core.engine_gen.load(Acquire))
     }
 
-    /// Wait, at most `within`, until the engine now running took the seed `mark` names (D1's barrier,
-    /// as [`EngineHost::silence_slot`] waits: the engine generation and the ring's count the answer must
+    /// Wait, at most `within`, until the engine now running took the seed `mark` names (D1's barrier:
+    /// the engine generation and the ring's count the answer must
     /// reach, read off that engine's overview, `Overview::commands_taken`). The mark moves with the
     /// engine: a generation other than its own re-targets it to the new ring's count now, whose replay
     /// carries the seed (the settings memory kept it), and answers `Moved` at once; a mark of `None` (a
@@ -1400,32 +1340,6 @@ impl EngineHost {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-    }
-
-    /// While no device runs: shut slot `slot`'s live gate in the engine at once until `live_off` (the
-    /// overview of the engine whose ring took the live-off, and the ring's count through it) has applied
-    /// (`Engine::close_slot_idle`), under the engine lock, as a slot host services its port
-    /// (`SlotHost::service_if_idle`). False when a device started meanwhile (the caller waits on the
-    /// engine's answer instead). A faulted engine, none, or another than the one that took the live-off
-    /// is or was replaced, and the new one replays the live-off before its first block.
-    #[cfg(windows)]
-    fn close_slot_idle(&self, slot: u8, live_off: Option<(&Arc<Overview>, u64)>) -> bool {
-        let mut rt = self.core.rt.lock().unwrap_or_else(|e| e.into_inner());
-        // The owner raises `running` under this lock: a device may have started while this waited.
-        if self.core.running.load(Acquire) {
-            return false;
-        }
-        let rt = &mut *rt;
-        if rt.faulted {
-            return true;
-        }
-        let Some(engine) = rt.engine.as_mut() else { return true };
-        let Some((_, live_off)) = live_off.filter(|(overview, _)| Arc::ptr_eq(overview, engine.looper().overview())) else { return true };
-        if catch_unwind(AssertUnwindSafe(|| engine.close_slot_idle(usize::from(slot), live_off))).is_err() {
-            self.core.counters.panics.fetch_add(1, Relaxed);
-            self.core.latch_fault(rt);
-        }
-        true
     }
 
     /// The kept settings, in replay order (a reset frame hands them to the UI).

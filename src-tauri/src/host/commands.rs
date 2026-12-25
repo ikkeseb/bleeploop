@@ -1,66 +1,15 @@
 //! The `#[tauri::command]` IPC surface for the `PluginHost` capability boundary
-//! (`src/platform/host.ts`), plus the `--scan-one` child entry point. The slot commands (`plugin_load` to
-//! `plugin_close_editor`) are Windows' and route to the native engine's slots (`engine_io::plugins`);
-//! Linux's plugins are chain units (`engine_io/chain_cmds.rs`).
-//!
-//! Contract notes mirrored from `host.ts`:
-//!   - `slot` is 0 | 1 (two native slots); we take it as `u8` and validate.
-//!   - `loadPlugin` REQUIRES `id`: one `.clap` bundle can export several descriptors, so
-//!     `(slot, path)` alone would silently load `descriptor[0]`.
-//!   - a tone is a tone file's bytes (`host/tone.rs`), raw both ways: JS sees an
-//!     ArrayBuffer and sends a Uint8Array.
-//!   - every command returns `Result<_, String>` so a stub/error surfaces as a rejected JS promise
-//!     rather than a panic across the IPC boundary.
+//! (`src/platform/host.ts`): the document's epoch, the plugin scan and its folders, the device lists and
+//! ASIO, plus the `--scan-one` child entry point. The plugins themselves are chain units
+//! (`engine_io/chain_cmds.rs`).
 
 use super::state::{
-    AudioInputDevice, AudioOutputDevice, ParamDesc, PluginDescriptor, PluginFolders, PluginHostState, PluginInfo,
-    ToneImport,
+    AudioInputDevice, AudioOutputDevice, PluginDescriptor, PluginFolders, PluginHostState,
 };
 
-#[cfg(windows)]
-fn validate_slot(slot: u8) -> Result<(), String> {
-    match slot {
-        0 | 1 => Ok(()),
-        _ => Err(format!("invalid plugin slot {slot} (expected 0 or 1)")),
-    }
-}
-
-/// The native engine's slots (`engine_io::plugins`); an error when the engine did not start.
-#[cfg(windows)]
-use crate::engine_io::mode::{engine, EngineApp};
-
-/// A plugin command's engine work, on a blocking thread, never on the async runtime's: a load waits up
-/// to 15 s for its owner (and longer for a slot that is still clearing), an unload joins its owner, an
-/// owner round trip waits up to 5 s, a tone import writes the store, and whichever command drops a
-/// slot's last handle joins that owner (`EngineSlotHandle`'s drop). The work reads the one shared
-/// `PluginHostState`, so a document replaced while it runs is seen at once (`engine_io::plugins`).
-#[cfg(windows)]
-async fn blocking<T: Send + 'static>(
-    app: tauri::AppHandle,
-    op: &'static str,
-    work: impl FnOnce(&'static EngineApp, &PluginHostState) -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    off_runtime(op, move || {
-        use tauri::Manager;
-        work(engine()?, &app.state::<PluginHostState>())
-    })
-    .await
-}
-
-/// `blocking`'s dispatch: `work` on the runtime's blocking pool. A task that failed (it panicked) is
-/// the host's fault, never the plugin's: the frontend keeps rig recall for "{op} task"
-/// (`src/ui/state/instrument.ts`).
-#[cfg(windows)]
-async fn off_runtime<T: Send + 'static>(
-    op: &'static str,
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
-    tauri::async_runtime::spawn_blocking(work).await.map_err(|e| format!("{op} task: {e}"))?
-}
-
 /// One call per WebView document: begins its session and answers its `frontendEpoch`, which every
-/// `plugin_load` presents so a load from a replaced document cannot park a slot
-/// (`engine_io::plugins`). (Native MIDI's input epoch is another, its subscribe's:
+/// chain and rig call presents so one from a replaced document changes nothing
+/// (`chain_cmds::current_document`). (Native MIDI's input epoch is another, its subscribe's:
 /// `engine_io::midi_mode`.)
 #[tauri::command]
 pub async fn host_init(state: tauri::State<'_, PluginHostState>) -> Result<u32, String> {
@@ -193,7 +142,7 @@ pub async fn plugin_folder_add(
         let (tx, mut rx) = tauri::async_runtime::channel(1);
         let owner = window.clone();
         // From just before the dialog shows until its answer is back, on every path out of here.
-        let feed_held = engine().ok().and_then(|app| app.hold_feed());
+        let feed_held = crate::engine_io::mode::engine().ok().and_then(|app| app.hold_feed());
         let shown = window.run_on_main_thread(move || {
             let picked = owner
                 .hwnd()
@@ -239,131 +188,6 @@ pub async fn plugin_folder_remove(
         Err("plugin_folder_remove is Windows-only".to_string())
     }
 }
-/// Load plugin `id` from `path` into the engine's `slot` (≤ 15 s) for the document with
-/// `frontend_epoch` (`engine_io::plugins`); `tone_token` is the reload token a session import answered, when this load is that reload.
-#[cfg(windows)]
-#[tauri::command]
-pub async fn plugin_load(
-    slot: u8,
-    path: String,
-    id: String,
-    frontend_epoch: u32,
-    tone_token: Option<u32>,
-    window: tauri::WebviewWindow,
-) -> Result<PluginInfo, String> {
-    use tauri::Manager;
-    validate_slot(slot)?;
-    let app = window.app_handle().clone();
-    blocking(app, "plugin_load", move |engine, state| {
-        engine.plugin_load(state, &window, slot, path, id, frontend_epoch, tone_token)
-    })
-    .await
-}
-/// Unload the slot's plugin, for the document with `frontend_epoch`: it crossfades out of the engine,
-/// then its owner tears it down.
-#[cfg(windows)]
-#[tauri::command]
-pub async fn plugin_unload(slot: u8, frontend_epoch: u32, app: tauri::AppHandle) -> Result<(), String> {
-    validate_slot(slot)?;
-    blocking(app, "plugin_unload", move |engine, state| engine.plugin_unload(state, slot, frontend_epoch)).await
-}
-/// Frontend-reload wedge resync (2026-07-06): list the plugins currently loaded in the native slots
-/// so the frontend can detect slots stranded by a WebView reload (frontend reset to synth defaults
-/// while the native slots stayed loaded) and unload them before the next load hits "slot N already
-/// has a plugin loaded". `[]` in the web build.
-#[cfg(windows)]
-#[tauri::command]
-pub async fn plugin_list_loaded() -> Result<Vec<PluginInfo>, String> {
-    engine()?.plugin_list_loaded()
-}
-/// P9.5: set a parameter, for the document with `frontend_epoch`. `param_id` must be one the plugin
-/// listed (`listParams`) — an unknown id is an `Err` here and never reaches the plugin, because a
-/// plugin may crash on it.
-#[cfg(windows)]
-#[tauri::command]
-pub async fn plugin_set_param(
-    slot: u8,
-    param_id: u32,
-    value: f64,
-    frontend_epoch: u32,
-    app: tauri::AppHandle,
-) -> Result<(), String> {
-    validate_slot(slot)?;
-    blocking(app, "plugin_set_param", move |engine, state| {
-        engine.plugin_set_param(state, frontend_epoch, slot, param_id, value)
-    })
-    .await
-}
-/// Tone recall (`host/tone.rs`): save the slot's plugin tone now, through its owner, into the store,
-/// and answer the tone file's bytes as the raw response (empty: the plugin keeps no state). A session
-/// export takes each loaded slot's tone this way.
-#[cfg(windows)]
-#[tauri::command]
-pub async fn plugin_tone_take(slot: u8, app: tauri::AppHandle) -> Result<tauri::ipc::Response, String> {
-    validate_slot(slot)?;
-    let bytes = blocking(app, "plugin_tone_take", move |engine, _| engine.plugin_tone_take(slot)).await?;
-    Ok(tauri::ipc::Response::new(bytes))
-}
-/// With the optional `named: 1` header, park a named sound for an explicit load in any slot
-/// state and return its token without writing the store. Otherwise follow session semantics.
-/// Store a session import's tone for a slot. The raw request body is the tone file's bytes, the
-/// `slot` header names the slot and the `plugin` header the plugin session.json names for it
-/// (`{ format, path, id }` as JSON, ASCII with `\u` escapes; a tone file of another plugin is
-/// refused). The answer names the plugin the tone belongs to and, when the slot holds it now, the token
-/// of the reload that hears it; nothing is loaded or swapped here (`EngineApp::plugin_tone_import`).
-#[cfg(windows)]
-#[tauri::command]
-pub async fn plugin_tone_import(request: tauri::ipc::Request<'_>, app: tauri::AppHandle) -> Result<ToneImport, String> {
-    let slot: u8 = request
-        .headers()
-        .get("slot")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse().ok())
-        .ok_or("plugin_tone_import needs a slot header")?;
-    validate_slot(slot)?;
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err("plugin_tone_import takes the tone file's bytes as the raw request body".to_string());
-    };
-    let named = match request.headers().get("named") {
-        None => false,
-        Some(value) if value.as_bytes() == b"1" => true,
-        Some(_) => return Err("invalid named sound header".to_string()),
-    };
-    let expected: super::tone::ToneIdentity = request
-        .headers()
-        .get("plugin")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| serde_json::from_str(v).ok())
-        .ok_or("plugin_tone_import needs the plugin the session names (a plugin header)")?;
-    // The store's write is disk work: off the async runtime, with the bytes copied out of the request.
-    let bytes = bytes.clone();
-    blocking(app, "plugin_tone_import", move |engine, _| engine.plugin_tone_import(slot, &bytes, &expected, named)).await
-}
-/// The reload a session import answered `token` for did not happen (the slot moved while the import
-/// ran): drop the tone parked for it (`EngineApp::plugin_tone_forget`).
-#[cfg(windows)]
-#[tauri::command]
-pub async fn plugin_tone_forget(slot: u8, token: u32) -> Result<(), String> {
-    validate_slot(slot)?;
-    engine()?.plugin_tone_forget(slot, token)
-}
-/// P9.5: enumerate the loaded plugin's parameters (stable ids + ranges + live values), so a caller
-/// can set a real param id (an owner-thread query).
-#[cfg(windows)]
-#[tauri::command]
-pub async fn plugin_list_params(slot: u8, app: tauri::AppHandle) -> Result<Vec<ParamDesc>, String> {
-    validate_slot(slot)?;
-    blocking(app, "plugin_list_params", move |engine, _| engine.plugin_list_params(slot)).await
-}
-/// P10.0: open the slot's plugin editor, on its owner thread: a plugin-owned floating window, else
-/// one embedded in a host window (`clap::editor_open`, `vst3_host::vst3_editor_open`, the VST2
-/// owner's `embed_editor`), for the document with `frontend_epoch`.
-#[cfg(windows)]
-#[tauri::command]
-pub async fn plugin_open_editor(slot: u8, frontend_epoch: u32, app: tauri::AppHandle) -> Result<(), String> {
-    validate_slot(slot)?;
-    blocking(app, "plugin_open_editor", move |engine, state| engine.plugin_open_editor(state, frontend_epoch, slot)).await
-}
 /// BleepLoop's window, kept at startup so that no open copies an app handle on a command's thread for it: tao
 /// counts the copies without atomics, and a lost count in the end frees the handle under the main loop.
 #[cfg(target_os = "linux")]
@@ -400,15 +224,6 @@ fn main_window_monitor() -> Option<super::editor_window::Placement> {
         height: i32::try_from(size.height).ok()?,
     };
     Some(super::editor_window::Placement { monitor: monitor_rect, scale: monitor.scale_factor() })
-}
-
-/// P10.0: hide + destroy the slot's plugin editor (owner thread), for the document with
-/// `frontend_epoch`. Idempotent — closing a non-open editor is a harmless no-op.
-#[cfg(windows)]
-#[tauri::command]
-pub async fn plugin_close_editor(slot: u8, frontend_epoch: u32, app: tauri::AppHandle) -> Result<(), String> {
-    validate_slot(slot)?;
-    blocking(app, "plugin_close_editor", move |engine, state| engine.plugin_close_editor(state, frontend_epoch, slot)).await
 }
 /// P11.0: enumerate native (cpal/WASAPI-shared) capture devices for the input-device picker. Opens
 /// no stream, so it runs directly on the command thread. The web build returns `[]` (the boundary
@@ -697,58 +512,5 @@ mod linux_scan_tests {
         stdout.flush().unwrap();
         report.write_all(REPORT).unwrap();
         std::process::exit(0);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    /// A plugin command whose engine work can wait (a load, an unload's join, an owner round trip, the
-    /// store's disk write, dropping a slot's last handle) runs it through `blocking`, off the async
-    /// runtime's threads. Only the two that take the slots lock alone call the engine directly.
-    #[test]
-    fn only_the_plugin_commands_that_never_wait_call_the_engine_on_the_async_runtime() {
-        let source = include_str!("commands.rs");
-        let needle = concat!("engine", "()?.");
-        let direct: Vec<&str> = source
-            .match_indices(needle)
-            .map(|(at, _)| {
-                let rest = &source[at + needle.len()..];
-                &rest[..rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len())]
-            })
-            .collect();
-        assert_eq!(direct, ["plugin_list_loaded", "plugin_tone_forget"]);
-        assert_eq!(source.matches(concat!("work(", "engine()?")).count(), 1, "`blocking` reaches the engine");
-    }
-
-    /// `blocking`'s work runs off the async runtime's workers: more works than the runtime has workers
-    /// each wait, synchronously, until all of them run at once, which only the blocking pool allows.
-    /// On the workers (a plain `spawn`), the first ones fill every worker and the rest never start.
-    #[cfg(windows)]
-    #[test]
-    fn blocking_work_leaves_the_async_workers_free() {
-        use std::sync::{Arc, Condvar, Mutex};
-        use std::time::Duration;
-        // The runtime has one worker per core (tokio's default); more works than that can only all
-        // run at once off the workers.
-        let works = 4 * std::thread::available_parallelism().map_or(8, |n| n.get()) + 1;
-        let started = Arc::new((Mutex::new(0usize), Condvar::new()));
-        let tasks: Vec<_> = (0..works)
-            .map(|_| {
-                let started = started.clone();
-                tauri::async_runtime::spawn(super::off_runtime("probe", move || {
-                    let (count, all) = &*started;
-                    let mut count = count.lock().unwrap();
-                    *count += 1;
-                    all.notify_all();
-                    let (count, wait) = all.wait_timeout_while(count, Duration::from_secs(5), |n| *n < works).unwrap();
-                    if wait.timed_out() { Err(format!("{} of {works} works ran at once", *count)) } else { Ok(()) }
-                }))
-            })
-            .collect();
-        tauri::async_runtime::block_on(async {
-            for task in tasks {
-                task.await.expect("the probe task").expect("every work ran at once");
-            }
-        });
     }
 }

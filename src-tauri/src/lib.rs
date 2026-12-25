@@ -9,7 +9,7 @@ mod audio_input;
 mod audio_output;
 // The native engine's host (briefing: `engine_io/mod.rs`): engine mode (`engine_io::mode`) runs it; a DEV
 // probe drives it too.
-// JACK opens no device owner, MIDI port, Share output or legacy slot: what is theirs alone goes unused there
+// JACK opens no device owner, MIDI port or Share output: what is theirs alone goes unused there
 // (the Windows build judges it).
 #[cfg_attr(target_os = "linux", allow(dead_code))]
 mod engine_io;
@@ -378,27 +378,6 @@ pub fn run() {
             host::plugin_folders,
             host::plugin_folder_add,
             host::plugin_folder_remove,
-            #[cfg(windows)]
-            host::plugin_load,
-            #[cfg(windows)]
-            host::plugin_unload,
-            #[cfg(windows)]
-            host::plugin_list_loaded,
-            #[cfg(windows)]
-            host::plugin_set_param,
-            #[cfg(windows)]
-            host::plugin_list_params,
-            // Tone recall (host/tone.rs): a session export's and import's tones.
-            #[cfg(windows)]
-            host::plugin_tone_take,
-            #[cfg(windows)]
-            host::plugin_tone_import,
-            #[cfg(windows)]
-            host::plugin_tone_forget,
-            #[cfg(windows)]
-            host::plugin_open_editor,
-            #[cfg(windows)]
-            host::plugin_close_editor,
             // Device pickers (native devices; the engine opens them).
             host::plugin_list_input_devices,
             host::plugin_list_output_devices,
