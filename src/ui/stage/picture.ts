@@ -35,7 +35,7 @@ const MAX_PIXELS = 2.1e6;
 const MIN_SCALE = 0.2;
 const SLOW_MS = 19; // a mean frame over this is a missed 60
 const HELD_MS = 16; // a draw that holds the page this long is software GL
-const AGAIN = 60; // half seconds of full pace before a sharper picture is tried again
+const AGAIN = 60; // half seconds of full pace before a sharper picture is tried again, twice as many each time
 const LEVELS = 5;
 
 const VERT = `#version 300 es
@@ -158,6 +158,7 @@ function createPicture(def: Picture): ViewDraw {
   let slow = 0;
   let steps = 0;
   let good = 0;
+  let wait = AGAIN;
   let held = 0;
   let linked = false;
   let broken = false;
@@ -282,8 +283,9 @@ function createPicture(def: Picture): ViewDraw {
     if (m.free > 0) return;
     if (mean <= SLOW_MS) {
       slow = steps = 0;
-      if (m.scale === 1 || ++good < AGAIN) return;
+      if (m.scale === 1 || ++good < wait) return;
       good = 0;
+      wait *= 2;
       m.scale = Math.min(1, m.scale / 0.85);
       return;
     }
@@ -300,7 +302,7 @@ function createPicture(def: Picture): ViewDraw {
     } else if (steps > 0 && steps < 5 && mean > m.before * 0.9) {
       steps = 5; // half the pixels bought nothing: the frames are lost elsewhere
       m.scale = m.from;
-    } else if (steps === 4) steps = 0;
+    } else if (steps === 4 || mean > m.before * 1.25) steps = 0; // that helped, but not enough; or it got worse since
   }
 
   function tint(dt: number): void {
@@ -357,7 +359,10 @@ function createPicture(def: Picture): ViewDraw {
         }
         return plain.draw(s, now);
       }
-      if (!linked) return link();
+      if (!linked) {
+        link();
+        return plain?.draw(s, now);
+      }
       pace(dt);
       if (now < m.free) return;
       m.light = Math.min(1, m.light + dt / 350);
