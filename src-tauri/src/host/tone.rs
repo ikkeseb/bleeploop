@@ -1652,6 +1652,29 @@ mod tests {
         assert_eq!(newer.revision, 3);
     }
 
+    /// The app dies while a plugin opens with a session's tone: the next launch gives the unit what it had, its own tone
+    /// or the one it started from.
+    #[test]
+    fn a_crash_while_a_sessions_tone_opens_leaves_the_units_own() {
+        let dir = TempDir::new("unit-import-crash");
+        dir.store().save_encoded(0, &encode(&tone(b"slot's"))).unwrap();
+        let load = |unit, imported| {
+            let mut keeper = ToneKeeper::new(Some(ToneBinding { imported, ..dir.unit_binding(unit, 0, identity()) }), Arc::new(AtomicBool::new(false)));
+            keeper.stored().unwrap();
+            keeper
+        };
+        let key = |unit| ToneKey { unit, slot: 0, identity: identity() };
+        let next_launch = |unit| ToneStore::new(dir.0.clone()).load_for_restore_key(&key(unit)).0.unwrap().unwrap().state;
+        let mut own = load(30, None);
+        own.save("X", || Ok(Some(b"own".to_vec()))).unwrap();
+        load(31, None);
+        for (unit, had) in [(30, &b"own"[..]), (31, &b"slot's"[..])] {
+            let opening = load(unit, Some(dir.store().redeem(&key(unit), tone(b"session's")).unwrap()));
+            assert_eq!(next_launch(unit), had, "unit {unit} came back with the session's tone");
+            drop(opening);
+        }
+    }
+
     /// Two reloads of one unit that both fail, whose undoes run in either order, and one of them twice (the
     /// reload that timed out, then its late thread): the unit's own tone is back, a save made since stays, and
     /// no import count is given twice.

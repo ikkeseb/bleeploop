@@ -1261,6 +1261,57 @@ fn a_reload_that_times_out_gives_the_units_own_tone_back() {
     twins.finish();
 }
 
+/// A plugin whose setup outlasts its wait reads as failed at once, its retry beside it, while its thread is still in
+/// the plugin's code. Until that thread ends its id stays taken and its attempt reads running (the crash marker keeps
+/// it); the retry then seats it.
+#[test]
+fn a_plugin_whose_setup_times_out_reads_failed_at_once() {
+    let rig = Rig::new();
+    let gate = Arc::new(AtomicBool::new(false));
+    let exited = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
+    let go = gate.clone();
+    let hung = FakePluginConfig { on_load: Some(Arc::new(move || wait_for("the hung setup is let go", || go.load(SeqCst)))), ..exits(&exited[0]) };
+    unit_owner::set_load_wait(Duration::from_millis(100));
+    assert_eq!(rig.add(10, 0, hung), Err(unit_owner::SETUP_TIMEOUT.to_string()));
+    unit_owner::set_load_wait(PATIENCE);
+
+    let reads = || rig.plate(10).map(|p| (p.state, p.parked, p.error));
+    let failed = Some((PlateState::Failed, false, Some(unit_owner::SETUP_TIMEOUT.to_string())));
+    let token = rig.plate(10).expect("its plate stays").added_by;
+    assert_eq!(reads(), failed, "the plate still read as loading");
+    assert!(!rig.chains.exited(token), "its thread is still in the plugin");
+    let retry = || rig.add(10, 0, exits(&exited[1]));
+    assert!(retry().is_err_and(|why| why.contains("still busy")), "the retry waits for that thread");
+    assert_eq!(reads(), failed);
+
+    gate.store(true, SeqCst);
+    rig.until("the hung thread ends", |r| r.chains.exited(token));
+    assert_eq!(reads(), failed, "it says the same once its thread is gone");
+    assert_eq!(retry(), Ok(Added::Seated));
+    finish(rig, &exited);
+}
+
+/// The host itself refuses the player's add into a slot whose saved units are still to come: a page that has not
+/// heard of the restore yet would take their place. The other slot, the restore's own add and a failed plate's retry pass.
+#[test]
+fn a_players_add_waits_for_the_slots_saved_units() {
+    let rig = Rig::new();
+    let exited = Arc::new(AtomicBool::new(false));
+    let fails = FakePluginConfig { fail_load: Some("the test fails it".into()), ..Default::default() };
+    assert_eq!(rig.add(10, 0, fails), Err("the test fails it".into()));
+    lock(&rig.host.core.state).model.set_restoring([true, false]);
+    assert_eq!(rig.add_echo_in(0, 11, 1, 0.5), Err("still restoring the plugins".into()));
+    assert_eq!(rig.plates(), [10], "nothing of it is in the chain");
+    assert_eq!(rig.add_echo_in(1, 12, 0, 0.5), Ok(Added::Seated), "slot B waits for nothing");
+    assert_eq!(rig.add(10, 0, exits(&exited)), Ok(Added::Seated), "a plate that is there is the player's to retry");
+    let open = |_: PluginFormat, _: &PluginRef, _: UnitHost, _: EventSink, _: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
+        Err("a built-in opens no plugin".into())
+    };
+    let back = rig.chains.add_as_host(&rig.host, None, 0, 13, echo_spec(), &lf_rig::Place::End, None, Arc::new(|_| {}), &open);
+    assert!(back.is_ok(), "the restore's own add: {back:?}");
+    finish(rig, &[exited]);
+}
+
 /// A change still waiting to be saved when a session import begins is on file once the import has failed.
 #[test]
 fn a_change_waiting_as_a_failed_import_begins_is_on_file() {
