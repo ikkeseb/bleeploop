@@ -133,6 +133,9 @@ export type UnitState = UnitRecord & {
 /** One slot's chain as applied: its units in order, their latencies' sum (bypassed ones included), and
  * whether an edit waits for a take to end. */
 export interface ChainState {
+  /** Saved units of it are still on their way back, with no plate yet: the launch's restore brings them one at a
+   * time. It ends with that restore, also one that fails. */
+  restoring?: boolean;
   units: UnitState[];
   latency: Frame;
   held: boolean;
@@ -939,7 +942,12 @@ function decodeChainState(v: unknown, what: string): ChainState {
   // Unit contract §4: at most `MAX_UNITS` units, plus the one install in flight that resolves at activation
   // as the source replacing the seated one (its plate shows `loading` beside the eight it may replace).
   if (units.length > MAX_UNITS + 1) fail(`${what}.units holds at most ${MAX_UNITS} and one install`, units.length);
-  return { units, latency: int(o.latency, `${what}.latency`), held: bool(o.held, `${what}.held`) };
+  return {
+    ...(o.restoring === undefined ? {} : { restoring: bool(o.restoring, `${what}.restoring`) }),
+    units,
+    latency: int(o.latency, `${what}.latency`),
+    held: bool(o.held, `${what}.held`),
+  };
 }
 
 function decodeBandMeter(v: unknown, what: string): BandMeter {

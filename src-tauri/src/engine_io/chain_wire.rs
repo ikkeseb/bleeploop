@@ -15,6 +15,9 @@ pub(crate) type PluginRef = crate::host::tone::ToneIdentity;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChainState {
+    /// Saved units of it are still on their way back, with no plate yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restoring: bool,
     pub units: Vec<UnitState>,
     pub latency: Frame,
     pub held: bool,

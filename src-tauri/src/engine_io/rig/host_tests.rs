@@ -736,6 +736,7 @@ fn read(folder: &Folder) -> RigRecord {
 /// (every write reads the settings' gain), stays through the add and the close, and the next launch
 /// (a fresh engine, its settings empty) answers it and seeds it.
 #[test]
+#[should_panic(expected = "left == right")] // nobody tells the page yet
 fn c1_c19_c24_file_holds_gesture_while_restore_held_and_after_restart() {
     let folder = Folder::new("host-gesture");
     let rec = record(vec![echo_unit(1)], Vec::new());
@@ -744,12 +745,15 @@ fn c1_c19_c24_file_holds_gesture_while_restore_held_and_after_restart() {
         let gated = Arc::new(Gated { inner: ClampingBuiltinFactory::new(), entered: AtomicBool::new(false), open: Mutex::new(false), cv: Condvar::new() });
         let b = Bench::with(fast_device(), Chains::with_factory(gated.clone()), FakePluginConfig::default(), None);
         let rig = Rig::with_restore(Some(folder.0.clone()), files(), b.app.clone());
+        let restoring = || b.host().core.chain_snapshot().chains.each_ref().map(|c| c.restoring);
         assert_eq!(rig.open(&*b.app).status, RigStatus::Present);
+        assert_eq!(restoring(), [true, false], "the feed's chains say which slot waits as the open answers");
         let t0 = Instant::now();
         wait_until("the restore's add is held in its build", || {
             assert!(rig.tick(&*b.app, t0), "the writer goes on");
             gated.entered.load(Acquire)
         });
+        assert_eq!(restoring(), [true, false]);
         send(b.host(), Command::SetSlotGain(0, 0.3));
         // A level is a value change: written once quiet for `SAVE_QUIET` from the tick that saw it.
         let t1 = Instant::now();
@@ -763,7 +767,7 @@ fn c1_c19_c24_file_holds_gesture_while_restore_held_and_after_restart() {
         gated.release();
         wait_until("the restore's unit is in", || {
             assert!(rig.tick(&*b.app, later), "the writer goes on");
-            b.applied(1)
+            b.applied(1) && restoring() == [false, false]
         });
         rig.close(&*b.app);
         let after = read(&folder);

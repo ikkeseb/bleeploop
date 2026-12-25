@@ -177,7 +177,7 @@ interface FeedFrame {
   chains?: [ChainState, ChainState]; // as applied: on a reset frame and on change; absent = unchanged
   unitMeters?: UnitMeter[];          // one per unit with a range since the last frame; absent = none
 }
-interface ChainState { units: UnitState[]; latency: Frame; held: boolean }
+interface ChainState { units: UnitState[]; latency: Frame; held: boolean; restoring?: boolean } // restoring: saved units still to come (§6)
 type UnitState = UnitRecord & { // an interface cannot extend the union
   source: boolean; name: string; latency: Frame; error?: string;
   /** waiting: held until a take ends (§7); failed: no seat, or parked (§3), the plate in its place. */
@@ -372,7 +372,10 @@ below reads an old key through the resolver that reads it today, so a missing ke
   still runs, calls `rig.import(record)` (the player is told after 5 s), which native stores only while it has none
   (`src/ui/state/rig-recall.ts` `openRig`, `importRig`). An answer of another shape than D13's counts as a
   refusal. Nothing is imported on a page where a storage read threw. Until the open answered other than `absent`,
-  or the import is over, the page refuses chain edits: the restore yields to what the chain already holds. A unit the player did
+  or the import is over, the page refuses chain edits: the restore yields to what the chain already holds. From
+  then on a slot whose saved units have not all got their plates (`ChainState.restoring`, told at each tick of the
+  restore) refuses an add and a recall alone, and says `loading…` while it is empty; what has come back is the
+  player's at once. It ends with the restore, however that ends. A unit the player did
   put in before the import (a page whose import failed) stays, and the restore adds the old ones beside it: an
   effect of theirs ends up behind the old plugin; a full chain keeps the old plugin in the record for a later launch; an old
   source yields to a source of the player's. The upgrade runs after a scan of the legacy recall's plugin paths: each slot's plugin a

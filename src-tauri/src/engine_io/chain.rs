@@ -454,6 +454,8 @@ pub(crate) struct Model {
     settled_unowned: VecDeque<(u64, OpState, Instant)>,
     /// Each slot's gain that an exchange brought and the settings have not taken yet ([`Model::take_levels`]).
     levels: [Option<f32>; SLOT_COUNT],
+    /// The slots that still wait for saved units ([`ChainState::restoring`]).
+    restoring: [bool; SLOT_COUNT],
     cached_rev: u64,
     cached_chains: Arc<[ChainState; SLOT_COUNT]>,
     /// The last snapshot of the generation before `generation`, frozen as the model advanced: the feed
@@ -467,6 +469,7 @@ pub(crate) struct Model {
 impl Model {
     pub(crate) fn new() -> Model {
         let empty = Arc::new(std::array::from_fn(|_| ChainState {
+            restoring: false,
             units: Vec::new(),
             latency: 0,
             held: false,
@@ -478,6 +481,7 @@ impl Model {
             slots: std::array::from_fn(|_| SlotModel::default()),
             settled_unowned: VecDeque::new(),
             levels: [None; SLOT_COUNT],
+            restoring: [false; SLOT_COUNT],
             cached_rev: 0,
             outgoing: ChainRev { generation: 0, rev: 0, chains: empty.clone() },
             cached_chains: empty,
@@ -573,6 +577,13 @@ impl Model {
         }
     }
 
+    pub(crate) fn set_restoring(&mut self, slots: [bool; SLOT_COUNT]) {
+        if self.restoring != slots {
+            self.restoring = slots;
+            self.bump_rev();
+        }
+    }
+
     pub(crate) fn snapshot(&mut self) -> ChainRev {
         if self.cached_rev != self.rev {
             let chains: [ChainState; SLOT_COUNT] = std::array::from_fn(|s| {
@@ -585,7 +596,7 @@ impl Model {
                     }
                     units.push(plate.to_unit_state());
                 }
-                ChainState { units, latency, held: slot.held() }
+                ChainState { restoring: self.restoring[s], units, latency, held: slot.held() }
             });
             self.cached_chains = Arc::new(chains);
             self.cached_rev = self.rev;

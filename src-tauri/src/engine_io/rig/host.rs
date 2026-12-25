@@ -201,6 +201,10 @@ impl RigModel for AppHost {
     fn wait_feed(&self) {
         RigModel::wait_feed(&self.host);
     }
+
+    fn restoring(&self, slots: [bool; 2]) {
+        RigModel::restoring(&self.host, slots);
+    }
 }
 
 impl RestoreHost for AppHost {

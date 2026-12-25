@@ -1080,6 +1080,8 @@ mod tests {
         assert!(frames.iter().filter(|f| f.reset).all(|f| f.chains.is_some()), "every reset frame carries chains");
         assert!(frames.iter().any(|f| !f.reset && f.chains.is_some()), "a non-reset frame with chains");
         assert!(frames.iter().any(|f| !f.reset && f.chains.is_none()), "a non-reset frame without chains");
+        let restoring = |on: bool| frames.iter().filter_map(|f| f.chains.as_ref()).flatten().any(|c| c.restoring == on);
+        assert!(restoring(true) && restoring(false), "a slot that waits for saved units, and one that does not (absent then)");
         let units: Vec<_> = frames.iter().filter_map(|f| f.chains.as_ref()).flat_map(|c| c.iter()).flat_map(|s| &s.units).collect();
         assert!(units.iter().any(|u| u.kind == lf_engine::UnitKind::Plugin && u.plugin.is_some() && u.params.is_none()), "a plugin unit carries plugin and no params");
         assert!(units.iter().any(|u| u.kind != lf_engine::UnitKind::Plugin && u.params.is_some() && u.plugin.is_none()), "a built-in carries params and no plugin");

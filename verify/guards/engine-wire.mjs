@@ -225,6 +225,8 @@ check('every reset frame carries chains, and non-reset frames both carry and omi
   for (const flag of ['parked', 'held', 'reloading', 'error']) {
     assert.ok(units.some((u) => flag in u) && units.some((u) => !(flag in u)), `${flag} present and absent`);
   }
+  const waits = fixture.feed.flatMap((f) => f.chains ?? []).map((c) => c.restoring);
+  assert.ok(waits.includes(true) && waits.includes(undefined), 'restoring present and absent');
 });
 check('the fixture has a frame carrying unit meters (an OTT\'s with bands, one without) and frames carrying none', () => {
   const meters = fixture.feed.flatMap((f) => f.unitMeters ?? []);

@@ -44,6 +44,8 @@ pub(crate) trait RigModel {
     /// Close's wait, bounded, for the feed to bring what the engine applied before it began into the
     /// model (D7).
     fn wait_feed(&self) {}
+    /// Which slots still wait for saved units ([`super::super::chain::ChainState::restoring`]).
+    fn restoring(&self, slots: [bool; 2]);
 }
 
 impl RigModel for EngineHost {
@@ -57,6 +59,10 @@ impl RigModel for EngineHost {
 
     fn wait_feed(&self) {
         wait_published(self);
+    }
+
+    fn restoring(&self, slots: [bool; 2]) {
+        lock(&self.core.state).model.set_restoring(slots);
     }
 }
 
