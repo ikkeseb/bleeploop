@@ -87,26 +87,23 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   command and the feed shows the outcome (invariant 3). A lane mix control (volume, pan, DUB FEEDBACK, FX)
   shows its gesture's value until the feed's `Mix` has it, and MUTE sends the engine's toggle; the rule
   lives in `state/engine-store.ts` (the lane mix section), the controls' side in `looper/mix-gesture.ts`.
-  CLICK, END STOP, FIXED, RETAKE, AUTO REC and the IN FX sends send the engine's toggle too, and show
+  CLICK, END STOP, FIXED, RETAKE and AUTO REC send the engine's toggle too, and show
   the feed's `Toggled`, never their own flip (`state/engine-store.ts` `toggleSetting`); GO LIVE's press
-  sends the engine's toggle too, and what means a value (an unload's live-off, a reload's resume, an
-  effect pick's auto-start) `SetSlotLive`; the cap shows the feed's `live` (`state/native-io.ts`).
-- **The chain seam:** every Tauri build runs the chain, and the browser's engine fake with it.
-  When `platform.chain.available`, each slot draws the feed's `chains` (`units/ChainLine.tsx`,
+  sends the engine's toggle too, and what means a value (a sound's recall, a fresh plugin's auto-start)
+  `SetSlotLive`; the cap shows the feed's `live` (`state/native-io.ts`).
+- **The chain per slot:** each slot draws the feed's `chains` (`units/ChainLine.tsx`,
   `state/chain.ts`): one plate anatomy, the `+`, moves by menu and drag, the OTT's, the ECHO's, the REVERB's and the RING MOD's faces (one
   frame, `units/UnitFace.tsx`: home just under the plate, nothing drawn between them, moved and scaled by
   the player, kept per kind in `lf.unitFaces`; free-standing, drawn by `units/FaceHost.tsx` apart from the
   row, so a press beside one plays the looper, a fold leaves it open, and the stage view hides and keeps it,
-  its draw loops idle meanwhile and under the tuner; one per kind, the last touched on top); otherwise (the browser without the fake) the row is the fixed topology
-  (`instrument/InstrumentSlot.tsx`), and the feed's
-  `chains` apply to nothing. A plate moves
+  its draw loops idle meanwhile and under the tuner; one per kind, the last touched on top). A plate moves
   when the feed says so, never on drop; a drop is judged at its release, from the plates' places when the drag
   began. A refusal the contract makes certain (a ninth unit, a source moved, an effect ahead of a source) is the
   slot's tag with nothing sent (`addRefusal`, `moveRefusal`), judged against the chain as the edits already
   sent leave it (a reloading source is still the source); the host resolves the rest. A gesture reaches only a
   seated unit, and a popover or a face of a unit that stops being seated closes. The IN FX pedals
   (`InFxEcho`, `InFxReverb`, `InFxRing`, `InFxOtt`) and their keys switch every built-in unit of the kind in
-  both chains (`Toggle.Units`); the legacy sends stay off, their row undrawn. A plugin the player adds starts
+  both chains (`Toggle.Units`); the engine's old sends stay off. A plugin the player adds starts
   itself once seated (`state/chain.ts` `startPicked`): LIVE in a chain that takes input, the first one's editor.
 - **One lane derivation:** a lane's display state, word, well message and count-in come from
   `looper/lane-state.ts`; the looper lanes and the stage view (`src/ui/stage/`) both read it, so a new
@@ -124,26 +121,16 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
 
 ## Open threads (non-gate)
 
-- **The fixed slots leave.** No Tauri build runs them. JACK's marker
-  (`jackHost`) gives its page the plugin library (`PluginHost.library`: Plugins page, Rescan, `+`) without a legacy slot host.
-  JACK seats every built-in and CLAP/VST3 plugins of any role (not VST2). Both hosts run contract §6's durable migration
-  (the record, its restore and its crash marker native, `engine_io/rig/` with its rules in
-  `src-tauri/crates/lf-rig`, on JACK with no send counted as pedal-bound and what it cannot seat held;
-  the page's one-time handover of the legacy keys' upgrade, `state/rig-recall.ts`
-  `openRig` and `importRig`, the upgrade in `state/rig-record.ts`), the legacy sends kept silent with their
-  keys untouched (`state/engine-store.ts`), and the input effects on `Toggle.Units` (the UI's own press,
-  `src/app/actions.ts`; a learned pedal, native MIDI's, Windows only). Left: the fixed slots' own code (the legacy
-  arms), step 1b (`Builtin`, `SetInstrumentGain` and `Instruments` leave the engine) and
-  `input_fx.rs`' retirement (contract §9, E3). The page
-  routes notes to the slot (`{ Slot: n }`) and sends the slot's level as `SetSlotGain`, never the
-  legacy `Builtin` target or `SetInstrumentGain`; a synth choice on a slot a seated SYNTH heads is a pick on
-  it through the note router (§4, `state/chain.ts` `pickSynth`), and a source applied at a chain's head takes
-  the keys, a restored one only while nothing is chosen and the keys slot plays no source (§4,
-  `keysFollowSources`). Next check: a native restore on Windows
+- **What is left of the fixed slots.** The page draws, keeps and sends nothing of them. An install that ran them is
+  upgraded once: `state/rig-record.ts` reads the old localStorage keys (never written or removed) and holds the
+  whole of it, `state/rig-recall.ts` hands the record over (contract §6). Every reset frame still sends the
+  engine's four old sends off (`state/engine-store.ts`). Left in the engine: step 1b (`Builtin`,
+  `SetInstrumentGain` and `Instruments`, which the page's wire still mirrors) and `input_fx.rs`' retirement
+  (contract §9, E3). Next check: a native restore on Windows
   (a release build over a v0.8.9 profile: the upgrade, a restart bringing each unit back
   under its id with its tone, a learned IN FX pedal on `Toggle.Units`).
 
-- **Chain mode's edges on the fake, left at the branch's third review** (each read from source by a
+- **The chain's edges on the fake, left at the branch's third review** (each read from source by a
   reviewer, none reproduced; the next engine step rewrites held edits and moves, so they are judged there):
   a drag whose chain shrinks to one plate ends without swallowing its release, so a release on the name can
   open Parameters (`units/ChainLine.tsx`, the unseat/alone effect); a fold with the focus in the `+` menu's

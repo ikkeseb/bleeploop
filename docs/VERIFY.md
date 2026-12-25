@@ -57,7 +57,7 @@ the content of binary and `-diff` files.
 ## The DEV debug hook
 
 `window.__lf` (built in `src/debug/lf.ts` behind a declared `LfDebug` interface, installed by `app.tsx` in DEV only) exposes
-the UI's note input (`input`), instrument and plugin-slot controls, the engine store's clock, looper and master,
+the UI's note input (`input`), the keys slot and a synth pick, the chains as drawn (`chainRow`), the engine store's clock, looper and master,
 the layout store, audio-device settings, native MIDI's UI state (`midi`), the platform and the engine fake
 (`native`), session import/export and autosave, the notification store and the popover drivers. This
 is how you drive and inspect the app from Playwright.
@@ -231,7 +231,7 @@ node verify/linux-app/chain-probe.mjs src-tauri/target/debug/app "$fixtures" --r
 
 The same rig (only LF Test Tone is copied in); the phases, checks and controls are
 `verify/linux-app/chain-fx.mjs`. Each unit comes from its slot's `+` menu and is driven by the page's own
-controls: its face's knobs (End and Home, exact values) and its plate's lamp. The chain page draws no IN FX
+controls: its face's knobs (End and Home, exact values) and its plate's lamp. The page draws no IN FX
 row, so no on-screen IN FX control is pressed: the kind toggle is `runAction('inFxReverb' | 'inFxOtt')`
 (`src/app/actions.ts`), the action a learned pedal or key runs (`Toggle.Units` of the kind in both chains).
 Each input makes its checks

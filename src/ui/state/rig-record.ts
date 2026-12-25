@@ -128,7 +128,7 @@ export async function legacyBound(
   return boundKinds(caps.pedalBindings ? await known() : []);
 }
 
-/** The order the old sends are placed in, after the chain's plugin (§6): the OTT (dev only), RING MOD,
+/** The order the old sends are placed in, after the chain's plugin (§6): the OTT, RING MOD,
  * ECHO, REVERB. */
 export const SEND_ORDER: readonly UnitEffectKindId[] = ['ott', 'ring', 'echo', 'reverb'];
 
