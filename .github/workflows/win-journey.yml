@@ -20,6 +20,29 @@ env:
   TRIAL_RUN: '51738750831' # built from 35b73ce9
 
 jobs:
+  start:
+    name: the start file alone
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/win-journey/start-check.mjs --out=out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: ${{ !cancelled() }}
+        with:
+          name: win-start
+          path: out/
+          if-no-files-found: warn
+          retention-days: 7
+
   journey:
     name: journey ${{ matrix.rig }}
     strategy:

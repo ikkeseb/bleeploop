@@ -4,10 +4,11 @@
 //
 //   node scripts/win-journey/journey.mjs --released=<app.exe> --trial=<exe> --out=<folder> [--rig=surge]
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { App, hashTree, ps, sleep, stems, treeDiff, writeTone } from './app.mjs';
+import { doubleClick, trialFolder } from './start-folder.mjs';
 
 const arg = Object.fromEntries(process.argv.slice(2).map((a) => a.replace(/^--/, '').split(/=(.*)/s).slice(0, 2)));
 const out = resolve(arg.out ?? 'out');
@@ -16,7 +17,24 @@ const OLD = 'com.bleeploop.app';
 const NEW = 'com.bleeploop.trial';
 const local = process.env.LOCALAPPDATA;
 const released = () => new App({ name: 'v0100', exe: resolve(arg.released), id: OLD, port: 9333, out, chain: false });
-const trial = () => new App({ name: 'trial', exe: resolve(arg.trial), id: NEW, port: 9333, out, chain: true });
+const HALF = `${NEW}.kopi`; // the start file's name for a copy that is not whole yet
+const folder = trialFolder(resolve(out, '..', 'BleepLoop \u017elu\u0165'), existsSync(resolve(arg.trial)) ? resolve(arg.trial) : null);
+const trial = () => new App({ name: 'trial', exe: join(folder, 'BleepLoop Trial.exe'), id: NEW, port: 9333, out, chain: true, start: (env) => doubleClick(folder, env) });
+const trialRuns = () => ps(`@(Get-Process -Name 'BleepLoop Trial' -ErrorAction SilentlyContinue).Count`);
+/** The start file while v0.10.0 is open: its window stays with its answer, and nothing else happens. */
+async function refused(app, key) {
+  await step(`the start file while v0.10.0 is open (${key})`, async () => {
+    const made = existsSync(join(local, NEW));
+    const pid = doubleClick(folder);
+    await sleep(8000);
+    app.desktop(`start-refused-${key}`);
+    const window = ps(`@(Get-Process -Id ${pid} -ErrorAction SilentlyContinue).Count`);
+    spawnSync('taskkill', ['/T', '/F', '/PID', String(pid)]);
+    const got = { windowsWaiting: window, trialRuns: trialRuns(), madeACopy: existsSync(join(local, NEW)) !== made || existsSync(join(local, HALF)), v0100Answers: (await app.lanes()).length === 5 };
+    if (window !== '1' || got.trialRuns !== '0' || got.madeACopy || !got.v0100Answers) throw Error(JSON.stringify(got));
+    return got;
+  }, app);
+}
 
 /** Two rigs: this repo's amp in A and the Organ in B; a real third-party VST3 with an editor in A, the amp in B. */
 const SURGE = arg.rig === 'surge';
@@ -74,6 +92,7 @@ async function snapped(app, key) {
     show('     params', report[key].params);
     show('     jam', report[key].jam);
     show('     log', { glitches, badLog, pageErrors });
+    show('     update', report[key].update);
   }, app);
   return report[key];
 }
@@ -318,6 +337,7 @@ if (await up(app, 'again')) {
   await snapped(app, 'old');
   await exported(app, 'v0100-old');
   await soak(app);
+  await refused(app, 'first');
   await closed(app, 'before the copy');
 }
 showDiff('v0.10.0 made -> opened again', report.made, report.old, ['jam.records.latest.saved']);
@@ -326,16 +346,20 @@ report.hashes = hashes;
 say(`the released app's folder: ${Object.keys(hashes).length} files`);
 
 // ── 4. the copy and the trial build ─────────────────────────────────────────────────────────────
-const copy = () =>
-  step('copy the folder', () => {
-    rmSync(join(local, NEW), { recursive: true, force: true });
-    cpSync(join(local, OLD), join(local, NEW), { recursive: true });
-    return `${treeDiff(hashes, hashTree(join(local, NEW))).length} files differ from the original`;
-  });
-say('== the trial build on the copy');
-await copy();
+say('== the trial build, started by its start file, with half a copy lying there');
+rmSync(join(local, NEW), { recursive: true, force: true });
+mkdirSync(join(local, HALF, 'left over'), { recursive: true });
+writeFileSync(join(local, HALF, 'left over', 'x'), 'x');
+writeFileSync(join(local, HALF, 'rig.json'), 'half');
 app = trial();
 if (await up(app, 'on the copy')) {
+  await step('the copy and the page', () => {
+    const own = treeDiff(hashes, hashTree(join(local, NEW))).filter((l) => !l.includes(' EBWebView/'));
+    app.desktop('first-start');
+    const pages = ps(`Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'msedge.exe', 'chrome.exe', 'firefox.exe' -and $_.CommandLine -notmatch '--type=' } | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`);
+    for (const l of pages.split(/\r?\n/).filter(Boolean)) spawnSync('taskkill', ['/T', '/F', '/PID', l.split(' ')[0]]);
+    return { halfLeft: existsSync(join(local, HALF)), leftOver: existsSync(join(local, NEW, 'left over')), outsideTheWebview: own, pages };
+  }, app);
   await snapped(app, 'trial');
   showDiff('v0.10.0 -> trial', report.old, report.trial, ['slots', 'rig', 'page.toasts']);
   show('     rig.json', report.trial?.rig);
@@ -504,6 +528,7 @@ rmSync(kept, { recursive: true, force: true });
 cpSync(join(local, OLD), kept, { recursive: true });
 app = released();
 if (await up(app, 'after the trial')) {
+  await refused(app, 'later');
   await snapped(app, 'back');
   showDiff('v0.10.0 before -> after the trial', report.old, report.back);
   await exported(app, 'v0100-back');
@@ -520,11 +545,12 @@ if (await up(app, 'after the trial')) {
 
 // ── 7. the upgrade in place, by another road ────────────────────────────────────────────────────
 say('== the trial build on a fresh copy');
-await step('copy the untouched folder over the used one', () => {
+await step('the untouched folder back, the used copy away', () => {
   if (existsSync(join(local, NEW, 'logs'))) cpSync(join(local, NEW, 'logs'), join(out, 'logs-trial-used'), { recursive: true });
-  rmSync(join(local, NEW), { recursive: true, force: true });
-  cpSync(kept, join(local, NEW), { recursive: true });
-  return `${treeDiff(hashes, hashTree(join(local, NEW))).length} files differ from the original`;
+  if (existsSync(join(local, OLD, 'logs'))) cpSync(join(local, OLD, 'logs'), join(out, 'logs-v0100'), { recursive: true });
+  for (const id of [OLD, NEW]) rmSync(join(local, id), { recursive: true, force: true });
+  cpSync(kept, join(local, OLD), { recursive: true });
+  return `${treeDiff(hashes, hashTree(join(local, OLD))).length} files differ from the original`;
 });
 app = trial();
 if (await up(app, 'on a fresh copy')) {
@@ -532,12 +558,11 @@ if (await up(app, 'on a fresh copy')) {
   showDiff('trial first copy -> fresh copy', report.trial, report.fresh);
   await exported(app, 'trial-fresh');
   await closed(app, 'at the end');
+  say(`the released app's folder after it: ${treeDiff(hashes, hashTree(join(local, OLD))).length} files changed`);
 }
 
-for (const [name, id] of [['v0100', OLD], ['trial', NEW]]) {
-  const logs = join(local, id, 'logs');
-  if (existsSync(logs)) cpSync(logs, join(out, `logs-${name}`), { recursive: true });
-}
+const logs = join(local, NEW, 'logs');
+if (existsSync(logs)) cpSync(logs, join(out, 'logs-trial'), { recursive: true });
 rmSync(wav, { force: true });
 player.kill();
 void devices;

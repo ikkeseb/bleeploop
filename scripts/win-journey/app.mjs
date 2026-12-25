@@ -4,14 +4,14 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { basename, join, relative } from 'node:path';
 import { chromium } from 'playwright';
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export function ps(script) {
-  const encoded = Buffer.from(`$ProgressPreference = 'SilentlyContinue'\n${script}`, 'utf16le').toString('base64');
-  return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+export function ps(script, env = {}) {
+  const encoded = Buffer.from(`$ProgressPreference = 'SilentlyContinue'\ntry { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch { }\n${script}`, 'utf16le').toString('base64');
+  return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { encoding: 'utf8', env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
 /** Every file under `dir`: its path below it, size and sha256. */
@@ -52,7 +52,8 @@ const alive = (pid) => {
 };
 
 export class App {
-  /** @param {{ name: string, exe: string, id: string, port: number, out: string, chain: boolean }} o */
+  /** @param {{ name: string, exe: string, id: string, port: number, out: string, chain: boolean, start?: (env: Record<string, string>) => number }} o
+   * `start` opens the exe the way a player does and returns that window's process. */
   constructor(o) {
     Object.assign(this, o);
     this.profile = join(process.env.LOCALAPPDATA, this.id);
@@ -63,13 +64,24 @@ export class App {
   async launch() {
     this.logStart = existsSync(this.logFile) ? statSync(this.logFile).size : 0;
     const t0 = Date.now();
-    const child = spawn(this.exe, [], {
-      env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${this.port}` },
-      detached: true,
-      stdio: 'ignore',
-    });
-    child.unref();
-    this.pid = child.pid;
+    const env = { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${this.port}` };
+    if (this.start) {
+      const opened = this.start(env);
+      this.pid = 0;
+      const find = `Get-CimInstance Win32_Process -Filter "Name='${basename(this.exe)}'" | Where-Object { $_.ExecutablePath -eq '${this.exe}' } | Select-Object -First 1 -ExpandProperty ProcessId`;
+      for (let i = 0; i < 180 && !this.pid; i++) {
+        this.pid = Number(ps(find));
+        if (!this.pid) await sleep(1000);
+      }
+      if (!this.pid) throw Error(`${this.name}: the start file started nothing in ${Date.now() - t0} ms`);
+      this.startMs = Date.now() - t0;
+      await sleep(3000);
+      this.startWindow = alive(opened) ? 'still open' : 'closed by itself';
+    } else {
+      const child = spawn(this.exe, [], { env: { ...process.env, ...env }, detached: true, stdio: 'ignore' });
+      child.unref();
+      this.pid = child.pid;
+    }
     let version = null;
     for (let i = 0; i < 180 && !version && alive(this.pid); i++) {
       version = await fetch(`http://127.0.0.1:${this.port}/json/version`, { signal: AbortSignal.timeout(1000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
@@ -123,7 +135,8 @@ export class App {
         last = now;
       }, 50);
     });
-    return `${version.Browser}, up in ${Date.now() - t0} ms, data folder ${args.match(/--user-data-dir="?([^"]*?)"? --/)?.[1] ?? args.slice(0, 300)}`;
+    const by = this.start ? `the start file ran the exe after ${this.startMs} ms, its window ${this.startWindow}; ` : '';
+    return `${by}${version.Browser}, up in ${Date.now() - t0} ms, data folder ${args.match(/--user-data-dir="?([^"]*?)"? --/)?.[1] ?? args.slice(0, 300)}`;
   }
 
   log() {
@@ -377,6 +390,7 @@ export class App {
     s.tones = tones(join(this.profile, 'tones'));
     const rig = join(this.profile, 'rig.json');
     if (existsSync(rig)) s.rig = JSON.parse(readFileSync(rig, 'utf8'));
+    s.update = { log: this.log().filter((l) => /\[update\]/.test(l)).map((l) => l.slice(l.indexOf('[update]'))), offered: await page.locator('button[aria-controls="lf-update-popover"]').count() };
     s.badLog = this.badLog();
     s.glitches = this.glitches();
     s.pageErrors = [...this.pageErrors];
