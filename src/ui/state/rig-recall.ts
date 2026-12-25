@@ -62,43 +62,12 @@ function parseRig(raw: string | null): SavedRig {
   return [null, null];
 }
 
-function writeRig(rig: SavedRig): void {
-  if (!KEYS) return;
-  try {
-    localStorage.setItem(KEYS.record, JSON.stringify(rig));
-  } catch {
-    /* persistence is best-effort */
-  }
-}
-
 const label = (p: SavedPlugin) => `${p.name} (${p.format.toUpperCase()})`;
 
 /** The legacy record as stored (the chain upgrade reads it). */
 export const savedRig = (): SavedRig => readRig();
 
-/** Per slot, the remembered plugin this launch's recall did not find, for as long as the record keeps it:
- * a failed load that keeps the record keeps this too. The slot plays its source without a plugin meanwhile. */
-const [missingPlugins, setMissingPlugins] = createSignal<SavedRig>([null, null]);
-export { missingPlugins };
-function setMissing(slot: 0 | 1, saved: SavedPlugin | null): void {
-  if (missingPlugins()[slot] !== saved) setMissingPlugins((prev) => withAt(prev, slot, saved));
-}
-
-/** Remember `desc` as slot `slot`'s plugin (its load succeeded). */
-export function rememberSlotPlugin(slot: 0 | 1, desc: PluginDescriptor): void {
-  const { format, path, id, name } = desc;
-  writeRig(withAt(readRig(), slot, { format, path, id, name }));
-  setMissing(slot, null);
-}
-
-/** Forget slot `slot`'s plugin (it unloaded, a load into the slot failed, or a synth or Off was picked for it). */
-export function forgetSlotPlugin(slot: 0 | 1): void {
-  const rig = readRig();
-  if (rig[slot]) writeRig(withAt(rig, slot, null));
-  setMissing(slot, null);
-}
-
-/** Whether a recall's marker is stored right now (the DEV restart probe watches for it). */
+/** Whether the old recall's crash marker is stored. */
 export function recallInFlight(): boolean {
   if (!KEYS) return false;
   try {

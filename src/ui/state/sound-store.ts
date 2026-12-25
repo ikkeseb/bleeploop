@@ -1,9 +1,7 @@
 // A separate database, never a recovery schema upgrade. Older builds can keep writing
 // their own rig, tones and sessions without touching these immutable snapshots.
-import type { FixedSound } from './sound-fixed';
 import type { ChainSound } from './sound-chain';
 
-export type Sound = FixedSound | ChainSound;
 export type SoundRow = { id: string; name: string; detail: string; used: number };
 
 async function access<T>(write: boolean, run: (tx: IDBTransaction) => IDBRequest<T>): Promise<T> {
@@ -35,8 +33,8 @@ async function access<T>(write: boolean, run: (tx: IDBTransaction) => IDBRequest
 
 // Only read the names on open. A single plugin's settings can be many megabytes.
 export const readNames = (): Promise<SoundRow[]> => access(false, (tx) => tx.objectStore('names').getAll());
-export const readSound = (id: string): Promise<Sound | undefined> => access(false, (tx) => tx.objectStore('sounds').get(id));
-export const storeSound = (row: SoundRow, sound: Sound) => access(true, (tx) => {
+export const readSound = (id: string): Promise<ChainSound | undefined> => access(false, (tx) => tx.objectStore('sounds').get(id));
+export const storeSound = (row: SoundRow, sound: ChainSound) => access(true, (tx) => {
   tx.objectStore('sounds').add(sound, row.id);
   return tx.objectStore('names').add(row);
 });

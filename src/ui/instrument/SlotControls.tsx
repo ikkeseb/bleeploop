@@ -162,7 +162,7 @@ const DRAG_PX = 180;
  */
 export function SlotVolume(props: { slot: 0 | 1 }) {
   const slot = props.slot;
-  const level = () => slotLevel(slot) ?? 1;
+  const level = () => slotLevel(slot);
   const db = () => volumeDb(level());
   const pending = () => slotPendingCounts()[slot] > 0;
   const detentLimit = 0.03 + Number.EPSILON;

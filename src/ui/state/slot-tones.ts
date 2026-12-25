@@ -56,7 +56,7 @@ export const slotLetter = (slot: 0 | 1): 'A' | 'B' => (slot === 0 ? 'A' : 'B');
 export async function takeChainRig(): Promise<{ slots: [RigSlotInput, RigSlotInput]; tones: Map<UnitId, Uint8Array>; noteTarget: 0 | 1 }> {
   // One synchronous step: the rig, the note target and each unit's instance generation as the export began.
   const picks = slotInputChannels();
-  const slotAt = (slot: 0 | 1): RigSlotInput => ({ input: picks[slot], volume: slotLevel(slot) ?? 1, units: slotChain(slot).units });
+  const slotAt = (slot: 0 | 1): RigSlotInput => ({ input: picks[slot], volume: slotLevel(slot), units: slotChain(slot).units });
   const slots: [RigSlotInput, RigSlotInput] = [slotAt(0), slotAt(1)];
   const noteTarget = activeSlot();
   const since = new Map(slots.flatMap((s) => s.units.map((u) => [u.id, unitGeneration(u.id)] as const)));

@@ -1,6 +1,6 @@
 /**
- * OWNS: stable frontend identity, scan reconciliation, and picker labels for native plugin
- * descriptors. A plugin class id is only unique inside its file/format; the host loads the tuple.
+ * OWNS: stable frontend identity and picker labels for native plugin descriptors. A plugin class id is only
+ * unique inside its file/format; the host loads the tuple.
  */
 import type { PluginDescriptor } from '../../platform';
 
@@ -16,26 +16,6 @@ export function samePluginDescriptor(
   right: PluginIdentity | null | undefined,
 ): boolean {
   return !!left && !!right && pluginDescriptorKey(left) === pluginDescriptorKey(right);
-}
-
-/**
- * Keep scan order, collapse exact repeats, then retain loaded descriptors that disappeared from a
- * fresh scan. Descriptors with the same class id at different paths remain separate choices.
- */
-export function reconcilePluginDescriptors(
-  scanned: readonly PluginDescriptor[],
-  loaded: readonly (PluginDescriptor | null)[],
-): PluginDescriptor[] {
-  const result: PluginDescriptor[] = [];
-  const seen = new Set<string>();
-  for (const desc of [...scanned, ...loaded]) {
-    if (!desc) continue;
-    const key = pluginDescriptorKey(desc);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(desc);
-  }
-  return result;
 }
 
 /** Add a compact location hint only where name + format alone would be ambiguous. */

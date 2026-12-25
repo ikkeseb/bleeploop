@@ -1,4 +1,4 @@
-// verify/guards/plugin-descriptor-identity.mjs — native plugin picker identity and scan reconciliation.
+// verify/guards/plugin-descriptor-identity.mjs — native plugin identity and picker labels.
 //
 // Imports the REAL source (Node TS type-stripping), not a port, so it cannot drift.
 
@@ -6,7 +6,6 @@ import assert from 'node:assert';
 import {
   pluginDescriptorKey,
   pluginPickerLabel,
-  reconcilePluginDescriptors,
   samePluginDescriptor,
 } from '../../src/ui/state/plugin-descriptor.ts';
 
@@ -46,25 +45,9 @@ check('a vst2 and a vst3 descriptor with the same path stem and id are different
   for (const other of [vst2, sameStem]) {
     assert.notStrictEqual(pluginDescriptorKey(rootCopy), pluginDescriptorKey(other));
     assert.strictEqual(samePluginDescriptor(rootCopy, other), false);
-    assert.deepStrictEqual(reconcilePluginDescriptors([rootCopy, other], []), [rootCopy, other]);
   }
   assert.strictEqual(pluginPickerLabel(sameStem, [rootCopy, sameStem]), 'Archetype Petrucci X (VST2)');
   assert.strictEqual(pluginPickerLabel(rootCopy, [rootCopy, sameStem]), 'Archetype Petrucci X (VST3)');
-});
-
-check('exact scan repeats collapse while distinct paths survive', () => {
-  assert.deepStrictEqual(
-    reconcilePluginDescriptors([rootCopy, rootCopy, vendorCopy], []),
-    [rootCopy, vendorCopy],
-  );
-});
-
-check('a loaded orphan is retained once by its complete identity', () => {
-  const missing = { ...rootCopy, id: 'missing', path: 'D:\\Plugins\\Missing.vst3' };
-  assert.deepStrictEqual(
-    reconcilePluginDescriptors([rootCopy, vendorCopy], [vendorCopy, missing]),
-    [rootCopy, vendorCopy, missing],
-  );
 });
 
 check('colliding labels identify the installed location', () => {

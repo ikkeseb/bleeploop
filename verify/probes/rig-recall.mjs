@@ -740,7 +740,7 @@ await probe(async ({ open }) => {
   // past the 10 s log point, while other commands keep coming (each batch busy for a while, so they queue): the
   // four `SetInputSend false` go again in batches of their own until taken, one log line at 10 s (none before),
   // then stop.
-  const sendOffLines = () => chainApp.consumeConsoleErrors(/^\[instrument\] the legacy sends' send-off was refused/);
+  const sendOffLines = () => chainApp.consumeConsoleErrors(/^\[instrument\] the old sends' send-off was refused/);
   await chainLaunch({ seed: V089, rig: { status: 'present', volumes: [1, 1] }, refuse: ['SetInputSend'], sendDelay: 15 });
   await cp.waitForFunction(() => (window.__refusedBatches ?? []).length > 0);
   await cp.evaluate(async () => {

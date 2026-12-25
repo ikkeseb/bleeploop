@@ -4,6 +4,7 @@ import { confirmNativeClose } from '../../src/platform';
 import { engineDevice, engineResets, onEngineEvent } from '../../src/ui/state/engine-store';
 import { clock, looper } from '../../src/ui/state/audio';
 import { SYNTHS } from '../../src/ui/state/instruments';
+import { inputArmed } from '../../src/ui/state/native-io';
 
 const config = window.__linuxAppProbe;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -93,7 +94,7 @@ async function take(device) {
   const lf = window.__lf;
   check(lf.native === null && lf.platform.kind === 'tauri', 'Expected native engine');
   check(label('Master volume')?.getAttribute('aria-valuenow') === '2' && clock.clickVolume() === 0, 'Quiet startup settings missing');
-  check(!looper.inputArmed() && lane() === 'empty', 'Take must start empty, with no live input');
+  check(!inputArmed().some(Boolean) && lane() === 'empty', 'Take must start empty, with no live input');
   await pickOrgan(lf);
   await toggle('On-screen keyboard', true);
   await until('the keyboard', () => document.querySelector('.kb__keys')?.getClientRects().length);

@@ -9,10 +9,7 @@ import {
   availablePlugins,
   ensureActive,
   scanForPlugins,
-  selectSynth,
   setActiveSlot,
-  setPluginGain,
-  slotPlugins,
 } from '../ui/state/instrument';
 import * as midi from '../ui/state/midi';
 import { clock, looper, master } from '../ui/state/audio';
@@ -20,7 +17,7 @@ import { dismissToast, notifyError, toasts } from '../notify';
 import { engineFake, input, platform, reportDiagnostics } from '../platform';
 import * as layoutStore from '../ui/layout/layout-store';
 import { drawnSpan } from '../ui/looper/waveform';
-import { chainShown, chooseSynth, slotChain } from '../ui/state/chain';
+import { chooseSynth, slotChain } from '../ui/state/chain';
 import { SYNTHS } from '../ui/state/instruments';
 
 /**
@@ -38,7 +35,6 @@ export interface LfDebug {
    * head, else a SYNTH added. */
   selectSynth: (slot: 0 | 1, id: string) => void;
   setActiveSlot: typeof setActiveSlot;
-  slotPlugins: typeof slotPlugins;
   activeSlot: typeof activeSlot;
   availablePlugins: typeof availablePlugins;
   scanForPlugins: typeof scanForPlugins;
@@ -63,15 +59,11 @@ export interface LfDebug {
    * The browser build has an engine only with `window.__lfEngineFake = true` set before the app loads
    * (`verify/probes/engine-seam.mjs`). Null under Tauri. */
   native: typeof engineFake;
-  /** The chain per slot as the UI applied it from the feed (`src/ui/state/chain.ts`): empty while the row
-   * draws the fixed topology (the feed's `chains` apply only while `platform.chain.available`). */
+  /** The chain per slot as the UI applied it from the feed (`src/ui/state/chain.ts`). */
   chainRow: () => [ReturnType<typeof slotChain>, ReturnType<typeof slotChain>];
   /** Mute the master (true) or unmute it; routes through `master` so the UI mute + slider stay
    * consistent. */
   setMasterMute: (on: boolean) => void;
-  /** Live-tune a slot's plugin output level, the engine's slot gain (it starts conservative to spare
-   * your ears). */
-  setPluginGain: (v: number, slot?: number) => void;
   pluginPanic: () => void;
   /** Session import/export headless: a probe builds the zip bytes, feeds them back through import,
    * and byte-asserts the round trip without touching <a download> or a file input. */
@@ -105,9 +97,8 @@ export function installLfDebug(ui: LfDebug['ui']): void {
   window.__lf = {
     input,
     ensureActive,
-    selectSynth: (slot, id) => (chainShown() ? chooseSynth(slot, SYNTHS.findIndex((s) => s.id === id)) : selectSynth(slot, id)),
+    selectSynth: (slot, id) => chooseSynth(slot, SYNTHS.findIndex((s) => s.id === id)),
     setActiveSlot,
-    slotPlugins,
     activeSlot,
     availablePlugins,
     scanForPlugins,
@@ -128,7 +119,6 @@ export function installLfDebug(ui: LfDebug['ui']): void {
     setMasterMute: (on) => {
       master.setMuted(on);
     },
-    setPluginGain: (v, slot = 0) => setPluginGain(slot as 0 | 1, v),
     pluginPanic: () => input.allNotesOff(),
     importSession,
     buildExportBundle,

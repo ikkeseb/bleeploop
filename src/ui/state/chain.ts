@@ -11,7 +11,8 @@ import {
   type UnitSpec,
   type UnitState,
 } from '../../platform';
-import { activeSlot, availablePlugins, scannedPlugins, chooseChainUnit, claimKeysForSource, setActiveSlot, setSlotLevel, synthGains, tellToneFailed } from './instrument';
+import { notifyError } from '../../notify';
+import { activeSlot, availablePlugins, claimKeysForSource, playerChose, setActiveSlot, setSlotLevel, synthGains } from './instrument';
 import { takeHoldsDevice } from './engine-store';
 import { withAt } from './instrument-slots';
 import { samePluginDescriptor } from './plugin-descriptor';
@@ -23,9 +24,7 @@ import { livePresses, startLive } from '../instrument/live';
 /**
  * The chain per slot as the UI knows it (`docs/unit-contract.md` §2): each slot's units in order, as the
  * feed's `chains` last reported them (invariant 3: the row draws from this alone; a gesture sends a call
- * or a command and the feed shows the outcome), and the calls the row makes. Only while
- * `platform.chain.available` (every Tauri build, and the DEV browser fake with the chain asked for); else
- * the row draws the fixed topology and nothing here is used.
+ * or a command and the feed shows the outcome), and the calls the row makes.
  */
 
 const EMPTY: ChainState = { units: [], latency: 0, held: false };
@@ -34,11 +33,6 @@ const [refusals, setRefusals] = createSignal<[string | null, string | null]>([nu
 const [editors, setEditors] = createSignal<ReadonlySet<UnitId>>(new Set());
 let pickerScan: Promise<unknown> | undefined;
 const [scanned, setScanned] = createSignal<PluginDescriptor[] | null>(null);
-
-/**
- * Whether the row draws the chain: the platform's chain host answers. Fixed for a page.
- */
-export const chainShown = (): boolean => platform.chain.available;
 
 /** Slot `slot`'s chain as last reported. */
 export const slotChain = (slot: 0 | 1): ChainState => chains()[slot];
@@ -88,15 +82,14 @@ function countInstanceChanges(prev: readonly ChainState[], next: readonly ChainS
 export const unitGeneration = (unit: UnitId): number => instanceChanges.get(unit) ?? 0;
 
 // The player closed a plugin's window by its own close (or it went with its unit): the plate's editor
-// press reads closed again (unit contract §2, `plugin:editor-closed` by unit). A plugin that could not take its
-// stored settings is told here, before the launch's restore starts (`rig.open`, at boot).
-if (platform.chain.available) {
-  platform.chain.onEditorClosed((unit) => {
-    if (editors().has(unit)) setEditors(new Set([...editors()].filter((id) => id !== unit)));
-  });
-  // wrapped: this module and `instrument.ts` import each other, so its export may not be there yet
-  platform.chain.onToneFailed((name) => tellToneFailed(name));
-}
+// press reads closed again (unit contract §2, `chain:editor-closed`).
+platform.chain.onEditorClosed((unit) => {
+  if (editors().has(unit)) setEditors(new Set([...editors()].filter((id) => id !== unit)));
+});
+// A plugin could not take its stored settings (the host logged why): told, whichever load it was. Listened for
+// before the launch's restore starts (`rig.open`, at boot).
+platform.chain.onToneFailed((name) =>
+  notifyError(`Could not restore the saved settings of ${name}. Set it up again from its defaults.`));
 
 // ── The keys slot follows a source (unit contract §4): a source newly applied at a chain's head makes its
 // slot the keys slot, the player's own add always, a failed one tried again unless another slot's source has
@@ -259,7 +252,7 @@ export async function addUnit(slot: 0 | 1, spec: UnitSpec): Promise<void> {
   clearRefusal(slot);
   const why = addRefusal(slot, spec);
   if (why) return tag(slot, why);
-  chooseChainUnit(slot);
+  playerChose();
   const unit = mintUnitId();
   addedHere.set(unit, 'add');
   if (spec.kind === 'plugin') picked.set(unit, { presses: livePresses(slot), answered: false });
@@ -288,7 +281,7 @@ const retrying = new Set<UnitId>();
 
 /** Try a failed plate's unit again: an add under its own id at its own place, which replaces the plate, so a
  * plugin loads the sound kept for that id (a new unit starts with the slot's). No choice of what the slot
- * plays (`chooseChainUnit`): a restore still running may take the keys as before. */
+ * plays (`playerChose`): a restore still running may take the keys as before. */
 export async function retryUnit(unit: UnitId): Promise<void> {
   const slot = slotOf(unit);
   const u = unitOf(unit);
@@ -410,12 +403,11 @@ export function headSynthPick(slot: 0 | 1): number | null {
 /**
  * Built-in instrument `instrument` (an index in `SYNTHS`) chosen for slot `slot`: with a SYNTH seated at
  * the head of its chain, a pick on it through the note router (one bank: what sounds is released and a
- * released note rings out, as a legacy synth switch does), sent only when neither the feed nor a pick
- * still on its way already says it; the slot becomes the MIDI slot either way, as a legacy synth pick
- * makes it (natively the pick has selected it already, so this changes nothing there). False when no
- * SYNTH is seated there: nothing sent, the caller's own path runs.
+ * released note rings out), sent only when neither the feed nor a pick still on its way already says it;
+ * the slot becomes the MIDI slot either way (natively the pick has selected it already, so this changes
+ * nothing there). False when no SYNTH is seated there: nothing sent.
  */
-export function pickSynth(slot: 0 | 1, instrument: number): boolean {
+function pickSynth(slot: 0 | 1, instrument: number): boolean {
   const head = appliedHead(slot);
   if (head?.kind !== 'synth' || head.state !== 'seated') return false;
   const unit = head.id;
@@ -477,6 +469,11 @@ export async function toggleEditor(unit: UnitId): Promise<void> {
   }
 }
 
+const offered = (p: PluginDescriptor): boolean => {
+  const { sources, pluginFormats } = platform.chain.caps;
+  return (sources || p.isEffect === true) && pluginFormats.includes(p.format);
+};
+
 /**
  * The plugins `+` offers: the plugin library's list (`availablePlugins`: boot's scan, then each Rescan's) where
  * the platform has one and it is not empty; else (the browser fake, or a library whose boot scan has not filled
@@ -484,8 +481,6 @@ export async function toggleEditor(unit: UnitId): Promise<void> {
  * the host takes, and only effects where it seats no sources.
  */
 export function pickerPlugins(): PluginDescriptor[] {
-  const caps = platform.chain.caps;
-  const offered = (p: PluginDescriptor) => (caps.sources || p.isEffect === true) && caps.pluginFormats.includes(p.format);
   if (platform.pluginHost.library) {
     const library = availablePlugins();
     if (library.length > 0) return library.filter(offered);
@@ -503,10 +498,7 @@ export function pickerPlugins(): PluginDescriptor[] {
 /** A recall can be the first use of the picker after a restart. Wait for its fallback scan
  * before deciding that a saved plugin is missing. */
 export async function scannedPickerPlugins(): Promise<PluginDescriptor[]> {
-  if (platform.pluginHost.library) {
-    const caps = platform.chain.caps;
-    return scannedPlugins().filter((p) => (caps.sources || p.isEffect === true) && caps.pluginFormats.includes(p.format));
-  }
+  if (platform.pluginHost.library) return availablePlugins().filter(offered);
   const plugins = pickerPlugins();
   if (plugins.length || !pickerScan) return plugins;
   await pickerScan;
