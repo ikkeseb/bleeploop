@@ -2586,6 +2586,11 @@ await probe(async ({ browser, open }) => {
       });
       return seen;
     };
+    // Slot A plays its input, so its card has a meter: the keys group's drum synth goes.
+    await page.evaluate(async () => {
+      const { host, chains } = window.__lf.native.chain;
+      for (const u of chains()[0].units) await host.remove(u.id);
+    });
     for (const end of ['resize', 'takes', 'tempo']) {
       const open = await lanesAfter(null, end);
       assert.ok(open.drawn > 0, 'the count sees the lanes draw');
