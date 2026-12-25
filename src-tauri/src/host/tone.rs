@@ -949,19 +949,13 @@ impl ToneKeeper {
         self.changed(now);
     }
 
-    /// Owner turn: fold in what `edited` saw; true when a debounced save is due now and may still land.
+    /// Owner turn: fold in what `edited` saw; true when a debounced save is due now and may land. Under a
+    /// redeem it waits: a reload that fails undoes the redeem, and this load plays on with the change.
     pub(crate) fn poll(&mut self, now: Instant) -> bool {
         if self.edited.swap(false, Acquire) {
             self.changed(now);
         }
-        if !self.debounce.due(now) {
-            return false;
-        }
-        if self.superseded() {
-            self.debounce.clear();
-            return false;
-        }
-        true
+        self.debounce.due(now) && !self.superseded()
     }
 
     /// Whether a change is waiting to be saved (an unload saves it first).
@@ -980,8 +974,9 @@ impl ToneKeeper {
 
     /// Save now: `take` asks the plugin named `name` for its state (`Ok(None)`: it keeps none). The tone
     /// file's bytes come back either way; the store gets them unless this load keeps the stored tone or
-    /// an import superseded it. Only a disk error re-arms the debounce: unload can try again immediately,
-    /// and the owner retries after another quiet period without needing a new edit.
+    /// an import superseded it. A disk error re-arms the debounce: unload can try again immediately, and the
+    /// owner retries after another quiet period without needing a new edit. So does an import: the save is made
+    /// should its reload fail.
     pub(crate) fn save(
         &mut self,
         name: &str,
@@ -1006,7 +1001,10 @@ impl ToneKeeper {
                     self.failed_writes = 0;
                     None
                 }
-                Ok(false) => Some(NotStored::Superseded),
+                Ok(false) => {
+                    self.debounce.touch(Instant::now());
+                    Some(NotStored::Superseded)
+                }
                 Err(error) => {
                     // Each retry asks the plugin for its whole state, so a full disk is asked ever more seldom.
                     let wait = SAVE_QUIET * ((1u32 << self.failed_writes) - 1);
@@ -1694,6 +1692,32 @@ mod tests {
             under.undo_load();
             over.undo_load();
             assert_eq!(on_file(), b"newer");
+        }
+    }
+
+    /// A change waiting to be saved when a redeem lands, and one that comes due or is asked for while it
+    /// stands, waits it out: undone, the seated instance saves with no further change.
+    #[test]
+    fn a_change_waiting_across_a_redeem_that_is_undone_is_saved() {
+        let dir = TempDir::new("unit-waiting");
+        let key = ToneKey { unit: 9, slot: 0, identity: identity() };
+        let edited = Arc::new(AtomicBool::new(false));
+        let mut seated = ToneKeeper::new(Some(dir.unit_binding(9, 0, identity())), edited.clone());
+        for asked in [false, true] {
+            let mut later = Instant::now() + SAVE_QUIET * 2;
+            edited.store(!asked, Relaxed);
+            assert!(!seated.poll(Instant::now()), "not due yet");
+            let binding = ToneBinding { imported: Some(dir.store().redeem(&key, tone(b"session's")).unwrap()), ..dir.unit_binding(9, 0, identity()) };
+            let mut fresh = ToneKeeper::new(Some(binding), Arc::new(AtomicBool::new(false)));
+            if asked {
+                assert_eq!(seated.save("X", || Ok(Some(b"asked".to_vec()))).unwrap().not_stored, Some(NotStored::Superseded));
+                later = Instant::now() + SAVE_QUIET * 2;
+            }
+            assert!(!seated.poll(later), "nothing is saved over the redeem");
+            assert!(!seated.dirty());
+            fresh.undo_load();
+            assert!(seated.poll(later), "asked {asked}: the change was forgotten");
+            assert_eq!(seated.save("X", || Ok(Some(b"newest".to_vec()))).unwrap().not_stored, None);
         }
     }
 
