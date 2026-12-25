@@ -131,9 +131,8 @@ export interface PluginHost {
   /**
    * Begin this document's session with the native host, which answers the `frontendEpoch` every
    * slot-changing request carries. Call once per document, before the first `loadPlugin`. No rate
-   * crosses here: each plugin's owner activates it at the engine's running rate (`SlotHost::rate`,
-   * `src-tauri/src/engine_io/slot_host.rs`), and again when the engine is rebuilt at another rate
-   * (`SlotHost::take_evicted`). No-op in the web build.
+   * crosses here: each plugin's owner activates it at the engine's running rate, and again when the
+   * engine is rebuilt at another rate. No-op in the web build.
    */
   init(): Promise<void>;
   /**

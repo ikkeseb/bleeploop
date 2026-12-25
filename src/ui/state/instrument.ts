@@ -413,8 +413,7 @@ export function selectOff(slotIndex: 0 | 1): void {
  * A, then slot B, each landed before the next starts (`recallRig`), so A owns a file both remember. A
  * load that starts while the other slot's load of the same path is still in flight cannot be ordered
  * here (each runs on its own owner thread, and either may open the module first), so the entry turns
- * `unordered` and BOTH slots are refused. Every load runs on its own new owner thread
- * (`src-tauri/src/host/engine_slot.rs`), so the owning slot's unload ends the bound thread: while the
+ * `unordered` and BOTH slots are refused. Every load runs on its own new owner thread, so the owning slot's unload ends the bound thread: while the
  * other slot keeps the module loaded, the entry turns `orphaned` and BOTH slots are refused, the owner's
  * next load included. The entry dies when the module truly unloads, i.e. when the LAST slot holding the
  * path lets it go; the next load owns it afresh. A slot holds a path (`nativePaths`) from the moment its
@@ -508,10 +507,9 @@ export function restorePlugin(slot: 0 | 1, desc: PluginDescriptor): Promise<void
 
 /**
  * A load failure the plugin did not cause, in the native host's words: its setup ran past the host's
- * bound or its owner thread could not start (`src-tauri/src/host/engine_slot.rs`), the command's task
- * failed (`src-tauri/src/host/commands.rs`), the slot was busy (a load or an unload still clearing it,
- * a page a reload replaced, a poisoned slot lock: `src-tauri/src/engine_io/plugins.rs`; a unit still
- * in the engine: `src-tauri/src/engine_io/slot_host.rs`), no device was open, or this page's host had
+ * bound or its owner thread could not start, the command's task failed, the slot was busy (a load or an
+ * unload still clearing it, a page a reload replaced, a poisoned slot lock; a unit still in the engine),
+ * no device was open, or this page's host had
  * not started (`src/platform/host.tauri.ts`). Any other failure is the plugin's own (it is missing,
  * or would not load, instantiate or activate). Pinned by `pnpm probe rig-recall`.
  */
