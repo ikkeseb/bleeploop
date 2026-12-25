@@ -1,6 +1,7 @@
 import { createSignal } from 'solid-js';
-import { sendEngine, sendEngineReported } from '../../platform';
+import { platform, sendEngine, sendEngineReported } from '../../platform';
 import { notifyError } from '../../notify';
+import { chainTakesInput } from './chain';
 import { activeSlot, serializeLive, slotOff, slotPlugins } from './instrument-slots';
 
 /**
@@ -131,12 +132,15 @@ export async function pressEngineLive(slot: 0 | 1, takesInput: boolean, ownToast
  * Go LIVE on `slot`: the engine's device is already open (Audio Settings picks it, the slot its
  * channel); going live only routes the slot's input, through its plugin or dry while the slot is Off.
  * One op on the slot's chain; rejects when the batch did not reach the host (the slot stays as the feed
- * shows it).
+ * shows it), or when a source heads the slot's chain, which takes no input.
  * `ownToast`: the caller toasts that rejection itself (`sendLive`).
  */
 export function goLive(slot: 0 | 1, ownToast = false): Promise<void> {
   return serializeLive(slot, async () => {
-    if (slotPlugins()[slot] || slotOff()[slot]) await sendLive(slot, true, ownToast);
+    if (platform.chain.available) {
+      if (!chainTakesInput(slot)) throw new Error('A source heads the slot, so it takes no input.');
+    } else if (!slotPlugins()[slot] && !slotOff()[slot]) return;
+    await sendLive(slot, true, ownToast);
   });
 }
 
