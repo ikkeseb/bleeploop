@@ -395,7 +395,7 @@ below reads an old key through the resolver that reads it today, so a missing ke
 - **Tones:** a migrated plugin unit's first load starts from its slot and plugin's v0.8.9 file (§1).
 - **Slot volume:** a plugin slot takes `savedPluginLevel` (`lf.pluginGain.*`, else 0.9 for a scanned
   effect, 0.1 otherwise or when the scan did not find it, `instrument.ts`; one not found takes 0.9 once it applies
-  as an effect, unless the player moved the level first, `rig-recall.ts` `ByRole`); an empty input-fed slot
+  as an effect, unless the player moved the level first, before the import too, `rig-recall.ts` `ByRole`); an empty input-fed slot
   `lf.slotInputGain.<n>`; a SYNTH slot unity, its instrument levels from `lf.synthGain.<id>` (the input trim
   never scaled a synth). In chain mode the fader shows what `rig.open` answers (the upgrade's level until
   the import), and a level gesture is a plain `SetSlotGain`; the player's level always wins over the

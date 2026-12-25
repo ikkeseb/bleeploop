@@ -1032,6 +1032,18 @@ await probe(async ({ browser, open }) => {
   await upgradeUnfound();
   await fader('A').fill('0.3');
   assert.deepEqual(await unitShows(2), [[0, 0.3]], 'the player\'s own level stays');
+  // Moved while the scan still ran, on this page or on one before it (its level in the engine's settings).
+  for (const earlierPage of [false, true]) {
+    await chainLaunch({ seed: V089_NO_LEVEL, scan: [], holdPaths: true, rig: {} });
+    await cp.waitForFunction(() => window.__recallProbe.calls.paths.length === 1);
+    if (earlierPage) await cp.evaluate((f) => window.__lf.native.emit(f), resetFrame(null, [{ SetSlotGain: [0, 0.3] }]));
+    else await fader('A').fill('0.3');
+    await cp.waitForTimeout(200);
+    await cp.evaluate(() => window.__recallProbe.releasePaths());
+    await rigSettle();
+    assert.deepEqual(await unitShows(3), earlierPage ? [] : [[0, 0.3]], `a level set before the import stays (an earlier page's: ${earlierPage})`);
+    assert.equal((await faderValues())[0], '0.3');
+  }
 
   // H5, refused. The fader stays where the player put it. A gesture the engine took (0.5), then a reset frame
   // replaying an older level (0.3) arrives late: the gesture stays. The next gesture (0.25) is refused while other

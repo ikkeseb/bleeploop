@@ -5,6 +5,7 @@ import {
   restorePlugin,
   resyncNativeSlots,
   scanForPlugins,
+  levelIsPlayers,
   showRigLevels,
 } from '../ui/state/instrument';
 import { endHandover, importRig, openRig, recallRig, savedRigPaths, type SavedRig } from '../ui/state/rig-recall';
@@ -123,7 +124,7 @@ export function bootEngine(): () => void {
         });
         const ready = () => engineDevice() !== null && (!host || nativeHostReady());
         // A handover that asks for no scan (a record already kept, or none to upgrade) starts the full one here.
-        const handover = importRig(opening?.answer ?? Promise.resolve(null), { levels: showRigLevels, scan, snapshot: legacy, mint: mintUnitId, ready });
+        const handover = importRig(opening?.answer ?? Promise.resolve(null), { levels: showRigLevels, scan, snapshot: legacy, mint: mintUnitId, levelIsPlayers, ready });
         // An open still unanswered holds back no library: its import follows whenever it answers.
         if (openedInTime) await handover;
         await full();

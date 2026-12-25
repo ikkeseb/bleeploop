@@ -268,6 +268,8 @@ export interface RigImportDeps extends RigHandoverDeps {
   snapshot(scan: readonly PluginDescriptor[], legacy: SavedRig): Promise<Omit<LegacySnapshot, 'legacyMarker'>>;
   /** A new unit id (`mintUnitId`). */
   mint(): UnitId;
+  /** Whether slot `slot`'s level is one the player set (`instrument.ts` `levelIsPlayers`): no role changes it. */
+  levelIsPlayers(slot: 0 | 1): boolean;
   /** Whether the device runs and the plugin host is initialised (`host_init`, whose epoch the import
    * carries): asked right before the import, after the scan and the bindings wait. */
   ready(): boolean;
@@ -476,7 +478,7 @@ export async function importRig(opening: Promise<RigAnswer | null>, d: RigImport
     if (!d.ready()) throw new Error('No audio device ran when the plugins were to be restored.');
     const roleUnit = (n: 0 | 1): UnitId | null => {
       const plugin = legacyMarker ? null : base.slots[n].plugin;
-      return plugin && plugin.stored === null && plugin.isEffect === undefined ? record.slots[n].units[0].id : null;
+      return plugin && plugin.stored === null && plugin.isEffect === undefined && !d.levelIsPlayers(n) ? record.slots[n].units[0].id : null;
     };
     keepByRole([roleUnit(0), roleUnit(1)]);
     const call = platform.rig.import(serializeRig(record));

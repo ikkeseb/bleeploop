@@ -186,6 +186,9 @@ function showLevel(slot: 0 | 1, v: number, rank: LevelFrom): void {
 export function showRigLevels(volumes: [number, number] | null, from: 'answer' | 'upgrade'): void {
   for (const slot of [0, 1] as const) showLevel(slot, volumes?.[slot] ?? 1, from === 'upgrade' ? FROM.upgrade : FROM.answer);
 }
+/** Whether slot `slot`'s fader shows a level the player set, on this page or an earlier one of this process: until
+ * the record is imported (`rig-recall.ts` asks right before), the engine's settings hold no other. */
+export const levelIsPlayers = (slot: 0 | 1): boolean => levelFrom[slot] >= FROM.engine;
 /** Chain mode: the player's level on slot `slot`, a plain `SetSlotGain`, shown at once. Its batch refused (whole
  * or partly), it goes again in a batch of its own (`sendEngineAlone`, D11's backoff) until taken, while it is the
  * slot's latest gesture. */
