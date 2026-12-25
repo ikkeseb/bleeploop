@@ -14,7 +14,7 @@ const LENGTH = 2.7; // half a strip's material, folded out
 const SPAN = 3; // how far from the middle a strip can reach
 const SPEED = 2.4; // a swell's way out, units/s
 const SAMPLES = 32; // along a half strip
-const SHUT = 2.6; // how much denser a shut pleat stands than an open one
+const SHUT = 1.7; // how much denser a shut pleat stands than an open one
 const OPEN = 0.95;
 /** In `U`: three vec4s a strip from `STRIP`, then its swell, two samples a vec4, from `SWELL`. */
 const STRIP = 3;
@@ -31,12 +31,11 @@ const FRAG = `#define uPhi U[0].x
 #define uDist U[1].z
 #define uShine U[1].w
 #define uLight U[2].x
-#define uPleatN U[2].y
-#define uPleatA U[2].z
-#define uTaper U[2].w // the sheet spreads toward one end, then the other
+#define uPleatA U[2].y // a pleat's depth, of its length
+#define uTaper U[2].z // the sheet spreads toward one end, then the other
 #define PLACE(i) U[${STRIP} + 3 * (i)]     // top, bottom, half width at full level, open (0 a shut pack)
 #define HEAVE(i) U[${STRIP + 1} + 3 * (i)] // phase, height, a bulge's height, the middle
-#define COLOR(i) U[${STRIP + 2} + 3 * (i)] // the state's light; its strength
+#define COLOR(i) U[${STRIP + 2} + 3 * (i)] // the state's light; how many pleats
 const float LENGTH = ${LENGTH.toFixed(3)};
 const float DA = ${(SPAN / (SAMPLES - 1)).toFixed(6)};
 vec3 uCamPos, uCamF, uCamR, uCamU, uKeyDir, uFillDir, uRimDir, uBackDir;
@@ -61,7 +60,7 @@ float dense(float e, float open) { float x = 1.0 - open * (0.5 + 0.5 * e); retur
 float band(vec3 p) {
   float s = p.x, a = abs(s);
   float wv = WK * s - uPhi;
-  vec2 c = vec2(0.10 - 0.04 * s * s + 0.13 * sin(1.15 * s + 0.2) + uLift + uSwing * 0.5 * sin(wv + 0.4),
+  vec2 c = vec2(0.06 - 0.02 * s * s + 0.09 * sin(1.15 * s + 0.2) + uLift + uSwing * 0.5 * sin(wv + 0.4),
                 0.22 * sin(1.05 * s + 0.3) + uSwing * 0.7 * sin(wv));
   float th = uTwist + TWIST_RATE * s + 0.25 * uSwing * cos(wv);
   vec2 q = rot2(th) * (p.yz - c);
@@ -85,14 +84,15 @@ float band(vec3 p) {
   float g = f * f * (3.0 - 2.0 * f);
   float e = mix(v0.x, v1.x, g) * place.w, slope = (v1.x - v0.x) * 6.0 * f * (1.0 - f) / DA * place.w;
   float y = yl - heave.w;
-  float tall = place.z * (0.18 + 0.06 * place.w + 0.56 * e);
+  float tall = place.z * (0.2 + 0.64 * e);
   y -= 0.3 * place.z * (0.45 + heave.y * 3.0) * place.w * sin(1.7 * s - 1.3 * heave.x);
   float hz = WK * 1.25 * s - heave.x;
-  float roll = (0.22 + 1.4 * heave.y) * place.w * sin(1.2 * s - 0.8 * heave.x);
+  float roll = place.w * ((0.2 + 1.2 * heave.y) * sin(1.2 * s - 0.8 * heave.x) + 0.7 * (e - 0.35));
   zl -= heave.y * sin(hz) + heave.z * (e - 0.4) + y * roll;
   // constant facet length: squeezed pleats get deeper, opened ones flatter
-  float P = 2.0 * LENGTH / uPleatN, Pw = P / dm;
-  float f2 = 0.25 * P * P + 4.0 * uPleatA * uPleatA;
+  float P = 2.0 * LENGTH / COLOR(id).w, Pw = P / dm;
+  float pa0 = uPleatA * P;
+  float f2 = 0.25 * P * P + 4.0 * pa0 * pa0;
   float A = 0.5 * sqrt(max(f2 - 0.25 * Pw * Pw, 1e-5)) * (0.6 + 0.4 * place.w);
   // zigzag profile, folded into one facet: ridge (front peak) at u = 0, valley at |u| = 0.5
   float u = fract(m / P + 0.5) - 0.5;
@@ -105,7 +105,7 @@ float band(vec3 p) {
   gM = m; gU = s2 / hw; gSide = ba.x * pa.y - ba.y * pa.x; gHw = hw; gI = id; gE = e; gStruck = sat(-0.28 * slope - 0.1);
   float steep = 1.0 / sqrt(1.0 + pow(heave.z * slope, 2.0) + roll * roll);
   float d = dist * steep - THICK;
-  d = max(d, (abs(y) - tall) * wide / sqrt(1.0 + pow(0.56 * place.z * slope, 2.0)));
+  d = max(d, (abs(y) - tall) * wide / sqrt(1.0 + pow(0.64 * place.z * slope, 2.0)));
   d = max(d, (abs(m) - LENGTH) / dm);
   gD = d;
   return min(d, 0.8 * cell + 0.02);
@@ -120,12 +120,12 @@ vec3 calcNormal(vec3 p) {
 }
 
 float softShadow(vec3 ro, vec3 rd) {
-  float res = 1.0, t = 0.025;
+  float res = 1.0, t = 0.03;
   for (int i = 0; i < 32; i++) {
     float h = band(ro + rd * t);
-    res = min(res, 9.0 * gD / t);
-    t += clamp(h * 0.8, 0.008, 0.3);   // small minimum step: a longer one skips the thin sheet (light streaks)
-    if (res < 0.005 || t > 3.5) break;
+    res = min(res, 6.0 * gD / t);
+    t += clamp(h * 0.45, 0.01, 0.2);   // short steps: longer ones skip the thin sheet or draw contour lines
+    if (res < 0.005 || t > 1.6) break;
   }
   res = sat(res);
   return res * res * (3.0 - 2.0 * res);
@@ -190,7 +190,7 @@ vec3 render(vec2 fc, out vec4 aux) {
       float ndv = max(dot(n, v), 0.0);
 
       // material: graphite on one face, warm bone on the other; a shut strip is dark
-      vec3 alb = mix(uWarm * 0.40, vec3(0.062, 0.067, 0.078), front) * (0.22 + 0.78 * open);
+      vec3 alb = mix(uWarm * 0.40, vec3(0.062, 0.067, 0.078), front) * (0.45 + 0.55 * open);
       float shine = mix(uShine * 0.5, uShine, front);
       float f0 = mix(0.03, 0.045, front);
 
@@ -199,7 +199,7 @@ vec3 render(vec2 fc, out vec4 aux) {
       float occ = gOcc, sh = gSh;
       if (!gSub) {
         occ = calcAO(p, n);
-        sh = ndl > 0.0 ? softShadow(p + n * 0.01, L) : 0.0;
+        sh = ndl > 0.0 ? softShadow(p + n * 0.02, L) : 0.0;
         gOcc = occ; gSh = sh;
       }
       sh *= step(0.0, ndl - 1e-4);
@@ -209,7 +209,7 @@ vec3 render(vec2 fc, out vec4 aux) {
       float spec = (shine + 8.0) / 25.13 * pow(ndh, shine) * fr;
       vec3 key = uWarm * uLight * (alb * ndl + spec * ndl) * sh;
 
-      vec3 fill = vec3(0.55, 0.7, 1.0) * 0.12 * (alb * max(dot(n, uFillDir), 0.0));
+      vec3 fill = mix(uWarm * 0.55, vec3(0.55, 0.7, 1.0) * 0.3, front) * (alb * max(dot(n, uFillDir), 0.0));
       float fres = pow(1.0 - ndv, 3.0);
       vec3 rim = uWarm * 1.2 * fres * sat(dot(n, uRimDir)) * (0.4 + 0.6 * occ);
       // cool steel back light from behind right: carves the dark edges out of the stage
@@ -233,12 +233,12 @@ vec3 render(vec2 fc, out vec4 aux) {
       float spill = exp(-dw / 0.02) * (1.0 - ridge);
       float near = mix(1.0, 0.65, dep);
       // the swell carries the light, and its front, the blow itself, burns white in the creases
-      float glow = (0.06 + 1.3 * e * e * e + 2.0 * struck) * tone.w;
+      float glow = (0.06 + 1.3 * e * e * e + 2.0 * struck) * open;
       col += tone.rgb * facing * near * (glow * ridge * 2.1 + glow * halo * 0.02 * occ);
       col += tone.rgb * (alb * 0.25 + 0.004) * glow * spill * occ * near;
       col += tone.rgb * glow * near * occ * (0.002 + 0.035 * alb) * (0.4 + 0.6 * facing);
       col += uWarm * ridge * facing * near * 0.5 * max(glow - 0.5, 0.0);
-      col += uWarm * (0.02 + 0.3 * alb) * struck * tone.w * near * occ * facing;
+      col += uWarm * (0.02 + 0.3 * alb) * struck * open * near * occ * facing;
     }
   }
   return col;
@@ -248,7 +248,7 @@ vec3 render(vec2 fc, out vec4 aux) {
 void aim() {
   float aspect = uRes.x / uRes.y, cp = cos(uPitch), sp = sin(uPitch);
   float roll = sat((1.0 - aspect) / 0.2) * PI * 0.5 - 0.06;
-  float fit = max(6.7 / max(aspect, 1.0 / aspect), 3.55);
+  float fit = max(6.9 / max(aspect, 1.0 / aspect), 3.55);
   uCamPos = uDist * vec3(sin(uYaw) * cp, sp, cos(uYaw) * cp);
   uCamF = -normalize(uCamPos);
   vec3 r = normalize(cross(uCamF, vec3(0, 1, 0))), up = cross(r, uCamF);
@@ -272,7 +272,7 @@ void main() {
   float l = sqrt(dot(tm, vec3(0.3, 0.59, 0.11)));
   float gLum = abs(dFdx(l)) + abs(dFdy(l));
   float gh = abs(dFdx(aux.z)) + abs(dFdy(aux.z));
-  float gp = (abs(dFdx(aux.y)) + abs(dFdy(aux.y))) * uPleatN / (2.0 * LENGTH);
+  float gp = (abs(dFdx(aux.y)) + abs(dFdy(aux.y))) * 40.0 / (2.0 * LENGTH);
   // silhouettes, near misses and dense pleats get three more samples (rotated grid); a contrast
   // edge inside the band (LED lines, facet light) gets two. One loop, so a SIMD quad pays its max.
   bool edge = aux.x > 0.5 || gh > 0.0 || gp > 0.45;
@@ -298,7 +298,7 @@ function create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void {
   const turn = spring(0.15, 1);
   const pitch = spring(0.2, 1);
   const tall = spring(0.6, 1, 1);
-  const strips = Array.from({ length: STRIPS }, () => ({ share: spring(0.7, 0.9), open: spring(1.3, 0.75), heave: spring(1.2, 0.8), phase: 0.5, swell: 0.5 }));
+  const strips = Array.from({ length: STRIPS }, () => ({ share: spring(0.7, 0.9), open: spring(1.3, 0.75), heave: spring(1.2, 0.8), phase: 0.5, swell: 0.5, grain: 0.5 }));
   for (const strip of strips) strip.phase = strip.swell = 0;
   /** The levels of the last frames and when they were heard, newest at `head`. */
   const past = new Float32Array(STRIPS * PAST);
@@ -323,8 +323,9 @@ function create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void {
       shares += Math.max(0, it.share.step(there, dt));
       const idle = i === LIVE && alone ? 0.45 + 0.1 * breath : 0;
       it.open.step(Math.max(idle, voice.open[i]), dt);
-      // A swell rises over a pleat or two, and only the top 14 dB shape it.
-      const e = Math.max(0, voice.level[i] - 0.3) / 0.7;
+      // A swell rises over a pleat or two.
+      const e = voice.shape[i];
+      it.grain += (voice.low[i] - it.grain) * (1 - Math.exp(-dt / (it.share.x < 0.3 ? 0.1 : 3)));
       it.swell += (e - it.swell) * (1 - Math.exp(-dt / (e > it.swell ? 0.028 : 0.07)));
       past[i * PAST + head] = it.swell;
       low = Math.max(low, voice.low[i] * voice.level[i]);
@@ -336,14 +337,13 @@ function create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void {
     const loop = Math.PI * 2 * s.phase;
     u[2] = 0.12 * Math.sin(loop);
     u[3] = 0.03 * s.silence * (breath - 0.5);
-    u[4] = turn.step(0.34 * Math.sin(loop) + 0.1 * Math.sin(t * 0.05), dt);
+    u[4] = turn.step(0.26 * Math.sin(loop) + 0.1 * Math.sin(t * 0.05), dt);
     u[5] = pitch.step(0.24 + 0.05 * Math.sin(2 * loop + 0.7), dt);
     u[6] = 6.2;
     u[7] = 16 + 48 * s.bright;
     u[8] = 3.9;
-    u[9] = 50;
-    u[10] = 0.056;
-    u[11] = 0.1 * Math.sin(loop + 0.6);
+    u[9] = 0.5;
+    u[10] = 0.05 * Math.sin(loop + 0.6);
 
     const half = tall.step(Math.min(1.45, 1 + 0.1 * lanes), dt);
     let from = half;
@@ -366,12 +366,13 @@ function create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void {
       u[g + 4] = it.phase + i * 1.9;
       const deep = voice.low[i] * voice.level[i];
       u[g + 5] = 0.26 * open * it.heave.step(deep, dt);
-      u[g + 6] = 0.2 * open;
+      u[g + 6] = 0.3 * open;
       u[g + 7] = from - share / 2;
       const kind = i < LANES ? feed.kind[i] : 'live';
       const c = kind === 'live' ? INPUT : kind === 'rec' ? REC : kind === 'dub' ? DUB : PLAY;
       for (let k = 0; k < 3; k++) u[g + 8 + k] += (rgb[c + k] - u[g + 8 + k]) * (1 - Math.exp(-dt / 0.1));
-      u[g + 11] = open;
+      // Long waves fold coarse and heavy, short ones fine.
+      u[g + 11] = 64 - 42 * Math.min(1, Math.max(0, (it.grain - 0.08) / 0.5));
       from -= share;
 
       // The swell: what sounded `k` steps' way ago, and the material it has taken from the middle out.
@@ -402,4 +403,4 @@ function create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void {
   };
 }
 
-export const fold = picture({ id: 'fold', name: 'FOLD', frag: FRAG, size: SIZE, share: 0.85, create });
+export const fold = picture({ id: 'fold', name: 'FOLD', frag: FRAG, size: SIZE, share: 0.78, create });

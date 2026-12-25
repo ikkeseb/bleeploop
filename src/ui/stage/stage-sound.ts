@@ -53,6 +53,8 @@ export const LIVE = LANES;
 export const voice = {
   /** 0..1: the level within 20 dB of its own recent peak, quick up and down. */
   level: new Float32Array(LANES + 1),
+  /** 0..1: its place between its own recent dips and peaks, so each pluck shows in a sound that never stops. */
+  shape: new Float32Array(LANES + 1),
   /** 0..1: how much of it is long waves (a bass, a kick). */
   low: new Float32Array(LANES + 1),
   /** 1 while it has a place in the picture: the lane holds or takes a loop, the input has been heard of late. */
@@ -111,7 +113,10 @@ export function resetSound(): void {
   middle.fill(0);
   width.fill(0);
   top.fill(-40);
+  dips.fill(-40);
+  peaks.fill(-40);
   voice.level.fill(0);
+  voice.shape.fill(0);
   voice.low.fill(0.3);
 }
 
@@ -155,6 +160,9 @@ function column(lo: readonly Float32Array[], hi: readonly Float32Array[], k: num
 const middle = new Float32Array(LANES + 1);
 const width = new Float32Array(LANES + 1);
 const top = new Float32Array(LANES + 1);
+/** The recent dip and peak in dB, for `shape`: they close in on the sound within a second or two. */
+const dips = new Float32Array(LANES + 1);
+const peaks = new Float32Array(LANES + 1);
 const REST = 4; // s the live input keeps its place after its last sound
 
 const takes = (i: number): boolean => feed.kind[i] === 'rec' || feed.kind[i] === 'dub';
@@ -180,6 +188,12 @@ function hearVoices(dt: number, calm: boolean): void {
     top[i] = Math.max(v, top[i] - 0.5 * dt, -40);
     const to = v > -70 ? clamp(1 + (v - top[i]) / 20, 0, 1) : 0;
     voice.level[i] = toward(voice.level[i], to, dt, calm ? 1 : 0.008, calm ? 1 : 0.09);
+    peaks[i] = Math.max(v, peaks[i] - 3 * dt, top[i] - 16);
+    dips[i] = Math.max(Math.min(v, dips[i] + 8 * dt), top[i] - 16);
+    // A steady sound swings little: it stands half open and stirs.
+    const swing = Math.max(peaks[i] - dips[i], 5);
+    const place = clamp(1 + (v - peaks[i]) / swing, 0, 1) * clamp(to * 3, 0, 1);
+    voice.shape[i] = toward(voice.shape[i], place, dt, calm ? 1 : 0.008, calm ? 1 : 0.06);
     if (to > 0.1) voice.low[i] = toward(voice.low[i], middle[i] / (middle[i] + width[i] + 1e-12), dt, 0.15, 0.15);
     if (i === LIVE) m.rest = to > 0.25 ? 0 : m.rest + dt;
     voice.there[i] = i === LIVE ? (m.rest < REST ? 1 : 0) : owns(i) || takes(i) ? 1 : 0;
