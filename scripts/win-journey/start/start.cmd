@@ -50,7 +50,7 @@ function Assert-Closed {
   Stop-Here $text.open
 }
 
-function Invoke-Robocopy([string[]]$more) {
+function Invoke-Robocopy([string[]]$more = @()) {
   & "$env:SystemRoot\System32\robocopy.exe" $saved $half /MIR /COPY:DAT /DCOPY:DAT /R:2 /W:1 /NP @more | Out-Null
   $LASTEXITCODE
 }
@@ -83,8 +83,9 @@ try {
     $drive = New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($trial))
     if ($drive.AvailableFreeSpace -lt $size + 500MB) { Stop-Here ($text.full -f $drive.Name) }
 
-    # /IS /IT: every file anew, also those a broken copy left behind.
-    $code = Invoke-Robocopy '/IS', '/IT'
+    # What a broken copy left goes first: robocopy keeps a file whose size and time look right. \\?\ takes long paths.
+    if (Test-Path -LiteralPath $half) { Remove-Item -LiteralPath "\\?\$half" -Recurse -Force }
+    $code = Invoke-Robocopy
     Assert-Closed # nobody opened BleepLoop while it was being copied
     # Then a listing alone: 0 says that nothing differs.
     if ($code -ge 8 -or (Invoke-Robocopy '/L') -ne 0) { Stop-Here ($text.broken -f $code) }

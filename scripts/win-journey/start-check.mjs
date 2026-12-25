@@ -4,7 +4,7 @@
 //   node scripts/win-journey/start-check.mjs [--out=<folder>]
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { desktopShot, hashTree, ps, sleep, treeDiff } from './app.mjs';
@@ -65,7 +65,8 @@ const marks = (dir) => ps(`Get-ChildItem -LiteralPath '${dir}' -Recurse -Force |
 {
   const local = world('half');
   const [app, trial, half] = paths(local);
-  mkdirSync(join(half, 'left over'), { recursive: true });
+  cpSync(app, half, { recursive: true });
+  mkdirSync(join(half, 'left over'));
   writeFileSync(join(half, 'left over', 'x'), 'x');
   // The same size and time as the real one, other bytes: what a copy cut short can look like.
   writeFileSync(join(half, 'rig.json'), Buffer.alloc(statSync(join(app, 'rig.json')).size));
