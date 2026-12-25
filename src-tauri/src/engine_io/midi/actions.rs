@@ -26,7 +26,7 @@
 use lf_engine::{Action, Command, Toggle, UnitKind};
 pub(crate) use super::ui_route::{ui_route, UiRoute};
 
-use super::bindings::ActionId;
+use super::bindings::{ActionId, Target};
 use super::learn::Fire;
 use super::queue::Out;
 use super::{MidiEvent, UiAction};
@@ -98,14 +98,18 @@ fn on(target: Option<u8>, action: Action) -> Command {
     }
 }
 
-/// Whether `fire` is REC/DUB's press: the one binding that can start a take.
-pub(crate) fn records(fire: &Fire) -> bool {
-    matches!(fire, Fire::Run { action: ActionId::RecDub, .. } | Fire::HoldPress { .. })
+/// The target of REC/DUB's press, the one binding that can start a take; `None` for any other.
+pub(crate) fn rec_target(fire: &Fire) -> Option<Target> {
+    match *fire {
+        Fire::Run { action: ActionId::RecDub, target } | Fire::HoldPress { target, .. } => Some(target),
+        _ => None,
+    }
 }
 
-/// A looper press that runs nothing of its own, as the page's own refused REC press.
-pub(crate) fn press() -> Run {
-    Run { out: vec![Out::new(Command::Press)], events: vec![MidiEvent::Pressed] }
+/// A REC/DUB on `target` that may not start its take yet: a bare looper press, and the lane says why, as
+/// the page's own refused REC press.
+pub(crate) fn rec_waits(target: Target) -> Run {
+    Run { out: vec![Out::new(Command::Press)], events: vec![MidiEvent::Pressed, MidiEvent::RecWaits { target }] }
 }
 
 /// What `fire` runs: `runAction`, `pressHold` or `releaseHold`.

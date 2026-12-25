@@ -44,7 +44,7 @@ function check(name, fn) {
 const tag = (v) => (typeof v === 'string' ? [v, undefined] : Object.entries(v)[0]);
 const sorted = (list) => [...new Set(list)].sort();
 
-const EVENTS = ['ports', 'gone', 'bindings', 'learning', 'awaitingRelease', 'learned', 'refused', 'run', 'pressed', 'store', 'held'];
+const EVENTS = ['ports', 'gone', 'bindings', 'learning', 'awaitingRelease', 'learned', 'recWaits', 'refused', 'run', 'pressed', 'store', 'held'];
 const INPUT_EVENTS = ['note', 'blur', 'selectTarget', 'allNotesOff', 'pickSynth'];
 
 /** The decoded event back in the wire's shape. */

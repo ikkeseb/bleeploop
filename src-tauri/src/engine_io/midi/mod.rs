@@ -268,6 +268,9 @@ pub enum MidiEvent {
     Learned { binding: Binding },
     /// MIDI learn consumed a press and ran nothing.
     Refused { reason: LearnRefusal },
+    /// A binding's REC/DUB on `target` (`None`: the selected track) started no take, since a slot is
+    /// between two sounds (the lane says so).
+    RecWaits { target: Target },
     /// A binding fired an action the UI runs.
     Run { action: UiAction },
     /// A binding fired a looper press (`onPress`: the lane cue goes).
@@ -660,10 +663,10 @@ impl Core {
     /// What a binding fired: its batch, then its UI events. A refused HOLD press holds nothing. A REC/DUB
     /// that would start a take between two sounds is a bare looper press; one that ends a take always runs.
     fn fire(&self, st: &mut State, fire: Fire) {
-        let waits = actions::records(&fire) && self.engine.between_sounds();
-        let run = if waits { actions::press() } else { actions::run(fire) };
+        let waits = actions::rec_target(&fire).filter(|_| self.engine.between_sounds());
+        let run = waits.map_or_else(|| actions::run(fire), actions::rec_waits);
         let mut out = run.out;
-        if self.admit(st, &mut out).is_err() || waits {
+        if self.admit(st, &mut out).is_err() || waits.is_some() {
             if let Fire::HoldPress { control, .. } = fire {
                 st.learn.hold_refused(control);
             }

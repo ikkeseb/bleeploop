@@ -338,6 +338,8 @@ await probe(async ({ open }) => {
   await settles(cue, null, 'a native press takes the lane cue down');
   await midi({ refused: { reason: 'holdControlsTaken' } });
   await settles(cue, { track: 0, text: 'every HOLD control is down, let a HOLD pedal go first' }, 'a refused HOLD press says why on the selected lane');
+  await midi({ recWaits: { target: 2 } });
+  await settles(cue, { track: 2, text: 'Wait for the sound to finish loading.' }, 'a REC pedal says on its own lane that the sound still loads');
 
   // ── Toasts ──────────────────────────────────────────────────────────────────────────────────────────
   await midi({ gone: { names: ['FS-6 Pedal'] } }, { store: { problem: { failed: { why: 'Access is denied. (os error 5)' } } } });

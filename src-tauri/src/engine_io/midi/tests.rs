@@ -880,9 +880,9 @@ fn between_two_sounds_a_pedal_starts_no_take_and_still_ends_one() {
     r.send(A, &[[0xb0, 20, 0]]);
     assert_eq!(r.take(), [Command::Action(Action::Release(0))], "a take's end passes");
     r.events();
-    for number in [21, 22, 23] {
+    for (number, target) in [(21, None), (22, None), (23, Some(2))] {
         tap(number);
-        assert_eq!((r.take(), r.events()), (vec![Command::Press], vec![MidiEvent::Pressed]), "pedal {number}");
+        assert_eq!((r.take(), r.events()), (vec![Command::Press], vec![MidiEvent::Pressed, MidiEvent::RecWaits { target }]), "pedal {number}");
     }
     tap(24);
     assert_eq!(r.take(), [Command::Action(Action::PlayStop)]);

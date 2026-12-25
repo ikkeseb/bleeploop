@@ -91,6 +91,8 @@
       }
     },
     { "refused": { "reason": "holdControlsTaken" } },
+    { "recWaits": { "target": null } },
+    { "recWaits": { "target": 2 } },
     { "run": { "action": "goLive" } },
     { "run": { "action": "stageView" } },
     { "run": { "action": "stageNextView" } },

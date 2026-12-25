@@ -1454,6 +1454,8 @@ mod tests {
             MidiEvent::AwaitingRelease { binding: None },
             MidiEvent::Learned { binding: pad() },
             MidiEvent::Refused { reason: LearnRefusal::HoldControlsTaken },
+            MidiEvent::RecWaits { target: None },
+            MidiEvent::RecWaits { target: Some(2) },
             MidiEvent::Run { action: UiAction::GoLive },
             MidiEvent::Run { action: UiAction::StageView },
             MidiEvent::Run { action: UiAction::StageNextView },
