@@ -516,12 +516,13 @@ empty profile's first chain launch writes the release record, rig.json, in the `
 build keeps rig.dev.json), and `rig.lock` is free after exit. In the
 release log (`com.bleeploop.app/logs/bleeploop.log`) a clean rig open logs nothing.
 
-**An AppImage built on Arch never runs on the owner's profile.** It bundles Arch's WebKitGTK, which on its first
-launch moves the profile's IndexedDB (`databases/indexeddb/v1/tauri_localhost_0/…/IndexedDB.sqlite3`) to a newer
-metadata format that the release's WebKitGTK (Ubuntu 22.04's) cannot open: every later release launch logs `Jam
-recovery could not be restored UnknownError: Unable to establish IDB database file`, the loops never come back
-and nothing autosaves (met 2026-12-06 after the owner played Arch-built AppImages). Run such a build on a
-private HOME, as the runners do. A debug build is safe: its dev-server origin keeps a database of its own. Repair,
+**An AppImage with a newer WebKitGTK than the installed release never runs on the owner's profile.** On its first
+launch it moves the profile's IndexedDB (`databases/indexeddb/v1/tauri_localhost_0/…/IndexedDB.sqlite3`) to a newer
+metadata format that v0.11.0 and older (Ubuntu 22.04's WebKitGTK 2.50) cannot open: every later launch of those logs
+`Jam recovery could not be restored UnknownError: Unable to establish IDB database file`, the loops never come back
+and nothing autosaves (met 2026-12-06 with Arch-built AppImages; the same on 2026-12-25 with the 24.04 build's 2.52).
+Run such a build on a private HOME, as the runners do, or give it a data folder of its own (`XDG_DATA_HOME`, with a
+copy of the profile). A debug build is safe: its dev-server origin keeps a database of its own. Repair,
 with every app closed and the file backed up: `sqlite3 <file> "update IDBDatabaseInfo set value='1' where
 key='MetadataVersion'; update IDBDatabaseInfo set value='bleeploop' where key='DatabaseName'"` (the newer WebKit
 stores the name as UTF-16; its extra empty `FileSystemHandleRecords` table can stay). Proven on a copy of that
