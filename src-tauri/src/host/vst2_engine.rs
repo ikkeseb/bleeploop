@@ -617,7 +617,7 @@ impl Vst2Plugin {
             return Ok(open.hwnd);
         }
         if !self.info.has_editor() {
-            return Err("plugin has no editor".to_string());
+            return Err("no editor".to_string());
         }
         let (width, height) = self.editor_rect().unwrap_or(PROVISIONAL_EDITOR);
         let window = create_host_window(width, height)?;
