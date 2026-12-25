@@ -32,7 +32,8 @@ import {
   SCOPE_SOURCES,
 } from '../../platform';
 import { firstTakeSpan, openingSpan, type LoadSessionPayload, type PeakView, type TrackState } from './looper-types';
-import { FX_META, FX_PARAM_DEFS, validateFxStates, type FxParamDef, type FxState } from './fx-metadata';
+import { FX_META, FX_PARAM_DEFS, INPUT_SENDS, INPUT_SEND_PARAMS, defaultFxStates, type FxState } from '../../params';
+import { validateFxStates } from './fx-metadata';
 import type { ClearToken, SessionSource } from '../../session/session-source';
 import type { StemSnapshot } from '../../session/stem-archive';
 import { AUTO_RECORD_DEFAULT_SENSITIVITY } from './auto-record';
@@ -200,27 +201,6 @@ const [tunerOn, setTunerOnSignal] = createSignal(false);
 // ── The input sends (ECHO, REVERB, RING MOD) and the inline OTT, on the live input: a rig setting, not a session's, so kept in
 // localStorage like the master and click levels, restored at boot and sent to an engine that lacks them ─
 
-/** An input send param's range and default (Rust `InputSendParam::range`); the echo's time is an index
- * into the lane delay's divisions. */
-export interface InputSendParamDef extends FxParamDef {
-  key: InputSendParamId;
-  send: InputSendId;
-}
-
-const DELAY_TIME = FX_PARAM_DEFS.delay[0];
-const INPUT_SEND_PARAMS: readonly InputSendParamDef[] = [
-  { ...DELAY_TIME, key: 'echoTime', send: 'echo', label: 'Time' },
-  { key: 'echoFeedback', send: 'echo', label: 'Fbk', min: 0, max: 0.95, step: 0.01, default: 0.4 },
-  { key: 'echoLevel', send: 'echo', label: 'Level', min: 0, max: 1, step: 0.01, default: 0.5 },
-  { key: 'reverbLevel', send: 'reverb', label: 'Level', min: 0, max: 1, step: 0.01, default: 0.5 },
-  { key: 'ringFreq', send: 'ring', label: 'Freq', min: 20, max: 1500, step: 1, default: 440, unit: 'Hz' },
-  { key: 'ringLevel', send: 'ring', label: 'Level', min: 0, max: 1, step: 0.01, default: 0.5 },
-  { key: 'ottDepth', send: 'ott', label: 'Depth', min: 0, max: 1, step: 0.01, default: 0.5 },
-  { key: 'ottTime', send: 'ott', label: 'Time', min: 0, max: 1, step: 0.01, default: 0.5 },
-  { key: 'ottUpward', send: 'ott', label: 'Up', min: 0, max: 1, step: 0.01, default: 1 },
-  { key: 'ottDownward', send: 'ott', label: 'Down', min: 0, max: 1, step: 0.01, default: 1 },
-];
-const INPUT_SENDS: readonly InputSendId[] = ['echo', 'reverb', 'ring', 'ott'];
 const inputSendKey = (id: string) => `lf.inputSend.${id}`;
 
 const inputSendOn = Object.fromEntries(
@@ -298,13 +278,6 @@ export const engineInputSends = {
   /** Some send is on: the IN FX control reads engaged. */
   anyOn: (): boolean => INPUT_SENDS.some((id) => inputSendOn[id][0]()),
 };
-
-function defaultFx(): FxState[] {
-  return FX_META.map((m) => ({
-    bypassed: true,
-    params: Object.fromEntries(FX_PARAM_DEFS[m.kind].map((d) => [d.key, d.default])),
-  }));
-}
 
 // ── The plain mirror the 60 fps draw loop reads (invariant 6) ──────────────────────────────────────
 
@@ -1133,7 +1106,7 @@ interface MixView {
   readonly fx: readonly FxState[];
 }
 
-const defaultMix = (): MixView => ({ volume: 1, muted: false, dubFeedback: 1, pan: 0, fx: defaultFx() });
+const defaultMix = (): MixView => ({ volume: 1, muted: false, dubFeedback: 1, pan: 0, fx: defaultFxStates() });
 
 function sameMix(a: MixView, b: MixView): boolean {
   return (
@@ -1313,7 +1286,7 @@ function adoptSettings(settings: readonly EngineCommand[]): void {
   setAutoRecordSignal(false);
   setAutoSensitivitySignal(AUTO_RECORD_DEFAULT_SENSITIVITY);
   // A lane's mix from the settings, for a lane the reset frame has no `Mix` for (its Mix events follow).
-  const laneMixes = Array.from({ length: ENGINE_LANES }, () => ({ volume: 1, muted: false, dubFeedback: 1, pan: 0, fx: defaultFx() }));
+  const laneMixes = Array.from({ length: ENGINE_LANES }, () => ({ volume: 1, muted: false, dubFeedback: 1, pan: 0, fx: defaultFxStates() }));
   let masterKnown = false;
   let clickKnown = false;
   let fadeKnown = false;

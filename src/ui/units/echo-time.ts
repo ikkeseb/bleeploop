@@ -1,6 +1,6 @@
 /**
  * ECHO's time, in one place. The engine's `echoTime` is an index into the lane delay's divisions in the
- * engine's order (`dsp::fx::DIVISIONS`: 1/4, 1/8, 1/8., 1/16; `fx-metadata.ts` `DIVISION_LABELS`); the
+ * engine's order (`dsp::fx::DIVISIONS`: 1/4, 1/8, 1/8., 1/16; `src/params.ts` `DIVISION`); the
  * face orders them by length (1/16, 1/8, 1/8., 1/4). `ECHO_STEPS` is the face's order, each step naming the
  * engine's index it sends. Pure: the face (Solid) and its draw loop (`echo-loop.ts`, invariant 6) share it.
  */

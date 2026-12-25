@@ -1,4 +1,5 @@
 import { mintUnitId, offersBuiltin, platform, type PluginRef, type RecallUnit, type UnitParamId, type UnitState } from '../../platform';
+import { UNIT_PARAM_DEFS, type ParamRange } from '../../params';
 import { MAX_TONE_BYTES } from '../../session/archive-limits';
 import { looper } from './audio';
 import { chainTakesInput, MAX_CHAIN, scannedPickerPlugins, slotChain, unitGeneration } from './chain';
@@ -44,22 +45,9 @@ function checkIdle(slot: Slot): void {
   if (slotChain(slot).held) throw new Error('Wait for the pending chain edit to finish.');
 }
 
-// A missing parameter would silently load the factory value. Check the full set for each kind.
-const fields: Record<Builtin, UnitParamId[]> = {
-  synth: ['instrument', 'gainLead', 'gainBass', 'gainPad', 'gainPiano', 'gainOrgan', 'gainDrum'],
-  echo: ['echoTime', 'echoLevel', 'echoFeedback'],
-  ott: ['ottDepth', 'ottTime', 'ottUpward', 'ottDownward'],
-  ring: ['ringFreq', 'ringLevel'],
-  reverb: ['reverbLevel'],
-};
-
-function validParam(key: UnitParamId, v: number | undefined): boolean {
-  if (v === undefined || !Number.isFinite(v) || v < 0) return false;
-  if (key === 'instrument') return Number.isInteger(v) && v < SYNTHS.length;
-  if (key === 'echoTime') return Number.isInteger(v) && v <= 3;
-  if (key === 'ringFreq') return v >= 20 && v <= 1500;
-  if (key === 'echoFeedback') return v <= 0.95;
-  return v <= (key.startsWith('gain') ? SLOT_GAIN_MAX : 1);
+function validParam(def: ParamRange, v: number | undefined): boolean {
+  if (v === undefined || !Number.isFinite(v)) return false;
+  return v >= def.min && v <= def.max && (!def.integer || Number.isInteger(v));
 }
 
 function validate(sound: ChainSound): void {
@@ -74,9 +62,10 @@ function validate(sound: ChainSound): void {
       if (!caps.tones || !caps.exportTones) throw new Error('This host cannot restore plugin settings.');
       if (!(u.tone instanceof Uint8Array) || !u.tone.length || u.tone.length > MAX_TONE_BYTES) throw invalid;
     } else {
-      if (!Object.hasOwn(fields, u.kind) || !offersBuiltin(caps, u.kind) || u.source !== (u.kind === 'synth') ||
-          !u.params || Object.keys(u.params).length !== fields[u.kind].length ||
-          !fields[u.kind].every((key) => validParam(key, u.params[key]))) throw invalid;
+      // A missing parameter would silently load the factory value. Check the full set for each kind.
+      if (!Object.hasOwn(UNIT_PARAM_DEFS, u.kind) || !offersBuiltin(caps, u.kind) || u.source !== (u.kind === 'synth') ||
+          !u.params || Object.keys(u.params).length !== UNIT_PARAM_DEFS[u.kind].length ||
+          !UNIT_PARAM_DEFS[u.kind].every((def) => validParam(def, u.params[def.key]))) throw invalid;
     }
   }
 }
