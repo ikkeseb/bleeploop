@@ -4245,3 +4245,37 @@ fn no_rec_starts_a_take_until_a_rebuilds_plugin_is_back() {
     assert!(!host.between_sounds(), "it is back");
     u.release();
 }
+
+/// 60. A command held for a unit that is out holds no pedal of another kind, nor a lamp sent after that
+///     pedal: they touch different units, so no order is lost. (One kind keeps its order: 56, 57.)
+#[test]
+fn a_held_command_holds_no_pedal_of_another_kind() {
+    let device = TestDevice::start(48_000, 256, Duration::from_millis(1), |_| 0.0);
+    let host = device.host().clone();
+    let factory = ClampFactory { applied: ParamRecorder::new() };
+    let init = vec![(UnitParam::Send(InputSendParam::EchoLevel), 0.5)];
+    let echo = host.unit(1, 30, Spec::Builtin { kind: UnitKind::Echo, params: init.clone() }, 0, false).unwrap();
+    let t = echo.terms().unwrap();
+    let (unit, clamped) = factory.build(UnitKind::Echo, &init, t).unwrap();
+    echo.committed(clamped);
+    assert_eq!(host.wait_op(ok_op(echo.submit(unit, t)), Duration::from_secs(2)).unwrap(), OpState::Applied);
+    let amp = host.unit(0, 20, Spec::Plugin(plugin_ref("amp")), 0, false).unwrap();
+    let op = ok_op(amp.submit(LatentUnit::new(1, 0, Arc::new(AtomicUsize::new(0))), t));
+    assert_eq!(host.wait_op(op, Duration::from_secs(2)).unwrap(), OpState::Applied);
+    let op = amp.withdraw().unwrap();
+    assert_eq!(host.wait_op(op, Duration::from_secs(2)).unwrap(), OpState::Applied);
+
+    let send = |command| {
+        host.send(TimedCommand { frame: None, command }).unwrap();
+        assert!(device.wait_blocks(10));
+        engine_chain_ids(&device, 1)
+    };
+    send(Command::SetUnitBypass(20, true));
+    assert!(host.core.state.lock().unwrap().gate.has(20), "the amp is out: its lamp waits");
+    let pedal = Command::Action(Action::Toggle(lf_engine::Toggle::Units(UnitKind::Echo)));
+    assert_eq!(send(pedal), vec![(30, true)], "the ECHO pedal waited for the amp");
+    assert_eq!(send(Command::Action(Action::ToggleUnit(30))), vec![(30, false)], "and so did the ECHO's own lamp");
+    assert!(host.core.state.lock().unwrap().gate.has(20), "the amp's lamp still waits");
+    amp.release();
+    echo.release();
+}
