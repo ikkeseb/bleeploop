@@ -15,7 +15,7 @@ export const keptKey = (rate: number) => `${KEPT_PREFIX}${rate}`;
 export interface RecoveryRecord {
   key: string;
   savedAt: number;
-  /** The jam's sample rate, which every release stored; undefined reads as unknown (`latestRate`). */
+  /** The jam's sample rate. Records from before it was stored name it only in their archive. */
   rate?: number;
   bytes: ArrayBuffer;
 }

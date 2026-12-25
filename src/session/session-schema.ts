@@ -25,9 +25,9 @@ export interface ParsedSessionTrack {
   /** Clamped to [0, 1.5] (the mixer's range) — out-of-range values are clamped, not rejected. */
   volume: number;
   muted: boolean;
-  /** Serialized orientation. */
+  /** Serialized orientation; missing legacy field normalizes to false. */
   reversed: boolean;
-  /** Restored playback state; OVERDUBBING normalizes to PLAYING. */
+  /** Restored playback state. Missing/OVERDUBBING legacy values normalize to PLAYING. */
   state: ParsedSessionTrackState;
   /** Always === masterLengthFrames (validated). */
   frames: number;
@@ -40,7 +40,7 @@ export interface ParsedSessionTrack {
   pan: number;
 }
 export interface ParsedSession {
-  /** session.json's formatVersion: from 3 on, every stem is a stereo Float32 WAV. */
+  /** session.json's formatVersion (missing reads 1): from 3 on, every stem is a stereo Float32 WAV. */
   formatVersion: 1 | 2 | 3;
   bpm: number;
   /** The meter `bars` count in, one of the offered list `validateSession` was handed; 4/4 for v1. */
@@ -227,7 +227,7 @@ export function checkPluginsMirror(plugins: readonly ParsedSessionPlugin[], tone
 /**
  * Validate + normalize a parsed session.json (the schema export.ts writes). PURE — safe under Node.
  * `meters` is the meters this build offers (`TIME_SIGNATURES`, handed in: the platform seam is not
- * Node-importable). The meter: format v1 is 4/4 and names no other meter; v2 and v3 name one of
+ * Node-importable). The meter: format v1 (or none) is 4/4 and names no other meter; v2 and v3 name one of
  * `meters` with the `beats` this build counts it in (the BPM's unit: a file that read its tempo in
  * another unit is refused, never re-read), and the bars count in it.
  * Throws a descriptive Error on: a non-BleepLoop app tag, a formatVersion newer than this build
@@ -236,11 +236,13 @@ export function checkPluginsMirror(plugins: readonly ParsedSessionPlugin[], tone
  * fields, a non-positive/non-integer masterLengthFrames or one past the engine's 60 s loop
  * (`MAX_LOOP_SECONDS`), an empty or >5-track list, track numbers
  * outside 1..5 or repeated, a per-track frames that differs from masterLengthFrames, a repeated stem
- * file, or an fx array that doesn't exactly match the five-effect key/range contract.
- * Three fields normalize instead of rejecting: volume clamps into [0, 1.5]; dubFeedback is optional,
- * clamps into [0, 1] and reads missing as 1; pan is optional, clamps into [-1, 1] and reads missing as 0
- * (the centre). Per-track state preserves STOPPED; PLAYING stays PLAYING; OVERDUBBING normalizes to PLAYING, since an export taken during overdub contains only the
- * last committed loop, not the unfinished layer.
+ * file, or an fx array that doesn't exactly match the five-effect key/range contract. Two fields normalize instead of rejecting: volume
+ * clamps into [0, 1.5]; muted accepts legacy 0/1 and missing-as-false; reversed is optional and
+ * missing-as-false for legacy format-v1 exports; dubFeedback is optional, clamps into [0, 1] and reads
+ * missing as 1; pan is optional, clamps into [-1, 1] and reads missing as 0 (the centre).
+ * Per-track state preserves STOPPED; PLAYING stays
+ * PLAYING; missing state and OVERDUBBING normalize to PLAYING because legacy archives omitted state
+ * and an export taken during overdub contains only the last committed loop, not the unfinished layer.
  * Other states are rejected rather than reviving an impossible capture state.
  * Returns a fresh normalized object (never the input aliased). Unknown keys are ignored.
  */
@@ -249,13 +251,15 @@ export function validateSession(json: unknown, meters: readonly TimeSignature[])
     throw new Error('session.json: not a JSON object');
   }
   const s = json as Record<string, unknown>;
-  if (s.app !== 'BleepLoop') {
+  // 'LoopForge' is the app's earlier name: exports written under it still import.
+  if (s.app !== 'BleepLoop' && s.app !== 'LoopForge') {
     throw new Error(`session.json: app tag is ${JSON.stringify(s.app)}, expected "BleepLoop": not a BleepLoop session`);
   }
-  // formatVersion gate: 1 (4/4, mono stems), 2 (another meter, mono stems) and 3 (stereo stems,
-  // `docs/unit-contract.md` §8) are this build's formats; an integer > 3 was written by a newer
-  // BleepLoop; anything else is garbage. A missing or non-integer/<1 value is rejected as invalid rather than silently ignored.
-  const fv = s.formatVersion;
+  // formatVersion gate: MISSING is treated as legacy v1 (every pre-versioning export still imports);
+  // 1 (4/4, mono stems), 2 (another meter, mono stems) and 3 (stereo stems, `docs/unit-contract.md` §8)
+  // are this build's formats; an integer > 3 was written by a newer BleepLoop; anything else is
+  // garbage. A non-integer/<1 value is rejected as invalid rather than silently ignored.
+  const fv = s.formatVersion === undefined ? 1 : s.formatVersion;
   if (typeof fv !== 'number' || !Number.isInteger(fv) || fv < 1) {
     throw new Error(`session.json: formatVersion must be a positive integer, got ${JSON.stringify(fv)}`);
   }
@@ -343,15 +347,19 @@ export function validateSession(json: unknown, meters: readonly TimeSignature[])
       throw new Error(`session.json: track ${trackNo} volume missing or not a number`);
     }
     const volume = Math.max(0, Math.min(1.5, t.volume)); // clamp, don't reject
-    const { muted, reversed } = t;
-    if (typeof muted !== 'boolean') {
-      throw new Error(`session.json: track ${trackNo} muted must be a boolean, got ${JSON.stringify(muted)}`);
+    let muted = false;
+    if (typeof t.muted === 'boolean') muted = t.muted;
+    else if (t.muted === 0 || t.muted === 1) muted = Boolean(t.muted);
+    else if (t.muted !== undefined) {
+      throw new Error(`session.json: track ${trackNo} muted must be boolean or 0/1, got ${JSON.stringify(t.muted)}`);
     }
-    if (typeof reversed !== 'boolean') {
-      throw new Error(`session.json: track ${trackNo} reversed must be a boolean, got ${JSON.stringify(reversed)}`);
+    let reversed = false;
+    if (typeof t.reversed === 'boolean') reversed = t.reversed;
+    else if (t.reversed !== undefined) {
+      throw new Error(`session.json: track ${trackNo} reversed must be a boolean, got ${JSON.stringify(t.reversed)}`);
     }
     let state: ParsedSessionTrackState;
-    if (t.state === 'PLAYING' || t.state === 'OVERDUBBING') state = 'PLAYING';
+    if (t.state === undefined || t.state === 'PLAYING' || t.state === 'OVERDUBBING') state = 'PLAYING';
     else if (t.state === 'STOPPED') state = 'STOPPED';
     else {
       throw new Error(
