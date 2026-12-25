@@ -464,7 +464,7 @@ fn a_refused_restart_parks_the_unit_through_a_device_change_until_a_good_restart
     device.rebuild_at(44_100, 1024);
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(probe.opcodes().len(), calls, "a device change does not retry a parked unit");
-    assert!(handle.parked());
+    assert_eq!(installed(&device, 0), None);
 
     // SAFETY: the unit is parked and the owner reads the effect only once the report below asks it to.
     unsafe { probe.set_outputs(2) };
