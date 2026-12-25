@@ -19,8 +19,8 @@ import { dismissLaneCue, recallRefusal, refuseOnLane, tapGate } from '../ui/loop
  * A lane action (`LANE`) acts on a `Target`: the SELECTED track, or a named one. A press on a named
  * track leaves the selection alone, except REC/DUB, which selects its track so the transport keys
  * follow the take. Every lane action and the engine's global ones (`ENGINE_GLOBAL`: NEXT/PREV TRACK,
- * ▶/■ ALL, FADE, the toggles CLICK, END STOP, FIXED, RETAKE, AUTO REC and the input effects (in chain
- * mode their built-in units, `Toggle.Units`), and the tuner) go to the engine as its `Action`: on the
+ * ▶/■ ALL, FADE, the toggles CLICK, END STOP, FIXED, RETAKE, AUTO REC and the input effects (every
+ * built-in unit of the kind, `Toggle.Units`), and the tuner) go to the engine as its `Action`: on the
  * lane the engine has selected when the press lands (never the UI's copy of the selection, which a feed
  * frame may not have refreshed yet), or `ActionOn` a named track. The
  * engine gates them, confirms CLEAR per lane (one arm for the lane's CLR, the key and a pedal alike, on

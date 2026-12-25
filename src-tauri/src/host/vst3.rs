@@ -617,7 +617,7 @@ impl RestartFlags {
 /// P10.3: `performEdit` forwards `(id, value)` onto BOTH (a) the main→audio ring as a
 /// `ParamEvent` (drained next block into the real `RtParamChanges` → the processor's
 /// sound changes — required because Surge is separated-component, so `setParamNormalized` on the
-/// controller alone never reaches the processor), and (b) the web UI via `plugin:param-changed`.
+/// controller alone never reaches the processor), and (b) the web UI via `chain:param-changed`.
 /// An edit the ring cannot take is refused (an error to the plugin, a warning in the log) and the
 /// web UI is not told; the tone is still marked changed, as the controller holds the value.
 /// Runs on the OWNER/UI-pump thread (NEVER the audio thread), so the `Mutex` lock + `emit` are off
@@ -630,7 +630,7 @@ struct LfComponentHandler {
     event_tx: Arc<Mutex<Producer<ParamEvent>>>,
     /// The tone's change flag (`ToneKeeper::edited`): raised by every edit, delivered or not.
     edited: Arc<AtomicBool>,
-    /// Tells the web UI a knob moved (`plugin:param-changed`, `id`, `value`), for an edit the
+    /// Tells the web UI a knob moved (`chain:param-changed`), for an edit the
     /// processor got. A closure rather than the window, so the handler is testable without one.
     param_changed: Box<dyn Fn(u32, f64) + Send + Sync>,
     restart: Arc<RestartFlags>,

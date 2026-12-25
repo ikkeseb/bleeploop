@@ -341,7 +341,7 @@ export interface ChainHost {
   openEditor(unit: UnitId): Promise<void>;
   closeEditor(unit: UnitId): Promise<void>;
   /** The player closed a unit's editor window by its own close, or the window went with its unit (unit
-   * contract §2: `plugin:editor-closed` carries `unit`). Returns the unsubscribe. */
+   * contract §2: `chain:editor-closed` carries `unit`). Returns the unsubscribe. */
   onEditorClosed(cb: (unit: UnitId) => void): () => void;
   /** A plugin unit could not take the settings stored for it and plays from its defaults (`chain:tone-failed {unit,
    * name}`), whichever load it was: the launch's restore or an add. A load asked for one exact tone (a session's, a

@@ -301,9 +301,7 @@ export function App() {
   // canvas loop + capture state survive every layout change. `render` is a function so a region that's
   // removed (keyboard hidden) tears down cleanly (releases its key listeners), and re-mounts fresh.
 
-  // The slot row: two signal lines side by side, parted by a groove (`src/ui/instrument/slot.css`). A
-  // plugin's parameters drawer opens DOWN under its slot's line, in flow. Each InstrumentSlot owns its
-  // per-slot `paramsOpen` disclosure (state local to the instance); slot A carries the input effects.
+  // The slot row: two signal lines side by side, parted by a groove (`src/ui/instrument/slot.css`).
   const renderInstrument = () => (
     <section class="zone zone--instrument" aria-label="Instrument">
       <div class="src" ref={fitRow}>

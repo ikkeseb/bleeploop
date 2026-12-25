@@ -197,12 +197,3 @@
   position-try-fallbacks: none;
   box-shadow: none;
 }
-
-.plate .plate__fmt--named {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: min(10vw, 150px);
-  letter-spacing: normal;
-  font: 500 calc(14px * var(--ui)) / 1.2 var(--font-name);
-}

@@ -508,7 +508,7 @@ impl HostParamsImplShared for LfShared {
 /// Owner-thread host data (clack's main-thread handler). `params_rescan` is set by the plugin's
 /// `clap_host_params.rescan` — a main-thread call meaning it changed parameter values or info behind
 /// the host's back (a preset loaded in its own GUI) — and drained once per owner turn into a single
-/// `plugin:params-changed` emit, so the web UI re-lists instead of showing stale sliders.
+/// `chain:params-changed` emit, so the web UI re-lists instead of showing stale sliders.
 #[derive(Default)]
 struct LfMain {
     params_rescan: bool,

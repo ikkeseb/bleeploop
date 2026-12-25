@@ -654,7 +654,7 @@ function UnitParams(props: { unit: () => UnitState }) {
   const u = props.unit;
   const synth = u().kind === 'synth';
   return (
-    <div class="fxp infx infx--one">
+    <div class="fxp infx">
       <p class="infx__head">
         <span class="infx__name">{plateName(u())}</span>
         <span class="infx__blurb">{synth ? 'Each instrument’s level' : 'The plugin’s first parameters'}</span>
