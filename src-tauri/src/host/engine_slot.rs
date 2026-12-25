@@ -90,7 +90,7 @@ impl PluginFormat {
 }
 
 /// What an owner tells its caller (the window at Stage 5; a probe or a test before that).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum EngineSlotEvent {
     /// The plugin's own editor moved a parameter (VST3 `performEdit`, VST2 `audioMasterAutomate`);
     /// the processor has it too.
@@ -100,6 +100,9 @@ pub(crate) enum EngineSlotEvent {
     ParamsChanged,
     /// The user closed the plugin's editor.
     EditorClosed,
+    /// A chain unit's load could not restore its stored tone (`restore_tone` logged why), so plugin `name`
+    /// plays from its defaults. Never from a load asked for one exact tone: that one fails instead.
+    ToneFailed { name: String },
 }
 
 /// Where an owner's events go; called on the owner thread.

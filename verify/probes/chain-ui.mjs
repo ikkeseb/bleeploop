@@ -25,6 +25,11 @@
  *   Parameters, no listParams goes out for it, and an open face of a unit that gets parked closes; a failed
  *   add's lamp adds the same unit again at its place, bypassed if it was, and failing again leaves it failed;
  * - LIVE follows the applied head: a synth still loading does not take it away;
+ * - a plugin added from `+` starts itself once seated: LIVE where the chain takes input, unless the player
+ *   pressed LIVE since; the chain's first plugin opens its editor; one a take held back, one that seats while a
+ *   lane records or waits to, or a restored one, nothing; it starts once its add answered `seated` and the feed
+ *   shows it so, whichever comes first;
+ * - the GO LIVE pedal passes a slot a SYNTH heads: it stops and starts the amp in the other slot;
  * - the keys slot follows a source once it applies at a chain's head: the player's add of a SYNTH or of an
  *   instrument plugin (an effect's add moves nothing), a restored one (a scripted report, no call) only while
  *   the player has chosen nothing this launch;
@@ -612,9 +617,7 @@ await probe(async ({ open }) => {
       await check('the editor window: its own close clears the plate’s editor press', async () => {
         const amp = await unitOf('plugin');
         const ed = plate(amp).locator('.plate__ed');
-        await ed.click();
-        await settle();
-        assert.equal(await ed.getAttribute('aria-pressed'), 'true', 'open');
+        assert.equal(await ed.getAttribute('aria-pressed'), 'true', "open: the chain's first plugin opened it");
         await page.evaluate((id) => window.__lf.native.chain.closeWindow(id), amp);
         await settle();
         assert.equal(await ed.getAttribute('aria-pressed'), 'false', 'closed by the window');
@@ -1250,6 +1253,193 @@ await probe(async ({ open }) => {
         assert.ok((await page.locator('.slot--a .unit-more--r').evaluate((e) => Number(getComputedStyle(e).opacity))) > 0.8, 'the cue points to the rest');
       });
     }
+    await page.close();
+  }
+
+  // ── a plugin the player adds starts itself: LIVE where the chain takes input, the first one's editor ──────
+  {
+    const { page } = await open({
+      viewport: { width: 1920, height: 1080 },
+      init: (p) =>
+        p.addInitScript(() => {
+          window.__lfEngineFake = true;
+          window.__lfChainFake = true;
+        }),
+    });
+    current = page;
+    page.setDefaultTimeout(4000);
+    let seq = 10;
+    const emit = (frame) => page.evaluate((f) => window.__lf.native.emit(f), { seq: ++seq, reset: false, events: [], ...frame });
+    await emit({ reset: true, settings: [], events: emptyLanes() });
+    const settle = () => page.waitForTimeout(150);
+    const add = async (slot, label) => {
+      await page.locator(`.slot--${slot} .unit-add`).click();
+      await page.getByRole('menuitem', { name: new RegExp(`^${label}`) }).first().click();
+      await settle();
+    };
+    const units = (slot) => page.evaluate((s) => window.__lf.native.chain.chains()[s].units.map((u) => u.id), slot);
+    const clear = async () => {
+      for (const slot of [0, 1]) for (const id of await units(slot)) await page.evaluate((u) => window.__lf.platform.chain.remove(u), id);
+      await settle();
+    };
+    /** What the page started since the last reading: the slots it sent live, and the units whose editor it opened. */
+    let read = [0, 0];
+    const started = async () => {
+      const now = await page.evaluate(() => ({
+        live: window.__lf.native.sent.filter((c) => c.SetSlotLive?.[1] === true).map((c) => c.SetSlotLive[0]),
+        editors: window.__lf.native.chain.calls.filter((c) => c[0] === 'openEditor').map((c) => c[1]),
+      }));
+      const since = { live: now.live.slice(read[0]), editors: now.editors.slice(read[1]) };
+      read = [now.live.length, now.editors.length];
+      return since;
+    };
+
+    await check("a picked plugin: the chain's first effect goes live and opens its editor; a second only goes live; a built-in neither", async () => {
+      await add('a', 'ECHO');
+      assert.deepEqual(await started(), { live: [], editors: [] }, 'a built-in starts nothing');
+      await add('a', 'Fake Amp');
+      const amp = (await units(0)).at(-1);
+      assert.deepEqual(await started(), { live: [0], editors: [amp] });
+      await add('a', 'Fake Lookahead');
+      assert.deepEqual(await started(), { live: [0], editors: [] }, 'live, and no second window');
+    });
+    await check('a picked plugin: an instrument takes no input, so its editor alone opens', async () => {
+      await add('b', 'Fake Synth');
+      assert.deepEqual(await started(), { live: [], editors: [(await units(1))[0]] });
+    });
+    await check("a picked plugin: LIVE pressed while it loads stays the player's", async () => {
+      await clear();
+      await page.evaluate(() => {
+        window.__lf.native.chain.holdLoading = new Promise((r) => (window.__release = r));
+      });
+      try {
+        await add('a', 'Fake Amp');
+        assert.deepEqual(await started(), { live: [], editors: [] }, 'nothing before it is seated');
+        await page.locator('button[aria-label="Live input for slot A"]').click();
+      } finally {
+        await page.evaluate(() => {
+          window.__lf.native.chain.holdLoading = null;
+          window.__release?.();
+        });
+      }
+      await settle();
+      assert.deepEqual(await started(), { live: [], editors: [(await units(0))[0]] });
+    });
+    await check('a picked plugin a take held back starts nothing when it seats; nor does a restored one', async () => {
+      await clear();
+      await page.evaluate(() => (window.__lf.native.chain.capture = true));
+      try {
+        await add('a', 'Fake Lookahead');
+      } finally {
+        await page.evaluate(() => (window.__lf.native.chain.capture = false));
+      }
+      await settle();
+      assert.equal(await page.locator('.slot--a .unit').getAttribute('data-state'), 'seated');
+      assert.deepEqual(await started(), { live: [], editors: [] }, 'held back');
+      const restored = { id: 0x931, kind: 'plugin', plugin: { format: 'vst3', path: 'C:\\Fake\\FakeAmp.vst3', id: 'fake.amp' }, bypass: false, source: false, name: 'Fake Amp', latency: 0, state: 'seated' };
+      await emit({ chains: [{ units: [], latency: 0, held: false }, { units: [restored], latency: 0, held: false }] });
+      await settle();
+      assert.deepEqual(await started(), { live: [], editors: [] }, 'restored');
+    });
+    /** Lane 2 as a take leaves it: recording, counting in (`armed`), listening (`autoArmed`), overdubbing, or empty. */
+    const take = (state, info = {}) => emit({ events: [{ Lane: { frame: 0, lane: 1, info: { ...lane(state), ...info } } }] });
+    /** Hold the plugin's load, run `during`, and let it seat. */
+    const whileLoading = async (during) => {
+      await page.evaluate(() => {
+        window.__lf.native.chain.holdLoading = new Promise((r) => (window.__release = r));
+      });
+      try {
+        await add('a', 'Fake Amp');
+        await during();
+      } finally {
+        await page.evaluate(() => {
+          window.__lf.native.chain.holdLoading = null;
+          window.__release?.();
+        });
+      }
+      await settle();
+      assert.equal(await page.locator('.slot--a .unit').getAttribute('data-state'), 'seated');
+    };
+    for (const [what, state, info] of [
+      ['records', 'Recording'],
+      ['counts in', 'Recording', { armed: true }],
+      ['listens', 'Recording', { autoArmed: true }],
+      ['overdubs', 'Overdubbing', { length: 96000 }],
+    ])
+      await check(`a picked plugin that seats while a lane ${what} starts nothing, then or after the take`, async () => {
+        await clear();
+        await started();
+        await whileLoading(() => take(state, info));
+        assert.deepEqual(await started(), { live: [], editors: [] }, 'in the take');
+        await take('Empty');
+        await settle();
+        assert.deepEqual(await started(), { live: [], editors: [] }, 'after it');
+      });
+    await check('a picked plugin starts once its add answered and the feed shows it seated, in either order', async () => {
+      await clear();
+      await started();
+      await page.evaluate(() => {
+        const { chain } = window.__lf.platform;
+        const add = chain.add.bind(chain);
+        const gate = new Promise((r) => (window.__answer = r));
+        chain.add = async (...args) => {
+          const answer = await add(...args);
+          await gate;
+          return answer;
+        };
+        window.__unpatch = () => (chain.add = add);
+      });
+      await add('a', 'Fake Amp');
+      const [first] = await units(0);
+      assert.equal(await page.locator('.slot--a .unit').getAttribute('data-state'), 'seated');
+      assert.deepEqual(await started(), { live: [], editors: [] }, 'seated in the feed, the add not answered');
+      await page.evaluate(() => window.__answer());
+      await settle();
+      assert.deepEqual(await started(), { live: [0], editors: [first] }, 'the add answered');
+      await page.evaluate(() => window.__unpatch());
+      await clear();
+      await started();
+      await page.evaluate(() => {
+        const { chain } = window.__lf.platform;
+        const add = chain.add.bind(chain);
+        chain.add = async (...args) => {
+          void add(...args);
+          return 'seated';
+        };
+        window.__unpatch = () => (chain.add = add);
+      });
+      await whileLoading(async () => assert.deepEqual(await started(), { live: [], editors: [] }, 'answered, the feed still loading'));
+      assert.deepEqual(await started(), { live: [0], editors: await units(0) }, 'the feed shows it seated');
+      await page.evaluate(() => window.__unpatch());
+    });
+    await check('the GO LIVE pedal passes a slot a SYNTH heads: it stops and starts the amp in the other slot', async () => {
+      await clear();
+      const live = () => page.evaluate(async () => (await import('/src/ui/state/native-io.ts')).inputArmed());
+      const set = async (a, b) => {
+        await emit({ live: [a, b] });
+        await settle();
+      };
+      /** The slots whose LIVE toggle one press sent. */
+      const pedal = async () => {
+        const at = await page.evaluate(() => window.__lf.native.sent.length);
+        await page.evaluate(async () => (await import('/src/app/actions.ts')).runAction('goLive'));
+        await settle();
+        return page.evaluate((n) => window.__lf.native.sent.slice(n).flatMap((c) => c.Action?.Toggle?.Live ?? []), at);
+      };
+      await add('a', 'Fake Amp');
+      await add('b', 'Lead');
+      assert.equal(await page.evaluate(() => window.__lf.activeSlot()), 1, 'B is the active slot');
+      for (const b of [false, true]) {
+        await set(true, b); // B still flagged live from before its SYNTH: it passes no input now
+        assert.deepEqual(await live(), [true, b]);
+        assert.deepEqual(await pedal(), [0], `B's flag ${b}`);
+      }
+      await set(false, false);
+      assert.deepEqual(await pedal(), [0], 'and starts it');
+      for (const id of await units(1)) await page.evaluate((u) => window.__lf.platform.chain.remove(u), id);
+      await set(false, false);
+      assert.deepEqual(await pedal(), [1], 'an active empty chain is raw input: the press is its own');
+    });
     await page.close();
   }
 

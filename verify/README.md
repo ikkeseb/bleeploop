@@ -85,13 +85,12 @@ which it answers with `Tuner` or `Refused` (it does not close the tuner when a s
 that rule is the engine's, `tests/tuner.rs`), and the take chain's mark (`SetChain`) on a lane scripted
 EMPTY, which it answers with the lane's `Lane` (the handoff is scripted),
 so a probe proves gesture → command and frame → screen, never the engine
-(`verify/probes/engine-seam.mjs` is the pattern). The chain per slot, which the native engine does not
-speak yet, is modelled whole (`src/platform/chain-fake.ts`, `docs/unit-contract.md` §10), on when the init
+(`verify/probes/engine-seam.mjs` is the pattern). The chain per slot is modelled whole (`src/platform/chain-fake.ts`, `docs/unit-contract.md` §10), on when the init
 script also sets `window.__lfChainFake = true` (without it the platform's `chain` is unavailable and the slot
-row draws today's fixed topology, as the native build does): the platform's
+row draws the fixed topology, which no Tauri build does): the platform's
 `chain` answers add, remove, move and reload with `chains` frames, the batch's unit commands switch the
 model, each seated unit gets a meter on every frame the fake makes (an active OTT's bands and an active
-ECHO's, REVERB's and RING MOD's `out` on the fake's own 60 Hz timer), the unit commands never reach `input_send` where the chain is unavailable, and its seams sit on
+ECHO's, REVERB's and RING MOD's `out` on the fake's own 60 Hz timer), and its seams sit on
 `__lf.native.chain` (a park and a reseat, a plugin window closed by its own close; `verify/probes/chain-fake.mjs` is the
 pattern; `verify/probes/chain-ui.mjs` drives the row's chain and the OTT's face on it, and reads what the UI applied through
 `__lf.chainRow()`; `verify/probes/unit-faces.mjs` drives the ECHO's face and moves and scales both faces). Native MIDI is faked the same way: the fake records the

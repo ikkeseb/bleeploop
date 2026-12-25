@@ -163,16 +163,6 @@ impl Rig {
         epoch
     }
 
-    /// [`Rig::subscribe`] for a page that runs chain mode (DEV).
-    #[cfg(debug_assertions)]
-    fn subscribe_chain(&self) -> u64 {
-        self.origin.set(self.origin.get() + 1.0);
-        let events = self.events.clone();
-        let epoch = self.host.subscribe_chain(self.origin.get(), Box::new(move |e| events.lock().unwrap().push(e)));
-        self.epoch.set(epoch);
-        epoch
-    }
-
     fn epoch(&self) -> u64 {
         self.epoch.get()
     }
@@ -356,28 +346,21 @@ fn pick(unit: lf_engine::UnitId, instrument: u8) -> Command {
     Command::SetUnitParam(unit, lf_engine::UnitParam::Instrument, f64::from(instrument))
 }
 
-// Unit contract §2 ("sent only by the note router"), DEV: a UI batch carrying a synth pick as an engine
-// command is refused whole. Release (the router sends no pick): the batch runs as before the pick existed,
-// the pick queued as any unit command. Another SYNTH param stays the UI's in both.
+// Unit contract §2 ("sent only by the note router"): a UI batch carrying a synth pick as an engine
+// command is refused whole. Another SYNTH param stays the UI's.
 #[test]
-fn a_ui_batch_carrying_a_synth_pick_is_refused_whole_in_dev() {
+fn a_ui_batch_carrying_a_synth_pick_is_refused_whole() {
     let r = Rig::new();
-    if cfg!(debug_assertions) {
-        assert!(r.host.ui_commands(vec![Command::Press, pick(7, 1)]).is_err());
-        assert_eq!(r.take(), [], "nothing of a batch carrying a pick runs");
-    } else {
-        assert_eq!(r.host.ui_commands(vec![Command::Press, pick(7, 1)]), Ok(None));
-        assert_eq!(r.take(), [Command::Press, pick(7, 1)], "a release batch carrying a pick runs whole, in order");
-    }
+    assert!(r.host.ui_commands(vec![Command::Press, pick(7, 1)]).is_err());
+    assert_eq!(r.take(), [], "nothing of a batch carrying a pick runs");
     let gain = Command::SetUnitParam(7, lf_engine::UnitParam::Gain(Instrument::Bass), 0.5);
     assert_eq!(r.host.ui_commands(vec![gain]), Ok(None));
     assert_eq!(r.take(), [gain]);
 }
 
-// DEV, unit contract §4 through the host: a synth pick on the note target's SYNTH releases a held and a
+// Unit contract §4 through the host: a synth pick on the note target's SYNTH releases a held and a
 // CC64-sustained note, then picks, in one batch; the same pick again sends nothing (the chord after it
 // rings on); a pick on the other slot also selects it; a replaced page's pick is refused.
-#[cfg(debug_assertions)]
 #[test]
 fn a_synth_pick_releases_then_picks_in_one_batch() {
     let r = Rig::new();
@@ -402,7 +385,6 @@ fn a_synth_pick_releases_then_picks_in_one_batch() {
 
 // The no-device rule: a pick starts nothing, so it waits in the queue for a device as a target does
 // (answered as taken), and reaches the engine once one runs.
-#[cfg(debug_assertions)]
 #[test]
 fn with_no_device_a_synth_pick_waits_for_it() {
     let mut r = Rig::new();
@@ -416,12 +398,11 @@ fn with_no_device_a_synth_pick_waits_for_it() {
     assert_eq!(r.take(), [pick(7, 4)]);
 }
 
-// DEV, review fix: each slot's pick has its own place, so with the room gone both slots' SYNTHs are
+// Each slot's pick has its own place, so with the room gone both slots' SYNTHs are
 // picked; a pick of the tail's unit replaces it. Only a pick whose slot's place is taken and whose unit's
 // pick is not the tail is refused (answered `full`) and undone in the router; a pick equal to the slot's
 // last sends no pick, so it is never refused for room, its switch alone going in. Once there is room, the
 // refused pick goes through: the router kept nothing of it.
-#[cfg(debug_assertions)]
 #[test]
 fn with_the_room_gone_each_slots_pick_goes_in_and_a_repeated_pick_is_never_full() {
     let mut r = Rig::new();
@@ -448,13 +429,12 @@ fn with_the_room_gone_each_slots_pick_goes_in_and_a_repeated_pick_is_never_full(
     assert_eq!(r.take(), [Command::SelectInstrument(NoteTarget::Slot(0)), pick(7, 3)], "the router kept nothing of the refused pick");
 }
 
-// DEV, review fix (round 2): the queue's answer, not an estimate, decides a pick. Alternating picks on
+// The queue's answer, not an estimate, decides a pick. Alternating picks on
 // the two slots fill the queue behind a full ring, its one switch replaced in place at the head. A
 // switch made after the last pick and then sent leaves no switch queued, so a pick of the tail's unit
 // needs a new switch at the tail, its own place taken and no free room: refused whole (`full`). The
 // router keeps the target and the slot's pick it had, so once there is room the same pick goes out
 // whole, its switch included.
-#[cfg(debug_assertions)]
 #[test]
 fn a_pick_whose_switch_takes_the_tail_is_refused_and_the_router_keeps_what_it_had() {
     let mut r = Rig::new();
@@ -1174,7 +1154,7 @@ fn a_new_listener_gets_its_first_events_even_mid_flush() {
             old.lock().unwrap().push(e);
             if !replaced.swap(true, Relaxed) {
                 let (new, core) = (new.clone(), core.upgrade().unwrap());
-                assert!(core.subscribe(f64::MAX, Arc::new(move |e| new.lock().unwrap().push(e)), false).1);
+                assert!(core.subscribe(f64::MAX, Arc::new(move |e| new.lock().unwrap().push(e))).1);
             }
         }));
     }
@@ -1443,15 +1423,13 @@ fn queued_unit_commands_survive_a_rebuild_through_ui_commands_with_a_full_ring()
     u20.release();
 }
 
-/// DEV: a SYNTH source as the engine sees one, logging lock-free, in the order it gets them, the keys of
+/// A SYNTH source as the engine sees one, logging lock-free, in the order it gets them, the keys of
 /// its `NoteOn`s (`0x100 | key`) and the picks it applies (`0x200 | n`). Preallocated (invariant 5).
-#[cfg(debug_assertions)]
 struct PickLog {
     entries: [std::sync::atomic::AtomicU32; 16],
     len: std::sync::atomic::AtomicUsize,
 }
 
-#[cfg(debug_assertions)]
 impl PickLog {
     fn push(&self, entry: u32) {
         let k = self.len.load(Relaxed);
@@ -1467,10 +1445,8 @@ impl PickLog {
     }
 }
 
-#[cfg(debug_assertions)]
 struct LoggingSynth(Arc<PickLog>);
 
-#[cfg(debug_assertions)]
 impl lf_engine::UnitProcessor for LoggingSynth {
     fn info(&self) -> lf_engine::UnitInfo {
         lf_engine::UnitInfo { kind: lf_engine::UnitKind::Synth, source: true, latency: 0 }
@@ -1501,14 +1477,13 @@ impl lf_engine::UnitProcessor for LoggingSynth {
     }
 }
 
-// DEV, review fix: the replay through the real gate. A pick (its switch with it) waits behind a full ring
+// The replay through the real gate. A pick (its switch with it) waits behind a full ring
 // when the engine is rebuilt; the handshake hands the pick to the host's gate (the switch to the settings
 // replay), nothing is sent a second time once the ring takes again, and the gate holds the pick until its
 // SYNTH reseats. Once the gate has let it go, a note played after it reaches the SYNTH after the pick:
 // each once, in that order. The router keeps the pick as sent: the same pick again sends nothing.
 // (A note played while the reseated SYNTH's seat answer is still unread can overtake the held pick:
 // `src-tauri/OPEN-THREADS.md`; this test waits for the gate to empty first.)
-#[cfg(debug_assertions)]
 #[test]
 fn a_queued_synth_pick_reaches_its_reseated_synth_through_the_gate_before_a_later_note() {
     use super::super::test_rig::TestDevice;
@@ -1637,14 +1612,11 @@ const V089_BINDINGS: &str = r##"{
 }"##;
 
 // Unit contract § 6: a v0.8.9 profile's IN FX pedals keep working. Its bindings file loads as it was
-// written, every pedal live on its port; in legacy mode each pedal is its send's toggle, as v0.8.9 ran it;
-// (DEV) for a page that subscribed in chain mode, each is `Toggle::Units` of its kind alone. The mode is set
-// with the subscription, in one step: a newer page's plain subscribe ends it, an older page's late
-// subscribe (refused) of either kind leaves the current page's mode as it is. OTT (no v0.8.9 action) is
-// learned today on the same port.
+// written, every pedal live on its port, and each pedal is `Toggle::Units` of its kind alone. OTT (no
+// v0.8.9 action) is learned today on the same port.
 #[test]
-fn a_v089_profiles_in_fx_pedals_switch_the_send_or_in_chain_mode_the_units_of_their_kind() {
-    use lf_engine::{InputSend, UnitKind};
+fn a_v089_profiles_in_fx_pedals_switch_the_units_of_their_kind() {
+    use lf_engine::UnitKind;
     let dir = Scratch::new("v089");
     std::fs::write(dir.0.join(FILE_NAME), V089_BINDINGS).unwrap();
     let (store, problem) = dir.load();
@@ -1653,64 +1625,8 @@ fn a_v089_profiles_in_fx_pedals_switch_the_send_or_in_chain_mode_the_units_of_th
     assert_eq!(r.states(), vec![("Pedal".to_string(), BindingState::Live); 3]);
     r.learn(ActionId::InFxOtt, None, A, &[[0xb0, 23, 127], [0xb0, 23, 0]]);
     r.take();
-    let pedals = [(20, InputSend::Echo, UnitKind::Echo), (21, InputSend::Reverb, UnitKind::Reverb), (22, InputSend::Ring, UnitKind::Ring), (23, InputSend::Ott, UnitKind::Ott)];
-    let press = |cc: u8| {
+    for (cc, kind) in [(20, UnitKind::Echo), (21, UnitKind::Reverb), (22, UnitKind::Ring), (23, UnitKind::Ott)] {
         r.send(A, &[[0xb0, cc, 127], [0xb0, cc, 0]]);
-        r.take()
-    };
-    let sends = || {
-        for (cc, send, _) in pedals {
-            assert_eq!(press(cc), [Command::Action(Action::Toggle(Toggle::Send(send)))], "CC {cc} in legacy mode");
-        }
-    };
-    sends();
-    #[cfg(debug_assertions)]
-    {
-        let units = || {
-            for (cc, _, kind) in pedals {
-                assert_eq!(press(cc), [Command::Action(Action::Toggle(Toggle::Units(kind)))], "CC {cc} in chain mode");
-            }
-        };
-        let chain_page = r.subscribe_chain();
-        units();
-        // An older page's late subscribes, plain or in chain mode: never current, the mode stays.
-        let late = r.host.subscribe(1.0, Box::new(|_| {}));
-        assert!(late > chain_page && !r.host.learn(late, ActionId::Undo, None), "the late page is not current");
-        units();
-        r.subscribe();
-        sends();
-        r.host.subscribe_chain(2.0, Box::new(|_| {}));
-        sends();
-        r.subscribe_chain();
-        units();
-        r.subscribe();
-        sends();
-
-        // The mode holds from the subscription's locked step: a pedal pressed from inside the new page's
-        // first event (its sink runs outside the MIDI lock, so a midir callback may get in there) already
-        // runs the new page's mode, each subscribe switching it.
-        let subscribe_pressing = |chains: bool, cc: u8| -> Vec<Command> {
-            r.take();
-            let (core, at) = (r.host.core.clone(), r.t);
-            let fired = AtomicBool::new(false);
-            let events = r.events.clone();
-            let sink = Box::new(move |e: MidiEvent| {
-                if !fired.swap(true, Relaxed) {
-                    core.message(A, at, &[0xb0, cc, 127]);
-                    core.message(A, at, &[0xb0, cc, 0]);
-                }
-                events.lock().unwrap().push(e);
-            });
-            r.origin.set(r.origin.get() + 1.0);
-            let epoch = if chains { r.host.subscribe_chain(r.origin.get(), sink) } else { r.host.subscribe(r.origin.get(), sink) };
-            r.epoch.set(epoch);
-            r.take()
-        };
-        for (cc, send, kind) in pedals {
-            let units = [Command::Action(Action::Toggle(Toggle::Units(kind)))];
-            assert_eq!(subscribe_pressing(true, cc), units, "CC {cc} pressed inside a chain subscribe's first event");
-            let send = [Command::Action(Action::Toggle(Toggle::Send(send)))];
-            assert_eq!(subscribe_pressing(false, cc), send, "CC {cc} pressed inside a plain subscribe's first event");
-        }
+        assert_eq!(r.take(), [Command::Action(Action::Toggle(Toggle::Units(kind)))], "CC {cc}");
     }
 }

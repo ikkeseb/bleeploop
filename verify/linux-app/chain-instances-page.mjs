@@ -135,10 +135,10 @@ try {
   log(`Copies: A ${a}, B ${b}`);
   await request('ids', { a, b });
 
-  // 1. A through its editor: the plate's editor button, A's drawer opened before the click (a drawer
+  // 1. A through its editor (its add opened it, the chain's first plugin; else the plate's button), A's drawer opened before the click (a drawer
   // opened after it would list the new value afresh, so only the open drawer's live subscription can
   // move this one), then the runner's click at 75 %.
-  plate(a).querySelector('.plate__ed').click();
+  if (plate(a).querySelector('.plate__ed').getAttribute('aria-pressed') !== 'true') plate(a).querySelector('.plate__ed').click();
   await until("A's editor open", () => plate(a).querySelector('.plate__ed').getAttribute('aria-pressed') === 'true');
   const aTrigger = plate(a).querySelector('.unit__name');
   aTrigger.click();

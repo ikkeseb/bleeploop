@@ -83,7 +83,7 @@ pub(crate) trait Loader: Send + Sync {
 }
 
 /// The event that tells every page a notice the restore raised ([`RestoreHost::told`]): its payload is
-/// the [`Notice`] as `rig_open`'s answer carries it (`{ id, forgotten, pluginsHeld }`).
+/// the [`Notice`] as `rig_open`'s answer carries it (`{ id, forgotten, pluginsHeld, missing }`).
 pub(crate) const RIG_NOTICE: &str = "rig:notice";
 
 /// The app's [`Loader`]: the plugin's editor is parented to the main window, its events and the

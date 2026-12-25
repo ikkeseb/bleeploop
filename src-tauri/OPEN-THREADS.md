@@ -72,7 +72,7 @@
   unit the player changed, or one that redeemed an import, retiring into a slot file the release reads,
   and a DEV scan's cache entries. Not new with the native record (DEV chain units did it before).
   Linux's too: every Linux build runs the JACK chain on the ordinary profile, so a debug launch shares
-  the release app's `tones/` and scan cache the same way. Next check, before chains reach players: a DEV run on a copy of a release profile, diffing `tones/` and
+  the release app's `tones/` and scan cache the same way. Next check: a DEV run on a copy of a release profile, diffing `tones/` and
   the scan cache after a session; if the release's tones moved, a DEV tone folder of its own with the
   release's as a read-only fallback.
 - A chain boot's full plugin scan (`src/app/boot.ts`, started once the rig's targeted scan settled, or after
@@ -305,7 +305,7 @@
   engine-side fence (the command carrying its install, or a removal dropping its id's queued commands).
   Next check: a test that queues a command for a later frame, removes the unit and re-adds one under
   the same id before that frame.
-- A plugin add's first push has no bound of its own (DEV chain mode, read from source, never run; found
+- A plugin add's first push has no bound of its own (read from source, never run; found
   settling the chain host edges): its call answers `Unanswered` after `LOAD_TIMEOUT` twice and releases
   the slot's order, while an owner held up before that push (a rebuild between its load and its claim
   makes it re-activate the plugin first, `host/unit_owner.rs` `submit_owed`) still pushes afterwards, so a
@@ -348,7 +348,7 @@
   for something that must happen are `test_rig::PATIENCE`. Next check: if it fails on CI's loaded
   runner, see which bound; a claim free of wall time needs the install's own outcome (returned on
   `Held`, not on the `SETTLE` timeout), which `SlotHost::install` does not report.
-- A note can overtake a synth pick held at the unit gate (DEV chain mode, read from source, never run): across
+- A note can overtake a synth pick held at the unit gate (read from source, never run): across
   a device rebuild a queued `PickSynth` waits at the gate for its SYNTH's reseat; once the SYNTH is back in the
   engine but its `Seat` answer is still unread (the model says reseating), a fresh `NoteOn` through
   `EngineHost::send` is not gated and reaches the ring before the pick (`engine_io/mod.rs` `send`,

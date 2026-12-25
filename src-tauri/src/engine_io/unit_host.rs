@@ -11,10 +11,6 @@
 //! never from its event ring. The legacy slot path keeps its code: [`super::SlotHost`] stays, an
 //! adapter over this table (`Spec::Legacy`), until activation deletes it.
 
-// Windows-only legacy slot methods are unused on Linux, and chain-only items are unused in Windows
-// release builds where `chain_*` commands are not registered in `lib.rs`.
-#![allow(dead_code)]
-
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::AtomicU64;
@@ -92,6 +88,7 @@ pub enum OpState {
 }
 
 /// A box in a row's mailbox ([`UnitHost::take_back`]), every owner turn.
+#[cfg_attr(not(test), allow(dead_code))] // the tests alone read `bypassed`
 pub enum Back {
     /// The id ended: a removal, or a source another id replaced. Arrives unasked: straight to teardown.
     Removed(Unit),
@@ -2720,6 +2717,7 @@ impl EngineHost {
     }
 
     /// The seq of the first frame that told `id`'s plate: a reload's `since` is checked against it.
+    #[cfg(test)]
     pub fn told(&self, id: UnitId) -> Option<u64> {
         let state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
         state.model.told(id)

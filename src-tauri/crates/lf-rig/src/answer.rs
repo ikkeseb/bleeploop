@@ -52,7 +52,7 @@ pub enum RigStatus {
 
 /// A notice the page shows once and confirms (D6, D13). Every open answers it until `rig_seen(id)`,
 /// so a reply lost to a reload is shown by the next page; `rig:notice` carries it too (the module doc).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Notice {
     /// Which notice this is, for `rig_seen`; minted by the process's `Rig`.
@@ -62,6 +62,8 @@ pub struct Notice {
     /// The crash marker could not be read (no plugin was restored this launch, built-ins were) or could
     /// not be written (nothing more was restored from there on). What was held back stays in the record.
     pub plugins_held: bool,
+    /// The display names of the plugins the launch's scan did not find, kept in the record at their places.
+    pub missing: Vec<String>,
 }
 
 /// A notice's id. A `u32`, so the page's number holds it exactly.

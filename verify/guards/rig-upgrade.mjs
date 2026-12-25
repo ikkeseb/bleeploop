@@ -260,7 +260,7 @@ check('the text: a plugin keeps its name inside plugin; an empty pending is not 
 
 // ── the boot's bindings decision per chain profile (seat decision on QUESTION 1) ─────────────────────
 // The real Tauri platform under the module hooks: once as the JACK app (`__LF_JACK__`),
-// once as Windows DEV with `lf.chainNative`. Its `chain.caps` is what
+// once as Windows. Its `chain.caps` is what
 // boot hands `legacyBound`; `known` stands in for `midi.ts` `bindingsKnown`, whose report JACK never sends
 // (`linux_audio/input.rs` sends only `held`). The JACK boot itself runs below.
 
@@ -284,17 +284,13 @@ globalThis.__importMetaEnv = { DEV: true };
 globalThis.__LF_JACK__ = true;
 const jack = (await import('../../src/platform/host.tauri.ts?g=1')).tauriPlatform;
 delete globalThis.__LF_JACK__;
-globalThis.localStorage = { getItem: (key) => (key === 'lf.chainNative' ? '1' : null) };
 const windows = (await import('../../src/platform/host.tauri.ts?g=2')).tauriPlatform;
-delete globalThis.localStorage;
-// A bundled (release) page: DEV is false. JACK runs the chain in every build.
+// A bundled (release) page: DEV is false. Every Tauri build runs the chain.
 globalThis.__importMetaEnv = { DEV: false };
 globalThis.__LF_JACK__ = true;
 const jackRelease = (await import('../../src/platform/host.tauri.ts?g=11')).tauriPlatform;
 delete globalThis.__LF_JACK__;
-globalThis.localStorage = { getItem: (key) => (key === 'lf.chainNative' ? '1' : null) };
 const windowsRelease = (await import('../../src/platform/host.tauri.ts?g=13')).tauriPlatform;
-delete globalThis.localStorage;
 globalThis.__importMetaEnv = { DEV: true };
 
 /** `legacyBound` on `caps` with a `known` that never answers: what it resolved to within one macrotask
@@ -342,8 +338,9 @@ await asyncCheck('JACK release page: the injected marker alone selects the chain
   assert.equal(jackRelease.pluginHost.available, false, 'legacy slots shown while native runs the chain');
 });
 
-await asyncCheck('release page control: Windows release stays legacy', () => {
-  assert.equal(windowsRelease.chain.available, false, 'Windows release ignores lf.chainNative');
+await asyncCheck('Windows release page: the chain and the rig record are on, with no switch', () => {
+  assert.equal(windowsRelease.chain.available, true, 'a Windows release page has no chain');
+  assert.equal(windowsRelease.rig.available, true, 'the rig follows the chain');
   assert.equal(windowsRelease.pluginHost.available, true);
 });
 
@@ -366,7 +363,7 @@ await asyncCheck('JACK chain profile: legacyBound binds no send and asks for no 
 });
 
 await asyncCheck('Windows chain mode keeps its path: it waits for the report, and none counts every send as bound', async () => {
-  assert.equal(windows.chain.available && windows.rig.available, true, 'Windows DEV with lf.chainNative');
+  assert.equal(windows.chain.available && windows.rig.available, true, 'Windows DEV');
   const { bound, asked } = await decide(windows.chain.caps);
   assert.equal([bound, asked].join(), 'waiting,1', 'Windows waits for its first bindings report');
   const timedOut = await legacyBound(windows.chain.caps, () => Promise.resolve(null));

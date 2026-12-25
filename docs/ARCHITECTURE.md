@@ -19,10 +19,9 @@ The tuner's pitch is analysed natively:
 the audio thread copies the slots' raw input onto its own ring, the feed thread runs the detector
 outside its locks (`lf_engine::pitch`), and the device side breaks the analysis on a channel change
 or a device start. The wire is
-`src-tauri/src/engine_io/wire.rs`, mirrored in `src/platform/engine-wire.ts`. Settings and rig
-recall stay in the WebView's storage and are mirrored to native at boot (MIDI-learn bindings are
-native's, and chain mode's rig record moves native before its activation: unit contract §1); the
-engine host replays every remembered setting into each new engine
+`src-tauri/src/engine_io/wire.rs`, mirrored in `src/platform/engine-wire.ts`. Settings stay in
+the WebView's storage and are mirrored to native at boot (MIDI-learn bindings and the rig record are
+native's: unit contract §1); the engine host replays every remembered setting into each new engine
 (`engine_io/settings.rs`).
 
 `src/platform/` is the **only** place allowed to import `@tauri-apps/*` (enforced by

@@ -15,7 +15,7 @@
 //! | `parse` | bytes to `parse::Message`, and what is ignored | `midi.ts` `parseMidiMessage` (removed) |
 //! | `bindings` | [`Binding`], the 28 actions and their targets, the persisted list's fallible parse | `src/app/midi-actions.ts`, `src/app/actions.ts` |
 //! | `learn` | learn capture, matching, consume-first, momentary vs latching, HOLD's control numbers, the release waits | `src/app/midi-actions.ts` |
-//! | `actions` | what a binding runs, as engine commands and UI events (an IN FX pedal by the page's mode: the units of its kind in DEV chain mode, else the legacy send); which of the UI's commands join the queue | `src/app/actions.ts` |
+//! | `actions` | what a binding runs, as engine commands and UI events (an IN FX pedal: the units of its kind); which of the UI's commands join the queue | `src/app/actions.ts` |
 //! | `router` | note ownership for MIDI and UI owners, sustain, the wheels, the note target, the synth pick, the held-note set | `src/ui/state/input-router.ts` (removed), `instrument.ts` `routeEngine` |
 //! | `queue` | the one bounded FIFO into the engine's ring: reserved releases, whole batches, coalesced wheels, no-device admission, what a rebuild empties and folds | (new: nothing is stamped, the no-device rule, a rebuild needs no WebView) |
 //! | `store` | `midi-bindings.json` | (new: bindings live native) |
@@ -37,13 +37,12 @@
 //!   stamped**): the router's batches, what a binding fires, and the UI's looper presses, `Press`,
 //!   `SelectTrack` and toggles ([`MidiHost::ui_commands`]). A setting and GO LIVE's toggle go straight
 //!   to `EngineHost::send` (**Every toggle has one owner, the engine**); a note, a wheel, the note
-//!   target, a DEV synth pick (`SetUnitParam(_, Instrument, _)`, `docs/unit-contract.md` §2: "sent only
-//!   by the note router"; a release build queues it as any unit command, as before the pick existed) or
-//!   a panic from the UI goes through the router's own calls, never past it (a UI batch that holds one
-//!   is refused whole, before any of it runs).
+//!   target, a synth pick (`SetUnitParam(_, Instrument, _)`, `docs/unit-contract.md` §2: "sent only
+//!   by the note router") or a panic from the UI goes through the router's own calls, never past it (a UI
+//!   batch that holds one is refused whole, before any of it runs).
 //! - **No device here** (the rule: **The no-device rule**, `EngineSide::running`): the router records
 //!   no owner for a refused attack, learn no HOLD for a refused press. Releases, pedals, wheels, the
-//!   target and (DEV) a synth pick wait in the queue until a device runs; the port thread looks again every `IDLE_RETRY`, and every `RETRY` after a
+//!   target and a synth pick wait in the queue until a device runs; the port thread looks again every `IDLE_RETRY`, and every `RETRY` after a
 //!   drain the engine's full ring refused. A refusal of the UI's input is answered ([`Dropped`]: the
 //!   player hears why a press did nothing); a pedal's is counted only.
 //! - **The rebuild handshake** (the rule: **A rebuild needs no WebView**; [`super::RebuildHook`],
@@ -74,10 +73,9 @@
 //!   presses; the UI hears [`MidiEvent::Gone`] (the toast).
 //! - **The subscription's locked step** (the rule: **A page is its subscription**;
 //!   [`MidiHost::subscribe`]): the new epoch, the older pages' released holds, the cancelled learn (an
-//!   unloaded page ran no cleanup of its own), the page's mode (DEV chain mode through
-//!   `MidiHost::subscribe_chain`, else legacy) and the replaced event sink happen under the one lock; an
+//!   unloaded page ran no cleanup of its own) and the replaced event sink happen under the one lock; an
 //!   older page's subscribe gets an epoch that is never current. The epoch checks the UI's input
-//!   events (a note, a blur, a slot pick, a DEV synth pick, a panic) and learn calls; a refused input event is answered
+//!   events (a note, a blur, a slot pick, a synth pick, a panic) and learn calls; a refused input event is answered
 //!   ([`Dropped::Stale`]), and the UI's engine commands carry no epoch. MIDI holds stay through a
 //!   resubscribe and a blur.
 
@@ -298,7 +296,7 @@ impl Dropped {
 }
 
 /// A command the UI sends only through the router's own calls (a note, a wheel, the note target, a
-/// panic, a DEV synth pick): refused as an engine command, the whole batch with it.
+/// panic, a synth pick): refused as an engine command, the whole batch with it.
 pub fn router_command(command: &Command) -> bool {
     actions::ui_route(command) == UiRoute::Router
 }
@@ -451,10 +449,6 @@ struct State {
     /// handed out (0: none yet).
     origin: Option<f64>,
     epochs: u64,
-    /// The current page runs chain mode (DEV: it subscribed through `MidiHost::subscribe_chain`; never
-    /// in a release build): an IN FX pedal switches the units of its kind (`actions`). Set by every
-    /// subscribe that makes a new page current, in the same locked step as its epoch.
-    chain_mode: bool,
 }
 
 type Sink = Arc<dyn Fn(MidiEvent) + Send + Sync>;
@@ -516,7 +510,6 @@ impl Core {
                 problem,
                 origin: None,
                 epochs: 0,
-                chain_mode: false,
             }),
             engine,
             dir,
@@ -548,9 +541,9 @@ impl Core {
     /// released and their later input refused (`Router::ui_epoch`), a pending learn is cancelled, and
     /// `sink` replaces the listener. It hears first what it needs to draw, queued with the sink in that
     /// step, so no thread handing events over can come between them; the held set goes out after them,
-    /// whatever its count. `chains`: the page runs chain mode (DEV), set in the same step as its epoch.
+    /// whatever its count.
     /// The epoch, and whether `sink` is the listener now.
-    fn subscribe(&self, origin: f64, sink: Sink, chains: bool) -> (u64, bool) {
+    fn subscribe(&self, origin: f64, sink: Sink) -> (u64, bool) {
         let answer = {
             let mut guard = self.lock();
             let st = &mut *guard;
@@ -560,7 +553,6 @@ impl Core {
             let newest = origin.is_finite() && st.origin.is_none_or(|o| origin >= o);
             if newest {
                 st.origin = Some(origin);
-                st.chain_mode = chains;
                 let mut out = Vec::new();
                 st.router.ui_epoch(epoch, &mut out);
                 let _ = self.admit(st, &mut out);
@@ -639,7 +631,7 @@ impl Core {
         }
     }
 
-    /// One input's batch into the queue, whole; a refused attack (DEV: or synth pick) is undone in the
+    /// One input's batch into the queue, whole; a refused attack or synth pick is undone in the
     /// router and the refusal counted.
     fn admit(&self, st: &mut State, out: &mut Vec<Out>) -> Result<(), Refused> {
         if out.is_empty() {
@@ -648,7 +640,6 @@ impl Core {
         let admitted = st.queue.admit(out, self.engine.running());
         if let Err(why) = admitted {
             st.router.attack_refused(out);
-            #[cfg(debug_assertions)]
             st.router.pick_refused(out);
             st.refused.count(why);
         }
@@ -658,7 +649,7 @@ impl Core {
 
     /// What a binding fired: its batch, then its UI events. A refused HOLD press holds nothing.
     fn fire(&self, st: &mut State, fire: Fire) {
-        let run = actions::run(fire, st.chain_mode);
+        let run = actions::run(fire);
         let mut out = run.out;
         if self.admit(st, &mut out).is_err() {
             if let Fire::HoldPress { control, .. } = fire {
@@ -1101,16 +1092,7 @@ impl MidiHost {
     /// new listener needs: the ports, the bindings, the learn's state, the store's last problem and the
     /// held notes. An older page's subscribe changes nothing, and its epoch is never current.
     pub fn subscribe(&self, origin: f64, sink: Box<dyn Fn(MidiEvent) + Send + Sync>) -> u64 {
-        self.core.subscribe(origin, Arc::from(sink), false).0
-    }
-
-    /// DEV (as the `chain_*` commands): [`MidiHost::subscribe`] for a page that runs chain mode, which
-    /// holds for its epoch from the same locked step on: an IN FX pedal runs `Toggle::Units` of its kind
-    /// instead of the legacy send (`actions`). A plain subscribe of a newer page ends it; an older page's
-    /// late one, refused, changes nothing. A release build has no call: its pedals run the send.
-    #[cfg(debug_assertions)]
-    pub fn subscribe_chain(&self, origin: f64, sink: Box<dyn Fn(MidiEvent) + Send + Sync>) -> u64 {
-        self.core.subscribe(origin, Arc::from(sink), true).0
+        self.core.subscribe(origin, Arc::from(sink)).0
     }
 
     /// A pointer or key of document `epoch` (`owner`: `pointer:<id>` or `key:<code>`) pressed or let go
@@ -1137,21 +1119,19 @@ impl MidiHost {
         self.core.ui(epoch, |st, out| st.router.select_target(slot, target, out))
     }
 
-    /// DEV (chain mode, as the `chain_*` commands): document `epoch` picks `instrument` (the UI's `SYNTHS`
+    /// Document `epoch` picks `instrument` (the UI's `SYNTHS`
     /// index) on `unit`, the SYNTH heading `slot`'s chain (`router::Router::pick`): the slot becomes the
     /// note target when it is not, what sounds is released, then `SetUnitParam(unit, Instrument, n)`, one
     /// batch; the slot's last sent pick again sends only the switch, if any, which the queue always
     /// takes. A batch carrying the pick that the queue has no room for is refused whole (answered
     /// `full`) and the router put back as the pick found it (`router::Router::pick_refused`), so it never
     /// forgets a note it failed to release nor keeps a target or a pick the engine never got.
-    #[cfg(debug_assertions)]
     pub fn pick_synth(&self, epoch: u64, slot: u8, unit: lf_engine::UnitId, instrument: u8) -> Option<Dropped> {
         self.core.ui(epoch, |st, out| st.router.pick(slot, unit, instrument, out))
     }
 
-    /// DEV: a slot's seated SYNTH may have changed (a chain add on `slot`, `unit`'s removal): the router
+    /// A slot's seated SYNTH may have changed (a chain add on `slot`, `unit`'s removal): the router
     /// forgets the picks it kept for them (`router::Router::forget_picks`), so the next is always sent.
-    #[cfg(debug_assertions)]
     pub fn forget_picks(&self, slot: Option<u8>, unit: lf_engine::UnitId) {
         self.core.lock().router.forget_picks(slot, unit);
     }
@@ -1173,9 +1153,9 @@ impl MidiHost {
     /// with it off, so there is nothing to tell the player. A setting goes straight to the engine, and may
     /// overtake input still queued behind a full ring. GO LIVE's toggle goes straight there too, so no
     /// live operation overtakes another (`actions::UiRoute::Live`); dropped while no device runs or the
-    /// ring is full. A note, a wheel, the note target, a synth pick (DEV) or a panic is
+    /// ring is full. A note, a wheel, the note target, a synth pick or a panic is
     /// refused, the whole batch with it before any of it runs: those go through [`MidiHost::ui_note`],
-    /// [`MidiHost::select_target`], `MidiHost::pick_synth` (DEV) and [`MidiHost::all_notes_off`]. Answers why a command was dropped,
+    /// [`MidiHost::select_target`], `MidiHost::pick_synth` and [`MidiHost::all_notes_off`]. Answers why a command was dropped,
     /// the first one's reason; the rest of the batch ran.
     pub fn ui_commands(&self, commands: Vec<Command>) -> Result<Option<Dropped>, String> {
         if let Some(command) = commands.iter().find(|c| router_command(c)) {

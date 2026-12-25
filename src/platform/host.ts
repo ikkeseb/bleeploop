@@ -10,10 +10,7 @@
  *   - PluginHost   — native CLAP, VST3 and VST2 hosting.
  *   - EngineHost   — the native audio engine (`docs/ARCHITECTURE.md`).
  *   - ChainHost    — a slot's chain of units (`docs/unit-contract.md` §2): add, remove, move, reload, by unit.
- *                    Only the browser fake speaks it yet; the Tauri and production hosts refuse every call.
- *   - RigHost      — chain mode's rig record, which the native host owns: the page's one handover. Only
- *                    the DEV browser fake (`__lfRigFake`) and, natively, a DEV build with `lf.chainNative`
- *                    speak it; the native side's commands land with the record's writer.
+ *   - RigHost      — the rig record, which the native host owns: the page's one handover.
  *   - MidiHost     — native MIDI (`src-tauri/src/engine_io/midi`): its ports, MIDI learn and the stored
  *                    bindings, and what it tells the UI. The app never opens Web MIDI (the WebView's
  *                    permission is denied, and `verify/guards/web-midi.mjs` keeps the Web MIDI API out
@@ -450,13 +447,12 @@ export interface RecallUnit {
  * call at a time per slot, never items of the `input_send` batch. Each change is answered on the feed's
  * `chains` (the UI draws the chain from that alone, invariant 3); a call settles on the engine's answer.
  * Bypass and built-in params ride the batch (`SetUnitBypass`, `ToggleUnit`, `Toggle.Units`, `SetUnitParam`).
- * A refusal rejects with the reason. Under Tauri the native chain host answers only in a DEV build with the
- * flag `lf.chainNative` on (`host.tauri.ts`); otherwise, and in a production browser build, every call
- * rejects (`available` false); the DEV browser fake answers it.
+ * A refusal rejects with the reason. Every Tauri build answers it, and the DEV browser fake; in a
+ * production browser build every call rejects (`available` false).
  */
 export interface ChainHost {
-  /** False until the native engine speaks the chain; true on the DEV browser fake when a probe asks for the chain (`__lfChainFake`, with the engine fake on).
-   * Natively true only in a DEV build with `lf.chainNative`; for players, only with the activation prerequisites in `src/ui/AGENTS.md` § Open threads. */
+  /** True in every Tauri build, and on the DEV browser fake when a probe asks for the chain
+   * (`__lfChainFake`, with the engine fake on). */
   readonly available: boolean;
   /** What this host answers beyond add, remove and move; read once, it never changes on a page. */
   readonly caps: ChainCaps;
@@ -481,6 +477,10 @@ export interface ChainHost {
   /** The player closed a unit's editor window by its own close, or the window went with its unit (unit
    * contract §2: `plugin:editor-closed` carries `unit`). Returns the unsubscribe. */
   onEditorClosed(cb: (unit: UnitId) => void): () => void;
+  /** A plugin unit could not take the settings stored for it and plays from its defaults (`chain:tone-failed {unit,
+   * name}`), whichever load it was: the launch's restore or an add. A load asked for one exact tone (a session's, a
+   * named sound's) fails instead. `cb` gets the plugin's display name. Returns the unsubscribe. */
+  onToneFailed(cb: (name: string) => void): () => void;
   listParams(unit: UnitId): Promise<PluginParamDesc[]>;
   setParameter(unit: UnitId, paramId: number, value: number): Promise<void>;
   /** A unit's own editor moved one of its parameters (`chain:param-changed {unit, id, value}`): the id and
@@ -514,6 +514,8 @@ export interface RigNotice {
   /** The crash marker could not be read (no plugin was restored this launch, built-ins were) or could not be
    * written (nothing more was restored from there on). What was held back stays in the record. */
   pluginsHeld: boolean;
+  /** The display names of the plugins the launch's scan did not find, kept in the record at their places. */
+  missing: string[];
 }
 
 /** `rig_open`'s and `rig_import`'s answer (`answer.rs` `RigAnswer`). */
@@ -550,8 +552,9 @@ export function decodeRigAnswer(raw: unknown, call: 'open' | 'import'): RigAnswe
 /** Whether `raw` reads as a `RigNotice`, strictly: an answer's `notice` and a `rig:notice` payload alike. */
 function isRigNotice(raw: unknown): raw is RigNotice {
   if (typeof raw !== 'object' || raw === null) return false;
-  const { id, forgotten, pluginsHeld } = raw as Record<string, unknown>;
-  return Number.isSafeInteger(id) && Array.isArray(forgotten) && forgotten.every((n) => typeof n === 'string') && typeof pluginsHeld === 'boolean';
+  const { id, forgotten, pluginsHeld, missing } = raw as Record<string, unknown>;
+  const names = (v: unknown) => Array.isArray(v) && v.every((n) => typeof n === 'string');
+  return Number.isSafeInteger(id) && names(forgotten) && names(missing) && typeof pluginsHeld === 'boolean';
 }
 
 /** A `rig:notice` payload's reader for `onNotice`'s `cb`, strict as `decodeRigAnswer`: a payload that is not a
@@ -564,10 +567,9 @@ export function rigNoticeReader(cb: (notice: RigNotice) => void): (raw: unknown)
 }
 
 /**
- * Chain mode's rig record, owned by the native host (`src-tauri/crates/lf-rig`): the page never writes it,
- * and hands over the legacy keys' upgrade once. Natively only where the chain is (a DEV build with
- * `lf.chainNative`, or the JACK chain profile; on Windows the `rig_*` commands are DEV-only until chains reach its players);
- * otherwise every call rejects (`available` false). A chain-mode page's boot is the one caller (`src/ui/state/rig-recall.ts` `openRig`,
+ * The rig record, owned by the native host (`src-tauri/crates/lf-rig`): the page never writes it, and
+ * hands over the legacy keys' upgrade once. Every Tauri build has it, and the DEV browser fake
+ * (`__lfRigFake`); in a production browser build every call rejects (`available` false). A chain-mode page's boot is the one caller (`src/ui/state/rig-recall.ts` `openRig`,
  * which listens for the notice before it opens).
  */
 export interface RigHost {

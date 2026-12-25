@@ -605,6 +605,7 @@ impl Model {
     }
 
     /// The seq of the first feed frame that told `id`'s plate (`EngineHost::told`).
+    #[cfg(test)]
     pub(crate) fn told(&self, id: UnitId) -> Option<u64> {
         self.find_plate(id).and_then(|(_, p)| p.told_seq)
     }
@@ -1882,7 +1883,6 @@ impl Model {
 
 /// The model's snapshot for the feed: `FeedDrain` carries it, read in the same `settings` + `ends`
 /// acquisition as the events.
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct ChainRev {
     /// The model generation it was read at (`Model::snapshot_for`).

@@ -56,8 +56,8 @@ import { ChainLine } from '../units/ChainLine';
  * a second line; every entry of its picker is a fresh pick, the one it plays included.
  * Where the row cannot hold both lines (`row-fit.ts`), the slot not shown folds to one plate at the
  * row's end; a press on it shows its line instead.
- * THE SEAM: while the platform's chain host answers (`chainShown`: the DEV browser fake now, the native
- * engine after its next step), the line draws the slot's chain from the feed instead (`ChainLine.tsx`:
+ * THE SEAM: while the platform's chain host answers (`chainShown`: every Tauri build, and the DEV
+ * browser fake with the chain asked for), the line draws the slot's chain from the feed instead (`ChainLine.tsx`:
  * its units' plates and the `+` that adds them; slot A's input effects are units there, unit contract
  * §6) and no slot folds to its first-run ask; otherwise it is exactly the fixed topology above.
  * app.tsx mounts two of these (slot 0 / slot 1). The per-slot `paramsOpen` disclosure is state LOCAL to

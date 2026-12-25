@@ -5,7 +5,7 @@
  * native host keeps each plugin's state in its tone store and restores it inside every load
  * (`src-tauri/src/host/tone.rs`). Two modes, one per page (`platform.chain.available`):
  *
- * - **Legacy** (the release): `lf.rigRecall`, each slot's one plugin, restored through the normal load path
+ * - **Legacy** (the fixed slots, which no Tauri build runs): `lf.rigRecall`, each slot's one plugin, restored through the normal load path
  *   (`recallRig`), marker `lf.rigRecallInFlight`. What the slot plays without its plugin (a synth, or Off)
  *   and the slot levels are kept by `instrument.ts`; each slot's input channel by `audio-settings.ts`. The
  *   record follows the slot: `instrument.ts` remembers a plugin when its load succeeds and forgets it when
@@ -13,9 +13,9 @@
  *   reload keeps the record (`resyncNativeSlots` unloads the stranded plugins without forgetting them), so
  *   the recall brings them back. A remembered plugin the recall's scan lacks is the slot's missing plugin
  *   (`missingPlugins`, drawn by `InstrumentSlot.tsx`) until the record forgets or replaces it.
- * - **Chain** (on Windows DEV only until activation, on Linux every build's; `docs/unit-contract.md` §1, §6): the
+ * - **Chain** (every Tauri build; `docs/unit-contract.md` §1, §6): the
  *   rig record, its writer, the restore and the crash marker are the native host's (`engine_io/rig/`, its rules
- *   `src-tauri/crates/lf-rig`), on Windows (`lf.chainNative`) and on the JACK chain alike.
+ *   `src-tauri/crates/lf-rig`), on Windows and on JACK alike.
  *   The page hands over the legacy keys' upgrade once (`openRig`, `importRig`; the record's shape and the
  *   upgrade: `rig-record.ts`) and never reads or writes a chain record itself. What the restore forgot or held
  *   back reaches the page in an answer or, raised after the open answered, as native's `rig:notice` event, which
@@ -351,11 +351,12 @@ async function inTime(answer: Promise<unknown>, ms: number, what: string): Promi
   return true;
 }
 
-/** The newest rig notice this page took (native's ids rise), and which of its two toasts the page showed: each
- * once per page (a reload's page shows them again until `seen`). A launch can raise both, one after the other. */
+/** The newest rig notice this page took (native's ids rise), and which of its three toasts the page showed: each
+ * once per page (a reload's page shows them again until `seen`). A launch can raise them one after the other. */
 let noticeTaken = 0;
 let forgottenShown = false;
 let heldShown = false;
+let missingShown = false;
 
 function tellForgotten(forgotten: readonly string[]): void {
   const names = forgotten.join(', ');
@@ -377,6 +378,13 @@ function tellNotice(notice: RigNotice | null): void {
     heldShown = true;
     console.error('[rig-recall] the crash marker could not be read or written; plugins held back this launch');
     notifyError(RIG_TOASTS.thisTime, 'They are still saved. If the disk is full, free some space before you restart.');
+  }
+  if (notice.missing.length > 0 && !missingShown) {
+    missingShown = true;
+    const names = notice.missing.join(', ');
+    console.error(`[rig-recall] not in this launch's plugin scan: ${names}; kept in the rig record`);
+    // The scan may have failed or timed out on an installed plugin, and keeps that answer until a rescan.
+    notifyError(`Could not find ${names}. Use Rescan plugins, then restart BleepLoop.`, 'If it was removed, install it again first. Its place in the slot is still saved.');
   }
   platform.rig.seen(notice.id).catch((e: unknown) => {
     console.error('[rig-recall] could not confirm the rig notice; the next page shows it again', e);

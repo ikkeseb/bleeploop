@@ -6,7 +6,6 @@ import { ACTION_LABELS, type ActionId } from '../../app/actions';
 import { KEY_ACTIONS } from '../../app/transport-keys';
 import { COMPUTER_MAP } from '../keyboard/Keyboard';
 import { jackHost, platform } from '../../platform';
-import { chainShown } from '../state/chain';
 import { BUILD_LABEL, copyDiagnostics, logFolder, openLogFolder } from './diagnostics';
 import { SETTINGS_PAGE_LABELS, openSettings, settingsPath, type SettingsPage } from '../../settings-opener';
 import { ExportIcon, ImportIcon } from '../transport/session-icons';
@@ -22,11 +21,9 @@ import './help.css';
  * build always available at the foot (the ASIO lines below). Same popover pattern as AudioSettings
  * (a command-bar `.tool` cap → a `<Show>`-mounted panel). The drum-pad grid reads from DRUM_KIT,
  * the play keys from COMPUTER_MAP and the looper keys from KEY_ACTIONS. The looper and transport
- * copy mirrors Looper.tsx, Transport.tsx, InputFx.tsx and FxPanel.tsx. Change behaviour there first.
- * Two seams change the text: with the chain drawn (`chainShown`: every Linux build, Windows DEV under
- * `lf.chainNative`) Guitar describes the chain's plates (`units/ChainLine.tsx`) instead of the fixed row; on
- * Linux (`jackHost`) no MIDI input is read, so the pedal and controller lines say so instead of naming MIDI
- * learn. A Windows release shows neither.
+ * copy mirrors Looper.tsx, Transport.tsx and FxPanel.tsx. Change behaviour there first.
+ * Guitar describes the chain's plates (`units/ChainLine.tsx`). On Linux (`jackHost`) no MIDI input is read, so
+ * the pedal and controller lines say so instead of naming MIDI learn.
  */
 
 const PITCH_NAMES = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B'] as const;
@@ -248,9 +245,7 @@ function Manual(props: { hidden: boolean }) {
         <section class="help__sec">
           <h3 class="help__h">Get sound</h3>
           <p>
-            <Show when={chainShown()} fallback={<>In slot A, choose an amp plugin or <strong>Off</strong> for direct input.</>}>
-              In slot A, use <strong>+</strong> to add an amp plugin or leave the chain empty for a dry signal.
-            </Show>{' '}
+            In slot A, use <strong>+</strong> to add an amp plugin or leave the chain empty for a dry signal.
             Pick your guitar input (In 1, In 2…). Press <strong>LIVE</strong> only if its light is off.
             Play a few notes and check the meter.
           </p>
@@ -274,15 +269,14 @@ function Manual(props: { hidden: boolean }) {
       </div>
 
       <ManualTopic title="Guitar &amp; input effects">
-        <Show when={!chainShown()} fallback={<ChainGuitar />}>
-          <ul class="help__list">
-            <li>Choose an amp plugin as the slot's source, or <span class="help__note">Off</span> to play a mic or hardware synth directly. Pick the input you're plugged into (<span class="help__note">In 1</span>, <span class="help__note">In 2</span>…)</li>
-            <li>Press <span class="help__note">LIVE</span> only if its light is off. Choosing an effect can turn it on for you. Play a few notes and watch the slot's meter. LIVE starts off when you reopen the app</li>
-            <li>Both slots can be live at once, each with its own input and volume. With LIVE on, an Off slot passes the input to the looper and plays no notes</li>
-            <li><span class="help__note">ECHO</span>, <span class="help__note">REVERB</span> and <span class="help__note">RING MOD</span>, the plates after slot A's sound, work on the live input of both slots, before the looper: what they add is heard and recorded, the dry sound stays untouched (the OTT, below, works on the sound itself). A plate's round lamp switches it on; its menu holds its settings. On a narrow window the four fold into one <span class="help__note">IN FX</span> plate</li>
-            <li><span class="help__note">OTT</span>, the fourth of those plates, evens out loud and quiet in three bands on what you play, after the slot's plugin or synth: you hear it as you play and it is recorded into the loop. <span class="help__note">DEPTH</span> sets how hard it works, <span class="help__note">TIME</span> how fast it lets go, <span class="help__note">UP</span> how much it lifts the quiet parts and <span class="help__note">DOWN</span> how much it tames the loud ones</li>
-          </ul>
-        </Show>
+        <ul class="help__list">
+          <li>Pick the slot's input (<span class="help__note">In 1</span>, <span class="help__note">In 2</span>…). Press <span class="help__note">LIVE</span> only if its light is off. Choosing an effect can turn it on for you. Play a few notes and watch the slot's meter. LIVE starts off when you reopen the app. Leave the chain empty for a dry sound. Both slots can be live at once, each on its own input</li>
+          <li>The <span class="help__note">+</span> after a slot's plates adds to its chain: an effect (<span class="help__note">ECHO</span>, <span class="help__note">REVERB</span>, <span class="help__note">RING MOD</span>, <span class="help__note">OTT</span>), a built-in instrument or one of your plugins, such as an amp plugin for the guitar. The sound runs through the plates from left to right: drag a plate, or use Move left and Move right in its menu, to change the order. An instrument always comes first; it plays the keys and takes no input</li>
+          <li>A plate's round lamp switches it on or bypasses it, and Remove in its menu takes it out. A plate that failed to load has a try again arrow in the lamp's place: it keeps its sound. On a plugin's plate the window icon (or Editor in its menu) opens the plugin's own window, and its name opens its first parameters. A built-in effect's name opens its own panel: drag it anywhere, and resize it from its lower right corner</li>
+          <li>ECHO, REVERB and RING MOD add their sound to what reaches them and pass the dry sound on untouched. OTT evens out loud and quiet in three bands: <span class="help__note">DEPTH</span> sets how hard it works, <span class="help__note">TIME</span> how fast it lets go, <span class="help__note">UP</span> how much it lifts the quiet parts and <span class="help__note">DOWN</span> how much it tames the loud ones. What a chain does is heard as you play and recorded into the loop</li>
+          <li>Each slot's volume sets its level after its chain</li>
+          <li>My sounds, behind the <span class="help__note">+</span>, saves a slot's whole chain. A saved sound or an imported session that takes the place of one you had not saved leaves it under <span class="help__note">↶ UNDO</span> at the top of My sounds until you quit</li>
+        </ul>
       </ManualTopic>
 
       <ManualTopic title="Pedals">
@@ -401,20 +395,6 @@ function Manual(props: { hidden: boolean }) {
         </div>
       </section>
     </div>
-  );
-}
-
-/** Guitar with the chain drawn: what the slot's line shows there (`units/ChainLine.tsx`), a plate per unit. */
-function ChainGuitar() {
-  return (
-    <ul class="help__list">
-      <li>Pick the slot's input (<span class="help__note">In 1</span>, <span class="help__note">In 2</span>…). Press <span class="help__note">LIVE</span> only if its light is off. Play a few notes and watch the slot's meter. Leave the chain empty for a dry sound. Both slots can be live at once, each on its own input</li>
-      <li>The <span class="help__note">+</span> after a slot's plates adds to its chain: an effect (<span class="help__note">ECHO</span>, <span class="help__note">REVERB</span>, <span class="help__note">RING MOD</span>, <span class="help__note">OTT</span>), a built-in instrument or one of your plugins, such as an amp plugin for the guitar. The sound runs through the plates from left to right: drag a plate, or use Move left and Move right in its menu, to change the order. An instrument always comes first; it plays the keys and takes no input</li>
-      <li>A plate's round lamp switches it on or bypasses it, and Remove in its menu takes it out. A plate that failed to load has a try again arrow in the lamp's place: it keeps its sound. On a plugin's plate the window icon (or Editor in its menu) opens the plugin's own window, and its name opens its first parameters. A built-in effect's name opens its own panel: drag it anywhere, and resize it from its lower right corner</li>
-      <li>ECHO, REVERB and RING MOD add their sound to what reaches them and pass the dry sound on untouched. OTT evens out loud and quiet in three bands: <span class="help__note">DEPTH</span> sets how hard it works, <span class="help__note">TIME</span> how fast it lets go, <span class="help__note">UP</span> how much it lifts the quiet parts and <span class="help__note">DOWN</span> how much it tames the loud ones. What a chain does is heard as you play and recorded into the loop</li>
-      <li>Each slot's volume sets its level after its chain</li>
-      <li>My sounds, behind the <span class="help__note">+</span>, saves a slot's whole chain. A saved sound or an imported session that takes the place of one you had not saved leaves it under <span class="help__note">↶ UNDO</span> at the top of My sounds until you quit</li>
-    </ul>
   );
 }
 

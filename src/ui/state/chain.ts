@@ -11,19 +11,21 @@ import {
   type UnitSpec,
   type UnitState,
 } from '../../platform';
-import { activeSlot, availablePlugins, scannedPlugins, chooseChainUnit, claimKeysForSource, setActiveSlot, setSlotLevel, synthGains } from './instrument';
+import { activeSlot, availablePlugins, scannedPlugins, chooseChainUnit, claimKeysForSource, setActiveSlot, setSlotLevel, synthGains, tellToneFailed } from './instrument';
+import { takeHoldsDevice } from './engine-store';
 import { withAt } from './instrument-slots';
 import { samePluginDescriptor } from './plugin-descriptor';
 import { dropLevelByRole, levelByRoleUnit, RESTORING, restoringRig } from './rig-recall';
 import { defaultPluginLevel, synthParams } from './rig-record';
 import { keepUnitMeters } from '../units/unit-meters';
+import { livePresses, startLive } from '../instrument/live';
 
 /**
  * The chain per slot as the UI knows it (`docs/unit-contract.md` §2): each slot's units in order, as the
  * feed's `chains` last reported them (invariant 3: the row draws from this alone; a gesture sends a call
  * or a command and the feed shows the outcome), and the calls the row makes. Only while
- * `platform.chain.available` (the DEV browser fake today, the native engine after its next step); else
- * the row draws today's fixed topology and nothing here is used.
+ * `platform.chain.available` (every Tauri build, and the DEV browser fake with the chain asked for); else
+ * the row draws the fixed topology and nothing here is used.
  */
 
 const EMPTY: ChainState = { units: [], latency: 0, held: false };
@@ -35,12 +37,6 @@ const [scanned, setScanned] = createSignal<PluginDescriptor[] | null>(null);
 
 /**
  * Whether the row draws the chain: the platform's chain host answers. Fixed for a page.
- * THE GATE: natively the chain host answers only under the DEV flag `lf.chainNative` (`host.tauri.ts`;
- * release refuses every chain call before any IPC), so chain mode is the DEV fake's and that flag's. What
- * it needed is built: the native rig record with the v0.8.9 upgrade's handover (`rig-recall.ts`), the named
- * pedal actions on `Toggle.Units` (native MIDI and `src/app/actions.ts`), the per-unit editor-closed event,
- * the slot's level kept. It turns on for players with what `src/ui/AGENTS.md` § Open threads (chain mode's
- * activation) still lists.
  */
 export const chainShown = (): boolean => platform.chain.available;
 
@@ -57,6 +53,7 @@ export function applyChains(next: [ChainState, ChainState], seq: number): void {
   forgetShownPicks(next);
   const ids = new Set(next.flatMap((c) => c.units.map((u) => u.id)));
   keysFollowSources(prev, next, ids);
+  startPicked(next);
   levelByRole(next);
   keepUnitMeters(ids);
   // an editor's unit that left the chain, or no longer sounds (parked, withdrawn), has no window any more
@@ -91,12 +88,14 @@ function countInstanceChanges(prev: readonly ChainState[], next: readonly ChainS
 export const unitGeneration = (unit: UnitId): number => instanceChanges.get(unit) ?? 0;
 
 // The player closed a plugin's window by its own close (or it went with its unit): the plate's editor
-// press reads closed again (unit contract §2, `plugin:editor-closed` by unit).
-if (platform.chain.available)
+// press reads closed again (unit contract §2, `plugin:editor-closed` by unit). A plugin that could not take its
+// stored settings is told here, before the launch's restore starts (`rig.open`, at boot).
+if (platform.chain.available) {
   platform.chain.onEditorClosed((unit) => {
     if (editors().has(unit)) setEditors(new Set([...editors()].filter((id) => id !== unit)));
   });
-
+  platform.chain.onToneFailed(tellToneFailed);
+}
 
 // ── The keys slot follows a source (unit contract §4): a source newly applied at a chain's head makes its
 // slot the keys slot, the player's own add always, a failed one tried again unless another slot's source has
@@ -125,6 +124,34 @@ function keysFollowSources(prev: readonly ChainState[], next: [ChainState, Chain
     const keysHead = next[keysSlot].units.find(isApplied);
     if (byPlayer !== 'add' && keysSlot !== slot && keysHead?.source === true && sounds(keysHead)) continue;
     claimKeysForSource(slot, byPlayer !== undefined);
+  }
+}
+
+/** The plugins the player just added here, each with its slot's GO LIVE presses at the add and whether the add has
+ * answered `seated`. */
+const picked = new Map<UnitId, { presses: number; answered: boolean }>();
+
+/** A plugin the player added starts itself once its add answered `seated` and the feed shows it so, in either order
+ * (the feed may be first, and the host finds no unit to open an editor for before it answers): in a chain that
+ * takes input LIVE goes on, unless the player pressed it meanwhile, and the chain's first plugin opens its editor.
+ * One that seats while a lane records or waits to starts nothing, then or later: LIVE would put the microphone in
+ * the take. */
+function startPicked(next: [ChainState, ChainState]): void {
+  for (const slot of [0, 1] as const) {
+    const { units } = next[slot];
+    for (const { id, state } of units) {
+      const pick = picked.get(id);
+      if (!pick || state !== 'seated') continue;
+      const takes = takeHoldsDevice();
+      if (!takes && !pick.answered) continue;
+      picked.delete(id);
+      if (takes) continue;
+      const opens = !units.some((o) => o.kind === 'plugin' && o.id !== id && o.state === 'seated');
+      void (async () => {
+        if (chainTakesInput(slot) && livePresses(slot) === pick.presses) await startLive(slot);
+        if (opens && !editorOpen(id)) await toggleEditor(id);
+      })();
+    }
   }
 }
 
@@ -234,10 +261,19 @@ export async function addUnit(slot: 0 | 1, spec: UnitSpec): Promise<void> {
   chooseChainUnit(slot);
   const unit = mintUnitId();
   addedHere.set(unit, 'add');
+  if (spec.kind === 'plugin') picked.set(unit, { presses: livePresses(slot), answered: false });
   try {
-    await platform.chain.add(slot, unit, spec, chains()[slot].units.length);
+    const answer = await platform.chain.add(slot, unit, spec, chains()[slot].units.length);
+    const pick = picked.get(unit);
+    // one held back by a take seats long after the pick: it starts nothing
+    if (answer === 'waiting') picked.delete(unit);
+    else if (pick) {
+      pick.answered = true;
+      startPicked(chains());
+    }
   } catch (e) {
     addedHere.delete(unit);
+    picked.delete(unit);
     refuse(slot, e, 'add');
   }
 }
