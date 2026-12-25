@@ -734,7 +734,7 @@ mod engine {
         let open = opened(made.clone(), FixtureFactory::new);
         let run = in_chain::given_up(move |ctx| super::super::engine::run_with(ctx, &component_id(), open));
         let (loaded, _) = in_chain::load(PluginFormat::Vst3, &device, 0, None, run);
-        assert_eq!(loaded.err().as_deref(), Some("plugin load cancelled"));
+        assert_eq!(loaded.err().as_deref(), Some("plugin setup timed out"));
         assert_eq!(installed(&device, 0), None);
         let s = made.component();
         assert_eq!((s.activations.load(Relaxed), s.deactivations.load(Relaxed)), (1, 1));

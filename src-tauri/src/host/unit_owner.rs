@@ -963,7 +963,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
             plugin,
             Some(unit),
             &mut tone,
-            "plugin load cancelled".to_string(),
+            SETUP_TIMEOUT.to_string(),
             // Its caller answered `SETUP_TIMEOUT` already and reads nothing more.
             FailClass::Unresolved,
             &mut ready,
@@ -1381,7 +1381,7 @@ fn spawn_owner(
     let exit = HANDED_EXIT.with(|h| h.borrow_mut().take()).unwrap_or_default();
     let exit_guard = exit.guard();
     let own_exit = exit.clone();
-    let on_spawn_err = unit.clone();
+    let caller = unit.clone();
     let ctx = UnitCtx {
         unit,
         running: running.clone(),
@@ -1403,14 +1403,11 @@ fn spawn_owner(
         run(ctx)
     };
     let owner = match spawn(format!("lf-{}-unit-{id}", format.as_str()), Box::new(main)) {
-        Ok(owner) => {
-            drop(on_spawn_err);
-            owner
-        }
+        Ok(owner) => owner,
         Err(e) => {
             let why = format!("spawn unit owner thread: {e}");
-            on_spawn_err.failed(why.clone());
-            on_spawn_err.release();
+            caller.failed(why.clone());
+            caller.release();
             // No owner ran (the closure's guard, dropped unrun, sets it too).
             exit.end();
             return Err(LoadFail { why, class: FailClass::Host(Retry::Launch), exit });
@@ -1435,8 +1432,9 @@ fn spawn_owner(
     let report = match ready_rx.recv_timeout(wait) {
         Err(RecvTimeoutError::Timeout) => {
             if claim.abandon() {
-                // Setup hung before claiming: the owner will release at its claim check, and its latch
-                // is set when its thread ends.
+                // Setup hung before claiming: the plate says so now, the owner will release at its claim check,
+                // and its latch is set when its thread ends.
+                caller.timed_out(SETUP_TIMEOUT.to_string());
                 running.store(false, Release);
                 return Err(LoadFail { why: SETUP_TIMEOUT.to_string(), class: FailClass::Unresolved, exit });
             }

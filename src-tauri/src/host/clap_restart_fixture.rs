@@ -916,7 +916,7 @@ mod engine {
         let obs = Arc::new(Observed::default());
         let run = in_chain::given_up(super::unit_owner::unit_runner(vec![obs.clone()], "bleeploop.restart-fixture", None));
         let (loaded, _) = in_chain::load(PluginFormat::Clap, &device, 0, None, run);
-        assert_eq!(loaded.err().as_deref(), Some("plugin load cancelled"));
+        assert_eq!(loaded.err().as_deref(), Some("plugin setup timed out"));
         assert_eq!(installed(&device, 0), None);
         assert_eq!((obs.activations.load(Relaxed), obs.deactivations.load(Relaxed)), (1, 1));
         assert_eq!((obs.starts.load(Relaxed), obs.stops.load(Relaxed)), (0, 0), "it never played");
