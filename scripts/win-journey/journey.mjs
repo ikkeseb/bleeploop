@@ -354,7 +354,7 @@ writeFileSync(join(local, HALF, 'rig.json'), 'half');
 app = trial();
 if (await up(app, 'on the copy')) {
   await step('the copy and the page', () => {
-    const own = treeDiff(hashes, hashTree(join(local, NEW))).filter((l) => !l.includes(' EBWebView/'));
+    const own = treeDiff(Object.fromEntries(Object.entries(hashes).filter(([f]) => !f.startsWith('EBWebView/'))), hashTree(join(local, NEW), 'EBWebView'));
     app.desktop('first-start');
     const pages = ps(`Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'msedge.exe', 'chrome.exe', 'firefox.exe' -and $_.CommandLine -notmatch '--type=' } | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`);
     for (const l of pages.split(/\r?\n/).filter(Boolean)) spawnSync('taskkill', ['/T', '/F', '/PID', l.split(' ')[0]]);

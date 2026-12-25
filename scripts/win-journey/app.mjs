@@ -15,12 +15,14 @@ export function ps(script, env = {}) {
 }
 
 /** Every file under `dir`: its path below it, size and sha256. */
-export function hashTree(dir) {
+export function hashTree(dir, skip = '') {
   const out = {};
   const walk = (d) => {
     for (const e of readdirSync(d, { withFileTypes: true })) {
       const p = join(d, e.name);
-      if (e.isDirectory()) walk(p);
+      if (e.isDirectory()) {
+        if (e.name !== skip) walk(p);
+      }
       else out[relative(dir, p).replaceAll('\\', '/')] = `${statSync(p).size} ${createHash('sha256').update(readFileSync(p)).digest('hex').slice(0, 16)}`;
     }
   };
@@ -73,6 +75,9 @@ export class App {
         this.pid = Number(ps(find));
         if (!this.pid) await sleep(1000);
       }
+      // A first start's copy brings the released app's log along: only what comes after it is this app's.
+      const copied = this.logFile.replace(this.id, 'com.bleeploop.app');
+      if (!this.logStart && existsSync(copied)) this.logStart = statSync(copied).size;
       if (!this.pid) throw Error(`${this.name}: the start file started nothing in ${Date.now() - t0} ms`);
       this.startMs = Date.now() - t0;
       await sleep(3000);
