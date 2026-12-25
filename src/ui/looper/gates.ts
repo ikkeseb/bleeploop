@@ -1,7 +1,8 @@
 import { createSignal } from 'solid-js';
 import { clock, looper, sampleRate } from '../state/audio';
-import { slotChain } from '../state/chain';
-import { replacingChain } from '../state/instrument-slots';
+import { slotChain, unitsToCome } from '../state/chain';
+import { notesSlot, replacingChain } from '../state/instrument-slots';
+import { inputArmed } from '../state/native-io';
 import { framesPerBar } from '../state/quantize';
 import type { Refusal } from '../../platform';
 
@@ -100,12 +101,15 @@ function retakeOpensEmpty(): boolean {
 
 export const SOUND_LOADING = 'Wait for the sound to finish loading.';
 
-// Both a lane button and a transport key can start a take during an asynchronous recall, or while a chain's
-// unit is on its way back into the engine.
+/** A take begun now would record slot `slot` without a unit to its end: one is on its way back into the engine, or
+ * saved ones are still to come where the player is heard (LIVE, or the notes they chose). */
+const missesUnit = (slot: 0 | 1): boolean =>
+  slotChain(slot).reseating === true || (unitsToCome(slot) && (inputArmed()[slot] || notesSlot() === slot));
+
+// Both a lane button and a transport key can start a take during an asynchronous recall, or before a unit is in.
 export function recallRefusal(i: number): string | undefined {
   // As native MIDI judges a pedal (`EngineSide::between_sounds`): a take that runs is past this.
-  const reseating = (slotChain(0).reseating || slotChain(1).reseating) && !otherCapturing();
-  if (!replacingChain() && !reseating) return;
+  if (!replacingChain() && !((missesUnit(0) || missesUnit(1)) && !otherCapturing())) return;
   const state = looper.track(i)().state;
   if (state !== 'RECORDING' && state !== 'OVERDUBBING') return SOUND_LOADING;
 }

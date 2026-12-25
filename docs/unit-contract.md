@@ -179,7 +179,7 @@ interface FeedFrame {
 }
 interface ChainState {
   units: UnitState[]; latency: Frame; held: boolean;
-  restoring?: boolean; // saved units still to come (§6)
+  restoring?: boolean; // saved units still to come (§6): no add, and no REC where the slot is LIVE or its notes chosen
   reseating?: boolean; // a unit that played is on its way back (a rebuild, its restart): no REC, page or pedal, starts a take
 }
 type UnitState = UnitRecord & { // an interface cannot extend the union

@@ -139,8 +139,9 @@ pub trait EngineSide: Send + Sync {
     /// A device runs ([`super::FrameClock::running`]).
     fn running(&self) -> bool;
     /// A slot's old sound has left and its new one is not in yet (`rig/recall.rs` `Gap`), or a unit is on its way
-    /// back into its chain (`Model::reseating`), and no take runs: a take begun now would record without it to
-    /// its end.
+    /// back into its chain (`Model::reseating`), or a slot the take would record (LIVE is on, or the player chose its
+    /// notes) still waits for saved units (`Model::restoring`), and no take runs: a take begun now would record
+    /// without it to its end.
     fn between_sounds(&self) -> bool {
         false
     }
@@ -162,11 +163,15 @@ impl EngineSide for EngineHost {
     }
 
     fn between_sounds(&self) -> bool {
-        let reseating = || {
+        let waits = || {
+            let settings = self.settings();
+            let played = |slot: usize| {
+                usize::from(self.core.notes_slot.load(Relaxed)) == slot || settings.contains(&Command::SetSlotLive(slot as u8, true))
+            };
             let state = lock(&self.core.state);
-            (0..SLOT_COUNT).any(|slot| state.model.reseating(slot))
+            (0..SLOT_COUNT).any(|slot| state.model.reseating(slot) || (state.model.restoring(slot) && played(slot)))
         };
-        (self.core.sound_gaps.load(Acquire) > 0 || reseating()) && !super::rig::recall::take_runs(self)
+        (self.core.sound_gaps.load(Acquire) > 0 || waits()) && !super::rig::recall::take_runs(self)
     }
 
     fn notes_slot(&self, slot: u8) {

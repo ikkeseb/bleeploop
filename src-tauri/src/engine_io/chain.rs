@@ -589,6 +589,12 @@ impl Model {
         }
     }
 
+    /// Whether `slot` still waits for saved units ([`ChainState::restoring`]).
+    #[cfg(windows)]
+    pub(crate) fn restoring(&self, slot: usize) -> bool {
+        self.restoring[slot]
+    }
+
     pub(crate) fn snapshot(&mut self) -> ChainRev {
         if self.cached_rev != self.rev {
             let chains: [ChainState; SLOT_COUNT] = std::array::from_fn(|s| {
