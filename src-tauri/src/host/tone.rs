@@ -51,7 +51,7 @@ use std::sync::atomic::{
     AtomicBool, AtomicU64,
     Ordering::{Acquire, Relaxed, Release},
 };
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use super::owned_plugin::PluginFormat;
@@ -348,17 +348,26 @@ pub(crate) struct ToneStore {
 /// One tone file's place in the store.
 #[derive(Debug, Default)]
 struct Entry {
-    /// The redeems of this run (a unit's file). It advances only under `write` and only after the redeem's
-    /// file landed, and an owner's turn reads it without a lock.
+    /// The redeem whose tone the unit's file holds, by its number; 0 before the first of this run. It changes
+    /// only under `write` and only after the file did, and an owner's turn reads it without a lock.
     revision: AtomicU64,
     /// Held across every write of this file (and a load's read of it with its revision), so a redeem
     /// and a load's save never interleave. Another file's writes never wait on it.
-    write: Mutex<()>,
+    write: Mutex<Redeems>,
+}
+
+/// The redeems of one unit's file.
+#[derive(Debug, Default)]
+struct Redeems {
+    /// The last number given out. An undo never gives one back, so a late one finds its own or nothing.
+    issued: u64,
+    /// What each redeem that may still be undone replaced.
+    replaced: Vec<Weak<Mutex<Replaced>>>,
 }
 
 impl Entry {
     /// Nothing under the lock panics mid-write, so a poisoned one is taken as it is.
-    fn write(&self) -> MutexGuard<'_, ()> {
+    fn write(&self) -> MutexGuard<'_, Redeems> {
         self.write.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -369,12 +378,12 @@ pub(crate) struct Imported {
     pub(crate) tone: Tone,
     pub(crate) revision: u64,
     /// What the redeem replaced, for a load that never stands to put back ([`ToneStore::unredeem`]).
-    pub(crate) replaced: Option<Replaced>,
+    pub(crate) replaced: Option<Arc<Mutex<Replaced>>>,
 }
 
 /// What a redeem replaced under its unit file's lock: that file's and the pin's bytes (`None`: there was
 /// none) and the import count before it.
-#[derive(Clone, Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Replaced {
     tone: Option<Vec<u8>>,
     pin: Option<Vec<u8>>,
@@ -587,14 +596,20 @@ impl ToneStore {
 
     /// The load of the unit `key` names that redeemed (counted `revision`) never stood (an add that
     /// answered `Err`, a reload whose fresh instance never seated): put back the unit file, the pin and
-    /// the import count the redeem replaced, while no later redeem has replaced it, so the instance still
-    /// seated under the id (a reload's) saves again.
-    pub(crate) fn unredeem(&self, key: &ToneKey, revision: u64, replaced: &Replaced) {
+    /// the import count the redeem replaced, so the instance still seated under the id (a reload's) saves
+    /// again. Under a later redeem the file stays, and that one puts back what this one replaced, never this
+    /// one's tone. A second undo of one redeem finds nothing of its own.
+    pub(crate) fn unredeem(&self, key: &ToneKey, revision: u64, replaced: &Mutex<Replaced>) {
         let ToneKey { unit, .. } = key;
         let unit_file = ToneIdentity::unit_file_name(*unit);
         let unit_entry = self.entry_for(&unit_file);
-        let _unit_write = unit_entry.write();
+        let redeems = unit_entry.write();
+        let replaced = std::mem::take(&mut *replaced.lock().unwrap_or_else(PoisonError::into_inner));
         if unit_entry.revision.load(Acquire) != revision {
+            let over = |r: &Arc<Mutex<Replaced>>| r.lock().unwrap_or_else(PoisonError::into_inner).revision == revision;
+            if let Some(later) = redeems.replaced.iter().filter_map(Weak::upgrade).find(over) {
+                *later.lock().unwrap_or_else(PoisonError::into_inner) = replaced;
+            }
             return;
         }
         for (name, bytes) in [(unit_file, &replaced.tone), (ToneIdentity::unit_pin_name(*unit), &replaced.pin)] {
@@ -609,7 +624,6 @@ impl ToneStore {
                 log::warn!("tone of unit {unit}: putting back {e}");
             }
         }
-        // Only this load's keeper counted `revision`, and it ends here: the count can go back.
         unit_entry.revision.store(replaced.revision, Release);
     }
 
@@ -648,12 +662,16 @@ impl ToneStore {
         let bytes = encode(&tone);
         let file_name = ToneIdentity::unit_file_name(key.unit);
         let entry = self.entry_for(&file_name);
-        let _write = entry.write();
+        let mut redeems = entry.write();
         let pin = self.read_raw(&ToneIdentity::unit_pin_name(key.unit))?;
-        let replaced = Replaced { tone: self.read_raw(&file_name)?, pin, revision: entry.revision.load(Acquire) };
+        let replaced = Arc::new(Mutex::new(Replaced { tone: self.read_raw(&file_name)?, pin, revision: entry.revision.load(Acquire) }));
         self.write_file(&file_name, &bytes)?;
         self.drop_pin(key);
-        let revision = entry.revision.fetch_add(1, Release) + 1;
+        redeems.issued += 1;
+        let revision = redeems.issued;
+        entry.revision.store(revision, Release);
+        redeems.replaced.retain(|r| r.strong_count() > 0);
+        redeems.replaced.push(Arc::downgrade(&replaced));
         Ok(Imported { revision, tone, replaced: Some(replaced) })
     }
 
@@ -871,7 +889,7 @@ pub(crate) struct ToneKeeper {
     pinned: bool,
     /// The import count of the unit file this load's redeem wrote before it, and what that redeem
     /// replaced ([`ToneBinding::imported`]; [`ToneKeeper::undo_load`]).
-    redeemed: Option<(u64, Replaced)>,
+    redeemed: Option<(u64, Arc<Mutex<Replaced>>)>,
 }
 
 impl ToneKeeper {
@@ -1018,8 +1036,8 @@ impl ToneKeeper {
     /// The unit's load (an add's, or a reload's fresh instance) ended without ever applying a seat: what
     /// it wrote goes, so no file is left for an instance that never stood: the pin this load wrote
     /// ([`ToneStore::unpin`]), or its token's redeem, which puts back what it replaced
-    /// ([`ToneStore::unredeem`]; the caller parks the token's tone again). Each only while no later
-    /// redeem replaced it. A pin or a tone the unit had before this load stays.
+    /// ([`ToneStore::unredeem`]; the caller parks the token's tone again). Neither touches what a later
+    /// redeem wrote. A pin or a tone the unit had before this load stays.
     pub(crate) fn undo_load(&mut self) {
         let Some(b) = &self.binding else { return };
         if let Some((revision, replaced)) = self.redeemed.take() {
@@ -1626,14 +1644,57 @@ mod tests {
 
         // Over a tone of its own, with a later redeem landing before the undo: the later one stays.
         let imported = dir.store().redeem(&key, tone(b"session's")).unwrap();
-        assert_eq!(imported.revision, 1, "the undone redeem's count went back");
+        assert_eq!(imported.revision, 2, "the undone redeem's count is not given again");
         let mut binding = dir.unit_binding(6, 0, identity());
         binding.imported = Some(imported);
         let mut fresh = ToneKeeper::new(Some(binding), Arc::new(AtomicBool::new(false)));
         let newer = dir.store().redeem(&key, tone(b"newer")).unwrap();
         fresh.undo_load();
         assert_eq!(dir.store().load_for_restore_key(&key).0.unwrap().unwrap().state, b"newer", "a later redeem stays");
-        assert_eq!(newer.revision, 2);
+        assert_eq!(newer.revision, 3);
+    }
+
+    /// Two reloads of one unit that both fail, whose undoes run in either order, and one of them twice (the
+    /// reload that timed out, then its late thread): the unit's own tone is back, a save made since stays, and
+    /// no import count is given twice.
+    #[test]
+    fn failed_redeems_undone_in_any_order_leave_the_units_own_tone() {
+        let dir = TempDir::new("unit-undo-order");
+        let load = |unit, imported| ToneKeeper::new(Some(ToneBinding { imported, ..dir.unit_binding(unit, 0, identity()) }), Arc::new(AtomicBool::new(false)));
+        for (unit, first_first) in [(7, true), (8, false)] {
+            let key = ToneKey { unit, slot: 0, identity: identity() };
+            let on_file = || dir.store().load_for_restore_key(&key).0.unwrap().unwrap().state;
+            let mut own = load(unit, None);
+            own.save("X", || Ok(Some(b"own".to_vec()))).unwrap();
+            let redeem = |state: &[u8]| {
+                let imported = dir.store().redeem(&key, tone(state)).unwrap();
+                (imported.revision, load(unit, Some(imported)))
+            };
+            let ((one, mut first), (two, mut second)) = (redeem(b"first"), redeem(b"second"));
+            if first_first {
+                first.undo_load();
+                assert_eq!(on_file(), b"second", "the second reload's tone stands while it loads");
+                second.undo_load();
+            } else {
+                second.undo_load();
+                first.undo_load();
+            }
+            assert_eq!(on_file(), b"own", "first undone first: {first_first}");
+            assert_eq!(own.save("X", || Ok(Some(b"newer".to_vec()))).unwrap().not_stored, None, "the seated instance saves again");
+            let (three, mut third) = redeem(b"third");
+            assert!(one < two && two < three, "a count is given once: {one}, {two}, {three}");
+            first.undo_load();
+            assert_eq!(on_file(), b"third");
+            third.undo_load();
+            assert_eq!(on_file(), b"newer");
+            // One undone between two others that both fail later.
+            let ((_, mut under), (_, mut between)) = (redeem(b"under"), redeem(b"between"));
+            between.undo_load();
+            let (_, mut over) = redeem(b"over");
+            under.undo_load();
+            over.undo_load();
+            assert_eq!(on_file(), b"newer");
+        }
     }
 
     #[test]
