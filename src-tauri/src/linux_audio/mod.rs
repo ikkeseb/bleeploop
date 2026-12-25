@@ -694,7 +694,7 @@ impl EngineHost {
             // The ports' lock goes before the input's resend, which sends through `settings`.
             slot_ports.replace(old, Some(new_ports));
             drop(slot_ports);
-            run.frame = 0;
+            self.count_from_zero(&mut run);
             let (fold, _) = run.input.take_rebuilt();
             run.input.resend(self, fold);
             return Ok(started);
@@ -735,10 +735,7 @@ impl EngineHost {
         }
         drop(settings);
         drop(ports);
-        run.frame = 0;
-        // It counts from 0: the frame the old engine stopped at would keep the tuner blank for as long as that ran.
-        self.core.tuner_fence.store(0, Relaxed);
-        self.core.tuner_breaks.fetch_add(1, Release);
+        self.count_from_zero(&mut run);
         run.input.resend(self, fold);
         drop(run);
         if let Some(old) = old {
@@ -747,6 +744,14 @@ impl EngineHost {
             }
         }
         Ok(started)
+    }
+
+    /// A new engine counts its frames from 0. The frame the old one stopped at (`stop_device`) would keep the
+    /// tuner blank for as long as that one ran.
+    fn count_from_zero(&self, run: &mut Run) {
+        run.frame = 0;
+        self.core.tuner_fence.store(0, Relaxed);
+        self.core.tuner_breaks.fetch_add(1, Release);
     }
 
     // The caller owns device_op. During jack_client_close the old rings stay reachable,
