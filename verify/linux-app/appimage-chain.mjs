@@ -854,7 +854,12 @@ try {
       await inputLive('P6.live');
       const plate = `.slot--a .unit[data-unit="${ids.gain}"]`;
       // The editor from the plate's menu (a narrow row folds the plate's editor glyph into it).
-      const wasOpen = await plateItem(ids.gain, 'Editor');
+      // Its add opened it, the chain's first plugin: that press closed it, and the next opens it again.
+      let wasOpen = await plateItem(ids.gain, 'Editor');
+      if (wasOpen === 'true') {
+        await sleep(1000);
+        wasOpen = await plateItem(ids.gain, 'Editor');
+      }
       await wd.click(await wd.find(`${plate} .unit__name`));
       const slider = `#unit-${ids.gain}-params input[aria-label="Gain"]`;
       const gainBefore = await until('the gain drawer', () => wd.exec(`return document.querySelector('${slider}')?.value ?? null`), 5000);

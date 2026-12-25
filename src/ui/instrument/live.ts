@@ -7,7 +7,7 @@ import { chainShown, chainTakesInput } from '../state/chain';
 
 /**
  * GO LIVE per slot: the one press path for the slot's cap (`SlotControls.tsx`) and the named action
- * (`src/app/actions.ts`), and a fresh effect pick's auto-start (`PluginControls.tsx`), with their
+ * (`src/app/actions.ts`), and a fresh effect pick's auto-start (`PluginControls.tsx`, `state/chain.ts`), with their
  * in-flight and error state kept per slot rather than per mounted cap. A press is the engine's toggle
  * (`native-io.ts`): every accepted press reaches the engine in order, and none is dropped while another
  * is in flight (`liveBusy` only shows it: a press op is no source op, so the cap stays pressable and a
@@ -53,12 +53,17 @@ async function liveOp(slot: 0 | 1, quiet: boolean, wentLive: boolean, send: (own
   }
 }
 
+const presses: [number, number] = [0, 0];
+/** How many times GO LIVE was pressed on slot `slot`: a fresh pick's auto-start yields to a press made since. */
+export const livePresses = (slot: 0 | 1): number => presses[slot];
+
 /**
  * Press slot `slot`'s GO LIVE / INPUT LIVE: one op on the slot's chain that sends the engine's toggle,
  * or a live-off once the slot's source takes no input. Every call is a press, even one made while
  * another is in flight.
  */
 export function toggleLive(slot: 0 | 1): Promise<void> {
+  presses[slot]++;
   const wentLive = !inputArmed()[slot];
   return liveOp(slot, false, wentLive, (ownToast) => serializeLive(slot, () => pressEngineLive(slot, liveShown(slot), ownToast)));
 }

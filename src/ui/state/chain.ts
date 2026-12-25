@@ -17,6 +17,7 @@ import { samePluginDescriptor } from './plugin-descriptor';
 import { dropLevelByRole, levelByRoleUnit, RESTORING, restoringRig } from './rig-recall';
 import { defaultPluginLevel, synthParams } from './rig-record';
 import { keepUnitMeters } from '../units/unit-meters';
+import { livePresses, startLive } from '../instrument/live';
 
 /**
  * The chain per slot as the UI knows it (`docs/unit-contract.md` §2): each slot's units in order, as the
@@ -51,6 +52,7 @@ export function applyChains(next: [ChainState, ChainState], seq: number): void {
   forgetShownPicks(next);
   const ids = new Set(next.flatMap((c) => c.units.map((u) => u.id)));
   keysFollowSources(prev, next, ids);
+  startPicked(next);
   levelByRole(next);
   keepUnitMeters(ids);
   // an editor's unit that left the chain, or no longer sounds (parked, withdrawn), has no window any more
@@ -119,6 +121,27 @@ function keysFollowSources(prev: readonly ChainState[], next: [ChainState, Chain
     const keysHead = next[keysSlot].units.find(isApplied);
     if (byPlayer !== 'add' && keysSlot !== slot && keysHead?.source === true && sounds(keysHead)) continue;
     claimKeysForSource(slot, byPlayer !== undefined);
+  }
+}
+
+/** The plugins the player just added here, each with its slot's GO LIVE presses at the add. */
+const picked = new Map<UnitId, number>();
+
+/** A plugin the player added starts itself once the feed shows it seated: in a chain that takes input LIVE goes
+ * on, unless the player pressed it meanwhile, and the chain's first plugin opens its editor. */
+function startPicked(next: [ChainState, ChainState]): void {
+  for (const slot of [0, 1] as const) {
+    const { units } = next[slot];
+    for (const { id, state } of units) {
+      const at = picked.get(id);
+      if (at === undefined || state !== 'seated') continue;
+      picked.delete(id);
+      const opens = !units.some((o) => o.kind === 'plugin' && o.id !== id && o.state === 'seated');
+      void (async () => {
+        if (chainTakesInput(slot) && livePresses(slot) === at) await startLive(slot);
+        if (opens && !editorOpen(id)) await toggleEditor(id);
+      })();
+    }
   }
 }
 
@@ -228,10 +251,13 @@ export async function addUnit(slot: 0 | 1, spec: UnitSpec): Promise<void> {
   chooseChainUnit(slot);
   const unit = mintUnitId();
   addedHere.set(unit, 'add');
+  if (spec.kind === 'plugin') picked.set(unit, livePresses(slot));
   try {
-    await platform.chain.add(slot, unit, spec, chains()[slot].units.length);
+    // one held back by a take seats long after the pick: it starts nothing
+    if ((await platform.chain.add(slot, unit, spec, chains()[slot].units.length)) === 'waiting') picked.delete(unit);
   } catch (e) {
     addedHere.delete(unit);
+    picked.delete(unit);
     refuse(slot, e, 'add');
   }
 }
