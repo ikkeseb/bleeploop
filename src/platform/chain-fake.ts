@@ -34,7 +34,7 @@
  * Pure of DOM and Solid: a Node guard can import it (no timer starts at module load).
  */
 import { UNIT_PARAM_DEFS, type ParamRange } from '../params.ts';
-import type { ChainCaps, ChainHost, PluginDescriptor, PluginParamDesc, RecallUnit } from './host';
+import type { ChainHost, PluginDescriptor, PluginParamDesc, RecallUnit } from './host';
 import { FULL_CHAIN_CAPS, JACK_CHAIN_CAPS } from './host.ts'; // explicit .ts: Node guards import this file
 import {
   MAX_UNITS,
@@ -99,9 +99,6 @@ export interface ChainFake {
   /** Probe seam: what a seated plugin unit's `listParams` answers, by unit (the canned plugins list none);
    * a `setParameter` moves the listed value once it applies. */
   readonly params: Map<UnitId, PluginParamDesc[]>;
-  /** Probe seam: while set, a `setParameter` waits for it before its value applies and its call settles, as
-   * a set the plugin has not taken yet. */
-  holdParam: Promise<void> | null;
   /** Probe seam: the plugin reports a wholesale change (`onParamsChanged`, a preset load), a microtask later. */
   paramsChanged(unit: UnitId): void;
   /** Probe seam: while set, a take holds the alignment, as a scripted recording lane does; cleared (and
@@ -735,20 +732,13 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
     return t.state;
   }
 
-  /** Caps a probe assigned at run time (`chain.caps = …`, e.g. session-tones' host without tones). */
-  let capsSet: ChainCaps | undefined;
   const host: ChainHost = {
     get available() {
       return deps.forced();
     },
-    /** A probe standing in for the JACK chain profile sets `window.__lfChainCaps = 'jack'` before the app loads;
-     * one that swaps caps mid-run assigns them (without the setter, that assignment was silently dropped). */
+    /** A probe standing in for the JACK chain profile sets `window.__lfChainCaps = 'jack'` before the app loads. */
     get caps() {
-      if (capsSet) return capsSet;
       return (globalThis as { __lfChainCaps?: unknown }).__lfChainCaps === 'jack' ? JACK_CHAIN_CAPS : FULL_CHAIN_CAPS;
-    },
-    set caps(caps: ChainCaps) {
-      capsSet = caps;
     },
     async add(slot, unit, spec, at, toneToken) {
       fake.calls.push(['add', slot, unit, structuredClone(spec), at, ...(toneToken === undefined ? [] : [toneToken])]);
@@ -1084,8 +1074,6 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
       fake.calls.push(['setParameter', unit, paramId, value]);
       guard();
       seatedPlugin(unit);
-      const hold = fake.holdParam;
-      if (hold) await hold;
       const p = pluginParams.get(unit)?.find((q) => q.id === paramId);
       if (p) p.value = value;
     },
@@ -1331,7 +1319,6 @@ export function createChainFake(deps: ChainFakeDeps): WiredChainFake {
     holdLoading: null,
     failures: new Map(),
     params: pluginParams,
-    holdParam: null,
     paramsChanged(unit) {
       queueMicrotask(() => paramsChangedCbs.forEach((cb) => cb(unit)));
     },
