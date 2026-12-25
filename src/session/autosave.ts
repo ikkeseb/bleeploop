@@ -27,13 +27,15 @@
  *   save still missed offers the last saved jam, and bringing it back says that the newest loop is missing.
  * - The session worker encodes and writes each save (`saveRecovery`), off this thread. Everything else the
  *   store does (reads, deletes, a kept jam becoming the latest) runs here, on the same queue (`serialized`),
- *   but for one read: boot has the worker read and decode the latest jam while the device opens
- *   (`readAhead`). Only the startup restore takes it, and reads again unless it is still what the store holds.
+ *   but for one read: the page's first step asks for the latest jam (`recovery-ahead.ts`), and the worker
+ *   decodes it while the device opens (`readAhead`). Only the startup restore takes it, and reads again
+ *   unless it is still what the store holds.
  */
 import { createSignal } from 'solid-js';
 import { notifyError, notifyNote } from '../notify';
 import { TIME_SIGNATURES } from '../platform';
-import { encodeRecovery, readLatestInWorker, saveRecovery } from './recovery-encode';
+import { latestAhead } from './recovery-ahead';
+import { encodeRecovery, readArchiveInWorker, saveRecovery } from './recovery-encode';
 import {
   conflictsAt, elsewhere, InvalidRecord, keptKey, KEPT_PREFIX, LATEST, openDatabase, readRecord, requestResult, STORE,
   transactionDone, write as writeStore,
@@ -142,14 +144,22 @@ function recordRate(record: RecoveryRecord): number | undefined {
 }
 
 /** The latest jam as `readAhead` read it; null when none was, once it was taken, and once the store changed. */
-let ahead: Promise<Awaited<ReturnType<typeof readLatestInWorker>> | null> | null = null;
+let ahead: ReturnType<typeof decodeLatest> | null = null;
 const dropAhead = () => { ahead = null; };
+
+/** The latest jam, decoded at its own rate; null when there is none or its record names no rate. */
+async function decodeLatest() {
+  const latest = await latestAhead();
+  if (latest?.rate === undefined) return null;
+  const { rate, savedAt, bytes } = latest;
+  return { rate, savedAt, read: await readArchiveInWorker(bytes, rate, TIME_SIGNATURES) };
+}
 
 /** Boot, before the device opens: read and decode the latest jam for the startup restore. A failure is silent,
  * since the restore then reads for itself. Returns what lets go of it. */
 function readAhead(): () => void {
   if (!started) {
-    ahead = readLatestInWorker(TIME_SIGNATURES).catch(() => null);
+    ahead = decodeLatest().catch(() => null);
     setTimeout(dropAhead, AHEAD_MS);
   }
   return dropAhead;

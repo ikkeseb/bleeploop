@@ -87,14 +87,16 @@ function engineScript({ rate }) {
   };
 }
 
-/** Hold boot's read of the latest jam (the session worker's, `autosave.readAhead`) until
+/** Hold boot's decode of the latest jam (the session worker's first read, `autosave.readAhead`) until
  * `window.__releaseRecoveryRead()`. */
 function gateRecoveryRead() {
   const gate = Promise.withResolvers();
   window.__releaseRecoveryRead = gate.resolve;
+  let held = false;
   window.Worker = class extends window.Worker {
     postMessage(message, transfer) {
-      if (message?.latest !== true) return super.postMessage(message, transfer);
+      if (held || message?.job !== 'read') return super.postMessage(message, transfer);
+      held = true;
       void gate.promise.then(() => super.postMessage(message, transfer));
     }
   };

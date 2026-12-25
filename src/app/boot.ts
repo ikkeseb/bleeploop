@@ -30,7 +30,7 @@ import { autosave } from '../session/autosave';
 /**
  * The boot chain: subscribe to the engine's feed (its reset frame brings the engine's settings), put an
  * engine refusal on its lane, start the ASIO driver when it is the saved choice and open the saved
- * device. Beside it the session worker reads the saved jam (`autosave.readAhead`), and on JACK the device
+ * device. Beside it the session worker decodes the saved jam, asked for before the app ran (`autosave.readAhead`), and on JACK the device
  * lists are read: its open refuses a saved endpoint that is gone (`openEngineDevice`). On Windows the open waits
  * for the lists, whose prune drops a stale id. Everything that needs a running engine waits for the first device: Share output, local
  * recovery (its restore loads into an engine at the device's rate) and the plugin host, activated at

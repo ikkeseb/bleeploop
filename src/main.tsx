@@ -1,3 +1,4 @@
+import './session/recovery-ahead'; // First: it asks for the saved jam before the rest of the app runs.
 import { render } from 'solid-js/web';
 import './app.css';
 import { App } from './app.tsx';

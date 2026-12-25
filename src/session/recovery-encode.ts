@@ -82,9 +82,3 @@ export function zipInWorker(entries: ZipInput[]): Promise<Uint8Array<ArrayBuffer
 export function readArchiveInWorker(bytes: ArrayBuffer, rate: number, meters: readonly TimeSignature[]): Promise<ReturnType<typeof readSessionArchive>> {
   return runJob({ job: 'read', bytes, rate, meters }, [bytes], (data) => ('read' in data ? data.read : undefined));
 }
-
-/** The latest saved jam, read from the store and decoded in the worker, with the rate it was decoded at. */
-export function readLatestInWorker(meters: readonly TimeSignature[]) {
-  return runJob({ job: 'read', latest: true, meters }, [], (data) =>
-    'read' in data && data.saved ? { read: data.read, ...data.saved } : undefined);
-}

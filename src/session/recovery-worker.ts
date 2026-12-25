@@ -1,11 +1,10 @@
 // The session worker: every heavy step of a session file runs here, off the UI thread. The pure ones (WAV
 // encode and decode, the zip's build and parse, its CRCs) serve the export, the import and recovery, and stay
-// modules the Node guards import; recovery's saves are also written here, and its
-// latest jam read at boot (`recovery-store.ts`). The client
+// modules the Node guards import; recovery's saves are also written here (`recovery-store.ts`). The client
 // side is `recovery-encode.ts`.
 import type { TimeSignature } from '../platform';
 import { readSessionArchive } from './archive-read.ts';
-import { LATEST, readRecord, saveLatest, type SavePlan } from './recovery-store';
+import { saveLatest, type SavePlan } from './recovery-store';
 import { prepareStemArchive, snapshotBars, type StemSnapshot } from './stem-archive';
 import { parseZip } from './unzip.ts';
 import { encodeWav } from './wav.ts';
@@ -25,15 +24,12 @@ export interface RecoveryEncodeRequest {
 export type SessionWorkerRequest =
   | ({ job: 'recovery' } & RecoveryEncodeRequest)
   | { job: 'zip'; entries: ZipInput[] }
-  | { job: 'read'; bytes: ArrayBuffer; rate: number; meters: readonly TimeSignature[] }
-  /** The latest saved jam, read from the store here and decoded at its own rate: its archive never meets the
-   * page. An error when there is none or its record names no rate. */
-  | { job: 'read'; latest: true; meters: readonly TimeSignature[] };
+  | { job: 'read'; bytes: ArrayBuffer; rate: number; meters: readonly TimeSignature[] };
 
 export type RecoveryEncodeResult =
   | { bytes: Uint8Array<ArrayBuffer> }
   | { holds: true }
-  | { read: ReturnType<typeof readSessionArchive>; saved?: { rate: number; savedAt: number } }
+  | { read: ReturnType<typeof readSessionArchive> }
   /** The archive to save is ready, and written once the client answers. */
   | { packed: true }
   | { saved: true }
@@ -71,7 +67,7 @@ function latestHolds(snapshot: StemSnapshot, latest: ArrayBuffer): boolean {
   }
 }
 
-function run(data: Exclude<SessionWorkerRequest, { latest: true }>): { result: RecoveryEncodeResult; transfer: ArrayBuffer[] } {
+function run(data: SessionWorkerRequest): { result: RecoveryEncodeResult; transfer: ArrayBuffer[] } {
   if (data.job === 'read') {
     const read = readSessionArchive(data.bytes, data.rate, data.meters);
     const transfer = read.payload.tracks.flatMap((t) => t.pcm.map((c) => c.buffer as ArrayBuffer));
@@ -108,14 +104,6 @@ function run(data: Exclude<SessionWorkerRequest, { latest: true }>): { result: R
 const worker = self as unknown as DedicatedWorkerGlobalScope;
 worker.onmessage = async ({ data }: MessageEvent<SessionWorkerRequest>) => {
   try {
-    if (data.job === 'read' && 'latest' in data) {
-      const record = await readRecord(LATEST);
-      if (record?.rate === undefined) throw new Error('No saved jam at a known rate');
-      const { rate, savedAt, bytes } = record;
-      const { result, transfer } = run({ job: 'read', bytes, rate, meters: data.meters });
-      worker.postMessage({ ...result, saved: { rate, savedAt } }, transfer);
-      return;
-    }
     const { result, transfer } = run(data);
     if (data.job !== 'recovery' || !data.save || !('bytes' in result)) {
       worker.postMessage(result, transfer);
