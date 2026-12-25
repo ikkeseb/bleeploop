@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-const EVERY = ['verify/harness/', 'verify/run-probes.mjs', 'package.json', 'pnpm-lock.yaml', 'vite.config.ts',
+const EVERY = ['verify/harness/', 'verify/run-probes.mjs', 'package.json', 'pnpm-lock.yaml', 'vite.config.ts', 'src/params.ts',
   'index.html', 'tsconfig.json', 'src/main.tsx', 'src/app.tsx', 'src/env.d.ts', 'src/platform/host.web.ts',
   'src/platform/host.inert.ts', 'src/platform/index.ts'];
 const LAYOUT = ['contact-sheet', 'layout-reachability', 'transport-auto-layout'];

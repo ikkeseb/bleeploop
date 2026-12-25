@@ -1,7 +1,8 @@
 import { For, Show } from 'solid-js';
+import type { InputSendParamDef } from '../../params';
 import type { InputSendId } from '../../platform';
 import { formatVal } from '../looper/FxPanel';
-import { engineInputSends, type InputSendParamDef } from '../state/engine-store';
+import { engineInputSends } from '../state/engine-store';
 import { RowPopoverPanel, createRowPopover } from '../instrument/RowPopover';
 import { Icon } from '../instrument/icons';
 import '../looper/fxpanel.css';

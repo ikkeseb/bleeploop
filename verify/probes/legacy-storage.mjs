@@ -102,7 +102,7 @@ const OLDER_INSTALL = {
 
 const MINIMAL_INSTALL = { 'lf.masterVolume': '0.8' };
 
-/** The full older install with RING MOD off at its defaults (`engine-store.ts` `INPUT_SEND_PARAMS`): bound
+/** The full older install with RING MOD off at its defaults (`src/params.ts` `INPUT_SEND_PARAMS`): bound
  * to no pedal, it is the send §6 does not migrate. */
 const CHAIN_INSTALL = { ...OLDER_INSTALL, 'lf.inputSend.ringFreq': '440', 'lf.inputSend.ringLevel': '0.5' };
 /** Native MIDI's first `bindings` report for it: one REC/DUB pedal, no IN FX pedal. */

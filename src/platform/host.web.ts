@@ -30,6 +30,7 @@ import {
   type SnapshotTrack,
   type StereoPcm,
 } from './engine-wire.ts'; // explicit .ts: Node guards import this file
+import { FX_META, FX_PARAM_DEFS, defaultFxStates } from '../params.ts';
 import { decodeInputItem, decodeMidiEvent, type Dropped, type ImportReport, type InputEvent, type InputItem, type MidiEvent } from './midi-wire.ts';
 import { CANNED_PLUGINS, createChainFake, type ChainFake } from './chain-fake.ts';
 
@@ -397,44 +398,13 @@ function rigFake(): RigFake {
 
 const NO_ENGINE = 'The native engine is unavailable in the browser build.';
 
-/**
- * A fresh or cleared lane's mix, as the engine's (`LaneMix::default`): unity, unmuted, a plain sum, every
- * effect bypassed at its defaults (the defaults of `FX_PARAM_DEFS`, `src/ui/state/fx-metadata.ts`, which
- * this file may not import; the engine-wire guard holds them equal).
- */
+/** A fresh or cleared lane's mix, as the engine's (`LaneMix::default`): unity, unmuted, a plain sum, every
+ * effect bypassed at its defaults. */
 export function defaultLaneMix(): LaneMix {
-  return {
-    volume: 1,
-    muted: false,
-    dubFeedback: 1,
-    fx: [
-      { bypassed: true, params: { cutoff: 1200, q: 2 } },
-      { bypassed: true, params: { semitones: 0 } },
-      { bypassed: true, params: { rate: 1 } },
-      { bypassed: true, params: { time: 1, feedback: 0.4, mix: 0.3 } },
-      { bypassed: true, params: { amount: 0.3 } },
-    ],
-  };
+  return { volume: 1, muted: false, dubFeedback: 1, fx: defaultFxStates() };
 }
 
-const FX_ORDER = ['filter', 'pitch', 'stutter', 'delay', 'reverb'] as const;
 const copyMix = (m: LaneMix): LaneMix => ({ ...m, fx: m.fx.map((f) => ({ bypassed: f.bypassed, params: { ...f.params } })) });
-
-/**
- * Each FX param's range as the engine applies it (`lf_engine::dsp::fx::FX_PARAM_DEFS`): clamped, and an
- * `integer` one rounded half up. The UI's `FX_PARAM_DEFS` holds the same; the engine-wire guard holds
- * them equal.
- */
-export const FX_PARAM_RANGES: Readonly<Record<string, { min: number; max: number; integer: boolean }>> = {
-  cutoff: { min: 120, max: 14000, integer: false },
-  q: { min: 0.1, max: 14, integer: false },
-  semitones: { min: -12, max: 12, integer: true },
-  rate: { min: 0, max: 3, integer: true },
-  time: { min: 0, max: 3, integer: true },
-  feedback: { min: 0, max: 0.95, integer: false },
-  mix: { min: 0, max: 1, integer: false },
-  amount: { min: 0, max: 1, integer: false },
-};
 
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 
@@ -470,14 +440,15 @@ function applyMixCommand(c: EngineCommand): void {
     else if (m) delete m.pan;
   } else if ('SetFxBypass' in c) {
     const [lane, kind, bypassed] = c.SetFxBypass;
-    const fx = at(lane)?.fx[FX_ORDER.indexOf(kind)];
+    const fx = at(lane)?.fx[FX_META.findIndex((m) => m.kind === kind)];
     if (fx) fx.bypassed = bypassed;
   } else if ('SetFxParam' in c) {
     const [lane, key, value] = c.SetFxParam;
     const fx = at(lane)?.fx.find((f) => key in f.params);
-    const range = FX_PARAM_RANGES[key];
-    if (!fx || !range || !Number.isFinite(value)) return;
-    fx.params[key] = clamp(range.integer ? Math.round(value) : value, range.min, range.max);
+    const def = Object.values(FX_PARAM_DEFS).flat().find((d) => d.key === key);
+    if (!fx || !def || !Number.isFinite(value)) return;
+    // As the engine applies it: an integer one rounded half up, then clamped.
+    fx.params[key] = clamp(def.integer ? Math.round(value) : value, def.min, def.max);
   } else if ('Copy' in c) {
     if (fakeMixes[c.Copy]) copyLatches[c.Copy] = copyMix(fakeMixes[c.Copy]);
   } else if ('ActionOn' in c && c.ActionOn[1] === 'Copy') {
@@ -796,7 +767,7 @@ function applyMixLoad(header: LoadHeader): void {
     applyMixCommand({ SetDubFeedback: [lane, mix.dubFeedback] });
     applyMixCommand({ SetPan: [lane, mix.pan ?? 0] });
     mix.fx.forEach((f, k) => {
-      applyMixCommand({ SetFxBypass: [lane, FX_ORDER[k], f.bypassed] });
+      applyMixCommand({ SetFxBypass: [lane, FX_META[k].kind, f.bypassed] });
       for (const [key, value] of Object.entries(f.params)) applyMixCommand({ SetFxParam: [lane, key as FxParamId, value] });
     });
   }
