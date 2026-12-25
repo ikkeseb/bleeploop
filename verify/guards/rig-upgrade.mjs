@@ -1,5 +1,5 @@
-// verify/guards/rig-upgrade.mjs — the rig record's upgrade (src/ui/state/rig-record.ts, unit contract §6) in
-// plain Node: a v0.8.9 profile's upgrade into the record the page imports, case by case (a plugin slot found
+// verify/guards/rig-upgrade.mjs — the rig record's upgrade (src/ui/state/rig-record.ts, unit contract §6):
+// a v0.8.9 profile's upgrade into the record the page imports, case by case (a plugin slot found
 // or missing from the scan, an effect or not, a stored level; the legacy crash marker; a SYNTH from
 // `lf.slotSource`; unset sources, the guitar-first install's included; an Off slot's input level; each send
 // on, off, at its defaults or not, bound to a pedal or not, no bindings report at all; the OTT, which v0.8.9
@@ -18,7 +18,9 @@
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { boundKinds, defaultPluginLevel, serializeRig, storedSlotSource, synthParams as synthUnitParams, upgradeRig } from '../../src/ui/state/rig-record.ts';
+import '../harness/hooks.ts';
+
+const { boundKinds, defaultPluginLevel, legacyBound, serializeRig, storedSlotSource, synthParams: synthUnitParams, upgradeRig } = await import('../../src/ui/state/rig-record.ts');
 
 let passed = 0;
 let failed = 0;
@@ -264,8 +266,6 @@ check('the text: a plugin keeps its name inside plugin; an empty pending is not 
 // boot hands `legacyBound`; `known` stands in for `midi.ts` `bindingsKnown`, whose report JACK never sends
 // (`linux_audio/input.rs` sends only `held`). The JACK boot itself runs below.
 
-await import('../harness/hooks.ts');
-const { legacyBound } = await import('../../src/ui/state/rig-record.ts');
 /** The IPC the platform sends, `[command, args]`, and what answers it: `answer(command, args)` per stage. */
 let ipc = [];
 let answer = (command) => (command === 'rig_open' ? { status: 'absent', volumes: null, notice: null } : undefined);

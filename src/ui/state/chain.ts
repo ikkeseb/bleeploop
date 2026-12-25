@@ -12,12 +12,12 @@ import {
   type UnitState,
 } from '../../platform';
 import { notifyError } from '../../notify';
-import { activeSlot, availablePlugins, claimKeysForSource, playerChose, setActiveSlot, setSlotLevel, synthGains } from './instrument';
+import { activeSlot, availablePlugins, claimKeysForSource, playerChose, setActiveSlot, setSlotLevel } from './instrument';
 import { takeHoldsDevice } from './engine-store';
 import { withAt } from './instrument-slots';
 import { samePluginDescriptor } from './plugin-descriptor';
-import { dropLevelByRole, levelByRoleUnit, RESTORING, restoringRig } from './rig-recall';
-import { defaultPluginLevel, synthParams } from './rig-record';
+import { RESTORING, restoringRig } from './rig-recall';
+import { defaultPluginLevel, dropLevelByRole, levelByRoleUnit, synthGains, synthParams } from './rig-record';
 import { keepUnitMeters } from '../units/unit-meters';
 import { livePresses, startLive } from '../instrument/live';
 

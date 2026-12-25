@@ -1,4 +1,4 @@
-// verify/guards/rig-recall.mjs — the REAL src/ui/state/rig-recall.ts under the verify hooks: which saved
+// verify/guards/rig-recall.mjs — the REAL src/ui/state/rig-record.ts under the verify hooks: which saved
 // plugins an older install's upgrade reads, and from which keys. The owner's build (no `VITE_LF_PROBE`) reads the
 // `lf.` keys; the native probes that restart the app (`recall-restart`, `tone-recall`) keys of their own, never
 // the owner's nor each other's; every other DEV native probe reads none. Each case loads a fresh generation
@@ -21,8 +21,8 @@ async function read(probe, seed) {
   store.clear();
   for (const [who, rig] of Object.entries(seed)) store.set(KEYS[who], JSON.stringify(rig));
   globalThis.__importMetaEnv = probe === undefined ? { DEV: true } : { DEV: true, VITE_LF_PROBE: probe };
-  const m = await import(`../../src/ui/state/rig-recall.ts?g=${++generation}`);
-  return m.savedRig();
+  const m = await import(`../../src/ui/state/rig-record.ts?g=${++generation}`);
+  return m.savedRig().rig;
 }
 
 const each = { owner: [FX, null], 'recall-restart': [null, SYN], 'tone-recall': [SYN, SYN], 'editor-smoke': [FX, SYN] };

@@ -8,12 +8,9 @@ import { createSignal } from 'solid-js';
 import { SYNTHS } from './instruments';
 import { input, platform, sendEngine, sendEngineAlone, type PluginDescriptor } from '../../platform';
 import { notifyError } from '../../notify';
-import { activeSlot, guitarFirstInstall, nativeHostReady, setActiveSlotSignal, slotPendingCounts, withAt } from './instrument-slots';
+import { activeSlot, nativeHostReady, setActiveSlotSignal, slotPendingCounts, withAt } from './instrument-slots';
 import { disarmEngineLive } from './native-io';
-import { noteFailedRead, readStoredNumber } from './persist';
-import { dropLevelByRole, recallInFlight, savedRig, type SavedRig } from './rig-recall';
-import { legacySlotVolume, SLOT_GAIN_MAX, type LegacySnapshot } from './rig-record';
-import { pluginDescriptorKey, samePluginDescriptor } from './plugin-descriptor';
+import { dropLevelByRole, SLOT_GAIN_MAX, upgradeLevels } from './rig-record';
 import { appliedHead, headSynthPick } from './chain';
 
 // ── The plugin library ────────────────────────────────────────────────────────────────────────────────
@@ -131,66 +128,13 @@ export function activeSourceKey(): string {
   return `${i}:${appliedHead(i)?.id ?? ''}`;
 }
 
-// ── The old keys, for the rig record's upgrade ────────────────────────────────────────────────────────
-
-const sourceKey = (slot: 0 | 1) => `lf.slotSource.${slot}`;
-const inputGainKey = (slot: 0 | 1) => `lf.slotInputGain.${slot}`;
-const synthGainKey = (id: string) => `lf.synthGain.${id}`;
-const pluginGainKey = (slot: 0 | 1, desc: Pick<PluginDescriptor, 'format' | 'path' | 'id'>) =>
-  `lf.pluginGain.${slot}.${pluginDescriptorKey(desc)}`;
-/** What a slot no source was stored for played. */
-const DEFAULT_IDS = ['lead', 'bass'] as const;
-const guitarFirst = guitarFirstInstall();
-
-function savedSource(slot: 0 | 1): string | null {
-  try {
-    return localStorage.getItem(sourceKey(slot));
-  } catch {
-    noteFailedRead();
-    return null; // unreadable: the default synth
-  }
-}
-
-/** Each built-in instrument's level as the fixed slots kept it, by `SYNTHS` id. */
-export const synthGains = (): Readonly<Record<string, number>> =>
-  Object.fromEntries(SYNTHS.map((s) => [s.id, readStoredNumber(synthGainKey(s.id), 1, 0, SLOT_GAIN_MAX)]));
-
-/**
- * The legacy slot keys through the resolvers that read them today, for the rig record's upgrade (unit
- * contract §6): per slot the legacy recall's plugin (`legacy`) with what this launch's `scan` says of it and
- * its stored level, the stored source, the input level; the guitar-first install and each instrument's level.
- */
-export function legacyRigSnapshot(
-  scan: readonly PluginDescriptor[],
-  legacy: SavedRig,
-): Pick<LegacySnapshot, 'slots' | 'guitarFirst' | 'synthGains'> {
-  const slot = (n: 0 | 1): LegacySnapshot['slots'][0] => {
-    const saved = legacy[n];
-    const found = saved && scan.find((d) => samePluginDescriptor(d, saved));
-    const stored = saved ? readStoredNumber(pluginGainKey(n, saved), Number.NaN, 0, SLOT_GAIN_MAX) : Number.NaN;
-    return {
-      plugin: saved && { ref: { ...saved }, isEffect: found?.isEffect, stored: Number.isNaN(stored) ? null : stored },
-      savedSource: savedSource(n),
-      defaultSynth: DEFAULT_IDS[n],
-      inputGain: readStoredNumber(inputGainKey(n), 1, 0, SLOT_GAIN_MAX),
-    };
-  };
-  return { slots: [slot(0), slot(1)], guitarFirst, synthGains: synthGains() };
-}
-
-/** Each slot's level as the upgrade derives it from the old keys (the plugin's scan kind not known yet). */
-function upgradeLevels(): [number, number] {
-  const { slots } = legacyRigSnapshot([], savedRig());
-  return [legacySlotVolume(slots[0], guitarFirst, recallInFlight()), legacySlotVolume(slots[1], guitarFirst, recallInFlight())];
-}
-
 // ── Each slot's level ─────────────────────────────────────────────────────────────────────────────────
 
 export { SLOT_GAIN_MAX };
 
 // After the slot's chain, 0..SLOT_GAIN_MAX, kept by the native rig record (`engine_io/rig/`). The fader shows the
 // player's latest gesture, else the latest reset frame's slot gain (the engine's settings memory), else what
-// `rig.open` answered, else the level the upgrade derives from the old keys (`legacySlotVolume`) until the import
+// `rig.open` answered, else the level the upgrade derives from the old keys (`upgradeLevels`) until the import
 // answers (`showRigLevels`). A gesture is a plain `SetSlotGain`, and native keeps it in the record (D2: the
 // player's level wins over the record's); a reset frame or an answer that arrives after it names an older level.
 // The fader stays where the player put it: a refused gesture goes again alone until the engine takes it or a newer

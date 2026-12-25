@@ -1,6 +1,6 @@
 import { initAudioDeviceSettings, refreshAndPruneDevices } from '../ui/state/audio-devices';
-import { availablePlugins, legacyRigSnapshot, levelIsPlayers, scanForPlugins, showRigLevels } from '../ui/state/instrument';
-import { endHandover, importRig, openRig, type SavedRig } from '../ui/state/rig-recall';
+import { availablePlugins, levelIsPlayers, scanForPlugins, showRigLevels } from '../ui/state/instrument';
+import { endHandover, importRig, openRig } from '../ui/state/rig-recall';
 import { legacyBound } from '../ui/state/rig-record';
 import { bindingsKnown } from '../ui/state/midi';
 import { setNativeHostReady } from '../ui/state/instrument-slots';
@@ -14,7 +14,6 @@ import {
   openEngineDevice,
   restoreEngineShare,
   startEngineStore,
-  storedInputSends,
   whenDevice,
 } from '../ui/state/engine-store';
 import { session } from '../ui/state/audio';
@@ -86,15 +85,15 @@ export function bootEngine(): () => void {
           void full();
         }
       };
-      // Which old sends a learned pedal keeps: the first bindings report's, waited for only where native
-      // MIDI sends one (not on JACK: `caps.pedalBindings`).
-      const snapshot = async (found: readonly PluginDescriptor[], saved: SavedRig) => ({
-        ...legacyRigSnapshot(found, saved),
-        sends: storedInputSends(),
-        bound: await legacyBound(platform.chain.caps, bindingsKnown),
+      const handover = importRig(opening?.answer ?? Promise.resolve(null), {
+        levels: showRigLevels,
+        scan,
+        // The first bindings report's, waited for only where native MIDI sends one (not on JACK).
+        bound: () => legacyBound(platform.chain.caps, bindingsKnown),
+        mint: mintUnitId,
+        levelIsPlayers,
+        ready: () => engineDevice() !== null,
       });
-      const ready = () => engineDevice() !== null;
-      const handover = importRig(opening?.answer ?? Promise.resolve(null), { levels: showRigLevels, scan, snapshot, mint: mintUnitId, levelIsPlayers, ready });
       // An open still unanswered holds back no library: its import follows whenever it answers.
       if (openedInTime) await handover;
       // A handover that asked for no scan (a record already kept, or none to upgrade) starts the full one here.

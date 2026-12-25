@@ -2,80 +2,16 @@
  * OWNS: the page's side of rig recall (`docs/unit-contract.md` §1, §6). The rig record, its writer, the restore
  * and the crash marker are the native host's (`engine_io/rig/`, its rules `src-tauri/crates/lf-rig`), on Windows
  * and on JACK alike; never an arm is kept, so GO LIVE stays one press. The page hands over the old keys' upgrade
- * once (`openRig`, `importRig`; the record's shape and the upgrade: `rig-record.ts`) and never reads or writes a
- * record itself. What the restore forgot or held back reaches the page in an answer or, raised after the open
+ * once (`openRig`, `importRig`; the upgrade itself: `rig-record.ts`) and never reads or writes a record itself. What the restore forgot or held back reaches the page in an answer or, raised after the open
  * answered, as native's `rig:notice` event, which the page listens for before it opens; it shows each page once
  * (`tellNotice`). With no native record (`platform.rig.available` off), the browser fake without `__lfRigFake`
  * keeps no rig.
  */
 import { createSignal } from 'solid-js';
-import { NATIVE_WAIT_MS, platform, TimedOut, within, type PluginDescriptor, type RigAnswer, type RigNotice, type UnitId } from '../../platform';
+import { NATIVE_WAIT_MS, platform, TimedOut, within, type RigAnswer, type RigNotice } from '../../platform';
 import { notifyError } from '../../notify';
-import { isPluginFormat } from './plugin-format';
-import { withAt } from './instrument-slots';
 import { storageReadFailed } from './persist';
-import { serializeRig, upgradeRig, type LegacySnapshot } from './rig-record';
-
-// Where the old record and its crash marker live; null: this page keeps no rig. A DEV native probe
-// (`VITE_LF_PROBE`) starts from empty slots and stores nothing. Only the recall's own probes
-// (`src/debug/recall-restart.ts`, `src/debug/tone-recall.ts`) recall, each from keys of its own, so an agent's
-// run never touches the rig the owner's dev sessions restore.
-const PROBE = import.meta.env.VITE_LF_PROBE as string | undefined;
-const RECALL_PROBES = ['recall-restart', 'tone-recall'];
-const PREFIX = !PROBE ? 'lf.' : RECALL_PROBES.includes(PROBE) ? `lf.probe.${PROBE}.` : null;
-const KEYS = PREFIX === null ? null : { record: `${PREFIX}rigRecall`, marker: `${PREFIX}rigRecallInFlight`, byRole: `${PREFIX}rigLevelByRole` };
-
-type SavedPlugin = Pick<PluginDescriptor, 'format' | 'path' | 'id' | 'name'>;
-/** The legacy record: each slot's one plugin. */
-export type SavedRig = [SavedPlugin | null, SavedPlugin | null];
-
-function isSavedPlugin(v: unknown): v is SavedPlugin {
-  if (typeof v !== 'object' || v === null) return false;
-  const p = v as Partial<Record<keyof SavedPlugin, unknown>>;
-  return (
-    isPluginFormat(p.format) &&
-    typeof p.path === 'string' &&
-    typeof p.id === 'string' &&
-    typeof p.name === 'string'
-  );
-}
-
-function readRig(): SavedRig {
-  try {
-    return KEYS ? parseRig(localStorage.getItem(KEYS.record)) : [null, null];
-  } catch {
-    return [null, null];
-  }
-}
-
-function parseRig(raw: string | null): SavedRig {
-  // Keep any readable slot. Malformed data stays in the old key for recovery but must
-  // not prevent native storage of every new setup. A storage read error propagates separately.
-  try {
-    const parsed: unknown = raw === null ? null : JSON.parse(raw);
-    if (Array.isArray(parsed) && parsed.length === 2) {
-      return [isSavedPlugin(parsed[0]) ? parsed[0] : null, isSavedPlugin(parsed[1]) ? parsed[1] : null];
-    }
-  } catch {
-    /* no readable legacy slots */
-  }
-  return [null, null];
-}
-
-const label = (p: SavedPlugin) => `${p.name} (${p.format.toUpperCase()})`;
-
-/** The legacy record as stored (the chain upgrade reads it). */
-export const savedRig = (): SavedRig => readRig();
-
-/** Whether the old recall's crash marker is stored. */
-export function recallInFlight(): boolean {
-  if (!KEYS) return false;
-  try {
-    return localStorage.getItem(KEYS.marker) !== null;
-  } catch {
-    return false;
-  }
-}
+import { keepByRole, keepsRig, serializeRig, upgradeOldKeys, type UpgradeDeps } from './rig-record';
 
 let finished = false;
 let finish!: () => void;
@@ -92,21 +28,6 @@ export function rigRecallFinished(): boolean {
   return finished;
 }
 
-/** `mint`, never answering an id it gave before. */
-function freshMint(mint: () => UnitId): () => UnitId {
-  const taken = new Set<UnitId>();
-  return () => {
-    for (let i = 0; i < 64; i++) {
-      const id = mint();
-      if (!taken.has(id)) {
-        taken.add(id);
-        return id;
-      }
-    }
-    throw new Error('no fresh unit id after 64 tries');
-  };
-}
-
 // ── The handover (unit contract §1, §6; D12, D13) ────────────────────────────────────────────────────────
 
 /** What the handover needs from the modules that own the fader (`src/app/boot.ts` wires it). */
@@ -117,51 +38,9 @@ export interface RigHandoverDeps {
 }
 
 /** What the import needs besides (`src/app/boot.ts` wires them). */
-export interface RigImportDeps extends RigHandoverDeps {
-  /** This launch's scan of `paths` (the legacy recall's plugins) on every chain profile, the JACK one's
-   * too; when it fails, the full scan where a plugin host runs one, else nothing (the kind unknown). */
-  scan(paths: string[]): Promise<readonly PluginDescriptor[]>;
-  /** The old keys through their resolvers, `scan` saying which legacy plugins are found. */
-  snapshot(scan: readonly PluginDescriptor[], legacy: SavedRig): Promise<Omit<LegacySnapshot, 'legacyMarker'>>;
-  /** A new unit id (`mintUnitId`). */
-  mint(): UnitId;
-  /** Whether slot `slot`'s level is one the player set (`instrument.ts` `levelIsPlayers`): no role changes it. */
-  levelIsPlayers(slot: 0 | 1): boolean;
-  /** Whether the device runs and the plugin host is initialised (`host_init`, whose epoch the import
-   * carries): asked right before the import, after the scan and the bindings wait. */
+export interface RigImportDeps extends RigHandoverDeps, UpgradeDeps {
+  /** Whether the device runs: asked right before the import, after the scan and the bindings wait. */
   ready(): boolean;
-}
-
-/** Per slot, the imported plugin the scan did not find and whose level the player never set: imported at the
- * quiet level, it gets an effect's once the feed shows it applied as one (`chain.ts` `levelByRole`). Kept in storage,
- * since a plugin that does not come up this launch may at the next. */
-type ByRole = [UnitId | null, UnitId | null];
-function readByRole(): ByRole {
-  try {
-    const v: unknown = JSON.parse((KEYS && localStorage.getItem(KEYS.byRole)) ?? 'null');
-    if (Array.isArray(v)) return [v[0] ?? null, v[1] ?? null];
-  } catch {
-    /* none readable: the levels stay as they are */
-  }
-  return [null, null];
-}
-let byRole = readByRole();
-export const levelByRoleUnit = (slot: 0 | 1): UnitId | null => byRole[slot];
-/** Throws when storage does: an import must not go out without its entry. */
-function keepByRole(next: ByRole): void {
-  byRole = next;
-  if (!KEYS) return;
-  if (next.some((id) => id !== null)) localStorage.setItem(KEYS.byRole, JSON.stringify(next));
-  else localStorage.removeItem(KEYS.byRole);
-}
-/** Slot `slot`'s level is settled: by the plugin's role, or by the player. */
-export function dropLevelByRole(slot: 0 | 1): void {
-  if (byRole[slot] === null) return;
-  try {
-    keepByRole(withAt(byRole, slot, null));
-  } catch {
-    /* settled for this launch */
-  }
 }
 
 /** How long the import may take before the player is told it is late (D13: a commit that failed or never came
@@ -286,10 +165,10 @@ export interface RigOpening {
  * faders (but `absent`'s: the upgrade's stay until the import answers), its notice to the player, whenever it
  * comes. A rejection is one log line and one toast (`RIG_TOASTS`), and the launch goes on without a record, as on
  * `unreadable` (kept, never written over) and `unavailable` (another process owns it). No answer at all when this
- * page keeps no rig (a DEV native probe's: `KEYS`, so its run never opens the owner's record).
+ * page keeps no rig (a DEV native probe's: `keepsRig`, so its run never opens the owner's record).
  */
 export function openRig(d: RigHandoverDeps): RigOpening {
-  if (!KEYS) return { answer: Promise.resolve(null), inTime: Promise.resolve(true) };
+  if (!keepsRig) return { answer: Promise.resolve(null), inTime: Promise.resolve(true) };
   setRestoringRig(true);
   const answer = listenNotices(NATIVE_WAIT_MS).then(() => platform.rig.open()).then(
     (opened) => {
@@ -319,9 +198,8 @@ export function openRig(d: RigHandoverDeps): RigOpening {
 }
 
 /**
- * The handover's second half, once the device runs and the plugin host is up: only when `opening` (`openRig`'s
- * answer, late or not) is `absent`, the upgrade of the old keys (§6) from this launch's scan of the legacy recall's
- * plugins, and one `rig.import`, which native stores only while it has none. The fader shows the upgrade's levels until the import answers, then the answer's.
+ * The handover's second half, once the device runs: only when `opening` (`openRig`'s answer, late or not) is
+ * `absent`, the upgrade of the old keys (§6, `upgradeOldKeys`), and one `rig.import`, which native stores only while it has none. The fader shows the upgrade's levels until the import answers, then the answer's.
  * An import that failed (a failed write, an invalid answer) or was not sent (a storage read threw, or no device
  * runs: native would restore into none) leaves no record, so the next launch imports again: one log line and one
  * toast, but for a replaced page's (`'stale'`: the newer page tells its own). Settles `rigRecallDone`.
@@ -329,28 +207,18 @@ export function openRig(d: RigHandoverDeps): RigOpening {
 export async function importRig(opening: Promise<RigAnswer | null>, d: RigImportDeps): Promise<void> {
   try {
     const opened = await opening;
-    if (!KEYS || opened?.status !== 'absent') return;
-    // Only legacy recall is best-effort. Importing once with an unreadable key would prevent retry.
-    const legacy = parseRig(localStorage.getItem(KEYS.record));
-    const scan = await d.scan([...new Set(legacy.flatMap((p) => (p ? [p.path] : [])))]);
-    const base = await d.snapshot(scan, legacy);
-    const legacyMarker = localStorage.getItem(KEYS.marker) !== null;
-    const record = upgradeRig({ ...base, legacyMarker }, freshMint(d.mint));
+    if (opened?.status !== 'absent') return;
+    const { record, byRole, forgotten } = await upgradeOldKeys(d);
     d.levels([record.slots[0].volume, record.slots[1].volume], 'upgrade');
     // An import made on a default read in place of a stored value would keep that default for good.
     if (storageReadFailed()) throw new Error('Some saved settings could not be read.');
     if (!d.ready()) throw new Error('No audio device ran when the plugins were to be restored.');
-    const roleUnit = (n: 0 | 1): UnitId | null => {
-      const plugin = legacyMarker ? null : base.slots[n].plugin;
-      return plugin && plugin.stored === null && plugin.isEffect === undefined && !d.levelIsPlayers(n) ? record.slots[n].units[0].id : null;
-    };
-    keepByRole([roleUnit(0), roleUnit(1)]);
+    keepByRole(byRole);
     const call = platform.rig.import(serializeRig(record));
     void inTime(call, IMPORT_WAIT_MS, 'rig_import');
     const answer = await call;
     d.levels(answer.volumes, 'answer');
     tellNotice(answer.notice);
-    const forgotten = legacyMarker ? legacy.flatMap((p) => (p ? [label(p)] : [])) : [];
     if (forgotten.length) tellForgotten(forgotten);
   } catch (e) {
     d.levels(null, 'answer');

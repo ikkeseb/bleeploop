@@ -20,7 +20,6 @@ import {
   type FeedFrame,
   type FxParamId,
   type InputPick,
-  type InputSendId,
   type LoadHeader,
   type LaneInfo,
   type LaneMix,
@@ -31,7 +30,7 @@ import {
   SCOPE_SOURCES,
 } from '../../platform';
 import { firstTakeSpan, openingSpan, type LoadSessionPayload, type PeakView, type TrackState } from './looper-types';
-import { FX_META, FX_PARAM_DEFS, INPUT_SENDS, INPUT_SEND_PARAMS, defaultFxStates, type FxState } from '../../params';
+import { FX_META, FX_PARAM_DEFS, INPUT_SENDS, defaultFxStates, type FxState } from '../../params';
 import { validateFxStates } from './fx-metadata';
 import type { ClearToken, SessionSource } from '../../session/session-source';
 import type { StemSnapshot } from '../../session/stem-archive';
@@ -63,7 +62,6 @@ import { settingsAction } from '../../settings-opener';
 import { confirm } from '../confirm/confirm-store';
 import { applyChains } from './chain';
 import { applyUnitMeters, dropUnitMeters } from '../units/unit-meters';
-import type { StoredSend } from './rig-record';
 
 /**
  * OWNS: the UI's view of the native engine (invariants 3 and 6): the feed reducer, the device that
@@ -195,28 +193,6 @@ const [masterVolume, setMasterVolumeSignal] = createSignal(readStoredNumber(MAST
 const [masterMuted, setMasterMutedSignal] = createSignal(false);
 /** The tuner is on, as the engine's last `Tuner` event said: never flipped by a press, never kept. */
 const [tunerOn, setTunerOnSignal] = createSignal(false);
-
-// ── The old input sends (ECHO, REVERB, RING MOD, OTT): kept in localStorage by the releases before the chain ─
-
-const inputSendKey = (id: string) => `lf.inputSend.${id}`;
-
-/**
- * The stored sends, for the rig record's upgrade (unit contract §6):
- * per send its switch (`lf.inputSend.<id>`, off when absent), its params (each key, its default when absent
- * or out of range) and their defaults.
- */
-export function storedInputSends(): Record<InputSendId, StoredSend> {
-  const sends = {} as Record<InputSendId, StoredSend>;
-  for (const id of INPUT_SENDS) {
-    const defs = INPUT_SEND_PARAMS.filter((d) => d.send === id);
-    sends[id] = {
-      on: readStoredNumber(inputSendKey(id), 0, 0, 1) === 1,
-      params: Object.fromEntries(defs.map((d) => [d.key, readStoredNumber(inputSendKey(d.key), d.default, d.min, d.max)])),
-      defaults: Object.fromEntries(defs.map((d) => [d.key, d.default])),
-    };
-  }
-  return sends;
-}
 
 // ── The plain mirror the 60 fps draw loop reads (invariant 6) ──────────────────────────────────────
 
