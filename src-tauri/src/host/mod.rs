@@ -20,7 +20,6 @@
 // The CLAP and VST3 hosts run on Windows and Linux (clack and the `vst3` crate are portable); VST2,
 // its PE pre-filter and the Win32 editor window are Windows-only. Linux hosts editors in X11 windows
 // under the same names (`editor_window_linux.rs`).
-#[cfg(any(windows, target_os = "linux"))]
 mod clap;
 mod commands;
 #[cfg(target_os = "linux")]
@@ -30,16 +29,13 @@ mod editor_window;
 #[cfg(target_os = "linux")]
 #[path = "editor_window_linux.rs"]
 mod editor_window;
-#[cfg(any(windows, target_os = "linux"))]
 mod folders;
 #[cfg(windows)]
 mod pe;
 #[cfg(debug_assertions)]
 pub(crate) mod rt_alloc;
-#[cfg(any(windows, target_os = "linux"))]
 mod scan;
 mod state;
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) mod tone;
 #[cfg(windows)]
 mod vst2;
@@ -50,12 +46,11 @@ mod vst2_abi;
 
 pub use commands::*;
 pub use state::PluginHostState;
-pub(crate) use state::ParamDesc;
+pub(crate) use state::{AudioDevice, ParamDesc};
 #[cfg(target_os = "linux")]
 pub(crate) use state::PluginDescriptor;
 #[cfg(all(windows, debug_assertions))]
 pub(crate) use scan::scan_one;
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) use scan::scan_paths;
 pub(crate) use clap::{owned_plugin, unit_owner};
 

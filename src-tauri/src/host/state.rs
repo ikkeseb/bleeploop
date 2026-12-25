@@ -44,20 +44,10 @@ pub struct ParamDesc {
     pub value: f64,
 }
 
-/// P11.0: one enumerated native audio-input device. Mirrors the `AudioInputDevice` boundary type in
-/// `src/platform/host.ts` (camelCase fields surface to JS as `{id, name, channels}`).
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct AudioInputDevice {
-    pub id: String,
-    pub name: String,
-    pub channels: u32,
-}
-
-/// P11.3: a native (cpal/WASAPI-shared) OUTPUT device for the monitor-device picker.
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct AudioOutputDevice {
+/// One native audio device, capture or playback, as the pickers list it. Mirrors `AudioInputDevice` and
+/// `AudioOutputDevice` in `src/platform/host.ts`.
+#[derive(Serialize, Clone, Debug)]
+pub struct AudioDevice {
     pub id: String,
     pub name: String,
     pub channels: u32,

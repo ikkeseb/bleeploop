@@ -78,7 +78,7 @@ fn private_jack_quantum_and_routes() {
         Ok("pipewire-0")
     );
     let sink = Sink::new();
-    let inputs = list_inputs().unwrap();
+    let inputs = list_devices(true).unwrap();
     assert!(inputs
         .iter()
         .any(|e| e.id == "fixture_src" && e.channels == 2));
@@ -86,7 +86,7 @@ fn private_jack_quantum_and_routes() {
         inputs.iter().all(|e| !e.id.starts_with("fixture_in")),
         "a sink monitor is no input: {inputs:?}"
     );
-    let outputs = list_outputs().unwrap();
+    let outputs = list_devices(false).unwrap();
     assert!(
         outputs.iter().all(|e| e.id != "fixture_src"),
         "a source's input stream is no output: {outputs:?}"

@@ -3,9 +3,7 @@
 //! ASIO, plus the `--scan-one` child entry point. The plugins themselves are chain units
 //! (`engine_io/chain_cmds.rs`).
 
-use super::state::{
-    AudioInputDevice, AudioOutputDevice, PluginDescriptor, PluginFolders, PluginHostState,
-};
+use super::state::{AudioDevice, PluginDescriptor, PluginFolders, PluginHostState};
 
 /// One call per WebView document: begins its session and answers its `frontendEpoch`, which every
 /// chain and rig call presents so one from a replaced document changes nothing
@@ -28,30 +26,22 @@ pub async fn host_init(state: tauri::State<'_, PluginHostState>) -> Result<u32, 
 /// debug builds.
 #[tauri::command]
 pub async fn plugin_scan(app: tauri::AppHandle, force: bool) -> Result<Vec<PluginDescriptor>, String> {
-    #[cfg(any(windows, target_os = "linux"))]
-    {
-        use tauri::Manager;
-        let data_dir = match app.path().app_local_data_dir() {
-            Ok(dir) => Some(dir),
-            Err(e) => {
-                log::warn!("[scan] no app-local data dir ({e}); scanning the built-in folders without a cache");
-                None
-            }
-        };
-        tauri::async_runtime::spawn_blocking(move || {
-            let cache_path = data_dir.as_ref().map(|dir| dir.join("plugin-scan.json"));
-            let folders_path = data_dir.as_ref().map(|dir| dir.join(FOLDERS_FILE));
-            let state = app.state::<PluginHostState>();
-            super::scan::scan_all(cache_path.as_deref(), folders_path.as_deref(), force, &state.scan_not_listed)
-        })
-        .await
-        .map_err(|e| format!("plugin scan task: {e}"))?
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        let _ = (app, force);
-        Ok(Vec::new())
-    }
+    use tauri::Manager;
+    let data_dir = match app.path().app_local_data_dir() {
+        Ok(dir) => Some(dir),
+        Err(e) => {
+            log::warn!("[scan] no app-local data dir ({e}); scanning the built-in folders without a cache");
+            None
+        }
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let cache_path = data_dir.as_ref().map(|dir| dir.join("plugin-scan.json"));
+        let folders_path = data_dir.as_ref().map(|dir| dir.join(FOLDERS_FILE));
+        let state = app.state::<PluginHostState>();
+        super::scan::scan_all(cache_path.as_deref(), folders_path.as_deref(), force, &state.scan_not_listed)
+    })
+    .await
+    .map_err(|e| format!("plugin scan task: {e}"))?
 }
 
 /// Rig recall's scan at launch (`scan::scan_paths`): the saved rig's `paths` alone, from the cache
@@ -59,30 +49,20 @@ pub async fn plugin_scan(app: tauri::AppHandle, force: bool) -> Result<Vec<Plugi
 /// paths, which it matches against the scan's own walk: nothing outside the walked folders is read.
 #[tauri::command]
 pub async fn plugin_scan_paths(app: tauri::AppHandle, paths: Vec<String>) -> Result<Vec<PluginDescriptor>, String> {
-    #[cfg(any(windows, target_os = "linux"))]
-    {
-        use tauri::Manager;
-        let data_dir = app.path().app_local_data_dir().ok();
-        tauri::async_runtime::spawn_blocking(move || {
-            let cache_path = data_dir.as_ref().map(|dir| dir.join("plugin-scan.json"));
-            let folders_path = data_dir.as_ref().map(|dir| dir.join(FOLDERS_FILE));
-            super::scan::scan_paths(cache_path.as_deref(), folders_path.as_deref(), &paths)
-        })
-        .await
-        .map_err(|e| format!("plugin scan task: {e}"))?
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        let _ = (app, paths);
-        Ok(Vec::new())
-    }
+    use tauri::Manager;
+    let data_dir = app.path().app_local_data_dir().ok();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cache_path = data_dir.as_ref().map(|dir| dir.join("plugin-scan.json"));
+        let folders_path = data_dir.as_ref().map(|dir| dir.join(FOLDERS_FILE));
+        super::scan::scan_paths(cache_path.as_deref(), folders_path.as_deref(), &paths)
+    })
+    .await
+    .map_err(|e| format!("plugin scan task: {e}"))?
 }
 
 /// The player's plugin folder list, beside the scan cache in the app's local data dir.
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) const FOLDERS_FILE: &str = "plugin-folders.json";
 
-#[cfg(any(windows, target_os = "linux"))]
 fn folders_file(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     use tauri::Manager;
     let dir = app
@@ -93,7 +73,6 @@ fn folders_file(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
 }
 
 /// The folder list as Audio Settings shows it, with what the last scan did not list.
-#[cfg(any(windows, target_os = "linux"))]
 fn folders_view(state: &PluginHostState, user: &[String]) -> PluginFolders {
     let not_listed = state.scan_not_listed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
     super::folders::view(user, not_listed)
@@ -109,16 +88,8 @@ pub async fn plugin_folders(
     app: tauri::AppHandle,
     state: tauri::State<'_, PluginHostState>,
 ) -> Result<PluginFolders, String> {
-    #[cfg(any(windows, target_os = "linux"))]
-    {
-        let user = super::folders::load(&folders_file(&app)?)?;
-        Ok(folders_view(&state, &user))
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        let _ = (app, state);
-        Err("plugin_folders is Windows-only".to_string())
-    }
+    let user = super::folders::load(&folders_file(&app)?)?;
+    Ok(folders_view(&state, &user))
 }
 
 /// Add a plugin folder the player picks in the native folder dialog; `Ok(None)` = cancelled. The
@@ -176,17 +147,9 @@ pub async fn plugin_folder_remove(
     app: tauri::AppHandle,
     state: tauri::State<'_, PluginHostState>,
 ) -> Result<PluginFolders, String> {
-    #[cfg(any(windows, target_os = "linux"))]
-    {
-        let user = super::folders::remove(&state.folders_write, &folders_file(&app)?, &path)?;
-        log::info!("[scan] plugin folder removed: {path}");
-        Ok(folders_view(&state, &user))
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        let _ = (path, app, state);
-        Err("plugin_folder_remove is Windows-only".to_string())
-    }
+    let user = super::folders::remove(&state.folders_write, &folders_file(&app)?, &path)?;
+    log::info!("[scan] plugin folder removed: {path}");
+    Ok(folders_view(&state, &user))
 }
 /// BleepLoop's window, kept at startup so that no open copies an app handle on a command's thread for it: tao
 /// counts the copies without atomics, and a lost count in the end frees the handle under the main loop.
@@ -225,53 +188,24 @@ fn main_window_monitor() -> Option<super::editor_window::Placement> {
     };
     Some(super::editor_window::Placement { monitor: monitor_rect, scale: monitor.scale_factor() })
 }
-/// P11.0: enumerate native (cpal/WASAPI-shared) capture devices for the input-device picker. Opens
-/// no stream, so it runs directly on the command thread. The web build returns `[]` (the boundary
-/// stub); this is the native answer.
+/// The capture devices for the input picker. Opens no stream.
 #[tauri::command]
-pub async fn plugin_list_input_devices() -> Result<Vec<AudioInputDevice>, String> {
-    #[cfg(windows)]
-    let devs = crate::audio_input::list_input_devices()?;
-    #[cfg(target_os = "linux")]
-    let devs = tauri::async_runtime::spawn_blocking(crate::linux_audio::list_inputs).await.map_err(|e| e.to_string())??;
-    #[cfg(any(windows, target_os = "linux"))]
-    {
-        Ok(devs
-            .into_iter()
-            .map(|d| AudioInputDevice {
-                id: d.id,
-                name: d.name,
-                channels: d.channels,
-            })
-            .collect())
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        Ok(Vec::new())
-    }
+pub async fn plugin_list_input_devices() -> Result<Vec<AudioDevice>, String> {
+    list_devices(true).await
 }
-/// P11.3: enumerate native output devices for the output picker. Opens no stream → runs on the
-/// command thread. The web build returns `[]` (boundary stub).
+/// The playback devices for the output picker. Opens no stream.
 #[tauri::command]
-pub async fn plugin_list_output_devices() -> Result<Vec<AudioOutputDevice>, String> {
+pub async fn plugin_list_output_devices() -> Result<Vec<AudioDevice>, String> {
+    list_devices(false).await
+}
+async fn list_devices(input: bool) -> Result<Vec<AudioDevice>, String> {
     #[cfg(windows)]
-    let devs = crate::audio_output::list_output_devices()?;
-    #[cfg(target_os = "linux")]
-    let devs = tauri::async_runtime::spawn_blocking(crate::linux_audio::list_outputs).await.map_err(|e| e.to_string())??;
-    #[cfg(any(windows, target_os = "linux"))]
     {
-        Ok(devs
-            .into_iter()
-            .map(|d| AudioOutputDevice {
-                id: d.id,
-                name: d.name,
-                channels: d.channels,
-            })
-            .collect())
+        crate::audio_input::list_devices(input)
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "linux")]
     {
-        Ok(Vec::new())
+        tauri::async_runtime::spawn_blocking(move || crate::linux_audio::list_devices(input)).await.map_err(|e| e.to_string())?
     }
 }
 
@@ -416,7 +350,6 @@ pub fn plugin_asio_device_info() -> Option<AsioDriverInfo> {
 /// descriptors, and `unsupported`, null or why this build cannot host it), and exits 0. A handled
 /// error → stderr + non-zero exit; a hard crash in the bundle's foreign code dies here (the child),
 /// never the host. `lib.rs::run()` dispatches `--scan-one` to this before Tauri starts.
-#[cfg(any(windows, target_os = "linux"))]
 pub fn scan_one_main(path: &str) -> i32 {
     // Wait until the parent has this process in its kill-on-close Job (no gate when run by hand).
     if let Err(e) = super::scan::await_scan_gate() {

@@ -365,8 +365,8 @@ impl Devices {
         let Some(name) = name.map(str::to_lowercase) else {
             return Ok(Devices { wasapi_in: None, wasapi_out: None, channel, tone });
         };
-        let input = crate::audio_input::list_input_devices()?.into_iter().find(|d| d.name.to_lowercase().contains(&name));
-        let output = crate::audio_output::list_output_devices()?.into_iter().find(|d| d.name.to_lowercase().contains(&name));
+        let input = crate::audio_input::list_devices(true)?.into_iter().find(|d| d.name.to_lowercase().contains(&name));
+        let output = crate::audio_input::list_devices(false)?.into_iter().find(|d| d.name.to_lowercase().contains(&name));
         match (input, output) {
             (Some(i), Some(o)) => {
                 say(format!("wasapi endpoints: in '{}', out '{}'", i.name, o.name));

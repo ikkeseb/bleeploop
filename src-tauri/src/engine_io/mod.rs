@@ -275,10 +275,10 @@ impl Default for HostConfig {
 #[serde(rename_all = "camelCase")]
 pub struct DeviceRequest {
     pub backend: AudioBackend,
-    /// WASAPI capture device id (`audio_input::list_input_devices`); `None` = the default. ASIO uses
+    /// WASAPI capture device id (`audio_input::list_devices`); `None` = the default. ASIO uses
     /// the cached duplex driver (`audio_output::asio_cache`) and ignores both ids.
     pub input: Option<String>,
-    /// WASAPI render device id (`audio_output::list_output_devices`); `None` = the default.
+    /// WASAPI render device id (`audio_input::list_devices`); `None` = the default.
     pub output: Option<String>,
     /// Each plugin slot's input pick; `None` = auto (`transition::input_channel`). On the wire
     /// `inputChannels: [a, b]`, each `null`, a channel or `[left, right]` (0-based).

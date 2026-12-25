@@ -11,7 +11,6 @@
 use super::super::owned_plugin::{
     restore_tone, Editor, PluginEvent, EventSink, Loaded, OwnedPlugin, Reported, Restore, Setup, FAULT_PROCESS, FAULT_START,
 };
-#[cfg(any(windows, target_os = "linux"))]
 use super::super::unit_owner::{serve_unit, UnitCtx};
 use super::super::super::tone;
 use super::*;
