@@ -156,4 +156,3 @@ nothing is said.
 
 | # | Question | Default |
 |---|---|---|
-| 1 | The Linux AppImage is built on Ubuntu 24.04 (decided). Its WebKitGTK 2.52 moves a player's saved jam, at the first launch, to a format v0.11.0 and older cannot open (`docs/VERIFY.md`, the newer WebKitGTK), so going back to an older version loses the jam unless its database is repaired by hand. Accept that change to how saved jams are stored, so that `main` may take the 24.04 build? (A release still needs its own word.) | `main` stops before the commit that builds on 24.04 |
