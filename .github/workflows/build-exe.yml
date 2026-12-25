@@ -19,9 +19,7 @@ name: build-exe
 # 3. On the checked commit, `git tag -a <tag> -F <notes>` then push that tag alone.
 #    Notes: BleepLoop vX.Y.Z, a blank line, then one bullet per player-visible change since
 #    that platform's previous release. No line may start with # (git strips comments).
-#    The first Linux release after linux-v0.11.0 opens them with: it needs Ubuntu 24.04 or as recent
-#    (glibc 2.39), and an older system stays on v0.11.0. The app's update panel shows the notes before
-#    the press, and an update taken on an older system leaves an app that does not start.
+#    The publish step opens a Linux release's notes with what it needs; do not repeat it.
 #    Check the release, checksum and updater manifests. Rerun a transient failure on the
 #    same tag. A new commit needs fresh gates. Never replace a published version.
 #
@@ -437,6 +435,12 @@ jobs:
           gh api "repos/$GH_REPO/git/tags/$tag" > tag.json
           jq -e --arg sha "$GITHUB_SHA" '.object.sha == $sha' tag.json >/dev/null
           news=$(jq -r .message tag.json | sed '1,/^$/d')
+          # In every Linux release, as a player may skip some: v0.11.0's update panel shows these notes before
+          # the press, and an update taken on an older system leaves an app that does not start.
+          if [ "$os" = linux ]; then
+            news="- Needs Ubuntu 24.04 or a distribution as recent (glibc 2.39). On an older one, stay on v0.11.0. Coming from v0.11.0 or older, your saved jam moves to a format those versions cannot open.
+          $news"
+          fi
           {
             echo "BleepLoop v$version for $title (x86_64). [All downloads]($GITHUB_SERVER_URL/$GH_REPO/releases)"
             echo
@@ -483,7 +487,7 @@ jobs:
             '{version: $version, notes: $notes, pub_date: $pub_date, platforms: {($key): {signature: $signature, url: $url}}}' \
             > "release/latest-$os.json"
           if [ "$(jq -r .version "release/latest-$other.json")" = "$version" ]; then
-            jq -s '.[0] * .[1] | .notes = "See GitHub Releases for changes on each platform."' release/latest-{windows,linux}.json > release/latest.json
+            jq -s '.[0] * .[1] | .notes = "See GitHub Releases for changes on each platform. On Linux it needs Ubuntu 24.04 or as recent."' release/latest-{windows,linux}.json > release/latest.json
           else
             cp previous/latest.json release/
           fi
