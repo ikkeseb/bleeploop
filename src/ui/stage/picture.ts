@@ -26,7 +26,8 @@ export interface Picture {
   share?: number;
   /** Make the look's own texture, bound to `TEXTURE_3D` on unit 1 (`uNoise`). */
   texture?: (gl: WebGL2RenderingContext) => WebGLTexture;
-  create(): (s: Sound, u: Float32Array) => void;
+  /** `rgb`: the state colours, three numbers each from `PLAY`, `DUB`, `REC` and `INPUT`. */
+  create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void;
 }
 
 const MAX_SIDE = 2048; // a browser that resists fingerprinting grants no more
@@ -126,10 +127,10 @@ interface Target {
 
 const UNIFORMS = ['uRes', 'uFloor', 'uWarm', 'uAccent', 'uNoise', 'uSrc', 'uBloom', 'uStep', 'U'];
 /** The sound's colour: red while a lane records, amber over an overdub, green for loops, cyan for the live input alone. */
-const PLAY = 0;
-const DUB = 3;
-const REC = 6;
-const LIVE = 9;
+export const PLAY = 0;
+export const DUB = 3;
+export const REC = 6;
+export const INPUT = 9;
 
 function createPicture(def: Picture): ViewDraw {
   const canvas = document.createElement('canvas');
@@ -314,10 +315,10 @@ function createPicture(def: Picture): ViewDraw {
   }
 
   function tint(dt: number): void {
-    let from = LIVE;
+    let from = INPUT;
     for (let i = 0; i < feed.kind.length; i++) {
       const kind = feed.kind[i];
-      from = kind === 'rec' ? REC : kind === 'dub' && from !== REC ? DUB : kind === 'play' && from === LIVE ? PLAY : from;
+      from = kind === 'rec' ? REC : kind === 'dub' && from !== REC ? DUB : kind === 'play' && from === INPUT ? PLAY : from;
     }
     const k = 1 - Math.exp(-dt / 200);
     for (let i = 0; i < 3; i++) accent[i] += (rgb[from + i] - accent[i]) * k;
@@ -342,7 +343,7 @@ function createPicture(def: Picture): ViewDraw {
       linear(s.pal.play, rgb, PLAY);
       linear(s.pal.dub, rgb, DUB);
       linear(s.pal.rec, rgb, REC);
-      linear(s.pal.cyan, rgb, LIVE);
+      linear(s.pal.cyan, rgb, INPUT);
       size(s);
       m.free = 0;
       plain = null;
@@ -357,7 +358,7 @@ function createPicture(def: Picture): ViewDraw {
       m.last = now;
       hearSound(dt);
       tint(dt);
-      step(sound, u);
+      step(sound, u, rgb);
       if (broken || gl.isContextLost()) {
         if (!plain) {
           plain = orbit.create();

@@ -1,88 +1,99 @@
-import { picture } from './picture';
-import { spring, type Sound } from './stage-sound';
+import { LANES, feed } from './stage-feed';
+import { DUB, INPUT, PLAY, REC, picture } from './picture';
+import { LIVE, spring, voice, type Sound } from './stage-sound';
 
 /**
- * FOLD: a heavy pleated band of graphite and bone in the dark. The notes run as light along its ridges, the
- * bass is the height of the wave that travels through it, the drums squeeze the pleats and turn the band on
- * the bar, the pad is its two-bar breath and the amber on the bone faces, the lead lights the LEDs in the
- * creases.
+ * FOLD: a heavy pleated sheet of graphite and bone in the dark, cut lengthwise into one strip a lane, lane 1 at the
+ * top as on the main screen, and the live input last. All that a strip does is its own lane's: a sound unfolds it
+ * from the middle, and runs out along it as a swell with light in its creases; a long wave (a bass, a kick) heaves
+ * it toward the player. Muted or stopped it folds up into a dark pack and leaves its place open; an empty lane has
+ * none, so one loop is the whole sheet. The light has the lane's state colour.
  */
-const HALF_L = 2.25; // the band's half length
-const NOTE_V = 6; // a note's pulse runs from end to end in some 0.8 s
-const NOTES = 8;
-const KICK = 20;
-const ARP = 24;
+const STRIPS = LANES + 1;
+const LENGTH = 2.7; // half a strip's material, folded out
+const SPAN = 3; // how far from the middle a strip can reach
+const SPEED = 2.4; // a swell's way out, units/s
+const SAMPLES = 32; // along a half strip
+const SHUT = 2.6; // how much denser a shut pleat stands than an open one
+const OPEN = 0.95;
+/** In `U`: three vec4s a strip from `STRIP`, then its swell, two samples a vec4, from `SWELL`. */
+const STRIP = 3;
+const SWELL = STRIP + 3 * STRIPS;
+const SIZE = SWELL + (STRIPS * SAMPLES) / 2;
+const PAST = 256; // frames of level kept
 
 const FRAG = `#define uPhi U[0].x
-#define uWaveAmp U[0].y
+#define uSwing U[0].y
 #define uTwist U[0].z
 #define uLift U[0].w
-#define uPleatN U[1].x
-#define uPleatA U[1].y
-#define uWidth U[1].z
-#define uPad U[1].w
-#define uLead U[2].x
-#define uFlash U[2].y
-#define uFlutter U[2].z
-#define uFlutterPh U[2].w
-#define uGlow U[3].x
-#define uEmber U[3].y
-#define uLight U[3].z
-#define uShine U[3].w
-#define uYaw U[4].x
-#define uPitch U[4].y
-#define uDist U[4].z
-#define uKick U[5]            // age and strength of the last kick, and of the one before
-#define uArp(i) U[6 + (i)].xy // a note's pulse: age (s), strength
-const float HALF_L = ${HALF_L.toFixed(3)};
-const float ARP_V = ${NOTE_V.toFixed(3)};
+#define uYaw U[1].x
+#define uPitch U[1].y
+#define uDist U[1].z
+#define uShine U[1].w
+#define uLight U[2].x
+#define uPleatN U[2].y
+#define uPleatA U[2].z
+#define uTaper U[2].w // the sheet spreads toward one end, then the other
+#define PLACE(i) U[${STRIP} + 3 * (i)]     // top, bottom, half width at full level, open (0 a shut pack)
+#define HEAVE(i) U[${STRIP + 1} + 3 * (i)] // phase, height, a bulge's height, the middle
+#define COLOR(i) U[${STRIP + 2} + 3 * (i)] // the state's light; its strength
+const float LENGTH = ${LENGTH.toFixed(3)};
+const float DA = ${(SPAN / (SAMPLES - 1)).toFixed(6)};
 vec3 uCamPos, uCamF, uCamR, uCamU, uKeyDir, uFillDir, uRimDir, uBackDir;
 float uFocal, uPix;
-const float THICK = 0.019;     // half thickness
+const float THICK = 0.017;     // half thickness
 const float CREASE_R = 0.006;  // crease softening
-const float TWIST_RATE = 0.55;
-const float KV = 4.5;          // compression pulse speed (units/s)
-const float KA = 4.8;          // pulse spring decay (zeta * omega)
-const float KB = 13.0;         // pulse spring damped angular frequency
+const float TWIST_RATE = 0.2;
 const float WK = 1.55;         // spine wave number
 
-// shading globals, filled by band() on the last call
-float gM, gU, gSide, gDm, gHw;
+// shading globals, filled by band() on the last call; gD the distance to the strip in this cell
+float gD, gM, gU, gSide, gHw, gE, gStruck;
+int gI;
 // the edge sub-samples reuse the centre sample's shadow and occlusion (they vary slowly)
 bool gSub = false;
 float gSh = 0.6, gOcc = 0.8;
 
-float kh(float tau) { return tau > 0.0 ? exp(-KA * tau) * sin(KB * tau) : 0.0; }
-float kH(float tau) {
-  tau = max(tau, 0.0);
-  float e = exp(-KA * tau);
-  return (KB - e * (KA * sin(KB * tau) + KB * cos(KB * tau))) / (KA * KA + KB * KB);
-}
 float sabs(float x, float r) { return sqrt(x * x + r * r) - r; }
+vec2 swell(int i, int k) { vec4 v = U[${SWELL} + i * ${SAMPLES / 2} + (k >> 1)]; return (k & 1) == 0 ? v.xy : v.zw; }
+float dense(float e, float open) { float x = 1.0 - open * (0.5 + 0.5 * e); return ${OPEN.toFixed(2)} + ${SHUT.toFixed(2)} * x * x; }
 
+// A safe step along a ray. Each strip has its own cell across the sheet, so a point meets one strip.
 float band(vec3 p) {
-  float s = p.x;
+  float s = p.x, a = abs(s);
   float wv = WK * s - uPhi;
-  // spine: a loose open S in depth, a gentle arch, and the travelling dance wave (the bass), mostly
-  // in the screen's up-down so its height reads from the front
-  vec2 c = vec2(0.08 - 0.05 * s * s + 0.32 * sin(1.15 * s + 0.2) + uLift + uWaveAmp * 0.72 * sin(wv + 0.4),
-                0.40 * sin(1.05 * s + 0.3) + uWaveAmp * 0.6 * sin(wv));
-  float th = uTwist + TWIST_RATE * s + 0.35 * uWaveAmp * cos(wv);
+  vec2 c = vec2(0.10 - 0.04 * s * s + 0.13 * sin(1.15 * s + 0.2) + uLift + uSwing * 0.5 * sin(wv + 0.4),
+                0.22 * sin(1.05 * s + 0.3) + uSwing * 0.7 * sin(wv));
+  float th = uTwist + TWIST_RATE * s + 0.25 * uSwing * cos(wv);
   vec2 q = rot2(th) * (p.yz - c);
-  float yl = q.x, zl = q.y;
-  // material coordinate: kicks send a compression pulse from the centre out
-  float a = abs(s);
-  float t1 = uKick.x - a / KV, t2 = uKick.z - a / KV;
-  float m = s + sign(s) * KV * (uKick.y * (kH(uKick.x) - kH(t1)) + uKick.w * (kH(uKick.z) - kH(t2)));
-  float dm = max(1.0 + uKick.y * kh(t1) + uKick.w * kh(t2), 0.35);
-  float P = 2.0 * HALF_L / uPleatN;
-  float Pw = P / dm;
+  float wide = 1.0 + uTaper * s;
+  float yl = q.x / wide, zl = q.y;
+  // far off the sheet no strip needs to be known
+  float far = abs(zl) - 0.62;
+  if (far > 0.12) { gD = far; return far; }
+  int id = 0;
+  for (int i = 0; i < ${STRIPS}; i++) { id = i; if (yl > PLACE(i).y) break; }
+  vec4 place = PLACE(id), heave = HEAVE(id);
+  float cell = min(place.x - yl, yl - place.y) * wide;
+  // the swell here: its height, its slope, and the material used from the middle out to here
+  float x = min(a, ${SPAN.toFixed(2)}) / DA;
+  int k = min(int(x), ${SAMPLES - 2});
+  float f = x - float(k);
+  vec2 v0 = swell(id, k), v1 = swell(id, k + 1);
+  float d0 = dense(v0.x, place.w), d1 = dense(v1.x, place.w);
+  float dm = mix(d0, d1, f);
+  float m = sign(s) * (v0.y + DA * (d0 * f + 0.5 * (d1 - d0) * f * f));
+  float g = f * f * (3.0 - 2.0 * f);
+  float e = mix(v0.x, v1.x, g) * place.w, slope = (v1.x - v0.x) * 6.0 * f * (1.0 - f) / DA * place.w;
+  float y = yl - heave.w;
+  float tall = place.z * (0.18 + 0.06 * place.w + 0.56 * e);
+  y -= 0.3 * place.z * (0.45 + heave.y * 3.0) * place.w * sin(1.7 * s - 1.3 * heave.x);
+  float hz = WK * 1.25 * s - heave.x;
+  float roll = (0.22 + 1.4 * heave.y) * place.w * sin(1.2 * s - 0.8 * heave.x);
+  zl -= heave.y * sin(hz) + heave.z * (e - 0.4) + y * roll;
   // constant facet length: squeezed pleats get deeper, opened ones flatter
+  float P = 2.0 * LENGTH / uPleatN, Pw = P / dm;
   float f2 = 0.25 * P * P + 4.0 * uPleatA * uPleatA;
-  float A = 0.5 * sqrt(max(f2 - 0.25 * Pw * Pw, 1e-5));
-  // free edges flutter on hits
-  float e = sat((abs(yl) - 0.2) / (uWidth - 0.2));
-  zl -= uFlutter * e * e * sin(m * 9.0 + yl * 2.0 - uFlutterPh);
+  float A = 0.5 * sqrt(max(f2 - 0.25 * Pw * Pw, 1e-5)) * (0.6 + 0.4 * place.w);
   // zigzag profile, folded into one facet: ridge (front peak) at u = 0, valley at |u| = 0.5
   float u = fract(m / P + 0.5) - 0.5;
   float hw = sabs(0.5 * Pw, CREASE_R);
@@ -91,25 +102,28 @@ float band(vec3 p) {
   vec2 pa = vec2(s2, zl - A), ba = vec2(hw, -2.0 * A);
   float h = sat(dot(pa, ba) / dot(ba, ba));
   float dist = length(pa - ba * h);
-  gM = m; gU = s2 / hw; gSide = ba.x * pa.y - ba.y * pa.x; gDm = dm; gHw = hw;
-  float d = dist - THICK;
-  d = max(d, abs(yl) - uWidth);
-  d = max(d, (abs(m) - HALF_L) / dm);
-  return d;
+  gM = m; gU = s2 / hw; gSide = ba.x * pa.y - ba.y * pa.x; gHw = hw; gI = id; gE = e; gStruck = sat(-0.28 * slope - 0.1);
+  float steep = 1.0 / sqrt(1.0 + pow(heave.z * slope, 2.0) + roll * roll);
+  float d = dist * steep - THICK;
+  d = max(d, (abs(y) - tall) * wide / sqrt(1.0 + pow(0.56 * place.z * slope, 2.0)));
+  d = max(d, (abs(m) - LENGTH) / dm);
+  gD = d;
+  return min(d, 0.8 * cell + 0.02);
 }
+float solid(vec3 p) { band(p); return gD; }
 
 vec3 calcNormal(vec3 p) {
   const vec2 k = vec2(1.0, -1.0);
   const float h = 0.0012;
-  return normalize(k.xyy * band(p + k.xyy * h) + k.yyx * band(p + k.yyx * h) +
-                   k.yxy * band(p + k.yxy * h) + k.xxx * band(p + k.xxx * h));
+  return normalize(k.xyy * solid(p + k.xyy * h) + k.yyx * solid(p + k.yyx * h) +
+                   k.yxy * solid(p + k.yxy * h) + k.xxx * solid(p + k.xxx * h));
 }
 
 float softShadow(vec3 ro, vec3 rd) {
   float res = 1.0, t = 0.025;
   for (int i = 0; i < 32; i++) {
     float h = band(ro + rd * t);
-    res = min(res, 9.0 * h / t);
+    res = min(res, 9.0 * gD / t);
     t += clamp(h * 0.8, 0.008, 0.3);   // small minimum step: a longer one skips the thin sheet (light streaks)
     if (res < 0.005 || t > 3.5) break;
   }
@@ -121,7 +135,7 @@ float calcAO(vec3 p, vec3 n) {
   float occ = 0.0, sca = 1.0;
   for (int i = 0; i < 5; i++) {
     float h = 0.012 + 0.03 * float(i);
-    occ += (h - band(p + n * h)) * sca;
+    occ += (h - solid(p + n * h)) * sca;
     sca *= 0.72;
   }
   return sat(1.0 - 3.0 * occ);
@@ -132,18 +146,6 @@ vec2 boxHit(vec3 ro, vec3 rd, vec3 b) {
   vec3 n = inv * ro, k = abs(inv) * b;
   vec3 t1 = -n - k, t2 = -n + k;
   return vec2(max(max(t1.x, t1.y), t1.z), min(min(t2.x, t2.y), t2.z));
-}
-
-// arp: comet-shaped pulses running from the m = -HALF_L end to the other
-float arpAt(float m) {
-  float a = 0.0;
-  for (int i = 0; i < ${NOTES}; i++) {
-    vec2 p = uArp(i);
-    if (p.y <= 0.0) continue;
-    float dx = m - (-HALF_L - 0.3 + ARP_V * p.x);
-    a += p.y * (dx > 0.0 ? exp(-dx * dx / (0.07 * 0.07)) : exp(dx / 0.22));
-  }
-  return a;
 }
 
 // One sample: colour of the ray through pixel position fc. aux = (near miss, material m, hit, 0).
@@ -157,19 +159,18 @@ vec3 render(vec2 fc, out vec4 aux) {
   // by its own rim and back light, not by a bright backdrop
   float r2 = dot(uv, uv);
   vec3 col = uFloor * (0.4 + 0.4 * exp(-r2 * 2.0));
-  col += uWarm * 0.0009 * uLight / 2.3 * exp(-r2 * 3.0);
-  col += uAccent * 0.0012 * uGlow * exp(-r2 * 3.5);
+  col += uWarm * 0.0009 * uLight / 3.0 * exp(-r2 * 3.0);
   vec3 bg = col;
 
-  vec2 tb = boxHit(ro, rd, vec3(2.45, 1.75, 1.75));
+  vec2 tb = boxHit(ro, rd, vec3(3.05, 1.8, 1.5));
   if (tb.x < tb.y && tb.y > 0.0) {
     float t = max(tb.x, 0.0);
     bool hit = false;
     float cone = 1e9;   // closest approach in pixels: a near miss is an edge pixel
-    for (int i = 0; i < 110; i++) {
+    for (int i = 0; i < 120; i++) {
       float d = band(ro + rd * t);
-      if (d < 0.0005 * t) { hit = true; break; }
-      cone = min(cone, d / (t * uPix));
+      if (gD < 0.0005 * t) { hit = true; break; }
+      cone = min(cone, gD / (t * uPix));
       t += d * 0.7;
       if (t > tb.y) break;
     }
@@ -178,14 +179,18 @@ vec3 render(vec2 fc, out vec4 aux) {
       vec3 p = ro + rd * t;
       vec3 n = calcNormal(p);
       band(p);
-      float m = gM, uu = gU, front = step(0.0, gSide), dm = gDm, hw = gHw;
+      float m = gM, uu = gU, side = step(0.0, gSide), hw = gHw, e = gE, struck = gStruck;
+      vec4 tone = COLOR(gI);
+      float open = PLACE(gI).w;
+      // strips take turns: graphite in front, then bone
+      float front = (gI & 1) == 0 ? 1.0 - side : side;
       aux.y = m; aux.z = 1.0;
       vec3 v = -rd;
       if (dot(n, v) < 0.0) n = -n;
       float ndv = max(dot(n, v), 0.0);
 
-      // material: graphite outer face, warm bone inner face (the pad warms it further)
-      vec3 alb = mix(uWarm * 0.40, vec3(0.040, 0.043, 0.050), front);
+      // material: graphite on one face, warm bone on the other; a shut strip is dark
+      vec3 alb = mix(uWarm * 0.40, vec3(0.040, 0.043, 0.050), front) * (0.22 + 0.78 * open);
       float shine = mix(uShine * 0.5, uShine, front);
       float f0 = mix(0.03, 0.045, front);
 
@@ -210,9 +215,7 @@ vec3 render(vec2 fc, out vec4 aux) {
       // cool steel back light from behind right: carves the dark edges out of the stage
       vec3 back = vec3(0.72, 0.8, 1.0) * 0.36 * pow(1.0 - ndv, 2.0) * sat(dot(n, uBackDir)) * (0.3 + 0.7 * occ);
       vec3 amb = (alb * 0.035 + 0.002) * occ;
-      // pad: an amber light wraps the bone faces from the front and breathes with the pad
-      vec3 pad = vec3(1.0, 0.58, 0.28) * uPad * (1.0 - front) * alb * (0.25 + 0.75 * ndv) * (0.35 + 0.65 * occ) * 0.32;
-      col = key + fill + rim + back + amb + pad;
+      col = key + fill + rim + back + amb;
       // depth: the near end comes forward, the far end sinks into the stage
       float dep = sat((t - length(ro) + 1.4) / 3.0);
       col *= mix(1.12, 0.62, dep);
@@ -220,28 +223,22 @@ vec3 render(vec2 fc, out vec4 aux) {
 
       // LED light along the crease ridges facing the camera. The core is thinner than a pixel, so it
       // is widened to the pixel's footprint on the surface with its energy kept (no shimmer).
-      float rr = mix(1.0 - uu, uu, front);         // 0 on the ridges facing out of this face
+      float rr = mix(1.0 - uu, uu, side);         // 0 on the ridges facing out of this face
       float dw = rr * hw;
       float fs = t * uPix / max(ndv, 0.3);
       float rw2 = 0.004 * 0.004 + 0.12 * fs * fs;
       float ridge = exp(-dw * dw / rw2) * 0.004 * inversesqrt(rw2);
       float halo = exp(-dw * dw / (0.03 * 0.03));
-      float squeeze = max(dm - 1.0, 0.0);
-      // drums add the squeeze and the kick flash; the lead lights the cores (not the facets)
-      float glow = 0.03 * (0.35 + 0.65 * uGlow) + uFlash * 0.18 + squeeze * 1.3 + uEmber;
-      float arp = arpAt(m);
       float facing = 0.35 + 0.65 * sat(dot(n, v));
-      // the LED's light falls a little way into the fold, coloured by the facet it lands on
       float spill = exp(-dw / 0.02) * (1.0 - ridge);
       float near = mix(1.0, 0.65, dep);
-      float core = glow + 0.5 * uLead + 1.6 * arp;
-      float lit = glow + 0.18 * uLead + 1.2 * arp;
-      col += uAccent * facing * near * (core * ridge * 2.1 + lit * halo * 0.02 * occ);
-      col += uAccent * (alb * 0.35 + 0.006) * lit * spill * occ * near;
-      // the arp pulse also lights the facets around its head, so it reads as light travelling
-      col += uAccent * arp * near * occ * (0.006 + 0.15 * alb) * (0.4 + 0.6 * facing);
-      // the lead runs the cores hot: they whiten toward the warm key colour
-      col += uWarm * ridge * facing * near * (1.6 * uLead * uLead + 0.5 * max(glow - 0.32, 0.0) + 0.8 * arp);
+      // the swell carries the light, and its front, the blow itself, burns white in the creases
+      float glow = (0.06 + 1.3 * e * e * e + 2.0 * struck) * tone.w;
+      col += tone.rgb * facing * near * (glow * ridge * 2.1 + glow * halo * 0.02 * occ);
+      col += tone.rgb * (alb * 0.25 + 0.004) * glow * spill * occ * near;
+      col += tone.rgb * glow * near * occ * (0.002 + 0.035 * alb) * (0.4 + 0.6 * facing);
+      col += uWarm * ridge * facing * near * 0.5 * max(glow - 0.5, 0.0);
+      col += uWarm * (0.02 + 0.3 * alb) * struck * tone.w * near * occ * facing;
     }
   }
   return col;
@@ -250,8 +247,8 @@ vec3 render(vec2 fc, out vec4 aux) {
 /** The camera circles the band and the lights ride with it; an upright window turns the band upright. */
 void aim() {
   float aspect = uRes.x / uRes.y, cp = cos(uPitch), sp = sin(uPitch);
-  float roll = sat((1.0 - aspect) / 0.2) * PI * 0.5 - 0.1;
-  float fit = max(4.6 / max(aspect, 1.0 / aspect), 2.66 / 0.78);
+  float roll = sat((1.0 - aspect) / 0.2) * PI * 0.5 - 0.06;
+  float fit = max(6.7 / max(aspect, 1.0 / aspect), 3.55);
   uCamPos = uDist * vec3(sin(uYaw) * cp, sp, cos(uYaw) * cp);
   uCamF = -normalize(uCamPos);
   vec3 r = normalize(cross(uCamF, vec3(0, 1, 0))), up = cross(r, uCamF);
@@ -275,10 +272,10 @@ void main() {
   float l = sqrt(dot(tm, vec3(0.3, 0.59, 0.11)));
   float gLum = abs(dFdx(l)) + abs(dFdy(l));
   float gh = abs(dFdx(aux.z)) + abs(dFdy(aux.z));
-  float gp = (abs(dFdx(aux.y)) + abs(dFdy(aux.y))) * uPleatN / (2.0 * HALF_L);
+  float gp = (abs(dFdx(aux.y)) + abs(dFdy(aux.y))) * uPleatN / (2.0 * LENGTH);
   // silhouettes, near misses and dense pleats get three more samples (rotated grid); a contrast
   // edge inside the band (LED lines, facet light) gets two. One loop, so a SIMD quad pays its max.
-  bool edge = aux.x > 0.5 || gh > 0.0 || gp > 0.3;
+  bool edge = aux.x > 0.5 || gh > 0.0 || gp > 0.45;
   int ns = edge ? 3 : (gLum > 0.1 ? 2 : 0);
   if (ns > 0) {
     vec4 a2;
@@ -294,85 +291,115 @@ void main() {
   o = vec4(col, 1.0);
 }`;
 
-function create(): (s: Sound, u: Float32Array) => void {
-  const speed = spring(0.35, 1, 0.1);
-  const wave = spring(0.9, 0.7);
-  const twist = spring(0.7, 0.8, 1.7); // both faces show from the first frame
-  const flutter = spring(3, 0.8);
-  const quiet = spring(0.6, 1);
-  const still = spring(0.5, 1, 1);
-  const glow = spring(3.5, 0.9);
-  const rich = spring(0.15, 1, 0.4);
-  const bright = spring(0.3, 1, 0.4);
-  const energy = spring(0.2, 1);
-  const yaw = spring(0.2, 1);
+const dense = (e: number, open: number): number => OPEN + SHUT * (1 - open * (0.5 + 0.5 * e)) ** 2;
+
+function create(): (s: Sound, u: Float32Array, rgb: Float32Array) => void {
+  const swing = spring(0.7, 0.8);
+  const turn = spring(0.15, 1);
   const pitch = spring(0.2, 1);
-  const pad = spring(0.6, 1);
-  const lead = spring(4, 0.9);
-  const m = { drums: 0.5, bass: 0.5, turn: 1.7 };
-  m.drums = m.bass = 0;
-  let next = 0;
-  let started = false;
+  const tall = spring(0.6, 1, 0.8);
+  const strips = Array.from({ length: STRIPS }, () => ({ share: spring(0.7, 0.9), open: spring(1.3, 0.75), heave: spring(1.2, 0.8), phase: 0.5, swell: 0.5 }));
+  for (const strip of strips) strip.phase = strip.swell = 0;
+  /** The levels of the last frames and when they were heard, newest at `head`. */
+  const past = new Float32Array(STRIPS * PAST);
+  const at = new Float64Array(PAST).fill(-1e9);
+  let head = 0;
 
-  return (s, u) => {
-    const { dt, t, part } = s;
-    if (!started) {
-      started = true;
-      for (let i = 0; i < NOTES; i++) u[ARP + 4 * i] = 99;
-      u[KICK] = u[KICK + 2] = 10;
-    }
-    const hush = still.step(s.silence, dt);
+  return (s, u, rgb) => {
+    const { dt, t } = s;
     const breath = 0.5 + 0.5 * Math.sin((t * Math.PI * 2) / 6.5);
-    const q = Math.min(1, Math.max(0, quiet.step(Math.min(1, Math.max(s.silence, 1 - 3 * s.level)), dt)));
-    m.drums = Math.max(part[2], m.drums * Math.exp(-dt / 0.7));
-    m.bass = Math.max(part[1], m.bass * Math.exp(-dt / 0.35));
-    const drums = Math.min(1, Math.max(0, (m.drums - 0.12) / 0.35));
-    // A crest passes every four beats, near still in a breath.
-    speed.step(((1 - q) * Math.PI) / (2 * s.beat) + q * 0.1, dt);
-    u[0] = (u[0] + speed.x * dt) % (Math.PI * 200);
-    wave.step((1 - q) * Math.min(1.15, m.bass + 0.1 * s.energy + 0.25 * s.kick), dt);
-    u[1] = 0.035 + 0.012 * hush * breath + 0.21 * Math.max(0, wave.x);
-    if (s.beatNow === 1) m.turn += (Math.PI / 12) * drums;
-    m.turn += 0.02 * s.silence * dt;
-    if (m.turn > Math.PI * 4) {
-      m.turn -= Math.PI * 2;
-      twist.x -= Math.PI * 2;
-    }
-    u[2] = twist.step(m.turn, dt);
-    u[3] = 0.03 * hush * (breath - 0.5);
-    const p = Math.min(1, Math.max(0, pad.step(part[3], dt)));
-    const swell = 0.5 - 0.5 * Math.cos(Math.PI * s.bar);
-    u[4] = 28 + 10 * rich.step(s.rich, dt);
-    u[5] = 0.074 * (1 - 0.2 * hush + 0.06 * hush * (breath - 0.5) + 0.34 * p * (swell - 0.25));
-    u[6] = 0.88 * (1 + 0.07 * p * (swell - 0.5));
-    u[7] = p * (0.6 + 0.4 * swell);
-    u[8] = Math.min(1.2, Math.max(0, lead.step(part[4], dt)));
-    u[9] = s.kick;
-    u[10] = 0.018 * Math.max(0, flutter.step((1 - q) * drums * Math.min(1, 0.5 * s.hit + 0.4 * s.high), dt));
-    u[11] += dt * (4 + 3 * s.high);
-    u[12] = Math.max(0, glow.step(s.level ** 0.6, dt));
-    u[13] = 0.05 * q * (0.6 + 0.4 * breath);
-    u[14] = 2.3 * (1 - 0.2 * hush);
-    u[15] = 16 + 48 * bright.step(s.bright, dt);
-    const loop = Math.PI * 2 * s.phase;
-    u[16] = yaw.step(0.5 * Math.sin(loop) + 0.12 * Math.sin(t * 0.05), dt);
-    u[17] = pitch.step(0.2 + 0.07 * Math.sin(2 * loop + 0.7) + 0.03 * hush * breath, dt);
-    u[18] = 6.2 * (1 - 0.06 * Math.min(1, energy.step(s.energy, dt)));
+    head = (head + 1) % PAST;
+    at[head] = t;
 
-    u[KICK] += dt;
-    u[KICK + 2] += dt;
-    if (s.kickNow > 0) {
-      u.copyWithin(KICK + 2, KICK, KICK + 2);
-      u[KICK] = 0;
-      u[KICK + 1] = 1.15 * s.kickNow;
+    let lanes = 0;
+    for (let i = 0; i < LANES; i++) lanes += voice.there[i];
+    // With no loop the sheet is the live input's, and at rest it breathes, half shut.
+    const alone = lanes === 0;
+    let shares = 1e-6;
+    let low = 0;
+    for (let i = 0; i < STRIPS; i++) {
+      const it = strips[i];
+      const there = i === LIVE && alone ? 1 : voice.there[i];
+      shares += Math.max(0, it.share.step(there, dt));
+      const idle = i === LIVE && alone ? 0.45 + 0.1 * breath : 0;
+      it.open.step(Math.max(idle, voice.open[i]), dt);
+      // A swell rises over a pleat or two, and only the top 14 dB shape it.
+      const e = Math.max(0, voice.level[i] - 0.3) / 0.7;
+      it.swell += (e - it.swell) * (1 - Math.exp(-dt / (e > it.swell ? 0.028 : 0.07)));
+      past[i * PAST + head] = it.swell;
+      low = Math.max(low, voice.low[i] * voice.level[i]);
+      lanes += i === LIVE ? voice.there[i] : 0;
     }
-    for (let i = 0; i < NOTES; i++) if ((u[ARP + 4 * i] += dt) > (2 * HALF_L + 1.5) / NOTE_V) u[ARP + 4 * i + 1] = 0;
-    if (s.noteNow > 0) {
-      u[ARP + 4 * next] = 0;
-      u[ARP + 4 * next + 1] = s.noteNow;
-      next = (next + 1) % NOTES;
+
+    u[0] = (u[0] + (dt * Math.PI) / (4 * s.beat)) % (Math.PI * 200);
+    u[1] = 0.03 + 0.13 * Math.max(0, swing.step(s.energy, dt));
+    const loop = Math.PI * 2 * s.phase;
+    u[2] = 0.12 * Math.sin(loop);
+    u[3] = 0.03 * s.silence * (breath - 0.5);
+    u[4] = turn.step(0.34 * Math.sin(loop) + 0.1 * Math.sin(t * 0.05), dt);
+    u[5] = pitch.step(0.24 + 0.05 * Math.sin(2 * loop + 0.7), dt);
+    u[6] = 6.2;
+    u[7] = 16 + 48 * s.bright;
+    u[8] = 3;
+    u[9] = 50;
+    u[10] = 0.056;
+    u[11] = 0.1 * Math.sin(loop + 0.6);
+
+    const half = tall.step(Math.min(1.42, 0.74 + 0.15 * lanes), dt);
+    let from = half;
+    let first = LIVE;
+    let last = 0;
+    for (let i = 0; i < STRIPS; i++) {
+      const it = strips[i];
+      const share = (Math.max(0, it.share.x) / shares) * 2 * half;
+      const open = Math.min(1, Math.max(0, it.open.x));
+      const g = 4 * (STRIP + 3 * i);
+      if (share > 0.01) {
+        last = i;
+        first = Math.min(first, i);
+      }
+      u[g] = from;
+      u[g + 1] = from - share;
+      u[g + 2] = 0.5 * share;
+      u[g + 3] = open;
+      it.phase = (it.phase + dt * (1.2 + 0.35 * i)) % (Math.PI * 200);
+      u[g + 4] = it.phase + i * 1.9;
+      const deep = voice.low[i] * voice.level[i];
+      u[g + 5] = 0.26 * open * it.heave.step(deep, dt);
+      u[g + 6] = 0.2 * open;
+      u[g + 7] = from - share / 2;
+      const kind = i < LANES ? feed.kind[i] : 'live';
+      const c = kind === 'live' ? INPUT : kind === 'rec' ? REC : kind === 'dub' ? DUB : PLAY;
+      for (let k = 0; k < 3; k++) u[g + 8 + k] += (rgb[c + k] - u[g + 8 + k]) * (1 - Math.exp(-dt / 0.1));
+      u[g + 11] = open;
+      from -= share;
+
+      // The swell: what sounded `k` steps' way ago, and the material it has taken from the middle out.
+      let j = head;
+      let sum = 0;
+      let before = 0;
+      for (let k = 0; k < SAMPLES; k++) {
+        const when = t - (k * SPAN) / (SAMPLES - 1) / SPEED;
+        let next = (j + PAST - 1) % PAST;
+        while (at[next] > when && next !== head) {
+          j = next;
+          next = (j + PAST - 1) % PAST;
+        }
+        const gap = at[j] - at[next];
+        const f = next === head || gap <= 0 || gap > 1 ? 0 : Math.min(1, Math.max(0, (at[j] - when) / gap));
+        const e = past[i * PAST + j] * (1 - f) + past[i * PAST + next] * f;
+        const d = dense(e, open);
+        if (k > 0) sum += ((before + d) / 2) * (SPAN / (SAMPLES - 1));
+        before = d;
+        u[4 * SWELL + 2 * (i * SAMPLES + k)] = e;
+        u[4 * SWELL + 2 * (i * SAMPLES + k) + 1] = sum;
+      }
     }
+    // The outermost strips' cells have no end, and a strip without a place has none.
+    for (let i = 0; i < first; i++) u[4 * (STRIP + 3 * i) + 1] = 99;
+    u[4 * (STRIP + 3 * first)] = 99;
+    u[4 * (STRIP + 3 * last) + 1] = -99;
   };
 }
 
-export const fold = picture({ id: 'fold', name: 'FOLD', frag: FRAG, size: 6 + NOTES, create });
+export const fold = picture({ id: 'fold', name: 'FOLD', frag: FRAG, size: SIZE, share: 0.85, create });

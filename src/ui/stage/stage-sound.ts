@@ -43,6 +43,24 @@ export const sound = {
 };
 export type Sound = typeof sound;
 
+/** The live input's place in `voice`, after the lanes. */
+export const LIVE = LANES;
+/**
+ * What one lane plays, and the live input (`LIVE`): never another's sound. A lane that records or overdubs has the
+ * live input in it, and `LIVE` is still meanwhile.
+ */
+export const voice = {
+  /** 0..1: the level within 20 dB of its own recent peak, quick up and down. */
+  level: new Float32Array(LANES + 1),
+  /** 0..1: how much of it is long waves (a bass, a kick). */
+  low: new Float32Array(LANES + 1),
+  /** 1 while it has a place in the picture: the lane holds or takes a loop, the input has been heard of late. */
+  there: new Float32Array(LANES + 1),
+  /** 1 while it may sound: neither muted nor stopped. */
+  open: new Float32Array(LANES + 1),
+};
+export type Voice = typeof voice;
+
 const NOTES = 0;
 const DRUMS = 2;
 const MIX = LANES;
@@ -77,7 +95,7 @@ const power = new Float32Array(LANES + 1);
 const ref = new Float32Array(LANES + 1);
 /** Slow and short waves' power, of the mix; the drums' short waves alone and their reference, and the drums'
  * mean swing and width. */
-const m = { seen: 0.5, epoch: 0, idle: 0.5, slow: 0.5, short: 0.5, drums: 0.5, drumsRef: -40.5, swing: 0.5, width: 0.5, quiet: 0.5, beatAt: 0.5, beat: 0.5 };
+const m = { seen: 0.5, epoch: 0, idle: 0.5, slow: 0.5, short: 0.5, drums: 0.5, drumsRef: -40.5, swing: 0.5, width: 0.5, quiet: 0.5, beatAt: 0.5, beat: 0.5, rest: 0.5 };
 
 export function resetSound(): void {
   power.fill(0);
@@ -88,7 +106,12 @@ export function resetSound(): void {
   Object.assign(sound, { t: 0, dt: 0, level: 0, energy: 0, silence: 1, kick: 0, hit: 0, high: 0, bar: 0, bright: 0.3, rich: 0.3 });
   // The columns already in the ring are from before the look opened.
   looper.scopeInto(view);
-  Object.assign(m, { seen: view.frame, epoch: view.epoch, idle: 1, slow: 0, short: 0, drums: 0, drumsRef: -40, swing: 0, width: 0, quiet: 1.5, beatAt: light.beatAt, beat: 0.5 });
+  Object.assign(m, { seen: view.frame, epoch: view.epoch, idle: 1, slow: 0, short: 0, drums: 0, drumsRef: -40, swing: 0, width: 0, quiet: 1.5, beatAt: light.beatAt, beat: 0.5, rest: REST });
+  middle.fill(0);
+  width.fill(0);
+  top.fill(-40);
+  voice.level.fill(0);
+  voice.low.fill(0.3);
 }
 
 /** The lane has a loop of its own (a first take in flight has none yet: it is heard through the monitor). */
@@ -127,6 +150,42 @@ function column(lo: readonly Float32Array[], hi: readonly Float32Array[], k: num
   m.short += (short / 2 - m.short) * 0.02;
 }
 
+/** Per voice: mean power of the column's middle and of its width, and the reference peak in dB. */
+const middle = new Float32Array(LANES + 1);
+const width = new Float32Array(LANES + 1);
+const top = new Float32Array(LANES + 1);
+const REST = 4; // s the live input keeps its place after its last sound
+
+const takes = (i: number): boolean => feed.kind[i] === 'rec' || feed.kind[i] === 'dub';
+
+function voices(lo: readonly Float32Array[], hi: readonly Float32Array[], k: number): void {
+  let free = 1;
+  for (let i = 0; i < LANES; i++) if (takes(i)) free = 0;
+  const inMid = (lo[SCOPE_MONITOR][k] + hi[SCOPE_MONITOR][k]) / 2;
+  const inWide = ((hi[SCOPE_MONITOR][k] - lo[SCOPE_MONITOR][k]) / 2) ** 2;
+  for (let i = 0; i <= LANES; i++) {
+    const live = i === LIVE ? free : takes(i) ? 1 : 0;
+    const loop = i < LANES && owns(i) && !feed.muted[i] ? 1 : 0;
+    const a = live * inMid + (loop ? (lo[i][k] + hi[i][k]) / 2 : 0);
+    const b = live * inWide + (loop ? ((hi[i][k] - lo[i][k]) / 2) ** 2 : 0);
+    middle[i] += (a * a - middle[i]) * 0.33;
+    width[i] += (b / 2 - width[i]) * 0.33;
+  }
+}
+
+function hearVoices(dt: number, calm: boolean): void {
+  for (let i = 0; i <= LANES; i++) {
+    const v = db(middle[i] + width[i]);
+    top[i] = Math.max(v, top[i] - 0.5 * dt, -40);
+    const to = v > -70 ? clamp(1 + (v - top[i]) / 20, 0, 1) : 0;
+    voice.level[i] = toward(voice.level[i], to, dt, calm ? 1 : 0.008, calm ? 1 : 0.09);
+    if (to > 0.1) voice.low[i] = toward(voice.low[i], middle[i] / (middle[i] + width[i] + 1e-12), dt, 0.15, 0.15);
+    if (i === LIVE) m.rest = to > 0.25 ? 0 : m.rest + dt;
+    voice.there[i] = i === LIVE ? (m.rest < REST ? 1 : 0) : owns(i) || takes(i) ? 1 : 0;
+    voice.open[i] = i === LIVE ? voice.there[i] : (takes(i) || (feed.kind[i] === 'play' && !feed.muted[i])) ? 1 : 0;
+  }
+}
+
 const db = (p: number): number => 10 * Math.log10(p + 1e-12);
 const toward = (from: number, to: number, dt: number, up: number, down: number): number => from + (to - from) * (1 - Math.exp(-dt / (to > from ? up : down)));
 
@@ -144,14 +203,23 @@ export function hearSound(dtMs: number): void {
   m.epoch = view.epoch;
   fresh = Math.min(fresh, view.count, 25);
   kick.now = strike.now = hit.now = note.now = 0;
-  if (lo && hi) for (let k = fresh; k > 0; k--) column(lo, hi, (view.at - k + lo[0].length) % lo[0].length);
+  if (lo && hi) for (let k = fresh; k > 0; k--) {
+    const at = (view.at - k + lo[0].length) % lo[0].length;
+    column(lo, hi, at);
+    voices(lo, hi, at);
+  }
   if (fresh > 0) m.seen = view.frame;
   m.idle = fresh > 0 ? 0 : m.idle + dt;
-  if (m.idle > STALE) power.fill((m.drums = 0));
+  if (m.idle > STALE) {
+    power.fill((m.drums = 0));
+    middle.fill(0);
+    width.fill(0);
+  }
 
   // Reduced motion: no blow, no beat and no sway with the loop, the levels alone, slowly.
   const calm = feed.reduced;
   s.phase = calm ? 0 : light.phase;
+  hearVoices(dt, calm);
   let sounding = 0;
   for (let i = 0; i <= LANES; i++) {
     const v = db(power[i]);
