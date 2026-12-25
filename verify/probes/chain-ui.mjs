@@ -1437,8 +1437,13 @@ await probe(async ({ open }) => {
       await set(false, false);
       assert.deepEqual(await pedal(), [0], 'and starts it');
       for (const id of await units(1)) await page.evaluate((u) => window.__lf.platform.chain.remove(u), id);
+      for (const a of [true, false]) {
+        await set(a, false);
+        assert.deepEqual(await pedal(), [0], `B active and empty, the amp's flag ${a}: no bare microphone in B`);
+      }
+      for (const id of await units(0)) await page.evaluate((u) => window.__lf.platform.chain.remove(u), id);
       await set(false, false);
-      assert.deepEqual(await pedal(), [1], 'an active empty chain is raw input: the press is its own');
+      assert.deepEqual(await pedal(), [1], 'both empty: the active one');
     });
     await page.close();
   }
