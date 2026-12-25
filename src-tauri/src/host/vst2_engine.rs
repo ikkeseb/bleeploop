@@ -12,9 +12,9 @@
 //! - `effStartProcess`/`effStopProcess` and `effMainsChanged` run on the OWNER; the unit's `stop`
 //!   calls nothing. The only dispatcher opcode the audio thread sends is `effProcessEvents`.
 //! - After `audioMasterIOChanged` the unit makes no plugin call at all until the owner has cycled
-//!   the plugin (`HostContext::halted`): it passes its input on. The note-offs the engine sends meanwhile are discarded with
-//!   everything else, so the unit keeps the keys it sent the plugin and releases them itself in the
-//!   first slice it processes after the cycle (`Vst2Unit::held`).
+//!   the plugin (`HostContext::halted`): it passes its input on. The note-offs the engine sends
+//!   meanwhile are discarded, so the unit keeps the keys it sent the plugin and releases them itself
+//!   in the first slice it processes after the cycle (`Vst2Unit::held`).
 //! - A dispatcher's return is its opcode's own: 0 from `effOpen`, `effMainsChanged`,
 //!   `effStartProcess`, `effStopProcess` or `effSetChunk` is no failure.
 //! - After `effClose` the `AEffect` is freed memory. A unit the engine does not hand back keeps the
