@@ -175,6 +175,28 @@ check('no bindings report (null): every send counts as bound, all four migrate b
   assert.deepEqual(r.slots[0].pending.map((u) => [u.kind, u.bypass]), [['ott', true], ['ring', true], ['echo', true], ['reverb', true]]);
 });
 
+check('notes in both slots: the changed RING, ECHO and REVERB keep their values behind slot A, bypassed; one at its defaults goes', () => {
+  const plugin = (isEffect) => slot({ plugin: { ref: AMP, isEffect, stored: null } });
+  const sends = { ...quietSends(), echo: send('echo', true, { echoFeedback: 0.6 }), ring: send('ring', true), reverb: send('reverb', false, { reverbLevel: 0.2 }) };
+  const up = (...slots) => upgradeRig(snap({ sends, slots }), counter());
+  for (const a of [slot(), plugin(false)]) {
+    const r = up(a, slot({ defaultSynth: 'bass' }));
+    assert.deepEqual(r.slots[0].units.slice(1), [
+      { id: 102, kind: 'echo', params: { ...DEFAULTS.echo, echoFeedback: 0.6 }, bypass: true },
+      { id: 103, kind: 'reverb', params: { reverbLevel: 0.2 }, bypass: true },
+    ]);
+    assert.equal(r.slots[1].units.length, 1, 'slot A alone keeps them');
+    assert.equal('pending' in r.slots[0] || 'pending' in r.slots[1], false, 'nothing placed twice');
+    assertIdsUnique(r);
+  }
+  // an effect, an Off slot or a plugin the scan could not classify takes input: the sends stay native's to place
+  for (const b of [plugin(true), plugin(null), slot({ savedSource: 'off' })]) {
+    const r = up(slot(), b);
+    assert.equal(r.slots[0].units.length, 1);
+    assert.deepEqual(kinds(r.slots[1].pending), ['ring', 'echo', 'reverb']);
+  }
+});
+
 check("boundKinds reads the InFx actions of the first bindings report", () => {
   const b = (action) => ({ binding: { action } });
   assert.deepEqual(boundKinds([b('inFxEcho'), b('playAll'), b('inFxRing')]), { ott: false, ring: true, echo: true, reverb: false });

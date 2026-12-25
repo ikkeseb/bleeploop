@@ -153,10 +153,17 @@ export function legacySlotVolume(legacy: LegacySlot, guitarFirst: boolean, legac
  * the instrument's index and every instrument's level, volume unity, or Off: no unit, volume the input
  * level (what a DEV chain already holds is native's to adopt, D12). `pending` takes each send that migrates,
  * in `SEND_ORDER`, its params as stored, bypassed when it was off; a SYNTH-headed slot only the OTT (native's
- * placement keeps it when it was on, or off with a value moved from its default). Ids come from
+ * placement keeps it when it was on, or off with a value moved from its default). With notes in both slots (a
+ * SYNTH, or a plugin the scan calls an instrument) no chain takes the live input the other sends worked on:
+ * each the player changed then goes behind slot 0's source, bypassed, so its values stay. Ids come from
  * `mint`, slot 0's units then its pending, then slot 1's.
  */
 export function upgradeRig(snap: LegacySnapshot, mint: () => UnitId): RigRecord {
+  const playsNotes = (legacy: LegacySlot): boolean =>
+    legacy.plugin && !snap.legacyMarker
+      ? legacy.plugin.isEffect === false
+      : !['off', 'unset'].includes(storedSlotSource(legacy.savedSource, snap.guitarFirst) ?? legacy.defaultSynth);
+  const noInput = snap.slots.every(playsNotes);
   const slot = (n: 0 | 1): RigSlot => {
     const legacy = snap.slots[n];
     const volume = legacySlotVolume(legacy, snap.guitarFirst, snap.legacyMarker);
@@ -172,13 +179,10 @@ export function upgradeRig(snap: LegacySnapshot, mint: () => UnitId): RigRecord 
         units = [{ id: mint(), kind: 'synth', params, bypass: false }];
       }
     }
-    const synthHead = units[0]?.kind === 'synth';
-    const pending: RigUnit[] = SEND_ORDER.filter((k) => migrates(k, snap) && (!synthHead || k === 'ott')).map((kind) => ({
-      id: mint(),
-      kind,
-      params: { ...snap.sends[kind].params },
-      bypass: !snap.sends[kind].on,
-    }));
+    const ottOnly = noInput || units[0]?.kind === 'synth';
+    const send = (kind: UnitEffectKindId, bypass: boolean): RigUnit => ({ id: mint(), kind, params: { ...snap.sends[kind].params }, bypass });
+    if (noInput && n === 0) for (const k of SEND_ORDER) if (k !== 'ott' && !atDefaults(snap.sends[k])) units.push(send(k, true));
+    const pending = SEND_ORDER.filter((k) => migrates(k, snap) && (!ottOnly || k === 'ott')).map((k) => send(k, !snap.sends[k].on));
     return pending.length > 0 ? { volume, units, pending } : { volume, units };
   };
   const a = slot(0);
