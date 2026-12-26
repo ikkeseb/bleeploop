@@ -390,8 +390,8 @@ await probe(async ({ open }) => {
   const spoken = () => page.locator('.lp__sr-status').textContent();
   const tap = (record) => ({ meter: { peak: [0, 0], clip: [false, false], record } });
   /** A beat at `at` with the record tap at `record` since the frame before. */
-  const beat = (at, record, countLeft = 0) =>
-    emit({ events: [{ Beat: { frame: at, beatInBar: 0, countLeft, clicked: false } }], anchor: anchorAt(at), ...tap(record) });
+  const beat = (at, record, countLeft = 0, beatInBar = 0) =>
+    emit({ events: [{ Beat: { frame: at, beatInBar, countLeft, clicked: false } }], anchor: anchorAt(at), ...tap(record) });
   const fresh = (...events) =>
     emit({
       reset: true,
@@ -510,7 +510,7 @@ await probe(async ({ open }) => {
   await emit({ events: [laneEvent(2, lane('Recording', { retakePass: 1 }), 24 * BAR)], anchor: anchorAt(24 * BAR), ...tap(0) });
   await beat(24 * BAR + BAR / 2, 0);
   assert.equal(await said(2), '', 'half a bar is no silence');
-  await beat(24 * BAR + (3 * BAR) / 4, 0);
+  await beat(24 * BAR + (3 * BAR) / 4, 0, 0, 3);
   assert.match(await said(2), /^NOTHING HEARD/, 'a one-bar take says so before it closes');
   await emit({ events: [transport(MASTER, true), retake(false)], anchor: anchorAt(25 * BAR), ...tap(0) });
 
@@ -520,6 +520,18 @@ await probe(async ({ open }) => {
   assert.equal(await said(2), '', 'a synth player beside a live input is not sent to the guitar');
   await activate('A');
   await emit({ events: [laneEvent(2, lane('Empty'))], anchor: anchorAt(22 * BAR), ...tap(0) });
+
+  // On the first FIXED bar, capture opens just after the downbeat (input and output latency).
+  // A silent take must warn on beat four, while there is still time to stop it.
+  await emit({ reset: true, settings: [{ SetFixedLength: true }, { SetFixedBars: 1 }],
+    events: [transport(0, true), laneEvent(0, lane('Recording', { armed: true }))], anchor: anchorAt(0), live: [true, false], ...tap(0) });
+  await beat(BAR, 0);
+  await emit({ events: [laneEvent(0, lane('Recording'), BAR + 960)], anchor: anchorAt(BAR + 960), ...tap(0) });
+  await beat(BAR + BAR / 2, 0, 0, 2);
+  assert.equal(await said(0), '', 'the first take still has another beat');
+  await beat(BAR + (3 * BAR) / 4, 0, 0, 3);
+  assert.match(await said(0), /^NOTHING HEARD/, 'the first silent FIXED bar warns before it closes');
+  await emit({ events: [laneEvent(0, lane('Empty')), transport(MASTER, true)] });
 
   // A later take waiting for the loop: the line shows beside the loop's own countdown.
   await emit({ events: [laneEvent(1, lane('Empty')), laneEvent(2, lane('Recording', { armed: true }))], anchor: anchorAt(16 * BAR) });

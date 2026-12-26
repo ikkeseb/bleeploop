@@ -893,10 +893,14 @@ function judgeSilence(f: FeedFrame): void {
       // What a take held before a reset is not known here, so its silence counts from the reset.
       if (!live || f.reset) h.from = Math.max(h.from, renderedFrame());
       if (plain.recordLevel >= TAKE_SILENCE) h.heard = true;
-      // A take of one bar closes on the beat that would tell: it is told a beat before.
-      const due = state === 'RECORDING' && plain.takeFrames[i] > 0 ? Math.min(bar, plain.takeFrames[i] - bar / meter().beats) : bar;
+      // A one-bar take closes on the next downbeat. Its capture can start a device round trip
+      // after beat one, so use the clock's last beat. A late LIVE or reset still gets a full bar.
       if (h.heard || f.reset) silent = false;
-      else if (beat && beat.frame - h.from >= due) silent = true;
+      else if (beat && beat.frame >= h.from) {
+        const lastBeat = state === 'RECORDING' && plain.takeFrames[i] === bar && h.from === from
+          && beat.countLeft === 0 && beat.beatInBar === meter().beats - 1;
+        if (lastBeat || beat.frame - h.from >= bar) silent = true;
+      }
     }
     if (silent !== h.said) unheard[i][1]((h.said = silent));
   }
