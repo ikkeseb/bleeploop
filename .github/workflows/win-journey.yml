@@ -44,11 +44,16 @@ jobs:
           retention-days: 7
 
   journey:
-    name: journey ${{ matrix.rig }}
+    name: journey ${{ matrix.rig }} from v${{ matrix.from }}
     strategy:
       fail-fast: false
       matrix:
+        # The owner's Windows holds v0.9.0; every other player's holds v0.10.0 or newer.
         rig: [amp, surge]
+        from: ['0.9.0']
+        include:
+          - from: '0.9.0'
+            sha: 4b764a19bc4e70d7bde5c1a7c4b22bf36cc79d5a65eba5d6428f9e6d6e495159
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -91,10 +96,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release download v0.10.0 -p 'BleepLoop_0.10.0_x64-setup.exe' -D released
-          $sha = (Get-FileHash released/BleepLoop_0.10.0_x64-setup.exe -Algorithm SHA256).Hash.ToLower()
-          if ($sha -ne '8d3bc1d5656d38e92d35ff35b3e49fa45ff8646298c37e86098a0d2bbbbef798') { throw "installer sha256 mismatch: $sha" }
-          Start-Process released/BleepLoop_0.10.0_x64-setup.exe -ArgumentList '/S' -Wait
+          $exe = 'BleepLoop_${{ matrix.from }}_x64-setup.exe'
+          gh release download 'v${{ matrix.from }}' -p $exe -D released
+          $sha = (Get-FileHash "released/$exe" -Algorithm SHA256).Hash.ToLower()
+          if ($sha -ne '${{ matrix.sha }}') { throw "installer sha256 mismatch: $sha" }
+          Start-Process "released/$exe" -ArgumentList '/S' -Wait
           Get-ChildItem "$env:LOCALAPPDATA/BleepLoop" | Format-Table Name, Length
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -115,7 +121,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: ${{ !cancelled() }}
         with:
-          name: win-journey-${{ matrix.rig }}
+          name: win-journey-${{ matrix.rig }}-${{ matrix.from }}
           path: out/
           if-no-files-found: warn
           retention-days: 7
