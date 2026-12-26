@@ -288,8 +288,8 @@ export async function addUnit(slot: 0 | 1, spec: UnitSpec): Promise<void> {
   }
 }
 
-/** Whether `u` can be tried again: a failed add's plate, whose id is free (unit contract §1). A parked unit
- * keeps its seat, and the host reseats it. */
+/** Whether `u` can be tried again: a failed add's plate (unit contract §1; while a plugin whose setup timed
+ * out still hangs, the host refuses the retry and says so). A parked unit keeps its seat, and the host reseats it. */
 export const canRetry = (u: UnitState): boolean => u.state === 'failed' && u.parked !== true;
 
 /** The retries not answered yet: a second press before the feed shows the first one loading sends nothing. */
