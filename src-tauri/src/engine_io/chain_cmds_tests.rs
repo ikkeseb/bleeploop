@@ -3146,8 +3146,8 @@ impl KeepRig {
         format!("{}-{}-reloaded", self.plugin.id, self.id).into_bytes()
     }
 
-    /// A same-id reload of the unit, as `Chains::reload` makes one: its tone redeemed into
-    /// `unit-<id>.tone` (`reloaded_state`), a candidate row under the id, and its owner (a fake whose load
+    /// A same-id reload of the unit, as `Chains::reload` makes one: its tone redeemed
+    /// (`reloaded_state`), a candidate row under the id, and its owner (a fake whose load
     /// restores the redeemed tone) on a thread of its own, returned once the candidate's install is
     /// queued. The caller holds the engine, so that install stays queued. The thread answers when the
     /// owner does (an error once the candidate leaves before seating, after its release).
@@ -3810,7 +3810,7 @@ fn e3_4_an_add_the_shutdown_dismisses_before_it_submits_leaves_no_pin() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An add passing a session import's token redeems the import into `unit-<id>.tone` before the owner
+/// An add passing a session import's token redeems the import before the owner
 /// opens the plugin; the unit is then refused (its latency: the host answers the engine's `Latency` at
 /// submit (`Model::latency_over_budget`), and the owner fails the add as on the engine's answer). Its
 /// add leaves no file of the unit's, and the import is not lost: a later add passing the same token
@@ -3860,8 +3860,8 @@ fn e3_4_an_add_with_an_import_token_the_engine_refuses_leaves_no_file_and_the_to
     assert!(added.is_err(), "the engine refuses the unit on latency: {added:?}");
     wait_until(PATIENCE, "the refused unit's owner ends", || exited.load(Ordering::Acquire));
     assert_eq!(restores.lock().unwrap().as_slice(), &[Some(b"the-imported-tone".to_vec())], "its load restored the import");
-    assert!(!dir.join("unit-993.tone").exists(), "the refused add leaves no unit-993.tone");
-    assert!(!dir.join("unit-993.pin").exists(), "the refused add leaves no unit-993.pin");
+    let left = crate::host::tone::ToneIdentity::unit_files(993).map(|name| dir.join(name).exists());
+    assert_eq!(left, [false; 3], "the refused add leaves no file");
 
     assert_eq!(
         chains.add(host, (&doc, epoch), Some(&store), 0, 994, spec(), 0, Some(token), noop_sink(), &open),

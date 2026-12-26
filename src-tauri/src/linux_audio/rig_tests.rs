@@ -118,10 +118,10 @@ impl Folder {
         std::fs::write(self.0.join("tones").join(ToneIdentity::unit_file_name(id)), encode_tone(&tone)).expect("write a unit tone");
     }
 
-    /// Whether unit `id` has a tone file left: its own (`unit-<id>.tone`) or its pin (`unit-<id>.pin`).
+    /// Whether unit `id` has a tone file left, of any kind.
     pub(super) fn tone_files(&self, id: UnitId) -> bool {
         let tones = self.0.join("tones");
-        tones.join(ToneIdentity::unit_file_name(id)).exists() || tones.join(ToneIdentity::unit_pin_name(id)).exists()
+        ToneIdentity::unit_files(id).iter().any(|name| tones.join(name).exists())
     }
 
     /// From now on, whether the record file is written: a hard link holds the record's inode, so no write

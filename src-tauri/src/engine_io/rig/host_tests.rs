@@ -595,7 +595,7 @@ fn forget_is_held_while_a_unit_holds_the_id_and_once_closing() {
     let folder = Folder::new("host-forget");
     let tones = folder.0.join("tones");
     std::fs::create_dir_all(&tones).unwrap();
-    let files_of = |id: UnitId| [tones.join(ToneIdentity::unit_file_name(id)), tones.join(ToneIdentity::unit_pin_name(id))];
+    let files_of = |id: UnitId| ToneIdentity::unit_files(id).map(|name| tones.join(name));
     for id in [4, 5] {
         for f in files_of(id) {
             std::fs::write(f, b"tone").unwrap();

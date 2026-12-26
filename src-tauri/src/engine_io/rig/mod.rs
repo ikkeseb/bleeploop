@@ -86,7 +86,7 @@
 //! before `inner` or `disk`, never by an open, an import or close. `calls` (the driver's blocking call,
 //! its answer and the latches it follows) is taken alone or inside `driver` or `inner`, never across a
 //! write, nor a host call but a forget's: close reads it without waiting on the driver, and waits at
-//! most for one forget's two file moves, after which no forget runs (`restore.rs`). The order:
+//! most for one forget's file moves, after which no forget runs (`restore.rs`). The order:
 //! `calls`, then the host's id reservation, then `state`.
 
 mod disk;

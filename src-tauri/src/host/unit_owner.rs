@@ -40,10 +40,6 @@ use crate::engine_io::unit_host::{Activated, Back, Op, OpState, SubmitError, Ter
 /// thread of a `TestDevice` can starve for 2 s on a loaded machine.)
 const ASK_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 30 } else { 5 });
 
-/// How long a session import waits for the seated plugin's waiting change. One not saved by then stays waiting
-/// (`ToneKeeper::poll`), so a busy plugin holds no import up.
-const SAVE_WAITING_TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 30 } else { 1 });
-
 /// The owner's poll while no hosted editor is open: plugin callbacks, restarts and evictions are
 /// serviced within this.
 const OWNER_POLL: Duration = Duration::from_millis(20);
@@ -676,6 +672,13 @@ fn fail_before_seat<P: OwnedPlugin>(
     Ok(())
 }
 
+/// A session's tone this load restored is the unit's own once the engine applied a seat of it, told or not.
+fn stand_if_applied(host: &UnitHost, tone: &mut ToneKeeper) {
+    if host.ever_applied() {
+        tone.stand();
+    }
+}
+
 /// How an owner whose unit is out of the engine ends its tone ([`ordered_release`]).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ToneEnd {
@@ -685,8 +688,8 @@ enum ToneEnd {
     /// (the host's shutdown, a recall's exchange: `UnitHost::keeps_tone`).
     Retire,
     /// A load (an add's, or a reload's fresh instance) whose unit never applied a seat in any engine:
-    /// nothing is saved and what the load wrote is undone (`ToneKeeper::undo_load`: a reload's redeem
-    /// goes back, so the instance still seated keeps its tone), whatever the shutdown's removal decided.
+    /// nothing is saved and what the load wrote is undone (`ToneKeeper::undo_load`), whatever the
+    /// shutdown's removal decided.
     Undo,
 }
 
@@ -704,9 +707,9 @@ fn tone_end(host: &UnitHost, retire: bool) -> ToneEnd {
     }
 }
 
-/// Ordered release once the unit is out of the engine (or none is held after `Dismissed`): close any
-/// editor → fold a last `turn` into the tone → `quiesce` → save if dirty or editor was open → end the
-/// tone as `end` says ([`ToneEnd`]) → `release(unit)` → `host.release()`. Skips `turn`, save and the
+/// Ordered release once the unit is out of the engine (or none is held after `Dismissed`): a session's
+/// tone it played stands (`ToneKeeper::stand`) → close any editor → fold a last `turn` into the tone →
+/// `quiesce` → save if dirty or editor was open → end the tone as `end` says ([`ToneEnd`]) → `release(unit)` → `host.release()`. Skips `turn`, save and the
 /// tone's end after a panic, and `turn` and save for [`ToneEnd::Undo`].
 #[allow(clippy::too_many_arguments)]
 fn ordered_release<P: OwnedPlugin>(
@@ -723,6 +726,10 @@ fn ordered_release<P: OwnedPlugin>(
     let slot = host.slot();
     let id = host.id();
     let t = Instant::now();
+    // First, and after a panic too: a unit that played keeps the session's tone.
+    if end != ToneEnd::Undo {
+        tone.stand();
+    }
     let editor_open = plugin.editor() != Editor::Closed;
     if editor_open {
         plugin.editor_close();
@@ -776,6 +783,7 @@ fn abandon_in_engine<P: OwnedPlugin>(
     abandon_own_exit();
     let slot = host.slot();
     let id = host.id();
+    stand_if_applied(&host, tone);
     let editor_open = plugin.editor() != Editor::Closed;
     if editor_open {
         plugin.editor_close();
@@ -988,7 +996,11 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
     let between = |plugin: &P, seat: &Seat<P::Unit>, pending_restart: &Option<String>| {
         plugin.between_layouts() && !host.held() && (matches!(seat, Seat::Withdrawing { .. }) || pending_restart.is_some())
     };
-    let save = |tone: &mut ToneKeeper, plugin: &mut P, why: &str| keep_tone(tone, slot, why, &name, || plugin.state());
+    let save = |tone: &mut ToneKeeper, plugin: &mut P, why: &str| {
+        // A seat applied since this turn's poll: the save asked for is already this unit's.
+        stand_if_applied(&host, tone);
+        keep_tone(tone, slot, why, &name, || plugin.state())
+    };
 
     // A panic in the loop must not unwind past a unit the engine still runs (dropping the plugin
     // would deactivate and unload code the audio thread is inside): catch it here and check whether
@@ -1018,10 +1030,13 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
                     }
                     Back::Withdrawn { unit, .. } => {
                         ever_seated = true;
+                        tone.stand();
                         seat = Seat::Owed { unit: own(unit), activated_at: None };
                         pending_restart = None;
                     }
                     Back::Evicted { unit, .. } => {
+                        // Not one whose install a rebuild cut before it applied.
+                        stand_if_applied(&host, &mut tone);
                         if matches!(seat, Seat::Installing { op } if host.poll(op) == OpState::Applied) {
                             ever_seated = true;
                             send_answer(&mut ready, slot, id, Answer::Seated { name: name.clone(), tone: restored });
@@ -1047,6 +1062,7 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
                     OpState::Applied => {
                         seat = Seat::Seated;
                         ever_seated = true;
+                        tone.stand();
                         send_answer(&mut ready, slot, id, Answer::Seated { name: name.clone(), tone: restored });
                     }
                     OpState::Held => {
@@ -1123,16 +1139,6 @@ pub(super) fn serve_unit<P: OwnedPlugin>(
                     }
                     OwnerRequest::SaveTone(reply) => {
                         let _ = reply.send(save(&mut tone, &mut plugin, "asked"));
-                    }
-                    OwnerRequest::SaveWaiting(reply) => {
-                        let mut saved = Ok(());
-                        if tone.dirty() {
-                            saved = save(&mut tone, &mut plugin, "before a session import").map(drop);
-                            // The plugin may take the last edit only at its next block: saved again, should
-                            // the import fail.
-                            tone.note_change(Instant::now());
-                        }
-                        let _ = reply.send(saved);
                     }
                     OwnerRequest::ListParams(reply) if settling => {
                         let _ = reply.send(Err("the plugin keeps changing its layout: its parameters cannot be read".to_string()));
@@ -1523,11 +1529,6 @@ impl UnitOwner {
     /// Save the plugin's tone now, through its owner, into the store; answers what the save did.
     pub(crate) fn save_tone(&self) -> Result<Saved, String> {
         self.ask("take_tone", ASK_TIMEOUT, OwnerRequest::SaveTone)
-    }
-
-    /// Save a change that waits to be saved, if one does, before a session import replaces the tone.
-    pub(crate) fn save_waiting(&self) -> Result<(), String> {
-        self.ask("save_waiting", SAVE_WAITING_TIMEOUT, OwnerRequest::SaveWaiting)
     }
 
     /// Set a parameter the plugin listed: the unit applies it at the start of the next block it
@@ -2058,7 +2059,7 @@ mod tests {
     use crate::engine_io::chain::PluginRef;
     use crate::engine_io::test_rig::TestDevice;
     use crate::engine_io::unit_host::Spec;
-    use crate::host::tone::{Tone, ToneBinding, ToneKey, ToneStore};
+    use crate::host::tone::{encode, Tone, ToneBinding, ToneIdentity, ToneKey, ToneStore};
 
     /// P4 fix r2 item 6: an evicted source superseded by a newer source after a rebuild retires its
     /// tone (D1: replaced source promotes its unit file to the slot file), while the newer source
@@ -2203,7 +2204,8 @@ mod tests {
 
         for (unit, refuses, required) in [(630, true, false), (631, true, true), (632, false, false)] {
             let key = ToneKey { unit, slot: 0, identity: amp.clone() };
-            store.redeem(&key, Tone { identity: amp.clone(), name: "Amp".into(), state: b"dialed-in".to_vec() }).unwrap();
+            let stored = Tone { identity: amp.clone(), name: "Amp".into(), state: b"dialed-in".to_vec() };
+            std::fs::write(dir.join(ToneIdentity::unit_file_name(unit)), encode(&stored)).unwrap();
             let told = Arc::new(std::sync::Mutex::new(Vec::new()));
             let events = told.clone();
             let loaded = spawn_fake_unit(

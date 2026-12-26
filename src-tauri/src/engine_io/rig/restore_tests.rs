@@ -1635,7 +1635,7 @@ fn close_feeds_no_answer_received_after_its_view() {
 }
 
 /// r2 D4: no forget after close. A forget in progress when close begins holds close's inputs until it
-/// is done (two file moves), and no forget runs after them: the second leftover unit's files stay.
+/// is done (its file moves), and no forget runs after them: the second leftover unit's files stay.
 #[test]
 fn close_waits_for_a_forget_in_progress_and_none_runs_after() {
     let folder = Folder::new("close-forget");

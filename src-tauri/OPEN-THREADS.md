@@ -58,8 +58,8 @@
   DEV chain units read and write the same `tones/` folder (`unit-<id>.tone`, `unit-<id>.pin`, a retire into
   the slot's file), and a DEV scan writes the same scan cache. A never-changed unit's pin is its own, but
   its retire still overwrites the slot's file when it has a tone file of its own (`retire` copies the unit's
-  file whenever it exists, and `redeem` writes one for an imported tone: `host/tone.rs`), so what is left is a DEV
-  unit the player changed, or one that redeemed an import, retiring into a slot file the release reads,
+  file whenever it exists, and an imported tone becomes one: `host/tone.rs`), so what is left is a DEV
+  unit the player changed, or one that played an import, retiring into a slot file the release reads,
   and a DEV scan's cache entries. Not new with the native record (DEV chain units did it before).
   Linux's too: every Linux build runs the JACK chain on the ordinary profile, so a debug launch shares
   the release app's `tones/` and scan cache the same way. Next check: a DEV run on a copy of a release profile, diffing `tones/` and
@@ -85,9 +85,9 @@
   run). Files left behind an add that answered `Err`: a unit that applied a seat before it left keeps its
   tone's end as any seated unit (the shutdown's keep, also after `Chains::add_plugin`'s `outcome_err`), and
   an owner thread that fails to spawn (`spawn_unit_with`) drops its `ToneKeeper` unrun, so a redeemed import
-  stays in `unit-<id>.tone`; each is a file under an id no rig record may name. The token: a 15 s setup
+  stays in `unit-<id>.import`; each is a file under an id no rig record may name. The token: a 15 s setup
   timeout parks it again before the owner's cleanup, so a second id can redeem it while the first file
-  exists; a 30 s `Unanswered` add that later ends in an undo puts the file back without parking it (the
+  exists; a 30 s `Unanswered` add that later ends in an undo deletes the file without parking it (the
   import is lost); an applied add that answers `Err` keeps or retires its file and parks it too (two
   copies); a disk failure inside `redeem` loses it (pre-existing). A session import's reload
   (`Chains::reload`) shares the `Unanswered` end (a reload the sweep later finds failed parks nothing again)

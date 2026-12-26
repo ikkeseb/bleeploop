@@ -56,7 +56,7 @@
 //! `closing`, so a feed after it, which could queue an add `Closing` never sees, is refused); only
 //! `Closing`'s own actions run (the marker's, on the store before it drops). A `Forget` runs under
 //! `calls` with `closing` checked there (`Rig::forget`): close's inputs wait for one in progress,
-//! two file moves at most, and none runs after them; one not run by then is not run, and that unit's
+//! its file moves at most, and none runs after them; one not run by then is not run, and that unit's
 //! files stay. Lock order: `driver`, `inner`, `calls`, then the host's id reservation and its `state`.
 //! A call's log line is written once `calls` is released.
 
@@ -479,7 +479,7 @@ impl Rig {
 
     /// [`RestoreHost::forget`] under `calls`, unless close began (`None`: not asked, the files stay).
     /// Close takes `calls` right after it sets `closing`, so no forget runs once close read its inputs,
-    /// and close waits at most for one forget's two file moves. Lock order: `calls`, then the host's
+    /// and close waits at most for one forget's file moves. Lock order: `calls`, then the host's
     /// id reservation, then the model's `state`.
     fn forget(&self, host: &dyn RestoreHost, id: UnitId) -> Option<Forgot> {
         let _calls = lock(&self.calls);

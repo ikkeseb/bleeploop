@@ -72,7 +72,7 @@ from the unit to the chain. The lanes' FX, reverb bus, click, limiter and Share 
   one per slot and plugin, `slot<n>-<hash>.tone`. A load reads the unit's own file, else its pin
   `unit-<id>.pin`, else the slot's file, which it then pins (empty: the plugin's defaults), so another
   instance retiring into the slot's file later never changes the tone this unit restores. A save, or a
-  redeem of a session import's token (§8), writes the unit's own file and deletes its pin. A removal
+  session import once its load applied a seat (§8), writes the unit's own file and deletes its pin. A removal
   retires it: the unit's own file moves into the slot's file, where the next unit of that plugin starts; a
   unit with only a pin deletes it, the slot's file untouched. An add that ends without ever having applied a
   seat (it failed before it seated, or answers `Err`) deletes what it wrote (its pin, or a redeemed import,
@@ -125,11 +125,11 @@ interface ChainHost {
 A chain unit's window events are `chain:editor-closed`, `chain:param-changed`, `chain:params-changed` and
 `chain:tone-failed` (its load could not restore the stored tone; with the plugin's `name`), each carrying `unit`
 (`engine_io/chain_cmds.rs`). `reload` writes the
-parked tone to the unit's file before it loads (`ToneStore::redeem`), so the outgoing instance's saves are
-refused while it loads, and a change of its that waits is saved first; a fresh instance that never seats, or whose
-setup outlasts its wait, gives back what the redeem replaced (the unit file, its pin, the import count), so the
-still-seated one saves again, the change made meanwhile included. It answers `reloaded` only when its own
-candidate took the seat.
+parked tone beside the unit's file, as `unit-<id>.import` (`ToneStore::redeem`): the seated instance keeps its
+file and saves to it, whatever becomes of the load, the app's own end included. Once the candidate applied a
+seat its owner moves the import over the unit's file and drops the pin (`ToneKeeper::stand`), before it answers;
+from then on the outgoing instance's saves are refused. It answers `reloaded` only when its own candidate took
+the seat.
 A new `chain` module in `engine_io` (the chain host) keeps the run's model: per slot the ordered ids,
 kinds, plugin identities, each param and bypass **as applied**: it records a built-in's params as the unit
 clamped them at build, and the engine answers each `SetUnitParam` with `Event::UnitParam { frame, unit,
