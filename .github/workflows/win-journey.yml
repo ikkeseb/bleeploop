@@ -49,11 +49,10 @@ jobs:
       fail-fast: false
       matrix:
         # The owner's Windows holds v0.9.0; every other player's holds v0.10.0 or newer.
-        rig: [amp, surge]
-        from: ['0.9.0']
         include:
-          - from: '0.9.0'
-            sha: 4b764a19bc4e70d7bde5c1a7c4b22bf36cc79d5a65eba5d6428f9e6d6e495159
+          - { rig: amp, from: '0.9.0', sha: 4b764a19bc4e70d7bde5c1a7c4b22bf36cc79d5a65eba5d6428f9e6d6e495159 }
+          - { rig: surge, from: '0.9.0', sha: 4b764a19bc4e70d7bde5c1a7c4b22bf36cc79d5a65eba5d6428f9e6d6e495159 }
+          - { rig: surge, from: '0.10.0', sha: 8d3bc1d5656d38e92d35ff35b3e49fa45ff8646298c37e86098a0d2bbbbef798 }
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
