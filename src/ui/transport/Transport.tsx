@@ -507,8 +507,7 @@ export function Transport() {
           scale={() => <RangeScale min="1" max={String(maxTakeBars())} frac={(effectiveFixedBars() - 1) / Math.max(1, maxTakeBars() - 1)} />}
           onPress={() => looper.toggleFixedLength()}
         />
-        {/* RETAKE — a take with a known length (FIXED first take, any later take) keeps rolling; the stop
-            gesture keeps the last complete pass. Read at arm, so it is locked while a capture is live. */}
+        {/* RETAKE is read at arm, so it is locked while a capture is live. */}
         <button
           class="k-key k-key--latch transport__key transport__mode"
           classList={{ 'is-on': looper.retakeEnabled() }}
@@ -517,7 +516,7 @@ export function Transport() {
           disabled={retakeDisabled()}
           onKeyDown={noEnterRepeat}
           onClick={() => looper.toggleRetake()}
-          title="Keep recording round the loop until you stop. STOP, REC/DUB or REC on another track keeps the last complete pass. First track needs FIXED."
+          title="Record repeated passes. Stop on the last beat to finish and keep this pass. Stop earlier to keep the previous pass if you have one. First track needs FIXED."
         >
           <span class="k-led" aria-hidden="true" />
           <span class="k-key__l">RETAKE</span>

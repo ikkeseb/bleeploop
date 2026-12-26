@@ -108,9 +108,10 @@ crate briefing (`src-tauri/crates/lf-engine/src/lib.rs`); the device side's are
   by the first take, an import or an idle restart), which a multiply leaves in place.
 - **END STOP** (optional): a stop waits for the next master-loop boundary; a second press stops at
   once. **RETAKE** (optional): a take whose length is known at arm slides its window one pass forward
-  at each window end instead of committing; the stop keeps the last complete pass, and REC on another
-  lane approves it (with none kept yet, the pass in flight once it has finished) and hands the recorder
-  over on the pass edge.
+  at each window end instead of committing. A stop on the last counted beat finishes and keeps the
+  current pass. An earlier stop keeps the previous complete pass or follows the ordinary stop rule
+  if none is held. REC on another empty lane follows the same timing but finishes the current pass
+  if none is held, then hands the recorder over on the pass edge.
 
 **Output headroom:** the master limiter is a literal port of the Web Audio compressor the app used
 before (E6), a finite-ratio compressor, not a guaranteed 0 dBFS ceiling: an offline 48 kHz render of a
