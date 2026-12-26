@@ -41,8 +41,8 @@ download once by hand to get ahead of the last version released for both platfor
 ## What it needs
 
 - Windows 10 or 11, 64-bit. The installer fetches the WebView2 runtime if the machine lacks it.
-- Or 64-bit Linux, Ubuntu 22.04 or newer (or a distribution as recent), with JACK or PipeWire's JACK
-  library (`pipewire-jack`).
+- Or 64-bit Linux, Ubuntu 24.04 or newer (or a distribution as recent: glibc 2.39; v0.11.0 also runs on
+  Ubuntu 22.04), with JACK or PipeWire's JACK library (`pipewire-jack`).
 - An audio interface. On Windows, one with an ASIO driver; WASAPI works as a fallback, but Windows and
   some drivers add latency they do not report, so WASAPI takes can land late.
 - Your own plugin for the guitar's sound: CLAP, VST3 or (on Windows) 64-bit VST2.
@@ -221,7 +221,7 @@ is gitignored for it). A binary built with it is GPLv3, see [License](#license).
 | `pnpm native:smoke` · `native:survey` · `native:swap` · `native:recall` | Launch the full app with a DEV plugin probe, print its verdict and stop (Windows, installed plugins) |
 
 The `build-exe` workflow builds the ASIO installer on a clean Windows runner and the AppImage on
-Ubuntu 22.04. Each tag publishes a separate GitHub Release after its checks pass. Linux uses
+Ubuntu 24.04. Each tag publishes a separate GitHub Release after its checks pass. Linux uses
 `linux-vX.Y.Z` and Windows uses `vX.Y.Z`. Each download comes with a SHA-256 checksum.
 
 </details>
