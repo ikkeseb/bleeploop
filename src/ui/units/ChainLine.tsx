@@ -162,10 +162,11 @@ export function ChainLine(props: { slot: 0 | 1; live: boolean; returnFocus?: (el
             {(id, i) => {
               let last = chain().units[i()];
               const u = (): UnitState => (last = chain().units.find((x) => x.id === id) ?? last);
+              const active = () => sounding(u(), props.live, head());
               return (
                 <>
                   <Show when={i() > 0}>
-                    <i class="slot__sig" classList={{ 'is-dim': !sounding(u(), props.live, head()) }} aria-hidden="true" />
+                    <i class="slot__sig" classList={{ 'is-dim': !active() }} aria-hidden="true" />
                   </Show>
                   <UnitPlate
                     slot={props.slot}
@@ -173,7 +174,7 @@ export function ChainLine(props: { slot: 0 | 1; live: boolean; returnFocus?: (el
                     index={i}
                     count={() => chain().units.length}
                     held={() => chain().held}
-                    live={props.live}
+                    active={active()}
                     line={() => line}
                     drag={drag}
                     setDrag={setDrag}
@@ -291,7 +292,7 @@ function UnitPlate(props: {
   index: () => number;
   count: () => number;
   held: () => boolean;
-  live: boolean;
+  active: boolean;
   line: () => HTMLElement;
   drag: () => Drag | null;
   setDrag: (d: Drag | null) => void;
@@ -484,7 +485,7 @@ function UnitPlate(props: {
       class="plate unit"
       classList={{
         'plate--byp': u().bypass || !seated(),
-        'plate--idle': seated() && !u().bypass && !props.live && u().kind !== 'synth' && !u().source,
+        'plate--idle': seated() && !u().bypass && !props.active,
         'unit--busy': u().state === 'loading' || u().state === 'waiting' || u().state === 'leaving',
         'unit--failed': u().state === 'failed',
         'unit--parked': u().state === 'failed' && u().parked === true,

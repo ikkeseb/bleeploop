@@ -789,6 +789,7 @@ await probe(async ({ open }) => {
         await add('b', 'OTT');
         const [synth, ott] = await ids(1);
         assert.equal((await chains())[1].units[0].source, true, 'the synth heads B');
+        assert.equal(await plate(ott).evaluate((el) => el.classList.contains('plate--idle')), false, 'the synth feeds OTT even without LIVE');
         assert.equal(await plate(synth).locator('.plate__name').textContent(), 'Bass', "a synth's plate reads its instrument");
         const moves = async () => (await calls()).filter((x) => x[0] === 'move').length;
         const before = await moves();
