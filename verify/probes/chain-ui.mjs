@@ -1639,7 +1639,7 @@ await probe(async ({ open }) => {
 
   // ── a launch's restore under way: slot A's amp is back, slot B's saved units are still to come ──
   {
-    const { page } = await open({
+    const { page, consumeConsoleErrors } = await open({
       viewport: { width: 1920, height: 1080 },
       init: (p) =>
         p.addInitScript(() => {
@@ -1695,6 +1695,29 @@ await probe(async ({ open }) => {
       await page.getByRole('menuitem', { name: 'Remove' }).click();
       await page.waitForTimeout(150);
       assert.equal(await page.locator('.slot--a .unit').count(), 0, 'and its removal');
+    });
+    await check('a device switch that failed changes nothing of the wait while the old device runs', async () => {
+      await page.evaluate(async () => {
+        const { platform } = await import('/src/platform/index.ts');
+        const { openEngineDevice } = await import('/src/ui/state/engine-store.ts');
+        const real = platform.engine.open;
+        platform.engine.open = async () => { throw new Error('injected: the device is busy'); };
+        await openEngineDevice();
+        platform.engine.open = real;
+      });
+      assert.equal(consumeConsoleErrors('injected: the device is busy').length, 1);
+      const before = await adds();
+      await add('b', 'Lead');
+      assert.equal(await tag('b'), 'still restoring the plugins');
+      assert.equal(await line('b'), 'loading…');
+      assert.equal(await recSays(), WAITS, 'LIVE is on in A');
+      const device = await page.evaluate(async () => (await import('/src/ui/state/engine-store.ts')).engineDevice());
+      await emit({ status: null });
+      assert.equal(await line('b'), '', 'no device: nothing loads');
+      await add('b', 'Lead');
+      assert.equal(await tag('b'), 'the saved plugins wait for an audio device');
+      assert.equal(await adds(), before, 'nothing sent');
+      await emit({ status: device });
     });
     await check('a slot the restore is done with is the player\'s, however it ended', async () => {
       await emit({ chains: [chain([]), chain([], true)] });

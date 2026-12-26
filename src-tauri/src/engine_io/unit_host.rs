@@ -2030,12 +2030,26 @@ impl UnitHost {
 
     /// No seat: the plate reads `failed`, and the id is free (unless a removal for it is still pending).
     pub fn failed(&self, why: String) {
+        self.no_seat(why, true);
+    }
+
+    /// The load's caller stopped waiting while the plugin's code still runs: the plate reads `failed` at once, and the
+    /// id stays reserved until the owner ends ([`UnitHost::failed`], [`UnitHost::release`]). A reload's plate is its
+    /// seated unit's, which the caller gives back (`Chains::reload`).
+    pub fn timed_out(&self, why: String) {
+        self.no_seat(why, false);
+    }
+
+    fn no_seat(&self, why: String, ended: bool) {
         let mut state = self.core.state.lock().unwrap_or_else(|e| e.into_inner());
         let Some(row) = state.table.row(self.install) else { return };
         if row.superseded || row.released || row.abandoned {
             return;
         }
         let (is_reload, leaving) = (row.is_reload, row.leave.is_leaving());
+        if is_reload && !ended {
+            return;
+        }
         state.table.release_port_claim(self.install);
         if is_reload {
             if state.table.fail_reload(self.install) {
@@ -2047,12 +2061,14 @@ impl UnitHost {
             return;
         }
         if let Some(row) = state.table.row_mut(self.install) {
-            row.id_freed = true;
+            row.id_freed = ended;
         }
         state.model.mark_failed(self.slot, self.id, why);
         drop(state);
         #[cfg(test)]
-        id_freed(self.id);
+        if ended {
+            id_freed(self.id);
+        }
     }
 
     /// The owner gives up on its unit: its box, if it ever comes, leaks.
@@ -2438,6 +2454,10 @@ impl EngineHost {
             }
         }
         if state.table.is_id_reserved(id) || state.model.has_live_plate(id) || state.model.has_pending_remove(id) {
+            // A failed plate whose id is not free: its plugin is still in the setup that timed out.
+            if state.model.find_plate(id).is_some() && !state.model.has_live_plate(id) {
+                return Err("the plugin is still busy with the last try".to_string());
+            }
             return Err(format!("unit id {id} is already reserved"));
         }
         let staged = matches!(at, At::Staged);

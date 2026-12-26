@@ -26,7 +26,7 @@ use crate::engine_io::wire::{InputEvent, InputItem, WireCommand};
 use super::{lock, DeviceEvent, EngineHost};
 use crate::engine_io::RebuildHook;
 use crate::host::owned_plugin::{EventSink, PluginFormat};
-use crate::host::tone::{decode as decode_tone, encode as encode_tone, TempDir, Tone, ToneBinding, ToneStore};
+use crate::host::tone::{decode as decode_tone, encode as encode_tone, TempDir, Tone, ToneBinding, ToneIdentity, ToneStore};
 use crate::host::unit_owner::test_support::{spawn_fake_unit, FakePluginConfig};
 use crate::host::unit_owner::{self, Answer, UnitOwner};
 use crate::host::{PluginDescriptor, PluginHostState};
@@ -885,8 +885,7 @@ fn kind_toggle_sent_while_a_fault_retires_the_engine_reaches_the_next_one() {
 /// A reload whose fresh instance activates as a source, where its seat is an effect's: the engine refuses
 /// a reload in another role (`Placement`), as on Windows, so the reload fails and the old effect stays
 /// seated with its plate (a failed reload's contract, `Reloaded::Failed`). The session's tone it redeemed
-/// goes back: under its token, and off the unit's files (its pin back), so the old effect's next save
-/// lands.
+/// goes back under its token and off the disk, and the old effect's next save lands.
 #[test]
 fn reload_whose_fresh_instance_activates_as_a_source_fails_and_keeps_the_effect() {
     let rig = Rig::new();
@@ -910,9 +909,9 @@ fn reload_whose_fresh_instance_activates_as_a_source_fails_and_keeps_the_effect(
     let imported = rig.chains.tone_import(&rig.host, doc, Some(&store), 0, &bytes, &plugin, Some(10)).expect("the tone imports");
     let token = imported.token.expect("a token for the seated unit");
     rig.tick();
-    let files = || ["unit-10.tone", "unit-10.pin"].map(|f| std::fs::read(dir.join(f)).ok());
+    let files = || ToneIdentity::unit_files(10).map(|f| std::fs::read(dir.join(f)).ok());
     let before = files();
-    assert_eq!(before, [None, Some(Vec::new())], "the old effect's load pinned the plugin's defaults");
+    assert_eq!(before, [None, Some(Vec::new()), None], "the old effect's load pinned the plugin's defaults");
 
     let fresh = opener(FakePluginConfig { source: true, ..exits(&exited[1]) });
     let reloaded = rig.chains.reload(&rig.host, doc, Some(&store), 10, plugin.clone(), 1, token, Arc::new(|_| {}), &fresh);
@@ -924,8 +923,6 @@ fn reload_whose_fresh_instance_activates_as_a_source_fails_and_keeps_the_effect(
     assert_eq!(rig.plates(), [10]);
     assert_eq!(rig.seat_ids(), [10]);
     assert!(!rig.plate(10).is_some_and(|p| p.source), "the effect's plate stands");
-    // The redeem is undone: the unit's files are as they were before the reload, and the old instance's
-    // next save lands.
     assert_eq!(files(), before, "the failed reload left the unit's files as they were");
     let taken = rig.chains.tone_take(&rig.host, doc, 10).expect("the old instance answers a take");
     assert_eq!(decode_tone(&taken).expect("the take decodes").state, b"fake-tone");
@@ -937,7 +934,7 @@ fn reload_whose_fresh_instance_activates_as_a_source_fails_and_keeps_the_effect(
 
 /// A reload that waits behind a take, whose candidate seats and then leaves with its unit (the player's
 /// removal) before the waiting call polls again, answers `Failed`, and the session's tone stays spent:
-/// the candidate's load used it and its owner keeps the redeem, so the token parks nothing again.
+/// the candidate's load used it and its import stands, so the token parks nothing again.
 #[test]
 fn reload_whose_candidate_seats_and_leaves_before_its_poll_parks_no_tone_again() {
     let mut rig = Rig::new();
@@ -1221,11 +1218,10 @@ fn import_into(twins: &Twins, unit: UnitId, state: &[u8], cfg: FakePluginConfig)
     twins.rig.chains.reload(&twins.rig.host, twins.doc(), Some(&twins.store), unit, twins.plugin.clone(), 1, token, Arc::new(|_| {}), &Twins::opener(cfg))
 }
 
-/// A reload whose setup outlasts its wait gives the unit's own tone back at once, not when its thread comes out
-/// of the plugin: the instance that plays on saves again, and neither that thread's late end nor a second reload
+/// A reload whose setup outlasts its wait leaves the unit its own tone: the instance that plays on saves again, and neither that thread's late end nor a second reload
 /// that fails around it puts a session's tone, or an older one, over what was saved since.
 #[test]
-fn a_reload_that_times_out_gives_the_units_own_tone_back() {
+fn a_reload_that_times_out_leaves_the_units_own_tone() {
     let mut twins = Twins::new("reload-hangs", [b"ten-dialed", b"eleven-dialed"]);
     let file = twins.dir.join("unit-10.tone");
     let on_file = || decode_tone(&std::fs::read(&file).expect("unit 10's tone")).expect("it decodes").state;
@@ -1261,22 +1257,55 @@ fn a_reload_that_times_out_gives_the_units_own_tone_back() {
     twins.finish();
 }
 
-/// A change still waiting to be saved when a session import begins is on file once the import has failed.
+/// A plugin whose setup outlasts its wait reads as failed at once, its retry beside it, while its thread is still in
+/// the plugin's code. Until that thread ends its id stays taken and its attempt reads running (the crash marker keeps
+/// it); the retry then seats it.
 #[test]
-fn a_change_waiting_as_a_failed_import_begins_is_on_file() {
-    let mut twins = Twins::new("reload-waiting", [b"ten-dialed", b"eleven-dialed"]);
-    let doc = (&twins.rig.doc, twins.rig.epoch);
-    let changed = FakePluginConfig { edited: Some(Arc::default()), state_bytes: b"twelve-dialed".to_vec(), ..exits(&Arc::default()) };
-    let spec = UnitSpec { kind: UnitKind::Plugin, plugin: Some(twins.plugin.clone()), params: None, bypass: false };
-    let added = twins.rig.chains.add(&twins.rig.host, doc, Some(&twins.store), 0, 12, spec, 2, None, Arc::new(|_| {}), &Twins::opener(changed));
-    assert_eq!(added, Ok(Added::Seated));
-    assert_eq!(twins.rig.chains.set_param(&twins.rig.host, doc, 12, 1, 0.75), Ok(()));
+fn a_plugin_whose_setup_times_out_reads_failed_at_once() {
+    let rig = Rig::new();
+    let gate = Arc::new(AtomicBool::new(false));
+    let exited = [Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))];
+    let go = gate.clone();
+    let hung = FakePluginConfig { on_load: Some(Arc::new(move || wait_for("the hung setup is let go", || go.load(SeqCst)))), ..exits(&exited[0]) };
+    unit_owner::set_load_wait(Duration::from_millis(100));
+    assert_eq!(rig.add(10, 0, hung), Err(unit_owner::SETUP_TIMEOUT.to_string()));
+    unit_owner::set_load_wait(PATIENCE);
 
-    let failing = FakePluginConfig { fail_load: Some("the test fails it".into()), ..twins.fake() };
-    assert_eq!(import_into(&twins, 12, b"session's", failing), Ok(Reloaded::Failed));
-    let kept = std::fs::read(twins.dir.join("unit-12.tone")).expect("the change is on file");
-    assert_eq!(decode_tone(&kept).expect("it decodes").state, b"twelve-dialed");
-    twins.finish();
+    let reads = || rig.plate(10).map(|p| (p.state, p.parked, p.error));
+    let failed = Some((PlateState::Failed, false, Some(unit_owner::SETUP_TIMEOUT.to_string())));
+    let token = rig.plate(10).expect("its plate stays").added_by;
+    assert_eq!(reads(), failed, "the plate still read as loading");
+    assert!(!rig.chains.exited(token), "its thread is still in the plugin");
+    let retry = || rig.add(10, 0, exits(&exited[1]));
+    assert!(retry().is_err_and(|why| why.contains("still busy")), "the retry waits for that thread");
+    assert_eq!(reads(), failed);
+
+    gate.store(true, SeqCst);
+    rig.until("the hung thread ends", |r| r.chains.exited(token));
+    assert_eq!(reads(), failed, "it says the same once its thread is gone");
+    assert_eq!(retry(), Ok(Added::Seated));
+    finish(rig, &exited);
+}
+
+/// The host itself refuses the player's add into a slot whose saved units are still to come: a page that has not
+/// heard of the restore yet would take their place. The other slot, the restore's own add and a failed plate's retry pass.
+#[test]
+fn a_players_add_waits_for_the_slots_saved_units() {
+    let rig = Rig::new();
+    let exited = Arc::new(AtomicBool::new(false));
+    let fails = FakePluginConfig { fail_load: Some("the test fails it".into()), ..Default::default() };
+    assert_eq!(rig.add(10, 0, fails), Err("the test fails it".into()));
+    lock(&rig.host.core.state).model.set_restoring([true, false]);
+    assert_eq!(rig.add_echo_in(0, 11, 1, 0.5), Err("still restoring the plugins".into()));
+    assert_eq!(rig.plates(), [10], "nothing of it is in the chain");
+    assert_eq!(rig.add_echo_in(1, 12, 0, 0.5), Ok(Added::Seated), "slot B waits for nothing");
+    assert_eq!(rig.add(10, 0, exits(&exited)), Ok(Added::Seated), "a plate that is there is the player's to retry");
+    let open = |_: PluginFormat, _: &PluginRef, _: UnitHost, _: EventSink, _: Option<ToneBinding>| -> Result<(UnitOwner, Answer), String> {
+        Err("a built-in opens no plugin".into())
+    };
+    let back = rig.chains.add_as_host(&rig.host, None, 0, 13, echo_spec(), &lf_rig::Place::End, None, Arc::new(|_| {}), &open);
+    assert!(back.is_ok(), "the restore's own add: {back:?}");
+    finish(rig, &[exited]);
 }
 
 /// Going from one preset of an amp to another removes the unit and adds the same plugin at once. The old

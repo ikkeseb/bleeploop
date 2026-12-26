@@ -13,10 +13,10 @@ import {
 } from '../../platform';
 import { notifyError } from '../../notify';
 import { activeSlot, availablePlugins, claimKeysForSource, playerChose, setActiveSlot, setSlotLevel } from './instrument';
-import { engineOpenFailure, takeHoldsDevice } from './engine-store';
+import { engineDevice, engineOpenFailure, takeHoldsDevice } from './engine-store';
 import { withAt } from './instrument-slots';
 import { samePluginDescriptor } from './plugin-descriptor';
-import { RESTORING, restoringRig, upgradeToCome } from './rig-recall';
+import { NEEDS_DEVICE, RESTORING, restoringRig, upgradeToCome } from './rig-recall';
 import { defaultPluginLevel, dropLevelByRole, levelByRoleUnit, synthGains, synthParams } from './rig-record';
 import { keepUnitMeters } from '../units/unit-meters';
 import { livePresses, startLive } from '../instrument/live';
@@ -38,13 +38,18 @@ const [scanned, setScanned] = createSignal<PluginDescriptor[] | null>(null);
 export const slotChain = (slot: 0 | 1): ChainState => chains()[slot];
 
 /** Slot `slot` still waits for saved units, which have no plate yet (`ChainState.restoring`, and before the first
- * import the old keys': `upgradeToCome`). Not once the device
- * failed to open: they come when one opens, and until then nothing loads. Reactive. */
-export const unitsToCome = (slot: 0 | 1): boolean =>
-  (chains()[slot].restoring === true || upgradeToCome(slot)) && engineOpenFailure() === null;
-/** Whether slot `slot` refuses an add and a recall: the rig's handover is not over, or saved units of the slot are
- * still to come, whose place a source of the player's would take for good. */
-export const slotRestoring = (slot: 0 | 1): boolean => restoringRig() || unitsToCome(slot);
+ * import the old keys': `upgradeToCome`). Reactive. */
+const unitsToCome = (slot: 0 | 1): boolean => chains()[slot].restoring === true || upgradeToCome(slot);
+/** No device runs, and the last open failed: saved units come when one opens. A failed switch leaves one running. */
+const noDevice = (): boolean => !engineDevice() && engineOpenFailure() !== null;
+/** Slot `slot`'s saved units are still to come and load now: it says so, and a REC there waits. Reactive. */
+export const unitsLoading = (slot: 0 | 1): boolean => unitsToCome(slot) && !noDevice();
+const waitWords = (waits: boolean): string | null => (waits ? (noDevice() ? NEEDS_DEVICE : RESTORING) : null);
+/** Why every chain edit is refused: the rig's handover is not over. `null`: it is. */
+const handoverWait = (): string | null => waitWords(restoringRig());
+/** Why slot `slot` refuses an add and a recall: the rig's handover is not over, or saved units of the slot are
+ * still to come, whose place a source of the player's would take for good. `null`: it does not. */
+export const slotRestoring = (slot: 0 | 1): string | null => waitWords(restoringRig() || unitsToCome(slot));
 
 /** The feed's `chains` from the frame numbered `seq` (the engine store's frame path, inside its batch;
  * natively every reset frame carries them). */
@@ -219,7 +224,8 @@ export const MAX_CHAIN = 8;
  * ninth unit that cannot resolve as the source replacing the applied one. A plugin's role is known only at
  * activation, so a plugin on a source chain is the host's to resolve. `null`: the host decides. */
 export function addRefusal(slot: 0 | 1, spec: UnitSpec): string | null {
-  if (slotRestoring(slot)) return RESTORING;
+  const waits = slotRestoring(slot);
+  if (waits) return waits;
   const units = chains()[slot].units;
   if (units.length < MAX_CHAIN) return null;
   const mayReplace = (spec.kind === 'plugin' || spec.kind === 'synth') && appliedHead(slot)?.source === true;
@@ -235,7 +241,8 @@ export function addRefusal(slot: 0 | 1, spec: UnitSpec): string | null {
 export function moveRefusal(unit: UnitId, to: number): string | null {
   const slot = slotOf(unit);
   if (slot === null) return 'the unit is no longer in the chain';
-  if (restoringRig()) return RESTORING;
+  const waits = handoverWait();
+  if (waits) return waits;
   const units = chains()[slot].units;
   const at = units.findIndex((u) => u.id === unit);
   const u = units[at];
@@ -296,7 +303,8 @@ export async function retryUnit(unit: UnitId): Promise<void> {
   const u = unitOf(unit);
   if (slot === null || !u || !canRetry(u) || retrying.has(unit)) return;
   clearRefusal(slot);
-  if (restoringRig()) return tag(slot, RESTORING);
+  const waits = handoverWait();
+  if (waits) return tag(slot, waits);
   const bypass = u.bypass === true;
   const spec: UnitSpec = u.kind === 'plugin' ? { kind: u.kind, plugin: u.plugin, bypass } : { kind: u.kind, params: u.params, bypass };
   retrying.add(unit);
@@ -318,7 +326,8 @@ export async function removeUnit(unit: UnitId): Promise<void> {
   if (!u || u.state === 'leaving') return;
   if (slot !== null) {
     clearRefusal(slot);
-    if (restoringRig()) return tag(slot, RESTORING);
+    const waits = handoverWait();
+    if (waits) return tag(slot, waits);
   }
   try {
     await platform.chain.remove(unit);

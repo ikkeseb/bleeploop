@@ -916,7 +916,7 @@ mod engine {
         let obs = Arc::new(Observed::default());
         let run = in_chain::given_up(super::unit_owner::unit_runner(vec![obs.clone()], "bleeploop.restart-fixture", None));
         let (loaded, _) = in_chain::load(PluginFormat::Clap, &device, 0, None, run);
-        assert_eq!(loaded.err().as_deref(), Some("plugin load cancelled"));
+        assert_eq!(loaded.err().as_deref(), Some("plugin setup timed out"));
         assert_eq!(installed(&device, 0), None);
         assert_eq!((obs.activations.load(Relaxed), obs.deactivations.load(Relaxed)), (1, 1));
         assert_eq!((obs.starts.load(Relaxed), obs.stops.load(Relaxed)), (0, 0), "it never played");
@@ -2294,7 +2294,7 @@ mod unit_owner {
 
     /// The plan's test: a same-id reload is two rows under one id. The outgoing owner A gets
     /// `Back::Superseded` once the candidate B's install applies, releases its plugin once, and its
-    /// late state misses the unit's file, which a session redemption counted past A's load; A does not
+    /// late state misses the unit's file, which is B's from its seat on; A does not
     /// retire, so the slot's file stands. B restores the redeemed tone, processes, and retires on removal.
     #[test]
     fn a_superseded_owner_releases_once_and_its_late_save_misses_the_unit_file() {
@@ -2321,7 +2321,6 @@ mod unit_owner {
         assert_eq!(*a.saved.lock().unwrap(), b"slot-v0", "A starts from the slot's tone");
         assert!(wait_for(|| a.processes.load(Relaxed) > 8), "A processes");
 
-        // The chain's token redemption: the unit's file, counted past A's load.
         let key = dir.unit_binding(unit_id, 0, ident.clone()).key;
         let imported = dir.store().redeem(&key, fixture_tone(b"redeemed")).expect("redeem");
         // A changes after it: a change A would save on its own (debounced) or at its release.
@@ -3581,7 +3580,7 @@ mod chain_cmds {
 
     /// (d) A tone imported with slot 0's header, naming the fixture unit in slot 1: it matches that
     /// unit and parks a token, and the unit's reload with it answers `reloaded`. The unit's file holds
-    /// the imported tone; a save the old load makes after the redeem does not land there.
+    /// the imported tone from its seat on, and the old load's until then.
     #[test]
     fn d_a_token_is_redeemed_by_its_own_unit_in_the_other_slot() {
         let _one = owned_plugin::one_engine_test_at_a_time();
@@ -3606,11 +3605,11 @@ mod chain_cmds {
         let (parked, go) = park_next_activate(&b);
         let reload = rig.reload_rx(unit, 1_000, token, &b);
         parked.recv_timeout(Duration::from_secs(10)).expect("the candidate parks in activate");
-        assert_eq!(unit_tone().as_deref(), Some(&b"imported-d"[..]), "the redeem wrote the unit's file");
+        assert_eq!(unit_tone(), None, "the unit still has only the tone it started from");
         *a.saved.lock().unwrap() = b"a-late".to_vec();
         let taken = rig.chains.tone_take(&rig.host, rig.doc(), unit).expect("the old load answers a take");
         assert_eq!(tone::decode(&taken).unwrap().state, b"a-late");
-        assert_eq!(unit_tone().as_deref(), Some(&b"imported-d"[..]), "the old load's save missed the unit's file");
+        assert_eq!(unit_tone().as_deref(), Some(&b"a-late"[..]), "the load that plays saves to the unit's file");
         *a.saved.lock().unwrap() = b"a-later".to_vec();
         fx::mark_dirty(&a);
         go.send(()).unwrap();

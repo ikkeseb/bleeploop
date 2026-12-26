@@ -93,6 +93,8 @@ libloading       = "0.8"
 x11rb            = { version = "0.14", default-features = false, features = ["randr"] }
 # The owner's `poll()` over its X connection and the plugin's run-loop fds (the same module).
 libc             = "0.2"
+# The WebView's own settings (`src/webview_linux.rs`): the version wry resolves, so its WebView type is ours.
+webkit2gtk       = "2.0.2"
 
 # The Windows device side and plugin host use cpal, Win32 and the WebView2 COM bindings.
 [target.'cfg(windows)'.dependencies]

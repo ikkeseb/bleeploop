@@ -47,8 +47,8 @@ export interface RigImportDeps extends RigHandoverDeps, UpgradeDeps {
  * leaves no record, and the next launch answers `absent` and imports again). */
 const IMPORT_WAIT_MS = 5000;
 
-/** Whether the import may still come: from `openRig` until native answered other than `absent`, or the import
- * answered, failed or was not sent. The restore yields to what a chain already holds (an old source to the player's,
+/** Whether an import may still bring units: from `openRig` until native answered other than `absent` (with nothing in
+ * the old keys: until it answered at all), or the import answered, failed or was not sent. The restore yields to what a chain already holds (an old source to the player's,
  * any old unit to a full chain), so chain edits are refused meanwhile (`chain.ts`, `sound-chain.ts`) with `RESTORING`. */
 const [restoringRig, setRestoringRig] = createSignal(false);
 export { restoringRig };
@@ -58,6 +58,8 @@ const [oldRig, setOldRig] = createSignal<[boolean, boolean]>([false, false]);
  * the moment until the open answers `present`. Reactive. */
 export const upgradeToCome = (slot: 0 | 1): boolean => restoringRig() && oldRig()[slot];
 export const RESTORING = 'still restoring the plugins';
+/** The same, where no device runs: nothing is imported or loaded until one does. */
+export const NEEDS_DEVICE = 'the saved plugins wait for an audio device';
 /** The handover is over, however it ended (boot's too, when it failed before the import). */
 export const endHandover = (): void => void setRestoringRig(false);
 
@@ -175,7 +177,8 @@ export interface RigOpening {
  */
 export function openRig(d: RigHandoverDeps): RigOpening {
   if (!keepsRig) return { answer: Promise.resolve(null), inTime: Promise.resolve(true) };
-  setOldRig(slotsToFill());
+  const fills = slotsToFill();
+  setOldRig(fills ?? [false, false]);
   setRestoringRig(true);
   const answer = listenNotices(NATIVE_WAIT_MS).then(() => platform.rig.open()).then(
     (opened) => {
@@ -189,7 +192,7 @@ export function openRig(d: RigHandoverDeps): RigOpening {
       if (opened.status !== 'absent') {
         d.levels(opened.volumes, 'answer');
         endHandover();
-      }
+      } else if (fills?.some(Boolean) === false) endHandover();
       tellNotice(opened.notice);
       return opened;
     },

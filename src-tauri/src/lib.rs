@@ -32,6 +32,8 @@ mod session_parts;
 mod single_instance;
 #[cfg(target_os = "linux")]
 mod single_instance_linux;
+#[cfg(target_os = "linux")]
+mod webview_linux;
 // The app updater's check and install (`update.rs`).
 mod update;
 
@@ -342,7 +344,10 @@ pub fn run() {
                 }
             }
             #[cfg(target_os = "linux")]
-            host::keep_main_window(app);
+            {
+                host::keep_main_window(app);
+                webview_linux::keep_canvases_off_the_card(app);
+            }
             // The native engine: its device side, its feed and (Windows) native MIDI, once per launch.
             engine_io::mode::EngineApp::setup(app.handle());
             Ok(())

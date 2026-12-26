@@ -8,7 +8,6 @@ import { holdEngineLive, inputArmed, resumeEngineLive, setEngineLive } from './n
 import { playerChose, setActiveSlot, setSlotLevel, slotLevel } from './instrument';
 import { SYNTHS } from './instruments';
 import { samePluginDescriptor } from './plugin-descriptor';
-import { RESTORING } from './rig-recall';
 import { SLOT_GAIN_MAX } from './rig-record';
 
 type Slot = 0 | 1;
@@ -137,7 +136,8 @@ async function park(slot: Slot, sound: ChainSound, tokens: number[]): Promise<Re
 // The host owns the exchange: the old sound plays, LIVE with it, until the new one is ready, and the sound plays
 // whole or the old chain is back with its settings.
 async function recall(slot: Slot, sound: ChainSound): Promise<void> {
-  if (slotRestoring(slot)) throw new Error(RESTORING);
+  const waits = slotRestoring(slot);
+  if (waits) throw new Error(waits);
   const before = stamp(slot);
   validate(sound);
   await checkInstalled(sound);

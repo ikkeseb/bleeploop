@@ -33,9 +33,10 @@ enum Script {
     Seat { source: bool },
     /// A held install (a take holds the alignment): its plate `Waiting`, not applied.
     Waiting,
-    /// No answer to trust (a setup timeout, a built-in that did not answer): its plate loading, its
-    /// owner still running.
+    /// The engine did not answer (a built-in's add, a claimed plugin's): its plate loading, its owner running.
     Unresolved,
+    /// Its setup outlasted its wait: its plate failed, its owner still in the plugin's code.
+    TimedOut,
     /// Refused before any plugin code ran (no token); `Device` also stops the device (no engine).
     Host(Retry),
     /// The owner is in setup: the add blocks, its plate loading, until the test releases it; then it
@@ -354,6 +355,10 @@ impl RestoreHost for FakeHost {
             }
             Script::Unresolved => {
                 put(&mut st, slot, place, plate_of(unit, token, PlateState::Loading, false, false));
+                Err(AddFail::Unresolved { why: "no answer".into(), token, exited: false })
+            }
+            Script::TimedOut => {
+                put(&mut st, slot, place, PlateView { failed_add: true, ..plate_of(unit, token, PlateState::Failed, false, false) });
                 Err(AddFail::Unresolved { why: "setup timed out".into(), token, exited: false })
             }
             Script::Host(retry) => {
@@ -643,8 +648,8 @@ fn unanswered_then_seated_settles_after_seat() {
     assert_eq!(folder.ids(0), vec![1]);
 }
 
-/// A setup that timed out with its owner still in plugin code keeps the marker past a settle, even
-/// once its plate failed; the owner's exit makes the load terminal: the marker goes, the unit is held
+/// A setup that timed out with its owner still in plugin code keeps the marker past a settle, though its
+/// plate failed at once; the owner's exit makes the load terminal: the marker goes, the unit is held
 /// at its place, and the next unit went after it.
 #[test]
 fn setup_timeout_holds_marker_until_owner_exits() {
@@ -652,13 +657,12 @@ fn setup_timeout_holds_marker_until_owner_exits() {
     let rec = record(vec![amp(1, "timeout"), echo_unit(2)], Vec::new());
     folder.write(files(), &rec);
     let l = Launch::new(&folder, &rec);
-    l.fake.script(1, &[Script::Unresolved]);
+    l.fake.script(1, &[Script::TimedOut]);
     let t0 = Instant::now();
     l.open();
     l.until(t0, "the next unit is in", || l.fake.applied(2));
     assert_eq!(l.fake.add_of(2), (0, Place::After(vec![1])));
 
-    l.fake.set(1, PlateState::Failed);
     let t1 = t0 + 2 * SETTLE;
     l.turns(t1, 10);
     assert_eq!(on_disk(&folder), Some(vec![1]), "its owner may still be in plugin code");
@@ -1082,11 +1086,10 @@ fn close_reads_an_owner_exit_already_set() {
     let rec = record(vec![amp(1, "timeout")], Vec::new());
     folder.write(files(), &rec);
     let l = Launch::new(&folder, &rec);
-    l.fake.script(1, &[Script::Unresolved]);
+    l.fake.script(1, &[Script::TimedOut]);
     let t0 = Instant::now();
     l.open();
     l.until(t0, "its answer is in", || l.disposition(1).is_some_and(|d| matches!(d, Disposition::Issued { token: Some(_) })));
-    l.fake.set(1, PlateState::Failed);
     l.turns(t0, 5);
     assert_eq!(on_disk(&folder), Some(vec![1]), "its owner may still be in plugin code");
     l.fake.exit(l.fake.token(1));
@@ -1266,13 +1269,13 @@ fn a_slot_the_restore_gave_up_on_waits_no_longer() {
     folder.write(files(), &rec);
     let l = Launch::new(&folder, &rec);
     l.fake.lose(&rec.slots[0].units[0]);
-    l.fake.script(2, &[Script::Unresolved]);
+    l.fake.script(2, &[Script::TimedOut]);
     l.fake.script(3, &[Script::Panic]);
     let t0 = Instant::now();
     l.open();
     assert_eq!(l.fake.st().restoring, [true, true]);
     l.until(t0, "B's add is out", || l.fake.adds() == [2, 3]);
-    assert!(!l.fake.st().restoring[0], "A: one held for a later launch, one whose plate still loads");
+    assert!(!l.fake.st().restoring[0], "A: one held for a later launch, one whose plate says it failed");
     l.until(t0, "B's add panicked", || l.fake.st().restoring == [false, false]);
     assert_eq!(folder.ids(1), vec![3, 4], "both kept for the next launch");
 }
@@ -1632,7 +1635,7 @@ fn close_feeds_no_answer_received_after_its_view() {
 }
 
 /// r2 D4: no forget after close. A forget in progress when close begins holds close's inputs until it
-/// is done (two file moves), and no forget runs after them: the second leftover unit's files stay.
+/// is done (its file moves), and no forget runs after them: the second leftover unit's files stay.
 #[test]
 fn close_waits_for_a_forget_in_progress_and_none_runs_after() {
     let folder = Folder::new("close-forget");

@@ -118,10 +118,10 @@ impl Folder {
         std::fs::write(self.0.join("tones").join(ToneIdentity::unit_file_name(id)), encode_tone(&tone)).expect("write a unit tone");
     }
 
-    /// Whether unit `id` has a tone file left: its own (`unit-<id>.tone`) or its pin (`unit-<id>.pin`).
+    /// Whether unit `id` has a tone file left, of any kind.
     pub(super) fn tone_files(&self, id: UnitId) -> bool {
         let tones = self.0.join("tones");
-        tones.join(ToneIdentity::unit_file_name(id)).exists() || tones.join(ToneIdentity::unit_pin_name(id)).exists()
+        ToneIdentity::unit_files(id).iter().any(|name| tones.join(name).exists())
     }
 
     /// From now on, whether the record file is written: a hard link holds the record's inode, so no write
@@ -1430,6 +1430,8 @@ fn u5_a_rebuild_while_the_add_waits_for_the_slot_lock_holds_it_until_the_new_eng
     assert_eq!(launch.rig.open(&launch.host).status, RigStatus::Present);
     launch.run_until("ECHO 1's add passed its start gate", |_| add.entered());
     let q = plugin("player");
+    // The host refuses the player's new unit while the slot waits; what holds the lock is not this test's.
+    lock(&launch.host.core.state).model.set_restoring([false; 2]);
     std::thread::scope(|s| {
         let l = &launch;
         let player = s.spawn(move || l.add_plugin(0, 50, &q, 0));

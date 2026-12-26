@@ -305,14 +305,15 @@ export function upgradeLevels(): [number, number] {
 const oldKeys = (scan: readonly PluginDescriptor[], rig: SavedRig, bound: LegacySnapshot['bound'], legacyMarker: boolean): LegacySnapshot =>
   ({ slots: oldSlots(scan, rig), guitarFirst: guitarFirstInstall(), synthGains: synthGains(), sends: storedInputSends(), bound, legacyMarker });
 
-/** Which slots the upgrade fills, as the old keys alone say it: a send kept only for its pedal is not known yet. */
-export function slotsToFill(): [boolean, boolean] {
+/** Which slots the upgrade fills, as the old keys alone say it: a send kept only for its pedal is not known yet.
+ * `null`: they could not be read (the import reads them again, and says so). */
+export function slotsToFill(): [boolean, boolean] | null {
   try {
     const { rig, marker } = savedRig();
     const [a, b] = upgradeRig(oldKeys([], rig, boundKinds([]), marker), () => 1).slots.map((s) => s.units.length > 0 || s.pending !== undefined);
     return [a, b];
   } catch {
-    return [false, false]; // the import reads them again, and says so
+    return null;
   }
 }
 

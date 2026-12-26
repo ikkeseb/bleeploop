@@ -56,6 +56,7 @@ All versions below are as pinned/resolved in `src-tauri/Cargo.lock`.
 | vst3 | 0.3.0 | MIT OR Apache-2.0; see the separate VST3-hosting note below |
 | libloading | 0.8.9 | ISC; Linux builds only: loads a VST3 module (`dlopen`). Its copyright and permission notice is `licenses/ISC-libloading.txt` |
 | x11rb | 0.14.0 | MIT OR Apache-2.0; Linux builds only: the plugin editor windows (X11) |
+| webkit2gtk | 2.0.2 | MIT; Linux builds only: the WebView's own settings (already in the build through Tauri) |
 | libc | 0.2.189 | MIT OR Apache-2.0; Linux builds only: the plugin editor's `poll()` |
 | webview2-com | 0.38.2 | MIT |
 | windows | 0.61.3 | MIT OR Apache-2.0 |
@@ -137,7 +138,7 @@ No attribution is required; this entry credits the pack anyway.
 
 ### System libraries in the Linux AppImage
 
-The Linux AppImage bundles Ubuntu 22.04 system libraries (WebKitGTK, GTK, GStreamer, GLib, ICU,
+The Linux AppImage bundles Ubuntu 24.04 system libraries (WebKitGTK, GTK, GStreamer, GLib, ICU,
 GnuTLS, libsoup and others), each under its own licence, LGPL among them. Inside the AppImage, the
 `linux-bundled` folder beside the app's own licence texts lists them: `INDEX.txt` names each library's
 package, version and source package, and each package's copyright file sits beside it. Their sources are in Ubuntu's archive at

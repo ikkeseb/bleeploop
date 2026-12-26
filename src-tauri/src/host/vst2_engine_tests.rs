@@ -230,7 +230,7 @@ fn a_load_its_caller_gave_up_on_is_undone_and_frees_the_slot() {
     let probe = Probe::new();
     let run = in_chain::given_up(move |ctx| run_with(ctx, ID, opened(instrument(probe))));
     let (loaded, _) = in_chain::load(PluginFormat::Vst2, &device, 0, None, run);
-    assert_eq!(loaded.err().as_deref(), Some("plugin load cancelled"));
+    assert_eq!(loaded.err().as_deref(), Some("plugin setup timed out"));
     assert_eq!(probe.processes.load(Relaxed), 0, "it never played");
     assert_eq!(installed(&device, 0), None);
     let undone = [load_calls(4096), vec![(EFF_STOP_PROCESS, 0), (EFF_MAINS_CHANGED, 0), (EFF_CLOSE, 0)]].concat();
