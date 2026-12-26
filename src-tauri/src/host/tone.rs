@@ -692,10 +692,14 @@ impl ToneStore {
         let ToneKey { unit, slot, identity } = key;
         let unit_file = ToneIdentity::unit_file_name(*unit);
         let unit_entry = self.entry_for(&unit_file);
-        let _unit_write = unit_entry.write();
+        let mut redeems = unit_entry.write();
         if unit_entry.revision.load(Acquire) != revision {
             return Ok(());
         }
+        // Nor may an import still open (its plugin hangs) outlive the unit: with no tone and no pin left, a later
+        // load would take it for the unit's own.
+        redeems.beside = 0;
+        self.remove(&ToneIdentity::unit_import_name(*unit));
         self.remove(&ToneIdentity::unit_pin_name(*unit));
         let unit_path = self.path_for(&unit_file);
         let bytes = match std::fs::read(&unit_path) {
@@ -1674,6 +1678,7 @@ mod tests {
         let [mut first, mut second] = two();
         second.undo_load();
         first.undo_load();
+        assert!(!dir.0.join("unit-7.import").exists());
         assert_eq!((next_launch(&dir, 7), save(&mut own, b"newer")), (b"own".to_vec(), None));
         let [mut first, mut second] = two();
         first.undo_load();
@@ -1684,6 +1689,9 @@ mod tests {
         first.stand();
         assert_eq!((save(&mut first, b"late"), save(&mut second, b"edited")), (Some(NotStored::Superseded), None));
         assert_eq!(next_launch(&dir, 7), b"edited");
+        let _hung = redeem(&dir, 7, b"hung").unwrap();
+        second.retire();
+        assert!(!dir.0.join("unit-7.import").exists(), "an open import outlived its unit");
     }
 
     #[test]
