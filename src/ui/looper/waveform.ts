@@ -216,6 +216,8 @@ class Lane {
   /** The kept wave from before the overdub in flight, to go back to if it is thrown away. */
   baseWas: [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>] | null = null;
   lost = 0;
+  /** Since when the wave has been neither with nor without the layer (ms, 0: it is one of them). */
+  oddAt = 0;
   layerVersion = -1;
   penX = -1;
   penLvl = -1;
@@ -1156,10 +1158,13 @@ export function coverLanes(on: boolean): void {
 
 /** The single rAF loop: draw every registered lane, then schedule the next frame. */
 /** How far the lane's wave now stands from the kept one (the sum over its bins); -1 where they do not compare. */
-function waveGap(view: PeakView, min: Float32Array, max: Float32Array, count: number): number {
+function waveGap(view: PeakView, min: Float32Array, max: Float32Array, count: number, flip = false): number {
   if (!view.min || !view.max || view.count !== count || count === 0) return -1;
   let d = 0;
-  for (let p = 0; p < count; p++) d += Math.abs(view.min[p] - min[p]) + Math.abs(view.max[p] - max[p]);
+  for (let p = 0; p < count; p++) {
+    const q = flip ? count - 1 - p : p;
+    d += Math.abs(view.min[q] - min[p]) + Math.abs(view.max[q] - max[p]);
+  }
   return d;
 }
 function markLayer(lane: Lane, kind: LayerMark['kind'], n: number): void {
@@ -1179,9 +1184,12 @@ function dropLayer(lane: Lane): void {
   markLayer(lane, lane.layerWas, lane.layerWas === 'out' ? lane.layers : Math.max(0, lane.layers - 1));
 }
 const JUDGE_MS = 160;
+/** An UNDO's or a lost layer's wave can reach the page in parts: only one that stays odd this long ends the mark. */
+const ODD_MS = 1000;
 /** The layer mark's own reading. The feed says neither a number of layers nor whether UNDO holds one out, so
- * both are read off the wave: an overdub that left the wave as it was laid none (silent or rejected), and after
- * one the wave stands at the loop with it or without it. A wave that is neither (TRIM) ends the mark. */
+ * both are read off the wave: an overdub that left the wave as it was laid none, and after one the wave stands at
+ * the loop with it or without it, played either way round (REV). A wave that is neither (TRIM) ends the mark: no
+ * mark says less than a wrong one. */
 function judgeLayer(lane: Lane, state: TrackState, was: TrackState | '', now: number): void {
   if (state === 'EMPTY' || state === 'RECORDING') {
     lane.judgeAt = 0;
@@ -1196,6 +1204,7 @@ function judgeLayer(lane: Lane, state: TrackState, was: TrackState | '', now: nu
   }
   if (state === 'OVERDUBBING') {
     if (was === 'OVERDUBBING') return;
+    lane.oddAt = 0;
     lane.layerWas = lane.layerKind;
     // over a layer held out, the new one takes its place
     markLayer(lane, 'adding', lane.layerKind === 'out' ? lane.layers : lane.layers + 1);
@@ -1205,29 +1214,50 @@ function judgeLayer(lane: Lane, state: TrackState, was: TrackState | '', now: nu
   if (lane.judgeAt === 0 && lane.layerKind !== 'in' && lane.layerKind !== 'out') return;
   if (lane.judgeAt > now) return;
   looper.peaksInto(lane.index, peakScratch);
-  if (lane.judgeAt === 0 && peakScratch.version === lane.layerVersion) return;
+  if (lane.judgeAt === 0 && peakScratch.version === lane.layerVersion) {
+    if (lane.oddAt > 0 && now - lane.oddAt > ODD_MS) {
+      lane.oddAt = 0;
+      markLayer(lane, 'none', 0);
+    }
+    return;
+  }
   lane.layerVersion = peakScratch.version;
   const base = waveGap(peakScratch, lane.baseMin, lane.baseMax, lane.baseCount);
   if (lane.judgeAt > 0) {
     lane.judgeAt = 0;
-    if (base >= 0 && base < 0.01) {
-      dropLayer(lane);
-      return;
-    }
+    // A silent overdub is a layer to the engine: it is what UNDO now takes back, and one held out before it is gone.
+    if (base >= 0 && base < 0.01) lane.layers--;
     const { min, max, count } = peakScratch;
     if (!min || !max) return;
     lane.fullMin = min.slice(0, count);
     lane.fullMax = max.slice(0, count);
-    markLayer(lane, 'in', lane.layers);
+    const n = lane.layers;
+    lane.layers = -1; // said again whatever it said before
+    markLayer(lane, n > 0 ? 'in' : 'none', n);
     return;
   }
-  const full = waveGap(peakScratch, lane.fullMin, lane.fullMax, lane.fullMin.length);
-  if (base < 0 || full < 0) markLayer(lane, 'none', 0);
-  else markLayer(lane, base < full ? 'out' : 'in', lane.layers);
+  const count = lane.baseCount;
+  const full = waveGap(peakScratch, lane.fullMin, lane.fullMax, count);
+  if (base < 0 || full < 0) {
+    lane.oddAt ||= now;
+    return;
+  }
+  const without = Math.min(base, waveGap(peakScratch, lane.baseMin, lane.baseMax, count, true));
+  const within = Math.min(full, waveGap(peakScratch, lane.fullMin, lane.fullMax, count, true));
+  let layer = 0;
+  for (let p = 0; p < count; p++) layer += Math.abs(lane.fullMin[p] - lane.baseMin[p]) + Math.abs(lane.fullMax[p] - lane.baseMax[p]);
+  // Reversed bins straddle the frames differently, so near is a fraction of the layer's own size.
+  if (Math.min(without, within) > 0.35 * layer + 0.01) {
+    lane.oddAt ||= now;
+    return;
+  }
+  lane.oddAt = 0;
+  markLayer(lane, without < within ? 'out' : 'in', lane.layers);
 }
 
 /** The pen: the live input's level where the playhead stands, at the lane's left edge while nothing runs or the
  * take still waits. Style writes only, on change. */
+const PEN_INSET = 13; // CSS px: the whole capsule stays on the glass
 function drawPen(lane: Lane): void {
   const r = lane.remaining;
   const el = r?.penEl;
@@ -1240,10 +1270,11 @@ function drawPen(lane: Lane): void {
   }
   if (kind === '') return;
   const waiting = looper.waitingOf(lane.index);
-  const x = waiting || lane.lastHX < 0 ? 0 : Math.round((lane.lastHX + lane.lastHW / 2) / (lane.dpr || 1));
+  const head = waiting || lane.lastHX < 0 ? 0 : Math.round((lane.lastHX + lane.lastHW / 2) / (lane.dpr || 1));
+  const x = Math.max(PEN_INSET, Math.min(lane.cssW - PEN_INSET, head));
   if (x !== lane.penX) {
     lane.penX = x;
-    el.style.setProperty('--x', `${x}px`);
+    el.style.transform = `translateX(${x}px)`;
   }
   const lvl = Math.round(meterFrac(looper.recordLevel()) * 50) / 50;
   if (lvl !== lane.penLvl) {

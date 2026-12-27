@@ -267,7 +267,7 @@
   padding-bottom: calc(var(--lk) * 0.1);
 }
 /* UNDO while it holds the last layer: the layer tag's own dashed outline, so the way back is where it went */
-.lp-pb--undo.holds-layer:not(:disabled) {
+.lp-pb--undo.holds-layer:not(:disabled, :focus-visible) {
   outline: 2px dashed var(--faint);
   outline-offset: 1px;
 }
@@ -279,7 +279,9 @@
   --pc: var(--engaged);
   position: absolute;
   z-index: 3;
-  left: clamp(13px, var(--x, 0px), calc(100% - 13px));
+  left: 0;
+  contain: layout style;
+  will-change: transform;
   top: 0;
   bottom: 0;
   width: 0;

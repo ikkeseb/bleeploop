@@ -54,9 +54,28 @@ await probe(async ({ open }) => {
   await emit({ peaks: [wave(1)] });
   await expect('UNDO after a lost one', 'out +1');
   await emit({ peaks: [wave(1.5)] });
+  await expect('and back again', 'in +1');
   await to('Overdubbing', null);
+  await page.waitForTimeout(100); // the draw loop sees it run
   await to('Playing', null);
   await expect('a silent overdub', 'in +1');
+  const back = wave(1.5);
+  await emit({ peaks: [{ ...back, min: back.min.toReversed(), max: back.max.toReversed() }] });
+  await expect('REV', 'in +1');
+  await emit({ peaks: [wave(0.6)] });
+  await page.waitForTimeout(1000); // an odd wave ends the tag only once it stays
+  await expect('another wave (TRIM)', 'none');
+  await to('Overdubbing', null);
+  await expect('an overdub on the trimmed loop', 'adding +1');
+  await emit({ peaks: [wave(1.2)] });
+  await to('Playing', null);
+  await expect('a layer after it', 'in +1');
+  await emit({ peaks: [wave(0.6)] });
+  await expect('its UNDO', 'out +1');
+  await to('Overdubbing', null);
+  await page.waitForTimeout(100); // the draw loop sees it run
+  await to('Playing', null);
+  await expect('a silent overdub over a layer held out', 'none');
   await to('Empty', null, [{ Cleared: { frame: 0, lane: 0 } }], false);
   await expect('CLEAR', 'none');
   if (failures.length) throw new Error(failures.join('; '));

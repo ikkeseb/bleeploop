@@ -217,7 +217,12 @@ export function createLaneView(i: number): LaneView {
   const next = (): NextPress => {
     switch (displayState()) {
       case 'EMPTY':
-        return looper.masterLengthFrames() === 0 && looper.autoRecordEnabled() ? 'LISTEN' : 'REC';
+        // Beside a rolling RETAKE the press approves that take and records after it: nothing listens.
+        return looper.masterLengthFrames() === 0 &&
+          looper.autoRecordEnabled() &&
+          Array.from({ length: looper.trackCount }, (_, j) => looper.track(j)().state).every((s) => s === 'EMPTY')
+          ? 'LISTEN'
+          : 'REC';
       case 'ARMED':
       case 'LISTENING':
         return 'CANCEL';

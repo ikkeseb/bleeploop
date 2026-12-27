@@ -342,7 +342,7 @@ function TrackLane(props: {
       case 'EMPTY':
         return 'record';
       case 'ARMED':
-        return 'waiting for the downbeat to start recording';
+        return 'cancel, waiting for the downbeat';
       case 'LISTENING':
         return 'cancel auto record';
       case 'RECORDING':
@@ -402,7 +402,7 @@ function TrackLane(props: {
   // The pen: the live input on the lane it lands on. Open while it is only heard, filled while it is taken.
   createEffect(() => {
     const d = displayState();
-    remaining.pen = d === 'RECORDING' ? 'rec' : d === 'OVERDUBBING' ? 'dub' : source() && !cue() ? 'heard' : '';
+    remaining.pen = silence() ? '' : d === 'RECORDING' ? 'rec' : d === 'OVERDUBBING' ? 'dub' : source() && !cue() ? 'heard' : '';
   });
   createEffect(() => {
     remaining.bar = framesPerBar(clock.bpm(), sampleRate(), clock.meter().beats);
@@ -477,6 +477,9 @@ function TrackLane(props: {
               </span>
             </Show>
           </span>
+          <Show when={source()}>
+            <span class="lf-visually-hidden">Hears slot {source()}</span>
+          </Show>
           <span class="lp-lane__state" classList={{ 'lf-visually-hidden': isEmpty() }}>{stateWord()}</span>
         </div>
 
