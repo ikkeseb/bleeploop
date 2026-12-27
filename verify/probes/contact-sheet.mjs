@@ -264,8 +264,11 @@ await probe(async ({ browser, open }) => {
         start: [...document.querySelectorAll('.lp-lane')].map((l) => l.querySelector('.lp-lane__start')?.textContent.trim() ?? ''),
         routedOff: window.__lf.native.inputSent.some((e) => JSON.stringify(e) === JSON.stringify({ selectTarget: { slot: 0, target: 'Off' } })),
       }));
-      const START = 'SPACE or your pedal records here';
-      const startOn = (lane) => [0, 1, 2, 3, 4].map((i) => (i === lane ? START : '')).join('|');
+      const startOn = (lines, lane, auto = false) => lines.length === 5 && lines.every((text, i) => {
+        if (i !== lane) return text === '';
+        if (!text.includes('SPACE') || !text.includes('pedal')) return false;
+        return auto ? /AUTO REC.*play/i.test(text) && !/count-in/i.test(text) : /after.*1-bar count-in/i.test(text);
+      });
       /** A fresh install's first screen, `liveA` saying whether slot A is live: slot A Off and asking, with its
        * input, GO LIVE and meter; slot B folded to its letter and picker; the keyboard hidden; the start line
        * on lane 1; the boot's notes routed to Off. */
@@ -276,7 +279,7 @@ await probe(async ({ browser, open }) => {
           f.kbd !== 'hidden' && `the keyboard is ${f.kbd}, not hidden`,
           !(a?.picker === 'Pick your amp-sim' && a.ask && !a.folded && a.input && a.live && a.meter && a.fits && a.follows) && `slot A reads ${JSON.stringify(a)}`,
           !(b?.picker === 'Add a second sound' && b.ask && b.folded && !b.input && !b.live && !b.meter && b.fits) && `slot B reads ${JSON.stringify(b)}`,
-          f.start.join('|') !== startOn(0) && `the start line reads ${JSON.stringify(f.start)}, not on lane 1 alone`,
+          !startOn(f.start, 0) && `expected the key, pedal and one-bar count-in on lane 1 alone, got ${JSON.stringify(f.start)}`,
           !f.routedOff && "the boot did not route slot A's notes to Off",
           ...f.slots.flatMap((s, i) => s.reach.map((r) => `slot ${'AB'[i]}: ${r}`)),
         ].filter(Boolean);
@@ -326,31 +329,35 @@ await probe(async ({ browser, open }) => {
       // cleared in the frame that committed it: CLEAR ALL leaves it gone, and so does a reload (checked
       // last in this context). The install's marker says which: owed, then played.
       {
-        const startNow = async () => (await firstLook()).start.join('|');
+        const startNow = async (lane, auto) => startOn((await firstLook()).start, lane, auto);
         const marker = () => page.evaluate(() => localStorage.getItem('lf.guitarFirst'));
         const allEmpty = () => [0, 1, 2, 3, 4].map((i) => laneEvent(i, lane('Empty')));
         const seen = {};
         seen.owed = await marker() === '1';
         await emit({ events: [{ Selected: { frame: 0, lane: 2 } }] });
-        seen.selected3 = await startNow() === startOn(2);
+        seen.selected3 = await startNow(2);
+        await emit({ events: [{ Toggled: { frame: 0, toggle: 'AutoRec', on: true } }] });
+        seen.autoStartsOnInput = await startNow(2, true);
+        await emit({ events: [{ Toggled: { frame: 0, toggle: 'AutoRec', on: false } }] });
+        seen.countInRestored = await startNow(2);
         await emit({ events: [{ Selected: { frame: 0, lane: 0 } }, laneEvent(0, lane('Recording', { armed: true })), transport(0, true, 120)] });
-        seen.armed = await startNow() === startOn(-1);
+        seen.armed = await startNow(-1);
         await emit({ events: [laneEvent(0, lane('Recording', { autoArmed: true })), transport(0, false, 120)] });
-        seen.listening = await startNow() === startOn(-1);
+        seen.listening = await startNow(-1);
         await emit({ events: [laneEvent(0, lane('Empty')), transport(0, false, 120)] });
-        seen.cancelled = await startNow() === startOn(0);
+        seen.cancelled = await startNow(0);
         seen.stillOwed = await marker() === '1';
         await emit({ events: [laneEvent(0, lane('Recording')), transport(0, true, 120)] });
-        seen.recording = await startNow() === startOn(-1);
+        seen.recording = await startNow(-1);
         // The first take commits and is cleared inside one feed frame (a catch-up frame carries both): the
         // loop existed, so the line is over although no rendered state ever showed it.
         await emit({ events: [laneEvent(0, lane('Playing', { length: RATE * 2, canReverse: true })), laneEvent(0, lane('Empty')), transport(0, false, 120)] });
-        seen.tookAndCleared = await startNow() === startOn(-1);
+        seen.tookAndCleared = await startNow(-1);
         seen.played = await marker() === 'played';
         await emit({ events: [laneEvent(0, lane('Playing', { length: RATE * 2, canReverse: true })), transport(RATE * 2, true, 120)] });
-        seen.took = await startNow() === startOn(-1);
+        seen.took = await startNow(-1);
         await emit({ events: [...allEmpty(), transport(0, false, 120)] });
-        seen.clearedAll = await startNow() === startOn(-1);
+        seen.clearedAll = await startNow(-1);
         if (Object.values(seen).some((v) => !v)) fail(`${tag} ${scene}: the start line ${JSON.stringify(seen)} (owed; on lane 3 once selected; gone while armed and listening; back after the arm is cancelled, still owed; gone while the first take records; gone, the marker played, after a take committed and cleared in one frame; gone while a later take plays and after CLEAR ALL)`);
       }
       // The first synth picked shows the keyboard where it returns (the bottom), once.
@@ -777,7 +784,7 @@ await probe(async ({ browser, open }) => {
       {
         const f = await firstLook();
         const [a, b] = f.slots;
-        if (f.kbd !== 'hidden' || a?.ask || !a?.live || !a.follows || !a.fits || a.reach.length || !b?.folded || b.reach.length || f.start.join('|') !== startOn(0)) fail(`${tag} ${scene}: ${JSON.stringify(f)}`);
+        if (f.kbd !== 'hidden' || a?.ask || !a?.live || !a.follows || !a.fits || a.reach.length || !b?.folded || b.reach.length || !startOn(f.start, 0)) fail(`${tag} ${scene}: ${JSON.stringify(f)}`);
       }
       for (const e of errors) fail(`${tag} ${e.scene}: console error: ${e.text.slice(0, 300)}`);
       errors.length = 0;

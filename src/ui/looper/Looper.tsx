@@ -585,7 +585,8 @@ function TrackLane(props: {
         <Show when={startLine()}>
           <div class="lp-lane__wellmsg lp-lane__start">
             <span class="lp-lane__start-line">
-              <kbd class="lp-lane__key">SPACE</kbd> or your pedal records here
+              Press <kbd class="lp-lane__key">SPACE</kbd> or your pedal ·{' '}
+              {looper.autoRecordEnabled() ? 'AUTO REC starts when you play' : 'Play after the 1-bar count-in'}
             </span>
           </div>
         </Show>
