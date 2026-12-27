@@ -87,8 +87,8 @@
 .lp-lane[data-state='play'] { --sc: var(--play); }
 .lp-lane[data-state='rec'] { --sc: var(--rec); }
 .lp-lane[data-state='dub'] { --sc: var(--dub); }
-.lp-lane[data-state='armed'] { --sc: var(--rec); } /* a take about to record */
-.lp-lane[data-state='listening'] { --sc: var(--cyan); }
+.lp-lane[data-state='armed'] { --sc: var(--engaged); } /* nothing taken yet: no colour before sound */
+.lp-lane[data-state='listening'] { --sc: var(--engaged); }
 .lp-lane[data-state='stop'] { --sc: #a4a8b3; } /* between EMPTY and PLAYING in luminance */
 
 /* the tiers. LEAD: the selected lane and a lane capturing or about to (its state is the loudest thing on
@@ -98,7 +98,10 @@
   --lo: 1;
   --gl: 1;
   --wc: var(--sc);
-  --nc: var(--text);
+}
+/* the number wears what the lane sounds like: the state read from the chair */
+.lp-lane:is([data-state='play'], [data-state='rec'], [data-state='dub'], [data-state='armed'], [data-state='listening']) {
+  --nc: var(--sc);
 }
 /* MUTED (a take playing or stopped under its mute): the light turned down and grey, the word and number
    silent tone, so a silent lane is never read as a sounding one. A capture keeps its colour. */
@@ -123,7 +126,7 @@
 .lp-lane.is-selected + .lp-drawer {
   background: var(--surf-sel);
 }
-.lp-lane.is-selected {
+.lp-lane.is-selected:is([data-state='empty'], [data-state='stop']) {
   --nc: var(--engaged);
 }
 /* A fade or a pending loop-end stop is chrome, not a sound (the lane still plays green): the word, NOW and
@@ -174,142 +177,174 @@
 .lp-lane:is(.is-selected, [data-state='rec'], [data-state='dub'], [data-state='armed']):not([data-state='empty']):not(.is-stopping) .lp-lane__state {
   text-shadow: 0 0 6px color-mix(in srgb, var(--sc) 45%, transparent);
 }
-/* the live source a take on this lane would hear (FROM A), on the selected lane, under the word */
-.lp-lane__src {
-  font: 600 calc(12px * var(--ui)) / 1 var(--font-legend);
-  letter-spacing: 0.08em;
-  white-space: nowrap;
-  color: var(--dim);
+.lp-lane__idline {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(7px * var(--ui));
 }
-@container lane (max-height: 45.98px) {
-  /* the three lines need about 46 px (the number's 22 px floor at its 0.8 line, two 12 px lines, two 2 px
-     gaps): only the tightest rung (an open drawer's params) drops the third; the slot's LIVE key still says it */
-  .lp-lane__src {
-    display: none;
-  }
+/* the layers on this loop: one tag, its fill the answer. Open amber: being played in. Filled: kept. Dashed and
+   empty: held out by UNDO */
+.lp-lane__layer {
+  box-sizing: border-box;
+  min-width: calc(var(--word) * 2.1);
+  padding: calc(var(--word) * 0.28) calc(var(--word) * 0.25) calc(var(--word) * 0.24);
+  border: 2px solid var(--play);
+  border-radius: var(--r-sm);
+  background: var(--play);
+  color: #08130d;
+  font: 700 calc(var(--word) * 1.18) / 1 var(--font-num);
+  letter-spacing: -0.02em;
+  text-align: center;
+}
+.lp-lane__layer[data-layer='adding'] {
+  border-color: var(--dub);
+  background: transparent;
+  color: var(--dub);
+}
+.lp-lane__layer[data-layer='out'] {
+  border: 2px dashed var(--faint);
+  background: transparent;
+  color: var(--faint);
+}
+.lp-lane[data-muted] .lp-lane__layer[data-layer='in'] {
+  border-color: var(--faint);
+  background: var(--faint);
 }
 
-/* ---- the LIT KEY: the lane's main key (the REC/DUB gesture). A key cap (the recipe) whose face carries a
-   frosted window lit in the state colour, the next action's glyph under it. While it captures a round rec
-   lamp sits beside the light bar (D14: REC and OVERDUB told from PLAYING without colour); an ARMED take
-   shows that lamp's socket unlit; an empty lane's window is dark. ---- */
+/* ---- the BIG KEY: what the next press gives, and nothing else. A symbol, and on the lane a press or a pedal acts
+   on its one word. What the lane does now is the number's, the wave's and the pen's. ---- */
 .k-key.lp-core {
   --kh: var(--lk);
-  --wi: calc(var(--lk) * 0.13); /* the window's inset from the cap's edge */
-  --wh: max(5px, calc(var(--lk) * 0.12)); /* its height */
+  flex-direction: column;
+  gap: calc(var(--lk) * 0.09);
   width: calc(var(--lk) * 1.26);
-  padding: calc(var(--lk) * 0.24) 0 0;
+  padding: 0;
   border-radius: var(--r-well);
 }
-/* the glyph in full ink; disabled keeps the recipe's --faint legend (tone, never an opacity fade) */
 .k-key.lp-core:not(:disabled) {
-  color: var(--text);
+  color: var(--dim);
 }
-.lp-lane[data-muted]:is([data-state='play'], [data-state='stop']) .k-key.lp-core:not(:disabled) {
-  color: var(--faint);
+.lp-lane.is-selected .k-key.lp-core:not(:disabled) {
+  color: var(--engaged);
 }
 .lp-core__glyph {
   display: block;
-  width: calc(var(--lk) * 0.37);
-  height: calc(var(--lk) * 0.37);
+  width: calc(var(--lk) * 0.36);
+  height: calc(var(--lk) * 0.36);
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.7;
+  stroke-width: 2.4;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+.lp-lane.is-selected .lp-core__glyph {
+  width: calc(var(--lk) * 0.46);
+  height: calc(var(--lk) * 0.46);
+  stroke-width: 3;
+}
 .lp-core__glyph .fill {
   fill: currentColor;
-  stroke: none;
+  stroke-linejoin: round;
+  stroke-width: 1.4;
 }
-/* the light under the window, washed down the face: the window's own light, at its bloom's strength */
-.lp-core::before {
-  content: '';
+.lp-core__word {
+  font: 700 clamp(12px, calc(var(--lk) * 0.215), calc(20px * var(--ui))) / 1 var(--font-legend);
+  letter-spacing: 0.05em;
+}
+
+/* ---- the PEN: the live input on the lane it lands on. A capsule on the playhead, as tall as the input is loud,
+   the slot's letter at its foot. Open: heard, not taken. Filled in the state's colour: taken. ---- */
+.lp-pen {
+  --lvl: 0;
+  --pc: var(--engaged);
   position: absolute;
-  left: calc(var(--wi) * 0.65);
-  right: calc(var(--wi) * 0.65);
-  top: calc(var(--wi) + var(--wh) * 0.5);
-  height: calc(var(--lk) * 0.37);
-  border-radius: var(--r-sm);
-  opacity: var(--gl);
-  background: radial-gradient(60% 100% at 50% 0%, color-mix(in srgb, var(--c) 17%, transparent), transparent 75%);
+  z-index: 3;
+  left: clamp(13px, var(--x, 0px), calc(100% - 13px));
+  top: 0;
+  bottom: 0;
+  width: 0;
   pointer-events: none;
 }
-.lp-core__win {
+.lp-pen[data-pen='rec'] { --pc: var(--rec); }
+.lp-pen[data-pen='dub'] { --pc: var(--dub); }
+.lp-pen > i {
   position: absolute;
-  left: var(--wi);
-  right: var(--wi);
-  top: var(--wi);
-  height: var(--wh);
-  display: flex;
-  gap: 4px;
+  left: -7px;
+  width: 14px;
+  top: 50%;
+  height: calc(14px + var(--lvl) * (72% - 14px));
+  translate: 0 -50%;
+  box-sizing: border-box;
+  border: 2.5px solid var(--pc);
+  border-radius: 7px;
+  background: var(--glass);
+  box-shadow: 0 0 0 3px var(--glass);
 }
-.lp-core__lamp,
-.lp-core__bar {
-  position: relative;
-  height: 100%;
-  border-radius: 2.5px;
-  background: var(--led-socket);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.95), 0 1px 0 rgba(255, 255, 255, 0.1);
+.lp-pen:is([data-pen='rec'], [data-pen='dub']) > i {
+  background: var(--pc);
 }
-.lp-core__bar {
-  flex: 1 1 auto;
+.lp-pen > b {
+  position: absolute;
+  z-index: 1;
+  bottom: 4px;
+  left: 0;
+  translate: -50% 0;
+  min-width: 18px;
+  padding: 3px 4px;
+  box-sizing: border-box;
+  border-radius: 3px;
+  background: var(--pc);
+  color: #101214;
+  font: 700 12px / 1 var(--font-legend);
+  text-align: center;
+  white-space: nowrap;
 }
-.lp-core__lamp {
+.lp-pen > b:empty {
   display: none;
-  flex: none;
-  width: var(--wh);
-  border-radius: 50%;
 }
-.lp-lane:is([data-state='rec'], [data-state='dub'], [data-state='armed']) .lp-core__lamp {
-  display: block;
-}
-/* the light: a frosted top over the state colour, brightest at its middle */
-.lp-core__lamp::after,
-.lp-core__bar::after {
-  content: '';
+
+/* ---- the COUNT-IN, seen before it starts: the beats, then the ring where the take begins ---- */
+.lp-lane__ahead {
   position: absolute;
   inset: 0;
-  border-radius: inherit;
-  opacity: var(--lo);
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.38), rgba(255, 255, 255, 0) 55%),
-    linear-gradient(90deg, color-mix(in srgb, var(--c) 78%, #000), var(--c) 22%, color-mix(in srgb, var(--c) 70%, #fff) 50%, var(--c) 78%, color-mix(in srgb, var(--c) 78%, #000));
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(18px, 3.4cqw, 44px);
+  pointer-events: none;
+  font: 500 clamp(18px, 26cqh, 40px) / 1 var(--font-num);
+  color: var(--faint);
 }
-.lp-core__lamp::after {
-  background: radial-gradient(circle at 50% 35%, color-mix(in srgb, var(--c) 55%, #fff), var(--c) 60%, color-mix(in srgb, var(--c) 80%, #000));
+.lp-lane__ahead > span {
+  position: relative;
+  width: 0.7em;
+  text-align: center;
+  transition: opacity var(--motion);
 }
-/* lit: a tight bloom in its own colour (the header's LED limit, 6 px) */
-.lp-lane:not([data-state='empty']) .lp-core__bar,
-.lp-lane:is([data-state='rec'], [data-state='dub']) .lp-core__lamp {
-  box-shadow: 0 0 calc(var(--gl) * 6px) calc(var(--gl) * 1px) color-mix(in srgb, var(--c) calc(var(--gl) * 55%), transparent), 0 0 2px color-mix(in srgb, var(--c) 80%, transparent);
+.lp-lane__ahead > .is-now {
+  color: var(--engaged);
+  font-size: clamp(36px, 74cqh, 110px);
+  letter-spacing: -0.03em;
 }
-.lp-lane[data-state='empty'] .lp-core__bar::after,
-.lp-lane[data-state='armed'] .lp-core__lamp::after {
-  display: none;
+.lp-lane__ahead > .is-past {
+  opacity: 0.28;
 }
-/* ARMED waits for its downbeat: the bar at half light beside the rec lamp's dark socket */
-.lp-lane[data-state='armed'] .lp-core__bar::after {
-  opacity: 0.5;
+/* the ring the count runs to: the record symbol, still open */
+.lp-lane__ahead > i {
+  box-sizing: border-box;
+  width: 0.8em;
+  height: 0.8em;
+  border: 3px solid currentColor;
+  border-radius: 50%;
 }
-/* LISTENING (AUTO REC waits for input): the bar breathes, the one motion that reports a wait */
-.lp-lane[data-state='listening'] .lp-core__bar::after {
-  animation: lp-listen 1.4s ease-in-out infinite;
+.lp-lane__ahead.is-counting > i {
+  border-color: var(--engaged);
 }
-@keyframes lp-listen {
-  0%,
-  100% {
-    opacity: 0.4;
-  }
-  50% {
-    opacity: 0.95;
-  }
-}
-/* FADING: the light runs down to the right, the level going out */
-.lp-lane.is-fading .lp-core__bar::after {
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.34), rgba(255, 255, 255, 0) 55%),
-    linear-gradient(90deg, var(--c) 0%, var(--c) 28%, color-mix(in srgb, var(--c) 14%, var(--led-socket)) 100%);
+.lp-lane__ahead > .lp-lane__key {
+  margin: 0;
+  padding: 7px 14px;
+  font-size: 14px;
 }
 
 /* ---- STOP over CLR: one width on every lane whichever word (PLAY, STOP, NOW) it shows ---- */
@@ -494,7 +529,7 @@
   color: var(--legend);
 }
 .lp-lane[data-state='listening'] .lp-lane__wellmsg {
-  color: color-mix(in srgb, var(--cyan) 70%, var(--faint));
+  color: var(--engaged);
 }
 /* A refused transport key (gates.ts refuseOnLane): its reason in the message's box, lit warm white (a
    refusal is chrome), and the strip's glass ringed warm white until the cue times out. The sighted twin of

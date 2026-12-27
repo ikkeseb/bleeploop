@@ -1,10 +1,10 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type JSX } from 'solid-js';
 import { clock, looper, sampleRate, type TrackState } from '../state/audio';
 import { framesPerBar } from '../state/quantize';
-import { registerLane, setGridBeats, setLaneFade, unregisterLane } from './waveform';
+import { registerLane, setGridBeats, setLaneFade, unregisterLane, type LayerMark } from './waveform';
 import { anyTrackIn, masterBars, noEnterRepeat, volumeDb } from './shared';
 import { announceLooper, liveMsg, playStopGate, recDubGate, reverseGate, sentence, undoGate, why } from './gates';
-import { DATA_STATE, createLaneView, takeSilence, type LaneWord } from './lane-state';
+import { DATA_STATE, createLaneView, takeSilence, type LaneWord, type NextPress } from './lane-state';
 import { FxPanel } from './FxPanel';
 import { mixGesture } from './mix-gesture';
 import { Edit } from './Edit';
@@ -40,7 +40,7 @@ import './looper.css';
 const STATE_WORD: Record<Exclude<LaneWord, 'TAKE'>, string> = {
   EMPTY: 'EMPTY',
   RECORDING: 'REC',
-  ARMED: 'ARMED',
+  ARMED: 'WAIT',
   LISTENING: 'LISTEN',
   OVERDUBBING: 'OVERDUB',
   PLAYING: 'PLAYING',
@@ -49,29 +49,6 @@ const STATE_WORD: Record<Exclude<LaneWord, 'TAKE'>, string> = {
   ENDING: 'ENDING',
   MUTED: 'MUTED',
 };
-
-// ---- the lit key's glyphs, one family: a ring round the next action. currentColor → the key's legend.
-//   ◉ record  (EMPTY / ARMED: pressing starts a take)
-//   ⊕ overdub (PLAYING / STOPPED: pressing starts an overdub)
-//   ▣ end     (RECORDING / LISTENING / OVERDUBBING: pressing ends the live capture)
-const IconRec = (): JSX.Element => (
-  <svg class="lp-core__glyph" viewBox="0 0 24 24">
-    <circle cx="12" cy="12" r="10" />
-    <circle class="fill" cx="12" cy="12" r="4.6" />
-  </svg>
-);
-const IconDub = (): JSX.Element => (
-  <svg class="lp-core__glyph" viewBox="0 0 24 24">
-    <circle cx="12" cy="12" r="10" />
-    <path d="M12 7.2v9.6M7.2 12h9.6" />
-  </svg>
-);
-const IconEnd = (): JSX.Element => (
-  <svg class="lp-core__glyph" viewBox="0 0 24 24">
-    <circle cx="12" cy="12" r="10" />
-    <rect class="fill" x="8.2" y="8.2" width="7.6" height="7.6" rx="1.2" />
-  </svg>
-);
 
 /** The fader's printed scale, in percent of the 0..150 travel: its ticks, and the 0 dB mark at 100. */
 const FADER_TICKS = [0, 25, 50, 75, 125, 150];
@@ -296,6 +273,21 @@ function revealLane(lane: HTMLElement): void {
   stack.scrollBy({ top: dy, behavior: still ? 'instant' : 'smooth' });
 }
 
+/** The big key's symbols, one per thing its next press does (`lane-state.ts` `NextPress`). */
+const NEXT_GLYPH: Record<NextPress, () => JSX.Element> = {
+  REC: () => <circle class="fill" cx="12" cy="12" r="7.5" />,
+  LISTEN: () => (
+    <>
+      <circle cx="12" cy="12" r="7.5" />
+      <circle class="fill" cx="12" cy="12" r="2.6" />
+    </>
+  ),
+  CANCEL: () => <path d="M6 6l12 12M18 6L6 18" />,
+  LOOP: () => <path class="fill" d="M7 4.4v15.2L19.6 12z" />,
+  LAYER: () => <path d="M12 4.2v15.6M4.2 12h15.6" />,
+  KEEP: () => <path d="M4.4 12.8l5 5L19.6 6.6" />,
+};
+
 function TrackLane(props: {
   index: number;
   fxTrack: number | null;
@@ -315,7 +307,7 @@ function TrackLane(props: {
   // "press to record"; the spoken 'record' action lives on the key's aria-label. A guitar-first install's empty
   // looper adds one start line on the selected lane (`startLine`), naming the key and the pedal, until
   // its first loop.
-  const { displayState, word, stopping, fading, muted, clearArmed, cue, chain, silence, wellMsg, wellCount, startLine } =
+  const { displayState, word, stopping, fading, muted, clearArmed, cue, chain, silence, wellMsg, wellCount, startLine, next, countRow } =
     createLaneView(props.index);
   const fxSelected = () => props.fxTrack === props.index;
   const isEmpty = () => state() === 'EMPTY';
@@ -331,30 +323,20 @@ function TrackLane(props: {
   const source = () => {
     if (looper.selectedTrack() !== props.index) return '';
     const [a, b] = inputArmed();
-    return a && b ? 'FROM A+B' : a ? 'FROM A' : b ? 'FROM B' : '';
+    return a && b ? 'A+B' : a ? 'A' : b ? 'B' : '';
   };
 
-  // The core IS the REC/DUB capture gesture. Its glyph reflects the ACTION reached by pressing it now
-  // (● start-record on empty/armed, ⊕ start-overdub on a playing/stopped take, ■ end the live capture);
-  // the data-state colour reflects the STATE. The spoken aria carries the exact action (glyphs read
-  // unpredictably across screen readers, so words not glyphs), so the core is an action button, not a
-  // toggle: no aria-pressed ("stop recording, pressed" contradicts itself). MUTE and REV below are
+  // The big key says one thing: what the next press gives (`next`), a symbol and, on the selected lane, a word.
+  // What the lane does now is the number's, the wave's and the pen's. The spoken aria carries the exact action, so the key is an action
+  // button, not a toggle: no aria-pressed ("stop recording, pressed" contradicts itself). MUTE and REV below are
   // toggles: one label each, the state in aria-pressed.
-  // Memoized on top of the memoized displayState: the JSX it returns is a fresh DOM node every call, so
-  // it must only be called when the display state actually changes (see displayState above).
-  const coreGlyph = createMemo(() => {
-    switch (displayState()) {
-      case 'RECORDING':
-      case 'LISTENING':
-      case 'OVERDUBBING':
-        return <IconEnd />;
-      case 'PLAYING':
-      case 'STOPPED':
-        return <IconDub />;
-      default:
-        return <IconRec />; // EMPTY, ARMED
-    }
-  });
+  const coreGlyph = createMemo(() => (
+    <svg class="lp-core__glyph" viewBox="0 0 24 24" aria-hidden="true">
+      {NEXT_GLYPH[next()]()}
+    </svg>
+  ));
+  // The word stands on the lane a press or a pedal acts on, and only while the press would be taken.
+  const nextWord = () => (looper.selectedTrack() === props.index && recGate().ok ? next() : '');
   const recDubAria = () => {
     switch (displayState()) {
       case 'EMPTY':
@@ -408,7 +390,20 @@ function TrackLane(props: {
   // The engine's counted beats still own a forced count-in. An ordinary arm follows
   // the moving loop instead. A free take can cross that boundary without stopping.
   const waiting = () => displayState() === 'ARMED' && looper.masterLengthFrames() > 0 && !looper.trackCounted(props.index);
-  const remaining = { el: undefined as HTMLDivElement | undefined, bar: 0, mode: '' };
+  const [layer, setLayer] = createSignal<LayerMark>({ kind: 'none', n: 0 });
+  const remaining = {
+    el: undefined as HTMLDivElement | undefined,
+    bar: 0,
+    mode: '',
+    penEl: undefined as HTMLDivElement | undefined,
+    pen: '' as '' | 'heard' | 'rec' | 'dub',
+    onLayer: setLayer,
+  };
+  // The pen: the live input on the lane it lands on. Open while it is only heard, filled while it is taken.
+  createEffect(() => {
+    const d = displayState();
+    remaining.pen = d === 'RECORDING' ? 'rec' : d === 'OVERDUBBING' ? 'dub' : source() && !cue() ? 'heard' : '';
+  });
   createEffect(() => {
     remaining.bar = framesPerBar(clock.bpm(), sampleRate(), clock.meter().beats);
     remaining.mode = cue() || stopping() ? '' : waiting() ? 'wait' : displayState() === 'RECORDING' ? 'take' : '';
@@ -468,13 +463,21 @@ function TrackLane(props: {
       {/* the head: the number over the state word (and the live source) · the lit key · STOP over CLR */}
       <div class="lp-lane__left">
         <div class="lp-lane__idbox">
-          <span class="lp-lane__num">{String(props.index + 1)}</span>
-          <span class="lp-lane__state">{stateWord()}</span>
-          <Show when={source()}>
-            <span class="lp-lane__src" title="What a take on this lane hears: the slots with live input">
-              {source()}
-            </span>
-          </Show>
+          <span class="lp-lane__idline">
+            <span class="lp-lane__num">{String(props.index + 1)}</span>
+            {/* the layers laid on this loop since it was made or opened here: amber and open while one is being
+                played in, filled once kept, an empty outline while UNDO holds the last one out */}
+            <Show when={layer().kind !== 'none'}>
+              <span
+                class="lp-lane__layer"
+                data-layer={layer().kind}
+                title={layer().kind === 'out' ? 'The last layer is taken back' : layer().kind === 'in' ? 'Layers added to this loop' : 'Adding a layer'}
+              >
+                +{layer().n}
+              </span>
+            </Show>
+          </span>
+          <span class="lp-lane__state" classList={{ 'lf-visually-hidden': isEmpty() }}>{stateWord()}</span>
         </div>
 
         <button
@@ -490,13 +493,10 @@ function TrackLane(props: {
           aria-label={`Track ${props.index + 1} ${recDubAria()}`}
           title={why(recGate()) ?? sentence(recDubAria())}
         >
-          {/* the key's window: its light in the state colour, and while it captures the round rec lamp
-              beside it (D14's carrier past greyscale) */}
-          <span class="lp-core__win" aria-hidden="true">
-            <i class="lp-core__lamp" />
-            <i class="lp-core__bar" />
-          </span>
           {coreGlyph()}
+          <Show when={nextWord()}>
+            <span class="lp-core__word" aria-hidden="true">{nextWord()}</span>
+          </Show>
         </button>
 
         <div class="lp-lane__pair">
@@ -571,8 +571,25 @@ function TrackLane(props: {
             </For>
           </div>
         </Show>
+        <div ref={remaining.penEl} class="lp-pen" aria-hidden="true" hidden>
+          <b>{source()}</b>
+          <i />
+        </div>
         <div ref={remaining.el} class="lp-lane__remaining" aria-hidden="true" hidden><b /><span /></div>
-        <Show when={wellMsg()}>
+        {/* the count-in, drawn before the press that starts it and lit beat by beat while it runs: the take begins
+            at the ring */}
+        <Show when={countRow() > 0 && !silence()}>
+          <div class="lp-lane__ahead" classList={{ 'is-counting': !isEmpty() }} aria-hidden="true">
+            <Show when={startLine()}>
+              <kbd class="lp-lane__key">SPACE</kbd>
+            </Show>
+            <For each={Array.from({ length: countRow() }, (_, k) => countRow() - k)}>
+              {(n) => <span classList={{ 'is-now': wellCount() === n, 'is-past': wellCount() > 0 && wellCount() < n }}>{n}</span>}
+            </For>
+            <i />
+          </div>
+        </Show>
+        <Show when={wellMsg() && !(countRow() > 0 && !silence())}>
           <div class="lp-lane__wellmsg" classList={{ 'is-waiting': waiting() && !cue() && !silence(), 'is-cue': cue() !== '', 'is-next': cue() === '' && (chain() === 'NEXT' || silence() !== '') }}>
             <Show when={wellCount() > 0}>
               <span class="lp-lane__count" aria-hidden="true">
@@ -582,11 +599,11 @@ function TrackLane(props: {
             <span class="lp-lane__cue">{wellMsg()}</span>
           </div>
         </Show>
-        <Show when={startLine()}>
+        <Show when={startLine() && countRow() === 0}>
           <div class="lp-lane__wellmsg lp-lane__start">
             <span class="lp-lane__start-line">
               Press <kbd class="lp-lane__key">SPACE</kbd> or your pedal ·{' '}
-              {looper.autoRecordEnabled() ? 'AUTO REC starts when you play' : 'Play after the 1-bar count-in'}
+              AUTO REC starts when you play
             </span>
           </div>
         </Show>
