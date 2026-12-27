@@ -213,6 +213,9 @@ class Lane {
   /** The mark to go back to when the overdub in flight leaves nothing, and when that one is judged (ms, 0: none). */
   layerWas: LayerMark['kind'] = 'none';
   judgeAt = 0;
+  /** The kept wave from before the overdub in flight, to go back to if it is thrown away. */
+  baseWas: [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>] | null = null;
+  lost = 0;
   layerVersion = -1;
   penX = -1;
   penLvl = -1;
@@ -1165,6 +1168,16 @@ function markLayer(lane: Lane, kind: LayerMark['kind'], n: number): void {
   lane.layers = n;
   lane.remaining?.onLayer?.({ kind, n });
 }
+/** The overdub in flight, or the one just ended, left nothing: the mark and its waves as they stood before it. */
+function dropLayer(lane: Lane): void {
+  lane.judgeAt = 0;
+  if (lane.baseWas) {
+    [lane.baseMin, lane.baseMax] = lane.baseWas;
+    lane.baseCount = lane.baseMin.length;
+    lane.baseWas = null;
+  }
+  markLayer(lane, lane.layerWas, lane.layerWas === 'out' ? lane.layers : Math.max(0, lane.layers - 1));
+}
 const JUDGE_MS = 160;
 /** The layer mark's own reading. The feed says neither a number of layers nor whether UNDO holds one out, so
  * both are read off the wave: an overdub that left the wave as it was laid none (silent or rejected), and after
@@ -1173,6 +1186,12 @@ function judgeLayer(lane: Lane, state: TrackState, was: TrackState | '', now: nu
   if (state === 'EMPTY' || state === 'RECORDING') {
     lane.judgeAt = 0;
     markLayer(lane, 'none', 0);
+    return;
+  }
+  const lost = looper.lostLayersOf(lane.index);
+  if (lost !== lane.lost) {
+    lane.lost = lost;
+    dropLayer(lane);
     return;
   }
   if (state === 'OVERDUBBING') {
@@ -1192,7 +1211,7 @@ function judgeLayer(lane: Lane, state: TrackState, was: TrackState | '', now: nu
   if (lane.judgeAt > 0) {
     lane.judgeAt = 0;
     if (base >= 0 && base < 0.01) {
-      markLayer(lane, lane.layerWas, lane.layerWas === 'out' ? lane.layers : lane.layers - 1);
+      dropLayer(lane);
       return;
     }
     const { min, max, count } = peakScratch;
@@ -1239,6 +1258,7 @@ function frame(now: number): void {
     const was = lane.seen;
     if (state !== lane.seen) {
       if (state === 'OVERDUBBING') {
+        lane.baseWas = [lane.baseMin.slice(0, lane.baseCount), lane.baseMax.slice(0, lane.baseCount)];
         keepBase(lane, looper.peaksInto(lane.index, peakScratch));
         lane.lastVersion = -2;
       }

@@ -496,6 +496,8 @@ function TrackLane(props: {
           {coreGlyph()}
           <Show when={nextWord()}>
             <span class="lp-core__word" aria-hidden="true">{nextWord()}</span>
+            {/* the space bar, drawn: it plays this key, on the track that is selected */}
+            <i class="lp-core__space" aria-hidden="true" />
           </Show>
         </button>
 
@@ -658,6 +660,7 @@ function TrackLane(props: {
           {/* One-level undo of the last overdub or trim; a second press redoes it. */}
           <button
             class="k-key k-key--mo lp-pb lp-pb--undo"
+            classList={{ 'holds-layer': layer().kind === 'out' }}
             disabled={!undo().ok}
             onKeyDown={noEnterRepeat}
             onClick={() => looper.undoLastOverdub(props.index)}

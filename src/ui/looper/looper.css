@@ -252,6 +252,26 @@
   letter-spacing: 0.05em;
 }
 
+/* the space bar's own shape, at the key's foot */
+.lp-core__space {
+  position: absolute;
+  bottom: calc(var(--lk) * 0.07);
+  width: calc(var(--lk) * 0.42);
+  height: calc(var(--lk) * 0.055);
+  box-sizing: border-box;
+  border: 1.5px solid var(--faint);
+  border-top: 0;
+  border-radius: 0 0 2px 2px;
+}
+.lp-lane.is-selected .k-key.lp-core:not(:disabled) {
+  padding-bottom: calc(var(--lk) * 0.1);
+}
+/* UNDO while it holds the last layer: the layer tag's own dashed outline, so the way back is where it went */
+.lp-pb--undo.holds-layer:not(:disabled) {
+  outline: 2px dashed var(--faint);
+  outline-offset: 1px;
+}
+
 /* ---- the PEN: the live input on the lane it lands on. A capsule on the playhead, as tall as the input is loud,
    the slot's letter at its foot. Open: heard, not taken. Filled in the state's colour: taken. ---- */
 .lp-pen {
