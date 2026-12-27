@@ -221,18 +221,27 @@ await probe(async ({ open }) => {
   await emit({ events: [{ Refused: { frame: BAR, lane: 0, reason: 'Capturing' } }] });
   assert.match(await well(0).textContent(), /this track is recording, stop it first/);
   await emit({ events: [laneEvent(0, committed('Playing', 8, { canUndo: true }))] });
-  const undo = lanes.nth(0).getByRole('button', { name: 'Track 1 undo or redo the last overdub or trim', exact: true });
+  const undo = lanes.nth(0).getByRole('button', { name: 'Track 1 undo the last overdub or trim', exact: true });
   assert.equal((await undo.textContent()).trim(), 'UNDO');
-  assert.equal(await undo.getAttribute('title'), 'Undo / redo the last overdub or trim');
+  assert.equal(await undo.getAttribute('title'), 'Undo the last overdub or trim');
+  // Once undone, the same key names what its next press does, for as long as the feed says so.
+  await emit({ events: [laneEvent(0, committed('Playing', 8, { canUndo: true, canRedo: true }))] });
+  const redo = lanes.nth(0).getByRole('button', { name: 'Track 1 redo the overdub or trim', exact: true });
+  assert.equal((await redo.textContent()).trim(), 'REDO');
+  assert.equal(await redo.getAttribute('title'), 'Bring back the overdub or trim you undid');
+  assert.ok(await redo.isEnabled(), 'REDO can be pressed');
+  await page.locator('.lp-lane__mods').first().screenshot({ path: `${outDir}/pill-row-redo.png` });
   // The key row (FX, MUTE, REV, UNDO, EDIT) fits its cluster at a wide window, and UNDO holds its column,
   // disabled, on a lane with nothing to undo. Folded (under 1200 px) REV and UNDO are the EDIT menu's first
   // rows and the row shows FX, MUTE, EDIT.
-  const undo4 = lanes.nth(3).getByRole('button', { name: 'Track 4 undo or redo the last overdub or trim', exact: true });
+  const undo4 = lanes.nth(3).getByRole('button', { name: 'Track 4 undo the last overdub or trim', exact: true });
   assert.ok(await undo4.isDisabled(), 'nothing to undo: UNDO is disabled, not absent');
   assert.equal(await undo4.getAttribute('title'), 'Nothing to undo, overdub first');
   for (const [width, height] of [[1600, 900], [1000, 700]]) {
     await page.setViewportSize({ width, height });
     await page.waitForTimeout(100);
+    if (width >= 1200) await emit({ events: [laneEvent(0, committed('Playing', 8, { canUndo: true }))] });
+    else await emit({ events: [laneEvent(0, committed('Playing', 8, { canUndo: true, canRedo: true }))] });
     await page.locator('.lp-lane__mods').first().screenshot({ path: `${outDir}/pill-row-${width}.png` });
     const row = await page.evaluate(() => {
       const mods = document.querySelector('.lp-lane__mods');
@@ -250,8 +259,8 @@ await probe(async ({ open }) => {
       await lanes.nth(0).getByRole('button', { name: 'Edit track 1', exact: true }).click();
       const items = page.locator('.edit__item');
       assert.deepEqual((await items.evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')))).slice(0, 2),
-        ['Track 1 reverse', 'Track 1 undo or redo the last overdub or trim'], 'folded, REV and UNDO lead the EDIT menu');
-      assert.ok(await items.nth(1).isEnabled(), "folded UNDO acts where the lane's key would");
+        ['Track 1 reverse', 'Track 1 redo the overdub or trim'], 'folded, REV and UNDO (here undone, so REDO) lead the EDIT menu');
+      assert.ok(await items.nth(1).isEnabled(), "folded REDO acts where the lane's key would");
       await page.keyboard.press('Escape');
     }
   }

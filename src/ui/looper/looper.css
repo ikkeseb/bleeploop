@@ -575,6 +575,17 @@
 .lp-lane__mods > .lp-pb--rev {
   margin-left: clamp(10px, 1.35vw, calc(26px * var(--ui)));
 }
+/* UNDO / REDO: lit only while a press would act. The quiet cap's --dim legend reads as switched off from the
+   chair, so an enabled one takes the full cap's face and legend. */
+.lp-lane__mods > .lp-pb--undo:not(:disabled) {
+  color: var(--text);
+}
+.lp-lane__mods > .lp-pb--undo:not(:disabled, :active) {
+  background: var(--cap);
+}
+.lp-lane__mods > .lp-pb--undo:hover:not(:disabled, :active) {
+  background: var(--cap-hover);
+}
 /* FX: its LED says the lane's effects are engaged (`fxEngaged`), its lit legend that the drawer is open.
    The recipe lights the LED of a pressed key, so the open drawer's aria-pressed leaves it to `.is-on`. */
 .lp-pb--fx[aria-pressed='true'] > .k-led:not(.is-on) {

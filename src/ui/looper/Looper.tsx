@@ -3,7 +3,7 @@ import { clock, looper, sampleRate, type TrackState } from '../state/audio';
 import { framesPerBar } from '../state/quantize';
 import { registerLane, setGridBeats, setLaneFade, unregisterLane } from './waveform';
 import { anyTrackIn, masterBars, noEnterRepeat, volumeDb } from './shared';
-import { announceLooper, liveMsg, playStopGate, recDubGate, reverseGate, sentence, undoGate, why } from './gates';
+import { announceLooper, liveMsg, playStopGate, recDubGate, reverseGate, sentence, undoGate, undoText, why } from './gates';
 import { DATA_STATE, createLaneView, takeSilence, type LaneWord } from './lane-state';
 import { FxPanel } from './FxPanel';
 import { mixGesture } from './mix-gesture';
@@ -638,16 +638,16 @@ function TrackLane(props: {
             REV
           </button>
 
-          {/* One-level undo of the last overdub or trim; a second press redoes it. */}
+          {/* One-level undo of the last overdub or trim; the key then reads REDO, and a press redoes it. */}
           <button
             class="k-key k-key--mo lp-pb lp-pb--undo"
             disabled={!undo().ok}
             onKeyDown={noEnterRepeat}
             onClick={() => looper.undoLastOverdub(props.index)}
-            aria-label={`Track ${props.index + 1} undo or redo the last overdub or trim`}
-            title={why(undo()) ?? 'Undo / redo the last overdub or trim'}
+            aria-label={undoText(props.index).label(props.index + 1)}
+            title={why(undo()) ?? undoText(props.index).title}
           >
-            UNDO
+            {undoText(props.index).word}
           </button>
 
           {/* COPY, WIDE and TRIM (and, folded, REV and UNDO) behind one key (`Edit.tsx`). */}

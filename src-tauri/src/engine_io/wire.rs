@@ -329,6 +329,7 @@ struct LaneInfoDef {
     armed: bool,
     auto_armed: bool,
     can_undo: bool,
+    can_redo: bool,
     can_reverse: bool,
     reversed: bool,
     stop_at: Option<Frame>,

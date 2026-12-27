@@ -419,6 +419,9 @@ export interface LaneInfo {
   armed: boolean;
   autoArmed: boolean;
   canUndo: boolean;
+  /** The next UNDO brings back what the last one took away; only with `canUndo`. The native engine always
+   * sends it; a scripted probe frame may leave it out. */
+  canRedo: boolean;
   canReverse: boolean;
   reversed: boolean;
   /** The frame of a pending stop: at the loop end (END STOP), or where a fade ends. The UI tests only for null. */
@@ -658,6 +661,7 @@ function decodeLaneInfo(v: unknown): LaneInfo {
     armed: bool(o.armed, 'LaneInfo.armed'),
     autoArmed: bool(o.autoArmed, 'LaneInfo.autoArmed'),
     canUndo: bool(o.canUndo, 'LaneInfo.canUndo'),
+    canRedo: o.canRedo === undefined ? false : bool(o.canRedo, 'LaneInfo.canRedo'),
     canReverse: bool(o.canReverse, 'LaneInfo.canReverse'),
     reversed: bool(o.reversed, 'LaneInfo.reversed'),
     stopAt: o.stopAt === null ? null : frame(o.stopAt, 'LaneInfo.stopAt'),

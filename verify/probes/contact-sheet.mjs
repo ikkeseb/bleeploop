@@ -607,15 +607,15 @@ await probe(async ({ browser, open }) => {
       await shoot(scene);
       await page.evaluate(() => window.__lf.ui.closeSettings());
 
-      // The lanes' tightest states side by side: lane 1 dubbed (UNDO lit, so its right cluster shows
-      // every button), lane 2 ENDING (a stop pending at the loop end), lane 3 showing a refused UNDO's
+      // The lanes' tightest states side by side: lane 1 with its layer undone (REDO lit, so its right cluster
+      // shows every button), lane 2 ENDING (a stop pending at the loop end), lane 3 showing a refused UNDO's
       // cue in its well (the cue lasts 1.6 s: gates.ts CUE_MS); lanes 4 and 5 stopped.
       scene = '16-tight-lanes';
       const tight = loopFrame({ count: 5, playing: [0, 1, 2] });
       const tightMaster = tight.events[0].Transport.master;
       await emit(tight);
       await emit({ events: [
-        laneEvent(0, lane('Playing', { length: tightMaster, canReverse: true, canUndo: true })),
+        laneEvent(0, lane('Playing', { length: tightMaster, canReverse: true, canUndo: true, canRedo: true })),
         laneEvent(1, lane('Playing', { length: tightMaster, canReverse: true, stopAt: tightMaster })),
         { Refused: { frame: 0, lane: 2, reason: 'NoUndo' } },
       ] });
@@ -924,7 +924,7 @@ await probe(async ({ browser, open }) => {
         const items = await menu.getByRole('button').evaluateAll((els) => Object.fromEntries(els.map((el) => [el.getAttribute('aria-label'), el.disabled])));
         const edits = ['Copy track 2 to the first empty track', 'Copy track 2 wide to the first empty track', 'Trim track 2'].map((n) => items[n]);
         if (edits.join() !== 'true,true,false') fail(`${tag} ${scene}: COPY, WIDE, TRIM disabled ${edits.join(', ')}, not true, true, false`);
-        const folded = ['Track 2 reverse', 'Track 2 undo or redo the last overdub or trim'].filter((n) => n in items);
+        const folded = ['Track 2 reverse', 'Track 2 undo the last overdub or trim'].filter((n) => n in items);
         if (folded.length !== (width < 1200 ? 2 : 0)) fail(`${tag} ${scene}: the menu carries ${folded.length} of REV and UNDO at ${width} px, not ${width < 1200 ? 2 : 0}`);
         await page.keyboard.press('Escape');
         await menu.waitFor({ state: 'detached' });
