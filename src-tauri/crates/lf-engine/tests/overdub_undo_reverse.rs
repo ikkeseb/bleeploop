@@ -869,7 +869,13 @@ fn rec_on_a_lane_stopping_at_the_loop_end_starts_no_overdub() {
     assert!(rig.state(0) == LaneState::Playing && rig.lane(0).stop_at.is_some() && rig.window().is_none());
 }
 
-/// The word on the UNDO key: REDO exactly while the next press brings back what the last one took away.
+/// The layers the lane's tag counts, and whether UNDO holds one out.
+fn layers(rig: &Rig) -> (u32, bool) {
+    (rig.lane(0).layers, rig.lane(0).layer_out)
+}
+
+/// The word on the UNDO key: REDO exactly while the next press brings back what the last one took away. And the
+/// lane's layer tag beside it, which would otherwise tell the player a lost layer was kept.
 #[test]
 fn undo_f_redo_is_said_only_while_the_next_press_brings_the_change_back() {
     // A layer discarded by a STOP inside the alignment, before its first write (`early`: no restore job),
@@ -880,13 +886,16 @@ fn undo_f_redo_is_said_only_while_the_next_press_brings_the_change_back() {
         overdub_session(&mut rig, master, 0, DUB);
         let dubbed = rig.pcm(0);
         assert!(!rig.lane(0).can_redo, "a kept layer is there to undo");
+        assert_eq!(layers(&rig), (1, false));
         rig.press(Command::Undo(0));
         rig.idle();
         assert!(rig.lane(0).can_undo && rig.lane(0).can_redo);
+        assert_eq!(layers(&rig), (0, true));
         rig.set_level(DUB);
         rig.align = if early { 4800 } else { 0 };
         rig.press(Command::RecDub(0));
         assert!(rig.state(0) == LaneState::Overdubbing && !rig.lane(0).can_redo);
+        assert_eq!(layers(&rig), (1, false), "the one being played in");
         if early {
             rig.press(Command::Stop(0));
             assert!(!rig.engine.looper().busy(), "nothing was written: nothing to restore");
@@ -901,10 +910,12 @@ fn undo_f_redo_is_said_only_while_the_next_press_brings_the_change_back() {
         rig.idle();
         assert_eq!(rig.pcm(0), take, "early={early}: the layer is gone");
         assert!(rig.lane(0).can_undo && rig.lane(0).can_redo, "early={early}: the undone layer is still the next press's");
+        assert_eq!(layers(&rig), (0, true), "early={early}: the discarded one counts for nothing");
         rig.press(Command::Undo(0));
         rig.idle();
         assert_eq!(rig.pcm(0), dubbed, "early={early}: and that press brings it back");
         assert!(rig.lane(0).can_undo && !rig.lane(0).can_redo);
+        assert_eq!(layers(&rig), (1, false));
     }
     // A new layer kept over an undone one, and a TRIM over an undone layer, are there to undo.
     let mut rig = Rig::new();
@@ -915,16 +926,26 @@ fn undo_f_redo_is_said_only_while_the_next_press_brings_the_change_back() {
     rig.press(Command::Undo(0));
     overdub_session(&mut rig, master, 0, DUB);
     assert!(rig.lane(0).can_undo && !rig.lane(0).can_redo, "a new layer");
+    assert_eq!(layers(&rig), (1, false), "it took the place of the one held out");
+    overdub_session(&mut rig, master, 0, DUB);
+    assert_eq!(layers(&rig), (2, false));
     rig.press(Command::Undo(0));
     rig.idle();
     assert!(rig.lane(0).can_redo);
+    assert_eq!(layers(&rig), (1, true));
     rig.press(Command::Trim(0, 1));
     rig.idle();
     assert!(rig.lane(0).can_undo && !rig.lane(0).can_redo, "a trim");
+    assert_eq!(layers(&rig), (0, false), "a trim may have cut the layer away: it says nothing");
     rig.press(Command::Undo(0));
     rig.idle();
     assert!(rig.lane(0).can_redo, "the next press trims again");
+    assert_eq!(layers(&rig), (1, false), "what UNDO holds out is the trim, no layer");
+    rig.press(Command::Copy(0));
+    rig.idle();
+    assert_eq!(rig.lane(1).layers, 1, "a copy holds the same layers");
     rig.press(Command::Clear(0));
     rig.idle();
     assert!(!rig.lane(0).can_undo && !rig.lane(0).can_redo);
+    assert_eq!(layers(&rig), (0, false));
 }

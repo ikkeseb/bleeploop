@@ -94,9 +94,13 @@ settles.
 - Closing the app asks «Close BleepLoop?» only while a take or an overdub records, or an export is still being
   saved; with loops only playing it closes at once and they come back at the next launch: is that the right line,
   and does the Windows dialog read well? (machine: `recovery-close`)
-- After an UNDO on a track the same key reads REDO for as long as one more press brings the layer back, and the key is
-  brighter while it can be pressed. Does it read as a key that still does something? (2026-12-27; machine: `lane-length`,
-  `tests/overdub_undo_reverse.rs`)
+- The looper's new screen: the big key says what the next press gives (REC, CANCEL, LOOP, LAYER, KEEP), the marker on
+  the wave rises with your guitar (open: only heard; filled: recorded), and the count-in stands ready as 4 3 2 1 and the
+  record symbol before you press. From where you stand, do you know what happens now and what the next press gives?
+  (2026-12-28; machine: `contact-sheet`, `engine-seam`)
+- What was kept: the tag beside a track's number is open while you play a layer, filled once it is in the loop, and struck
+  out after UNDO, when the same key turns light and reads REDO. Do you see from the guitar whether the layer is in?
+  (2026-12-28; machine: `lane-length`, `tests/overdub_undo_reverse.rs`)
 - A plugin that failed to load shows a try again arrow where its lamp was, and keeps its sound: would you find it?
   (2026-12-24; machine: `chain-ui`)
 - Audio Settings locks the device, buffer and rate while a track records, with a line that says why. Is it in the way?

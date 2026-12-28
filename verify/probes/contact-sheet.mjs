@@ -30,11 +30,11 @@
  * slot A's picker, which auto-starts GO LIVE and the editor (INPUT LIVE); 10-amp-sim-idle = the same after
  * stopping live input; 9b-live-take-hot (shot after 10) = live again, a first take one second in, slot
  * A's input clipped a moment ago and now near -3 dBFS (scene 9 plays it at about -12 dBFS): the card's
- * meter, CLIP and the lane's "FROM A" (asserted by `live-meter`). 13-jam (shot last, live still on) is a
+ * meter and CLIP (asserted by `live-meter`). 13-jam (shot last, live still on) is a
  * mid-jam picture over a two-bar loop: lane 1 PLAYING, lane 2 PLAYING over an overdub layer (REV, UNDO and
- * EDIT enabled) with FILTER and DELAY engaged and the drawer closed, lane 3 OVERDUB in flight (selected,
- * "FROM A"), lane 4 MUTED, lane 5 FADING, slot A's meter at about -12 dBFS, lane 3's number
- * lit warm white (the sounding lanes' --legend, the muted one's --faint; the numbers 1-5);
+ * EDIT enabled) with FILTER and DELAY engaged and the drawer closed, lane 3 OVERDUB in flight (selected),
+ * lane 4 MUTED, lane 5 FADING, slot A's meter at about -12 dBFS, each number in its lane's
+ * colour (the muted one's --faint; the numbers 1-5);
  * 13c-jam-forced-colours is the same under forced colours, one system outline on the selected lane and
  * slot; in 14-modes-on, FIXED is disabled. 13b-jam-edit is the same jam with lane
  * 2's EDIT menu open (COPY and WIDE disabled, no lane being free; TRIM enabled; under 1200 px it leads with REV and UNDO). 15-slots-paired (after 13b)
@@ -261,13 +261,13 @@ await probe(async ({ browser, open }) => {
             return { follows: why === '', why, mid: mid(line), width: c.width, folds: el.classList.contains('slot--fold') };
           })(),
         })),
-        start: [...document.querySelectorAll('.lp-lane')].map((l) => l.querySelector('.lp-lane__start')?.textContent.trim() ?? ''),
+        start: [...document.querySelectorAll('.lp-lane')].map((l) => (l.querySelector('.lp-lane__start') ?? l.querySelector('.lp-lane__ahead:has(.lp-lane__key)'))?.textContent.trim() ?? ''),
         routedOff: window.__lf.native.inputSent.some((e) => JSON.stringify(e) === JSON.stringify({ selectTarget: { slot: 0, target: 'Off' } })),
       }));
       const startOn = (lines, lane, auto = false) => lines.length === 5 && lines.every((text, i) => {
         if (i !== lane) return text === '';
-        if (!text.includes('SPACE') || !text.includes('pedal')) return false;
-        return auto ? /AUTO REC.*play/i.test(text) && !/count-in/i.test(text) : /after.*1-bar count-in/i.test(text);
+        // AUTO REC's line in words; otherwise the key and the count-in it starts, drawn beat by beat.
+        return auto ? /SPACE.*pedal.*AUTO REC.*play/i.test(text) : text === 'SPACE4321';
       });
       /** A fresh install's first screen, `liveA` saying whether slot A is live: slot A Off and asking, with its
        * input, GO LIVE and meter; slot B folded to its letter and picker; the keyboard hidden; the start line
@@ -279,7 +279,7 @@ await probe(async ({ browser, open }) => {
           f.kbd !== 'hidden' && `the keyboard is ${f.kbd}, not hidden`,
           !(a?.picker === 'Pick your amp-sim' && a.ask && !a.folded && a.input && a.live && a.meter && a.fits && a.follows) && `slot A reads ${JSON.stringify(a)}`,
           !(b?.picker === 'Add a second sound' && b.ask && b.folded && !b.input && !b.live && !b.meter && b.fits) && `slot B reads ${JSON.stringify(b)}`,
-          !startOn(f.start, 0) && `expected the key, pedal and one-bar count-in on lane 1 alone, got ${JSON.stringify(f.start)}`,
+          !startOn(f.start, 0) && `expected the key and the one-bar count-in on lane 1 alone, got ${JSON.stringify(f.start)}`,
           !f.routedOff && "the boot did not route slot A's notes to Off",
           ...f.slots.flatMap((s, i) => s.reach.map((r) => `slot ${'AB'[i]}: ${r}`)),
         ].filter(Boolean);
@@ -607,7 +607,7 @@ await probe(async ({ browser, open }) => {
       await shoot(scene);
       await page.evaluate(() => window.__lf.ui.closeSettings());
 
-      // The lanes' tightest states side by side: lane 1 with its layer undone (REDO lit, so its right cluster
+      // The lanes' tightest states side by side: lane 1 with its second layer undone (its tag struck out, REDO lit, so its right cluster
       // shows every button), lane 2 ENDING (a stop pending at the loop end), lane 3 showing a refused UNDO's
       // cue in its well (the cue lasts 1.6 s: gates.ts CUE_MS); lanes 4 and 5 stopped.
       scene = '16-tight-lanes';
@@ -615,7 +615,7 @@ await probe(async ({ browser, open }) => {
       const tightMaster = tight.events[0].Transport.master;
       await emit(tight);
       await emit({ events: [
-        laneEvent(0, lane('Playing', { length: tightMaster, canReverse: true, canUndo: true, canRedo: true })),
+        laneEvent(0, lane('Playing', { length: tightMaster, canReverse: true, canUndo: true, canRedo: true, layers: 1, layerOut: true })),
         laneEvent(1, lane('Playing', { length: tightMaster, canReverse: true, stopAt: tightMaster })),
         { Refused: { frame: 0, lane: 2, reason: 'NoUndo' } },
       ] });
@@ -840,8 +840,8 @@ await probe(async ({ browser, open }) => {
         await emit({
           events: [transport(master, true, 120),
             laneEvent(0, lane('Playing', loop)),
-            laneEvent(1, lane('Playing', { ...loop, canUndo: true })),
-            laneEvent(2, lane('Overdubbing', loop)),
+            laneEvent(1, lane('Playing', { ...loop, canUndo: true, layers: 1 })),
+            laneEvent(2, lane('Overdubbing', { ...loop, layers: 1 })),
             laneEvent(3, lane('Playing', loop)),
             laneEvent(4, lane('Playing', { ...loop, fading: true, stopAt: 3 * master })),
             { Selected: { frame: 0, lane: 2 } }],
@@ -867,6 +867,10 @@ await probe(async ({ browser, open }) => {
             lane2Pills: pills(1),
             lane2Fx: [0, 1, 2, 3, 4].filter((k) => !looper.fxBypassShown(1, k)),
             drawerOpen: !!document.querySelector('[role="group"][aria-label^="FX, Track"]'),
+            // what the head and the glass say past colour, each on screen: the pen, the big key's word, the layer tags
+            pen: lanes[2].querySelector('.lp-pen').checkVisibility() && lanes[2].querySelector('.lp-pen').dataset.pen,
+            next: lanes[2].querySelector('.lp-core__word')?.checkVisibility() && lanes[2].querySelector('.lp-core__word').textContent,
+            tags: lanes.map((l) => { const t = l.querySelector('.lp-lane__layer'); return t?.checkVisibility() ? `${t.dataset.layer} ${t.textContent}` : ''; }),
           };
         });
         console.log(JSON.stringify({ tag, scene, ...jam }));
@@ -874,11 +878,11 @@ await probe(async ({ browser, open }) => {
         if (jam.words.join() !== words.join()) fail(`${tag} ${scene}: lanes read ${jam.words.join(', ')}, not ${words.join(', ')}`);
         if (jam.lane2Pills.join() !== 'rev,undo,edit') fail(`${tag} ${scene}: lane 2 enables ${jam.lane2Pills.join(', ') || 'no pills'}, not rev, undo, edit`);
         if (jam.lane2Fx.join() !== '0,3') fail(`${tag} ${scene}: lane 2 has FX ${jam.lane2Fx.join(', ') || 'none'} engaged, not filter and delay`);
+        if (jam.pen !== 'dub' || jam.next !== 'KEEP' || jam.tags.join() !== ',in +1,adding +1,,') fail(`${tag} ${scene}: lane 3 shows the pen ${jam.pen} and the word ${jam.next}, not dub and KEEP; the layer tags read ${jam.tags.join(' | ')}`);
         if (jam.drawerOpen) fail(`${tag} ${scene}: the FX drawer is open`);
 
-        // The selection: lane 3's number lights warm white, the brightest in the heads; a sounding lane's rests
-        // --legend (playing, fading) and a muted one's --faint; the selected slot's
-        // letter lights warm white, the other's resting --faint. Forced colours flatten that, so there one system outline marks the
+        // A lane's number takes its state's colour (playing and fading green, the overdub amber, muted --faint); the
+        // selected slot's letter lights warm white, the other's resting --faint. Forced colours flatten that, so there one system outline marks the
         // lane (on its overlay, over the glass) and the slot.
         const sel = await page.evaluate(() => {
           const lanes = [...document.querySelectorAll('.lp-lane')];
@@ -889,8 +893,8 @@ await probe(async ({ browser, open }) => {
             slotId: [document.querySelector('.slot--active .slot__id, .slot--active .slot__fold-id'), document.querySelector('.slot:not(.slot--active) .slot__id, .slot:not(.slot--active) .slot__fold-id')].map((el) => (el ? getComputedStyle(el).color : null)),
           };
         });
-        const LIT = 'rgb(255, 243, 224) 500', ON = 'rgb(195, 200, 207) 500', MUTED = 'rgb(138, 144, 152) 500';
-        const nums = [ON, ON, LIT, MUTED, ON];
+        const PLAY = 'rgb(69, 210, 149) 500', DUB = 'rgb(255, 174, 42) 500', MUTED = 'rgb(138, 144, 152) 500';
+        const nums = [PLAY, PLAY, DUB, MUTED, PLAY];
         if (sel.nums.join() !== nums.join()) fail(`${tag} ${scene}: the lane numbers read ${sel.nums.join(' | ')}, not ${nums.join(' | ')}`);
         if (sel.labels.join() !== '1,2,3,4,5') fail(`${tag} ${scene}: the lane numbers are ${sel.labels.join(', ')}, not 1-5`);
         // The tempo is locked under a loop: its numeral reads --dim (1-empty holds the free side).

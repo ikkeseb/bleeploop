@@ -12,14 +12,14 @@
  * - CLIP lights only on the engine's clip (a sample at full scale), never for a level near it, on that
  *   slot alone; it lights even when the clip's frame and the next one land between two draws (the
  *   store's clip counter), and goes out ~1.5 s later, the other slot going live or not meanwhile;
- * - the selected lane names the live slots ("FROM A", "FROM A+B", "FROM B"), the other lanes nothing,
- *   and the badge follows the selection and GO LIVE off;
+ * - the selected lane tells a screen reader the live slots ("Hears slot A", "A+B", "B"; on the screen the light
+ *   LIVE keys say it), the other lanes nothing, and it follows the selection and GO LIVE off;
  * - a GO LIVE (or a stop) whose batch never reaches the host leaves the slot as it was and says so (a
  *   single toast, GO LIVE's and not the outbox's, and the release log); the cap is the feed's `live`, so a
  *   stop the engine applied though its batch answered false shows GO LIVE, and two lost MIC sets leave
  *   nothing live and answer false;
- * - at 1000×700, 1280×820 and 1920×1080: the CLIP lamp, the badge and the pill are at least their
- *   readable size (a size up at 1920), the "FROM A+B" source stays clear of the lane's lit key, the
+ * - at 1000×700, 1280×820 and 1920×1080: the CLIP lamp and the pill are at least their
+ *   readable size (a size up at 1920), the
  *   meter runs most of the card's width, and GO LIVE holds INPUT LIVE's box (going live changes neither
  *   the pill's size and place nor the card's height).
  *
@@ -74,14 +74,14 @@ await probe(async ({ open }) => {
       const fold = page.getByRole('button', { name: new RegExp(`^Show slot ${'AB'[slot - 1]}`) });
       if (await fold.count()) await fold.click();
     };
-    /** LIVE's state as the cap shows it: its LED lit (warm white) and aria-pressed, 'on' or 'off'. */
+    /** LIVE's state as the cap shows it: the light key (its legend dark on it) and aria-pressed, 'on' or 'off'. */
     const liveCap = async (slot) => {
-      // the LED eases between its states (--motion, 150 ms): read it once it has settled
+      // the cap eases between its states (--motion, 150 ms): read it once it has settled
       await page.waitForTimeout(220);
       return live(slot).evaluate((el) => {
-        const lit = getComputedStyle(el.querySelector('.k-led')).backgroundColor === 'rgb(255, 243, 224)';
+        const lit = getComputedStyle(el).color === 'rgb(21, 23, 26)';
         const pressed = el.getAttribute('aria-pressed') === 'true';
-        return lit === pressed ? (pressed ? 'on' : 'off') : `LED ${lit ? 'lit' : 'dark'} but aria-pressed ${pressed}`;
+        return lit === pressed ? (pressed ? 'on' : 'off') : `key ${lit ? 'lit' : 'dark'} but aria-pressed ${pressed}`;
       });
     };
     const cardMeter = (slot) => card(slot).locator('.slot__meter');
@@ -127,7 +127,7 @@ await probe(async ({ open }) => {
     const goLive = await pillBox();
     await live(1).click();
     await page.getByRole('button', { name: 'Live input for slot A', exact: true, pressed: true }).waitFor();
-    assert.deepEqual(await liveCap(1), 'on', `${tag}: LIVE pressed lights its LED`);
+    assert.deepEqual(await liveCap(1), 'on', `${tag}: LIVE pressed is the light key`);
     const inputLive = await pillBox();
     console.log(tag, 'GO LIVE / INPUT LIVE box', JSON.stringify({ goLive, inputLive }));
     for (const k of ['w', 'h', 'x', 'card']) {
@@ -136,7 +136,7 @@ await probe(async ({ open }) => {
     await emit(meter(0.5, 0.0316));
     await until(1, 'A live at −6 dBFS', (m) => m.live && Math.abs(m.lvl - frac(0.5)) < 0.01);
     assert.deepEqual(await read(2), { live: false, lvl: 0, pk: 0, clip: false }, `${tag}: B not live stays dark`);
-    assert.deepEqual(await badges(), ['FROM A', '', '', '', ''], `${tag}: the selected lane names A`);
+    assert.deepEqual(await badges(), ['Hears slot A', '', '', '', ''], `${tag}: the selected lane names A`);
 
     // B live too: each card its own level; the badge names both.
     await show(2);
@@ -147,7 +147,7 @@ await probe(async ({ open }) => {
     const [a, b] = [await read(1), await read(2)];
     console.log(tag, 'per-slot levels', JSON.stringify({ a, b }));
     assert.ok(Math.abs(a.lvl - frac(0.5)) < 0.01, `${tag}: A reads its own input, not B's: ${a.lvl}`);
-    assert.deepEqual(await badges(), ['FROM A+B', '', '', '', ''], `${tag}: both slots named`);
+    assert.deepEqual(await badges(), ['Hears slot A+B', '', '', '', ''], `${tag}: both slots named`);
 
     // A pair pick (unit contract §7): the feed carries each side's peak; the card shows the louder side.
     await emit({ meter: { peak: [[0.0316, 0.25], [0.0316, 0.0316]], clip: [false, false] } });
@@ -155,7 +155,7 @@ await probe(async ({ open }) => {
     await emit({ meter: { peak: [[0.125, 0.0316], [0.0316, 0.0316]], clip: [false, false] } });
     await until(1, 'A at its louder side, −18 dBFS on the left', (m) => m.live && Math.abs(m.lvl - frac(0.125)) < 0.01);
 
-    // Readable from where the player stands, at every size: the measured type and the badge's room.
+    // Readable from where the player stands, at every size: the measured type.
     const sizes = await page.evaluate(() => {
       const px = (el) => parseFloat(getComputedStyle(el).fontSize);
       const card = document.querySelector('.slot:not(.slot--fold)');
@@ -164,9 +164,6 @@ await probe(async ({ open }) => {
       return {
         clip: px(card.querySelector('.slot__meter-clip')),
         pill: px(card.querySelector('.slot__live')),
-        badge: px(lane.querySelector('.lp-lane__src')),
-        badgeRight: box(lane.querySelector('.lp-lane__src')).right,
-        coreLeft: box(lane.querySelector('.lp-core')).left,
         pairRight: box(lane.querySelector('.lp-lane__pair')).right,
         leftRight: box(lane.querySelector('.lp-lane__left')).right,
         track: box(card.querySelector('.slot__meter-track')).width,
@@ -177,9 +174,7 @@ await probe(async ({ open }) => {
     console.log(tag, 'sizes', JSON.stringify(sizes));
     const large = width >= 1920;
     assert.ok(sizes.clip >= (large ? 12 : 10.5), `${tag}: the CLIP lamp's type: ${sizes.clip}px`);
-    assert.ok(sizes.badge >= (large ? 12 : 10), `${tag}: the lane's LIVE badge's type: ${sizes.badge}px`);
     assert.ok(sizes.pill >= (large ? 13 : 12), `${tag}: the LIVE key's legend: ${sizes.pill}px`);
-    assert.ok(sizes.badgeRight + 3 <= sizes.coreLeft, `${tag}: "FROM A+B" clear of the lit key (badge ends ${sizes.badgeRight}, core starts ${sizes.coreLeft})`);
     assert.ok(sizes.pairRight <= sizes.leftRight + 0.5, `${tag}: the wider number box keeps PLAY and CLR inside the lane's left cluster`);
     assert.ok(sizes.track >= 44 && sizes.trackRight <= sizes.volLeft + 0.5, `${tag}: the meter is a readable ladder just before the slot's volume (${sizes.track} px wide, ends ${sizes.trackRight}, volume at ${sizes.volLeft})`);
 
@@ -187,7 +182,7 @@ await probe(async ({ open }) => {
       // The badge follows the selection.
       await emit({ events: [{ Selected: { frame: 0, lane: 2 } }] });
       await page.waitForFunction(() => document.querySelectorAll('.lp-lane')[2].querySelector('.lp-lane__src'));
-      assert.deepEqual(await badges(), ['', '', 'FROM A+B', '', ''], 'the badge moves to the selected lane');
+      assert.deepEqual(await badges(), ['', '', 'Hears slot A+B', '', ''], 'the badge moves to the selected lane');
 
       // The peak holds, then falls to the level: A from −6 dBFS down to −20, sampled every frame.
       await emit(meter(0.5, 0));
@@ -253,7 +248,7 @@ await probe(async ({ open }) => {
       await page.getByRole('button', { name: 'Live input for slot A', exact: true, pressed: false }).waitFor();
       await until(1, 'A dark once not live', (m) => !m.live && m.lvl === 0 && m.pk === 0);
       assert.equal(await liveCap(1), 'off');
-      assert.deepEqual(await badges(), ['', '', 'FROM B', '', ''], 'the badge names B alone');
+      assert.deepEqual(await badges(), ['', '', 'Hears slot B', '', ''], 'the badge names B alone');
       await live(2).click();
       await page.getByRole('button', { name: 'Live input for slot B', exact: true, pressed: false }).waitFor();
       assert.deepEqual(await badges(), ['', '', '', '', ''], 'nothing live: no badge');

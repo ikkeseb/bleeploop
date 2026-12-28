@@ -251,16 +251,16 @@ function Manual(props: { hidden: boolean }) {
             <Show when={chainShown()} fallback={<>In slot A, choose an amp plugin or <strong>Off</strong> for direct input.</>}>
               In slot A, use <strong>+</strong> to add an amp plugin or leave the chain empty for a dry signal.
             </Show>{' '}
-            Pick your guitar input (In 1, In 2…). Press <strong>LIVE</strong> only if its light is off.
+            Pick your guitar input (In 1, In 2…). Press <strong>LIVE</strong> only if it is dark.
             Play a few notes and check the meter.
           </p>
         </section>
         <section class="help__sec">
           <h3 class="help__h">Record a loop</h3>
           <p>
-            With <strong>AUTO REC</strong> and <strong>FIXED</strong> off, press the record key <strong>◉</strong> on an empty track.
-            Play on the first beat after the one-bar count-in. Press the same key again to loop.
-            While it plays, press <strong>⊕</strong> to add a layer and the same key to finish.
+            With <strong>AUTO REC</strong> and <strong>FIXED</strong> off, press <strong>● REC</strong>, the big key, on an empty track.
+            Play on the first beat after the one-bar count-in. The same key then reads what its next press gives:
+            <strong>LOOP</strong>, <strong>LAYER</strong> to play over it, <strong>KEEP</strong> to finish the layer.
           </p>
         </section>
         <section class="help__sec">
@@ -277,7 +277,7 @@ function Manual(props: { hidden: boolean }) {
         <Show when={!chainShown()} fallback={<ChainGuitar />}>
           <ul class="help__list">
             <li>Choose an amp plugin as the slot's source, or <span class="help__note">Off</span> to play a mic or hardware synth directly. Pick the input you're plugged into (<span class="help__note">In 1</span>, <span class="help__note">In 2</span>…)</li>
-            <li>Press <span class="help__note">LIVE</span> only if its light is off. Choosing an effect can turn it on for you. Play a few notes and watch the slot's meter. LIVE starts off when you reopen the app</li>
+            <li>Press <span class="help__note">LIVE</span> only if it is dark. Choosing an effect can turn it on for you. Play a few notes and watch the slot's meter. LIVE starts off when you reopen the app</li>
             <li>Both slots can be live at once, each with its own input and volume. With LIVE on, an Off slot passes the input to the looper and plays no notes</li>
             <li><span class="help__note">ECHO</span>, <span class="help__note">REVERB</span> and <span class="help__note">RING MOD</span>, the plates after slot A's sound, work on the live input of both slots, before the looper: what they add is heard and recorded, the dry sound stays untouched (the OTT, below, works on the sound itself). A plate's round lamp switches it on; its menu holds its settings. On a narrow window the four fold into one <span class="help__note">IN FX</span> plate</li>
             <li><span class="help__note">OTT</span>, the fourth of those plates, evens out loud and quiet in three bands on what you play, after the slot's plugin or synth: you hear it as you play and it is recorded into the loop. <span class="help__note">DEPTH</span> sets how hard it works, <span class="help__note">TIME</span> how fast it lets go, <span class="help__note">UP</span> how much it lifts the quiet parts and <span class="help__note">DOWN</span> how much it tames the loud ones</li>
@@ -289,7 +289,7 @@ function Manual(props: { hidden: boolean }) {
         <Show when={!jackHost} fallback={<LinuxPedals />}>
           <ul class="help__list">
             <li>A MIDI footswitch or controller: <SettingsLink page="midi" />. Pick an action beside <span class="help__note">MIDI LEARN</span>, press <span class="help__note">LEARN</span>, then tap the pedal once. Momentary and latching pedals both run it once per press; if a press runs twice or not at all, switch its kind in the list</li>
-            <li>Assign a track action (record, play, undo, clear, mute, reverse, copy, copy wide) to the selected track or a specific track. <span class="help__note">TAP</span>, <span class="help__note">CLICK</span>, <span class="help__note">END STOP</span>, <span class="help__note">FIXED</span> and the input effects ECHO, REVERB and RING MOD switch as their plates' lamps do</li>
+            <li>Assign a track action (record, play, undo, clear, mute, reverse, copy, copy wide) to the selected track or a specific track. <span class="help__note">TAP</span>, <span class="help__note">CLICK</span>, <span class="help__note">END STOP</span> and <span class="help__note">FIXED</span> do what their keys do, and the input effects ECHO, REVERB and RING MOD switch as their plates' lamps do</li>
             <li><span class="help__note">HOLD</span>, beside a REC/DUB learned on a momentary pedal: hold the pedal to record or overdub, let go to stop</li>
             <li>A learned pedal or key only runs its action: it plays no note and holds no sustain. <span class="help__note">✕</span> in the list forgets it</li>
             <li><span class="help__note">Halve track</span> (MIDI learn only) keeps the selected track's first half, as <span class="help__note">✂ TRIM</span> does; undo gives the whole loop back</li>
@@ -299,7 +299,8 @@ function Manual(props: { hidden: boolean }) {
 
       <ManualTopic title="Track controls">
         <ul class="help__list">
-          <li>The key beside a track's number records an empty track or adds a layer to a playing one. Its colour shows the track's state. The round lamp beside it lights while recording</li>
+          <li>The big key beside a track's number shows what its next press gives: record, loop, add a layer or keep it. The number, its word and the wave show what the track does now, in the same colour</li>
+          <li>The tag beside the number counts the layers you added: an open tag is the one you are playing, a filled one is in the loop, a struck-out one is what <span class="help__note">UNDO</span> took out. The marker on the wave rises with your input: open while it is only heard, filled while it is recorded</li>
           <li><span class="help__note">▶ PLAY</span> / <span class="help__note">■ STOP</span> plays or stops a track &middot; <span class="help__note">CLR</span> clears it (press twice: it reads <span class="help__note">CLR?</span> between)</li>
           <li><span class="help__note">FX</span> opens a track's effects, and its lamp lights while any of them is on &middot; <span class="help__note">MUTE</span> silences it &middot; the level fader has a 0 dB detent at 1.0 and resets to it on a double-click; the window beside it reads the level and the pan &middot; the pan knob (L / C / R; on a narrow window, the window's pan field) centres on a double-click, Alt-click or 0</li>
           <li><span class="help__note">DUB FEEDBACK</span>, last in the FX drawer, is what an overdub keeps of the layers under it: 100 % keeps them all, 0 % replaces them, and in between the old layers fade pass by pass</li>
@@ -326,9 +327,9 @@ function Manual(props: { hidden: boolean }) {
       <ManualTopic title="Tempo, count-in &amp; CHAIN">
         <ul class="help__list">
           <li>For your first take, play on the first beat after the one-bar count-in. AUTO REC skips this count-in. A later take recorded with the loops stopped gets the count-in too, and every track starts from the top on that downbeat</li>
-          <li><span class="help__note">CLICK</span> toggles the metronome (never recorded, silent while nothing runs); the number on the key is its volume: drag or scroll on the key to set it. A mode that is on lights its lamp</li>
+          <li><span class="help__note">CLICK</span> toggles the metronome (never recorded, silent while nothing runs); the number on the key is its volume: drag or scroll on the key to set it. A mode that is on is a light key</li>
           <li><span class="help__note">FIXED</span> stops recording on the downbeat after the bars shown on its key unless you stop early. Drag or scroll on the key to set the bars. With FIXED off, every take runs until you stop it</li>
-          <li>With FIXED on and RETAKE off, press <span class="help__note">CHAIN</span> on each empty track you want. Press the record key on the marked track you want first. As each take loops, the next marked track starts recording without another count-in. The order wraps from track 5 to 1. <span class="help__note">NEXT</span> shows which track follows. To end the chain, press the record key (now ■) on the track that is recording. You can edit the queue mid-take without moving REC/DUB</li>
+          <li>With FIXED on and RETAKE off, press <span class="help__note">CHAIN</span> on each empty track you want. Press the record key on the marked track you want first. As each take loops, the next marked track starts recording without another count-in. The order wraps from track 5 to 1. <span class="help__note">NEXT</span> shows which track follows. To end the chain, press the big key on the track that is recording. You can edit the queue mid-take without moving REC/DUB</li>
           <li>For CHAIN over an existing loop, pick a FIXED length that fits evenly into it or spans whole loops. For a four-bar loop, try two, four or eight bars</li>
           <li>Releasing the HOLD pedal ends the chain just like pressing REC/DUB on the recording track. It can cut the current FIXED take short. With FIXED 4 and tracks 1–3 chained, let go early in bar 3 on track 2 and you'll hear its first two bars twice. Track 3 stays empty. To keep all four bars on track 2 and end there, turn off CHAIN on track 3 and keep the pedal down until track 2 finishes</li>
           <li><span class="help__note">RETAKE</span> records repeated passes. Press STOP or REC/DUB on the last beat to finish and keep this pass. Press earlier to keep the previous pass, or to stop normally if this is your first pass</li>
@@ -410,7 +411,7 @@ function Manual(props: { hidden: boolean }) {
 function ChainGuitar() {
   return (
     <ul class="help__list">
-      <li>Pick the slot's input (<span class="help__note">In 1</span>, <span class="help__note">In 2</span>…). Press <span class="help__note">LIVE</span> only if its light is off. Play a few notes and watch the slot's meter. Leave the chain empty for a dry sound. Both slots can be live at once, each on its own input</li>
+      <li>Pick the slot's input (<span class="help__note">In 1</span>, <span class="help__note">In 2</span>…). Press <span class="help__note">LIVE</span> only if it is dark. Play a few notes and watch the slot's meter. Leave the chain empty for a dry sound. Both slots can be live at once, each on its own input</li>
       <li>The <span class="help__note">+</span> after a slot's plates adds to its chain: an effect (<span class="help__note">ECHO</span>, <span class="help__note">REVERB</span>, <span class="help__note">RING MOD</span>, <span class="help__note">OTT</span>), a built-in instrument or one of your plugins, such as an amp plugin for the guitar. The sound runs through the plates from left to right: drag a plate, or use Move left and Move right in its menu, to change the order. An instrument always comes first; it plays the keys and takes no input</li>
       <li>A plate's round lamp switches it on or bypasses it, and Remove in its menu takes it out. A plate that failed to load has a try again arrow in the lamp's place: it keeps its sound. On a plugin's plate the window icon (or Editor in its menu) opens the plugin's own window, and its name opens its first parameters. A built-in effect's name opens its own panel: drag it anywhere, and resize it from its lower right corner</li>
       <li>ECHO, REVERB and RING MOD add their sound to what reaches them and pass the dry sound on untouched. OTT evens out loud and quiet in three bands: <span class="help__note">DEPTH</span> sets how hard it works, <span class="help__note">TIME</span> how fast it lets go, <span class="help__note">UP</span> how much it lifts the quiet parts and <span class="help__note">DOWN</span> how much it tames the loud ones. What a chain does is heard as you play and recorded into the loop</li>

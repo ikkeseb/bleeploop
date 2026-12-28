@@ -167,7 +167,7 @@ await probe(async ({ browser, open }) => {
         ask: !!el.querySelector('.slot__source--ask'),
         folded: el.classList.contains('slot--folded'),
       })),
-      start: [...document.querySelectorAll('.lp-lane')].map((l) => l.querySelector('.lp-lane__start')?.textContent.trim() ?? ''),
+      start: [...document.querySelectorAll('.lp-lane')].map((l) => (l.querySelector('.lp-lane__start') ?? l.querySelector('.lp-lane__ahead:has(.lp-lane__key)'))?.textContent.trim() ?? ''),
       // slot A's input pick (null while its source takes no input), and each slot's channel the device opened with
       inputA: inA ? { value: inA.value, text: inA.selectedOptions[0]?.textContent.trim() } : null,
       asked: window.__lf.native.opened.at(-1)?.inputChannels ?? null,

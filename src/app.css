@@ -20,17 +20,23 @@
      small value window. What opens over the panel (a popover, a unit's face) floats on --panel-drop,
      the one drop shadow.
      COLOUR is sound only: REC --rec, OVERDUB --dub, PLAYING --play, the meter ladder's --meter-*. Engaged
-     chrome is warm white (--engaged): a lit LED, a lit legend, a value being changed, a two-step confirm,
-     a fade under way. An LED is a small solid shape with a tight bloom in its own colour (6 px at most);
+     chrome is warm white (--engaged): the light key of a switch that is on
+     (--cap-on), a lit legend, a value being changed, a two-step confirm, a fade under way. An LED is a small solid shape with a tight bloom in its own colour (6 px at most);
      unlit, a dark lens (--led-socket*). That bloom is the main screen's only halo: no glow boxes, no lit
      or ruled edge, no standing motion (spectacle is the stage view's).
-     KEYS have three silhouettes: latched (an LED bar over the legend, lit while the setting is on),
-     momentary (no LED, a lower, quieter cap), destructive (sunk below the panel; the first press arms it:
+     KEYS have three silhouettes: latched (a switch: light and down while the setting is on, dark and saying
+     only its name while off; FX alone wears an LED, since its press opens a drawer), momentary (a lower,
+     quieter cap; UNDO takes the light key while it holds something out and reads REDO), destructive (sunk below the panel; the first press arms it:
      its floor rises a step and it reads CONFIRM or CLR? in lit warm white with no glyph, the ✕ being the
-     resting key's alone). A key carries its own value as a second, smaller line in the numerals (bright
-     while its mode is on), changed by a drag or a scroll on the key: no value fields or steppers beside it.
-     D14: REC and OVERDUB carry a mark that survives greyscale and every colour-vision type: the lane's lit
-     key shows a round rec lamp beside its light bar while it captures, a playing lane the plain bar. CLIP
+     resting key's alone). A key carries its own value as a second, smaller line in the numerals (gone
+     while its mode is off), changed by a drag or a scroll on the key: no value fields or steppers beside it.
+     THE LANE answers two questions, each in one place. What happens now: the number, its word, the wave and the
+     pen (the live input's level on the playhead). What the next press gives: the big key, a symbol and one word.
+     The layer tag beside the number says what was kept: open amber being played in, filled kept, struck out
+     while UNDO holds it out. A mark that only repeats what a lit key says elsewhere is left out (the inputs a
+     take hears are the lit LIVE keys).
+     D14: REC and OVERDUB carry a mark that survives greyscale and every colour-vision type: the pen is filled
+     while it captures and open while it only hears, and the big key shows LOOP's or KEEP's symbol. CLIP
      is the one other filled flag (an alarm). THE WAVE is the glass's face: colour its state, brightness its importance, one crisp
      playhead per row; its look (stripes by default) is switchable, and `looper/waveform.ts` owns the looks.
      TYPE: Instrument Sans in three roles, one line each to change: legends (--font-legend: 600, caps,
@@ -44,11 +50,11 @@
      opacity; a lane's sound state lands on the frame the feed switches it; reduced motion turns
      transitions off. FOCUS: the --cyan focus-visible ring, always.
      RECIPES (after the base rules), one family:
-     .k-key a key cap: --latch with a .k-led over its legend, --mo momentary, --clr sunk destructive,
+     .k-key a key cap: --latch a switch, light while on, --mo momentary, --clr sunk destructive,
        --armed its armed state; on is aria-pressed="true" or .is-on, disabled :disabled.
      .k-key--value a key that carries its value: .k-key__l the legend over .k-key__v the value line;
        .is-adjusting while a drag or a scroll changes it (the value line lit, the floor a step up).
-     .k-led an LED bar (--dot round), lit by .is-on or its latched key being on, in --led-c.
+     .k-led an LED bar (--dot round), lit by .is-on, in --led-c.
      .k-bezel > .k-glass the recessed glass window; .k-win the small value window.
      .k-meter the LED ladder, lit up to --level (0-100 %): green, amber from -12 dB, red from -3 dB.
      .k-fader an <input type="range"> drawn as the recessed fader slot and its cap.
@@ -79,6 +85,8 @@
   --cap-hover: linear-gradient(#3b3f46, #2c3035);
   --cap-held: linear-gradient(#2a2e33, #23262a);
   --cap-off: linear-gradient(#1d2024, #191b1f);
+  --cap-on: linear-gradient(#e4dccd, #cdc4b4); /* a switch that is on: the one light key */
+  --on-legend: #15171a; /* the legend on it */
   --cap-light: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -1px 0 rgba(0, 0, 0, 0.28);
   --cap-wall: 0 3px 0 #15171a;
   --cap-contact: 0 4px 0 #050607, 0 5px 8px rgba(0, 0, 0, 0.55);
@@ -105,7 +113,7 @@
   --faint: #8a9098;
   --engaged: #fff3e0; /* warm white: engaged chrome, a lit LED */
   --led: var(--engaged); /* a lit LED's default colour (.k-led's --led-c) */
-  /* an LED's unlit lens (the lane's state LED, its FX lamp, the bar's mode lamps): a dark recessed shape */
+  /* an LED's unlit lens (the lane's FX lamp, the stage view's chips, the beat lamps): a dark recessed shape */
   --led-socket: #0a0b0d;
   --led-socket-shade: inset 0 1px 1px rgba(0, 0, 0, 0.9), 0 1px 0 rgba(255, 255, 255, 0.08);
   /* dropdown caret — data-URI can't use var(), so the --dim hex is baked in here. INVARIANT: %23a9afb7
@@ -413,17 +421,38 @@ optgroup {
   background: var(--cap-off);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 3px 0 #111316, 0 4px 0 #050607, 0 5px 6px rgba(0, 0, 0, 0.35);
 }
-/* latched: the LED bar over the legend, lit while the key is on */
-.k-key--latch {
-  --led-top: calc(6px * var(--ui));
-  padding-top: calc(4px * var(--ui));
-}
-.k-key--latch > .k-led {
+/* ON is a key that is down and light; OFF one that is up and dark, saying only its name. Read by the cap itself,
+   so no lamp sits on it. FX alone has one, over its legend: its press opens a drawer, its lamp says an effect runs. */
+.lp-pb--fx > .k-led {
   position: absolute;
   top: var(--led-top);
   left: 50%;
   translate: -50% 0;
 }
+.k-key--latch:not(.lp-pb--fx, :disabled) {
+  color: color-mix(in srgb, var(--dim), var(--faint));
+  background: linear-gradient(#24272c, #1e2125);
+}
+.k-key--latch:not(.lp-pb--fx)[aria-pressed='true']:not(:disabled) {
+  color: var(--on-legend);
+  background: var(--cap-on);
+  box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.28), inset 0 -1px 0 rgba(255, 255, 255, 0.35), 0 1px 0 #15171a, 0 2px 0 #050607;
+}
+/* on, and locked for now: still the light key, turned down */
+.k-key--latch:not(.lp-pb--fx)[aria-pressed='true']:disabled {
+  color: var(--on-legend);
+  background: linear-gradient(#7d786f, #6f6a62);
+  box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.35), 0 1px 0 #111316, 0 2px 0 #050607;
+}
+/* a mode that is off has no value to say */
+.k-key--value.k-key--latch[aria-pressed='false']:not(.is-adjusting) > .k-key__v {
+  display: none;
+}
+.k-key--latch.k-key--value[aria-pressed='true'] > .k-key__v {
+  color: inherit;
+  font-weight: 600;
+}
+
 /* momentary: no LED, a lower and quieter cap */
 .k-key--mo {
   --kh: calc(32px * var(--ui));
@@ -493,16 +522,12 @@ optgroup {
   background: linear-gradient(#2b2e33, #22252a);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1);
 }
-/* a key that carries its value: the legend over a smaller numeral line, the pair centred in the cap
-   (under the LED on a latched key), changed by a drag or a scroll on the key */
+/* a key that carries its value: the legend over a smaller numeral line, the pair centred in the cap,
+   changed by a drag or a scroll on the key */
 .k-key--value {
   --kh: calc(52px * var(--ui));
   flex-direction: column;
   gap: calc(3px * var(--ui));
-}
-.k-key--value.k-key--latch {
-  --led-top: calc(9px * var(--ui));
-  padding-top: calc(12px * var(--ui));
 }
 .k-key__l {
   display: inline-flex;
@@ -541,6 +566,14 @@ optgroup {
   color: var(--engaged);
   text-shadow: 0 0 6px rgba(255, 226, 186, 0.35);
 }
+/* a switch that is on stays the light key while its value moves, the value dark on it */
+.k-key--latch.k-key--value.is-adjusting[aria-pressed='true']:not(:disabled) {
+  background: var(--cap-on);
+}
+.k-key--latch.k-key--value.is-adjusting[aria-pressed='true'] > :is(.k-key__l, .k-key__v) {
+  color: inherit;
+  text-shadow: none;
+}
 
 /* the LED: a small solid shape; unlit a dark lens, lit a tight bloom in its own colour (6 px reach) */
 .k-led {
@@ -559,8 +592,7 @@ optgroup {
   height: 6px;
   border-radius: 50%;
 }
-.k-led.is-on,
-:is(.k-key.is-on, .k-key[aria-pressed='true']) > .k-led {
+.k-led.is-on {
   background: var(--led-c);
   box-shadow: 0 0 5px 1px color-mix(in srgb, var(--led-c) 50%, transparent), 0 0 2px color-mix(in srgb, var(--led-c) 90%, transparent);
 }

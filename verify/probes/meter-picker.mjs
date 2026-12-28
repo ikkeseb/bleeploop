@@ -152,15 +152,15 @@ await probe(async ({ open }) => {
     events: [laneEvent(0, lane('Recording', { armed: true })), transport(0, true, 60, SIX), { Beat: { frame: 0, beatInBar: 0, countLeft: 2, clicked: true } }],
     anchor: anchorAt(0),
   });
-  const numeral = page.locator('.lp-lane').nth(0).locator('.lp-lane__count');
-  await page.waitForFunction(() => document.querySelector('.lp-lane .lp-lane__count')?.textContent === '2', undefined, { timeout: 3000 });
+  const numeral = page.locator('.lp-lane').nth(0).locator('.lp-lane__ahead .is-now');
+  await page.waitForFunction(() => document.querySelector('.lp-lane .lp-lane__ahead .is-now')?.textContent === '2', undefined, { timeout: 3000 });
   console.log('6/8 count-in: numeral', await numeral.textContent(), 'lit dot', await litDot());
   assert.equal(await litDot(), 0, 'the count lights the first dot');
   assert.ok(await picker.isDisabled(), 'the count-in locks the meter');
   assert.equal(await picker.getAttribute('title'), 'Meter locked to the loop. Clear all to change');
   await page.locator('.cmd').screenshot({ path: `${outDir}/six-eight-count-in.png` });
   await emit({ events: [{ Beat: { frame: RATE, beatInBar: 1, countLeft: 1, clicked: true } }], anchor: anchorAt(RATE) });
-  await page.waitForFunction(() => document.querySelector('.lp-lane .lp-lane__count')?.textContent === '1', undefined, { timeout: 3000 });
+  await page.waitForFunction(() => document.querySelector('.lp-lane .lp-lane__ahead .is-now')?.textContent === '1', undefined, { timeout: 3000 });
   assert.equal(await litDot(), 1, 'the second beat lights the second dot');
   await clearSent();
   await page.evaluate(() => import('/src/ui/state/audio.ts').then(({ clock }) => clock.setMeter(clock.meters[1])));

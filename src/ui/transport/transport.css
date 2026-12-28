@@ -123,14 +123,9 @@
 .transport__mode .k-key__l {
   letter-spacing: 0.05em;
 }
-/* a latched key's LED where the value keys have it; a key with no value keeps its legend on their legend's
-   line (the mockup's one baseline) */
-.cmd .k-key--latch {
-  --led-top: calc(9px * var(--ui));
-}
+/* a key with no value keeps its legend centred, on the value keys' line */
 .cmd .k-key--latch:not(.k-key--value) {
-  padding-top: calc(12px * var(--ui));
-  padding-bottom: calc(15px * var(--ui));
+  padding-block: 0;
 }
 /* a press refused while the value stays live (FADE with nothing to fade): the disabled face, still
    focusable so its bars can be set before the jam */
@@ -146,26 +141,22 @@
 .cmd .transport__vkey:not(:disabled):not(.is-soft-off) {
   cursor: pointer;
 }
-/* a dead value reads in the disabled legend's tone with its key, never lit */
-.cmd .k-key:disabled .k-key__v {
+/* a dead value reads in the disabled legend's tone with its key; a locked switch's stays dark on its light key */
+.cmd .k-key:disabled:not([aria-pressed='true']) .k-key__v {
   color: var(--faint);
 }
 /* FADING: a fade under way is engaged chrome, its legend lit */
 .transport__fade.is-on .k-key__l {
   color: var(--engaged);
 }
-/* ON BUT LOCKED (FIXED under RETAKE over a loop, AUTO REC once a loop exists): the LED stays lit (the
-   mode IS on, remembered), the legend is the disabled one, and a padlock follows it (it cannot act now) */
-.cmd .transport__key.is-on:disabled > .k-led {
-  background: var(--led-c);
-  box-shadow: 0 0 5px 1px color-mix(in srgb, var(--led-c) 50%, transparent), 0 0 2px color-mix(in srgb, var(--led-c) 90%, transparent);
-}
+/* ON BUT LOCKED (FIXED under RETAKE over a loop, AUTO REC once a loop exists): the light key turned down (the
+   mode IS on, remembered; app.css), and a padlock after its legend (it cannot act now) */
 .cmd .transport__key.is-on:disabled .k-key__l::after {
   content: '';
   width: calc(7px * var(--ui));
   height: calc(9px * var(--ui));
   flex: 0 0 auto;
-  background: var(--dim);
+  background: currentColor;
   mask: url("data:image/svg+xml,%3csvg xmlns='http://www.w3.org/2000/svg' viewBox='5 1.8 14 19.2'%3e%3cpath d='M12 1.8a4.2 4.2 0 0 0-4.2 4.2V9H6.6A1.6 1.6 0 0 0 5 10.6v8.8A1.6 1.6 0 0 0 6.6 21h10.8a1.6 1.6 0 0 0 1.6-1.6v-8.8A1.6 1.6 0 0 0 17.4 9h-1.2V6A4.2 4.2 0 0 0 12 1.8zm2.6 7.2H9.4V6a2.6 2.6 0 0 1 5.2 0z'/%3e%3c/svg%3e")
     center / contain no-repeat;
   forced-color-adjust: none;
@@ -749,14 +740,6 @@
 }
 .cmd--stack .transport__disp {
   height: calc(58px * var(--ui));
-}
-.cmd--stack .k-key--value.k-key--latch,
-.cmd--stack .k-key--latch:not(.k-key--value) {
-  --led-top: calc(7px * var(--ui));
-  padding-top: calc(13px * var(--ui));
-}
-.cmd--stack .k-key--latch:not(.k-key--value) {
-  padding-bottom: calc(14px * var(--ui));
 }
 
 /* ---- settings popover (Audio Settings, Help, Update: app.tsx) ----

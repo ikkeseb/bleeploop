@@ -19,7 +19,7 @@ export interface ValueKeyProps {
   value: JSX.Element;
   /** The value in words, for the description. */
   valueText: string;
-  /** A latched key: the LED over its legend, aria-pressed. */
+  /** A latched key: light while on, aria-pressed. */
   latched?: boolean;
   /** The mode is on (latched) or the key is engaged (FADE fading). */
   on: boolean;
@@ -67,9 +67,6 @@ export function ValueKey(props: ValueKeyProps) {
         props.onPress();
       }}
     >
-      <Show when={props.latched}>
-        <span class="k-led" aria-hidden="true" />
-      </Show>
       <span class="k-key__l">{props.legend}</span>
       <span class="k-key__v">{props.value}</span>
       <Show when={drag.adjusting()}>

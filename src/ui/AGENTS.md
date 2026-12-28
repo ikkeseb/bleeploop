@@ -23,7 +23,9 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   selection, motion, sizes) is the `src/app.css` header's.
   1. *Read from the chair, without reading:* each lane's state and where the loop is read within a
      second by colour, fill and the playhead; a state word confirms, never carries alone. Two states
-     that look alike from the chair are a defect.
+     that look alike from the chair are a defect. What happens now and what the next press gives are two
+     questions with two places, the lane's own state and its big key: neither says the other's. A mark a player has
+     to be told the meaning of is taken out or replaced, not explained.
   2. *Colour is sound,* as an RC-505's rings; what is silent is tone, quieter than anything sounding
      and still plainly there.
   3. *The wave is the face:* it holds up at full size at 2560 beside the best DAWs' waveforms; its

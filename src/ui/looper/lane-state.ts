@@ -5,7 +5,7 @@ import { activeSlot, startLineOwed } from '../state/instrument-slots';
 import { slotLetter } from '../state/slot-tones';
 import { inputReachesTake, reachesTake, slotToHear } from '../state/sounds';
 import { samePick } from '../../platform';
-import { laneCue, refusalText } from './gates';
+import { laneCue, recDubGate, refusalText } from './gates';
 
 /**
  * OWNS: what a lane shows — its display state, the word it reads as, its well message and its count-in
@@ -44,6 +44,10 @@ export const DATA_STATE: Readonly<Record<DisplayState, string>> = {
  * `retakePass`) outranks it. */
 export type LaneWord = DisplayState | 'FADING' | 'ENDING' | 'MUTED' | 'TAKE';
 
+/** What the next REC/DUB press on a lane does, as its big key shows it: a symbol and one word. 'ENDS': nothing more
+ * to give, PLAY/STOP has closed the take and it lands STOPPED at its bar line. */
+export type NextPress = 'ENDS' | 'REC' | 'LISTEN' | 'CANCEL' | 'LOOP' | 'LAYER' | 'KEEP';
+
 interface LaneView {
   displayState: Accessor<DisplayState>;
   word: Accessor<LaneWord>;
@@ -70,6 +74,11 @@ interface LaneView {
   chain: Accessor<'CHAIN' | 'NEXT' | 'RETAKE' | 'NOFIT' | null>;
   /** The count-in numeral (4-3-2-1) of an armed take that is counted in; 0 otherwise. */
   wellCount: Accessor<number>;
+  /** What the next press of the big key does here (gates apart: a refused key says why in its title). */
+  next: Accessor<NextPress>;
+  /** The count-in drawn on the lane, in beats: before the press that starts one (the selected EMPTY lane), and
+   * while it runs (`wellCount` is the beat lit); 0 where no count comes. */
+  countRow: Accessor<number>;
   /** The empty looper's start line (the looper lanes' only; the stage view has no keys to name). */
   startLine: Accessor<boolean>;
 }
@@ -206,5 +215,34 @@ export function createLaneView(i: number): LaneView {
       wellMsg() === '' &&
       Array.from({ length: looper.trackCount }, (_, j) => looper.track(j)().state === 'EMPTY').every(Boolean),
   );
-  return { displayState, word, stopping, fading, muted, clearArmed, cue, chain, silence, wellMsg, wellCount, startLine };
+  const next = (): NextPress => {
+    switch (displayState()) {
+      case 'EMPTY':
+        // Beside a rolling RETAKE the press approves that take and records after it: nothing listens.
+        return looper.masterLengthFrames() === 0 &&
+          looper.autoRecordEnabled() &&
+          Array.from({ length: looper.trackCount }, (_, j) => looper.track(j)().state).every((s) => s === 'EMPTY')
+          ? 'LISTEN'
+          : 'REC';
+      case 'ARMED':
+      case 'LISTENING':
+        return 'CANCEL';
+      case 'RECORDING':
+        return track().endsStopped ? 'ENDS' : 'LOOP';
+      case 'OVERDUBBING':
+        return 'KEEP';
+      default:
+        return 'LAYER';
+    }
+  };
+  // The engine counts a take in while nothing runs (`Looper::rec_dub`, `idle`): a first take unless AUTO REC
+  // listens instead, and a later one over stopped loops.
+  const countRow = createMemo(() => {
+    if (cue() || noDevice()) return 0;
+    if (countedIn()) return clock.meter().beats;
+    if (displayState() !== 'EMPTY' || looper.selectedTrack() !== i || chain() !== null || next() === 'LISTEN' || !recDubGate(i).ok) return 0;
+    const idle = Array.from({ length: looper.trackCount }, (_, j) => looper.track(j)().state).every((s) => s === 'EMPTY' || s === 'STOPPED');
+    return idle ? clock.meter().beats : 0;
+  });
+  return { next, countRow, displayState, word, stopping, fading, muted, clearArmed, cue, chain, silence, wellMsg, wellCount, startLine };
 }

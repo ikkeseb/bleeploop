@@ -105,6 +105,8 @@ interface LaneColors {
 }
 
 interface Remaining {
+  penEl?: HTMLDivElement;
+  pen?: '' | 'heard' | 'rec' | 'dub';
   el?: HTMLDivElement;
   bar: number;
   mode: string;
@@ -195,6 +197,9 @@ class Lane {
   baseMin = new Float32Array(0);
   baseMax = new Float32Array(0);
   baseCount = 0;
+  penX = -1;
+  penLvl = -1;
+  penKind = '';
   nu = new Float64Array(0);
 }
 
@@ -919,11 +924,10 @@ function headOf(lane: Lane, state: TrackState, waiting: boolean): number {
   const { dw } = lane;
   lane.headColor = lane.colors.playhead;
   if (state === 'RECORDING' && waiting) {
-    // Armed for the downbeat: an amber (--dub; the lane's ARMED --sc is red, which an armed take never draws) head rides the master phase in
-    // sync with the other lanes. A count-in (a first take's, or a later take's from stopped loops, which
+    // Armed for the downbeat: a warm white head (no colour before sound) rides the master phase in sync with the
+    // other lanes. A count-in (a first take's, or a later take's from stopped loops, which
     // restart from the top on its downbeat) and AUTO LISTEN have no phase to ride → no head at all.
     if (looper.masterFramesValue() > 0 && !looper.countingValue()) {
-      lane.headColor = lane.colors.dub;
       return looper.phaseValue() * dw;
     }
     return -1;
@@ -1130,6 +1134,34 @@ export function coverLanes(on: boolean): void {
   if (!on) ariaTick = ARIA_FRAMES;
 }
 
+/** The pen: the live input's level where the playhead stands, at the lane's left edge while nothing runs or the
+ * take still waits. Style writes only, on change. */
+const PEN_INSET = 13; // CSS px: the whole capsule stays on the glass
+function drawPen(lane: Lane): void {
+  const r = lane.remaining;
+  const el = r?.penEl;
+  if (!r || !el) return;
+  const kind = r.pen ?? '';
+  if (kind !== lane.penKind) {
+    lane.penKind = kind;
+    el.hidden = kind === '';
+    el.dataset.pen = kind;
+  }
+  if (kind === '') return;
+  const waiting = looper.waitingOf(lane.index);
+  const head = waiting || lane.lastHX < 0 ? 0 : Math.round((lane.lastHX + lane.lastHW / 2) / (lane.dpr || 1));
+  const x = Math.max(PEN_INSET, Math.min(lane.cssW - PEN_INSET, head));
+  if (x !== lane.penX) {
+    lane.penX = x;
+    el.style.transform = `translateX(${x}px)`;
+  }
+  const lvl = Math.round(meterFrac(looper.recordLevel()) * 50) / 50;
+  if (lvl !== lane.penLvl) {
+    lane.penLvl = lvl;
+    el.style.setProperty('--lvl', String(lvl));
+  }
+}
+
 /** The single rAF loop: draw every registered lane, then schedule the next frame. */
 function frame(now: number): void {
   for (const lane of lanes.values()) {
@@ -1190,6 +1222,7 @@ function frame(now: number): void {
     // before the lane goes quiet. Still no signal reads and no allocation here (invariant 6).
     const moving = state === 'RECORDING' || state === 'PLAYING' || state === 'OVERDUBBING';
     if (dirty || moving) repaint(lane, state, waiting, dirty, fade ? to : -1);
+    drawPen(lane);
   }
   if (!covered) for (const rider of riders) rider();
   for (const m of cardMeters) if (m) drawCardMeter(m, now);

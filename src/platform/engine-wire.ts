@@ -422,6 +422,15 @@ export interface LaneInfo {
   /** The next UNDO brings back what the last one took away; only with `canUndo`. The native engine always
    * sends it; a scripted probe frame may leave it out. */
   canRedo: boolean;
+  /** The overdubs laid on the loop that plays, the one being played in included; 0 where that is not known (a loop
+   * a session brought back, one a TRIM cut). The native engine always sends it; a scripted probe frame may leave it out. */
+  layers: number;
+  /** UNDO holds an overdub out of the loop, and the next one brings it back. The native engine always sends it;
+   * a scripted probe frame may leave it out. */
+  layerOut: boolean;
+  /** The take in flight ends STOPPED: a PLAY/STOP press closed it, and it records on to its bar line. The native
+   * engine always sends it; a scripted probe frame may leave it out. */
+  endsStopped: boolean;
   canReverse: boolean;
   reversed: boolean;
   /** The frame of a pending stop: at the loop end (END STOP), or where a fade ends. The UI tests only for null. */
@@ -662,6 +671,9 @@ function decodeLaneInfo(v: unknown): LaneInfo {
     autoArmed: bool(o.autoArmed, 'LaneInfo.autoArmed'),
     canUndo: bool(o.canUndo, 'LaneInfo.canUndo'),
     canRedo: o.canRedo === undefined ? false : bool(o.canRedo, 'LaneInfo.canRedo'),
+    layers: o.layers === undefined ? 0 : int(o.layers, 'LaneInfo.layers'),
+    layerOut: o.layerOut === undefined ? false : bool(o.layerOut, 'LaneInfo.layerOut'),
+    endsStopped: o.endsStopped === undefined ? false : bool(o.endsStopped, 'LaneInfo.endsStopped'),
     canReverse: bool(o.canReverse, 'LaneInfo.canReverse'),
     reversed: bool(o.reversed, 'LaneInfo.reversed'),
     stopAt: o.stopAt === null ? null : frame(o.stopAt, 'LaneInfo.stopAt'),

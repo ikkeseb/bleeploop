@@ -461,9 +461,9 @@ export function Transport() {
 
       <i class="transport__gap" aria-hidden="true" />
 
-      {/* 3. The record modes: how the next take records and how a stop lands. Each lights its LED while on;
+      {/* 3. The record modes: how the next take records and how a stop lands. Each is the light key while on;
           one aria-label each, on/off through aria-pressed alone (a label that flips as well reads "Click
-          off, pressed"). A mode that is on but cannot act now keeps its LED lit over the disabled legend,
+          off, pressed"). A mode that is on but cannot act now stays light, turned down,
           with a padlock (transport.css). */}
       <div class="transport__modes" role="group" aria-label="Record modes">
         <ValueKey
@@ -518,7 +518,6 @@ export function Transport() {
           onClick={() => looper.toggleRetake()}
           title="Record repeated passes. Stop on the last beat to finish and keep this pass. Stop earlier to keep the previous pass if you have one. First track needs FIXED."
         >
-          <span class="k-led" aria-hidden="true" />
           <span class="k-key__l">RETAKE</span>
         </button>
         {/* AUTO REC replaces the first-track count-in with a level arm. The detector listens to the existing
@@ -542,7 +541,7 @@ export function Transport() {
           scale={() => <RangeScale min="1" max="100" frac={(sens() - 1) / 99} />}
           onPress={() => looper.toggleAutoRecord()}
         />
-        {/* END STOP — how every stop lands: the last mode, so all five LEDs read as one row. */}
+        {/* END STOP — how every stop lands: the last mode, so all five keys read as one row. */}
         <button
           class="k-key k-key--latch transport__key transport__mode"
           classList={{ 'is-on': looper.loopEndStopEnabled() }}
@@ -552,7 +551,6 @@ export function Transport() {
           onClick={() => looper.toggleLoopEndStop()}
           title="Stop playback at loop end. Press STOP again for immediate stop. Recording and overdub still commit and stop immediately."
         >
-          <span class="k-led" aria-hidden="true" />
           <span class="k-key__l">END STOP</span>
         </button>
       </div>
