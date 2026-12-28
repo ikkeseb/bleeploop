@@ -1,7 +1,8 @@
 /* The lane's EDIT key (a momentary key, the recipe) and its popover. The key wears the select caret
    (--caret-svg as a mask, so it takes the legend's colour in every state) and turns it over while open, its
-   legend lit warm white. The popover hangs under the key (anchor positioning; only the open lane's key
-   carries the anchor name, so one name serves five lanes): the floating panel, one row per edit. */
+   legend lit warm white. The popover hangs under the key (anchor positioning): the floating panel,
+   one row per edit. Each lane's key carries a name of its own from the start (`Edit.tsx`): WebKitGTK 2.50 left
+   a popover with a flip in the window's corner when its key was named in the same step as it opened. */
 .lp-pb--edit::after {
   content: '';
   flex: none;
@@ -12,9 +13,6 @@
   /* Forced colours (Windows high contrast) would paint the mask with Canvas: keep currentColor. */
   forced-color-adjust: none;
   transition: transform 0.15s;
-}
-.lp-pb--edit.is-open {
-  anchor-name: --lf-edit;
 }
 .lp-pb--edit.is-open:not(:disabled) {
   color: var(--engaged);
@@ -27,7 +25,6 @@
   position: fixed;
   top: 40vh; /* fallback for an engine without anchor positioning (a Mac browser on the rig tier) */
   right: clamp(16px, 2vw, 28px);
-  position-anchor: --lf-edit;
   top: calc(anchor(bottom) + 8px);
   right: anchor(right);
   position-try-fallbacks: flip-block;

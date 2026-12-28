@@ -129,11 +129,14 @@
 }
 /* a press refused while the value stays live (FADE with nothing to fade): the disabled face, still
    focusable so its bars can be set before the jam */
-.cmd .transport__vkey.is-soft-off,
-.cmd .transport__vkey.is-soft-off:hover,
-.cmd .transport__vkey.is-soft-off:active {
-  transform: none;
+.cmd .transport__vkey.is-soft-off {
   cursor: ns-resize;
+}
+/* one that is on (AUTO REC while it listens) keeps its light key, under the pointer too */
+.cmd .transport__vkey.is-soft-off:not([aria-pressed='true']),
+.cmd .transport__vkey.is-soft-off:not([aria-pressed='true']):hover,
+.cmd .transport__vkey.is-soft-off:not([aria-pressed='true']):active {
+  transform: none;
   color: var(--faint);
   background: var(--cap-off);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 3px 0 #111316, 0 4px 0 #050607, 0 5px 6px rgba(0, 0, 0, 0.35);

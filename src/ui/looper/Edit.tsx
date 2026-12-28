@@ -92,6 +92,7 @@ export function Edit(props: { index: number; returnFocus?: (el: HTMLElement | un
   const [view, setView] = createSignal<'menu' | 'trim' | null>(null);
   const track = props.index + 1;
   const id = `lf-edit-popover-${props.index}`;
+  const anchor = `--lf-edit-${props.index}`; // edit.css
   const items = () => (narrow() ? [...FOLDED, ...ITEMS] : ITEMS);
   // Folded, the key opens while any row would act (REV and UNDO need no committed loop's edits).
   const gate = (): Gate => {
@@ -136,6 +137,7 @@ export function Edit(props: { index: number; returnFocus?: (el: HTMLElement | un
         ref={trigger}
         class="k-key k-key--mo lp-pb lp-pb--edit"
         classList={{ 'is-open': view() !== null }}
+        style={{ 'anchor-name': anchor }}
         disabled={!gate().ok}
         aria-label={`Edit track ${track}`}
         aria-haspopup="dialog"
@@ -153,6 +155,7 @@ export function Edit(props: { index: number; returnFocus?: (el: HTMLElement | un
           <div class="settings-popover__backdrop" onClick={() => close(false)}>
             <div
               class="edit-popover"
+              style={{ 'position-anchor': anchor }}
               id={id}
               role="dialog"
               aria-label={`${view() === 'trim' ? 'Trim' : 'Edit'} track ${track}`}

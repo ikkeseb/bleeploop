@@ -582,14 +582,15 @@
 .lp-lane__mods > .lp-pb--undo:hover:not(:disabled, :active) {
   background: var(--cap-hover);
 }
-/* REDO: UNDO holds something out, which is a switch that is on, so it takes the light key of one (`.k-key--latch`) */
+/* REV on, and REDO (UNDO holds something out): each a switch that is on, so it takes the light key of one
+   (`.k-key--latch`) */
+.lp-lane__mods > .lp-pb--rev.is-on:not(:disabled),
 .lp-lane__mods > .lp-pb--undo.is-holding:not(:disabled) {
   color: var(--on-legend);
   background: var(--cap-on);
 }
 /* FX: its LED says the lane's effects are engaged (`fxEngaged`), its lit legend that the drawer is open. */
-.lp-pb--fx.is-open:not(:disabled),
-.lp-pb--rev.is-on:not(:disabled) {
+.lp-pb--fx.is-open:not(:disabled) {
   color: var(--engaged);
 }
 /* a short strip: FX's LED goes beside the legend, a dot, so it never sits on it */
