@@ -150,6 +150,27 @@ export function undoGate(i: number): Gate {
   return stopping(t) ?? OK;
 }
 
+export const UNDO_TEXT = {
+  glyph: '↶',
+  word: 'UNDO',
+  hint: 'undo the last overdub or trim',
+  label: (track: number) => `Track ${track} undo the last overdub or trim`,
+  title: 'Undo the last overdub or trim',
+};
+const REDO_TEXT: typeof UNDO_TEXT = {
+  glyph: '↷',
+  word: 'REDO',
+  hint: 'bring back the overdub or trim',
+  label: (track) => `Track ${track} redo the overdub or trim`,
+  title: 'Bring back the overdub or trim you undid',
+};
+
+/** What lane `i`'s one UNDO key says: REDO while the engine's next UNDO brings back what the last one took
+ * away. The press is the same `Undo` either way. A pending stop refuses it and leaves the word. */
+export function undoText(i: number): typeof UNDO_TEXT {
+  return looper.track(i)().canRedo ? REDO_TEXT : UNDO_TEXT;
+}
+
 /** May ↺ REV act on lane `i`? The engine's check (`Action::Reverse`): a committed loop, no stop pending. */
 export function reverseGate(i: number): Gate {
   const t = looper.track(i)();

@@ -134,7 +134,7 @@ function Reference(props: { hidden: boolean }) {
       <div class="help__col">
         <section class="help__sec">
           <h3 class="help__h">Looper keys <span class="help__tag">work even with the keyboard hidden</span></h3>
-          <p class="help__sub">Record, play, undo and clear act on the selected track; undo again redoes.</p>
+          <p class="help__sub">Record, play, undo and clear act on the selected track; after an undo, the undo key redoes.</p>
           <div class="help__keys">
             <For each={LOOPER_KEYS}>
               {(entry) => (
@@ -265,7 +265,7 @@ function Manual(props: { hidden: boolean }) {
         </section>
         <section class="help__sec">
           <h3 class="help__h">Undo</h3>
-          <p>Track <strong>UNDO</strong> removes the last overdub or restores a trimmed take. Press again to redo. In a narrow window, find it under <strong>EDIT</strong>.</p>
+          <p>Track <strong>UNDO</strong> removes the last overdub or restores a trimmed take. The key then reads <strong>REDO</strong>: press it to bring the change back. In a narrow window, find it under <strong>EDIT</strong>.</p>
           <p>
             Cleared all tracks? Press <strong>↶ UNDO</strong> in place of <strong>✕ ALL</strong> before starting a take, importing or quitting.
             This restores the loops and their mix as they were at your first press.
@@ -303,7 +303,7 @@ function Manual(props: { hidden: boolean }) {
           <li><span class="help__note">▶ PLAY</span> / <span class="help__note">■ STOP</span> plays or stops a track &middot; <span class="help__note">CLR</span> clears it (press twice: it reads <span class="help__note">CLR?</span> between)</li>
           <li><span class="help__note">FX</span> opens a track's effects, and its lamp lights while any of them is on &middot; <span class="help__note">MUTE</span> silences it &middot; the level fader has a 0 dB detent at 1.0 and resets to it on a double-click; the window beside it reads the level and the pan &middot; the pan knob (L / C / R; on a narrow window, the window's pan field) centres on a double-click, Alt-click or 0</li>
           <li><span class="help__note">DUB FEEDBACK</span>, last in the FX drawer, is what an overdub keeps of the layers under it: 100 % keeps them all, 0 % replaces them, and in between the old layers fade pass by pass</li>
-          <li><span class="help__note">REV</span> reverses a track in place. Overdub is blocked while reversed. On a narrow window REV and UNDO sit at the top of EDIT's menu</li>
+          <li><span class="help__note">REV</span> reverses a track in place. Overdub is blocked while reversed. On a narrow window REV and UNDO (or REDO) sit at the top of EDIT's menu</li>
           <li><span class="help__note">EDIT</span> opens a track's edits: <span class="help__note">⧉ COPY</span> copies a take to the first empty track</li>
           <li><span class="help__note">↔ WIDE</span> copies it wide: the copy plays 20 ms behind, panned to the other side (a centred track goes half left, the copy half right), so one riff sounds like two guitars. Summed to mono the two cancel in places and sound hollow; a real double is a second take</li>
           <li><span class="help__note">✂ TRIM</span> keeps a track's first bars and repeats them across the loop. The loop keeps its length</li>

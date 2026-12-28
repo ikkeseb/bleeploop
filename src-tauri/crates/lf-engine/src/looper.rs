@@ -124,6 +124,9 @@ struct Lane {
     /// The spare buffer holds the one-level undo target, in this orientation.
     undo_valid: bool,
     spare_reversed: bool,
+    /// The undo target is what an UNDO took away: the next one brings it back (`LaneInfo::can_redo`). Read
+    /// for the feed alone, and only beside `undo_valid`.
+    undone: bool,
     audible: Audible,
     switch_at: Option<Frame>,
     /// An UNDO is among what the pending switch brings in: a switch that changes the buffer crossfades
@@ -159,6 +162,7 @@ impl Lane {
             reversed: false,
             undo_valid: false,
             spare_reversed: false,
+            undone: false,
             audible: Audible { buf: live, reversed: false },
             switch_at: None,
             switch_undo: false,
@@ -248,6 +252,7 @@ struct Recorder {
     summed: Frame,
     prev_undo_valid: bool,
     prev_spare_reversed: bool,
+    prev_undone: bool,
 }
 
 impl Recorder {
@@ -278,6 +283,7 @@ impl Recorder {
             summed: 0,
             prev_undo_valid: false,
             prev_spare_reversed: false,
+            prev_undone: false,
         }
     }
 }
@@ -679,6 +685,7 @@ impl Looper {
             armed: t.armed,
             auto_armed: t.auto_armed,
             can_undo: t.undo_valid && t.committed(),
+            can_redo: t.undo_valid && t.undone && t.committed(),
             can_reverse: t.committed(),
             reversed: t.reversed,
             stop_at: t.stop_at,
@@ -1024,6 +1031,7 @@ impl Looper {
         let t = &mut self.lanes[i];
         std::mem::swap(&mut t.live, &mut t.spare);
         std::mem::swap(&mut t.reversed, &mut t.spare_reversed);
+        t.undone = !t.undone;
         self.follow_logical(cx.now, i, true);
         Applied::Done
     }
@@ -1131,6 +1139,7 @@ impl Looper {
         std::mem::swap(&mut t.live, &mut t.spare);
         t.spare_reversed = t.reversed;
         t.undo_valid = true;
+        t.undone = false;
         let kind = JobKind::Trim { src: t.spare, dst: t.live, fill: TakeFill::later(bars * fpb, fpb, master), reversed: t.reversed };
         self.follow_logical(cx.now, i, false);
         self.push_job(cx.now, cx.now, i, kind, Visit { lo: 0, span: master, off: 0, modulus: master });
@@ -1991,10 +2000,12 @@ impl Looper {
         let t = &mut self.lanes[i];
         rec.prev_undo_valid = t.undo_valid;
         rec.prev_spare_reversed = t.spare_reversed;
+        rec.prev_undone = t.undone;
         // The previous undo target waits in the free buffer until the layer commits or is discarded;
         // the spare becomes a copy of the loop as it is now, filled ahead of the layer's first write.
         std::mem::swap(&mut t.spare, &mut self.free);
         t.undo_valid = true;
+        t.undone = false;
         t.spare_reversed = t.reversed;
         t.state = LaneState::Overdubbing;
         let (src, dst) = (t.live, t.spare);
@@ -2060,6 +2071,7 @@ impl Looper {
         let master = self.master;
         let span = rec.summed.min(master);
         let t = self.lanes[i];
+        self.lanes[i].undone = rec.prev_undone;
         if span == 0 {
             self.restore_undo(i, rec.prev_undo_valid, rec.prev_spare_reversed);
             return;

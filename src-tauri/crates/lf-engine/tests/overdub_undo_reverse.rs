@@ -163,13 +163,14 @@ fn undo_a_the_snapshot_the_session_and_the_toggle() {
     assert!(rig.lane(0).can_undo);
     rig.advance_to(rig.next_boundary() + 480);
     rig.keep_output();
-    for (want, label) in [(&pre, "undo"), (&dubbed, "redo"), (&pre, "undo again")] {
+    for (want, label, redo) in [(&pre, "undo", true), (&dubbed, "redo", false), (&pre, "undo again", true)] {
         let boundary = rig.next_boundary();
         let before = rig.pcm(0);
         let from = rig.frame;
         rig.press(Command::Undo(0));
         assert_eq!(&rig.pcm(0), want, "{label} sets the loop");
         assert!(rig.lane(0).length == master && rig.master() == master && rig.lane(0).can_undo);
+        assert_eq!(rig.lane(0).can_redo, redo, "after {label}: the next press redoes only what an undo took away");
         rig.advance_to(boundary + 480);
         let n = ramp(rig.sr);
         let start = (from - rig.anchor()).rem_euclid(master);
@@ -866,4 +867,64 @@ fn rec_on_a_lane_stopping_at_the_loop_end_starts_no_overdub() {
     rig.set_level(DUB);
     rig.press(Command::RecDub(0));
     assert!(rig.state(0) == LaneState::Playing && rig.lane(0).stop_at.is_some() && rig.window().is_none());
+}
+
+/// The word on the UNDO key: REDO exactly while the next press brings back what the last one took away.
+#[test]
+fn undo_f_redo_is_said_only_while_the_next_press_brings_the_change_back() {
+    // A layer discarded by a STOP inside the alignment, before its first write (`early`: no restore job),
+    // and by an input gap after some.
+    for early in [true, false] {
+        let (mut rig, master) = playing_loop();
+        let take = rig.pcm(0);
+        overdub_session(&mut rig, master, 0, DUB);
+        let dubbed = rig.pcm(0);
+        assert!(!rig.lane(0).can_redo, "a kept layer is there to undo");
+        rig.press(Command::Undo(0));
+        rig.idle();
+        assert!(rig.lane(0).can_undo && rig.lane(0).can_redo);
+        rig.set_level(DUB);
+        rig.align = if early { 4800 } else { 0 };
+        rig.press(Command::RecDub(0));
+        assert!(rig.state(0) == LaneState::Overdubbing && !rig.lane(0).can_redo);
+        if early {
+            rig.press(Command::Stop(0));
+            assert!(!rig.engine.looper().busy(), "nothing was written: nothing to restore");
+        } else {
+            rig.advance(master / 3);
+            rig.gap();
+            rig.advance(master / 3);
+            rig.press(Command::RecDub(0));
+            assert_eq!(rig.rejected(), 1);
+        }
+        rig.set_level(0.0);
+        rig.idle();
+        assert_eq!(rig.pcm(0), take, "early={early}: the layer is gone");
+        assert!(rig.lane(0).can_undo && rig.lane(0).can_redo, "early={early}: the undone layer is still the next press's");
+        rig.press(Command::Undo(0));
+        rig.idle();
+        assert_eq!(rig.pcm(0), dubbed, "early={early}: and that press brings it back");
+        assert!(rig.lane(0).can_undo && !rig.lane(0).can_redo);
+    }
+    // A new layer kept over an undone one, and a TRIM over an undone layer, are there to undo.
+    let mut rig = Rig::new();
+    rig.set(Command::SetBpm(200.0));
+    rig.set_input(code);
+    let master = rig.record_first_take(0, 2, 2400);
+    overdub_session(&mut rig, master, 0, DUB);
+    rig.press(Command::Undo(0));
+    overdub_session(&mut rig, master, 0, DUB);
+    assert!(rig.lane(0).can_undo && !rig.lane(0).can_redo, "a new layer");
+    rig.press(Command::Undo(0));
+    rig.idle();
+    assert!(rig.lane(0).can_redo);
+    rig.press(Command::Trim(0, 1));
+    rig.idle();
+    assert!(rig.lane(0).can_undo && !rig.lane(0).can_redo, "a trim");
+    rig.press(Command::Undo(0));
+    rig.idle();
+    assert!(rig.lane(0).can_redo, "the next press trims again");
+    rig.press(Command::Clear(0));
+    rig.idle();
+    assert!(!rig.lane(0).can_undo && !rig.lane(0).can_redo);
 }

@@ -642,6 +642,8 @@ pub struct LaneInfo {
     /// First-track AUTO REC listening for an onset.
     pub auto_armed: bool,
     pub can_undo: bool,
+    /// The next UNDO brings back what the last one took away (an overdub or a TRIM); only with `can_undo`.
+    pub can_redo: bool,
     pub can_reverse: bool,
     pub reversed: bool,
     /// A pending stop: at the loop end (END STOP), or where a fade ends.

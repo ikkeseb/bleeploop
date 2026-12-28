@@ -79,7 +79,7 @@ computer keyboard runs the looper and plays the synths.
 ## Playing
 
 - Build up to five loops. Each track has its own volume, pan, mute, reverse and effects.
-  Track UNDO removes the last overdub or restores a trimmed take. Press it again to redo.
+  Track UNDO removes the last overdub or restores a trimmed take. The key then reads REDO: press it to bring the change back.
 - Play through either of two plugin slots or use one of six built-in synths, including a
   16-voice GM drum kit. Press B for a full-window view of the loops, beat and count-in.
 - Finished takes and overdubs come back when you reopen the app. **Export before clearing tracks.**

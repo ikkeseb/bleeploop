@@ -3,7 +3,7 @@ import { Portal } from 'solid-js/web';
 import { runAction } from '../../app/actions';
 import { looper } from '../state/audio';
 import { stageOpen } from '../stage/stage-store';
-import { copyGate, editGate, reverseGate, trimGate, undoGate, why, type Gate } from './gates';
+import { copyGate, editGate, reverseGate, trimGate, UNDO_TEXT, undoGate, undoText, why, type Gate } from './gates';
 import { EscapeCloses, narrow, noEnterRepeat } from './shared';
 import { TrimDialog } from './Trim';
 import './edit.css';
@@ -16,7 +16,7 @@ import './edit.css';
  *
  * The key opens over a committed loop (`editGate`); the empty lane's is disabled with the rest of the
  * cluster (D4). Folded (`narrow`, under 1200 px: looper.css hides the lane's own REV and UNDO keys), the
- * menu leads with ⇄ REV and ↶ UNDO, the same presses as those keys, and the key opens whenever any of
+ * menu leads with ⇄ REV and ↶ UNDO (↷ REDO), the same presses as those keys, and the key opens whenever any of
  * its five rows would act. The popover hangs under the key and
  * lists the three edits, each disabled with the engine's reason where it would be refused. COPY and WIDE
  * send and close; TRIM turns the popover into its bar stepper (`Trim.tsx`). Escape, an outside click or
@@ -30,6 +30,8 @@ type Item = {
   hint: string;
   label: (track: number) => string;
   title: string;
+  /** UNDO's row alone: its words as they stand now, UNDO's or REDO's, in place of the fields above. */
+  text?: typeof undoText;
   gate: (i: number) => Gate;
   /** Sends the edit; none for TRIM, whose bar stepper comes first. */
   run?: (i: number) => void;
@@ -50,11 +52,8 @@ const FOLDED: readonly Item[] = [
     run: (i) => runAction('reverse', i),
   },
   {
-    glyph: '↶',
-    word: 'UNDO',
-    hint: 'undo or redo the last overdub or trim',
-    label: (t) => `Track ${t} undo or redo the last overdub or trim`,
-    title: 'Undo / redo the last overdub or trim',
+    ...UNDO_TEXT,
+    text: undoText,
     gate: undoGate,
     run: (i) => runAction('undo', i),
   },
@@ -142,7 +141,7 @@ export function Edit(props: { index: number; returnFocus?: (el: HTMLElement | un
         aria-haspopup="dialog"
         aria-expanded={view() !== null}
         aria-controls={id}
-        title={why(gate()) ?? (narrow() ? 'Reverse, undo, copy, copy wide or trim this track' : 'Copy, copy wide or trim this track')}
+        title={why(gate()) ?? (narrow() ? `Reverse, ${undoText(props.index).word.toLowerCase()}, copy, copy wide or trim this track` : 'Copy, copy wide or trim this track')}
         onKeyDown={noEnterRepeat}
         onClick={() => setView((v) => (v === null ? 'menu' : null))}
       >
@@ -166,10 +165,11 @@ export function Edit(props: { index: number; returnFocus?: (el: HTMLElement | un
                   <For each={items()}>
                     {(item) => {
                       const g = () => item.gate(props.index);
+                      const text = () => item.text?.(props.index) ?? item;
                       // The hint reads on from the word ("COPY to the first empty track"), a refusal too.
                       const hint = () => {
                         const r = g();
-                        return r.ok ? item.hint : r.reason;
+                        return r.ok ? text().hint : r.reason;
                       };
                       return (
                         <button
@@ -177,15 +177,15 @@ export function Edit(props: { index: number; returnFocus?: (el: HTMLElement | un
                           classList={{ 'is-on': item.word === 'REV' && looper.track(props.index)().reversed }}
                           aria-pressed={item.word === 'REV' ? looper.track(props.index)().reversed : undefined}
                           disabled={!g().ok}
-                          aria-label={item.label(track)}
-                          title={g().ok ? item.title : undefined}
+                          aria-label={text().label(track)}
+                          title={g().ok ? text().title : undefined}
                           onClick={(e) => press(item, e)}
                         >
                           <span class="edit__word">
                             <span class="edit__glyph" aria-hidden="true">
-                              {item.glyph}
+                              {text().glyph}
                             </span>
-                            {item.word}
+                            {text().word}
                           </span>
                           <span class="edit__hint">{hint()}</span>
                         </button>

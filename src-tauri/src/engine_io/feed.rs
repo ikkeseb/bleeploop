@@ -126,6 +126,7 @@ const EMPTY_LANE: LaneInfo = LaneInfo {
     armed: false,
     auto_armed: false,
     can_undo: false,
+    can_redo: false,
     can_reverse: false,
     reversed: false,
     stop_at: None,
