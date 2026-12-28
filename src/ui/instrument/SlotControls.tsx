@@ -91,7 +91,7 @@ export function InputPick(props: { slot: 0 | 1 }) {
 
 /**
  * LIVE: the slot hears its own input, through its effect or dry while it is Off, and the engine plays
- * it at low latency. A latched key whose LED is lit while live. One accessible name; aria-pressed
+ * it at low latency. A latched key, light while live. One accessible name; aria-pressed
  * carries the state. Locked only while a source op holds the slot; a press still in flight shows as
  * busy, and the next one queues.
  */
@@ -117,7 +117,6 @@ export function LiveButton(props: { slot: 0 | 1 }) {
           void toggleLive(slot);
         }}
       >
-        <span class="k-led" aria-hidden="true" />
         LIVE
       </button>
       <Show when={liveError(slot) ?? (unheard() && 'You are playing, but LIVE is off')}>

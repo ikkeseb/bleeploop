@@ -247,8 +247,8 @@ await probe(async ({ open }) => {
       }
       const on = ['Metronome click', 'Fixed take length', 'Retake', 'Auto record', 'Stop playing loops at loop end']
         .filter((name) => cmd.querySelector(`button[aria-label="${name}"]`)?.getAttribute('aria-pressed') === 'true').length;
-      // FIXED's and FADE's bars read alike at every width: both keys carry their unit (FIXED once dropped
-      // "bars" at 1110 px and below while FADE kept "2 BARS").
+      // FADE's and FIXED's bars read alike at every width: both keys carry their unit (FIXED once dropped
+      // "bars" at 1110 px and below while FADE kept "2 BARS"), FIXED's only while it is on: off, it has no value to say.
       const units = [...cmd.querySelectorAll('.transport__key .k-key__u')].map((el) => el.checkVisibility());
       // Row 2's free width (stacked): the room between the record modes and the master.
       const master = cmd.querySelector('.transport__master').getBoundingClientRect(), row2 = cmd.querySelector('.transport__modes').getBoundingClientRect();
@@ -282,7 +282,7 @@ await probe(async ({ open }) => {
     await page.locator('.cmd').screenshot({ path: `logs/layout/${name}.png` });
     bar.update = update ? bar.tabOrder.some((s) => s.startsWith('3:Update ready')) : null;
     const ok = bar.rows <= 2 && !bar.unreachable.length && bar.on === (modes === 'idle' || update ? 0 : 5) && bar.tabInVisualOrder
-      && bar.units.length === 2 && new Set(bar.units).size === 1 && bar.update !== false;
+      && bar.units.join() === [true, modes.includes('modes-on')].join() && bar.update !== false;
     if (!ok) failures.push(name);
     results.push({ name, ok, ...bar });
     console.log(JSON.stringify({ name, ok, ...bar }));

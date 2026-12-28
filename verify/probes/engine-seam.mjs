@@ -24,12 +24,12 @@
  *   refusal on its lane, the selection, a COPY carrying the lane's volume (the copy's `Mix`, which the
  *   fake reports as the engine does), a lane's mix kept when it only goes EMPTY and reset by `Cleared`'s
  *   `Mix`, a multiply take's record head sweeping its window (the canvas),
- *   a later take's wait as the engine's beats tell it (a count-in from stopped loops: COUNT-IN, the
- *   numeral, numeral and boxed word inside the well and apart at 960x600 and 1600x900, no head on the canvas; an arm beside a playing loop: WAITING FOR DOWNBEAT with a loop countdown, the
- *   amber head; a cancelled count leaving no numeral behind, a beat still to be shown included; a
- *   cancel and a re-arm in one frame; COUNT-IN and no head from the frame the count's first beat
+ *   a later take's wait as the engine's beats tell it (a count-in from stopped loops: its row of beats, the
+ *   one lit, inside the well and apart at 960x600 and 1600x900, no head on the canvas; an arm beside a playing loop: WAITING FOR DOWNBEAT with a loop countdown, the
+ *   head; a cancelled count leaving no numeral behind, a beat still to be shown included; a
+ *   cancel and a re-arm in one frame; the row and no head from the frame the count's first beat
  *   arrives, the numeral when it is heard; a cancelled count's late beat leaving a newer numeral up; a
- *   reset frame restoring COUNT-IN and its numeral mid-count, keeping COUNT-IN without a numeral
+ *   reset frame restoring the row and its numeral mid-count, keeping the row without a lit beat
  *   after the downbeat, and leaving the next arm uncounted once the take starts),
  *   and a reload's reset frame whose remembered settings are adopted (the input sends it lacks are sent
  *   from what the UI kept).
@@ -96,6 +96,9 @@ await probe(async ({ open }) => {
   const blur = () => page.evaluate(() => (document.activeElement instanceof HTMLElement ? document.activeElement.blur() : undefined));
   const lanes = page.locator('.lp-lane');
   const well = (i) => lanes.nth(i).locator('.lp-lane__wellmsg');
+  /** The count-in's row on a lane, and the beat lit in it. */
+  const counting = async (i) => (await lanes.nth(i).locator('.lp-lane__ahead.is-counting').count()) === 1;
+  const count = (i) => lanes.nth(i).locator('.lp-lane__ahead .is-now');
 
   // ── Boot ──────────────────────────────────────────────────────────────────────────────────────
   await page.waitForFunction(() => window.__lf.native.opened.length === 1, undefined, { timeout: 5000 });
@@ -158,20 +161,19 @@ await probe(async ({ open }) => {
     anchor: anchorAt(0),
   });
   assert.equal(await lanes.nth(0).getAttribute('data-state'), 'armed');
-  assert.equal(await lanes.nth(0).locator('.lp-lane__count').textContent(), '4');
-  assert.match(await well(0).textContent(), /COUNT-IN/);
+  assert.equal(await count(0).textContent(), '4');
   assert.ok(await page.locator('.transport__bpm-group--locked').isVisible(), 'the BPM group reads locked');
   assert.ok(await page.locator('.transport__bpm-num').isDisabled(), 'the tempo is disabled while locked');
   assert.ok(await page.locator('.transport__beat').nth(0).evaluate((el) => el.classList.contains('on')), 'beat LED 1 lit');
 
   await emit({ events: [{ Beat: { frame: 12000, beatInBar: 1, countLeft: 3, clicked: true } }], anchor: anchorAt(12000) });
-  assert.equal(await lanes.nth(0).locator('.lp-lane__count').textContent(), '3');
+  assert.equal(await count(0).textContent(), '3');
   assert.ok(await page.locator('.transport__beat').nth(1).evaluate((el) => el.classList.contains('on')), 'beat LED 2 lit');
 
   await emit({ events: [laneEvent(0, lane('Recording')), { Beat: { frame: BAR, beatInBar: 0, countLeft: 0, clicked: true } }], anchor: anchorAt(BAR) });
   assert.equal(await lanes.nth(0).getAttribute('data-state'), 'rec');
   assert.equal(await lanes.nth(0).locator('.lp-lane__state').textContent(), 'REC');
-  assert.ok(await lanes.nth(0).locator('.lp-core__lamp').isVisible(), "the lit key's rec lamp carries REC past colour (D14)");
+  assert.equal((await lanes.nth(0).locator('.lp-core__word').textContent()).trim(), 'LOOP', 'the big key says what its next press gives, which carries REC past colour (D14)');
 
   // ── The committed loop: state, readout, a playhead from the clock anchor ──────────────────────
   const committed = lane('Playing', { length: BAR, canReverse: true });
@@ -501,7 +503,7 @@ await probe(async ({ open }) => {
   await fixedToggle.click();
   assert.deepEqual(await sentAtLeast(1), [{ Action: { Toggle: 'Fixed' } }]);
   assert.equal(await fixedToggle.getAttribute('aria-pressed'), 'false', "FIXED shows the engine's off");
-  // Off, the key still carries the bars it would take (its value line, unlit), and they take no step.
+  // Off, the key still carries the bars it would take (its value line, hidden until it is on), and they take no step.
   assert.equal((await fixedBars.textContent()).trim(), '6 BARS', 'FIXED off keeps its bars on the key');
   await clearSent();
   await fixedToggle.press('ArrowDown');
@@ -580,27 +582,26 @@ await probe(async ({ open }) => {
   await emit({ events: [{ Selected: { frame: 0, lane: 0 } }] });
 
   // ── A later take's wait: counted in or not is the engine's to say (its beats' `countLeft`) ─────────
-  const count = (i) => lanes.nth(i).locator('.lp-lane__count');
   const armed = lane('Recording', { armed: true });
   const stopped = lane('Stopped', { length: BAR, canReverse: true });
   const beat = (frame, countLeft) => ({ Beat: { frame, beatInBar: (4 - countLeft) % 4, countLeft, clicked: countLeft > 0 } });
-  /** The armed lane's amber head (--dub) on the canvas's top row, 0..1 across it; -1: none drawn. */
-  const amberHeadAt = (i) =>
+  /** The armed lane's warm white head (--engaged) on the canvas's top row, 0..1 across it; -1: none drawn. */
+  const armedHeadAt = (i) =>
     lanes.nth(i).locator('canvas').evaluate((c) => {
       const row = c.getContext('2d').getImageData(0, 0, c.width, 1).data;
       const hits = [];
       for (let x = 0; x < c.width; x++) {
         const [r, g, b, a] = row.slice(4 * x, 4 * x + 4);
-        if (a > 200 && r > 200 && g > 120 && g < 220 && b < 110) hits.push(x);
+        if (a > 200 && r > 230 && g > 220 && b > 200) hits.push(x);
       }
       return hits.length ? hits[hits.length >> 1] / c.width : -1;
     });
-  /** Whether lane `i` draws an amber head in any of a few animation frames. */
-  const amberHeadSeen = async (i) => {
+  /** Whether lane `i` draws a head in any of a few animation frames. */
+  const armedHeadSeen = async (i) => {
     let seen = false;
     for (let tries = 0; tries < 8; tries++) {
       await page.waitForTimeout(40);
-      seen ||= (await amberHeadAt(i)) >= 0;
+      seen ||= (await armedHeadAt(i)) >= 0;
     }
     return seen;
   };
@@ -610,35 +611,33 @@ await probe(async ({ open }) => {
   let at = 20 * BAR + 1000;
   await emit({ events: [laneEvent(0, stopped, at)], anchor: anchorAt(at) });
   await emit({ events: [beat(at, 4), laneEvent(1, armed, at)], anchor: anchorAt(at) });
-  console.log('counted in from stopped loops:', JSON.stringify(await well(1).textContent()));
   assert.equal(await lanes.nth(1).getAttribute('data-state'), 'armed');
-  assert.match(await well(1).textContent(), /COUNT-IN/, 'a later take the engine counts in reads COUNT-IN');
+  assert.ok(await counting(1), 'a later take the engine counts in shows the count-in');
   assert.equal(await count(1).textContent(), '4');
-  // The numeral and the boxed word both fit the well, apart, down to the native minimum window.
+  // The whole row, its lit beat and the record symbol it runs to, fits the well down to the native minimum window.
   for (const size of [{ width: 960, height: 600 }, { width: 1600, height: 900 }]) {
     await page.setViewportSize(size);
     const fit = await lanes.nth(1).locator('.lp-lane__well').evaluate((w) => {
       const r = (el) => el.getBoundingClientRect();
-      const [well, digit, box] = [r(w), r(w.querySelector('.lp-lane__count')), r(w.querySelector('.lp-lane__cue'))];
-      const inside = (b) => b.top >= well.top && b.bottom <= well.bottom && b.left >= well.left && b.right <= well.right;
-      const apart = digit.bottom <= box.top || digit.right <= box.left;
-      return { well: well.height, digit: digit.height, box: box.height, inside: inside(digit) && inside(box), apart };
+      const well = r(w), parts = [...w.querySelectorAll('.lp-lane__ahead > *')].map(r);
+      return { parts: parts.length, inside: parts.every((b) => b.top >= well.top && b.bottom <= well.bottom && b.left >= well.left && b.right <= well.right),
+        apart: parts.every((b, k) => k === 0 || b.left >= parts[k - 1].right) };
     });
     console.log(`count-in at ${size.width}x${size.height}:`, JSON.stringify(fit));
-    assert.ok(fit.inside && fit.apart, `the count-in's numeral and word fit the well, apart, at ${size.width}x${size.height}`);
+    assert.ok(fit.parts === 5 && fit.inside && fit.apart, `the count-in's four beats and record symbol fit the well, apart, at ${size.width}x${size.height}`);
   }
-  assert.equal(await amberHeadSeen(1), false, 'no head rides the stopped loop during the count');
+  assert.equal(await armedHeadSeen(1), false, 'no head rides the stopped loop during the count');
   for (const left of [3, 2, 1]) {
     at += BAR / 4;
     await emit({ events: [beat(at, left)], anchor: anchorAt(at) });
     assert.equal(await count(1).textContent(), String(left), `the count shows ${left}`);
-    assert.match(await well(1).textContent(), /COUNT-IN/);
+    assert.ok(await counting(1), 'still counted in');
   }
   // The downbeat: the loops restart and the count is over; the lane, still armed for its alignment,
   // keeps the word it had and shows no numeral.
   at += BAR / 4;
   await emit({ events: [laneEvent(0, committed, at), beat(at, 0)], anchor: anchorAt(at) });
-  assert.match(await well(1).textContent(), /COUNT-IN/, 'counted in until the lane leaves ARMED');
+  assert.ok(await counting(1), 'counted in until the lane leaves ARMED');
   assert.equal(await count(1).count(), 0, 'no numeral past the count');
   await emit({ events: [laneEvent(1, lane('Empty'), at)] });
 
@@ -652,7 +651,7 @@ await probe(async ({ open }) => {
   await remaining.waitFor({ state: 'visible', timeout: 2000 });
   assert.equal(await remaining.locator('b').textContent(), '3', 'one beat into the last bar leaves three');
   assert.equal(await remaining.locator('span').textContent(), 'COUNT-\nIN');
-  assert.equal(await amberHeadSeen(1), true, 'the amber head rides the loop phase while it waits');
+  assert.equal(await armedHeadSeen(1), true, 'the head rides the loop phase while it waits');
   await emit({ events: [laneEvent(0, committed, at), laneEvent(1, lane('Empty'), at)] });
 
   // (c) A count cancelled mid-way, then, before any new beat, an ordinary arm beside a playing loop:
@@ -667,7 +666,7 @@ await probe(async ({ open }) => {
   console.log('armed after a cancelled count:', JSON.stringify(await well(1).textContent()));
   assert.match(await well(1).textContent(), /WAITING FOR DOWNBEAT/, 'a cancelled count does not make the next arm read counted in');
   assert.equal(await count(1).count(), 0, 'a cancelled count leaves no numeral behind');
-  assert.equal(await amberHeadSeen(1), true, 'the head rides the phase again once the count is cancelled');
+  assert.equal(await armedHeadSeen(1), true, 'the head rides the phase again once the count is cancelled');
   await emit({ events: [laneEvent(1, lane('Empty'), at)] });
 
   // (d) A counted arm cancelled and an ordinary arm beside a playing loop, all in ONE feed frame: the
@@ -711,15 +710,15 @@ await probe(async ({ open }) => {
   await emit({ events: [laneEvent(1, lane('Empty'), at)] });
 
   // (e) The count is known from the frame its first beat ARRIVES, 0.6 s before that beat is heard: the
-  // lane reads COUNT-IN and draws no head at once, and the numeral follows when the beat is heard.
+  // lane shows the row and draws no head at once, and the lit beat follows when the beat is heard.
   at = 44 * BAR;
   await emit({ events: [laneEvent(0, stopped, at), beat(at + 24000, 4), laneEvent(1, armed, at)], anchor: anchorAt(at) });
   const e0 = Date.now();
-  const wellAtOnce = await well(1).textContent();
+  const countingAtOnce = await counting(1);
   const numeralsAtOnce = await count(1).count();
-  const headBeforeNumeral = await amberHeadSeen(1);
-  console.log(`count beat received, not yet heard: ${JSON.stringify(wellAtOnce)}, ${numeralsAtOnce} numeral(s), amber head ${headBeforeNumeral} (${Date.now() - e0} ms in)`);
-  assert.match(wellAtOnce, /COUNT-IN/, 'COUNT-IN from the frame the count beat arrives');
+  const headBeforeNumeral = await armedHeadSeen(1);
+  console.log(`count beat received, not yet heard: counting ${countingAtOnce}, ${numeralsAtOnce} numeral(s), head ${headBeforeNumeral} (${Date.now() - e0} ms in)`);
+  assert.ok(countingAtOnce, 'the count-in row from the frame the count beat arrives');
   assert.equal(numeralsAtOnce, 0, 'no numeral before the count beat is heard');
   assert.equal(headBeforeNumeral, false, 'no head from the frame the count beat arrives');
   await count(1).waitFor({ timeout: 2000 });
@@ -739,7 +738,7 @@ await probe(async ({ open }) => {
   const numeralAfter = (await count(1).count()) ? await count(1).textContent() : '';
   console.log("the newer count's numeral after the cancelled count's beat was shown:", JSON.stringify(numeralAfter));
   assert.equal(numeralAfter, '4', "a cancelled count's late beat does not clear a newer count's numeral");
-  assert.match(await well(1).textContent(), /COUNT-IN/);
+  assert.ok(await counting(1), 'still counted in');
   await emit({ events: [laneEvent(1, lane('Empty'), at)] });
 
   // (g) A reload's reset frame replays the lanes as they are and the drained beats after them: a count's
@@ -759,7 +758,7 @@ await probe(async ({ open }) => {
   assert.equal(await lanes.nth(2).getAttribute('data-state'), 'armed');
   assert.match(await well(2).textContent(), /WAITING FOR DOWNBEAT/, "a reset frame's replayed count does not make the next arm read counted in");
   assert.equal(await count(2).count(), 0, "no numeral after a reset frame's replayed count");
-  assert.equal(await amberHeadSeen(2), true, "the amber head rides the loop phase after a reset frame's replayed count");
+  assert.equal(await armedHeadSeen(2), true, "the head rides the loop phase after a reset frame's replayed count");
   await emit({ events: [laneEvent(1, lane('Empty'), at), laneEvent(2, lane('Empty'), at)] });
 
   // (h) A reset between count beats replays the mirror's latest beat after the lanes and selection.
@@ -782,9 +781,8 @@ await probe(async ({ open }) => {
     anchor: anchorAt(at + 9600),
     meter: { peak: [0, 0], clip: [false, false] },
   });
-  console.log('reset mid-count:', JSON.stringify(await well(1).textContent()));
   assert.equal(await lanes.nth(1).getAttribute('data-state'), 'armed');
-  assert.match(await well(1).textContent(), /COUNT-IN/, 'a reset restores the counted arm');
+  assert.ok(await counting(1), 'a reset restores the counted arm');
   assert.equal(await count(1).textContent(), '3', 'a reset restores the latest numeral without another beat');
 
   // The count has ended but alignment still holds the arm: replay its latest positive beat and downbeat.
@@ -804,9 +802,8 @@ await probe(async ({ open }) => {
     anchor: anchorAt(at + 9600),
     meter: { peak: [0, 0], clip: [false, false] },
   });
-  console.log('reset after the count downbeat:', JSON.stringify(await well(1).textContent()));
   assert.equal(await lanes.nth(1).getAttribute('data-state'), 'armed');
-  assert.match(await well(1).textContent(), /COUNT-IN/, 'a reset keeps COUNT-IN through alignment');
+  assert.ok(await counting(1), 'a reset keeps the count-in through alignment');
   assert.equal(await count(1).count(), 0, 'a reset after the downbeat restores no numeral');
   await emit({ events: [laneEvent(1, lane('Recording'), at + 9600)] });
   assert.equal(await lanes.nth(1).getAttribute('data-state'), 'rec');

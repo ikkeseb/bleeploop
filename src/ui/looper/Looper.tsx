@@ -19,24 +19,24 @@ import './looper.css';
  * `src/ui/AGENTS.md`), each read left to right as HEAD | GLASS | MIX, the columns aligned to the pixel down
  * the five:
  * - the head: the lane number printed large over its state word (a lit legend in the state colour, no
- *   plate) and, on the selected lane, the live source (FROM A); the main key, the LIT KEY (its window lit
- *   in the state colour, the next action's glyph on its face, a round rec lamp beside the light while it
- *   captures); STOP over the recessed CLR;
+ *   plate), beside it the layer tag; the BIG KEY, which says what its next press gives (a symbol, and one
+ *   word on the selected lane); STOP over the recessed CLR;
  * - the glass: this lane's strip of the one recessed pane (the waveform canvas, drawn by waveform.ts)
- *   with the count-in numeral, the well messages and the start line over it;
- * - the mix: FX and MUTE (latched, LED) and REV, UNDO, EDIT (momentary) in one row, then the level
+ *   with the count-in, the well messages, the start line and the pen (the live input's level, on the
+ *   playhead: open while heard, filled while taken) over it;
+ * - the mix: FX and MUTE (latched) and REV, UNDO, EDIT (momentary) in one row, then the level
  *   fader with its printed scale, ONE value window (level and pan) and the pan knob. Under 1200 px REV and
  *   UNDO fold into EDIT's menu and the knob into the window's pan field (`narrow`, below).
  *
  * A presentation layer: the audio engine and the per-track state machine live elsewhere, and the
  * waveform.ts rAF renderer draws each <canvas> by reading non-reactive looper getters. The lane's state
- * colour `--sc` (looper.css) lights the state word and the lit key's window; the wave is coloured by
+ * colour `--sc` (looper.css) lights the number and the state word; the wave is coloured by
  * waveform.ts. The selection is chrome: the strip one tone up, its head the brightest (looper.css).
  */
 
 /** The state word under the lane number for each `LaneWord` (a rolling RETAKE's TAKE adds its pass
- * count). REC and OVERDUB need no mark of their own in the word: the lit key's rec lamp carries them
- * past greyscale (D14). */
+ * count). REC and OVERDUB need no mark of their own in the word: the filled pen and the big key's symbol
+ * carry them past greyscale (D14). */
 const STATE_WORD: Record<Exclude<LaneWord, 'TAKE'>, string> = {
   EMPTY: 'EMPTY',
   RECORDING: 'REC',
@@ -303,7 +303,7 @@ function TrackLane(props: {
   const rev = createMemo(() => reverseGate(props.index));
   const undo = createMemo(() => undoGate(props.index));
   // The lane's display state, word, well message and count-in numeral: `lane-state.ts`, shared with the
-  // stage view. An EMPTY lane has no well message but the take chain's: the lit key's ◉ already says
+  // stage view. An EMPTY lane has no well message but the take chain's: the big key's ● already says
   // "press to record"; the spoken 'record' action lives on the key's aria-label. A guitar-first install's empty
   // looper adds one start line on the selected lane (`startLine`), naming the key and the pedal, until
   // its first loop.
@@ -365,7 +365,7 @@ function TrackLane(props: {
   const playStopGlyph = () => (state() === 'STOPPED' || state() === 'EMPTY' ? '▶' : '■');
   const playStopAction = () => (stopping() ? 'stop now' : playStopGlyph() === '▶' ? 'play' : 'stop');
   // The take chain's mark: with FIXED on, an EMPTY lane's PLAY (which has nothing to play) is CHAIN, a
-  // latched key whose LED shows the engine's mark (`chained` on the feed), never its own flip. FIXED off,
+  // latched key that shows the engine's mark (`chained` on the feed), never its own flip. FIXED off,
   // the key is PLAY again and a mark left on the lane waits, said in PLAY's title.
   const chained = () => track().chained;
   const chainKey = () => isEmpty() && looper.fixedLengthEnabled();
@@ -390,6 +390,8 @@ function TrackLane(props: {
   // (stage resize / keyboard move / FX drawer open) never remounts it.
   // The engine's counted beats still own a forced count-in. An ordinary arm follows
   // the moving loop instead. A free take can cross that boundary without stopping.
+  /** This arm's count has begun: past its last beat the row stays spent until the take shows. */
+  const counted = createMemo((was: boolean) => displayState() === 'ARMED' && (was || wellCount() > 0), false);
   const waiting = () => displayState() === 'ARMED' && looper.masterLengthFrames() > 0 && !looper.trackCounted(props.index);
   // The layer tag, off the feed: the overdub being played in, the ones in the loop, or the one UNDO holds out (its
   // own number: over one kept layer it is the second).
@@ -467,7 +469,7 @@ function TrackLane(props: {
         if (!confirming) looper.selectTrack(props.index);
       }}
     >
-      {/* the head: the number over the state word (and the live source) · the lit key · STOP over CLR */}
+      {/* the head: the number and its layer tag over the state word · the big key · STOP over CLR */}
       <div class="lp-lane__left">
         <div class="lp-lane__idbox">
           <span class="lp-lane__idline">
@@ -481,7 +483,7 @@ function TrackLane(props: {
             </Show>
           </span>
           <Show when={source()}>
-            <span class="lf-visually-hidden">Hears slot {source()}</span>
+            <span class="lp-lane__src lf-visually-hidden">Hears slot {source()}</span>
           </Show>
           <span class="lp-lane__state" classList={{ 'lf-visually-hidden': isEmpty() }}>{stateWord()}</span>
         </div>
@@ -538,7 +540,6 @@ function TrackLane(props: {
               aria-label={`Track ${props.index + 1} take chain`}
               title={chainTitle()}
             >
-              <i class="k-led" aria-hidden="true" />
               CHAIN
             </button>
           </Show>
@@ -589,7 +590,7 @@ function TrackLane(props: {
               <kbd class="lp-lane__key">SPACE</kbd>
             </Show>
             <For each={Array.from({ length: countRow() }, (_, k) => countRow() - k)}>
-              {(n) => <span classList={{ 'is-now': wellCount() === n, 'is-past': wellCount() > 0 && wellCount() < n }}>{n}</span>}
+              {(n) => <span classList={{ 'is-now': wellCount() === n, 'is-past': counted() && wellCount() < n }}>{n}</span>}
             </For>
             <i />
           </div>
@@ -641,7 +642,6 @@ function TrackLane(props: {
             aria-label={`Track ${props.index + 1} mute`}
             aria-pressed={looper.trackMuted(props.index)}
           >
-            <i class="k-led" />
             MUTE
           </button>
 

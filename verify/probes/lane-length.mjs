@@ -231,6 +231,20 @@ await probe(async ({ open }) => {
   assert.equal(await redo.getAttribute('title'), 'Bring back the overdub or trim you undid');
   assert.ok(await redo.isEnabled(), 'REDO can be pressed');
   await page.locator('.lp-lane__mods').first().screenshot({ path: `${outDir}/pill-row-redo.png` });
+  // The layer tag beside the number says what was kept, off the feed's count: a wrong one would tell the player a
+  // lost layer is in the loop. A trim undone is REDO's too, and no layer.
+  const tag = async () => (await lanes.nth(0).locator('.lp-lane__layer').evaluateAll((els) => els.map((e) => `${e.dataset.layer} ${e.textContent.trim()}`))).join();
+  assert.equal(await tag(), '', 'a loop with no layers, its trim undone: no tag');
+  for (const [state, info, want] of [
+    ['Overdubbing', { layers: 1 }, 'adding +1'],
+    ['Playing', { canUndo: true, layers: 1 }, 'in +1'],
+    ['Playing', { canUndo: true, canRedo: true, layers: 1 }, 'in +1'],
+    ['Playing', { canUndo: true, canRedo: true, layers: 0, layerOut: true }, 'out +1'],
+    ['Playing', { canUndo: true, canRedo: true, layers: 1, layerOut: true }, 'out +2'],
+  ]) {
+    await emit({ events: [laneEvent(0, committed(state, 8, info))] });
+    assert.equal(await tag(), want, `the layer tag, ${state} with ${JSON.stringify(info)}`);
+  }
   // The key row (FX, MUTE, REV, UNDO, EDIT) fits its cluster at a wide window, and UNDO holds its column,
   // disabled, on a lane with nothing to undo. Folded (under 1200 px) REV and UNDO are the EDIT menu's first
   // rows and the row shows FX, MUTE, EDIT.

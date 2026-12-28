@@ -123,11 +123,7 @@
 .transport__mode .k-key__l {
   letter-spacing: 0.05em;
 }
-/* a latched key's LED where the value keys have it; a key with no value keeps its legend on their legend's
-   line (the mockup's one baseline) */
-.cmd .k-key--latch {
-  --led-top: calc(9px * var(--ui));
-}
+/* a key with no value keeps its legend centred, on the value keys' line */
 .cmd .k-key--latch:not(.k-key--value) {
   padding-block: 0;
 }
@@ -153,12 +149,8 @@
 .transport__fade.is-on .k-key__l {
   color: var(--engaged);
 }
-/* ON BUT LOCKED (FIXED under RETAKE over a loop, AUTO REC once a loop exists): the LED stays lit (the
-   mode IS on, remembered), the legend is the disabled one, and a padlock follows it (it cannot act now) */
-.cmd .transport__key.is-on:disabled > .k-led {
-  background: var(--led-c);
-  box-shadow: 0 0 5px 1px color-mix(in srgb, var(--led-c) 50%, transparent), 0 0 2px color-mix(in srgb, var(--led-c) 90%, transparent);
-}
+/* ON BUT LOCKED (FIXED under RETAKE over a loop, AUTO REC once a loop exists): the light key turned down (the
+   mode IS on, remembered; app.css), and a padlock after its legend (it cannot act now) */
 .cmd .transport__key.is-on:disabled .k-key__l::after {
   content: '';
   width: calc(7px * var(--ui));

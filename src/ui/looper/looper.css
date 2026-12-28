@@ -48,8 +48,7 @@
 /* ============ ONE LANE ============
    --lane-pad-y is the strip's vertical inset; the glass spans it (a negative margin of the same), so the
    five strips of glass meet edge to edge as one pane. The tier variables are read by the head:
-   --c the lit key's light (the state colour), --lo its strength, --gl its bloom (0..1, 6 px at 1),
-   --wc the state word's colour, --nc the number's. */
+   --sc the state colour, --wc the state word's, --nc the number's. */
 .lp-lane {
   --ui: var(--ui-lane); /* the lanes' own size step (the app.css header's SIZE) */
   --lane-pad-y: clamp(6px, 1vh, 9px);
@@ -63,9 +62,6 @@
   --knob: clamp(26px, 22cqh, calc(40px * var(--ui)));
   --mix-w: clamp(352px, 21.7vw, calc(416px * var(--ui)));
   --sc: var(--faint);
-  --c: var(--sc);
-  --lo: 0.92;
-  --gl: 0.45;
   --wc: color-mix(in srgb, var(--sc) 88%, var(--surf-1));
   --nc: var(--legend);
   container: lane / size;
@@ -92,35 +88,29 @@
 .lp-lane[data-state='stop'] { --sc: #a4a8b3; } /* between EMPTY and PLAYING in luminance */
 
 /* the tiers. LEAD: the selected lane and a lane capturing or about to (its state is the loudest thing on
-   it): the light at full strength, the word in the full state colour. */
+   it): the word in the full state colour. */
 .lp-lane.is-selected,
 .lp-lane:is([data-state='rec'], [data-state='dub'], [data-state='armed'], [data-state='listening']) {
-  --lo: 1;
-  --gl: 1;
   --wc: var(--sc);
 }
 /* the number wears what the lane sounds like: the state read from the chair */
 .lp-lane:is([data-state='play'], [data-state='rec'], [data-state='dub'], [data-state='armed'], [data-state='listening']) {
   --nc: var(--sc);
 }
-/* MUTED (a take playing or stopped under its mute): the light turned down and grey, the word and number
+/* MUTED (a take playing or stopped under its mute): the word and number in the
    silent tone, so a silent lane is never read as a sounding one. A capture keeps its colour. */
 .lp-lane[data-muted]:is([data-state='play'], [data-state='stop']) {
   --sc: var(--faint);
-  --lo: 0.42;
-  --gl: 0.15;
   --wc: var(--faint);
   --nc: var(--faint);
 }
-/* EMPTY: an unlit window; the word and number in the silent tone */
+/* EMPTY: the word and number in the silent tone */
 .lp-lane[data-state='empty'] {
-  --lo: 0;
-  --gl: 0;
   --wc: var(--faint);
   --nc: var(--faint);
 }
-/* the selected lane: its strip one tone up, its number the brightest thing in its head (warm white, the
-   selection's lit number); no outline, no edge. Its FX drawer open under it shares the tone. Forced
+/* the selected lane: its strip one tone up, the word on its big key, its number warm white while the lane is
+   silent; no outline, no edge. Its FX drawer open under it shares the tone. Forced
    colours flatten it: the app.css forced-colours block outlines the strip there. */
 .lp-lane.is-selected.is-selected,
 .lp-lane.is-selected + .lp-drawer {
@@ -159,7 +149,7 @@
   gap: clamp(2px, 3cqh, 8px);
   min-width: 0;
 }
-/* the lane number, printed large in the numerals face: identity and the selection, never the sound */
+/* the lane number, printed large in the numerals face, in its lane's sound (--nc) */
 .lp-lane__num {
   font: 500 clamp(22px, 39cqh, calc(64px * var(--ui))) / 0.8 var(--font-num);
   letter-spacing: -0.02em;
@@ -346,23 +336,11 @@
 .lp-lane__pair > .k-key--clr {
   font-size: calc(12px * var(--ui));
 }
-/* CHAIN (an EMPTY lane's PLAY while FIXED is on, lane-state.ts `chain`): a latched key whose LED sits
-   where PLAY's glyph does, a dot beside the legend (the pair is too short for the bar over it), warm white
-   while the lane is in the take chain */
+/* CHAIN (an EMPTY lane's PLAY while FIXED is on, lane-state.ts `chain`): a switch, light while the lane is in
+   the take chain */
 .lp-lane__pair > .lp-pb--chain {
   padding-top: 0;
-  gap: 5px;
   font-size: calc(12px * var(--ui));
-}
-.lp-lane__pair > .lp-pb--chain > .k-led {
-  position: static;
-  translate: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-}
-.lp-lane__pair > .lp-pb--chain[aria-pressed='true'] {
-  color: var(--engaged);
 }
 /* STOP's glyph: a small square, PLAY's a triangle, in the legend's colour */
 .lp-glyph {
@@ -608,23 +586,18 @@
   color: var(--on-legend);
   background: var(--cap-on);
 }
-/* FX: its LED says the lane's effects are engaged (`fxEngaged`), its lit legend that the drawer is open.
-   The recipe lights the LED of a pressed key, so the open drawer's aria-pressed leaves it to `.is-on`. */
-.lp-pb--fx[aria-pressed='true'] > .k-led:not(.is-on) {
-  background: var(--led-socket);
-  box-shadow: var(--led-socket-shade);
-}
+/* FX: its LED says the lane's effects are engaged (`fxEngaged`), its lit legend that the drawer is open. */
 .lp-pb--fx.is-open:not(:disabled),
 .lp-pb--rev.is-on:not(:disabled) {
   color: var(--engaged);
 }
-/* a short strip: the latched keys' LED goes beside the legend, a dot, so it never sits on it */
+/* a short strip: FX's LED goes beside the legend, a dot, so it never sits on it */
 @container lane (max-height: 79.98px) {
   .lp-lane__mods > .k-key--latch {
     padding-top: 0;
     gap: 5px;
   }
-  .lp-lane__mods > .k-key--latch > .k-led {
+  .lp-lane__mods > .lp-pb--fx > .k-led {
     position: static;
     translate: none;
     width: 5px;

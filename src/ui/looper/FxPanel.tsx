@@ -7,7 +7,7 @@ import { noEnterRepeat } from './shared';
 import './fxpanel.css';
 
 /**
- * Per-track FX panel, two rows. The keys: the five FX (fixed chain order) as latched keys whose LED is lit
+ * Per-track FX panel, two rows. The keys: the five FX (fixed chain order) as latched keys, light
  * while the effect is engaged (the recipes, `src/app.css`), then DUB
  * FEEDBACK. Under them, while any FX is engaged, ONE row of every engaged FX's params (sliders for
  * continuous params, a select for tempo-synced divisions), each FX's group led by a tag naming it, so
@@ -156,7 +156,6 @@ export function FxPanel(props: { index: number }) {
                 aria-pressed={engaged(fxI())}
                 aria-label={`${meta.label}, track ${props.index + 1}`}
               >
-                <i class="k-led" />
                 {meta.label}
               </button>
             );

@@ -344,7 +344,7 @@ try {
         s.meter.add(lvl.toFixed(2));
         s.meterMax = Math.max(s.meterMax, lvl);
         s.takeMax = Math.max(s.takeMax, lvl);
-        const count = document.querySelectorAll('.lp-lane')[0]?.querySelector('.lp-lane__count')?.textContent;
+        const count = document.querySelectorAll('.lp-lane')[0]?.querySelector('.lp-lane__ahead .is-now')?.textContent;
         if (count) s.counts.add(count);
       }, 20);
       w.__releaseSmoke = s;
