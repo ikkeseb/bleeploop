@@ -17,6 +17,11 @@ interface Source {
   pick?: () => void;
 }
 
+// Two headings: a synth picked for an effect takes the guitar's place at the chain's head.
+const BUILTIN_FX = 'Built-in effects';
+const BUILTIN_SYNTHS = 'Built-in synths';
+const isBuiltin = (group: string) => group === BUILTIN_FX || group === BUILTIN_SYNTHS;
+
 // One peer suffices for the picker label, preferring a collision in the same parent folder.
 // Index both so even large libraries of same-name plugins only take two passes.
 function pluginSources(plugins: readonly PluginDescriptor[], chain: boolean): Source[] {
@@ -72,19 +77,19 @@ export function SoundLibrary(props: {
   const catalog = createMemo(() => {
     const entries = pluginSources(props.plugins, !!props.chain);
     for (const { name, pick } of props.effects ?? []) {
-      entries.push({ name, label: name, key: `effect:${name}`, pick, group: 'Built in' });
+      entries.push({ name, label: name, key: `effect:${name}`, pick, group: BUILTIN_FX });
     }
     if (props.synths !== false) {
-      for (const { name, id } of SYNTHS) entries.push({ name, label: name, key: id, group: 'Built in' });
+      for (const { name, id } of SYNTHS) entries.push({ name, label: name, key: id, group: BUILTIN_SYNTHS });
     }
-    if (!props.chain) entries.push({ name: 'Off', label: 'Off', key: 'off', group: 'Built in' });
+    if (!props.chain) entries.push({ name: 'Off', label: 'Off', key: 'off', group: BUILTIN_SYNTHS });
     return new Map(entries.map((s) => [s.key, s]));
   });
   // Keep each section mounted as the query narrows, so matching buttons keep their identity.
   const groups = createMemo(() => {
     const remaining = new Map(catalog());
     const result = new Map<string, Source[]>();
-    for (const title of ['Recent', 'Effects', 'Instruments', 'Other plugins', 'Built in']) {
+    for (const title of ['Recent', 'Effects', 'Instruments', 'Other plugins', BUILTIN_FX, BUILTIN_SYNTHS]) {
       result.set(title, []);
     }
     for (const key of recentSources()) {
@@ -94,7 +99,7 @@ export function SoundLibrary(props: {
     }
     for (const source of remaining.values()) {
       const rows = result.get(source.group)!;
-      if (source.key === props.current && source.group !== 'Built in') rows.unshift(source);
+      if (source.key === props.current && !isBuiltin(source.group)) rows.unshift(source);
       else rows.push(source);
     }
     return result;
@@ -230,11 +235,11 @@ export function SoundLibrary(props: {
             {(title) => (
               <section>
                 <h4>{title}</h4>
-                <div classList={{ 'sound-library__keys': title === 'Built in' }}>
+                <div classList={{ 'sound-library__keys': isBuiltin(title) }}>
                   <For each={filtered().get(title)}>
                     {(s) => (
                       <button
-                        class={title === 'Built in' ? 'sound-library__key' : 'sound-library__row sound-library__source'}
+                        class={isBuiltin(title) ? 'sound-library__key' : 'sound-library__row sound-library__source'}
                         role={props.chain ? 'menuitem' : undefined}
                         title={s.path}
                         aria-current={s.key === props.current}

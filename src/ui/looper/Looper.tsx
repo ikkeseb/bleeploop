@@ -97,6 +97,7 @@ function Fader(props: { index: number; disabled: boolean }) {
         disabled={props.disabled}
         aria-label={`Track ${props.index + 1} volume`}
         aria-valuetext={volumeDb(vol())}
+        title={props.disabled ? undefined : 'Track volume. Double-click for 0 dB'}
         onInput={onInput}
         onKeyDown={onKeyDown}
         onKeyUp={gesture.onKeyUp}
@@ -212,6 +213,7 @@ function Pan(props: { index: number; disabled: boolean }) {
         disabled={props.disabled}
         aria-label={`Track ${props.index + 1} pan`}
         aria-valuetext={panText(pan())}
+        title={props.disabled ? undefined : 'Pan: L, C (centre) or R. Double-click for the centre'}
         onInput={onInput}
         onKeyDown={onKeyDown}
         onKeyUp={gesture.onKeyUp}
@@ -337,6 +339,19 @@ function TrackLane(props: {
       {NEXT_GLYPH[next()]()}
     </svg>
   ));
+  /** The key's title in its own word: what LOOP, LAYER and KEEP give. The spoken label keeps the exact action. */
+  const nextTitle = () => {
+    switch (next()) {
+      case 'LOOP':
+        return 'Stop recording and loop it';
+      case 'LAYER':
+        return 'Play a layer on top of this loop';
+      case 'KEEP':
+        return 'Keep this layer in the loop';
+      default:
+        return sentence(recDubAria());
+    }
+  };
   // The word stands on the lane a press or a pedal acts on, and only while the press would be taken.
   const nextWord = () => (looper.selectedTrack() === props.index && recGate().ok && next() !== 'ENDS' ? next() : '');
   const recDubAria = () => {
@@ -500,7 +515,7 @@ function TrackLane(props: {
             void looper.recDub(props.index);
           }}
           aria-label={`Track ${props.index + 1} ${recDubAria()}`}
-          title={why(recGate()) ?? sentence(recDubAria())}
+          title={why(recGate()) ?? nextTitle()}
         >
           {coreGlyph()}
           <Show when={nextWord()}>
@@ -630,6 +645,7 @@ function TrackLane(props: {
             onClick={() => props.onToggleFx(props.index)}
             aria-label={`Track ${props.index + 1} FX`}
             aria-pressed={fxSelected()}
+            title={isEmpty() ? undefined : fxEngaged() ? "This track's effects: one or more is on" : "This track's effects"}
           >
             {/* the LED: any of the lane's effects engaged; the lit legend: its drawer open */}
             <i class="k-led" classList={{ 'is-on': fxEngaged() }} />

@@ -1,6 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from 'solid-js';
 import { clock, looper, master, sampleRate } from '../state/audio';
 import { FADE_BARS, engineFade, laterTakeBars } from '../state/engine-store';
+import { framesPerBar } from '../state/quantize';
 import { anyTrackIn, beatIndices, createTwoStepConfirm, masterBars, noEnterRepeat } from '../looper/shared';
 import { autoRecGate, fadeGate, fixedGate, retakeGate, tapGate, why } from '../looper/gates';
 import { meterFrac } from '../looper/marks';
@@ -142,10 +143,19 @@ export function Transport() {
   const loopSecs = () => masterFrames() / sampleRate();
   // The position (BAR.BEAT): read off the loop's phase by the waveform rAF loop, the clock the progress
   // line rides (drawPosition); this effect hands it the grid as plain numbers (invariant 6).
-  const positionGrid = { total: 0, beats: 4 };
+  const positionGrid = { total: 0, beats: 4, take: -1, beat: 0 };
+  /** The lane whose take is setting the loop's length, or -1: BAR.BEAT counts it from its first beat. */
+  const firstTake = createMemo(() => {
+    if (hasMaster()) return -1;
+    return Array.from({ length: looper.trackCount }, (_, i) => looper.track(i)()).findIndex(
+      (t) => t.state === 'RECORDING' && !t.armed && !t.autoArmed,
+    );
+  });
   createEffect(() => {
     positionGrid.beats = clock.meter().beats;
     positionGrid.total = hasMaster() ? loopBars() * positionGrid.beats : 0;
+    positionGrid.beat = framesPerBar(clock.bpm(), sampleRate(), positionGrid.beats) / positionGrid.beats;
+    positionGrid.take = firstTake();
   });
   // The progress line is drawn by the waveform rAF loop through the dial's dash (drawPhaseDial), as
   // a line PROGRESS units long, never through a signal (invariant 6).
@@ -257,7 +267,7 @@ export function Transport() {
           class="k-bezel transport__disp"
           classList={{ 'transport__bpm-group--locked': clock.bpmLocked(), 'transport__bpm-group--just-locked': justLocked() }}
         >
-          <div class="k-glass transport__glass" classList={{ 'has-loop': hasMaster() }}>
+          <div class="k-glass transport__glass" classList={{ 'has-loop': hasMaster() || firstTake() >= 0 }}>
             <div class="transport__tempo-cell">
               <Show
                 when={editing() && !clock.bpmLocked()}
@@ -349,7 +359,7 @@ export function Transport() {
                 </Show>
               </span>
             </div>
-            <div class="transport__ro transport__pos" title="Position in the loop: bar.beat">
+            <div class="transport__ro transport__pos" title={firstTake() >= 0 ? 'Length of the take so far: bar.beat' : 'Position in the loop: bar.beat'}>
               <span class="transport__cap">BAR.<span>BEAT</span></span>
               <span
                 class="transport__fig transport__pos-v"

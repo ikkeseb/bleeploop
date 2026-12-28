@@ -442,16 +442,21 @@ function drawRemaining(lane: Lane): void {
  * the loop's phase, so a new clock anchor that moves the playhead moves the position with it (a read that
  * waited for the next beat once kept the bar a correction left behind). `grid` is plain: the loop's beats
  * (0 without a loop) and the beats a bar, kept by a Transport effect; the text is written only when it
- * changes (no signal, invariant 6). Returns its stop.
+ * changes (no signal, invariant 6). Before a loop, the take that will set its length counts instead: `take` is
+ * its lane (-1: none) and `beat` a beat in frames. Returns its stop.
  */
-export function drawPosition(el: HTMLElement, grid: { total: number; beats: number }): () => void {
+export function drawPosition(el: HTMLElement, grid: { total: number; beats: number; take: number; beat: number }): () => void {
   let last = '';
   return ride(() => {
-    const { total, beats } = grid;
+    const { total, beats, take, beat } = grid;
     let text = '—';
     if (total > 0 && beats > 0 && looper.masterFramesValue() > 0) {
       // a hair over, so a phase that lands a rounding error under a beat line counts that beat
       const at = Math.floor(looper.phaseValue() * total + 1e-6) % total;
+      text = `${Math.floor(at / beats) + 1}.${(at % beats) + 1}`;
+    } else if (take >= 0 && beats > 0 && beat > 0 && !looper.waitingOf(take)) {
+      const span = looper.recSpanFrames(take);
+      const at = Math.floor((looper.recHeadFrac(take, span) * span) / beat + 1e-6);
       text = `${Math.floor(at / beats) + 1}.${(at % beats) + 1}`;
     }
     if (text === last) return;

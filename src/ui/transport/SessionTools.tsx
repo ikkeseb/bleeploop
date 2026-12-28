@@ -85,7 +85,7 @@ export function SessionTools() {
         onClick={() => void onExport()}
         aria-busy={exporting()}
         aria-label="Export loops as a zip of WAV files"
-        title="Export one .zip: each track + a master mix as WAV, plus session.json"
+        title="Export one .zip to keep or share: each track and a master mix as WAV. The app keeps the jam that is open by itself, until you clear it"
       >
         <ExportIcon />
       </button>
