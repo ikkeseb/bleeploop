@@ -58,7 +58,7 @@ const [scannedPlugins, setScannedPlugins] = createSignal<PluginDescriptor[]>([])
 const [availablePlugins, setAvailablePlugins] = createSignal<PluginDescriptor[]>([]);
 const [scanning, setScanning] = createSignal(false);
 // The scan in flight, and the one asked for while it runs (`scanForPlugins`).
-let scanRun: Promise<void> | null = null;
+let scanRun: Promise<boolean> | null = null;
 let scanAgain: { force: boolean } | null = null;
 
 // What the player chose this launch: a source per slot (a synth, a plugin or none) and the active
@@ -788,22 +788,26 @@ export function libraryReady(): boolean {
  * rescan never disturbs playback. A plugin still loaded in a slot but MISSING from the fresh scan
  * (e.g. its `--scan-one` child hit the 20s timeout this pass) is merged back into the list, so its
  * picker button + active highlight survive the rescan instead of vanishing while it's still playing.
+ * Answers whether the last scan worked (a failed one has said so itself).
  */
-export async function scanForPlugins(opts: { force?: boolean } = {}): Promise<void> {
-  if (!libraryReady()) return;
+export async function scanForPlugins(opts: { force?: boolean } = {}): Promise<boolean> {
+  if (!libraryReady()) return false;
   if (scanRun) {
     scanAgain = { force: (scanAgain?.force ?? false) || (opts.force ?? false) };
     return scanRun;
   }
   setScanning(true);
   scanRun = (async () => {
+    let found = false;
     try {
       for (let next: { force: boolean } | null = { force: opts.force ?? false }; next; next = takeScanAgain()) {
         try {
           const scanned = await platform.pluginHost.scanPlugins(next.force);
           setScannedPlugins(scanned);
           setAvailablePlugins(reconcilePluginDescriptors(scanned, slotPlugins()));
+          found = true;
         } catch (e) {
+          found = false;
           console.error('[instrument] plugin scan failed', e);
           notifyError('Could not scan for plugins. Press rescan in the command bar.', e);
         }
@@ -813,6 +817,7 @@ export async function scanForPlugins(opts: { force?: boolean } = {}): Promise<vo
       scanRun = null;
       setScanning(false);
     }
+    return found;
   })();
   return scanRun;
 }

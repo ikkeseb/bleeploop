@@ -267,7 +267,7 @@ function Manual(props: { hidden: boolean }) {
           <h3 class="help__h">Undo</h3>
           <p>Track <strong>UNDO</strong> removes the last overdub or restores a trimmed take. The key then reads <strong>REDO</strong>: press it to bring the change back. In a narrow window, find it under <strong>EDIT</strong>.</p>
           <p>
-            Cleared all tracks? Press <strong>↶ UNDO</strong> in place of <strong>✕ ALL</strong> before starting a take, importing or quitting.
+            Cleared all tracks? Press <strong>↶ UNDO</strong> in place of <strong>✕ ALL</strong> before you keep a new take, import or quit.
             This restores the loops and their mix as they were at your first press.
           </p>
         </section>

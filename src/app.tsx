@@ -1,4 +1,5 @@
 import { Show, createEffect, createSignal, onCleanup, onMount, type JSX } from 'solid-js';
+import { notifyNote } from './notify';
 import { activeIsDrum, availablePlugins, libraryReady, scanForPlugins, scanning } from './ui/state/instrument';
 import { cancelLearn, portsSummary } from './ui/state/midi';
 import { Keyboard } from './ui/keyboard/Keyboard';
@@ -65,6 +66,13 @@ function Tool(props: {
       </svg>
     </button>
   );
+}
+
+/** RESCAN's press: a scan takes a blink, so its answer is a note; a failed one says so itself. */
+async function rescan(): Promise<void> {
+  if (!(await scanForPlugins({ force: true }))) return;
+  const n = availablePlugins().length;
+  notifyNote(n === 0 ? 'No plugins found' : `${n} ${n === 1 ? 'plugin' : 'plugins'} found`);
 }
 
 export function App() {
@@ -466,7 +474,7 @@ export function App() {
               }
               aria-busy={scanning()}
               disabled={scanning() || !libraryReady()}
-              onClick={() => void scanForPlugins({ force: true })}
+              onClick={() => void rescan()}
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <path d="M21 12a9 9 0 1 1-2.64-6.36" stroke-linecap="round" />

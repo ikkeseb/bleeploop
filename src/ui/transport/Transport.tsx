@@ -226,10 +226,10 @@ export function Transport() {
   const clearAll = createTwoStepConfirm(() => looper.clearAll());
   // The looper the clear emptied, while recovery holds the jam it deleted at this rate: the key undoes it.
   const canUndoClear = () => !hasMaster() && !anyLive() && autosave.undoRate() === sampleRate();
-  // A take, its count-in or an import ends the undo the moment the feed shows it (the poll would let a quick
-  // REC and cancel bring the old jam's UNDO back).
+  // A kept take or an import ends the undo the moment the feed shows it. A cancelled take does not: its UNDO
+  // comes back with the empty looper.
   createEffect(() => {
-    if (anyLive()) autosave.dropUndo();
+    if (hasMaster()) autosave.dropUndo();
   });
   const onClearAll = () => {
     if (canUndoClear()) return void autosave.undoClear();
@@ -461,7 +461,7 @@ export function Transport() {
           }
           title={
             canUndoClear()
-              ? 'Bring back the loops you just cleared. Held until the next take, an import or closing the app'
+              ? 'Bring back the loops you just cleared. Held until you keep a new take, import or close the app'
               : 'Clear all tracks and reset loop length'
           }
         >

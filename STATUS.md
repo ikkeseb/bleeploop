@@ -88,7 +88,7 @@ The owner at the 27" display with the installed release, or an agent's screensho
 settles.
 
 - From the guitar, can you read the bars left, the last four beats and the loop position? (2026-12-22)
-- ✕ ALL after clearing everything (or the last track's CLR) reads ↶ UNDO until the next take, an import or
+- ✕ ALL after clearing everything (or the last track's CLR) reads ↶ UNDO until a new take is kept, an import or
   closing the app, and one press brings the loops back: does it read as the way back, and is it where you
   would look for it? (machine: `first-session`)
 - Closing the app asks «Close BleepLoop?» only while a take or an overdub records, or an export is still being

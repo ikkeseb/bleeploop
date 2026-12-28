@@ -19,8 +19,9 @@
  *   starting or switching to that rate restores its jam from either, and it becomes the latest.
  *   If a new take beats that restore, its first save keeps the unplayed predecessor separately.
  *   Clearing the new jam brings the predecessor back, including after a relaunch.
- * - The jam a player's clear deletes stays in memory for one undo (`undoClear`) while the looper stays
- *   blank: a take, an import or a restore drops it, and so does closing the app. Nothing of it is written,
+ * - The jam a player's clear deletes stays in memory for one undo (`undoClear`) until the looper holds a
+ *   loop again: a kept take, an import or a restore drops it, and so does closing the app. A take that is
+ *   cancelled leaves it, so nothing is lost to a REC pressed by mistake. Nothing of it is written,
  *   so a cleared jam never comes back by itself at the next launch.
  * - A clear takes two presses, and the first saves what no save holds yet (`saveUnsaved`), so the undo has
  *   the loop recorded just before it. The clear itself never waits for that save. One that took a loop the
@@ -626,9 +627,9 @@ function start(from: SessionSource): () => void {
 
       timer = setInterval(() => {
         const current = inspectJam();
-        // The undo copy lasts while the looper stays blank. A UI-thread timer, not an audio path, so this
+        // The undo copy lasts until a loop is held again. A UI-thread timer, not an audio path, so this
         // signal write keeps invariant 6.
-        if (undoCopy && !current.blank) holdUndo(null);
+        if (undoCopy && current.committed) holdUndo(null);
         if (saving) return;
         const now = performance.now();
         if (current.audio !== audio) {
@@ -744,7 +745,7 @@ export const autosave = {
   undoClear: () => serialized(undoClearImpl),
   /** The rate of the jam held for `undoClear`, reactive; null when there is none. */
   undoRate,
-  /** Drop the undo copy: a lane left EMPTY (a take or its count-in, an import), seen on the feed at once
+  /** Drop the undo copy: the looper holds a loop again (a kept take, an import), seen on the feed at once
    * rather than at the next poll. */
   dropUndo: () => holdUndo(null),
   /** A latest jam is saved (whatever its rate). */

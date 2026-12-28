@@ -16,8 +16,8 @@
  *   picker loads the downloaded zip into an entirely empty second profile, header and PCM as recorded;
  * - CLEAR ALL's two presses (the second names the confirm) send `ClearAll`; the engine's clear empties
  *   the recovery, and the key turns into ↶ UNDO, whose one press loads the cleared jam back (header and
- *   PCM), a loop committed too late for any poll to save included, which then saves again; after a second clear, a take dropped before it committed leaves the plain,
- *   disabled ✕ ALL, and a reload restores nothing;
+ *   PCM), a loop committed too late for any poll to save included, which then saves again; after a second clear, a take dropped before it committed leaves the UNDO and a
+ *   kept one leaves the plain, disabled ✕ ALL, and a reload restores nothing;
  * - on a full disk, CLEAR ALL of a jam whose newest loop no save holds still offers the UNDO: it loads the
  *   last saved loops and a note says the newest is missing, also after a second clear before any save works.
  *
@@ -322,7 +322,7 @@ await probe(async ({ open, browser }) => {
   await emit(page, { events: [...[0, 1].map((i) => laneEvent(i, lane('Playing'))), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }] });
   await waitSaved(page, true);
   importer.consumeConsoleErrors('[autosave] Jam autosave failed');
-  // ── A new take drops the undo: the key is the plain ✕ ALL again ─────────────────────────────────
+  // ── A take cancelled in its count-in leaves the undo; a kept one drops it, and the plain ✕ ALL is back ──
   await clear(page);
   await page.evaluate(() => (window.__lf.native.snapshotBytes = null));
   await clearedByEngine();
@@ -330,7 +330,13 @@ await probe(async ({ open, browser }) => {
   await undo.waitFor();
   await emit(page, { events: [laneEvent(1, lane('Recording', { armed: true }))] });
   await page.waitForTimeout(800); // more than a recovery poll
+  assert.equal(await undo.count(), 0, 'no undo is offered while a take waits');
   await emit(page, { events: [laneEvent(1, lane('Empty'))] });
+  await undo.waitFor();
+  await page.waitForTimeout(800);
+  assert.equal(await undo.innerText(), '↶ UNDO', 'a take cancelled in its count-in costs no jam');
+  await emit(page, { events: [laneEvent(1, lane('Playing')), { Transport: { frame: 0, master: BAR, bpm: 120, locked: true } }] });
+  await emit(page, { events: [laneEvent(1, lane('Empty')), { Transport: { frame: 0, master: 0, bpm: 120, locked: false } }] });
   const plain = page.getByRole('button', { name: 'Clear all tracks', exact: true });
   await plain.waitFor();
   assert.equal(await plain.innerText(), '✕ ALL');

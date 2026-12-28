@@ -100,7 +100,7 @@ export function bootEngine(): () => void {
           await resyncNativeSlots();
           setNativeHostReady(true);
         }
-        let fullRun: Promise<void> | null = null;
+        let fullRun: Promise<unknown> | null = null;
         const full = () => (fullRun ??= library ? scanForPlugins() : Promise.resolve());
         const scan = async (paths: string[]): Promise<readonly PluginDescriptor[]> => {
           try {
