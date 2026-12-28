@@ -285,6 +285,7 @@ const NEXT_GLYPH: Record<NextPress, () => JSX.Element> = {
   CANCEL: () => <path d="M6 6l12 12M18 6L6 18" />,
   LOOP: () => <path class="fill" d="M7 4.4v15.2L19.6 12z" />,
   LAYER: () => <path d="M12 4.2v15.6M4.2 12h15.6" />,
+  ENDS: () => <rect class="fill" x="6" y="6" width="12" height="12" rx="1" />,
   KEEP: () => <path d="M4.4 12.8l5 5L19.6 6.6" />,
 };
 
@@ -337,7 +338,7 @@ function TrackLane(props: {
     </svg>
   ));
   // The word stands on the lane a press or a pedal acts on, and only while the press would be taken.
-  const nextWord = () => (looper.selectedTrack() === props.index && recGate().ok ? next() : '');
+  const nextWord = () => (looper.selectedTrack() === props.index && recGate().ok && next() !== 'ENDS' ? next() : '');
   const recDubAria = () => {
     switch (displayState()) {
       case 'EMPTY':
@@ -347,7 +348,7 @@ function TrackLane(props: {
       case 'LISTENING':
         return 'cancel auto record';
       case 'RECORDING':
-        return 'stop recording';
+        return next() === 'ENDS' ? 'recording to the bar line, then stopped' : 'stop recording';
       // STOPPED: recDubGate always refuses it, so the core's title says why.
       case 'PLAYING':
       case 'STOPPED':
@@ -605,7 +606,7 @@ function TrackLane(props: {
             <span class="lp-lane__cue">{wellMsg()}</span>
           </div>
         </Show>
-        <Show when={startLine() && countRow() === 0}>
+        <Show when={startLine() && next() === 'LISTEN'}>
           <div class="lp-lane__wellmsg lp-lane__start">
             <span class="lp-lane__start-line">
               Press <kbd class="lp-lane__key">SPACE</kbd> or your pedal ·{' '}

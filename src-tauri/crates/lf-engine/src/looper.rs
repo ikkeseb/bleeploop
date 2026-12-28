@@ -695,6 +695,7 @@ impl Looper {
             can_redo: t.undo_valid && t.undone && t.committed(),
             layers: t.layers,
             layer_out: t.undo_valid && t.undone && t.spare_layers > t.layers && t.committed(),
+            ends_stopped: t.state == LaneState::Recording && self.rec.is_some_and(|r| r.lane == i && r.stop_playback),
             can_reverse: t.committed(),
             reversed: t.reversed,
             stop_at: t.stop_at,
@@ -1150,7 +1151,7 @@ impl Looper {
         t.spare_reversed = t.reversed;
         t.undo_valid = true;
         t.undone = false;
-        t.spare_layers = t.layers;
+        t.spare_layers = std::mem::take(&mut t.layers);
         let kind = JobKind::Trim { src: t.spare, dst: t.live, fill: TakeFill::later(bars * fpb, fpb, master), reversed: t.reversed };
         self.follow_logical(cx.now, i, false);
         self.push_job(cx.now, cx.now, i, kind, Visit { lo: 0, span: master, off: 0, modulus: master });

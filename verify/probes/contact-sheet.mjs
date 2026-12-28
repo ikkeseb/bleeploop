@@ -840,8 +840,8 @@ await probe(async ({ browser, open }) => {
         await emit({
           events: [transport(master, true, 120),
             laneEvent(0, lane('Playing', loop)),
-            laneEvent(1, lane('Playing', { ...loop, canUndo: true })),
-            laneEvent(2, lane('Overdubbing', loop)),
+            laneEvent(1, lane('Playing', { ...loop, canUndo: true, layers: 1 })),
+            laneEvent(2, lane('Overdubbing', { ...loop, layers: 1 })),
             laneEvent(3, lane('Playing', loop)),
             laneEvent(4, lane('Playing', { ...loop, fading: true, stopAt: 3 * master })),
             { Selected: { frame: 0, lane: 2 } }],
@@ -867,6 +867,10 @@ await probe(async ({ browser, open }) => {
             lane2Pills: pills(1),
             lane2Fx: [0, 1, 2, 3, 4].filter((k) => !looper.fxBypassShown(1, k)),
             drawerOpen: !!document.querySelector('[role="group"][aria-label^="FX, Track"]'),
+            // what the head and the glass say past colour, each on screen: the pen, the big key's word, the layer tags
+            pen: lanes[2].querySelector('.lp-pen').checkVisibility() && lanes[2].querySelector('.lp-pen').dataset.pen,
+            next: lanes[2].querySelector('.lp-core__word')?.checkVisibility() && lanes[2].querySelector('.lp-core__word').textContent,
+            tags: lanes.map((l) => { const t = l.querySelector('.lp-lane__layer'); return t?.checkVisibility() ? `${t.dataset.layer} ${t.textContent}` : ''; }),
           };
         });
         console.log(JSON.stringify({ tag, scene, ...jam }));
@@ -874,6 +878,7 @@ await probe(async ({ browser, open }) => {
         if (jam.words.join() !== words.join()) fail(`${tag} ${scene}: lanes read ${jam.words.join(', ')}, not ${words.join(', ')}`);
         if (jam.lane2Pills.join() !== 'rev,undo,edit') fail(`${tag} ${scene}: lane 2 enables ${jam.lane2Pills.join(', ') || 'no pills'}, not rev, undo, edit`);
         if (jam.lane2Fx.join() !== '0,3') fail(`${tag} ${scene}: lane 2 has FX ${jam.lane2Fx.join(', ') || 'none'} engaged, not filter and delay`);
+        if (jam.pen !== 'dub' || jam.next !== 'KEEP' || jam.tags.join() !== ',in +1,adding +1,,') fail(`${tag} ${scene}: lane 3 shows the pen ${jam.pen} and the word ${jam.next}, not dub and KEEP; the layer tags read ${jam.tags.join(' | ')}`);
         if (jam.drawerOpen) fail(`${tag} ${scene}: the FX drawer is open`);
 
         // A lane's number takes its state's colour (playing and fading green, the overdub amber, muted --faint); the

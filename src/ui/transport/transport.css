@@ -141,8 +141,8 @@
 .cmd .transport__vkey:not(:disabled):not(.is-soft-off) {
   cursor: pointer;
 }
-/* a dead value reads in the disabled legend's tone with its key, never lit */
-.cmd .k-key:disabled .k-key__v {
+/* a dead value reads in the disabled legend's tone with its key; a locked switch's stays dark on its light key */
+.cmd .k-key:disabled:not([aria-pressed='true']) .k-key__v {
   color: var(--faint);
 }
 /* FADING: a fade under way is engaged chrome, its legend lit */

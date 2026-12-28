@@ -117,6 +117,7 @@ const EMPTY_INFO: LaneInfo = {
   canRedo: false,
   layers: 0,
   layerOut: false,
+  endsStopped: false,
   canReverse: false,
   reversed: false,
   stopAt: null,

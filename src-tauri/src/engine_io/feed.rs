@@ -129,6 +129,7 @@ const EMPTY_LANE: LaneInfo = LaneInfo {
     can_redo: false,
     layers: 0,
     layer_out: false,
+    ends_stopped: false,
     can_reverse: false,
     reversed: false,
     stop_at: None,

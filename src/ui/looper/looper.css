@@ -208,7 +208,7 @@
   --kh: var(--lk);
   flex-direction: column;
   gap: calc(var(--lk) * 0.09);
-  width: calc(var(--lk) * 1.26);
+  width: max(calc(var(--lk) * 1.26), 58px); /* never narrower than CANCEL at its smallest */
   padding: 0;
   border-radius: var(--r-well);
 }
@@ -475,6 +475,7 @@
 }
 .lp-lane__remaining.is-take {
   background: color-mix(in srgb, var(--glass) 84%, transparent);
+  z-index: 4; /* over the pen, which rides under the bars left at a take's end */
 }
 .lp-lane__count,
 .lp-lane__remaining b {
@@ -847,7 +848,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .lp-lane[data-state='listening'] .lp-core__bar::after,
   .lp-lane .lp-lane__wellmsg.is-cue,
   .lp-drawer > * {
     animation: none !important;

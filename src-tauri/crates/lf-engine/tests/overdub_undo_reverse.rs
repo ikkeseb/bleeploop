@@ -936,7 +936,7 @@ fn undo_f_redo_is_said_only_while_the_next_press_brings_the_change_back() {
     rig.press(Command::Trim(0, 1));
     rig.idle();
     assert!(rig.lane(0).can_undo && !rig.lane(0).can_redo, "a trim");
-    assert_eq!(layers(&rig), (1, false), "a trim keeps the layers it cuts");
+    assert_eq!(layers(&rig), (0, false), "a trim may have cut the layer away: it says nothing");
     rig.press(Command::Undo(0));
     rig.idle();
     assert!(rig.lane(0).can_redo, "the next press trims again");

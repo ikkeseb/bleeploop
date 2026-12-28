@@ -566,6 +566,14 @@ optgroup {
   color: var(--engaged);
   text-shadow: 0 0 6px rgba(255, 226, 186, 0.35);
 }
+/* a switch that is on stays the light key while its value moves, the value dark on it */
+.k-key--latch.k-key--value.is-adjusting[aria-pressed='true']:not(:disabled) {
+  background: var(--cap-on);
+}
+.k-key--latch.k-key--value.is-adjusting[aria-pressed='true'] > :is(.k-key__l, .k-key__v) {
+  color: inherit;
+  text-shadow: none;
+}
 
 /* the LED: a small solid shape; unlit a dark lens, lit a tight bloom in its own colour (6 px reach) */
 .k-led {

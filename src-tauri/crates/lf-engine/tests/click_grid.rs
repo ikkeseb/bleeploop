@@ -361,9 +361,11 @@ fn a_capture_ending_with_play_stop_clicks_through_its_tail_only_as_a_first_take(
     rig.press(Command::RecDub(0));
     rig.advance(rig.seconds(2.0 + 1.3));
     let mark = rig.events.len();
+    assert!(!rig.lane(0).ends_stopped);
     rig.press(Command::PlayStop(0));
+    assert!(rig.lane(0).ends_stopped, "it records on, and no press makes it loop");
     rig.advance_to(rig.end_frame());
-    assert!(!rig.clicks_since(mark).is_empty());
+    assert!(!rig.clicks_since(mark).is_empty() && !rig.lane(0).ends_stopped);
 }
 
 /// The kept output is lane 0's loop at the grid phase, frame for frame, and nothing else.

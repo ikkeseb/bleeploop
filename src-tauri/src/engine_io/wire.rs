@@ -332,6 +332,7 @@ struct LaneInfoDef {
     can_redo: bool,
     layers: u32,
     layer_out: bool,
+    ends_stopped: bool,
     can_reverse: bool,
     reversed: bool,
     stop_at: Option<Frame>,

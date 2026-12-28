@@ -5,7 +5,7 @@ import { activeSlot, startLineOwed } from '../state/instrument-slots';
 import { slotLetter } from '../state/slot-tones';
 import { inputReachesTake, reachesTake, slotToHear } from '../state/sounds';
 import { samePick } from '../../platform';
-import { laneCue, refusalText } from './gates';
+import { laneCue, recDubGate, refusalText } from './gates';
 
 /**
  * OWNS: what a lane shows — its display state, the word it reads as, its well message and its count-in
@@ -44,8 +44,9 @@ export const DATA_STATE: Readonly<Record<DisplayState, string>> = {
  * `retakePass`) outranks it. */
 export type LaneWord = DisplayState | 'FADING' | 'ENDING' | 'MUTED' | 'TAKE';
 
-/** What the next REC/DUB press on a lane does, as its big key shows it: a symbol and one word. */
-export type NextPress = 'REC' | 'LISTEN' | 'CANCEL' | 'LOOP' | 'LAYER' | 'KEEP';
+/** What the next REC/DUB press on a lane does, as its big key shows it: a symbol and one word. 'ENDS': nothing more
+ * to give, PLAY/STOP has closed the take and it lands STOPPED at its bar line. */
+export type NextPress = 'ENDS' | 'REC' | 'LISTEN' | 'CANCEL' | 'LOOP' | 'LAYER' | 'KEEP';
 
 interface LaneView {
   displayState: Accessor<DisplayState>;
@@ -227,7 +228,7 @@ export function createLaneView(i: number): LaneView {
       case 'LISTENING':
         return 'CANCEL';
       case 'RECORDING':
-        return 'LOOP';
+        return track().endsStopped ? 'ENDS' : 'LOOP';
       case 'OVERDUBBING':
         return 'KEEP';
       default:
@@ -239,7 +240,7 @@ export function createLaneView(i: number): LaneView {
   const countRow = createMemo(() => {
     if (cue() || noDevice()) return 0;
     if (countedIn()) return clock.meter().beats;
-    if (displayState() !== 'EMPTY' || looper.selectedTrack() !== i || chain() !== null || next() === 'LISTEN') return 0;
+    if (displayState() !== 'EMPTY' || looper.selectedTrack() !== i || chain() !== null || next() === 'LISTEN' || !recDubGate(i).ok) return 0;
     const idle = Array.from({ length: looper.trackCount }, (_, j) => looper.track(j)().state).every((s) => s === 'EMPTY' || s === 'STOPPED');
     return idle ? clock.meter().beats : 0;
   });
