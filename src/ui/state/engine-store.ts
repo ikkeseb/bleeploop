@@ -115,6 +115,8 @@ const EMPTY_INFO: LaneInfo = {
   autoArmed: false,
   canUndo: false,
   canRedo: false,
+  layers: 0,
+  layerOut: false,
   canReverse: false,
   reversed: false,
   stopAt: null,
@@ -391,8 +393,6 @@ const plain = {
    * records nor overdubs, and the end of a take or layer. Still while a layer sums, whose snapshot is
    * the loop before it (`engineSession.revision`). */
   revision: Array.from({ length: ENGINE_LANES }, () => 0),
-  /** Overdubs the engine threw away on the lane (`TakeRejected`), for the draw loop's layer mark. */
-  lostLayers: Array.from({ length: ENGINE_LANES }, () => 0),
   /** Moved by everything a save of the jam would hold (`engineSession.changes`): each `revision`, a lane that
    * comes to hold a loop, stops, plays or lets go of it, its loop's length and orientation, a `Mix`, the
    * grid, and the sounds a copy or a load names. Moved per event, never judged against a value: a change
@@ -669,7 +669,6 @@ function applyEvent(ev: EngineEvent): void {
       setSelectedTrack(ev.lane);
       break;
     case 'TakeRejected':
-      if (ev.overdub) plain.lostLayers[ev.lane]++;
       console.error(`[engine] track ${ev.lane}'s ${ev.overdub ? 'overdub layer' : 'take'} rejected: input gap`);
       notifyError(
         ev.overdub
@@ -1578,7 +1577,6 @@ export const engineLooper = {
   levelValue: (slot?: 0 | 1): number => (slot === undefined ? Math.max(inputLevel(0), inputLevel(1)) : inputLevel(slot)),
   /** The command bar's record tap, independent of the raw input meters. */
   recordLevel: (): number => plain.recordLevel,
-  lostLayersOf: (i: number): number => plain.lostLayers[i] ?? 0,
   /** Slot `slot`'s loudest input level (linear) since the last take, then 0 until a frame arrives: its
    * one reader is the slot card's meter, whose held peak must not miss a frame between two draws. */
   takePeak: (slot: 0 | 1): number => {

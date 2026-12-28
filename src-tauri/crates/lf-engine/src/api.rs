@@ -644,6 +644,11 @@ pub struct LaneInfo {
     pub can_undo: bool,
     /// The next UNDO brings back what the last one took away (an overdub or a TRIM); only with `can_undo`.
     pub can_redo: bool,
+    /// The overdubs in the loop that plays, the one being played in included; a COPY carries them. 0 for a loop a
+    /// session brought back, which does not say.
+    pub layers: u32,
+    /// UNDO holds an overdub out of the loop: the next one brings it back (`can_redo`, and not of a TRIM).
+    pub layer_out: bool,
     pub can_reverse: bool,
     pub reversed: bool,
     /// A pending stop: at the loop end (END STOP), or where a fade ends.

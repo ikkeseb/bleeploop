@@ -182,18 +182,18 @@
   align-items: flex-start;
   gap: calc(7px * var(--ui));
 }
-/* the layers on this loop: one tag, its fill the answer. Open amber: being played in. Filled: kept. Dashed and
-   empty: held out by UNDO */
+/* the layers on this loop: one tag, its fill the answer, as tall as the number so it reads from where the player
+   stands. Open amber: being played in. Filled: kept. Empty and struck through: held out by UNDO */
 .lp-lane__layer {
   box-sizing: border-box;
-  min-width: calc(var(--word) * 2.1);
-  padding: calc(var(--word) * 0.28) calc(var(--word) * 0.25) calc(var(--word) * 0.24);
-  border: 2px solid var(--play);
+  min-width: calc(var(--word) * 2.6);
+  padding: calc(var(--word) * 0.24) calc(var(--word) * 0.2) calc(var(--word) * 0.2);
+  border: calc(var(--word) * 0.15) solid var(--play);
   border-radius: var(--r-sm);
   background: var(--play);
   color: #08130d;
-  font: 700 calc(var(--word) * 1.18) / 1 var(--font-num);
-  letter-spacing: -0.02em;
+  font: 700 calc(var(--word) * 1.55) / 1 var(--font-num);
+  letter-spacing: -0.03em;
   text-align: center;
 }
 .lp-lane__layer[data-layer='adding'] {
@@ -202,8 +202,9 @@
   color: var(--dub);
 }
 .lp-lane__layer[data-layer='out'] {
-  border: 2px dashed var(--faint);
-  background: transparent;
+  --strike: calc(var(--word) * 0.09);
+  border-color: var(--legend);
+  background: linear-gradient(to bottom right, transparent calc(50% - var(--strike)), var(--legend) calc(50% - var(--strike)) calc(50% + var(--strike)), transparent calc(50% + var(--strike)));
   color: var(--faint);
 }
 .lp-lane[data-muted] .lp-lane__layer[data-layer='in'] {
@@ -252,28 +253,8 @@
   letter-spacing: 0.05em;
 }
 
-/* the space bar's own shape, at the key's foot */
-.lp-core__space {
-  position: absolute;
-  bottom: calc(var(--lk) * 0.07);
-  width: calc(var(--lk) * 0.42);
-  height: calc(var(--lk) * 0.055);
-  box-sizing: border-box;
-  border: 1.5px solid var(--faint);
-  border-top: 0;
-  border-radius: 0 0 2px 2px;
-}
-.lp-lane.is-selected .k-key.lp-core:not(:disabled) {
-  padding-bottom: calc(var(--lk) * 0.1);
-}
-/* UNDO while it holds the last layer: the layer tag's own dashed outline, so the way back is where it went */
-.lp-pb--undo.holds-layer:not(:disabled, :focus-visible) {
-  outline: 2px dashed var(--faint);
-  outline-offset: 1px;
-}
-
-/* ---- the PEN: the live input on the lane it lands on. A capsule on the playhead, as tall as the input is loud,
-   the slot's letter at its foot. Open: heard, not taken. Filled in the state's colour: taken. ---- */
+/* ---- the PEN: the live input on the lane it lands on. A capsule on the playhead, as tall as the input is loud.
+   Open: heard, not taken. Filled in the state's colour: taken. ---- */
 .lp-pen {
   --lvl: 0;
   --pc: var(--engaged);
@@ -305,27 +286,7 @@
 .lp-pen:is([data-pen='rec'], [data-pen='dub']) > i {
   background: var(--pc);
 }
-.lp-pen > b {
-  position: absolute;
-  z-index: 1;
-  bottom: 4px;
-  left: 0;
-  translate: -50% 0;
-  min-width: 18px;
-  padding: 3px 4px;
-  box-sizing: border-box;
-  border-radius: 3px;
-  background: var(--pc);
-  color: #101214;
-  font: 700 12px / 1 var(--font-legend);
-  text-align: center;
-  white-space: nowrap;
-}
-.lp-pen > b:empty {
-  display: none;
-}
-
-/* ---- the COUNT-IN, seen before it starts: the beats, then the ring where the take begins ---- */
+/* ---- the COUNT-IN, seen before it starts: the beats, then the record symbol where the take begins ---- */
 .lp-lane__ahead {
   position: absolute;
   inset: 0;
@@ -352,16 +313,15 @@
 .lp-lane__ahead > .is-past {
   opacity: 0.28;
 }
-/* the ring the count runs to: the record symbol, still open */
+/* where the count runs to: the big key's own record symbol */
 .lp-lane__ahead > i {
-  box-sizing: border-box;
-  width: 0.8em;
-  height: 0.8em;
-  border: 3px solid currentColor;
+  width: 0.72em;
+  height: 0.72em;
   border-radius: 50%;
+  background: currentColor;
 }
 .lp-lane__ahead.is-counting > i {
-  border-color: var(--engaged);
+  background: var(--engaged);
 }
 .lp-lane__ahead > .lp-lane__key {
   margin: 0;
@@ -642,6 +602,11 @@
 }
 .lp-lane__mods > .lp-pb--undo:hover:not(:disabled, :active) {
   background: var(--cap-hover);
+}
+/* REDO: UNDO holds something out, which is a switch that is on, so it takes the light key of one (`.k-key--latch`) */
+.lp-lane__mods > .lp-pb--undo.is-holding:not(:disabled) {
+  color: var(--on-legend);
+  background: var(--cap-on);
 }
 /* FX: its LED says the lane's effects are engaged (`fxEngaged`), its lit legend that the drawer is open.
    The recipe lights the LED of a pressed key, so the open drawer's aria-pressed leaves it to `.is-on`. */

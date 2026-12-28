@@ -127,6 +127,9 @@ struct Lane {
     /// The undo target is what an UNDO took away: the next one brings it back (`LaneInfo::can_redo`). Read
     /// for the feed alone, and only beside `undo_valid`.
     undone: bool,
+    /// The overdubs summed into `live`, and into the undo target (`LaneInfo::layers`). For the feed alone.
+    layers: u32,
+    spare_layers: u32,
     audible: Audible,
     switch_at: Option<Frame>,
     /// An UNDO is among what the pending switch brings in: a switch that changes the buffer crossfades
@@ -163,6 +166,8 @@ impl Lane {
             undo_valid: false,
             spare_reversed: false,
             undone: false,
+            layers: 0,
+            spare_layers: 0,
             audible: Audible { buf: live, reversed: false },
             switch_at: None,
             switch_undo: false,
@@ -253,6 +258,7 @@ struct Recorder {
     prev_undo_valid: bool,
     prev_spare_reversed: bool,
     prev_undone: bool,
+    prev_spare_layers: u32,
 }
 
 impl Recorder {
@@ -284,6 +290,7 @@ impl Recorder {
             prev_undo_valid: false,
             prev_spare_reversed: false,
             prev_undone: false,
+            prev_spare_layers: 0,
         }
     }
 }
@@ -686,6 +693,8 @@ impl Looper {
             auto_armed: t.auto_armed,
             can_undo: t.undo_valid && t.committed(),
             can_redo: t.undo_valid && t.undone && t.committed(),
+            layers: t.layers,
+            layer_out: t.undo_valid && t.undone && t.spare_layers > t.layers && t.committed(),
             can_reverse: t.committed(),
             reversed: t.reversed,
             stop_at: t.stop_at,
@@ -1031,6 +1040,7 @@ impl Looper {
         let t = &mut self.lanes[i];
         std::mem::swap(&mut t.live, &mut t.spare);
         std::mem::swap(&mut t.reversed, &mut t.spare_reversed);
+        std::mem::swap(&mut t.layers, &mut t.spare_layers);
         t.undone = !t.undone;
         self.follow_logical(cx.now, i, true);
         Applied::Done
@@ -1140,6 +1150,7 @@ impl Looper {
         t.spare_reversed = t.reversed;
         t.undo_valid = true;
         t.undone = false;
+        t.spare_layers = t.layers;
         let kind = JobKind::Trim { src: t.spare, dst: t.live, fill: TakeFill::later(bars * fpb, fpb, master), reversed: t.reversed };
         self.follow_logical(cx.now, i, false);
         self.push_job(cx.now, cx.now, i, kind, Visit { lo: 0, span: master, off: 0, modulus: master });
@@ -1180,6 +1191,7 @@ impl Looper {
         dst.length = self.master;
         dst.written = self.master;
         dst.reversed = src.reversed;
+        dst.layers = src.layers;
         dst.audible = dst.logical();
         dst.volume = src.volume;
         dst.muted = src.muted;
@@ -2001,12 +2013,15 @@ impl Looper {
         rec.prev_undo_valid = t.undo_valid;
         rec.prev_spare_reversed = t.spare_reversed;
         rec.prev_undone = t.undone;
+        rec.prev_spare_layers = t.spare_layers;
         // The previous undo target waits in the free buffer until the layer commits or is discarded;
         // the spare becomes a copy of the loop as it is now, filled ahead of the layer's first write.
         std::mem::swap(&mut t.spare, &mut self.free);
         t.undo_valid = true;
         t.undone = false;
         t.spare_reversed = t.reversed;
+        t.spare_layers = t.layers;
+        t.layers += 1;
         t.state = LaneState::Overdubbing;
         let (src, dst) = (t.live, t.spare);
         rec.start = Some(cx.now + rec.align);
@@ -2072,6 +2087,8 @@ impl Looper {
         let span = rec.summed.min(master);
         let t = self.lanes[i];
         self.lanes[i].undone = rec.prev_undone;
+        self.lanes[i].layers = t.spare_layers;
+        self.lanes[i].spare_layers = rec.prev_spare_layers;
         if span == 0 {
             self.restore_undo(i, rec.prev_undo_valid, rec.prev_spare_reversed);
             return;
@@ -2968,6 +2985,7 @@ impl Looper {
             t.written = master;
             t.reversed = track.reversed;
             t.undo_valid = false;
+            t.layers = 0;
             t.audible = t.logical();
             t.switch_at = None;
             t.switch_undo = false;

@@ -1,7 +1,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, type JSX } from 'solid-js';
 import { clock, looper, sampleRate, type TrackState } from '../state/audio';
 import { framesPerBar } from '../state/quantize';
-import { registerLane, setGridBeats, setLaneFade, unregisterLane, type LayerMark } from './waveform';
+import { registerLane, setGridBeats, setLaneFade, unregisterLane } from './waveform';
 import { anyTrackIn, masterBars, noEnterRepeat, volumeDb } from './shared';
 import { announceLooper, liveMsg, playStopGate, recDubGate, reverseGate, sentence, undoGate, undoText, why } from './gates';
 import { DATA_STATE, createLaneView, takeSilence, type LaneWord, type NextPress } from './lane-state';
@@ -318,8 +318,9 @@ function TrackLane(props: {
     const w = word();
     return w === 'TAKE' ? `TAKE ${track().retakePass}` : STATE_WORD[w];
   };
-  // What a take on this lane would hear: the live slots (GO LIVE), named on the selected lane only, the
-  // one a press or a pedal records onto. Nothing live: no source.
+  // What a take on this lane would hear: every live slot (GO LIVE), so on the screen the lit LIVE keys say it and
+  // the pen carries no letter; a screen reader is told here. On the selected lane only, the one a press or a pedal
+  // records onto. Nothing live: no source.
   const source = () => {
     if (looper.selectedTrack() !== props.index) return '';
     const [a, b] = inputArmed();
@@ -390,14 +391,20 @@ function TrackLane(props: {
   // The engine's counted beats still own a forced count-in. An ordinary arm follows
   // the moving loop instead. A free take can cross that boundary without stopping.
   const waiting = () => displayState() === 'ARMED' && looper.masterLengthFrames() > 0 && !looper.trackCounted(props.index);
-  const [layer, setLayer] = createSignal<LayerMark>({ kind: 'none', n: 0 });
+  // The layer tag, off the feed: the overdub being played in, the ones in the loop, or the one UNDO holds out (its
+  // own number: over one kept layer it is the second).
+  const layer = createMemo(() => {
+    const { layers, layerOut } = track();
+    if (layerOut) return { kind: 'out', n: layers + 1, title: 'Layer taken out: REDO brings it back' };
+    if (state() === 'OVERDUBBING') return { kind: 'adding', n: layers, title: 'Adding a layer' };
+    return { kind: 'in', n: layers, title: 'Layers added to this loop' };
+  });
   const remaining = {
     el: undefined as HTMLDivElement | undefined,
     bar: 0,
     mode: '',
     penEl: undefined as HTMLDivElement | undefined,
     pen: '' as '' | 'heard' | 'rec' | 'dub',
-    onLayer: setLayer,
   };
   // The pen: the live input on the lane it lands on. Open while it is only heard, filled while it is taken.
   createEffect(() => {
@@ -465,14 +472,10 @@ function TrackLane(props: {
         <div class="lp-lane__idbox">
           <span class="lp-lane__idline">
             <span class="lp-lane__num">{String(props.index + 1)}</span>
-            {/* the layers laid on this loop since it was made or opened here: amber and open while one is being
-                played in, filled once kept, an empty outline while UNDO holds the last one out */}
-            <Show when={layer().kind !== 'none'}>
-              <span
-                class="lp-lane__layer"
-                data-layer={layer().kind}
-                title={layer().kind === 'out' ? 'The last layer is taken back' : layer().kind === 'in' ? 'Layers added to this loop' : 'Adding a layer'}
-              >
+            {/* the layers on this loop: amber and open while one is being played in, filled once kept, struck out
+                while UNDO holds it out */}
+            <Show when={layer().n > 0}>
+              <span class="lp-lane__layer" data-layer={layer().kind} title={layer().title}>
                 +{layer().n}
               </span>
             </Show>
@@ -499,8 +502,6 @@ function TrackLane(props: {
           {coreGlyph()}
           <Show when={nextWord()}>
             <span class="lp-core__word" aria-hidden="true">{nextWord()}</span>
-            {/* the space bar, drawn: it plays this key, on the track that is selected */}
-            <i class="lp-core__space" aria-hidden="true" />
           </Show>
         </button>
 
@@ -577,12 +578,11 @@ function TrackLane(props: {
           </div>
         </Show>
         <div ref={remaining.penEl} class="lp-pen" aria-hidden="true" hidden>
-          <b>{source()}</b>
           <i />
         </div>
         <div ref={remaining.el} class="lp-lane__remaining" aria-hidden="true" hidden><b /><span /></div>
         {/* the count-in, drawn before the press that starts it and lit beat by beat while it runs: the take begins
-            at the ring */}
+            at the record symbol */}
         <Show when={countRow() > 0 && !silence()}>
           <div class="lp-lane__ahead" classList={{ 'is-counting': !isEmpty() }} aria-hidden="true">
             <Show when={startLine()}>
@@ -663,7 +663,7 @@ function TrackLane(props: {
           {/* One-level undo of the last overdub or trim; the key then reads REDO, and a press redoes it. */}
           <button
             class="k-key k-key--mo lp-pb lp-pb--undo"
-            classList={{ 'holds-layer': layer().kind === 'out' }}
+            classList={{ 'is-holding': undo().ok && track().canRedo }}
             disabled={!undo().ok}
             onKeyDown={noEnterRepeat}
             onClick={() => looper.undoLastOverdub(props.index)}

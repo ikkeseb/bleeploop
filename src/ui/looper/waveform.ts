@@ -104,17 +104,9 @@ interface LaneColors {
   rgb: WaveInput['rgb'];
 }
 
-/** The layers laid on a lane since its loop was made or opened on this page. `kind`: 'adding' while one is played
- * in, 'in' once kept, 'out' while UNDO holds the last one back, 'none' before any. */
-export interface LayerMark {
-  kind: 'none' | 'adding' | 'in' | 'out';
-  n: number;
-}
-
 interface Remaining {
   penEl?: HTMLDivElement;
   pen?: '' | 'heard' | 'rec' | 'dub';
-  onLayer?: (mark: LayerMark) => void;
   el?: HTMLDivElement;
   bar: number;
   mode: string;
@@ -205,20 +197,6 @@ class Lane {
   baseMin = new Float32Array(0);
   baseMax = new Float32Array(0);
   baseCount = 0;
-  /** The loop with the last layer in it, kept once the overdub ends (`judgeLayer`), and what the mark says. */
-  fullMin = new Float32Array(0);
-  fullMax = new Float32Array(0);
-  layers = 0;
-  layerKind: LayerMark['kind'] = 'none';
-  /** The mark to go back to when the overdub in flight leaves nothing, and when that one is judged (ms, 0: none). */
-  layerWas: LayerMark['kind'] = 'none';
-  judgeAt = 0;
-  /** The kept wave from before the overdub in flight, to go back to if it is thrown away. */
-  baseWas: [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>] | null = null;
-  lost = 0;
-  /** Since when the wave has been neither with nor without the layer (ms, 0: it is one of them). */
-  oddAt = 0;
-  layerVersion = -1;
   penX = -1;
   penLvl = -1;
   penKind = '';
@@ -1156,105 +1134,6 @@ export function coverLanes(on: boolean): void {
   if (!on) ariaTick = ARIA_FRAMES;
 }
 
-/** The single rAF loop: draw every registered lane, then schedule the next frame. */
-/** How far the lane's wave now stands from the kept one (the sum over its bins); -1 where they do not compare. */
-function waveGap(view: PeakView, min: Float32Array, max: Float32Array, count: number, flip = false): number {
-  if (!view.min || !view.max || view.count !== count || count === 0) return -1;
-  let d = 0;
-  for (let p = 0; p < count; p++) {
-    const q = flip ? count - 1 - p : p;
-    d += Math.abs(view.min[q] - min[p]) + Math.abs(view.max[q] - max[p]);
-  }
-  return d;
-}
-function markLayer(lane: Lane, kind: LayerMark['kind'], n: number): void {
-  if (kind === lane.layerKind && n === lane.layers) return;
-  lane.layerKind = kind;
-  lane.layers = n;
-  lane.remaining?.onLayer?.({ kind, n });
-}
-/** The overdub in flight, or the one just ended, left nothing: the mark and its waves as they stood before it. */
-function dropLayer(lane: Lane): void {
-  lane.judgeAt = 0;
-  if (lane.baseWas) {
-    [lane.baseMin, lane.baseMax] = lane.baseWas;
-    lane.baseCount = lane.baseMin.length;
-    lane.baseWas = null;
-  }
-  markLayer(lane, lane.layerWas, lane.layerWas === 'out' ? lane.layers : Math.max(0, lane.layers - 1));
-}
-const JUDGE_MS = 160;
-/** An UNDO's or a lost layer's wave can reach the page in parts: only one that stays odd this long ends the mark. */
-const ODD_MS = 1000;
-/** The layer mark's own reading. The feed says neither a number of layers nor whether UNDO holds one out, so
- * both are read off the wave: an overdub that left the wave as it was laid none, and after one the wave stands at
- * the loop with it or without it, played either way round (REV). A wave that is neither (TRIM) ends the mark: no
- * mark says less than a wrong one. */
-function judgeLayer(lane: Lane, state: TrackState, was: TrackState | '', now: number): void {
-  if (state === 'EMPTY' || state === 'RECORDING') {
-    lane.judgeAt = 0;
-    markLayer(lane, 'none', 0);
-    return;
-  }
-  const lost = looper.lostLayersOf(lane.index);
-  if (lost !== lane.lost) {
-    lane.lost = lost;
-    dropLayer(lane);
-    return;
-  }
-  if (state === 'OVERDUBBING') {
-    if (was === 'OVERDUBBING') return;
-    lane.oddAt = 0;
-    lane.layerWas = lane.layerKind;
-    // over a layer held out, the new one takes its place
-    markLayer(lane, 'adding', lane.layerKind === 'out' ? lane.layers : lane.layers + 1);
-    return;
-  }
-  if (was === 'OVERDUBBING') lane.judgeAt = now + JUDGE_MS;
-  if (lane.judgeAt === 0 && lane.layerKind !== 'in' && lane.layerKind !== 'out') return;
-  if (lane.judgeAt > now) return;
-  looper.peaksInto(lane.index, peakScratch);
-  if (lane.judgeAt === 0 && peakScratch.version === lane.layerVersion) {
-    if (lane.oddAt > 0 && now - lane.oddAt > ODD_MS) {
-      lane.oddAt = 0;
-      markLayer(lane, 'none', 0);
-    }
-    return;
-  }
-  lane.layerVersion = peakScratch.version;
-  const base = waveGap(peakScratch, lane.baseMin, lane.baseMax, lane.baseCount);
-  if (lane.judgeAt > 0) {
-    lane.judgeAt = 0;
-    // A silent overdub is a layer to the engine: it is what UNDO now takes back, and one held out before it is gone.
-    if (base >= 0 && base < 0.01) lane.layers--;
-    const { min, max, count } = peakScratch;
-    if (!min || !max) return;
-    lane.fullMin = min.slice(0, count);
-    lane.fullMax = max.slice(0, count);
-    const n = lane.layers;
-    lane.layers = -1; // said again whatever it said before
-    markLayer(lane, n > 0 ? 'in' : 'none', n);
-    return;
-  }
-  const count = lane.baseCount;
-  const full = waveGap(peakScratch, lane.fullMin, lane.fullMax, count);
-  if (base < 0 || full < 0) {
-    lane.oddAt ||= now;
-    return;
-  }
-  const without = Math.min(base, waveGap(peakScratch, lane.baseMin, lane.baseMax, count, true));
-  const within = Math.min(full, waveGap(peakScratch, lane.fullMin, lane.fullMax, count, true));
-  let layer = 0;
-  for (let p = 0; p < count; p++) layer += Math.abs(lane.fullMin[p] - lane.baseMin[p]) + Math.abs(lane.fullMax[p] - lane.baseMax[p]);
-  // Reversed bins straddle the frames differently, so near is a fraction of the layer's own size.
-  if (Math.min(without, within) > 0.35 * layer + 0.01) {
-    lane.oddAt ||= now;
-    return;
-  }
-  lane.oddAt = 0;
-  markLayer(lane, without < within ? 'out' : 'in', lane.layers);
-}
-
 /** The pen: the live input's level where the playhead stands, at the lane's left edge while nothing runs or the
  * take still waits. Style writes only, on change. */
 const PEN_INSET = 13; // CSS px: the whole capsule stays on the glass
@@ -1283,19 +1162,17 @@ function drawPen(lane: Lane): void {
   }
 }
 
+/** The single rAF loop: draw every registered lane, then schedule the next frame. */
 function frame(now: number): void {
   for (const lane of lanes.values()) {
     const state = looper.stateOf(lane.index);
-    const was = lane.seen;
     if (state !== lane.seen) {
       if (state === 'OVERDUBBING') {
-        lane.baseWas = [lane.baseMin.slice(0, lane.baseCount), lane.baseMax.slice(0, lane.baseCount)];
         keepBase(lane, looper.peaksInto(lane.index, peakScratch));
         lane.lastVersion = -2;
       }
       lane.seen = state;
     }
-    judgeLayer(lane, state, was, now);
     if (covered) {
       // Another loop may land on the old length at another tempo: its grid is counted again.
       if (looper.masterFramesValue() !== lane.lastMasterFrames) lane.gridMaster = lane.lastMasterFrames = -1;

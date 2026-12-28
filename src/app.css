@@ -79,6 +79,8 @@
   --cap-hover: linear-gradient(#3b3f46, #2c3035);
   --cap-held: linear-gradient(#2a2e33, #23262a);
   --cap-off: linear-gradient(#1d2024, #191b1f);
+  --cap-on: linear-gradient(#e4dccd, #cdc4b4); /* a switch that is on: the one light key */
+  --on-legend: #15171a; /* the legend on it */
   --cap-light: inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 -1px 0 rgba(0, 0, 0, 0.28);
   --cap-wall: 0 3px 0 #15171a;
   --cap-contact: 0 4px 0 #050607, 0 5px 8px rgba(0, 0, 0, 0.55);
@@ -433,8 +435,8 @@ optgroup {
   background: linear-gradient(#24272c, #1e2125);
 }
 .k-key--latch:not(.lp-pb--fx)[aria-pressed='true']:not(:disabled) {
-  color: #15171a;
-  background: linear-gradient(#e4dccd, #cdc4b4);
+  color: var(--on-legend);
+  background: var(--cap-on);
   box-shadow: inset 0 2px 3px rgba(0, 0, 0, 0.28), inset 0 -1px 0 rgba(255, 255, 255, 0.35), 0 1px 0 #15171a, 0 2px 0 #050607;
 }
 /* on, and locked for now: still the light key, turned down */
