@@ -70,6 +70,10 @@ fn write_part(dir: &Path, stem: &str, part: &Path, offset: u64, total: u64, byte
     if total == 0 || (bytes.is_empty() && end < total) {
         return Err("A part of the export was empty.".to_string());
     }
+    // The folder may not be there yet: a fresh Linux home, or one the player removed.
+    if offset == 0 {
+        fs::create_dir_all(dir).map_err(io_failure)?;
+    }
     // What a crashed export left goes first, and a new file follows no link that name might be; a later
     // part only ever continues.
     let opened = if offset == 0 {
@@ -90,6 +94,12 @@ fn write_part(dir: &Path, stem: &str, part: &Path, offset: u64, total: u64, byte
     file.sync_all().map_err(io_failure)?;
     drop(file);
     land(dir, stem, part).map(Some)
+}
+
+/// Where exports land: the Downloads folder the system names, else `Downloads` in the player's home, which a
+/// Linux without `user-dirs.dirs` does not name.
+fn downloads(named: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    named.or_else(|| home.map(|home| home.join("Downloads")))
 }
 
 /// One part of the export `name`, `total` bytes long, whose bytes belong at `offset`, into `dir`. The
@@ -117,7 +127,7 @@ pub async fn export_save_part(request: tauri::ipc::Request<'_>, app: tauri::AppH
         tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
         _ => Vec::new(),
     };
-    let dir = app.path().download_dir().map_err(|_| "Windows did not name a Downloads folder.")?;
+    let dir = downloads(app.path().download_dir().ok(), app.path().home_dir().ok()).ok_or("No Downloads folder was found.")?;
     // Disk work, off the async runtime.
     let landed = tauri::async_runtime::spawn_blocking(move || save_part(&dir, &name, offset, total, &bytes))
         .await
@@ -246,6 +256,18 @@ mod tests {
         assert_eq!(save(&dir, 0, 5, b"three"), Ok(Some(dir.path("bleeploop-2026-10-31-1234 (3).zip"))));
         assert_eq!(fs::read(dir.path(NAME)).unwrap(), b"first");
         assert_eq!(fs::read(second).unwrap(), b"two");
+    }
+
+    #[test]
+    fn an_unnamed_downloads_folder_is_the_one_in_home() {
+        let home = Dir::new("home");
+        let named = Some(home.path("Nedlastinger"));
+        assert_eq!(downloads(named.clone(), Some(home.0.clone())), named);
+        assert_eq!(downloads(None, None), None);
+        let dir = downloads(None, Some(home.0.clone())).unwrap();
+        assert_eq!(dir, home.path("Downloads"));
+        assert_eq!(save_part(&dir, NAME, 0, 3, b"abc"), Ok(Some(dir.join(NAME))), "a missing folder is made");
+        assert_eq!(fs::read(dir.join(NAME)).unwrap(), b"abc");
     }
 
     #[test]
