@@ -169,11 +169,18 @@ await probe(async ({ open }) => {
   await emit({ events: [{ Beat: { frame: 12000, beatInBar: 1, countLeft: 3, clicked: true } }], anchor: anchorAt(12000) });
   assert.equal(await count(0).textContent(), '3');
   assert.ok(await page.locator('.transport__beat').nth(1).evaluate((el) => el.classList.contains('on')), 'beat LED 2 lit');
+  assert.equal(await page.locator('.transport__pos-v').textContent(), '—', 'a count-in is no position');
 
   await emit({ events: [laneEvent(0, lane('Recording')), { Beat: { frame: BAR, beatInBar: 0, countLeft: 0, clicked: true } }], anchor: anchorAt(BAR) });
   assert.equal(await lanes.nth(0).getAttribute('data-state'), 'rec');
   assert.equal(await lanes.nth(0).locator('.lp-lane__state').textContent(), 'REC');
   assert.equal((await lanes.nth(0).locator('.lp-core__word').textContent()).trim(), 'LOOP', 'the big key says what its next press gives, which carries REC past colour (D14)');
+
+  // The take that sets the loop's length counts its bars, in the display's large figure: 5.2 beats in at 121 BPM.
+  await emit({ anchor: anchorAt(Math.round((5.2 * RATE * 60) / 121)) });
+  await page.waitForFunction(() => /^2\.[2-4]$/.test(document.querySelector('.transport__pos-v').textContent), undefined, { timeout: 1500 });
+  assert.ok(await page.locator('.transport__glass').evaluate((el) => el.classList.contains('has-loop')), 'a first take shows its position large');
+  assert.equal((await page.locator('.transport__loop-v').textContent()).trim(), '—', 'and promises no loop length');
 
   // ── The committed loop: state, readout, a playhead from the clock anchor ──────────────────────
   const committed = lane('Playing', { length: BAR, canReverse: true });
