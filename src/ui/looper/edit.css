@@ -83,6 +83,7 @@
   letter-spacing: 0.06em;
 }
 .edit__glyph {
+  filter: grayscale(1); /* a Linux font draws TRIM's scissors in colour */
   width: 14px;
   text-align: center;
 }

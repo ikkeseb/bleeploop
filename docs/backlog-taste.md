@@ -18,6 +18,11 @@ added a line.
   https://thundercode.se/work/alesso/.
 - **The master meter reads weak (the owner's eye on the running app, 2026-11-20, not urgent):** the
   ladder and its scale (-48 … 0) beside the master knob; which of the two he means is unread. (kept 2026-12-09)
+- **Three marks a first-time player misread (two fresh walks of the Linux app, 2026-12-28; sketched, not built):**
+  the meter between the speaker and the master knob is the record level, so it lies flat while loops play: the
+  speaker beside the knob and IN before the meter? Master mute shows as a small x while the lanes say PLAYING in
+  green: the light key, MUTED in the value window and the lanes in grey? CLR on one track of several has no way
+  back (✕ ALL has): its own UNDO lit until the lane records again (needs the engine to hold the cleared take)?
 - **The REVERB and RING MOD faces (unseen, an agent's design; the browser rig and `lf.chainNative` only):**
   REVERB shows its output's last 6 s as one body under one LEVEL knob; RING MOD its carrier at FREQ on a log
   ruler, FREQ in whole Hz with the nearest note. Siblings of the OTT's and the ECHO's? Is the empty right of
