@@ -71,7 +71,7 @@ it answered and refill this list from § Not heard yet: at most five, and the do
 Built, and proven by machine where a probe reaches, but never played. A line leaves when a jam answers
 it, or when it ages out (`AGENTS.md` § Standing rules).
 
-Everything built before 2026-12-10 that no jam answered and no line below names is machine-verified,
+Everything built before 2026-12-15 that no jam answered and no line below names is machine-verified,
 never heard; git history holds the older lines.
 
 ### On the listening sheet
@@ -122,6 +122,7 @@ settles.
 Guitar in, ASIO or JACK, a pedal where named: feel, latency, devices, drivers, plugins, MIDI hardware, and
 anything else that needs the interface or a real plugin.
 
+- While HALVE waits, tap CLEAR twice on another track. Does a quick pair clear it and a pair four seconds apart leave it playing? (2026-12-29, Windows, machine: `tests/actions.rs`)
 - Fill all five lanes with 60-second takes and play on for a long while, moving faders as you go. Does the screen keep moving while the jam saves itself, REC answer at once, and the app stay up? (2026-12-24; Linux; machine: `feed-channel` guard, `appimage-chain` P0.rt-limit, `recovery-playback`)
 - Open the app with a jam saved: the loops come in about a quarter of a second sooner. Is everything there, the guitar's
   sound right from the first note, and nothing cut at the start? (2026-12-25; Linux; dev only until heard; machine:
@@ -147,11 +148,6 @@ anything else that needs the interface or a real plugin.
   Let go early in bar 3 on lane 2. Does that cut the FIXED take short like an early REC/DUB
   press? Listen for lane 2's first two bars twice. Lane 3 should stay empty.
   (machine: `tests/take_chain.rs`, `engine-seam`; no rig probe runs a chain)
-- A new take's first time round (2026-12-12): it began a few milliseconds (the device round trip) after the
-  downbeat, cut in; it now plays from the downbeat itself (a free take stopped by hand after the bar line still comes
-  in at the press). With FIXED on, record a first take, a later one and a chain that each open on a hard pick: does
-  every loop's first repeat land on the downbeat with the attack whole, with no click where the take turns into a
-  loop? (machine: `tests/take_heard.rs`)
 - Both slots LIVE and empty on the same input: the dry input plays and records once, at the louder slot's
   level (it summed, +6 dB); a slot with a unit beside it still adds its own. Does the level hold when either
   slot's LIVE toggles or its level moves, with no click? (machine: `tests/slots.rs`; the Windows callback's side is unplayed)

@@ -1351,7 +1351,7 @@ impl Looper {
     /// spoken as refusals. Every press but CLEAR disarms a pending CLEAR; HOLD's release only when it ends
     /// a capture (a release that does nothing is not a press, as in the Web Audio looper). An accepted HOLD press
     /// remembers lane `i` for its control's release; a refused one leaves that release nothing to end.
-    pub fn action(&mut self, cx: &mut Cx, i: usize, action: Action) -> Applied {
+    pub fn action(&mut self, cx: &mut Cx, i: usize, action: Action, pressed: Frame) -> Applied {
         if !matches!(action, Action::Clear | Action::Release(_)) {
             self.clear_armed = None;
         }
@@ -1387,7 +1387,7 @@ impl Looper {
             Action::Clear => {
                 if self.lanes[i].state == LaneState::Empty {
                     refuse(cx, Refusal::NoClear);
-                } else if self.clear_armed.is_some_and(|(lane, until)| lane == i && cx.now < until) {
+                } else if self.clear_armed.is_some_and(|(lane, until)| lane == i && pressed < until) {
                     // Confirmed now: the arm is spent, and a CLEAR held for the lane's block job keeps the
                     // decision, however late the job ends past the window.
                     self.clear_armed = None;
@@ -1396,10 +1396,14 @@ impl Looper {
                         applied => applied,
                     };
                 } else {
-                    // The window's last frame is the last `f` with `(f - now) * 1000 < CONFIRM_WINDOW_MS * rate`.
+                    // A HALVE waiting for the boundary can hold several presses. The window starts
+                    // on the press, so draining the queue cannot turn old presses into a double tap.
                     let window = (CONFIRM_WINDOW_MS * self.sample_rate as Frame + 999) / 1000;
-                    self.clear_armed = Some((i, cx.now + window));
-                    refuse(cx, Refusal::ConfirmClear);
+                    let until = pressed + window;
+                    self.clear_armed = Some((i, until));
+                    if cx.now < until {
+                        refuse(cx, Refusal::ConfirmClear);
+                    }
                 }
             }
             Action::NextTrack => self.select((i + 1) % TRACK_COUNT),
@@ -2340,10 +2344,6 @@ impl Looper {
     /// Run everything scheduled for `cx.now`.
     pub fn events(&mut self, cx: &mut Cx) {
         let now = cx.now;
-        // A pending CLEAR's window ends on its frame, so the feed's `clear_armed` drops on it.
-        if self.clear_armed.is_some_and(|(_, until)| until <= now) {
-            self.clear_armed = None;
-        }
         for i in 0..TRACK_COUNT {
             if self.lanes[i].switch_at.is_some_and(|at| at <= now) {
                 self.switch_audible(i, now);
@@ -3032,6 +3032,11 @@ impl Looper {
     /// holds every lane's mix back: that replay is not all applied, so the mix would not be the one it
     /// sets.
     pub fn publish(&mut self, cx: &mut Cx, mixes: bool) {
+        // Expire after this frame's presses drain. Two delayed presses can still confirm by their
+        // own timestamps, but a stale arm must never reach the feed.
+        if self.clear_armed.is_some_and(|(_, until)| until <= cx.now) {
+            self.clear_armed = None;
+        }
         for i in 0..TRACK_COUNT {
             let info = self.info(i);
             if self.published[i] != Some(info) && cx.feed.push(Event::Lane { frame: cx.now, lane: i as u8, info }) {

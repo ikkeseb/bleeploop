@@ -684,7 +684,7 @@ impl Engine {
             tuner: &mut self.tuner,
             tuner_owed: &mut self.tuner_owed,
         };
-        apply(&mut self.looper, &mut cx, &mut at, command) == Applied::Done
+        apply(&mut self.looper, &mut cx, &mut at, command, self.next_frame) == Applied::Done
     }
 
     /// While no device runs and the host holds the engine: shut slot `slot`'s live gate at once, with no
@@ -1207,7 +1207,7 @@ fn apply_due(pending: &mut [Option<Pending>; MAX_PENDING], dropped: &mut u64, lo
                 continue;
             }
         }
-        match apply(looper, cx, at, p.command) {
+        match apply(looper, cx, at, p.command, p.frame) {
             Applied::WaitUntil(when) => insert(pending, dropped, Pending { frame: when.max(f + 1), held: true, ..p }),
             Applied::Held(when, command) => insert(pending, dropped, Pending { frame: when.max(f + 1), command, held: true, ..p }),
             Applied::Done => {}
@@ -1431,7 +1431,7 @@ struct Apply<'a> {
     tuner_owed: &'a mut bool,
 }
 
-fn apply(looper: &mut Looper, cx: &mut Cx, at: &mut Apply, command: Command) -> Applied {
+fn apply(looper: &mut Looper, cx: &mut Cx, at: &mut Apply, command: Command, pressed: Frame) -> Applied {
     let now = cx.now;
     // A looper press disarms a pending pedal CLEAR: every gesture here, the on-screen controls' too, and
     // `Press`, which a pedal sends before the setting it toggles. An action decides for itself
@@ -1506,7 +1506,7 @@ fn apply(looper: &mut Looper, cx: &mut Cx, at: &mut Apply, command: Command) -> 
         Command::Action(action) => {
             let Some(i) = looper.press_lane(action) else { return Applied::Done };
             let i = i as u8;
-            match apply(looper, cx, at, Command::ActionOn(i, action)) {
+            match apply(looper, cx, at, Command::ActionOn(i, action), pressed) {
                 Applied::WaitUntil(at) => Applied::Held(at, Command::ActionOn(i, action)),
                 done => done,
             }
@@ -1514,7 +1514,7 @@ fn apply(looper: &mut Looper, cx: &mut Cx, at: &mut Apply, command: Command) -> 
         Command::ActionOn(i, action) => {
             let Some(i) = lane(i) else { return Applied::Done };
             let before = looper.selected();
-            let applied = looper.action(cx, i, action);
+            let applied = looper.action(cx, i, action, pressed);
             if looper.selected() != before {
                 cx.feed.push(Event::Selected { frame: now, lane: looper.selected() as u8 });
             }

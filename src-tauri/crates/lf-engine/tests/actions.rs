@@ -498,6 +498,28 @@ fn a_clear_confirmed_in_its_window_clears_after_a_block_job_that_ends_past_it() 
     assert!(!fed_clear(&rig, 0).0, "and nothing is armed again");
 }
 
+#[test]
+fn clears_held_behind_halve_use_the_time_between_presses() {
+    for (confirm, expected) in [(7.0, LaneState::Playing), (4.0, LaneState::Empty)] {
+        let mut rig = two_lanes_on(Rig::with(Opts { loop_seconds: 20.0, ..Default::default() }), 8);
+        let boundary = rig.next_boundary();
+        let start = boundary - rig.master();
+        for second in [1.0, 2.0] {
+            rig.advance_to(start + rig.seconds(second));
+            rig.press(Command::ActionOn(0, Action::Halve));
+        }
+        for second in [3.0, confirm] {
+            rig.advance_to(start + rig.seconds(second));
+            assert!(rig.engine.holding(), "the second HALVE still waits for the boundary");
+            rig.press(Command::ActionOn(1, Action::Clear));
+        }
+        rig.advance_to(boundary + 1);
+        rig.idle();
+        assert_eq!(rig.state(1), expected, "second press at {confirm} s");
+        assert!(!fed_clear(&rig, 1).0, "no stale confirmation prompt");
+    }
+}
+
 fn fed_clear(rig: &Rig, i: usize) -> (bool, Frame) {
     rig.events
         .iter()
