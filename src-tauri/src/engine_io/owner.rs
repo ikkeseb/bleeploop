@@ -89,10 +89,9 @@ pub(crate) struct OwnerLink {
 }
 
 /// Who opens: the player (`EngineHost::open`, a live pick past the stream, and the reopen after a driver
-/// switch; `force` lets a switch drop the loops at another rate); the owner's reopen of the device that
-/// runs, where Windows moved its default, and the rollback of an open held to the rate rule (`Follow`:
-/// held to the player's rule, never forced); or the owner on its own (a loss's recovery or fallback, the
-/// device a forced switch or a replaced engine reopens), which never refuses a rate.
+/// switch; `force` lets a switch drop the loops at another rate); a moved default, recovery after loss
+/// or an unforced rollback (`Follow`: held to the player's rule, never forced); or the device a forced
+/// switch or a replaced engine reopens (`Owner`), which never refuses a rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum By {
     Player { force: bool },
@@ -872,9 +871,8 @@ impl<D: Driver> Owner<D> {
         }
     }
 
-    /// A stream died: stop without a fade, report it, and try the fallbacks in order. One that runs at
-    /// another rate builds a new engine and the loops leave with the old one, whether or not its streams
-    /// then start: `LoopsDropped` says so, once.
+    /// A stream died: stop without a fade, report it, and try the fallbacks in order. The punch-out
+    /// may have just committed the only copy of a take. Never rebuild over it at another rate.
     fn lose(&mut self, bits: u8) {
         let Some(active) = self.active.as_ref() else { return };
         let (lost, backend, reason) = (active.request.clone(), active.spec.backend, error_text(&active.run));
@@ -887,7 +885,7 @@ impl<D: Driver> Owner<D> {
         let engine = self.core.engine_gen.load(Acquire);
         let (input, output) = (bits & super::callback::Side::Input as u8 != 0, bits & super::callback::Side::Output as u8 != 0);
         for next in transition::fallbacks(&lost, input, output) {
-            let result = self.open(next.clone(), By::Owner);
+            let result = self.open(next.clone(), By::Follow);
             // A new engine since (here only another rate builds one), whether or not its streams then
             // started: the loops left with the old one.
             let dropped = match (held, self.core.rate()) {

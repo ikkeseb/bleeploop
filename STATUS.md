@@ -122,6 +122,7 @@ settles.
 Guitar in, ASIO or JACK, a pedal where named: feel, latency, devices, drivers, plugins, MIDI hardware, and
 anything else that needs the interface or a real plugin.
 
+- Unplug ASIO mid-take with only a different-rate output left. Can you save the completed bars in silence and play them again on reconnect? (2026-12-29, Windows, dev only pending the fallback decision)
 - Stop the second FIXED 4 take of a CHAIN one bar early over a 12-bar loop. Do its three bars repeat from the note you started with? (2026-12-29, dev only until heard, machine: `tests/take_chain.rs`)
 - While HALVE waits, tap CLEAR twice on another track. Does a quick pair clear it and a pair four seconds apart leave it playing? (2026-12-29, Windows, machine: `tests/actions.rs`)
 - Fill all five lanes with 60-second takes and play on for a long while, moving faders as you go. Does the screen keep moving while the jam saves itself, REC answer at once, and the app stay up? (2026-12-24; Linux; machine: `feed-channel` guard, `appimage-chain` P0.rt-limit, `recovery-playback`)

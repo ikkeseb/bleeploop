@@ -106,7 +106,7 @@
 //!   has none (also a default whose capture format did not read at the open), an open of the same
 //!   request reopens there; neither the player's nor the owner's reopen of the running device rebuilds
 //!   the engine at another rate while it holds audio (unless the player forces it), a stream that faulted
-//!   since included (its loss then reports the drop), and neither does the rollback of a guarded open.
+//!   since included, and neither does the rollback of a guarded open.
 //!   The status carries each slot's read with the pick it answers (`DeviceStatus::input_requests`), so the
 //!   UI tells a fallback from a switch not yet answered. A live pick waits and is undone as an open is.
 //! - **Loops never leave on a player's switch unasked.** An open that would build an engine at another
@@ -117,10 +117,8 @@
 //!   `SESSION_WAIT`, and the stopped device reopens, reported [`DeviceEvent::Lost`] if it does not)
 //!   until the UI confirms and opens again with `force`. An unforced switch that fails to start, or that
 //!   its caller gave up on, reopens what it replaced under the same rule (a refusal reported `Lost`). The
-//!   owner's own reopens
-//!   (a loss's recovery or fallback, a replaced engine) go ahead; a loss's fallback that rebuilds the
-//!   engine at another rate reports [`DeviceEvent::LoopsDropped`], whether or not that device then
-//!   starts, and the UI keeps the loops in its recovery (`src/session/autosave.ts`).
+//!   owner's recovery after a loss follows the same rule: a fallback at another rate can start only
+//!   with an empty engine. Otherwise the loops stay available for saving and a same-rate reopen.
 //! - **`Core::running` is up from just before the streams start until just after they drop,** so a
 //!   slot host never takes the engine lock from under a callback (it waits on its port instead). The
 //!   owner raises it under the engine lock, and a slot host checks it again once it holds the lock.

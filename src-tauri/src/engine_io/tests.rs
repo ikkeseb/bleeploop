@@ -518,43 +518,41 @@ fn a_lost_asio_device_that_cannot_come_back_falls_back_to_the_wasapi_defaults() 
 }
 
 #[test]
-fn a_lost_device_whose_fallback_runs_at_another_rate_says_the_loops_left_the_engine() {
+fn a_loss_keeps_the_punched_out_take_when_only_another_rate_can_start() {
     let mut h = Harness::new();
     h.fake.set_input(tone);
     h.fake.wasapi.lock().unwrap()[0].1.rate = 44_100;
     h.open(asio(Some(256)));
-    h.record_loop();
+    h.send(Command::SetBpm(120.0));
+    h.send(Command::SetSlotLive(0, true));
+    h.send(Command::RecDub(0));
+    h.wait_lane("the take starts", 0, |i| i.state == LaneState::Recording && !i.armed);
+    h.play(5 * RATE); // Two and a half bars. No committed loop has reached recovery yet.
     h.fake.fail_starts.store(1, SeqCst);
     h.fake.fatal.store(Side::Output as u8, SeqCst);
-    let events = h.device_events(3);
-    assert!(matches!(events[0], DeviceEvent::Lost { backend: AudioBackend::Asio, .. }), "{events:?}");
-    assert!(matches!(&events[1], DeviceEvent::Fallback(s) if (s.backend, s.sample_rate) == (AudioBackend::Wasapi, 44_100)), "{events:?}");
-    assert_eq!(events[2], DeviceEvent::LoopsDropped { device: "Fake ASIO".into(), from: 48_000, to: 44_100 }, "the UI keeps them in recovery");
-    assert!(!h.host.core.holds_audio(), "a new engine at 44.1 kHz, empty");
-    assert_eq!(h.host.status().map(|s| s.sample_rate), Some(44_100));
+    let mut events = h.device_events(1);
+    h.owner_settled();
+    events.extend(h.host.take_device_events());
+    assert!(matches!(events.as_slice(), [DeviceEvent::Lost { backend: AudioBackend::Asio, .. }]), "{events:?}");
+    assert_eq!((h.host.status(), h.host.core.rate()), (None, Some(48_000)));
+    let (header, kept) = session_parts(&h.host.snapshot(false).expect("the take saves while disconnected"));
+    assert_eq!(header["masterLengthFrames"], 4 * RATE);
+    assert!(kept.iter().any(|x| x.abs() > 0.1), "the take holds the input");
+    h.open(asio(Some(256)));
+    let (_, back) = session_parts(&h.host.snapshot(false).expect("the take after reconnect"));
+    assert_eq!(max_diff(&kept, &back), 0.0);
+    assert_eq!(back.len(), kept.len());
 }
 
 #[test]
-fn a_fallback_that_rebuilds_at_another_rate_and_then_fails_still_says_the_loops_left_the_engine() {
-    let mut h = Harness::new();
-    h.fake.set_input(tone);
+fn a_loss_can_still_fall_back_at_another_rate_when_the_engine_is_empty() {
+    let h = Harness::new();
     h.fake.wasapi.lock().unwrap()[0].1.rate = 44_100;
     h.open(asio(Some(256)));
-    h.record_loop();
-    // The ASIO rebuild fails at 48 kHz; the WASAPI default builds an engine at 44.1 kHz, then fails too.
-    h.fake.fail_starts.store(2, SeqCst);
+    h.fake.fail_starts.store(1, SeqCst);
     h.fake.fatal.store(Side::Output as u8, SeqCst);
-    until("both fallbacks tried", || h.fake.fail_starts.load(SeqCst) == 0);
-    // Queued behind the loss: the owner takes it once its fallbacks are done.
-    h.host.close().unwrap();
-    let events = h.host.take_device_events();
-    assert!(matches!(events[0], DeviceEvent::Lost { backend: AudioBackend::Asio, .. }), "{events:?}");
-    assert_eq!(
-        events[1..],
-        [DeviceEvent::LoopsDropped { device: "Fake ASIO".into(), from: 48_000, to: 44_100 }],
-        "the loops left with the 48 kHz engine though no device started"
-    );
-    assert_eq!((h.host.status(), h.host.core.rate()), (None, Some(44_100)));
+    let events = h.device_events(2);
+    assert!(matches!(&events[1], DeviceEvent::Fallback(s) if (s.backend, s.sample_rate) == (AudioBackend::Wasapi, 44_100)), "{events:?}");
 }
 
 #[test]
@@ -801,9 +799,9 @@ fn a_live_pick_that_no_longer_reads_past_the_stream_once_resolved_never_stops_it
 
 // The owner's reopen where Windows moved the default (a pick past the stream on a four-input interface)
 // finds the stream faulted by the time it opens, and the interface at another rate: it never rebuilds the
-// engine over the take on its own. The dead stream is a loss, and its fallback says the loops left.
+// engine over the take on its own. The dead stream is a loss, and its fallback must keep the take too.
 #[test]
-fn the_owners_reopen_on_a_moved_default_whose_stream_faulted_never_drops_held_audio_unreported() {
+fn the_owners_reopen_on_a_moved_default_whose_stream_faulted_keeps_the_take() {
     let mut h = Harness::new();
     h.open(DeviceRequest { input_channels: [Some(Pair([2, 3])), None], ..wasapi(None, None) });
     start_take(&mut h);
@@ -819,11 +817,12 @@ fn the_owners_reopen_on_a_moved_default_whose_stream_faulted_never_drops_held_au
         std::thread::sleep(Duration::from_millis(50));
     }));
     h.fake.move_default("interface", FakeDevice { in_channels: 4, ..FakeDevice::new("Interface", 48_000, 480) });
-    until("a run at 44.1 kHz", || h.host.status().is_some_and(|s| s.sample_rate == 44_100));
-    // The loss, its recovery and the drop (reported after the recovery's status is out).
-    let events = h.device_events(3);
-    assert!(matches!(events.first(), Some(DeviceEvent::Lost { .. })), "the dead stream is a loss: {events:?}");
-    assert!(events.iter().any(|e| matches!(e, DeviceEvent::LoopsDropped { from: 48_000, to: 44_100, .. })), "the loops' drop is reported: {events:?}");
+    let mut events = h.device_events(1);
+    h.owner_settled();
+    events.extend(h.host.take_device_events());
+    assert!(matches!(events.as_slice(), [DeviceEvent::Lost { .. }]), "the dead stream is a loss: {events:?}");
+    assert_eq!((h.host.status(), h.host.core.rate()), (None, Some(48_000)));
+    assert!(h.host.core.holds_audio(), "the punched-out take is held");
 }
 
 // A live pick's reopen on a four-input default that fails to start, with Windows' default at another rate
