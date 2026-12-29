@@ -201,6 +201,46 @@ fn a_take_on_a_lane_not_chained_hands_off_nothing() {
 }
 
 #[test]
+fn a_shortened_chain_take_repeats_from_its_own_downbeat() {
+    // ABC starting on bar 5 of 12 (the master starts with C), then bar 13 of 16
+    // (the first repeat crosses the end of the master).
+    for (bars, last) in [(12, 2), (16, 4)] {
+        let align = 1920;
+        let mut rig = Rig::with(Opts { align, loop_seconds: 33.0, ..Opts::default() });
+        rig.set(Command::SetBpm(120.0));
+        let bar = rig.fpb();
+        assert_eq!(rig.record_first_take(0, bars, 0), bars * bar);
+        rig.set(Command::SetFixedLength(true));
+        rig.set(Command::SetFixedBars(4.0));
+        for i in 1..=last {
+            rig.set(Command::SetChain(i, true));
+        }
+        rig.press(Command::RecDub(1));
+
+        // Only the last lane has sound. Play ABC, then stop in the last beat of C.
+        let offset = 4 * (last as Frame - 1);
+        let start = rig.start_frame() + offset * bar;
+        rig.advance_to(start);
+        rig.set_input(code);
+        rig.advance_to(start - align + 3 * bar - bar / 8);
+        assert_eq!(rig.window(), Some((last as usize, Some(start), Some(start + 4 * bar))));
+        rig.press(Command::RecDub(last));
+        let repeat = start - align + 3 * bar;
+        rig.advance_to(repeat);
+        rig.keep_output();
+        rig.advance(3 * bar);
+        assert_eq!(mismatches(&lanes_heard(&rig), start), 0, "ABC from the seam through commit");
+
+        let pcm = rig.pcm(last as usize);
+        assert_eq!(pcm.len() as Frame, bars * bar);
+        for (i, samples) in pcm.chunks_exact(bar as usize).enumerate() {
+            let source = (i as Frame - offset).rem_euclid(bars) % 3;
+            assert_eq!(mismatches(samples, start + source * bar), 0, "master bar {}", i + 1);
+        }
+    }
+}
+
+#[test]
 fn a_length_that_does_not_tile_the_loop_chains_nothing() {
     // FIXED 3 over a 4-bar loop would hand off mid-loop and tile the next lane from the wrong bar: an
     // ordinary take instead.

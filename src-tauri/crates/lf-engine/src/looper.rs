@@ -251,9 +251,10 @@ struct Recorder {
     /// closing on its own hands the recorder to the next chained EMPTY lane (`finish_capture`); a stop
     /// press or a punch-out clears it, ending the chain there.
     chain: bool,
-    /// Overdub: the loop position of its first input frame, frames summed so far, and the undo state
-    /// before it (restored if the layer is discarded).
+    /// Loop position of the first input frame of an overdub or a take handed on by CHAIN.
     first_pos: Frame,
+    /// Overdub: frames summed so far and the undo state
+    /// before it (restored if the layer is discarded).
     summed: Frame,
     prev_undo_valid: bool,
     prev_spare_reversed: bool,
@@ -433,6 +434,9 @@ impl Visit {
 enum JobKind {
     /// Rewrite a committed take's padding and tiling in place (grid `TakeFill`).
     Fill { buf: usize, fill: TakeFill },
+    /// A shortened chain take repeats from the handoff (`visit.lo`). Read the original take from
+    /// the spare buffer: the start of the master can no longer double as the source of the repeat.
+    Tile { src: usize, dst: usize, period: Frame },
     /// Copy `src` into `dst` position by position.
     Copy { src: usize, dst: usize },
     /// A discarded overdub layer: copy the pre-layer loop back, then return the previous undo target.
@@ -467,7 +471,7 @@ impl Job {
     fn writes(&self) -> usize {
         match self.kind {
             JobKind::Fill { buf, .. } => buf,
-            JobKind::Copy { dst, .. } | JobKind::Restore { dst, .. } | JobKind::LaneCopy { dst, .. } | JobKind::Trim { dst, .. } => dst,
+            JobKind::Tile { dst, .. } | JobKind::Copy { dst, .. } | JobKind::Restore { dst, .. } | JobKind::LaneCopy { dst, .. } | JobKind::Trim { dst, .. } => dst,
         }
     }
 
@@ -492,6 +496,7 @@ impl Job {
         }
         Some(match self.kind {
             JobKind::Fill { buf, fill } => fill.source(idx as Frame).map_or([0.0; 2], |s| bufs[buf][s as usize]),
+            JobKind::Tile { src, period, .. } => bufs[src][(q % period) as usize],
             JobKind::Copy { src, .. } | JobKind::Restore { src, .. } => bufs[src][idx],
             JobKind::LaneCopy { src, shift, .. } => bufs[src][((idx as Frame + v.modulus - shift) % v.modulus) as usize],
             JobKind::Trim { src, fill, reversed, .. } => {
@@ -1715,6 +1720,7 @@ impl Looper {
             // hands-free press acts on the lane that records. Past the last one, nothing records.
             if let Some(next) = (1..TRACK_COUNT).map(|k| (i + k) % TRACK_COUNT).find(|&k| self.lanes[k].chained && self.lanes[k].state == LaneState::Empty) {
                 self.start_recording(cx, next, Some(seam));
+                self.rec.as_mut().unwrap().first_pos = loop_pos(seam - rec.align, self.anchor, self.master);
                 if let Some(control) = chain_hold {
                     self.holds[control] = Some(next);
                 }
@@ -1769,11 +1775,11 @@ impl Looper {
             return None;
         }
         let (fill, bars) = self.take_loop(w, rec.bar);
-        // Where the seam falls in the loop the commit makes: the take's frame 0 is that loop's boundary.
+        // A chain handoff can put the take's frame 0 partway through the master.
         let pos = match bars {
             Some(_) if self.master == 0 => loop_pos(seam, rec.downbeat?, fill.master),
             Some(_) => loop_pos(seam, self.multiply_anchor(&rec), fill.master),
-            None => loop_pos(seam, self.anchor, self.master),
+            None => loop_pos(seam, self.anchor + rec.first_pos, self.master),
         };
         (fill.source(pos) == Some(0) && pos + rec.align <= fill.master && rec.align <= fill.untouched()).then_some((rec.lane, seam))
     }
@@ -1811,7 +1817,13 @@ impl Looper {
         }
         let master = self.master;
         let reader = loop_pos(cx.now, self.anchor, master);
+        // A full chain take already repeats in phase. An early stop can leave a different number
+        // of bars: repeat from the bar played, even when the first repeat crosses the master boundary.
+        let tile = bars.is_none() && fill.raw >= fill.period && rec.first_pos != 0 && (rec.first_pos % fill.period != 0 || master % fill.period != 0);
         let t = &mut self.lanes[i];
+        if tile {
+            std::mem::swap(&mut t.live, &mut t.spare);
+        }
         t.length = master;
         t.written = master;
         t.armed = false;
@@ -1822,7 +1834,11 @@ impl Looper {
         t.state = if rec.stop_playback { LaneState::Stopped } else { LaneState::Playing };
         t.chained = false;
         let lo = fill.untouched();
-        if lo < master {
+        if tile {
+            let kind = JobKind::Tile { src: t.spare, dst: t.live, period: fill.period };
+            let visit = Visit { lo: rec.first_pos, span: master, off: loop_pos(reader, rec.first_pos, master), modulus: master };
+            self.push_job(cx.now, cx.now, i, kind, visit);
+        } else if lo < master {
             // Start where playback reads next, so the fill stays ahead of it.
             let off = if reader >= lo { reader - lo } else { 0 };
             let buf = t.live;
@@ -2521,7 +2537,7 @@ impl Looper {
                     self.resume(cx, to, None);
                 }
             }
-            JobKind::Fill { .. } | JobKind::Copy { .. } | JobKind::Trim { .. } => {}
+            JobKind::Fill { .. } | JobKind::Tile { .. } | JobKind::Copy { .. } | JobKind::Trim { .. } => {}
         }
         // A multiply's extension is done once the lane has no job left: playback reads it whole.
         if self.jobs.iter().flatten().all(|j| j.lane != job.lane) {
@@ -2575,6 +2591,15 @@ impl Looper {
                 let data = &mut self.bufs[buf];
                 visit.runs(from, to, |a, b| fill_run(data, fill, a, b));
                 buf
+            }
+            JobKind::Tile { src, dst, period } => {
+                let (take, data) = pair(&mut self.bufs, src, dst);
+                // A run crosses neither the handoff nor the master boundary.
+                visit.runs(from, to, |a, b| {
+                    let origin = if a as Frame >= visit.lo { visit.lo } else { visit.lo - visit.modulus };
+                    shifted_run(take, data, period as usize, origin.rem_euclid(period) as usize, a, b);
+                });
+                dst
             }
             JobKind::Copy { src, dst } | JobKind::Restore { src, dst, .. } => {
                 let (s_buf, d_buf) = pair(&mut self.bufs, src, dst);
