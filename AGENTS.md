@@ -75,9 +75,9 @@ Harness auto-load of nested files is not reliable: open the briefing yourself.
   commit `main` moves to, and tell the owner what changed for them. A check its path filter skipped there
   counts by its latest run on `dev` before that commit, which must be green. Before moving it they check every
   incoming commit for a limit the owner set, such as dev only, and stop before the first one that has it.
-  The owner's word is still needed for a release, for a change to how saved jams are stored, and for
-  anything the owner asked to try first; without it the last two stop `main` like any other limit, also
-  when they are already on `dev`. Commit and push to `dev` whenever the gates are green. A writer runs what its change reaches: `pnpm typecheck`, `pnpm lint`,
+  The owner's word is still needed for a change to how saved jams are stored and for anything the owner
+  asked to try first; without it both stop `main` and a release like any other limit, also when they are
+  already on `dev`. When a release itself needs that word: the releases rule below. Commit and push to `dev` whenever the gates are green. A writer runs what its change reaches: `pnpm typecheck`, `pnpm lint`,
   the one guard `node verify/guards/<name>.mjs`, `pnpm test:engine --changed` and `pnpm probe --changed`
   (each picks what the change reaches and says when nothing does); the whole round (`pnpm test:engine`,
   `pnpm probe --ci`) is CI's, on every push its path filters reach, and gates a release. Once on the integrated tree, never per writer: `pnpm rust:check` (Windows: cargo check
@@ -88,9 +88,11 @@ Harness auto-load of nested files is not reliable: open the briefing yourself.
 - **Every workflow runs with `permissions: contents: read`** (a job that must write widens only
   itself), pins each action by commit sha with the major tag as a trailing comment (bump both
   together), and checks out with `persist-credentials: false`.
-- **Releases and repo housekeeping are the agents' job, end to end:** on the owner's word for that
-  release, version, tag and publish (procedure: the `.github/workflows/build-exe.yml` header); stale
-  drafts, branches and worktrees, doc markers. Do them; never hand the work to the owner. The owner and a few testers play the published
+- **Releases and repo housekeeping are the agents' job, end to end:** version, tag and publish
+  (procedure: the `.github/workflows/build-exe.yml` header); stale drafts, branches and worktrees, doc
+  markers. Do them; never hand the work to the owner. A release waits for the owner's word, unless the
+  owner clearly ordered it, or it is a fix, small or plainly good: then agents release it when its gates
+  are green and tell the owner. The owner and a few testers play the published
   release, so each platform waits for its green gates. Only Windows also requires
   `release:smoke` (see the workflow header for exceptions).
 - **Tracked files are impersonal:** roles ("the owner"), never a person's name,
