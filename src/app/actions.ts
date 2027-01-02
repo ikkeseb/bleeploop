@@ -1,4 +1,5 @@
 import { activeSlot, slotOff, slotPlugins } from '../ui/state/instrument';
+import { chainShown, chainTakesInput } from '../ui/state/chain';
 import { liveInPlay } from '../ui/state/native-io';
 import { platform, sendEngine, type EngineAction, type UnitEffectKindId } from '../platform';
 import { pressGoLive } from '../ui/instrument/live';
@@ -111,12 +112,12 @@ export function isLaneAction(id: ActionId): id is LaneActionId {
 /** GO LIVE's slot: the active one, unless only the other slot has GO LIVE in play (`liveInPlay`: a tone
  * reload holds it live while its plugin is briefly gone, or a press waits for its op) or a source made
  * for input — an effect plugin (the amp-sim a guitarist goes live on while the active slot plays a synth
- * layer) or Off (raw input). */
+ * layer), Off (raw input), or in chain mode a chain without a source at its head (`chainTakesInput`). */
 function goLiveSlot(): 0 | 1 {
   const active = activeSlot();
   const other = active === 0 ? 1 : 0;
   const takesInput = (s: 0 | 1) =>
-    liveInPlay(s) || (slotPlugins()[s] ? slotPlugins()[s]?.isEffect === true : slotOff()[s]);
+    liveInPlay(s) || (chainShown() ? chainTakesInput(s) : slotPlugins()[s] ? slotPlugins()[s]?.isEffect === true : slotOff()[s]);
   return !takesInput(active) && takesInput(other) ? other : active;
 }
 
