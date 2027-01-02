@@ -192,3 +192,10 @@ is a one-line adapter). UI-only edits are safe while the dev app runs,
   the ask through later Transports until its echo, a refusal or the player's own pick ends it. Read
   from source, not reproduced. Next check: a meter-picker case with a non-reset Transport between the
   reset and the asked meter's echo, and one whose `SetMeter` the fake refuses.
+
+- **UNDO of a sound while the first plugin scan runs can bring LIVE back on.** `undoReplaced`
+  (`state/sounds.ts`) decides whether to resume LIVE before `exchange`, which since the saved-sound wait can take
+  seconds when the old sound's plugin is not listed yet. A player who turns LIVE off or changes the chain in that
+  time can get the input monitored again. Read from source, not reproduced. Next check: in
+  `verify/guards/named-sounds.mjs`, an UNDO picked during the scan with LIVE turned off before it ends; if it comes
+  back on, judge `resume` after the wait.
