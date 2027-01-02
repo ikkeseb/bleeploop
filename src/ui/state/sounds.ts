@@ -1,6 +1,6 @@
 import { createEffect, createSignal, onCleanup } from 'solid-js';
 import { dismissToast, notifyError, notifyNote } from '../../notify';
-import { activeSlot, slotLevel, slotOff, slotPlugins, slotTakesInput, slotUnset } from './instrument';
+import { activeSlot, scannedFor, slotLevel, slotOff, slotPlugins, slotTakesInput, slotUnset } from './instrument';
 import { serializeLive } from './instrument-slots';
 import { inputArmed, resumeEngineLive } from './native-io';
 import { platform, type UnitId } from '../../platform';
@@ -239,6 +239,9 @@ const offerUndo = (slot: Slot, message: string): void =>
 
 /** Swap `slot`'s sound for `sound`, answering the one it replaced (`unsavedSound`). */
 async function exchange(slot: Slot, sound: Sound): Promise<Replaced | null> {
+  // First, for it can take seconds: what follows judges the slot and the takes as they stand when the sound goes in.
+  const units = sound.kind === 'chain' ? sound.units : sound.kind === 'fixed' ? [sound] : [];
+  for (const u of units) if ('plugin' in u) await scannedFor(u.plugin);
   for (let i = 0; i < TRACK_COUNT; i++) {
     const { state } = looper.track(i)();
     if (state === 'RECORDING' || state === 'OVERDUBBING') throw new Error('Finish the take before changing sounds.');

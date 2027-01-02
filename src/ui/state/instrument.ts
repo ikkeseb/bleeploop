@@ -825,6 +825,13 @@ export async function scanForPlugins(opts: { force?: boolean } = {}): Promise<bo
   return scanRun;
 }
 
+/** Before a saved sound is judged: wait for the scan in flight (or run the first) unless `plugin` is listed already. */
+export async function scannedFor(plugin: Pick<PluginDescriptor, 'format' | 'path' | 'id'>): Promise<void> {
+  if (scannedPlugins().some((p) => samePluginDescriptor(p, plugin))) return;
+  if (scanRun) await scanRun;
+  else if (!hasScannedPlugins()) await scanForPlugins();
+}
+
 /** The scan asked for while one ran, taken (once). */
 function takeScanAgain(): { force: boolean } | null {
   const again = scanAgain;
