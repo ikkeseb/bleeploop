@@ -27,6 +27,7 @@ export function fixedKey(slot: Slot): string {
 
 /** The slot's sound as it plays. A plugin need not be in the scan (a launch restores one ahead of it). */
 export async function captureFixedSound(slot: Slot): Promise<FixedSound> {
+  if (slotPendingCounts()[slot]) throw new Error('Wait for the slot to finish loading.');
   const level = slotLevel(slot);
   const desc = slotPlugins()[slot];
   if (level === null || !(desc || fixedKey(slot))) throw new Error('Pick an available instrument or plugin first.');

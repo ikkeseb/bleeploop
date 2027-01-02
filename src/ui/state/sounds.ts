@@ -187,7 +187,6 @@ export const saveSound = (slot: Slot, name: string) => operate(async () => {
   if (!name || name.length > 24 || /\p{Cc}/u.test(name)) throw new Error('Use a name up to 24 characters.');
   if (sounds().some((s) => s.name.toLowerCase() === name.toLowerCase())) throw new Error('That name is taken. Pick a different name.');
   const key = sourceKey(slot);
-  if (!key && !chainShown()) throw new Error('Pick an available instrument or plugin first.');
   const sound = await capture(slot);
   if (sound.kind === 'chain' && !sound.units.length) throw new Error('Add an instrument or effect first.');
   const row = { id: crypto.randomUUID(), name, detail: detailOf(sound), used: Date.now() };
@@ -197,7 +196,7 @@ export const saveSound = (slot: Slot, name: string) => operate(async () => {
     console.error('[sounds] save failed', e);
     throw new Error('Could not save this sound. Check free space and try again.');
   }
-  if (key === sourceKey(slot)) select(slot, row);
+  if (key && key === sourceKey(slot)) select(slot, row);
   else setSounds((list) => [row, ...list]);
 });
 
