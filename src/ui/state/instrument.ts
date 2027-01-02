@@ -928,7 +928,8 @@ export function activeIsDrum(): boolean {
 export function activeSourceKey(): string {
   const i = activeSlot();
   if (platform.chain.available) return `${i}:${appliedHead(i)?.id ?? ''}`;
-  return `${i}:${slotPlugins()[i]?.id ?? slotIds()[i]}`;
+  const plugin = slotPlugins()[i];
+  return `${i}:${plugin ? pluginDescriptorKey(plugin) : slotOff()[i] ? 'off' : slotIds()[i]}`;
 }
 
 /** Read-only reactive accessors: scanned plugins + scan-in-progress flag (the picker). */
