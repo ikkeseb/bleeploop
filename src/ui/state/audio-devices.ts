@@ -332,12 +332,13 @@ export const asioRetryable = () => {
 /**
  * Save the ASIO-tier preference; the engine's next device open takes it. Turning it ON when the driver
  * has not been probed yet (or the last attempt failed / was blocked) is the explicit user action that
- * runs the probe; turning it OFF never touches the driver.
+ * runs the probe (`probe = true`); turning it OFF or rolling back a declined/failed WASAPI switch
+ * (`probe = false`) never contacts the driver.
  */
-export async function setAsioEnabled(enabled: boolean): Promise<void> {
+export async function setAsioEnabled(enabled: boolean, probe = true): Promise<void> {
   setAsioEnabledSig(enabled);
   writeAudioDeviceSettings({ asioEnabled: enabled });
-  if (enabled && asioRetryable()) await probeAsio(true);
+  if (probe && enabled && asioRetryable()) await probeAsio(true);
 }
 
 /**

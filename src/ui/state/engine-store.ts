@@ -2245,7 +2245,7 @@ function putBackPicks(tried: DeviceChoice): void {
   saveSlotInputChannels(slots);
   void setBufferSize(bufferFrames);
   void setSampleRatePick(sampleRate);
-  void setAsioEnabled(asioEnabled);
+  void setAsioEnabled(asioEnabled, false);
 }
 
 /**
