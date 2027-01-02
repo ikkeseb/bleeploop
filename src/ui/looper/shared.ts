@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onMount } from 'solid-js';
+import { createEffect, createSignal, onCleanup, onMount } from 'solid-js';
 import { looper, type TrackState } from '../state/audio';
 import { framesPerBar } from '../state/quantize';
 
@@ -60,25 +60,37 @@ export function noEnterRepeat(e: KeyboardEvent): void {
 
 /**
  * Two-step confirm latch, the command bar's ✕ ALL. The first `trigger()` only ARMS (opens a `windowMs`
- * window and returns); a second within it runs `action` and disarms. The window auto-closes. No blocking
- * confirm. A lane's CLR is the engine's CLEAR instead (`LaneInfo.clearArmed`). Its button takes
- * `onKeyDown` too (`noEnterRepeat`). Registers its own `onCleanup`, so call it during component setup.
+ * window and returns); a second within it runs `action` and disarms. The window auto-closes, and when
+ * `active` is supplied, dropping to false disarms immediately (so emptying the looper never leaves an arm
+ * sitting on `↶ UNDO` or on a restored jam). No blocking confirm. A lane's CLR is the engine's CLEAR
+ * instead (`LaneInfo.clearArmed`). Its button takes `onKeyDown` too (`noEnterRepeat`). Registers its own
+ * `onCleanup`, so call it during component setup.
  */
-export function createTwoStepConfirm(action: () => void, windowMs = CONFIRM_WINDOW_MS) {
+export function createTwoStepConfirm(action: () => void, windowMs = CONFIRM_WINDOW_MS, active?: () => boolean) {
   const [armed, setArmed] = createSignal(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const disarm = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    setArmed(false);
+  };
+  if (active) {
+    createEffect(() => {
+      if (!active()) disarm();
+    });
+  }
   const trigger = () => {
+    if (active && !active()) return disarm();
     if (armed()) {
-      clearTimeout(timer);
-      setArmed(false);
+      disarm();
       action();
     } else {
       setArmed(true);
-      timer = setTimeout(() => setArmed(false), windowMs);
+      timer = setTimeout(disarm, windowMs);
     }
   };
-  onCleanup(() => clearTimeout(timer));
-  return { armed, trigger, onKeyDown: noEnterRepeat };
+  onCleanup(disarm);
+  return { armed, trigger, disarm, onKeyDown: noEnterRepeat };
 }
 
 /** Mounted while a popover is open (a slot row plate's menu, a lane's EDIT and TRIM): Escape closes it wherever focus is (a pointer

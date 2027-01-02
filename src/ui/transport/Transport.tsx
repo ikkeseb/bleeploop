@@ -222,8 +222,8 @@ export function Transport() {
     return `Fade every playing track out over ${fadeBars()} ${fadeBars() === 1 ? 'bar' : 'bars'}, then stop on the bar line. Drag or scroll on the key to set its bars`;
   };
 
-  // Two-step clear-all — same latch as the per-track CLR; the guard keeps it from arming with nothing to clear.
-  const clearAll = createTwoStepConfirm(() => looper.clearAll());
+  // Two-step clear-all — same latch as the per-track CLR; disarms if the looper empties before confirm.
+  const clearAll = createTwoStepConfirm(() => looper.clearAll(), undefined, () => hasMaster() || anyLive());
   // The looper the clear emptied, while recovery holds the jam it deleted at this rate: the key undoes it.
   const canUndoClear = () => !hasMaster() && !anyLive() && autosave.undoRate() === sampleRate();
   // A kept take or an import ends the undo the moment the feed shows it. A cancelled take does not: its UNDO
