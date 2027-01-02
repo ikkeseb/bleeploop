@@ -11,7 +11,7 @@ import {
   type UnitSpec,
   type UnitState,
 } from '../../platform';
-import { activeSlot, availablePlugins, scannedPlugins, chooseChainUnit, claimKeysForSource, setActiveSlot } from './instrument';
+import { activeSlot, availablePlugins, hasScannedPlugins, scannedPlugins, chooseChainUnit, claimKeysForSource, setActiveSlot } from './instrument';
 import { withAt } from './instrument-slots';
 import { samePluginDescriptor } from './plugin-descriptor';
 import { keepUnitMeters } from '../units/unit-meters';
@@ -422,16 +422,16 @@ export async function toggleEditor(unit: UnitId): Promise<void> {
 
 /**
  * The plugins `+` offers: the plugin library's list (`availablePlugins`: boot's scan, then each Rescan's) where
- * the platform has one and it is not empty; else (the browser fake, or a library whose boot scan has not filled
- * it yet or failed) one scan when the picker first opens, which a later library list replaces. Only the formats
- * the host takes, and only effects where it seats no sources.
+ * the platform has one and a scan has succeeded (or loaded plugins remain in it); else (the browser fake, or a
+ * library whose boot scan has not filled it yet or failed) one scan when the picker first opens, which a later
+ * library scan replaces. Only the formats the host takes, and only effects where it seats no sources.
  */
 export function pickerPlugins(): PluginDescriptor[] {
   const caps = platform.chain.caps;
   const offered = (p: PluginDescriptor) => (caps.sources || p.isEffect === true) && caps.pluginFormats.includes(p.format);
   if (platform.pluginHost.library) {
     const library = availablePlugins();
-    if (library.length > 0) return library.filter(offered);
+    if (library.length > 0 || hasScannedPlugins()) return library.filter(offered);
   }
   if (scanned() === null) {
     setScanned([]);

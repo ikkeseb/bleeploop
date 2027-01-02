@@ -60,6 +60,8 @@ const [scanning, setScanning] = createSignal(false);
 // The scan in flight, and the one asked for while it runs (`scanForPlugins`).
 let scanRun: Promise<boolean> | null = null;
 let scanAgain: { force: boolean } | null = null;
+/** A scan has succeeded this launch, so an empty list means no plugins. */
+const [hasScannedPlugins, setHasScannedPlugins] = createSignal(false);
 
 // What the player chose this launch: a source per slot (a synth, a plugin or none) and the active
 // slot. The rig recall (`restorePlugin`) leaves a chosen slot alone and moves the MIDI slot only while
@@ -805,6 +807,7 @@ export async function scanForPlugins(opts: { force?: boolean } = {}): Promise<bo
           const scanned = await platform.pluginHost.scanPlugins(next.force);
           setScannedPlugins(scanned);
           setAvailablePlugins(reconcilePluginDescriptors(scanned, slotPlugins()));
+          setHasScannedPlugins(true);
           found = true;
         } catch (e) {
           found = false;
@@ -922,5 +925,5 @@ export function activeSourceKey(): string {
 }
 
 /** Read-only reactive accessors: scanned plugins + scan-in-progress flag (the picker). */
-export { availablePlugins, scannedPlugins, scanning };
+export { availablePlugins, hasScannedPlugins, scannedPlugins, scanning };
 export { nativeHostReady };
